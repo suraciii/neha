@@ -266,7 +266,58 @@ struct StoppingDesktop {
     guard: StopGuard,
     children: Vec<Child>,
     #[cfg(target_os = "linux")]
-    input: Option<Arc<crate::ibus_input::IbusInput>>,
+    input: InputGuard,
+}
+
+/// Hands an IBus handle to a detached blocking task.
+///
+/// Dropping the last handle joins the engine thread, which can wait on a D-Bus
+/// round trip. Every lifecycle path calls this before a cancellation point, so
+/// a cancelled caller can neither join the engine thread on a Tokio worker nor
+/// leave the handle to drop inline.
+#[cfg(target_os = "linux")]
+fn discard_input(input: Option<Arc<crate::ibus_input::IbusInput>>) {
+    let Some(input) = input else {
+        return;
+    };
+    if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+        drop(runtime.spawn_blocking(move || drop(input)));
+    } else if let Err(error) = std::thread::Builder::new()
+        .name("neha-ibus-drop".to_owned())
+        .spawn(move || drop(input))
+    {
+        tracing::warn!(%error, "could not start the IBus drop thread");
+    }
+}
+
+/// Keeps one starting desktop's IBus handle cancellation-safe.
+///
+/// A cancelled start (or rollback) drops this guard on a Tokio worker; moving
+/// the handle to the blocking pool there keeps the engine-thread join off the
+/// worker and out of the cancelling task.
+#[cfg(target_os = "linux")]
+struct InputGuard(Option<Arc<crate::ibus_input::IbusInput>>);
+
+#[cfg(target_os = "linux")]
+impl InputGuard {
+    fn new(input: Option<Arc<crate::ibus_input::IbusInput>>) -> Self {
+        Self(input)
+    }
+
+    fn take(&mut self) -> Option<Arc<crate::ibus_input::IbusInput>> {
+        self.0.take()
+    }
+
+    fn discard(&mut self) {
+        discard_input(self.0.take());
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for InputGuard {
+    fn drop(&mut self) {
+        self.discard();
+    }
 }
 
 /// Every desktop this Computer is running.
@@ -524,12 +575,19 @@ impl Desktops {
         // must not enter the table after the drain, or it would outlive the
         // channel that owns it.
         if self.closed.load(Ordering::SeqCst) {
+            let mut guard = StartGuard::new();
             let mut children = vec![started.server, started.manager, started.browser];
             #[cfg(target_os = "linux")]
             if let Some(ibus) = started.ibus {
                 children.push(ibus);
             }
+            for child in &children {
+                guard.watch(child);
+            }
+            #[cfg(target_os = "linux")]
+            discard_input(started.input);
             end(children).await;
+            guard.disarm();
             return Err(ScreenError::Unavailable(
                 "this Computer stopped serving screens".to_owned(),
             ));
@@ -703,7 +761,7 @@ impl Desktops {
         // Dropping the old handle stops its engine thread. The browser keeps
         // the same private address, so a live Chromium can reconnect to the
         // replacement daemon.
-        drop(old_input);
+        discard_input(old_input);
         let (ibus, input) = start_input_method(&self.settings, display).await;
         let mut ibus = ibus;
         let mut input = input;
@@ -737,7 +795,7 @@ impl Desktops {
                 end(vec![child]).await;
             }
             let _ = tokio::fs::remove_dir_all(&directory).await;
-            drop(input);
+            discard_input(input);
         });
         let _ = cleanup.await;
         Ok(())
@@ -957,12 +1015,14 @@ impl Desktops {
             if let Some(ibus) = desktop.ibus {
                 children.push(ibus);
             }
+            #[cfg(target_os = "linux")]
+            let mut input = InputGuard::new(desktop.input);
             end(children).await;
             // Keep the input method's display lock until its directory is
             // cleaned, so a replacement start cannot race this teardown.
             clean_display(display).await;
             #[cfg(target_os = "linux")]
-            drop(desktop.input);
+            input.discard();
             guard.disarm();
         }
     }
@@ -1000,23 +1060,25 @@ impl Desktops {
                 if let Some(ibus) = desktop.ibus {
                     children.push(ibus);
                 }
+                #[cfg(target_os = "linux")]
+                let input = InputGuard::new(desktop.input);
                 StoppingDesktop {
                     display: desktop.address.display,
                     guard,
                     children,
                     #[cfg(target_os = "linux")]
-                    input: desktop.input,
+                    input,
                 }
             })
             .collect();
-        for desktop in guarded {
+        for mut desktop in guarded {
             end(desktop.children).await;
             let display = desktop.display;
             // Hold the input method's display lock until the directory is
             // cleaned, so a replacement start cannot race this teardown.
             clean_display(display).await;
             #[cfg(target_os = "linux")]
-            drop(desktop.input);
+            desktop.input.discard();
             let mut guard = desktop.guard;
             guard.disarm();
         }
@@ -1086,6 +1148,8 @@ impl Desktops {
         if let Some(child) = &ibus {
             guard.watch(child);
         }
+        #[cfg(target_os = "linux")]
+        let mut input = InputGuard::new(input);
         let manager = match start(
             manager_command(&self.settings, &display, address.display),
             "the window manager",
@@ -1107,6 +1171,8 @@ impl Desktops {
                 if let Some(ibus) = ibus {
                     children.push(ibus);
                 }
+                #[cfg(target_os = "linux")]
+                input.discard();
                 end(children).await;
                 return Err(error);
             }
@@ -1114,6 +1180,7 @@ impl Desktops {
 
         #[cfg(target_os = "linux")]
         let ibus_address = input
+            .0
             .as_ref()
             .map(|_| crate::ibus_input::address(address.display));
         #[cfg(not(target_os = "linux"))]
@@ -1136,6 +1203,8 @@ impl Desktops {
                 if let Some(ibus) = ibus {
                     children.push(ibus);
                 }
+                #[cfg(target_os = "linux")]
+                input.discard();
                 end(children).await;
                 return Err(error);
             }
@@ -1154,7 +1223,7 @@ impl Desktops {
                     #[cfg(target_os = "linux")]
                     ibus,
                     #[cfg(target_os = "linux")]
-                    input,
+                    input: input.take(),
                     x_pid,
                 })
             }
@@ -1164,6 +1233,8 @@ impl Desktops {
                 if let Some(ibus) = ibus {
                     children.push(ibus);
                 }
+                #[cfg(target_os = "linux")]
+                input.discard();
                 end(children).await;
                 Err(error)
             }
@@ -1561,12 +1632,12 @@ impl Drop for StartedInputMethod {
             runtime.spawn(async move {
                 end(vec![child]).await;
                 let _ = tokio::fs::remove_dir_all(&directory).await;
-                drop(input);
+                discard_input(input);
             });
         } else {
             kill_group(child.id());
             let _ = std::fs::remove_dir_all(&directory);
-            drop(input);
+            discard_input(input);
         }
     }
 }
@@ -1604,9 +1675,19 @@ async fn start_input_method(
     // the daemon; keeping the blocking engine start here also means the
     // caller never waits while holding the desktop-table lock.
     tokio::spawn(async move {
+        let mut sender = sender;
         // The lock stays with the task until the daemon and its directory are
-        // gone, or it moves into the engine when the caller receives it.
-        let guard = input_display_lock(display).lock_owned().await;
+        // gone, or it moves into the engine when the caller receives it. A
+        // caller that goes away while the task waits for the lock leaves
+        // nothing to clean up.
+        let guard = tokio::select! {
+            biased;
+            guard = input_display_lock(display).lock_owned() => guard,
+            () = sender.closed() => return,
+        };
+        if sender.is_closed() {
+            return;
+        }
         let Ok(directory) = prepare_ibus_directory(display) else {
             let _ = sender.send(Err(()));
             return;
@@ -1619,8 +1700,19 @@ async fn start_input_method(
             let _ = sender.send(Err(()));
             return;
         };
-        let started =
-            tokio::task::spawn_blocking(move || crate::ibus_input::IbusInput::start(display)).await;
+        let cancel = crate::ibus_input::StartCancel::new();
+        let start_cancel = cancel.clone();
+        let mut start_task = tokio::task::spawn_blocking(move || {
+            crate::ibus_input::IbusInput::start(display, start_cancel)
+        });
+        let started = tokio::select! {
+            biased;
+            result = &mut start_task => result,
+            () = sender.closed() => {
+                cancel.cancel();
+                start_task.await
+            }
+        };
         match started {
             Ok(Ok(mut input)) => {
                 input.hold_display_lock(guard);
@@ -1640,7 +1732,7 @@ async fn start_input_method(
                         end(vec![child]).await;
                     }
                     let _ = tokio::fs::remove_dir_all(&directory).await;
-                    drop(input);
+                    discard_input(input);
                 }
             }
             Ok(Err(error)) => {
@@ -2022,7 +2114,11 @@ mod tests {
     fn free_display() -> u16 {
         for display in 200u16..=60_000 {
             let files = super::display_files(display);
-            if !super::lock_is_held(&files.lock) && !files.x11.exists() && !files.vnc.exists() {
+            if !super::lock_is_held(&files.lock)
+                && !files.x11.exists()
+                && !files.vnc.exists()
+                && reserve_display_name(display).is_some()
+            {
                 return display;
             }
         }
@@ -3415,6 +3511,156 @@ mod tests {
             "one window manager, one browser"
         );
         desktops.stop("bot-1").await;
+    }
+
+    /// Waits until `pid` is no longer running; a zombie or reaped process
+    /// counts as dead.
+    #[cfg(target_os = "linux")]
+    async fn wait_until_not_running(pid: u32, what: &str) {
+        let running = |pid: u32| match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+            Ok(stat) => !matches!(
+                stat.rsplit_once(')')
+                    .and_then(|(_, rest)| rest.split_whitespace().next()),
+                Some("Z") | Some("X")
+            ),
+            Err(_) => false,
+        };
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while running(pid) {
+            assert!(tokio::time::Instant::now() < deadline, "{what}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn cancelling_input_method_start_kills_the_launched_ibus_daemon() {
+        let displays = TestDisplays::new(1);
+        let display = *displays.range().start();
+        let root = tempfile::tempdir().expect("a temporary root");
+        let pidfile = root.path().join("ibus.pid");
+        let mut settings = settings(&script("sleep 60"));
+        settings.ibus = Some(script(&format!(
+            "echo $$ > '{}'; sleep 60",
+            pidfile.display()
+        )));
+        let task = tokio::spawn(async move {
+            let _ = super::start_input_method(&settings, display).await;
+        });
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let pid = loop {
+            if let Ok(text) = std::fs::read_to_string(&pidfile)
+                && let Ok(pid) = text.trim().parse::<u32>()
+            {
+                break pid;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the input method did not start"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+        task.abort();
+        let _ = task.await;
+        wait_until_not_running(
+            pid,
+            "a cancelled start leaked the separately grouped IBus daemon",
+        )
+        .await;
+        let _ = std::fs::remove_dir_all(
+            crate::ibus_input::bus_path(display)
+                .parent()
+                .expect("the IBus socket has a parent"),
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    fn sleeper() -> tokio::process::Child {
+        let mut command = tokio::process::Command::new("sleep");
+        command
+            .arg("60")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        super::start(command, "a test child").expect("the test child starts")
+    }
+
+    #[cfg(target_os = "linux")]
+    fn desktop_with_stalled_input(
+        display: u16,
+        entered: std::sync::mpsc::Sender<()>,
+        release: std::sync::mpsc::Receiver<()>,
+    ) -> super::Desktop {
+        super::Desktop {
+            address: ScreenAddress::of(display),
+            server: sleeper(),
+            manager: sleeper(),
+            browser: sleeper(),
+            ibus: None,
+            input: Some(Arc::new(crate::ibus_input::IbusInput::stalled_for_test(
+                entered, release,
+            ))),
+            input_needs_restart: false,
+            x_pid: 0,
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn stopping_or_shutting_down_desktops_never_blocks_a_worker_on_ibus_drop() {
+        let root = tempfile::tempdir().expect("a temporary root");
+        let displays = TestDisplays::new(2);
+        let mut range = displays.range();
+        let first_display = range.next().expect("two reserved displays");
+        let second_display = range.next().expect("two reserved displays");
+        let (entered1_tx, entered1_rx) = std::sync::mpsc::channel();
+        let (release1_tx, release1_rx) = std::sync::mpsc::channel();
+        let (entered2_tx, entered2_rx) = std::sync::mpsc::channel();
+        let (release2_tx, release2_rx) = std::sync::mpsc::channel();
+        let desktops = Arc::new(Desktops::new(root.path(), settings(&script("sleep 60"))));
+        {
+            let mut inner = desktops.inner.lock().expect("the desktop table");
+            inner.insert(
+                "bot-1".to_owned(),
+                desktop_with_stalled_input(first_display, entered1_tx, release1_rx),
+            );
+            inner.insert(
+                "bot-2".to_owned(),
+                desktop_with_stalled_input(second_display, entered2_tx, release2_rx),
+            );
+        }
+        entered1_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the first engine thread runs");
+        entered2_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the second engine thread runs");
+
+        let stopping = {
+            let desktops = Arc::clone(&desktops);
+            tokio::spawn(async move { desktops.stop("bot-1").await })
+        };
+        let stopped = tokio::time::timeout(Duration::from_secs(5), stopping).await;
+        release1_tx
+            .send(())
+            .expect("the first stalled thread wakes");
+        assert!(
+            matches!(stopped, Ok(Ok(()))),
+            "stop waited for the IBus engine thread instead of detaching its drop"
+        );
+
+        let shutting_down = {
+            let desktops = Arc::clone(&desktops);
+            tokio::spawn(async move { desktops.shutdown().await })
+        };
+        let shut_down = tokio::time::timeout(Duration::from_secs(5), shutting_down).await;
+        release2_tx
+            .send(())
+            .expect("the second stalled thread wakes");
+        assert!(
+            matches!(shut_down, Ok(Ok(()))),
+            "shutdown waited for an IBus engine thread instead of detaching its drop"
+        );
     }
 
     #[cfg(unix)]

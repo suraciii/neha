@@ -135,9 +135,12 @@ function beforeInput(
   return event;
 }
 
-function inputEvent(target: EventTarget) {
+function inputEvent(target: EventTarget, inputType?: string) {
   const event = new Event("input", { bubbles: true, cancelable: true });
   Object.defineProperty(event, "isComposing", { value: false });
+  if (inputType !== undefined) {
+    Object.defineProperty(event, "inputType", { value: inputType });
+  }
   target.dispatchEvent(event);
   return event;
 }
@@ -1041,9 +1044,24 @@ describe("real browser input sequences", () => {
       expect(sent, inputType).toEqual([]);
       expect(textarea.value).toBe(ANCHOR);
     }
-    // Once the commit guard expires, a real deletion still sends Backspace.
+    // Once the commit guard expires, the same types still name composition
+    // cleanup rather than a desktop Backspace.
     await new Promise((resolve) => setTimeout(resolve, 0));
     sent.length = 0;
+    for (const inputType of ["deleteByComposition", "deleteCompositionText"]) {
+      const event = beforeInput(textarea, inputType, null);
+      expect(event.defaultPrevented, inputType).toBe(true);
+      expect(sent, inputType).toEqual([]);
+      expect(textarea.value).toBe(ANCHOR);
+    }
+    // An input-only composition deletion that removed the sentinel is not an
+    // empty Backspace either.
+    textarea.value = "";
+    inputEvent(textarea, "deleteByComposition");
+    expect(sent).toEqual([]);
+    expect(textarea.value).toBe(ANCHOR);
+
+    // A real deletion still sends Backspace.
     beforeInput(textarea, "deleteContentBackward", null);
     expect(sent).toEqual([
       { kind: "key", keysym: 0xff08, pressed: true },

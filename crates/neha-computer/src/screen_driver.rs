@@ -1972,10 +1972,9 @@ impl ScreenDriver {
     }
 
     /// A machine without an X server injects no viewer input.
-    pub fn inject(&self, _event: ControlEvent) -> Result<(), DriverError> {
-        Err(DriverError::Unavailable(
-            "this platform has no X server".to_owned(),
-        ))
+    pub fn inject(&self, event: ControlEvent) -> Result<(), DriverError> {
+        self.inject_cancellable(&event, &InjectCancel::new())
+            .map(|_| ())
     }
 
     /// A machine without an X server injects no viewer input.

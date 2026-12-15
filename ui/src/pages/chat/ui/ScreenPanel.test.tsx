@@ -582,6 +582,8 @@ describe("the screen panel's layout and overlay styles", () => {
       media: /max-width: 560px/,
     })[0];
     expect(toggle && declValue(toggle, "gap")).toBe("4px");
+    expect(toggle && declValue(toggle, "justify-content")).toBe("center");
+    expect(toggle && declValue(toggle, "min-width")).toBe("var(--h-ctl-md)");
     expect(toggle && declValue(toggle, "padding")).toBe("0 6px");
 
     const narrowestState = findRules(".screen--room .screen__state", {
@@ -611,6 +613,13 @@ describe("the screen panel's layout and overlay styles", () => {
     const at320 = 8 * 2 + 44 + text("Read-only") + action("I'm done", 8) + toggle + headGap * 5;
     expect(390 - at390).toBeGreaterThan(0);
     expect(320 - at320).toBeGreaterThan(0);
+
+    // Without a running count the toggle still holds the phone's 40px touch
+    // floor through its min-width instead of shrinking to the icon and padding.
+    const toggleFloor = 40;
+    const at320NoCount =
+      8 * 2 + 44 + text("Read-only") + action("I'm done", 8) + toggleFloor + headGap * 5;
+    expect(320 - at320NoCount).toBeGreaterThan(0);
   });
 
   it("keeps the fit capsule compact and truncates long overlays", () => {
@@ -1006,15 +1015,27 @@ describe("the screen panel's text input", () => {
     if (!bridge) throw new Error("no input bridge in the panel");
     expect(document.activeElement).not.toBe(bridge);
 
-    button(view, "screen__close").focus();
-    fireEvent.keyDown(document.body, {
+    const close = button(view, "screen__close");
+    close.focus();
+    const hotkey = new KeyboardEvent("keydown", {
       key: "Escape",
       code: "Escape",
+      bubbles: true,
+      cancelable: true,
       ctrlKey: true,
       altKey: true,
     });
+    close.dispatchEvent(hotkey);
     flush();
-    expect(document.activeElement).toBe(button(view, "screen__close"));
+    expect(hotkey.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(close);
+    expect(current().screen.send).not.toHaveBeenCalled();
+
+    // The escape is in effect: a printable key no longer hands the keyboard
+    // back to the bridge.
+    fireEvent.keyDown(close, { key: "a", code: "KeyA" });
+    flush();
+    expect(document.activeElement).toBe(close);
     expect(current().screen.send).not.toHaveBeenCalled();
   });
 
@@ -1047,6 +1068,51 @@ describe("the screen panel's text input", () => {
       keysym: 97,
       pressed: true,
     });
+
+    // A modified panel key is a desktop chord, not panel navigation.
+    close.focus();
+    current().screen.send.mockClear();
+    const chord = new KeyboardEvent("keydown", {
+      key: "Tab",
+      code: "Tab",
+      bubbles: true,
+      cancelable: true,
+      ctrlKey: true,
+    });
+    close.dispatchEvent(chord);
+    flush();
+    expect(chord.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(bridge);
+    expect(current().screen.send).toHaveBeenCalledWith({
+      kind: "key",
+      keysym: 0xff09,
+      pressed: true,
+    });
+  });
+
+  it("keeps the escape hatch when a mouse moves over the chrome on a mixed device", () => {
+    const view = render(() => <ScreenPanel bot="b1" onClose={() => {}} />);
+    live();
+    flush(() => current().callbacks.onCapabilities?.(capabilities("linux")));
+    touchControlled(view);
+    const bridge = view.container.querySelector<HTMLTextAreaElement>(".screen__ime-bridge");
+    if (!bridge) throw new Error("no input bridge in the panel");
+    fireEvent.click(ariaButton(view, "Show keyboard"));
+    flush();
+    expect(document.activeElement).toBe(bridge);
+    fireEvent.keyDown(bridge, { key: "Escape", ctrlKey: true, altKey: true });
+    flush();
+    const close = button(view, "screen__close");
+    expect(document.activeElement).toBe(close);
+
+    // The mouse crossing the chrome switches the panel to mouse behavior; the
+    // escape still holds the keyboard on the panel's own control.
+    const root = view.container.querySelector(".screen");
+    if (!root) throw new Error("no screen panel");
+    pointerEvent(root, "pointermove", "mouse");
+    flush();
+    expect(document.activeElement).toBe(close);
+    expect(document.activeElement).not.toBe(bridge);
   });
 
   it("keeps the escape hatch until the reader actively returns to the picture", () => {
@@ -1831,6 +1897,30 @@ describe("the landscape phone's floating chrome", () => {
       expect(card.container.querySelector(".screen--expanded")).not.toBeNull();
       await waitFor(() => expect(document.activeElement).toBe(button(card, "screen__handle")));
       card.unmount();
+    } finally {
+      media.restore();
+    }
+  });
+
+  it("returns a stray focus to the edge handle while the landscape chrome is collapsed", async () => {
+    const landscape = true;
+    const media = stubMatchMedia((query) =>
+      query.includes("max-height") ? landscape : query.includes("pointer: coarse"),
+    );
+    try {
+      const view = render(() => <ScreenPanel bot="b1" onClose={() => {}} immersive />);
+      live();
+      const handle = button(view, "screen__handle");
+      await waitFor(() => expect(document.activeElement).toBe(handle));
+      const outside = document.createElement("button");
+      document.body.append(outside);
+      try {
+        outside.focus();
+        expect(document.activeElement).toBe(handle);
+      } finally {
+        outside.remove();
+      }
+      view.unmount();
     } finally {
       media.restore();
     }
@@ -3250,6 +3340,58 @@ describe("the screen's expanded and landscape surfaces", () => {
     fireEvent.click(ariaButton(controlled, "Full screen"));
     flush();
     expect(document.activeElement).toBe(controlled.container.querySelector(".screen__ime-bridge"));
+  });
+
+  it("does not reclaim typing focus when the card expands after an escape", () => {
+    const view = render(() => <ScreenPanel bot="b1" onClose={() => {}} />);
+    live();
+    flush(() => current().callbacks.onCapabilities?.(capabilities("linux")));
+    flush(() => current().callbacks.onControl(true));
+    const bridge = view.container.querySelector<HTMLTextAreaElement>(".screen__ime-bridge");
+    if (!bridge) throw new Error("no input bridge in the panel");
+    expect(document.activeElement).toBe(bridge);
+    fireEvent.keyDown(bridge, { key: "Escape", ctrlKey: true, altKey: true });
+    flush();
+    const close = button(view, "screen__close");
+    expect(document.activeElement).toBe(close);
+
+    fireEvent.click(ariaButton(view, "Full screen"));
+    flush();
+    expect(view.container.querySelector(".screen--expanded")).not.toBeNull();
+    expect(document.activeElement).toBe(close);
+    expect(document.activeElement).not.toBe(bridge);
+  });
+
+  it("uses the surface's own control after a room becomes an expanded card", () => {
+    const [immersive, setImmersive] = createSignal(true);
+    const view = render(() => <ScreenPanel bot="b1" onClose={() => {}} immersive={immersive()} />);
+    live();
+    const back = ariaButton(view, "Back to the Chat");
+    expect(document.activeElement).toBe(back);
+    const outside = document.createElement("button");
+    document.body.append(outside);
+    try {
+      outside.focus();
+      expect(document.activeElement).toBe(back);
+    } finally {
+      outside.remove();
+    }
+
+    setImmersive(false);
+    flush();
+    fireEvent.click(ariaButton(view, "Full screen"));
+    flush();
+    const close = button(view, "screen__close");
+    expect(document.activeElement).toBe(close);
+    const other = document.createElement("button");
+    document.body.append(other);
+    try {
+      other.focus();
+      expect(document.activeElement).toBe(close);
+    } finally {
+      other.remove();
+    }
+    view.unmount();
   });
 
   it("never stacks the room and expanded surface modifiers", () => {

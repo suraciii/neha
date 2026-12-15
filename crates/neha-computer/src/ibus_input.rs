@@ -20,11 +20,13 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use zbus::{Connection, OwnedObjectPath, OwnedVariant, Type, Variant, interface};
+use zeroize::Zeroize;
 
 /// The engine name the daemon activates and the clients see.
 const ENGINE_NAME: &str = "neha";
@@ -59,9 +61,93 @@ pub(crate) fn address(display: u16) -> String {
     format!("unix:path={}", bus_path(display).display())
 }
 
+/// Cancellation flag for one Hosted IBus start attempt.
+///
+/// A cancelled start must never register its engine on a replacement daemon
+/// that later binds the same display's bus. The flag is checked through the
+/// connect and registration steps, and the retry sleep wakes immediately when
+/// the caller cancels the attempt.
+#[derive(Clone, Default)]
+pub(crate) struct StartCancel {
+    cancelled: Arc<AtomicBool>,
+    notify: Arc<tokio::sync::Notify>,
+}
+
+impl StartCancel {
+    /// Returns a flag that has not been cancelled.
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    /// Asks the start attempt to stop before registering anything.
+    pub(crate) fn cancel(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+        self.notify.notify_one();
+    }
+
+    /// Whether cancellation was requested.
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
+
+    async fn cancelled(&self) {
+        loop {
+            if self.is_cancelled() {
+                return;
+            }
+            let notified = self.notify.notified();
+            tokio::pin!(notified);
+            if self.is_cancelled() {
+                return;
+            }
+            notified.await;
+        }
+    }
+}
+
+fn start_cancelled() -> String {
+    "the private IBus engine start was cancelled".to_owned()
+}
+
+fn ensure_starting(cancel: &StartCancel) -> Result<(), String> {
+    if cancel.is_cancelled() {
+        Err(start_cancelled())
+    } else {
+        Ok(())
+    }
+}
+
+/// Plaintext submitted to the engine, zeroed when it goes away.
+///
+/// The request queue holds the text until the engine thread has sent the
+/// `CommitText` signal; the wire variant borrows this buffer instead of
+/// copying it, so zeroing this one buffer clears the retained plaintext.
+#[derive(Clone, Debug)]
+struct SecretText(String);
+
+impl SecretText {
+    fn new(text: &str) -> Self {
+        Self(text.to_owned())
+    }
+
+    fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    fn zeroize(&mut self) {
+        self.0.zeroize();
+    }
+}
+
+impl Drop for SecretText {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
+}
+
 /// One in-process CommitText request for the engine's D-Bus connection.
 struct CommitRequest {
-    text: String,
+    text: SecretText,
     reply: std::sync::mpsc::SyncSender<Result<(), String>>,
 }
 
@@ -224,11 +310,14 @@ struct IbusAttrList {
 }
 
 /// `IBusText`: `(sa{sv}sv)`, the payload of `CommitText`.
-#[derive(Clone, Debug, Type, Variant, OwnedVariant)]
-struct IbusText {
-    type_name: String,
+///
+/// The text is borrowed from the zeroizing [`CommitRequest`] buffer: the
+/// serialized variant never retains an owned copy of the plaintext.
+#[derive(Debug, Type)]
+struct IbusText<'a> {
+    type_name: &'a str,
     attachments: HashMap<String, OwnedVariant>,
-    text: String,
+    text: &'a str,
     attr_list: OwnedVariant,
 }
 
@@ -273,8 +362,8 @@ struct IbusComponent {
     engines: Vec<OwnedVariant>,
 }
 
-impl IbusText {
-    fn new(text: &str) -> Result<Self, String> {
+impl<'a> IbusText<'a> {
+    fn new(text: &'a str) -> Result<Self, String> {
         let attr_list = OwnedVariant::try_from(IbusAttrList {
             type_name: "IBusAttrList".to_owned(),
             attachments: HashMap::new(),
@@ -282,16 +371,22 @@ impl IbusText {
         })
         .map_err(|error| format!("could not encode the IBus text attributes: {error}"))?;
         Ok(Self {
-            type_name: "IBusText".to_owned(),
+            type_name: "IBusText",
             attachments: HashMap::new(),
-            text: text.to_owned(),
+            text,
             attr_list,
         })
     }
 
-    fn into_variant(self) -> Result<OwnedVariant, String> {
-        OwnedVariant::try_from(self)
-            .map_err(|error| format!("could not encode the IBus CommitText payload: {error}"))
+    fn into_variant(self) -> Result<Variant<'a>, String> {
+        let structure = zbus::wire::StructureBuilder::new()
+            .add_field(self.type_name)
+            .add_field(self.attachments)
+            .add_field(self.text)
+            .add_field(self.attr_list)
+            .build()
+            .map_err(|error| format!("could not encode the IBus CommitText payload: {error}"))?;
+        Ok(Variant::from(structure))
     }
 }
 
@@ -364,19 +459,49 @@ pub(crate) struct IbusInput {
 }
 
 impl IbusInput {
+    /// Builds a handle whose engine thread waits for a test to release it.
+    ///
+    /// Dropping the handle joins that thread, so a test can observe whether a
+    /// caller blocks a Tokio worker while stopping the engine.
+    #[cfg(test)]
+    pub(crate) fn stalled_for_test(
+        entered: std::sync::mpsc::Sender<()>,
+        release: std::sync::mpsc::Receiver<()>,
+    ) -> Self {
+        let (commits, _requests) = tokio::sync::mpsc::unbounded_channel();
+        let (shutdown, _shutdown_rx) = tokio::sync::watch::channel(false);
+        let thread = thread::Builder::new()
+            .name("neha-ibus-test".to_owned())
+            .spawn(move || {
+                let _ = entered.send(());
+                let _ = release.recv();
+            })
+            .expect("the test engine thread starts");
+        Self {
+            shared: Arc::new(Shared::new()),
+            shutdown,
+            commits,
+            _display_lock: None,
+            thread: Some(thread),
+        }
+    }
+
     /// Connects to the desktop's private bus and activates the Neha engine.
     ///
     /// The daemon may still be starting, so connection and activation are
     /// retried until [`START_TIMEOUT`]. On success the daemon has accepted the
     /// component, created the engine through the factory, and made it the
     /// global engine. On failure no background thread or registration is left
-    /// behind, and the caller keeps its XTest fallback.
-    pub(crate) fn start(display: u16) -> Result<Self, String> {
+    /// behind, and the caller keeps its XTest fallback. A cancelled attempt
+    /// stops before registering on whichever daemon may have bound the bus.
+    pub(crate) fn start(display: u16, cancel: StartCancel) -> Result<Self, String> {
+        ensure_starting(&cancel)?;
         let shared = Arc::new(Shared::new());
         let (shutdown, shutdown_rx) = tokio::sync::watch::channel(false);
         let (ready, registered) = std::sync::mpsc::channel::<Result<(), String>>();
         let (commits, commit_requests) = tokio::sync::mpsc::unbounded_channel();
         let thread_shared = Arc::clone(&shared);
+        let thread_cancel = cancel.clone();
         let bus_address = address(display);
         let handle = thread::Builder::new()
             .name(format!("neha-ibus-{display}"))
@@ -387,6 +512,7 @@ impl IbusInput {
                     ready,
                     shutdown_rx,
                     commit_requests,
+                    thread_cancel,
                 );
             })
             .map_err(|error| format!("could not spawn the IBus engine thread: {error}"))?;
@@ -429,7 +555,7 @@ impl IbusInput {
         let (reply, response) = std::sync::mpsc::sync_channel(1);
         self.commits
             .send(CommitRequest {
-                text: text.to_owned(),
+                text: SecretText::new(text),
                 reply,
             })
             .map_err(|_| "the IBus engine thread is gone".to_owned())?;
@@ -462,6 +588,7 @@ fn run_engine_thread(
     ready: std::sync::mpsc::Sender<Result<(), String>>,
     mut shutdown: tokio::sync::watch::Receiver<bool>,
     mut commit_requests: tokio::sync::mpsc::UnboundedReceiver<CommitRequest>,
+    cancel: StartCancel,
 ) {
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -476,14 +603,21 @@ fn run_engine_thread(
             return;
         }
     };
-    let connection = match runtime.block_on(activate(shared.clone(), &bus_address)) {
-        Ok(connection) => connection,
-        Err(error) => {
-            shared.close();
-            let _ = ready.send(Err(error));
-            return;
-        }
-    };
+    let connection =
+        match runtime.block_on(activate::<RealBus>(shared.clone(), &bus_address, &cancel)) {
+            Ok(connection) => connection,
+            Err(error) => {
+                shared.close();
+                let _ = ready.send(Err(error));
+                return;
+            }
+        };
+    if cancel.is_cancelled() {
+        shared.close();
+        drop(connection);
+        let _ = ready.send(Err(start_cancelled()));
+        return;
+    }
     if ready.send(Ok(())).is_err() {
         shared.close();
         return;
@@ -499,17 +633,19 @@ fn run_engine_thread(
                     let result = if !shared.focused() {
                         Err("the IBus engine does not have focus".to_owned())
                     } else {
-                        match IbusText::new(&request.text).and_then(IbusText::into_variant) {
+                        match IbusText::new(request.text.as_str())
+                            .and_then(IbusText::into_variant)
+                        {
                             Ok(variant) => {
                                 guarded_emit(
                                     &mut shutdown,
                                     connection.emit_signal(
-                                    None::<&str>,
-                                    ENGINE_PATH,
-                                    ENGINE_INTERFACE,
-                                    "CommitText",
-                                    &(variant,),
-                                ),
+                                        None::<&str>,
+                                        ENGINE_PATH,
+                                        ENGINE_INTERFACE,
+                                        "CommitText",
+                                        &(variant,),
+                                    ),
                                 )
                                 .await
                             }
@@ -557,87 +693,290 @@ where
     }
 }
 
+/// The private-bus operations one activation attempt performs.
+///
+/// Production uses [`RealBus`]; tests substitute a scripted bus to prove a
+/// cancelled attempt that outlives its caller cannot register on a
+/// replacement daemon bound to the same display's bus address.
+#[allow(async_fn_in_trait)]
+trait EngineBus {
+    type Connection;
+
+    async fn connect(bus_address: &str) -> Result<Self::Connection, String>;
+    async fn export_objects(
+        connection: &Self::Connection,
+        shared: Arc<Shared>,
+    ) -> Result<(), String>;
+    async fn register_component(
+        connection: &Self::Connection,
+        component: OwnedVariant,
+    ) -> Result<(), String>;
+    async fn set_global_engine(connection: &Self::Connection) -> Result<(), String>;
+}
+
+/// The real private IBus daemon connection.
+struct RealBus;
+
+impl EngineBus for RealBus {
+    type Connection = Connection;
+
+    async fn connect(bus_address: &str) -> Result<Connection, String> {
+        zbus::connection::Builder::address(bus_address)
+            .build()
+            .await
+            .map_err(|error| format!("could not connect to the private IBus bus: {error}"))
+    }
+
+    async fn export_objects(connection: &Connection, shared: Arc<Shared>) -> Result<(), String> {
+        connection
+            .object_server()
+            .at(ENGINE_PATH, Engine { shared })
+            .await
+            .map_err(|error| format!("could not export the IBus engine object: {error}"))?;
+        connection
+            .object_server()
+            .at(FACTORY_PATH, Factory)
+            .await
+            .map_err(|error| format!("could not export the IBus factory object: {error}"))?;
+        Ok(())
+    }
+
+    async fn register_component(
+        connection: &Connection,
+        component: OwnedVariant,
+    ) -> Result<(), String> {
+        connection
+            .call_method(
+                Some(IBUS_SERVICE),
+                IBUS_PATH,
+                Some(IBUS_SERVICE),
+                "RegisterComponent",
+                &(component,),
+            )
+            .await
+            .map_err(|error| format!("the IBus daemon refused the Neha component: {error}"))?;
+        Ok(())
+    }
+
+    async fn set_global_engine(connection: &Connection) -> Result<(), String> {
+        connection
+            .call_method(
+                Some(IBUS_SERVICE),
+                IBUS_PATH,
+                Some(IBUS_SERVICE),
+                "SetGlobalEngine",
+                &(ENGINE_NAME,),
+            )
+            .await
+            .map_err(|error| {
+                format!("the IBus daemon could not activate the Neha engine: {error}")
+            })?;
+        Ok(())
+    }
+}
+
 /// Connects and activates the engine, retrying while the daemon comes up.
-async fn activate(shared: Arc<Shared>, bus_address: &str) -> Result<Connection, String> {
+async fn activate<B: EngineBus>(
+    shared: Arc<Shared>,
+    bus_address: &str,
+    cancel: &StartCancel,
+) -> Result<B::Connection, String> {
     let deadline = tokio::time::Instant::now() + START_TIMEOUT;
     let mut last_error = "the private IBus daemon did not answer".to_owned();
     loop {
+        ensure_starting(cancel)?;
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
         if remaining.is_zero() {
             return Err(format!(
                 "the private IBus daemon did not accept the Neha engine: {last_error}"
             ));
         }
-        match tokio::time::timeout(
-            remaining,
-            register_and_activate(shared.clone(), bus_address),
-        )
-        .await
-        {
-            Ok(Ok(connection)) => return Ok(connection),
-            Ok(Err(error)) => last_error = error,
+        let attempt = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Err(start_cancelled()),
+            result = tokio::time::timeout(
+                remaining,
+                register_and_activate::<B>(shared.clone(), bus_address, cancel),
+            ) => result,
+        };
+        match attempt {
+            Ok(Ok(connection)) => {
+                ensure_starting(cancel)?;
+                return Ok(connection);
+            }
+            Ok(Err(error)) => {
+                if cancel.is_cancelled() {
+                    return Err(start_cancelled());
+                }
+                last_error = error;
+            }
             Err(_) => {
+                if cancel.is_cancelled() {
+                    return Err(start_cancelled());
+                }
                 return Err(format!(
                     "the private IBus daemon did not accept the Neha engine in time: {last_error}"
                 ));
             }
         }
+        ensure_starting(cancel)?;
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
         if remaining.is_zero() {
             return Err(format!(
                 "the private IBus daemon did not accept the Neha engine: {last_error}"
             ));
         }
-        tokio::time::sleep(CONNECT_RETRY.min(remaining)).await;
+        tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Err(start_cancelled()),
+            () = tokio::time::sleep(CONNECT_RETRY.min(remaining)) => {}
+        }
     }
 }
 
 /// One connection attempt: export the objects, register, and activate.
-async fn register_and_activate(
+async fn register_and_activate<B: EngineBus>(
     shared: Arc<Shared>,
     bus_address: &str,
-) -> Result<Connection, String> {
-    let connection = zbus::connection::Builder::address(bus_address)
-        .build()
-        .await
-        .map_err(|error| format!("could not connect to the private IBus bus: {error}"))?;
-    connection
-        .object_server()
-        .at(ENGINE_PATH, Engine { shared })
-        .await
-        .map_err(|error| format!("could not export the IBus engine object: {error}"))?;
-    connection
-        .object_server()
-        .at(FACTORY_PATH, Factory)
-        .await
-        .map_err(|error| format!("could not export the IBus factory object: {error}"))?;
+    cancel: &StartCancel,
+) -> Result<B::Connection, String> {
+    ensure_starting(cancel)?;
+    let connection = B::connect(bus_address).await?;
+    ensure_starting(cancel)?;
+    B::export_objects(&connection, shared).await?;
+    ensure_starting(cancel)?;
     let component = component_variant()?;
-    connection
-        .call_method(
-            Some(IBUS_SERVICE),
-            IBUS_PATH,
-            Some(IBUS_SERVICE),
-            "RegisterComponent",
-            &(component,),
-        )
-        .await
-        .map_err(|error| format!("the IBus daemon refused the Neha component: {error}"))?;
-    connection
-        .call_method(
-            Some(IBUS_SERVICE),
-            IBUS_PATH,
-            Some(IBUS_SERVICE),
-            "SetGlobalEngine",
-            &(ENGINE_NAME,),
-        )
-        .await
-        .map_err(|error| format!("the IBus daemon could not activate the Neha engine: {error}"))?;
+    ensure_starting(cancel)?;
+    B::register_component(&connection, component).await?;
+    ensure_starting(cancel)?;
+    B::set_global_engine(&connection).await?;
+    ensure_starting(cancel)?;
     Ok(connection)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    static FAKE_BUS: std::sync::OnceLock<FakeBusState> = std::sync::OnceLock::new();
+
+    fn fake_bus() -> &'static FakeBusState {
+        FAKE_BUS.get_or_init(FakeBusState::default)
+    }
+
+    #[derive(Default)]
+    struct FakeBusState {
+        next_connection: std::sync::atomic::AtomicUsize,
+        registered: Mutex<Vec<usize>>,
+        activated: Mutex<Vec<usize>>,
+        export_started: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+        export_release: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
+    }
+
+    struct FakeBus;
+
+    impl EngineBus for FakeBus {
+        type Connection = usize;
+
+        async fn connect(_bus_address: &str) -> Result<usize, String> {
+            Ok(fake_bus()
+                .next_connection
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst))
+        }
+
+        async fn export_objects(connection: &usize, _shared: Arc<Shared>) -> Result<(), String> {
+            if *connection == 0 {
+                let started = { fake_bus().export_started.lock().unwrap().take() };
+                if let Some(started) = started {
+                    let _ = started.send(());
+                }
+                let release = { fake_bus().export_release.lock().unwrap().take() };
+                if let Some(release) = release {
+                    let _ = release.await;
+                }
+            }
+            Ok(())
+        }
+
+        async fn register_component(
+            connection: &usize,
+            _component: OwnedVariant,
+        ) -> Result<(), String> {
+            fake_bus().registered.lock().unwrap().push(*connection);
+            Ok(())
+        }
+
+        async fn set_global_engine(connection: &usize) -> Result<(), String> {
+            fake_bus().activated.lock().unwrap().push(*connection);
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_start_cannot_register_on_a_replacement_daemon_for_the_same_display() {
+        let state = fake_bus();
+        state
+            .next_connection
+            .store(0, std::sync::atomic::Ordering::SeqCst);
+        state.registered.lock().unwrap().clear();
+        state.activated.lock().unwrap().clear();
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        *state.export_started.lock().unwrap() = Some(started_tx);
+        *state.export_release.lock().unwrap() = Some(release_rx);
+        let address = "unix:path=/tmp/neha-ibus-same-display/bus.sock";
+        let old_cancel = StartCancel::new();
+        let old = activate::<FakeBus>(Arc::new(Shared::new()), address, &old_cancel);
+        tokio::pin!(old);
+        tokio::select! {
+            started = started_rx => {
+                started.expect("the old attempt connects and starts exporting");
+            }
+            result = &mut old => {
+                panic!("the old attempt finished before cancellation: {result:?}");
+            }
+        }
+        old_cancel.cancel();
+        // The replacement daemon binds the same display's bus address while
+        // the cancelled attempt is still inside its export call.
+        let replacement =
+            activate::<FakeBus>(Arc::new(Shared::new()), address, &StartCancel::new())
+                .await
+                .expect("the replacement registers on the same display bus");
+        assert_eq!(replacement, 1, "the old attempt took connection 0");
+        let _ = release_tx.send(());
+        let old_result = old.await;
+        assert!(
+            old_result.is_err(),
+            "the cancelled attempt must not complete activation"
+        );
+        assert_eq!(
+            state.registered.lock().unwrap().as_slice(),
+            &[replacement],
+            "the cancelled attempt must not register on the replacement daemon"
+        );
+        assert_eq!(
+            state.activated.lock().unwrap().as_slice(),
+            &[replacement],
+            "the cancelled attempt must not make itself the global engine"
+        );
+    }
+
+    #[test]
+    fn secret_text_zeroizes_its_plaintext_buffer() {
+        let mut secret = SecretText::new("vault-secret-text");
+        let pointer = secret.0.as_ptr();
+        let capacity = secret.0.capacity();
+        secret.zeroize();
+        assert!(secret.0.is_empty());
+        // The allocation is still owned by the string; zeroizing cleared its
+        // length and every byte up to its capacity.
+        let bytes = unsafe { std::slice::from_raw_parts(pointer, capacity) };
+        assert!(
+            bytes.iter().all(|byte| *byte == 0),
+            "the plaintext bytes are cleared"
+        );
+    }
 
     #[test]
     fn ibus_wire_signatures_match_the_protocol() {
@@ -651,14 +990,15 @@ mod tests {
     }
 
     #[test]
-    fn commit_text_variant_carries_the_text_and_an_empty_attribute_list() {
-        let variant = IbusText::new("héllo")
+    fn commit_text_variant_borrows_the_zeroizing_buffer_and_keeps_the_attribute_list() {
+        let secret = SecretText::new("héllo");
+        let variant = IbusText::new(secret.as_str())
             .expect("an IBusText constructs")
             .into_variant()
             .expect("an IBusText encodes as a variant");
         assert_eq!(variant.value_signature().to_string(), "(sa{sv}sv)");
 
-        let Variant::Structure(structure) = &*variant else {
+        let Variant::Structure(structure) = &variant else {
             panic!("IBusText must encode as a structure");
         };
         let fields = structure.fields();
@@ -667,9 +1007,12 @@ mod tests {
             <&str>::try_from(&fields[0]).expect("the class name is a string"),
             "IBusText"
         );
+        let text = <&str>::try_from(&fields[2]).expect("the text is a string");
+        assert_eq!(text, "héllo");
         assert_eq!(
-            <&str>::try_from(&fields[2]).expect("the text is a string"),
-            "héllo"
+            text.as_ptr(),
+            secret.as_str().as_ptr(),
+            "the serialized variant borrows the zeroizing buffer without a copy"
         );
         let Variant::Variant(attr_list) = &fields[3] else {
             panic!("the attribute list must be a variant");
@@ -691,10 +1034,17 @@ mod tests {
         let context = zbus::wire::serialized::Context::new(zbus::wire::LE, 0);
         let encoded = zbus::wire::to_bytes(context, &variant)
             .expect("the CommitText variant serializes on the wire");
+        assert!(
+            encoded
+                .bytes()
+                .windows("héllo".len())
+                .any(|window| window == "héllo".as_bytes()),
+            "the serialized CommitText payload carries the text"
+        );
         let (decoded, _) = encoded
             .deserialize::<OwnedVariant>()
             .expect("the CommitText variant decodes from the wire");
-        assert_eq!(decoded, variant);
+        assert_eq!(Variant::from(decoded), variant);
     }
 
     #[test]
@@ -780,7 +1130,7 @@ mod tests {
         let (reply, response) = std::sync::mpsc::sync_channel(1);
         commits
             .send(CommitRequest {
-                text: "blocked".to_owned(),
+                text: SecretText::new("blocked"),
                 reply,
             })
             .expect("the request queues");

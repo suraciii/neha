@@ -8,7 +8,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::OnceLock;
-use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -294,14 +294,42 @@ impl super::channel::FrameContext<'_> {
 /// duration, so a claim cannot slip between the admission check and the action.
 #[derive(Default)]
 pub struct MachineControl {
-    /// The Space whose User owns the machine now.
-    owner: Option<String>,
+    /// The Space whose User owns the machine now, and which control state
+    /// claimed it.
+    owner: Option<MachineOwner>,
     /// Serializes actions that touch the physical screen across Space channels.
     actions: Arc<tokio::sync::Mutex<()>>,
     /// The cross-process lock file, when a `computer run` created this gate.
     lock_path: Option<PathBuf>,
     /// The held lock file; dropping it releases the cross-process ownership.
     lock_file: Option<std::fs::File>,
+}
+
+/// Which control state's claim owns the machine.
+///
+/// The Space key keeps other Spaces out; the claim id lets a reconnected
+/// channel of the same Space take over without letting the detached old
+/// channel's drop or late settle release the new claim or its lock file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct MachineOwner {
+    space_key: String,
+    claim_id: u64,
+}
+
+/// The next claim id every control state is given.
+///
+/// Ids start at 1, so 0 remains the unscoped claim the legacy `claim`/`release`
+/// pair uses and a newer same-Space claim is always greater than the older one.
+static NEXT_CLAIM_ID: AtomicU64 = AtomicU64::new(1);
+
+/// Identity of one control state's machine claim.
+#[derive(Debug)]
+struct ClaimId(u64);
+
+impl Default for ClaimId {
+    fn default() -> Self {
+        Self(NEXT_CLAIM_ID.fetch_add(1, Ordering::SeqCst).max(1))
+    }
 }
 
 impl MachineControl {
@@ -319,19 +347,52 @@ impl MachineControl {
     /// process owns the file lock. The Space's User asks again after the owner
     /// releases. A repeated claim by the owner is idempotent.
     pub fn claim(&mut self, space_key: &str) -> bool {
-        if self.owner.as_deref() == Some(space_key) {
-            return true;
+        self.claim_for(space_key, 0)
+    }
+
+    /// Claims the machine for one control state's claim id.
+    ///
+    /// A newer claim of the same Space replaces the older one while keeping
+    /// the held lock file. An older claim can never replace or release a newer
+    /// one, so a detached worker's late settle or drop cannot touch the
+    /// reconnected channel's ownership.
+    pub(super) fn claim_for(&mut self, space_key: &str, claim_id: u64) -> bool {
+        match &self.owner {
+            Some(owner) if owner.space_key == space_key && owner.claim_id == claim_id => true,
+            Some(owner) if owner.space_key == space_key && claim_id > owner.claim_id => {
+                self.owner = Some(MachineOwner {
+                    space_key: space_key.to_owned(),
+                    claim_id,
+                });
+                true
+            }
+            Some(_) => false,
+            None => {
+                if !self.take_cross_process_lock() {
+                    return false;
+                }
+                self.owner = Some(MachineOwner {
+                    space_key: space_key.to_owned(),
+                    claim_id,
+                });
+                true
+            }
         }
-        if self.owner.is_some() || !self.take_cross_process_lock() {
-            return false;
-        }
-        self.owner = Some(space_key.to_owned());
-        true
     }
 
     /// Whether this Space owns the machine's physical screen.
+    #[cfg(test)]
     pub(super) fn owns(&self, space_key: &str) -> bool {
-        self.owner.as_deref() == Some(space_key)
+        self.owner
+            .as_ref()
+            .is_some_and(|owner| owner.space_key == space_key)
+    }
+
+    /// Whether this exact claim owns the machine's physical screen.
+    pub(super) fn owns_claim(&self, space_key: &str, claim_id: u64) -> bool {
+        self.owner
+            .as_ref()
+            .is_some_and(|owner| owner.space_key == space_key && owner.claim_id == claim_id)
     }
 
     /// Releases this Space's ownership, if it still owns the machine.
@@ -339,7 +400,12 @@ impl MachineControl {
     /// Dropping the lock file releases the cross-process lock; the OS would do
     /// the same when the process exits.
     pub fn release(&mut self, space_key: &str) {
-        if self.owns(space_key) {
+        self.release_claim(space_key, 0);
+    }
+
+    /// Releases this exact claim's ownership, if it still owns the machine.
+    pub(super) fn release_claim(&mut self, space_key: &str, claim_id: u64) {
+        if self.owns_claim(space_key, claim_id) {
             self.owner = None;
             self.lock_file = None;
         }
@@ -351,8 +417,8 @@ impl MachineControl {
     /// `run --space` process owns it. The probe takes and immediately drops the
     /// lock to answer; it never claims on the caller's behalf.
     pub(super) fn owned_by_other(&mut self, space_key: &str) -> bool {
-        match self.owner.as_deref() {
-            Some(owner) => owner != space_key,
+        match self.owner.as_ref() {
+            Some(owner) => owner.space_key != space_key,
             None => self.cross_process_lock_held(),
         }
     }
@@ -495,6 +561,10 @@ impl Drop for PhysicalAction {
 #[derive(Default)]
 pub(super) struct ControlState {
     local: bool,
+    /// This control state's identity in the machine gate, so a detached
+    /// channel's drop or late settle cannot release a reconnected channel's
+    /// claim or its lock file.
+    claim_id: ClaimId,
     /// The Space this channel serves, so its status events name it.
     space_key: String,
     space_url: String,
@@ -586,7 +656,7 @@ impl ControlState {
             None => true,
             Some(machine) => machine
                 .lock()
-                .map(|mut gate| gate.claim(&self.space_key))
+                .map(|mut gate| gate.claim_for(&self.space_key, self.claim_id.0))
                 .unwrap_or(false),
         }
     }
@@ -596,7 +666,7 @@ impl ControlState {
         if let Some(machine) = &self.machine
             && let Ok(mut gate) = machine.lock()
         {
-            gate.release(&self.space_key);
+            gate.release_claim(&self.space_key, self.claim_id.0);
         }
     }
 
@@ -662,7 +732,7 @@ impl ControlState {
             None => true,
             Some(machine) => machine
                 .lock()
-                .map(|gate| gate.owns(&self.space_key))
+                .map(|gate| gate.owns_claim(&self.space_key, self.claim_id.0))
                 .unwrap_or(false),
         }
     }
@@ -3168,6 +3238,43 @@ mod tests {
         probe.try_lock().expect("the released file lock is free");
         let _ = probe.unlock();
         assert!(second.claim("https://b.example.com"));
+    }
+
+    #[test]
+    fn a_reconnected_claim_of_the_same_space_replaces_the_old_claim_only_forward() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("machine-control.lock");
+        let mut gate = super::MachineControl::with_lock_file(path.clone());
+        assert!(gate.claim_for("https://a.example.com", 1));
+        assert!(gate.claim_for("https://a.example.com", 2));
+        assert!(gate.owns("https://a.example.com"));
+        assert!(gate.owns_claim("https://a.example.com", 2));
+        assert!(!gate.owns_claim("https://a.example.com", 1));
+
+        let probe = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)
+            .unwrap();
+        assert!(
+            probe.try_lock().is_err(),
+            "the newer claim keeps the old claim's lock file"
+        );
+        let _ = probe.unlock();
+
+        // The detached older state's release and an even older claim cannot
+        // touch the newer claim.
+        gate.release_claim("https://a.example.com", 1);
+        assert!(gate.owns_claim("https://a.example.com", 2));
+        assert!(!gate.claim_for("https://a.example.com", 1));
+        assert!(gate.owns_claim("https://a.example.com", 2));
+        assert!(!gate.claim_for("https://b.example.com", 3));
+
+        gate.release_claim("https://a.example.com", 2);
+        assert!(!gate.owns("https://a.example.com"));
+        probe.try_lock().expect("release frees the machine lock");
     }
 
     /// A local channel whose machine gate uses one lock file.

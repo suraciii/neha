@@ -1837,6 +1837,41 @@ mod tests {
         }
     }
 
+    /// One local channel naming one Space, sharing a machine gate.
+    fn gated_controls_for(space_key: &str, machine: &super::super::MachineControls) -> Controls {
+        Arc::new(Mutex::new(
+            super::super::ControlState::new(true)
+                .with_space(&crate::daemon::Config {
+                    space_key: space_key.to_owned(),
+                    space_url: space_key.to_owned(),
+                    computer: "01890a5d-ac96-774b-bcce-b302099a8057".to_owned(),
+                    token: "machine-token".to_owned(),
+                    workspace: std::env::temp_dir(),
+                })
+                .with_machine(Some(machine.clone())),
+        ))
+    }
+
+    struct RecordingInput {
+        events: Mutex<Vec<ControlEvent>>,
+    }
+
+    impl ScreenInput for RecordingInput {
+        fn inject(
+            &self,
+            _bot: &str,
+            event: &ControlEvent,
+            _cancel: &InjectCancel,
+        ) -> Result<InjectOutcome, InjectError> {
+            self.events.lock().unwrap().push(event.clone());
+            Ok(InjectOutcome::Applied)
+        }
+
+        fn release(&self, _bot: &str, held: &mut HeldInput) -> Vec<ControlEvent> {
+            held.releases()
+        }
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn shutdown_holds_the_machine_claim_through_the_portal_close() {
         let (_directory, machine, controls) = machine_for_test();
@@ -1995,5 +2030,167 @@ mod tests {
         .await;
         assert!(machine.lock().unwrap().claim("another-space"));
         injector.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_detached_worker_drop_or_late_settle_never_releases_a_reconnected_claims_machine() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("machine-control.lock");
+        let space_key = "https://a.example.com";
+        let machine: super::super::MachineControls = Arc::new(Mutex::new(
+            super::super::MachineControl::with_lock_file(path.clone()),
+        ));
+        let controls1 = gated_controls_for(space_key, &machine);
+        let controls1_weak = Arc::downgrade(&controls1);
+        let (entered_tx, mut entered_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (proceed_tx, proceed_rx) = tokio::sync::mpsc::unbounded_channel();
+        let blocked = Arc::new(BlockingInput {
+            entered: entered_tx,
+            proceed: Mutex::new(proceed_rx),
+            outcome: Mutex::new(Err(InjectError::Protected("late refusal".to_owned()))),
+            close_calls: AtomicUsize::new(0),
+            released: Arc::new(Mutex::new(Vec::new())),
+        });
+        let blocked_weak = Arc::downgrade(&blocked);
+        let backend: Arc<dyn ScreenInput> = blocked.clone();
+        drop(blocked);
+        let (answers, _answers_rx) = mpsc::channel(8);
+        let injector1 = Injector::start(
+            true,
+            Arc::clone(&controls1),
+            backend,
+            Screens::default(),
+            answers,
+            Arc::new(AtomicUsize::new(0)),
+            Some(tokio::runtime::Handle::current()),
+        );
+        let handle1 = injector1.handle();
+        handle1
+            .control_mode("s1".into(), "bot-1".into(), true, true, 1)
+            .expect("the grant queues");
+        wait_until(
+            || controls1.lock().unwrap().routes("s1", "bot-1"),
+            "channel 1 claims the machine",
+        )
+        .await;
+        handle1
+            .event(
+                "s1".into(),
+                "bot-1".into(),
+                ControlEvent::Key {
+                    keysym: 0x41,
+                    pressed: true,
+                },
+            )
+            .expect("the press queues");
+        tokio::time::timeout(Duration::from_secs(5), entered_rx.recv())
+            .await
+            .expect("the worker entered the backend")
+            .expect("the entered signal arrives");
+
+        // Worker 1 outlives the shutdown grace and still holds its control
+        // state while channel 2 reconnects the same Space and claims the
+        // machine.
+        injector1
+            .shutdown_with_grace(Duration::from_millis(50))
+            .await;
+        let controls2 = gated_controls_for(space_key, &machine);
+        controls2.lock().unwrap().set("s2", "bot-1", true, true, 1);
+        assert!(controls2.lock().unwrap().routes("s2", "bot-1"));
+        assert!(controls2.lock().unwrap().may_inject());
+        assert!(!controls1.lock().unwrap().may_inject());
+        let probe = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)
+            .unwrap();
+        assert!(probe.try_lock().is_err(), "channel 2 holds the lock file");
+        let _ = probe.unlock();
+
+        // Neither a late settle nor a late close release from the detached
+        // state may release channel 2's claim or its lock file.
+        super::super::settle_machine(&controls1);
+        super::super::release_machine_after_close(&controls1);
+        assert!(controls2.lock().unwrap().may_inject());
+        assert!(machine.lock().unwrap().owns(space_key));
+        assert!(
+            machine
+                .lock()
+                .unwrap()
+                .owns_claim(space_key, controls2.lock().unwrap().claim_id.0)
+        );
+
+        let recorded = Arc::new(RecordingInput {
+            events: Mutex::new(Vec::new()),
+        });
+        let backend2: Arc<dyn ScreenInput> = recorded.clone();
+        let (answers2, _answers2_rx) = mpsc::channel(8);
+        let injector2 = Injector::start(
+            true,
+            Arc::clone(&controls2),
+            backend2,
+            Screens::default(),
+            answers2,
+            Arc::new(AtomicUsize::new(0)),
+            Some(tokio::runtime::Handle::current()),
+        );
+        let handle2 = injector2.handle();
+        let first = ControlEvent::Key {
+            keysym: 0x41,
+            pressed: true,
+        };
+        handle2
+            .event("s2".into(), "bot-1".into(), first.clone())
+            .expect("channel 2 input queues");
+        wait_until(
+            || recorded.events.lock().unwrap().as_slice() == [first.clone()],
+            "channel 2 input reaches its backend while it owns the machine",
+        )
+        .await;
+
+        // Let the detached worker exit: its last Arc drop runs
+        // ControlState_1::drop and must not touch control state 2.
+        drop(controls1);
+        proceed_tx.send(()).expect("the blocked backend wakes");
+        wait_until(
+            || controls1_weak.upgrade().is_none() && blocked_weak.upgrade().is_none(),
+            "the detached worker drops its control state and backend",
+        )
+        .await;
+        assert!(controls2.lock().unwrap().may_inject());
+        assert!(machine.lock().unwrap().owns(space_key));
+        let probe = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)
+            .unwrap();
+        assert!(
+            probe.try_lock().is_err(),
+            "channel 2 still holds the lock file after channel 1's drop"
+        );
+        let _ = probe.unlock();
+        let mut other = super::super::MachineControl::with_lock_file(path.clone());
+        assert!(
+            !other.claim_for("https://b.example.com", 1),
+            "another process still cannot claim the machine"
+        );
+
+        let second = ControlEvent::Key {
+            keysym: 0x42,
+            pressed: true,
+        };
+        handle2
+            .event("s2".into(), "bot-1".into(), second.clone())
+            .expect("channel 2 input still queues");
+        wait_until(
+            || recorded.events.lock().unwrap().as_slice() == [first.clone(), second.clone()],
+            "channel 2 input still reaches its backend after channel 1's drop",
+        )
+        .await;
+        injector2.shutdown().await;
     }
 }

@@ -7,6 +7,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use zeroize::Zeroize;
+
 use crate::channel::{ControlEvent, PlatformPermission};
 use crate::screen_driver::{ScreenCommand, picture_when_ready};
 use crate::{Desktops, Picture, ScreenDriver};
@@ -122,6 +124,17 @@ impl InjectCancel {
 #[cfg(target_os = "linux")]
 const IBUS_CHUNK_CHARS: usize = 4096;
 
+/// The one message a failed secret submission reveals.
+///
+/// It names neither the secret, its length, nor which chunk failed: a Vault
+/// password is human-secret material and must not leak into a caller or Record.
+const SECRET_INPUT_FAILURE: &str = "the input method did not commit the secret";
+
+/// Redacts a secret submission failure to one generic message.
+fn redact_secret_failure<T>(result: Result<T, String>) -> Result<T, String> {
+    result.map_err(|_| SECRET_INPUT_FAILURE.to_owned())
+}
+
 /// Whether the display's first two keyboard levels can type a character.
 #[cfg(target_os = "linux")]
 fn mapped_character(driver: &ScreenDriver, character: char) -> bool {
@@ -175,25 +188,41 @@ fn type_text_with_input(
             .type_text_cancellable(text, cancel)
             .map_err(|error| error.to_string());
     };
+    commit_text_chunks(text, &mut |chunk| input.commit(chunk), cancel)
+}
+
+/// Commits one bounded chunk at a time through an input method.
+///
+/// Both the collected character buffer and each chunk are zeroed before this
+/// returns, and a failure names neither the text, its length, nor its chunk
+/// progress: the same path carries Vault secrets.
+#[cfg(target_os = "linux")]
+fn commit_text_chunks(
+    text: &str,
+    commit: &mut impl FnMut(&str) -> Result<(), String>,
+    cancel: &InjectCancel,
+) -> Result<usize, String> {
     let mut typed = 0;
-    let characters: Vec<char> = text.chars().collect();
-    let chunks = characters.chunks(IBUS_CHUNK_CHARS);
-    let total = chunks.len();
-    for (index, chunk) in chunks.enumerate() {
-        if cancel.is_cancelled() {
-            break;
+    let mut characters: Vec<char> = text.chars().collect();
+    let mut result = Ok(());
+    {
+        for chunk in characters.chunks(IBUS_CHUNK_CHARS) {
+            if cancel.is_cancelled() {
+                break;
+            }
+            let length = chunk.len();
+            let mut chunk: String = chunk.iter().collect();
+            let committed = commit(&chunk);
+            chunk.zeroize();
+            if let Err(error) = committed {
+                result = Err(format!("the input method did not commit the text: {error}"));
+                break;
+            }
+            typed += length;
         }
-        let length = chunk.len();
-        let position = index + 1;
-        let chunk: String = chunk.iter().collect();
-        input.commit(&chunk).map_err(|error| {
-            format!(
-                "the input method did not commit chunk {position}/{total} ({length} chars): {error}"
-            )
-        })?;
-        typed += length;
     }
-    Ok(typed)
+    characters.zeroize();
+    result.map(|()| typed)
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -211,16 +240,21 @@ fn type_text_with_input(
 async fn type_text_in_background(
     display: String,
     input: Option<(Arc<Input>, u32)>,
-    text: String,
+    mut text: String,
     cancel: InjectCancel,
 ) -> Result<usize, String> {
     tokio::task::spawn_blocking(move || {
-        let driver =
-            ScreenDriver::open(&display).map_err(|_| "the screen did not open".to_owned())?;
-        let input = input
-            .as_ref()
-            .map(|(input, browser)| (input.as_ref(), *browser));
-        type_text_with_input(&driver, input, &text, &cancel)
+        let result = match ScreenDriver::open(&display) {
+            Ok(driver) => {
+                let input = input
+                    .as_ref()
+                    .map(|(input, browser)| (input.as_ref(), *browser));
+                type_text_with_input(&driver, input, &text, &cancel)
+            }
+            Err(_) => Err("the screen did not open".to_owned()),
+        };
+        text.zeroize();
+        result
     })
     .await
     .map_err(|error| format!("the text input task did not finish: {error}"))?
@@ -273,10 +307,6 @@ impl ScreenBackend for Desktops {
             return Err("application refs require a Local Computer".into());
         }
         let display = format!(":{}", self.display(bot).await.map_err(|e| e.to_string())?);
-        #[cfg(target_os = "linux")]
-        let input = self.text_input_method(bot);
-        #[cfg(not(target_os = "linux"))]
-        let input: Option<(Arc<Input>, u32)> = None;
         let driver = || ScreenDriver::open(&display).map_err(|_| "the screen did not open");
         let text = match command {
             ScreenCommand::Screenshot => {
@@ -286,9 +316,13 @@ impl ScreenBackend for Desktops {
                     .map_err(|e| e.to_string());
             }
             ScreenCommand::Type { text } => {
+                #[cfg(target_os = "linux")]
+                let input = self.text_input_method(bot);
+                #[cfg(not(target_os = "linux"))]
+                let input: Option<(Arc<Input>, u32)> = None;
                 let typed = type_text_in_background(
                     display.clone(),
-                    input.clone(),
+                    input,
                     text.clone(),
                     InjectCancel::new(),
                 )
@@ -296,13 +330,19 @@ impl ScreenBackend for Desktops {
                 return Ok(ScreenOutput::Text(format!("typed {typed}")));
             }
             ScreenCommand::TypeSecret { text } => {
-                type_text_in_background(
-                    display.clone(),
-                    input.clone(),
-                    text.clone(),
-                    InjectCancel::new(),
-                )
-                .await?;
+                #[cfg(target_os = "linux")]
+                let input = self.text_input_method(bot);
+                #[cfg(not(target_os = "linux"))]
+                let input: Option<(Arc<Input>, u32)> = None;
+                redact_secret_failure(
+                    type_text_in_background(
+                        display.clone(),
+                        input,
+                        text.clone(),
+                        InjectCancel::new(),
+                    )
+                    .await,
+                )?;
                 return Ok(ScreenOutput::Text("done".into()));
             }
             ScreenCommand::Key { keys } => driver()?.key_chord(keys).map(|()| "done".into()),
@@ -431,6 +471,8 @@ mod local;
 #[cfg(target_os = "macos")]
 mod macos;
 pub(crate) mod pacing;
+#[cfg(any(target_os = "macos", test))]
+pub(crate) mod receivers;
 mod rfb;
 mod watch;
 #[cfg(target_os = "linux")]
@@ -691,6 +733,49 @@ pub(crate) fn post_cancellable_events<T>(
     posted
 }
 
+/// The modifier keysyms one viewer holds down for a local backend's flags.
+///
+/// Each side is tracked by its keysym bit, so releasing right Shift keeps a
+/// held left Shift. A backend commits the next state only when the event that
+/// changed it actually reached the desktop; a cancelled press must not leave a
+/// modifier stuck here.
+#[cfg(any(target_os = "macos", test))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ModifierState {
+    modifiers: u16,
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl ModifierState {
+    /// Applies one key event's modifier bit.
+    pub(crate) fn update(&mut self, event: &ControlEvent) {
+        if let ControlEvent::Key { keysym, pressed } = event
+            && (0xffe1..=0xffec).contains(keysym)
+        {
+            let bit: u16 = 1 << (*keysym - 0xffe1);
+            if *pressed {
+                self.modifiers |= bit;
+            } else {
+                self.modifiers &= !bit;
+            }
+        }
+    }
+
+    pub(crate) fn modifiers(self) -> u16 {
+        self.modifiers
+    }
+}
+
+/// Whether a local backend may commit its next flags and pressed state.
+///
+/// A press commits only when it actually reached the desktop; a release always
+/// cleans its modifier bit even when delivery failed or was cancelled, so an
+/// old controller's modifier cannot leak into the next one.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn commits_local_state(outcome: &Result<InjectOutcome, String>, release: bool) -> bool {
+    release || matches!(outcome, Ok(InjectOutcome::Applied))
+}
+
 impl LocalScreen {
     /// Settle any held input before the screen can be used by another actor.
     pub fn release_held(&self, held: &mut crate::HeldInput) -> Result<(), String> {
@@ -900,7 +985,7 @@ impl LocalScreen {
         if cancel.is_cancelled() {
             return Ok(InjectOutcome::Cancelled);
         }
-        self.release_held(&mut crate::HeldInput::default())
+        self.release_held_for(owner, &mut crate::HeldInput::default())
             .map_err(InjectError::Protected)?;
         self.inject_event_for_owner(event, cancel, owner)
     }
@@ -1046,10 +1131,117 @@ mod release_tests {
 }
 
 #[cfg(test)]
+mod secret_tests {
+    use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_failed_chunked_secret_commit_does_not_leak_the_secret_or_its_length() {
+        let secret = "vault-pass-".repeat(400);
+        assert!(secret.chars().count() > IBUS_CHUNK_CHARS);
+        let total = secret.chars().count();
+        let cancel = InjectCancel::new();
+        let mut chunks = 0;
+        let first_chunk = IBUS_CHUNK_CHARS.to_string();
+        let second_chunk = (total - IBUS_CHUNK_CHARS).to_string();
+        let total_chars = total.to_string();
+        let error = commit_text_chunks(
+            &secret,
+            &mut |chunk| {
+                chunks += 1;
+                assert!(!chunk.is_empty());
+                if chunks == 2 {
+                    Err("the IBus engine does not have focus".to_owned())
+                } else {
+                    Ok(())
+                }
+            },
+            &cancel,
+        )
+        .expect_err("the second chunk fails");
+        assert_eq!(chunks, 2, "the failure happened on the second chunk");
+        for leaked in [
+            secret.as_str(),
+            "vault-pass",
+            first_chunk.as_str(),
+            second_chunk.as_str(),
+            total_chars.as_str(),
+            "chunk",
+            "2/2",
+        ] {
+            assert!(
+                !error.contains(leaked),
+                "the error leaked {leaked:?}: {error}"
+            );
+        }
+
+        let redacted = redact_secret_failure::<usize>(Err(error)).unwrap_err();
+        assert_eq!(redacted, "the input method did not commit the secret");
+        assert!(!redacted.contains(secret.as_str()));
+        assert!(!redacted.contains(&secret.chars().count().to_string()));
+    }
+
+    #[test]
+    fn a_secret_failure_is_redacted_even_when_the_inner_error_names_the_length() {
+        let secret = "hunter2-password";
+        let length = secret.chars().count();
+        let error =
+            format!("the input method did not commit chunk 2/3 ({length} chars) for {secret}");
+        let redacted = redact_secret_failure::<usize>(Err(error)).unwrap_err();
+        assert_eq!(redacted, "the input method did not commit the secret");
+        assert!(!redacted.contains(secret));
+        assert!(!redacted.contains(&length.to_string()));
+    }
+}
+
+#[cfg(test)]
 mod event_cancel_tests {
     use std::cell::{Cell, RefCell};
 
-    use super::post_cancellable_events;
+    use super::{ModifierState, commits_local_state, post_cancellable_events};
+    use crate::channel::ControlEvent;
+    use crate::screen_backend::InjectOutcome;
+
+    #[test]
+    fn a_cancelled_press_never_pollutes_the_modifier_state() {
+        let press = ControlEvent::Key {
+            keysym: 0xffe1,
+            pressed: true,
+        };
+        let mut current = ModifierState::default();
+        let mut next = current;
+        next.update(&press);
+        assert_ne!(next.modifiers(), 0);
+        assert!(
+            !commits_local_state(&Ok(InjectOutcome::Cancelled), false),
+            "a cancelled press commits nothing"
+        );
+        assert_eq!(current.modifiers(), 0);
+        assert!(commits_local_state(&Ok(InjectOutcome::Applied), false));
+        assert!(commits_local_state(&Ok(InjectOutcome::Cancelled), true));
+        assert!(commits_local_state(
+            &Err("the release failed".to_owned()),
+            true
+        ));
+        assert!(!commits_local_state(
+            &Err("the press failed".to_owned()),
+            false
+        ));
+
+        current = next;
+        assert_ne!(current.modifiers(), 0);
+        let release = ControlEvent::Key {
+            keysym: 0xffe1,
+            pressed: false,
+        };
+        next = current;
+        next.update(&release);
+        assert_eq!(next.modifiers(), 0);
+        // A cancelled release still cleans the modifier bit.
+        assert!(commits_local_state(&Ok(InjectOutcome::Cancelled), true));
+        current = next;
+        assert_eq!(current.modifiers(), 0);
+    }
 
     #[test]
     fn paired_text_events_are_never_split_between_key_down_and_key_up() {
