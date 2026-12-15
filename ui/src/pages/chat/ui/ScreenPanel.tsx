@@ -19,18 +19,11 @@ import {
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { holdFocusIn } from "@/shared/lib/focusTrap";
-import {
-  createProcessList,
-  listedProcesses,
-  type ProcessSessionItem,
-} from "@/shared/lib/processes";
+import { listedProcesses, type ProcessSessionItem } from "@/shared/lib/processes";
 import { openShortcutLayer } from "@/shared/lib/shortcuts";
 import { type VaultFillField, vaultFillEntries } from "@/shared/lib/vault";
-import { BackgroundProcessSection } from "@/shared/ui/BackgroundProcesses";
-import Icon, { type IconName } from "@/shared/ui/Icon";
-import SegmentedControl from "@/shared/ui/SegmentedControl";
-import StatePill from "@/shared/ui/StatePill";
-import { attachInput, type ControlEvent, KEYSYMS, keysymFor } from "../model/input";
+import Icon from "@/shared/ui/Icon";
+import { attachInput, type ControlEvent, keysymFor } from "../model/input";
 import {
   openScreen,
   type Screen,
@@ -61,206 +54,31 @@ import {
   type Inertia,
   startInertia,
   stepInertia,
+  TOUCH_SLOP,
   type TouchMode,
 } from "../model/trackpad";
-import ComputerFiles, { computerFileRows } from "./ComputerFiles";
-import ScreenVaultPicker from "./ScreenVaultPicker";
+import { computerFileRows } from "./ComputerFiles";
+import ScreenDock from "./ScreenDock";
+import ScreenHeader from "./ScreenHeader";
+import ScreenOverlays from "./ScreenOverlays";
+import ScreenWorkbench, { ScreenProcessList } from "./ScreenWorkbench";
+import {
+  displayPointFor,
+  errorText,
+  INTENT_RING_MS,
+  initialInputMode,
+  initialLandscape,
+  LANDSCAPE_QUERY,
+  NO_CAPABILITIES,
+  prefersReducedMotion,
+  RIPPLE_MS,
+  STAGE_ANIMATION_MS,
+  TAKEOVER_NOTICE_MS,
+  WHEEL_STEP,
+  type WorkbenchTab,
+  type WorkbenchView,
+} from "./screenSupport";
 import "./ScreenPanel.css";
-
-// A Space that sends no capabilities frame offers no text path and no
-// horizontal wheel; the panel keeps those conservative defaults.
-const NO_CAPABILITIES: ScreenCapabilities = {
-  text: false,
-  wheel_x: false,
-  vault_fill: false,
-  os: null,
-};
-
-// A phone or tablet starts in touch mode, a desktop mouse in mouse mode.
-// jsdom has no matchMedia, so tests start with the mouse.
-function initialInputMode(): "mouse" | "touch" {
-  if (typeof window === "undefined") return "mouse";
-  return window.matchMedia?.("(pointer: coarse)")?.matches === true ? "touch" : "mouse";
-}
-
-// A short landscape phone turns the screen's chrome into floating pills that
-// collapse to an edge handle. The query is the same one the stylesheet uses,
-// so the collapse behavior and the layout never disagree.
-const LANDSCAPE_QUERY = "(max-height: 500px) and (pointer: coarse)";
-const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)";
-
-function initialLandscape(): boolean {
-  if (typeof window === "undefined") return false;
-  return window.matchMedia?.(LANDSCAPE_QUERY)?.matches === true;
-}
-
-function prefersReducedMotion(): boolean {
-  if (typeof window === "undefined") return false;
-  return window.matchMedia?.(REDUCED_MOTION_QUERY)?.matches === true;
-}
-
-// How long the takeover notice stays centered over the picture, and how long
-// a click's ripple ring survives. Both are local timers, cleared on teardown.
-const TAKEOVER_NOTICE_MS = 2500;
-const RIPPLE_MS = 600;
-const INTENT_RING_MS = 600;
-// The longest edge of the picture a Bot's screenshot carries. A pointer
-// coordinate in a screen action names that picture, not the live display.
-const PICTURE_MAX_EDGE = 1280;
-const WHEEL_STEP = 40;
-const LONG_PRESS_RADIUS = 16;
-const LONG_PRESS_CIRCUMFERENCE = 2 * Math.PI * LONG_PRESS_RADIUS;
-
-type WorkbenchView = "screen" | "processes" | "files";
-
-interface WorkbenchTab {
-  value: WorkbenchView;
-  label: string;
-  icon: IconName;
-}
-
-// The keys the extended row taps. KEYSYMS is a plain table, so a missing name
-// is a programming error rather than a silent no-op.
-function keyOf(name: string): number {
-  const keysym = KEYSYMS[name];
-  if (keysym === undefined) throw new Error(`unknown X keysym: ${name}`);
-  return keysym;
-}
-
-const ESCAPE_KEY = keyOf("Escape");
-const TAB_KEY = keyOf("Tab");
-const CTRL_KEY = keyOf("Control");
-const ALT_KEY = keyOf("Alt");
-const CMD_KEY = keyOf("Meta");
-const LEFT_KEY = keyOf("ArrowLeft");
-const UP_KEY = keyOf("ArrowUp");
-const DOWN_KEY = keyOf("ArrowDown");
-const RIGHT_KEY = keyOf("ArrowRight");
-
-// The Space's stable error codes, in the reader's language. An error without
-// one, or with a code this client does not know, keeps the Space's message.
-function errorText(message: string, code?: string): string {
-  switch (code) {
-    case "invalid_input":
-      return t("screen.error.invalidInput");
-    case "input_rejected":
-      return t("screen.error.inputRejected");
-    case "text_unsupported":
-      return t("screen.error.textUnsupported");
-    case "no_screen":
-      return t("screen.error.noScreen");
-    case "offline":
-      return t("screen.error.offline");
-    case "moved":
-      return t("screen.error.moved");
-    case "not_taking_work":
-      return t("screen.error.notTakingWork");
-    case "taken":
-      return t("screen.error.taken");
-    case "read_only":
-      return t("screen.error.readOnly");
-    case "not_started":
-      return t("screen.note.failed");
-    case "image_pull_failed":
-      return t("screen.error.imagePullFailed");
-    case "not_controlling":
-      return t("screen.error.notControlling");
-    case "vault_fill_failed":
-      return t("screen.error.vaultFailed");
-    default:
-      return message;
-  }
-}
-
-// The one-line name of the Bot's current screen gesture. Any kind the panel
-// does not know keeps a generic sentence rather than leaking tool wording.
-function intentLabel(kind: ScreenIntent["kind"]): string {
-  switch (kind) {
-    case "click":
-      return t("screen.intent.click");
-    case "double_click":
-      return t("screen.intent.doubleClick");
-    case "triple_click":
-      return t("screen.intent.tripleClick");
-    case "right_click":
-      return t("screen.intent.rightClick");
-    case "move":
-      return t("screen.intent.move");
-    case "drag":
-      return t("screen.intent.drag");
-    case "mouse_down":
-      return t("screen.intent.mouseDown");
-    case "mouse_up":
-      return t("screen.intent.mouseUp");
-    case "type":
-      return t("screen.intent.type");
-    case "secret":
-      return t("screen.intent.secret");
-    case "key":
-      return t("screen.intent.key");
-    case "scroll":
-      return t("screen.intent.scroll");
-    case "cursor":
-      return t("screen.intent.cursor");
-    case "wait":
-      return t("screen.intent.wait");
-    case "screenshot":
-      return t("screen.intent.screenshot");
-    default:
-      return t("screen.intent.unknown");
-  }
-}
-
-// The display pixel a picture coordinate names. The Bot's picture is fit to
-// `PICTURE_MAX_EDGE` on its longest side, so a larger display scales the point
-// back from that picture; both axes round and clamp to the display's last
-// pixel, as the Computer's own input mapping does.
-function displayPointFor(
-  point: { x: number; y: number },
-  size: ScreenSize,
-): { x: number; y: number } | null {
-  if (size.width <= 0 || size.height <= 0) return null;
-  if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) return null;
-  const longest = Math.max(size.width, size.height);
-  const scale = longest > PICTURE_MAX_EDGE ? PICTURE_MAX_EDGE / longest : 1;
-  const pictureWidth = Math.max(1, Math.round(size.width * scale));
-  const pictureHeight = Math.max(1, Math.round(size.height * scale));
-  const x = Math.round((Math.max(0, point.x) * size.width) / pictureWidth);
-  const y = Math.round((Math.max(0, point.y) * size.height) / pictureHeight);
-  return {
-    x: Math.min(x, size.width - 1),
-    y: Math.min(y, size.height - 1),
-  };
-}
-
-// The Screen workbench's process rows. createProcessList already owns the one
-// watchProcessChanges subscription for this Commands object, so the panel only
-// hands it the Computer and mirrors the rows for the Processes tab.
-function ScreenProcessList(props: {
-  commands: Commands;
-  computer: string;
-  onItems: (items: ProcessSessionItem[]) => void;
-  onRefresh: (refresh: (() => void) | null) => void;
-}) {
-  const list = createProcessList(props.commands, () => ({ computer: props.computer }));
-  createEffect(
-    () => list.items(),
-    (items) => {
-      props.onItems(items);
-    },
-  );
-  createEffect(
-    () => list.refresh,
-    (refresh) => {
-      props.onRefresh(refresh);
-    },
-  );
-  onCleanup(() => {
-    props.onRefresh(null);
-    props.onItems([]);
-  });
-  return null;
-}
 
 export interface ScreenPanelProps {
   // The Bot whose screen this panel shows.
@@ -415,6 +233,11 @@ export default function ScreenPanel(props: ScreenPanelProps) {
   let pointerMemory: (() => void) | null = null;
   let frameObserver: ResizeObserver | null = null;
   let displayObserver: ResizeObserver | null = null;
+  // The canvas the input adapter is attached to. A weak-network reconnect
+  // replaces the frame buffer's canvas inside the same host, so the panel
+  // compares this against the live canvas and reattaches the input adapter
+  // (not the hidden text bridge, which keeps the reader's typing focus).
+  let attachedCanvas: HTMLCanvasElement | null = null;
   // The last place the reader clicked or touched on the picture, in display
   // pixels. A soft keyboard that shrinks the frame brings that point back into
   // view.
@@ -430,6 +253,12 @@ export default function ScreenPanel(props: ScreenPanelProps) {
   let frameHeightWhileClosed = 0;
   let autoRevealed = false;
   let userAdjustedView = false;
+  // A visual viewport that shrank while the soft keyboard was open and has now
+  // grown back means the system keyboard was dismissed without a blur.
+  let keyboardShrankViewport = false;
+  // Ctrl+Alt+Esc handed the keyboard to the panel's own controls; the Escape
+  // that leaves full screen must not be captured back into the bridge.
+  let escapedToChrome = false;
   // The last modifier press, so a touch double-tap locks the key even when the
   // browser does not fire a dblclick event.
   let lastModifierPress: { keysym: number; at: number } | null = null;
@@ -459,6 +288,7 @@ export default function ScreenPanel(props: ScreenPanelProps) {
   let rippleToken = 0;
   let intentRingTimer: ReturnType<typeof setTimeout> | null = null;
   let intentRingToken = 0;
+  let stageTimer: ReturnType<typeof setTimeout> | null = null;
   // The action whose point already left its ring, so a resolution change does
   // not ring the same action twice.
   let lastIntentRing: ScreenIntent | null = null;
@@ -471,14 +301,28 @@ export default function ScreenPanel(props: ScreenPanelProps) {
   // Where the Vault picker was opened from and whether the soft keyboard was
   // open, so closing it returns focus to the right place.
   let vaultTrigger: HTMLElement | null = null;
-  let vaultKeyboardWasOpen = false;
+  // Once the parent's Vault list has entries it is authoritative: deleting an
+  // entry there must not leave the panel's own earlier fetch behind.
+  let parentVaultAuthoritative = false;
+  // Whether a single trackpad finger is actively driving the virtual cursor.
+  // Edge auto-pan only runs while it is true, so an idle cursor never spins.
+  let cursorActive = false;
   let landscapeQuery: MediaQueryList | null = null;
   let syncLandscape: (() => void) | null = null;
   // The edge scroll strip's pointer drag and wheel accumulator.
   let edgeScrollPointer: number | null = null;
   let edgeScrollTarget: HTMLElement | null = null;
   let edgeScrollLastY = 0;
+  let edgeScrollStartX = 0;
+  let edgeScrollStartY = 0;
+  let edgeScrollMoved = false;
+  let edgeScrollDirection = 0;
   let edgeScrollAccum = 0;
+  // A click that completes the press which dismissed a popover is swallowed
+  // once. The panel owns it so it survives the popover's unmount and is
+  // released when the panel itself closes.
+  let swallowClick: ((event: Event) => void) | null = null;
+  let swallowTimer: ReturnType<typeof setTimeout> | null = null;
 
   // A memo, not an effect: the picture, the buttons, and the stage all read the
   // same transform in the flush that changed it.
@@ -498,30 +342,33 @@ export default function ScreenPanel(props: ScreenPanelProps) {
   const atCeiling = () => view().scale >= maxScale(scaleToFit()) - 0.001;
   const title = () =>
     props.botName ? t("screen.titleFor", { name: props.botName }) : t("screen.title");
-  // Typing, pasting, and the key row all need a live, writable screen whose
-  // Space and Computer accept text.
-  const controllingText = () =>
-    state() === "live" && controlled() && !readOnly() && capabilities().text;
-  const showKeyboardButton = () => controllingText() && inputMode() === "touch";
+  // Holding a live, writable screen gives the reader the keyboard and mouse.
+  // The key row and desktop Keys popover work on every Computer, even one
+  // whose Space predates typed text; only paste needs the text capability.
+  const controlling = () => state() === "live" && controlled() && !readOnly();
+  const controllingText = () => controlling() && capabilities().text;
+  const showKeyboardButton = () => controlling() && inputMode() === "touch";
   const showKeys = () => showKeyboardButton() && keyboardOpen();
-  const showDesktopKeys = () => controllingText() && inputMode() === "mouse";
+  const showDesktopKeys = () => controlling() && inputMode() === "mouse";
   const touchActive = () => inputMode() === "touch";
   // A controlled phone, as opposed to a watched or read-only one.
-  const controllingTouch = () =>
-    inputMode() === "touch" && controlled() && !readOnly() && state() === "live";
+  const controllingTouch = () => inputMode() === "touch" && controlling();
   const showScrollToggle = () => controllingTouch() && touchMode() === "direct";
   const edgeScrollVisible = () => controllingTouch() && touchMode() === "direct";
-  const overlayActive = () =>
-    inputMode() === "touch" && controlled() && !readOnly() && state() === "live";
+  const overlayActive = () => inputMode() === "touch" && controlling();
   // The saved login entries this panel can offer to fill, and whether the
   // Space and the entry list allow the Vault button at all. A Chat page reads
   // Vault entries on demand, so an open Screen asks for the list itself; the
   // parent's entries stay authoritative once they arrive.
   const [fetchedVault, setFetchedVault] = createSignal<VaultEntry[]>([]);
   const allVaultEntries = createMemo(() => {
+    const parent = props.vaultEntries ?? [];
+    // The parent's loaded list is authoritative once it has entries: a
+    // deleted login disappears instead of lingering in the panel's own fetch.
+    if (parent.length > 0 || parentVaultAuthoritative) return parent;
     const byEntry = new Map<string, VaultEntry>();
     for (const entry of fetchedVault()) byEntry.set(entry.entry, entry);
-    for (const entry of props.vaultEntries ?? []) byEntry.set(entry.entry, entry);
+    for (const entry of parent) byEntry.set(entry.entry, entry);
     return [...byEntry.values()];
   });
   const fillEntries = createMemo(() => vaultFillEntries(allVaultEntries()));
@@ -577,6 +424,9 @@ export default function ScreenPanel(props: ScreenPanelProps) {
     workbenchAllowed() &&
     workbenchView() !== "screen" &&
     (workbenchView() === "processes" ? processesAvailable() : filesAvailable());
+  const runningProcesses = createMemo(
+    () => processItems().filter((item) => item.status === "running").length,
+  );
   const workbenchItems = createMemo((): WorkbenchTab[] => {
     const items: WorkbenchTab[] = [
       { value: "screen", label: t("screen.workbench.screen"), icon: "monitor" },
@@ -602,22 +452,19 @@ export default function ScreenPanel(props: ScreenPanelProps) {
     return computer;
   });
   const watchingIntent = createMemo(() => {
-    if (state() !== "live" || controlled() || readOnly()) return null;
+    if (state() !== "live" || controlled()) return null;
     const runs = props.activities?.length
       ? props.activities
       : props.activity
         ? [props.activity]
         : [];
-    return latestScreenIntent(runs, props.computer?.id ?? null);
+    return latestScreenIntent(runs, props.computer?.id ?? null, props.bot);
   });
   const visibleIntent = () => {
     const current = watchingIntent();
     if (!current || workbenchView() !== "screen") return null;
     return current;
   };
-  const modifierState = (keysym: number) =>
-    modifiers().find((modifier) => modifier.keysym === keysym);
-
   const stageTransform = () => {
     const current = view();
     return `translate3d(${Math.round(current.x)}px, ${Math.round(current.y)}px, 0) scale(${current.scale})`;
@@ -630,15 +477,14 @@ export default function ScreenPanel(props: ScreenPanelProps) {
     return `translate3d(${current.x + point.x * current.scale}px, ${current.y + point.y * current.scale}px, 0)`;
   };
 
-  // The legacy low ceiling of the 16:10 placeholder; the actual ratio is set
-  // inline once the display reports its own pixels.
+  // The inline card keeps the full card width; only the real display ratio is
+  // set inline, so no max-width squeezes the picture into a narrow strip with
+  // light side wings, and the dark viewport fills the card around it.
   const cardViewportStyle = () => {
     const size = display();
     if (!size || props.immersive || expanded()) return undefined;
-    const ratio = size.width / size.height;
     return {
       "aspect-ratio": `${size.width} / ${size.height}`,
-      "max-width": `calc(min(60vh, 540px) * ${ratio})`,
     };
   };
 
@@ -669,14 +515,40 @@ export default function ScreenPanel(props: ScreenPanelProps) {
   // it, which is what makes a controlled screen interactive and every picture
   // zoomable. The adapter sends nothing while this viewer does not hold the
   // screen, so a watched or read-only picture still pans and zooms locally.
-  function attach(element: HTMLElement) {
+  //
+  // A soft-network reconnect replaces the canvas inside the same host. Only the
+  // canvas side is rebuilt; the hidden text bridge survives so the reader's
+  // typing focus and IME state are never dropped mid-word.
+  function detachCanvas() {
     input?.detach();
     input = null;
     pointerMemory?.();
     pointerMemory = null;
-    destroyTextInput();
+    displayObserver?.disconnect();
+    displayObserver = null;
+    attachedCanvas = null;
+  }
+
+  // A controlled reader keeps focus on the hidden text bridge, so the canvas
+  // leaves the Tab order and never draws a focus ring; a watched canvas stays
+  // reachable for arrow-key panning.
+  function syncCanvasTabIndex() {
+    const canvas = attachedCanvas ?? host?.querySelector("canvas");
+    if (!canvas) return;
+    canvas.tabIndex = controlled() && !readOnly() ? -1 : 0;
+  }
+
+  function attachCanvas(element: HTMLElement) {
+    input?.detach();
+    input = null;
+    pointerMemory?.();
+    pointerMemory = null;
+    displayObserver?.disconnect();
+    displayObserver = null;
+    attachedCanvas = null;
     const canvas = element.querySelector("canvas");
     if (!canvas) return;
+    attachedCanvas = canvas;
     input = attachInput(canvas, sendEvent, {
       controlled,
       // The canvas holds the display's own pixels; its rendered size is what
@@ -696,6 +568,8 @@ export default function ScreenPanel(props: ScreenPanelProps) {
           panPicture(dx, dy, false);
         },
         toggleZoom: togglePicture,
+        zoomStep: stepZoom,
+        toggleFitHundred,
       },
       wheelX: () => capabilities().wheel_x,
       focusInput: () => textInput?.focus(),
@@ -703,7 +577,15 @@ export default function ScreenPanel(props: ScreenPanelProps) {
       // that gesture without detaching the adapter and losing the text bridge.
       touchMode: () => touchMode(),
       scrollMode: () => scrollMode() && touchMode() === "direct",
-      onCursor: (point) => setCursor(point),
+      onCursor: (point) => {
+        setCursor(point);
+        updateEdgePan(point);
+      },
+      onCursorMotion: (active) => {
+        cursorActive = active;
+        updateEdgePan();
+      },
+      cursorStart: () => cursorStartPoint(),
       onLongPress: (progress) => setLongPress(progress),
       onRipple: (spot) => showRipple(spot),
       onPanEnd: (velocity) => beginInertia(velocity),
@@ -713,6 +595,18 @@ export default function ScreenPanel(props: ScreenPanelProps) {
     const onFocusPointer = (event: Event) => rememberFocusPoint(canvas, event as PointerEvent);
     canvas.addEventListener("pointerdown", onFocusPointer);
     pointerMemory = () => canvas.removeEventListener("pointerdown", onFocusPointer);
+    syncCanvasTabIndex();
+    // Observe the canvas from its first empty frame: the frame buffer grows
+    // it when the desktop answers, and that growth is the picture's size.
+    if (typeof ResizeObserver !== "undefined") {
+      displayObserver = new ResizeObserver(() => readDisplay(element));
+      displayObserver.observe(canvas);
+    }
+    readDisplay(element);
+  }
+
+  function ensureTextInput(element: HTMLElement) {
+    if (textInput) return;
     // The hidden text field takes the desktop's typing. It lives on the panel
     // root rather than the transformed picture so focus and the soft keyboard
     // are not scaled with the view.
@@ -725,7 +619,7 @@ export default function ScreenPanel(props: ScreenPanelProps) {
       onModifiersChange: (next) => setModifiers(next),
       onError: (code) => {
         inputError = true;
-        setError(code === "clipboard" ? t("screen.pasteError") : t("screen.textUnsupported"));
+        setError(code === "clipboard" ? t("screen.pasteError") : t("screen.error.textUnsupported"));
       },
       onEscapeHatch: escapeKeyboard,
     });
@@ -733,14 +627,21 @@ export default function ScreenPanel(props: ScreenPanelProps) {
     // panel's visible controls; programmatic focus still works.
     root?.querySelector<HTMLElement>(".screen__ime-bridge")?.setAttribute("tabindex", "-1");
     setBridgeEpoch((epoch) => epoch + 1);
-    // Observe the canvas from its first empty frame: the frame buffer grows
-    // it when the desktop answers, and that growth is the picture's size.
-    if (typeof ResizeObserver !== "undefined") {
-      displayObserver?.disconnect();
-      displayObserver = new ResizeObserver(() => readDisplay(element));
-      displayObserver.observe(canvas);
-    }
-    readDisplay(element);
+  }
+
+  function attach(element: HTMLElement) {
+    attachCanvas(element);
+    ensureTextInput(element);
+  }
+
+  // The frame buffer may append a replacement canvas while the panel's state
+  // stays live (a weak-network reconnect). Reattach only when the canvas is a
+  // different element; an unchanged canvas is left alone.
+  function reattachCanvas(element: HTMLElement) {
+    const canvas = element.querySelector("canvas");
+    if (!canvas) return;
+    if (canvas !== attachedCanvas) attachCanvas(element);
+    else readDisplay(element);
   }
 
   // Every event the desktop receives goes through this wrapper. The input
@@ -818,10 +719,32 @@ export default function ScreenPanel(props: ScreenPanelProps) {
   }
 
   function clearTouchOverlays() {
+    cursorActive = false;
+    stopEdgePan();
     setCursor(null);
     setLongPress(null);
     clearRipple();
     resetEdgeScroll();
+  }
+
+  // The stage transition only exists for the 200ms a programmatic view change
+  // takes to settle; clearing it afterwards keeps a following gesture instant.
+  function setStageAnimation(animate: boolean) {
+    if (!animate) {
+      if (stageTimer !== null) {
+        clearTimeout(stageTimer);
+        stageTimer = null;
+      }
+      setStageAnimate(false);
+      return;
+    }
+    setStageAnimate(true);
+    if (typeof setTimeout !== "function") return;
+    if (stageTimer !== null) clearTimeout(stageTimer);
+    stageTimer = setTimeout(() => {
+      stageTimer = null;
+      setStageAnimate(false);
+    }, STAGE_ANIMATION_MS);
   }
 
   // Pans the picture as a release's inertia glides. The velocity and the
@@ -879,8 +802,10 @@ export default function ScreenPanel(props: ScreenPanelProps) {
   }
 
   // Trackpad edge auto-pan: while the virtual cursor sits in the outer band of
-  // the viewport and the picture is zoomed, the view follows it at a smooth
-  // speed until the cursor leaves the band or the picture reaches its clamp.
+  // the viewport and a single finger is actively moving it over a zoomed
+  // picture, the view follows it at a smooth speed. The loop starts only when
+  // a finger actually drives the cursor and stops the moment the finger lifts,
+  // the cursor leaves the band, or the picture reaches its clamp.
   function stopEdgePan() {
     if (edgePanFrame !== null && typeof cancelAnimationFrame === "function") {
       cancelAnimationFrame(edgePanFrame);
@@ -889,7 +814,7 @@ export default function ScreenPanel(props: ScreenPanelProps) {
     edgePanLast = 0;
   }
 
-  function edgePanWanted() {
+  function edgePanAllowed() {
     return (
       untrack(controlled) &&
       !untrack(readOnly) &&
@@ -900,8 +825,35 @@ export default function ScreenPanel(props: ScreenPanelProps) {
     );
   }
 
-  function startEdgePan() {
-    if (edgePanFrame !== null || !edgePanWanted()) return;
+  function cursorEdgeVelocity(pointOverride?: { x: number; y: number } | null) {
+    if (!edgePanAllowed() || !cursorActive) return { x: 0, y: 0 };
+    const point = pointOverride ?? untrack(cursor);
+    const room = untrack(frame);
+    if (!point || room.width <= 0 || room.height <= 0) return { x: 0, y: 0 };
+    const current = untrack(view);
+    return edgePanVelocity(
+      { x: current.x + point.x * current.scale, y: current.y + point.y * current.scale },
+      room,
+    );
+  }
+
+  function edgePanWanted(pointOverride?: { x: number; y: number } | null) {
+    if (!edgePanAllowed() || !cursorActive) return false;
+    const velocity = cursorEdgeVelocity(pointOverride);
+    return velocity.x !== 0 || velocity.y !== 0;
+  }
+
+  // Called whenever the cursor, its motion, the mode, or the view changes:
+  // start the follow loop only when there is a real edge push to follow, and
+  // stop it immediately when the push disappears. The callback passes its own
+  // point so a signal write not yet visible to the read does not look idle.
+  function updateEdgePan(pointOverride?: { x: number; y: number } | null) {
+    if (edgePanWanted(pointOverride)) startEdgePan(pointOverride);
+    else stopEdgePan();
+  }
+
+  function startEdgePan(pointOverride?: { x: number; y: number } | null) {
+    if (edgePanFrame !== null || !edgePanWanted(pointOverride)) return;
     if (typeof requestAnimationFrame !== "function") return;
     edgePanLast = 0;
     edgePanFrame = requestAnimationFrame(stepEdgePan);
@@ -912,23 +864,40 @@ export default function ScreenPanel(props: ScreenPanelProps) {
     if (!edgePanWanted()) return;
     const elapsed = edgePanLast === 0 ? 16.6667 : Math.min(now - edgePanLast, 50);
     edgePanLast = now;
-    const point = untrack(cursor);
-    const room = untrack(frame);
-    if (point && room.width > 0 && room.height > 0) {
-      const current = untrack(view);
-      // `edgePanVelocity` reports CSS pixels per second in the direction the
-      // cursor pushes; `panBy` translates the picture the opposite way, so
-      // the content under the cursor follows it.
-      const velocity = edgePanVelocity(
-        { x: current.x + point.x * current.scale, y: current.y + point.y * current.scale },
-        room,
-      );
-      if (velocity.x !== 0 || velocity.y !== 0) {
-        panPicture((-velocity.x * elapsed) / 1000, (-velocity.y * elapsed) / 1000, false);
+    // `edgePanVelocity` reports CSS pixels per second in the direction the
+    // cursor pushes; `panBy` translates the picture the opposite way, so the
+    // content under the cursor follows it.
+    const velocity = cursorEdgeVelocity();
+    if (velocity.x !== 0 || velocity.y !== 0) {
+      const before = untrack(view);
+      panPicture((-velocity.x * elapsed) / 1000, (-velocity.y * elapsed) / 1000, false);
+      const after = untrack(view);
+      // A clamped picture cannot move further; stop the loop until the finger
+      // moves the cursor again instead of spinning on the edge.
+      if (before.x === after.x && before.y === after.y && before.scale === after.scale) {
+        stopEdgePan();
+        return;
       }
     }
     if (!edgePanWanted()) return;
     edgePanFrame = requestAnimationFrame(stepEdgePan);
+  }
+
+  // Where a newly created virtual cursor starts: the centre of the visible part
+  // of the picture, so a zoomed picture opens with the pointer in view rather
+  // than at the centre of the whole canvas.
+  function cursorStartPoint(): { x: number; y: number } | null {
+    const size = display();
+    const room = frame();
+    if (!size || room.width <= 0 || room.height <= 0) return null;
+    const current = view();
+    if (!Number.isFinite(current.scale) || current.scale <= 0) return null;
+    const x = (room.width / 2 - current.x) / current.scale;
+    const y = (room.height / 2 - current.y) / current.scale;
+    return {
+      x: Math.min(Math.max(Math.round(x), 0), size.width - 1),
+      y: Math.min(Math.max(Math.round(y), 0), size.height - 1),
+    };
   }
 
   // The mode switch asks the model for a new gesture language; the closures it
@@ -952,6 +921,9 @@ export default function ScreenPanel(props: ScreenPanelProps) {
   }
 
   function rememberFocusPoint(canvas: HTMLCanvasElement, event: PointerEvent) {
+    // Trackpad gestures drive a virtual cursor, so the point the keyboard must
+    // keep visible is that cursor, not the finger's contact point.
+    if (untrack(touchMode) === "trackpad") return;
     if (canvas.width <= 0 || canvas.height <= 0) return;
     if (!Number.isFinite(event.clientX) || !Number.isFinite(event.clientY)) return;
     const rect = canvas.getBoundingClientRect();
@@ -964,23 +936,28 @@ export default function ScreenPanel(props: ScreenPanelProps) {
     };
   }
 
+  // The display point a soft keyboard must keep visible: the virtual cursor in
+  // trackpad mode, the last press in direct touch.
+  function keyboardFocusPoint(): { x: number; y: number } | null {
+    if (untrack(touchMode) === "trackpad") return untrack(cursor) ?? lastFocusPoint;
+    return lastFocusPoint;
+  }
+
   // A soft keyboard shrinks the frame. Bring the last pressed point into the
-  // upper band that stays visible above the keyboard, keeping the current
-  // scale and horizontal offset. The reveal is a programmatic transform, so
-  // it settles with the stage's transition.
+  // upper band that stays visible above the keyboard (two-fifths of the room),
+  // keeping the current scale and horizontal offset. The reveal is a
+  // programmatic transform, so it settles with the stage's transition, and it
+  // repeats while the keyboard's opening animation keeps shrinking the frame.
   function revealForKeyboard() {
     const size = display();
     const room = frame();
-    const point = lastFocusPoint;
+    const point = keyboardFocusPoint();
     if (!size || !point || room.width <= 0 || room.height <= 0) return;
     const current = view();
-    const visibleBottom = room.height * 0.65;
-    const screenY = current.y + point.y * current.scale;
-    if (screenY >= 0 && screenY <= visibleBottom) return;
-    const next = revealPoint(current, size, room, point, { top: 0, bottom: visibleBottom });
+    const next = revealPoint(current, size, room, point, { top: 0, bottom: room.height });
     if (next.x === current.x && next.y === current.y && next.scale === current.scale) return;
     autoRevealed = true;
-    setStageAnimate(true);
+    setStageAnimation(true);
     setFitMode(false);
     setManualView(next);
   }
@@ -998,21 +975,53 @@ export default function ScreenPanel(props: ScreenPanelProps) {
           };
           autoRevealed = false;
           userAdjustedView = false;
+          keyboardShrankViewport = false;
+          if (touchMode() === "trackpad" && cursor()) lastFocusPoint = cursor();
         }
         setKeyboardOpen(true);
         return;
       }
+      // Moving focus into the Vault picker blurs the hidden field without the
+      // soft keyboard actually closing. While the picker is open, keep the
+      // keyboard state and the locked view; closing the picker re-syncs both.
+      if (vaultOpen()) return;
       setKeyboardOpen(false);
+      keyboardShrankViewport = false;
       const baseline = keyboardBaseline;
       const restore = autoRevealed && !userAdjustedView && baseline !== null;
       keyboardBaseline = null;
       autoRevealed = false;
       if (restore && baseline) {
-        setStageAnimate(true);
+        setStageAnimation(true);
         setFitMode(baseline.fitMode);
         setManualView(baseline.manualView);
       }
       userAdjustedView = false;
+    });
+  }
+
+  // Android's back gesture can dismiss the system keyboard without ever
+  // blurring the hidden field. The visual viewport first shrinks with the
+  // keyboard and then grows back to its baseline height: that return is the
+  // signal to blur the bridge, close the extended key row, and put the view
+  // back where the keyboard interrupted it.
+  function handleVisualViewportResize() {
+    untrack(() => {
+      if (!keyboardOpen()) {
+        keyboardShrankViewport = false;
+        return;
+      }
+      const baseline = keyboardBaseline?.frameHeight ?? 0;
+      if (baseline <= 0) return;
+      const viewportHeight = window.visualViewport?.height ?? window.innerHeight;
+      if (viewportHeight < baseline - 120) {
+        keyboardShrankViewport = true;
+        return;
+      }
+      if (keyboardShrankViewport && viewportHeight >= baseline - 80) {
+        keyboardShrankViewport = false;
+        textInput?.blur();
+      }
     });
   }
 
@@ -1030,6 +1039,7 @@ export default function ScreenPanel(props: ScreenPanelProps) {
     keyboardBaseline = null;
     autoRevealed = false;
     userAdjustedView = false;
+    keyboardShrankViewport = false;
     lastModifierPress = null;
     setBridgeEpoch((epoch) => epoch + 1);
   }
@@ -1068,6 +1078,13 @@ export default function ScreenPanel(props: ScreenPanelProps) {
   function onPhysicalKeyDown(event: KeyboardEvent) {
     if (forwardedKeys.has(event) || event.defaultPrevented) return;
     if (event.isComposing || event.keyCode === 229) return;
+    // Ctrl+Alt+Esc released focus to the panel's own controls; the Escape that
+    // leaves full screen must reach that surface instead of being captured
+    // straight back into the bridge.
+    if (escapedToChrome) {
+      escapedToChrome = false;
+      if (event.key === "Escape") return;
+    }
     if (vaultOpen() || keysOpen()) return;
     // A focused control with its own arrow-key meaning keeps it (the edge
     // scroll strip).
@@ -1077,7 +1094,7 @@ export default function ScreenPanel(props: ScreenPanelProps) {
     const field = bridgeElement();
     if (!field || !textInput || document.activeElement === field) return;
     if (isEditable(document.activeElement) || isEditable(event.target)) return;
-    const modified = event.ctrlKey || event.altKey || event.shiftKey || event.metaKey;
+    const modified = event.ctrlKey || event.altKey || event.metaKey || modifiers().length > 0;
     const plain = keysymFor(event.key, { unicode: false });
     const unicode = keysymFor(event.key);
     if (plain === null && !(unicode !== null && modified)) return;
@@ -1098,17 +1115,12 @@ export default function ScreenPanel(props: ScreenPanelProps) {
     event.stopPropagation();
   }
 
-  // Panel buttons that should not steal focus from the hidden field.
-  function keepKeyFocus(event: Event) {
-    event.preventDefault();
-  }
-
   // Return typing focus after a panel action, unless the reader is on a phone
   // with the keyboard closed: there a stray focus would open the soft keyboard.
   function refocusInput() {
     if (!controlled() || readOnly()) return;
     if (inputMode() === "touch" && !keyboardOpen()) return;
-    textInput?.focus();
+    textInput?.focus({ openKeyboard: inputMode() === "touch" });
   }
 
   function pasteToScreen(refocus = true) {
@@ -1139,6 +1151,7 @@ export default function ScreenPanel(props: ScreenPanelProps) {
 
   function escapeKeyboard() {
     textInput?.blur();
+    escapedToChrome = true;
     (props.immersive ? backButton : closeButton)?.focus({ preventScroll: true });
   }
 
@@ -1155,27 +1168,41 @@ export default function ScreenPanel(props: ScreenPanelProps) {
     setKeysOpen(false);
     vaultTrigger =
       trigger ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
-    vaultKeyboardWasOpen = untrack(keyboardOpen);
     setVaultOpen(true);
   }
 
-  function restoreVaultFocus() {
-    const live = untrack(() => controlled() && !readOnly() && state() === "live");
-    if (live && (inputMode() === "mouse" || vaultKeyboardWasOpen)) {
-      textInput?.focus();
-      return;
-    }
-    if (vaultTrigger?.isConnected) {
-      vaultTrigger.focus({ preventScroll: true });
-      return;
-    }
-    root?.querySelector<HTMLElement>("[data-vault-trigger]")?.focus({ preventScroll: true });
-  }
-
-  function closeVaultPicker() {
+  // Closing the picker returns typing focus on a desktop; on a phone only a
+  // real click (a picked field or the trigger) asks for the keyboard back, not
+  // a prevented outside press or Escape. The panel then reads the real active
+  // element to sync its keyboard state instead of assuming the keyboard is up.
+  function closeVaultPicker(via: "pointer" | "key" | "panel" | "pick" | "trigger" = "panel") {
+    if (via === "pointer") armClickSwallow();
     if (!untrack(vaultOpen)) return;
+    const wasKeyboard = untrack(keyboardOpen);
     setVaultOpen(false);
-    untrack(restoreVaultFocus);
+    untrack(() => {
+      const live = controlled() && !readOnly() && state() === "live";
+      const click = via === "pick" || via === "trigger";
+      if (live && inputMode() === "mouse") {
+        textInput?.focus();
+      } else if (live && click) {
+        textInput?.focus({ openKeyboard: true });
+      }
+      const field = bridgeElement();
+      const focused = field !== null && document.activeElement === field;
+      setKeyboardOpen(focused);
+      if (focused) return;
+      // The keyboard is genuinely closed now: roll the frozen view back and
+      // keep the trigger reachable.
+      if (wasKeyboard) {
+        handleKeyboardChange(false);
+      }
+      if (vaultTrigger?.isConnected) {
+        vaultTrigger.focus({ preventScroll: true });
+        return;
+      }
+      root?.querySelector<HTMLElement>("[data-vault-trigger]")?.focus({ preventScroll: true });
+    });
   }
 
   // Picks a field: only the entry's name and the field's key are sent to the
@@ -1185,7 +1212,7 @@ export default function ScreenPanel(props: ScreenPanelProps) {
     clearInputError();
     input?.flush();
     screen?.vaultFill(entry.name, field.key);
-    closeVaultPicker();
+    closeVaultPicker("pick");
   }
 
   function openDesktopKeys() {
@@ -1194,7 +1221,8 @@ export default function ScreenPanel(props: ScreenPanelProps) {
     setKeysOpen(true);
   }
 
-  function closeDesktopKeys() {
+  function closeDesktopKeys(via: "pointer" | "key" | "panel" = "panel") {
+    if (via === "pointer") armClickSwallow();
     if (!untrack(keysOpen)) return;
     setKeysOpen(false);
     untrack(() => {
@@ -1273,6 +1301,20 @@ export default function ScreenPanel(props: ScreenPanelProps) {
     });
   }
 
+  // When the workbench returns to the picture on its own (its selected tab
+  // lost its content), focus goes to the workbench trigger while it remains,
+  // or the canvas, instead of dropping onto document.body.
+  function restoreWorkbenchFocus() {
+    if (typeof queueMicrotask !== "function") return;
+    queueMicrotask(() => {
+      if (workbenchTrigger?.isConnected) {
+        workbenchTrigger.focus({ preventScroll: true });
+        return;
+      }
+      host?.querySelector<HTMLCanvasElement>("canvas")?.focus({ preventScroll: true });
+    });
+  }
+
   function toggleWorkbench() {
     if (untrack(workbenchOpen)) {
       closeWorkbench(true);
@@ -1292,13 +1334,19 @@ export default function ScreenPanel(props: ScreenPanelProps) {
   }
 
   // The direct-touch right-edge strip: vertical drags turn into wheel turns
-  // with a 40px accumulator, so a slow drag still moves the remote page.
+  // with a 40px accumulator, so a slow drag still moves the remote page. A
+  // tap shorter than the touch slop is forwarded as a left click at the display
+  // point it covers, so the strip never steals a click at the right edge.
   function edgeScrollDown(event: PointerEvent) {
     if (edgeScrollPointer !== null) return;
     event.preventDefault();
     edgeScrollPointer = event.pointerId;
     edgeScrollTarget = event.currentTarget instanceof HTMLElement ? event.currentTarget : null;
     edgeScrollLastY = event.clientY;
+    edgeScrollStartX = event.clientX;
+    edgeScrollStartY = event.clientY;
+    edgeScrollMoved = false;
+    edgeScrollDirection = 0;
     edgeScrollAccum = 0;
     const target = event.currentTarget;
     if (target instanceof HTMLElement && typeof target.setPointerCapture === "function") {
@@ -1313,8 +1361,21 @@ export default function ScreenPanel(props: ScreenPanelProps) {
   function edgeScrollMove(event: PointerEvent) {
     if (edgeScrollPointer !== event.pointerId) return;
     event.preventDefault();
+    if (
+      !edgeScrollMoved &&
+      Math.hypot(event.clientX - edgeScrollStartX, event.clientY - edgeScrollStartY) >= TOUCH_SLOP
+    ) {
+      edgeScrollMoved = true;
+    }
     const dy = event.clientY - edgeScrollLastY;
     edgeScrollLastY = event.clientY;
+    if (dy !== 0) {
+      const direction = Math.sign(dy);
+      // Reversing the drag starts a fresh accumulator instead of letting the
+      // old direction's residual cancel the first turns of the new one.
+      if (edgeScrollDirection !== 0 && direction !== edgeScrollDirection) edgeScrollAccum = 0;
+      edgeScrollDirection = direction;
+    }
     // Natural scrolling: a finger moving up scrolls the remote page down.
     edgeScrollAccum -= dy;
     const steps = Math.trunc(edgeScrollAccum / WHEEL_STEP);
@@ -1324,9 +1385,17 @@ export default function ScreenPanel(props: ScreenPanelProps) {
 
   function edgeScrollEnd(event: PointerEvent) {
     if (edgeScrollPointer !== event.pointerId) return;
+    const wasTap =
+      event.type === "pointerup" &&
+      !edgeScrollMoved &&
+      Math.hypot(event.clientX - edgeScrollStartX, event.clientY - edgeScrollStartY) < TOUCH_SLOP;
     edgeScrollPointer = null;
     edgeScrollTarget = null;
     edgeScrollLastY = 0;
+    edgeScrollStartX = 0;
+    edgeScrollStartY = 0;
+    edgeScrollMoved = false;
+    edgeScrollDirection = 0;
     edgeScrollAccum = 0;
     const target = event.currentTarget;
     if (target instanceof HTMLElement && typeof target.releasePointerCapture === "function") {
@@ -1336,6 +1405,28 @@ export default function ScreenPanel(props: ScreenPanelProps) {
         // Capture already ended.
       }
     }
+    if (wasTap) forwardEdgeTap(event.clientX, event.clientY);
+  }
+
+  // Maps a client point on the edge strip through the current local transform
+  // to the display pixel it covers and sends a remote left click there.
+  function forwardEdgeTap(clientX: number, clientY: number) {
+    const room = viewport;
+    const size = display();
+    if (!room || !size) return;
+    const current = untrack(view);
+    if (!Number.isFinite(current.scale) || current.scale <= 0) return;
+    const rect = room.getBoundingClientRect();
+    const x = Math.round((clientX - rect.left - current.x) / current.scale);
+    const y = Math.round((clientY - rect.top - current.y) / current.scale);
+    const point = {
+      x: Math.min(Math.max(x, 0), size.width - 1),
+      y: Math.min(Math.max(y, 0), size.height - 1),
+    };
+    input?.flush();
+    sendEvent({ kind: "pointer", ...point });
+    sendEvent({ kind: "button", button: 1, pressed: true });
+    sendEvent({ kind: "button", button: 1, pressed: false });
   }
 
   // The strip is hidden by a mode switch, a lost connection, or closing the
@@ -1347,6 +1438,10 @@ export default function ScreenPanel(props: ScreenPanelProps) {
     edgeScrollPointer = null;
     edgeScrollTarget = null;
     edgeScrollLastY = 0;
+    edgeScrollStartX = 0;
+    edgeScrollStartY = 0;
+    edgeScrollMoved = false;
+    edgeScrollDirection = 0;
     edgeScrollAccum = 0;
     if (pointer !== null && target && typeof target.releasePointerCapture === "function") {
       try {
@@ -1396,7 +1491,7 @@ export default function ScreenPanel(props: ScreenPanelProps) {
     if (!display()) return;
     stopInertia();
     userAdjustedView = true;
-    setStageAnimate(animate);
+    setStageAnimation(animate);
     setFitMode(true);
     setManualView(null);
   }
@@ -1412,7 +1507,7 @@ export default function ScreenPanel(props: ScreenPanelProps) {
     if (rect.width <= 0 || rect.height <= 0) return;
     stopInertia();
     userAdjustedView = true;
-    setStageAnimate(animate);
+    setStageAnimation(animate);
     const next = zoomAt(view(), clampScale(view().scale * factor, scaleToFit()), size, frame(), {
       x: clientX - rect.left,
       y: clientY - rect.top,
@@ -1424,9 +1519,13 @@ export default function ScreenPanel(props: ScreenPanelProps) {
   function panPicture(dx: number, dy: number, animate = false) {
     const size = display();
     if (!size) return;
+    const before = view();
+    const next = panBy(before, size, frame(), dx, dy);
+    // A clamped pan changes nothing: do not mark the view as user-adjusted
+    // (which would cancel the keyboard reveal) or shake the transient rings.
+    if (next.x === before.x && next.y === before.y && next.scale === before.scale) return;
     userAdjustedView = true;
-    setStageAnimate(animate);
-    const next = panBy(view(), size, frame(), dx, dy);
+    setStageAnimation(animate);
     setManualView(next);
     if (!isFitted(next, size, frame())) setFitMode(false);
   }
@@ -1447,7 +1546,7 @@ export default function ScreenPanel(props: ScreenPanelProps) {
     if (!size) return;
     stopInertia();
     userAdjustedView = true;
-    setStageAnimate(true);
+    setStageAnimation(true);
     const next = zoomAt(view(), steppedScale(view(), size, frame(), direction), size, frame(), {
       x: frame().width / 2,
       y: frame().height / 2,
@@ -1467,7 +1566,7 @@ export default function ScreenPanel(props: ScreenPanelProps) {
       return;
     }
     userAdjustedView = true;
-    setStageAnimate(true);
+    setStageAnimation(true);
     const next = zoomAt(view(), actualSizeScale(scaleToFit()), size, frame(), {
       x: frame().width / 2,
       y: frame().height / 2,
@@ -1497,10 +1596,7 @@ export default function ScreenPanel(props: ScreenPanelProps) {
   // rely on.
   function closeScreen() {
     untrack(() => {
-      input?.detach();
-      input = null;
-      pointerMemory?.();
-      pointerMemory = null;
+      detachCanvas();
     });
     destroyTextInput();
     stopWatchingDisplay();
@@ -1514,7 +1610,12 @@ export default function ScreenPanel(props: ScreenPanelProps) {
     setKeysOpen(false);
     setWorkbenchView("screen");
     processRefresh = null;
-    setStageAnimate(false);
+    setStageAnimation(false);
+    cursorActive = false;
+    escapedToChrome = false;
+    keyboardShrankViewport = false;
+    stageTimer = null;
+    stopClickSwallow();
     lastFocusPoint = null;
     if (holdsScreen) screen?.release();
     holdsScreen = false;
@@ -1528,11 +1629,58 @@ export default function ScreenPanel(props: ScreenPanelProps) {
     props.onClose();
   }
 
+  function stopClickSwallow() {
+    if (swallowClick !== null) {
+      window.removeEventListener("click", swallowClick, true);
+      swallowClick = null;
+    }
+    if (swallowTimer !== null) {
+      clearTimeout(swallowTimer);
+      swallowTimer = null;
+    }
+  }
+
+  function armClickSwallow() {
+    stopClickSwallow();
+    const swallow = (click: Event) => {
+      click.preventDefault();
+      click.stopPropagation();
+      if (swallowClick === swallow) {
+        swallowClick = null;
+        window.removeEventListener("click", swallow, true);
+      }
+    };
+    swallowClick = swallow;
+    window.addEventListener("click", swallow, true);
+    if (typeof setTimeout === "function") {
+      swallowTimer = setTimeout(() => {
+        swallowTimer = null;
+        if (swallowClick === swallow) {
+          swallowClick = null;
+          window.removeEventListener("click", swallow, true);
+        }
+      }, 0);
+    }
+  }
+
   // The panel's connection ends with the panel, whatever closed it.
   onCleanup(closeScreen);
   onCleanup(() => {
     vaultPanelAlive = false;
   });
+
+  // The parent's loaded Vault list supersedes the panel's own on-demand read:
+  // once it has entries, a deletion there must remove the login from the
+  // picker instead of leaving the earlier fetch in place forever.
+  createEffect(
+    () => props.vaultEntries ?? [],
+    (parent) => {
+      if (parent.length > 0) {
+        parentVaultAuthoritative = true;
+        if (untrack(() => fetchedVault().length) > 0) setFetchedVault([]);
+      }
+    },
+  );
 
   // The Vault button appears only once there is a login to fill. A Chat page
   // that has not read the Vault yet reports no entries, so read them when the
@@ -1540,6 +1688,7 @@ export default function ScreenPanel(props: ScreenPanelProps) {
   const vaultFetchKey = createMemo(() => {
     if (
       vaultFetchStarted ||
+      parentVaultAuthoritative ||
       vaultFillEntries(props.vaultEntries).length > 0 ||
       props.commands === undefined ||
       readOnly() ||
@@ -1612,10 +1761,19 @@ export default function ScreenPanel(props: ScreenPanelProps) {
             stopInertia();
             stopEdgePan();
             setWorkbenchView("screen");
-            setStageAnimate(false);
+            setStageAnimation(false);
             input?.flush();
+          } else {
+            // A weak-network reconnect can replace the frame buffer's canvas
+            // while the state stays live; rebind the input adapter to it.
+            reattachCanvas(element);
+            syncCanvasTabIndex();
           }
           readDisplay(element);
+        },
+        onViewerReady: () => {
+          reattachCanvas(element);
+          syncCanvasTabIndex();
         },
         onControl: (next) => {
           holdsScreen = next;
@@ -1640,7 +1798,7 @@ export default function ScreenPanel(props: ScreenPanelProps) {
             clearTouchOverlays();
             stopInertia();
             stopEdgePan();
-            setStageAnimate(false);
+            setStageAnimation(false);
           }
           // The adapter releases what the old control state held and ends a
           // cursor or touch gesture the new state cannot keep.
@@ -1709,6 +1867,15 @@ export default function ScreenPanel(props: ScreenPanelProps) {
     });
   });
 
+  // The canvas leaves the Tab order while the reader holds the screen, and
+  // returns to it while watching so arrow-key panning stays reachable.
+  createEffect(
+    () => [controlled(), readOnly()] as const,
+    () => {
+      untrack(syncCanvasTabIndex);
+    },
+  );
+
   // A soft keyboard shrinks the frame. Keep the point the reader last pressed
   // inside the band that stays visible; a desktop resize does not do this.
   createEffect(keyboardFrameKey, () => {
@@ -1719,7 +1886,9 @@ export default function ScreenPanel(props: ScreenPanelProps) {
     const baseline = keyboardBaseline.frameHeight;
     if (baseline <= 0 || baseline - room.height <= 120) return;
     untrack(() => {
-      if (autoRevealed || userAdjustedView) return;
+      // The keyboard's opening animation can shrink the frame several times;
+      // reveal again until the reader moves the picture themselves.
+      if (userAdjustedView) return;
       revealForKeyboard();
     });
   });
@@ -1752,6 +1921,7 @@ export default function ScreenPanel(props: ScreenPanelProps) {
         clearRipple();
         clearIntentRing();
         setLongPress(null);
+        updateEdgePan();
       });
     },
   );
@@ -1769,11 +1939,19 @@ export default function ScreenPanel(props: ScreenPanelProps) {
       ] as const,
     ([view, allowed, processes, files]) => {
       if (!allowed) {
-        if (view !== "screen") setWorkbenchView("screen");
+        if (view !== "screen") {
+          setWorkbenchView("screen");
+          untrack(restoreWorkbenchFocus);
+        }
         return;
       }
-      if (view === "processes" && !processes) setWorkbenchView("screen");
-      else if (view === "files" && !files) setWorkbenchView("screen");
+      if (view === "processes" && !processes) {
+        setWorkbenchView("screen");
+        untrack(restoreWorkbenchFocus);
+      } else if (view === "files" && !files) {
+        setWorkbenchView("screen");
+        untrack(restoreWorkbenchFocus);
+      }
     },
   );
 
@@ -1821,21 +1999,15 @@ export default function ScreenPanel(props: ScreenPanelProps) {
   );
 
   // The edge auto-pan runs only while a controlled trackpad cursor can pan a
-  // zoomed picture; fitting stops it like a mode switch does.
+  // zoomed picture and a finger is pushing it; leaving that state stops it.
   createEffect(
-    () =>
-      controlled() &&
-      !readOnly() &&
-      state() === "live" &&
-      inputMode() === "touch" &&
-      touchMode() === "trackpad" &&
-      canPan(),
+    () => edgePanAllowed(),
     (active) => {
       if (!active) {
         stopEdgePan();
         return;
       }
-      startEdgePan();
+      updateEdgePan();
     },
   );
 
@@ -1845,7 +2017,7 @@ export default function ScreenPanel(props: ScreenPanelProps) {
   createEffect(
     () => vaultAvailable(),
     (available) => {
-      if (!available) untrack(closeVaultPicker);
+      if (!available) untrack(() => closeVaultPicker("panel"));
     },
   );
 
@@ -1856,60 +2028,50 @@ export default function ScreenPanel(props: ScreenPanelProps) {
     },
   );
 
-  // The desktop Keys popover holds its own focus and dismisses on Escape or a
-  // press elsewhere; it never lets a key fall through to the desktop.
-  createEffect(
-    () => keysOpen(),
-    (open) => {
-      if (!open) return;
-      const pop = () => root?.querySelector<HTMLElement>(".screen__keys-pop");
-      const buttons = () => [...(pop()?.querySelectorAll<HTMLButtonElement>("button") ?? [])];
-      buttons()[0]?.focus({ preventScroll: true });
-      const onPointerDown = (event: PointerEvent) => {
-        const target = event.target;
-        if (!(target instanceof Element)) return;
-        if (pop()?.contains(target) === true) return;
-        if (target.closest("[data-keys-trigger]") !== null) return;
-        event.preventDefault();
-        event.stopPropagation();
-        closeDesktopKeys();
-      };
-      const onKeyDown = (event: KeyboardEvent) => {
-        if (event.key === "Escape") {
-          event.preventDefault();
-          event.stopPropagation();
-          closeDesktopKeys();
-          return;
-        }
-        if (event.key !== "Tab") return;
-        const list = buttons();
-        const first = list[0];
-        const last = list[list.length - 1];
-        if (!first || !last) return;
-        const active = document.activeElement;
-        const inside = pop()?.contains(active) === true;
-        if (event.shiftKey && (active === first || !inside)) {
-          event.preventDefault();
-          last.focus();
-        } else if (!event.shiftKey && (active === last || !inside)) {
-          event.preventDefault();
-          first.focus();
-        }
-      };
-      window.addEventListener("pointerdown", onPointerDown, true);
-      window.addEventListener("keydown", onKeyDown, true);
-      return () => {
-        window.removeEventListener("pointerdown", onPointerDown, true);
-        window.removeEventListener("keydown", onKeyDown, true);
-      };
-    },
-  );
-
   // A soft keyboard in landscape reopens the chrome so the key row is usable.
   createEffect(
     () => keyboardOpen() && landscape(),
     (reopen) => {
       if (reopen) setChromeCollapsed(false);
+    },
+  );
+
+  // Entering landscape gives the picture almost the whole viewport; a visible
+  // error or an open popover is the only reason to keep the chrome expanded.
+  createEffect(
+    () => ({
+      landscape: landscape(),
+      error: error(),
+      vault: vaultOpen(),
+      keys: keysOpen(),
+    }),
+    (state) => {
+      if (state.landscape && (state.error !== null || state.vault || state.keys)) {
+        setChromeCollapsed(false);
+      }
+    },
+  );
+
+  // Expanding the card moves the keyboard inside the full-screen surface: the
+  // close control while watching, the hidden typing field while holding the
+  // screen, so a keystroke never stays behind in the Chat's composer.
+  createEffect(
+    () => expanded(),
+    (open) => {
+      if (!open) return;
+      untrack(() => {
+        if (
+          state() === "live" &&
+          controlled() &&
+          !readOnly() &&
+          (inputMode() === "mouse" || keyboardOpen())
+        ) {
+          textInput?.focus();
+          return;
+        }
+        const target = closeButton ?? host?.querySelector<HTMLCanvasElement>("canvas") ?? null;
+        target?.focus?.({ preventScroll: true });
+      });
     },
   );
 
@@ -1983,8 +2145,16 @@ export default function ScreenPanel(props: ScreenPanelProps) {
       const query = window.matchMedia(LANDSCAPE_QUERY);
       landscapeQuery = query;
       syncLandscape = () => {
+        const wasLandscape = landscape();
         setLandscape(query.matches);
-        if (!query.matches) setChromeCollapsed(false);
+        if (!query.matches) {
+          setChromeCollapsed(false);
+          return;
+        }
+        if (!wasLandscape) {
+          const expand = untrack(() => error() !== null || vaultOpen() || keysOpen());
+          setChromeCollapsed(!expand);
+        }
       };
       syncLandscape();
       query.addEventListener?.("change", syncLandscape);
@@ -1999,11 +2169,14 @@ export default function ScreenPanel(props: ScreenPanelProps) {
     } else {
       window.addEventListener("resize", measureFrame);
     }
+    const visualViewport = window.visualViewport ?? null;
+    visualViewport?.addEventListener("resize", handleVisualViewportResize);
 
     return () => {
       frameObserver?.disconnect();
       frameObserver = null;
       window.removeEventListener("resize", measureFrame);
+      visualViewport?.removeEventListener("resize", handleVisualViewportResize);
       if (landscapeQuery && syncLandscape) {
         landscapeQuery.removeEventListener?.("change", syncLandscape);
       }
@@ -2030,479 +2203,43 @@ export default function ScreenPanel(props: ScreenPanelProps) {
     return t(`screen.note.${state()}`);
   };
 
-  function modifierKey(keysym: number, label: () => string, refocus = true) {
-    return (
-      <button
-        class={
-          modifierState(keysym)?.locked === true
-            ? "screen__key screen__key--on screen__key--locked"
-            : modifierState(keysym) !== undefined
-              ? "screen__key screen__key--on"
-              : "screen__key"
-        }
-        type="button"
-        aria-label={label()}
-        aria-pressed={modifierState(keysym) !== undefined ? "true" : "false"}
-        title={t("screen.key.lockHint")}
-        onPointerDown={keepKeyFocus}
-        onMouseDown={keepKeyFocus}
-        onClick={(event) => pressModifier(keysym, event, refocus)}
-        onDblClick={() => {
-          lastModifierPress = null;
-          textInput?.lockModifier(keysym);
-          if (refocus) refocusInput();
-        }}
-      >
-        {label()}
-      </button>
-    );
-  }
-
-  // The extended key buttons: the phone's accessory row and the desktop Keys
-  // popover share them. The accessory row adds the way back to the picture;
-  // the popover refocuses the bridge only once it closes.
-  function keyButtons(accessory: boolean, includeVault: boolean) {
-    const refocus = accessory;
-    return (
-      <>
-        <button
-          class="screen__key"
-          type="button"
-          aria-label={t("screen.key.escape")}
-          title={t("screen.key.escape")}
-          onPointerDown={keepKeyFocus}
-          onMouseDown={keepKeyFocus}
-          onClick={() => tapKey(ESCAPE_KEY, refocus)}
-        >
-          {t("screen.key.escape")}
-        </button>
-        <button
-          class="screen__key"
-          type="button"
-          aria-label={t("screen.key.tab")}
-          title={t("screen.key.tab")}
-          onPointerDown={keepKeyFocus}
-          onMouseDown={keepKeyFocus}
-          onClick={() => tapKey(TAB_KEY, refocus)}
-        >
-          {t("screen.key.tab")}
-        </button>
-        {modifierKey(CTRL_KEY, () => t("screen.key.ctrl"), refocus)}
-        {modifierKey(ALT_KEY, () => t("screen.key.alt"), refocus)}
-        <Show when={capabilities().os === "macos"}>
-          {modifierKey(CMD_KEY, () => t("screen.key.cmd"), refocus)}
-        </Show>
-        <button
-          class="screen__key"
-          type="button"
-          aria-label={t("screen.key.left")}
-          title={t("screen.key.left")}
-          onPointerDown={keepKeyFocus}
-          onMouseDown={keepKeyFocus}
-          onClick={() => tapKey(LEFT_KEY, refocus)}
-        >
-          ←
-        </button>
-        <button
-          class="screen__key"
-          type="button"
-          aria-label={t("screen.key.up")}
-          title={t("screen.key.up")}
-          onPointerDown={keepKeyFocus}
-          onMouseDown={keepKeyFocus}
-          onClick={() => tapKey(UP_KEY, refocus)}
-        >
-          ↑
-        </button>
-        <button
-          class="screen__key"
-          type="button"
-          aria-label={t("screen.key.down")}
-          title={t("screen.key.down")}
-          onPointerDown={keepKeyFocus}
-          onMouseDown={keepKeyFocus}
-          onClick={() => tapKey(DOWN_KEY, refocus)}
-        >
-          ↓
-        </button>
-        <button
-          class="screen__key"
-          type="button"
-          aria-label={t("screen.key.right")}
-          title={t("screen.key.right")}
-          onPointerDown={keepKeyFocus}
-          onMouseDown={keepKeyFocus}
-          onClick={() => tapKey(RIGHT_KEY, refocus)}
-        >
-          →
-        </button>
-        <button
-          class="screen__key screen__key--paste"
-          type="button"
-          aria-label={t("screen.paste")}
-          title={t("screen.paste")}
-          onClick={() => pasteToScreen(refocus)}
-          onPointerDown={keepKeyFocus}
-          onMouseDown={keepKeyFocus}
-        >
-          {t("screen.paste")}
-        </button>
-        <Show when={includeVault && vaultAvailable()}>
-          <button
-            class="screen__key screen__vault-key"
-            type="button"
-            data-vault-trigger
-            aria-label={t("screen.vault")}
-            title={t("screen.vault")}
-            onClick={(event) => {
-              if (vaultOpen()) closeVaultPicker();
-              else openVaultPicker(event.currentTarget);
-            }}
-            onPointerDown={keepKeyFocus}
-            onMouseDown={keepKeyFocus}
-          >
-            <Icon name="key" size="sm" />
-            <span>{t("screen.vault")}</span>
-          </button>
-        </Show>
-        <Show when={accessory}>
-          <button
-            class="screen__key screen__key--hide"
-            type="button"
-            aria-label={t("screen.hideKeyboard")}
-            title={t("screen.hideKeyboard")}
-            onClick={hideKeyboard}
-            onPointerDown={keepKeyFocus}
-            onMouseDown={keepKeyFocus}
-          >
-            {t("screen.hideKeyboard")}
-          </button>
-        </Show>
-      </>
-    );
-  }
-
-  function zoomOutButton() {
-    return (
-      <button
-        class="screen__tool"
-        type="button"
-        onClick={() => {
-          stepZoom(-1);
-          refocusInput();
-        }}
-        disabled={atFit()}
-        aria-label={t("screen.zoomOut")}
-        title={t("screen.zoomOut")}
-        onPointerDown={keepKeyFocus}
-        onMouseDown={keepKeyFocus}
-      >
-        <Icon name="minus" size="sm" />
-      </button>
-    );
-  }
-
-  function zoomInButton() {
-    return (
-      <button
-        class="screen__tool"
-        type="button"
-        onClick={() => {
-          stepZoom(1);
-          refocusInput();
-        }}
-        disabled={atCeiling()}
-        aria-label={t("screen.zoomIn")}
-        title={t("screen.zoomIn")}
-        onPointerDown={keepKeyFocus}
-        onMouseDown={keepKeyFocus}
-      >
-        <Icon name="plus" size="sm" />
-      </button>
-    );
-  }
-
-  // The zoom capsule: Fit toggles to 1:1; any other zoom returns to Fit, so
-  // the same control resets a picture the reader zoomed by gesture.
-  function fitButton() {
-    const label = () =>
-      atFit()
-        ? t("screen.zoom100Aria")
-        : atHundred()
-          ? t("screen.fitAria")
-          : t("screen.zoomAria", { percent: zoomPercent(view().scale) });
-    return (
-      <button
-        class={atFit() ? "screen__fit screen__fit--on" : "screen__fit"}
-        type="button"
-        onClick={() => {
-          toggleFitHundred();
-          refocusInput();
-        }}
-        aria-label={label()}
-        aria-pressed={atFit() ? "true" : "false"}
-        title={atFit() ? t("screen.zoom100Aria") : t("screen.fitAria")}
-        onPointerDown={keepKeyFocus}
-        onMouseDown={keepKeyFocus}
-      >
-        {atFit() ? t("screen.fit") : `${zoomPercent(view().scale)}%`}
-      </button>
-    );
-  }
-
-  function pasteButton() {
-    return (
-      <button
-        class="screen__tool screen__paste"
-        type="button"
-        onClick={() => pasteToScreen()}
-        aria-label={t("screen.paste")}
-        title={t("screen.paste")}
-        onPointerDown={keepKeyFocus}
-        onMouseDown={keepKeyFocus}
-      >
-        <Icon name="copy" size="sm" />
-      </button>
-    );
-  }
-
-  function vaultButton() {
-    return (
-      <button
-        class="screen__tool screen__vault-btn"
-        type="button"
-        data-vault-trigger
-        onClick={(event) => {
-          if (vaultOpen()) closeVaultPicker();
-          else openVaultPicker(event.currentTarget);
-        }}
-        aria-label={t("screen.vault")}
-        title={t("screen.vault")}
-        aria-haspopup="dialog"
-        aria-expanded={vaultOpen() ? "true" : "false"}
-        onPointerDown={keepKeyFocus}
-        onMouseDown={keepKeyFocus}
-      >
-        <Icon name="key" size="sm" />
-      </button>
-    );
-  }
-
-  function keyboardButton() {
-    return (
-      <button
-        class="screen__tool screen__keyboard"
-        type="button"
-        onClick={() => textInput?.focus()}
-        aria-label={t("screen.keyboard")}
-        title={t("screen.keyboard")}
-        onPointerDown={keepKeyFocus}
-        onMouseDown={keepKeyFocus}
-      >
-        <Icon name="keyboard" size="sm" />
-      </button>
-    );
-  }
-
-  function scrollButton() {
-    return (
-      <button
-        class={
-          scrollMode()
-            ? "screen__tool screen__scroll screen__scroll--on"
-            : "screen__tool screen__scroll"
-        }
-        type="button"
-        onClick={toggleScrollMode}
-        aria-label={t("screen.scrollMode")}
-        title={t("screen.scrollMode")}
-        aria-pressed={scrollMode() ? "true" : "false"}
-        onPointerDown={keepKeyFocus}
-        onMouseDown={keepKeyFocus}
-      >
-        <Icon name="scroll" size="sm" />
-      </button>
-    );
-  }
-
-  function modeSwitch() {
-    return (
-      <fieldset class="screen__mode" aria-label={t("screen.touch.mode")}>
-        <button
-          class={
-            touchMode() === "direct" ? "screen__mode-btn screen__mode-btn--on" : "screen__mode-btn"
-          }
-          type="button"
-          aria-label={t("screen.touch.direct")}
-          title={t("screen.touch.direct")}
-          aria-pressed={touchMode() === "direct" ? "true" : "false"}
-          onClick={() => selectTouchMode("direct")}
-          onPointerDown={keepKeyFocus}
-          onMouseDown={keepKeyFocus}
-        >
-          <Icon name="pointer" size="sm" />
-        </button>
-        <button
-          class={
-            touchMode() === "trackpad"
-              ? "screen__mode-btn screen__mode-btn--on"
-              : "screen__mode-btn"
-          }
-          type="button"
-          aria-label={t("screen.touch.trackpad")}
-          title={t("screen.touch.trackpad")}
-          aria-pressed={touchMode() === "trackpad" ? "true" : "false"}
-          onClick={() => selectTouchMode("trackpad")}
-          onPointerDown={keepKeyFocus}
-          onMouseDown={keepKeyFocus}
-        >
-          <Icon name="trackpad" size="sm" />
-        </button>
-      </fieldset>
-    );
-  }
-
-  function expandButton() {
-    return (
-      <button
-        class="screen__tool"
-        type="button"
-        onClick={() => {
-          setExpanded(!expanded());
-          refocusInput();
-        }}
-        aria-label={expanded() ? t("screen.collapse") : t("screen.expand")}
-        title={expanded() ? t("screen.collapse") : t("screen.expand")}
-        onPointerDown={keepKeyFocus}
-        onMouseDown={keepKeyFocus}
-      >
-        <Icon name={expanded() ? "collapse" : "expand"} size="sm" />
-      </button>
-    );
-  }
-
   return (
     // biome-ignore lint/a11y/useAriaPropsSupportedByRole: a room and an expanded card are dialogs; the inline card is a region.
     <section
       ref={root}
-      class={`screen${props.immersive ? " screen--room" : ""}${expanded() ? " screen--expanded" : ""}${landscape() ? " screen--compact" : ""}${landscape() && chromeCollapsed() ? " screen--chrome-collapsed" : ""}`}
+      class={`screen${props.immersive ? " screen--room" : ""}${expanded() ? " screen--expanded" : ""}${landscape() && chromeCollapsed() ? " screen--chrome-collapsed" : ""}`}
       role={props.immersive || expanded() ? "dialog" : undefined}
       aria-modal={props.immersive || expanded() ? "true" : undefined}
       aria-label={t("screen.aria")}
     >
-      <header class="screen__head">
-        <Show when={props.immersive}>
-          <button
-            class="icon-btn page__back screen__back"
-            type="button"
-            ref={backButton}
-            onClick={dismiss}
-            aria-label={t("screen.back")}
-            title={t("screen.back")}
-          >
-            <Icon name="chevron-left" size="sm" />
-          </button>
-        </Show>
-        <h2 class="screen__title" title={title()}>
-          {title()}
-        </h2>
-        <StatePill
-          class="screen__state"
-          state={state() === "live" ? "connected" : state() === "failed" ? "failed" : "idle"}
-          label={t(`screen.state.${state()}`)}
-        />
-        <span class="screen__spacer" />
-        <Show when={state() === "live"}>
-          <span
-            class={
-              !readOnly() && controlled()
-                ? "screen__control screen__control--you"
-                : "screen__control"
-            }
-            role="status"
-            title={!readOnly() && controlled() ? t("screen.control.youHint") : undefined}
-          >
-            {readOnly()
-              ? t("screen.control.readOnly")
-              : controlled()
-                ? t("screen.control.you")
-                : t("screen.control.watch")}
-          </span>
-          <Show
-            when={readOnly()}
-            fallback={
-              <Show
-                when={controlled()}
-                fallback={
-                  <button
-                    class="btn btn--primary screen__action"
-                    type="button"
-                    disabled={claiming()}
-                    onClick={claim}
-                  >
-                    {claiming() ? t("screen.claiming") : t("screen.takeControl")}
-                  </button>
-                }
-              >
-                <button
-                  class="btn btn--quiet screen__action"
-                  type="button"
-                  disabled={releasing()}
-                  onClick={giveBack}
-                >
-                  {releasing() ? t("screen.releasing") : t("screen.done")}
-                </button>
-              </Show>
-            }
-          >
-            <button class="btn btn--quiet screen__action" type="button" onClick={dismiss}>
-              {t("screen.done")}
-            </button>
-          </Show>
-        </Show>
-        <Show when={hasWorkbench()}>
-          <button
-            class={
-              workbenchOpen()
-                ? "icon-btn screen__workbench-toggle screen__workbench-toggle--on"
-                : "icon-btn screen__workbench-toggle"
-            }
-            type="button"
-            ref={workbenchTrigger}
-            aria-label={workbenchOpen() ? t("screen.workbench.close") : t("screen.workbench.open")}
-            title={workbenchOpen() ? t("screen.workbench.close") : t("screen.workbench.open")}
-            aria-expanded={workbenchOpen() ? "true" : "false"}
-            aria-controls={workbenchId}
-            onClick={toggleWorkbench}
-          >
-            <Icon name="columns" size="sm" />
-          </button>
-        </Show>
-        <Show when={landscape()}>
-          <button
-            class="icon-btn screen__chrome-toggle"
-            type="button"
-            aria-label={t("screen.chrome.hide")}
-            title={t("screen.chrome.hide")}
-            aria-expanded="true"
-            onClick={collapseChrome}
-          >
-            <Icon name="chevron-up" size="sm" />
-          </button>
-        </Show>
-        <Show when={!props.immersive}>
-          <button
-            class="icon-btn screen__close"
-            type="button"
-            ref={closeButton}
-            onClick={dismiss}
-            aria-label={t("screen.close")}
-            title={t("screen.close")}
-          >
-            <Icon name="x" size="sm" />
-          </button>
-        </Show>
-      </header>
+      <ScreenHeader
+        immersive={props.immersive === true}
+        title={title()}
+        state={state()}
+        readOnly={readOnly()}
+        controlled={controlled()}
+        claiming={claiming()}
+        releasing={releasing()}
+        hasWorkbench={hasWorkbench()}
+        workbenchOpen={workbenchOpen()}
+        workbenchId={workbenchId}
+        landscape={landscape()}
+        runningProcesses={runningProcesses()}
+        onDismiss={dismiss}
+        onClaim={claim}
+        onGiveBack={giveBack}
+        onToggleWorkbench={toggleWorkbench}
+        onCollapseChrome={collapseChrome}
+        setBackButton={(element) => {
+          backButton = element;
+        }}
+        setCloseButton={(element) => {
+          closeButton = element;
+        }}
+        setWorkbenchTrigger={(element) => {
+          workbenchTrigger = element;
+        }}
+      />
       <div class={viewportClass()} ref={viewport} style={cardViewportStyle()}>
         <div
           class={stageAnimate() ? "screen__stage screen__stage--animate" : "screen__stage"}
@@ -2517,131 +2254,38 @@ export default function ScreenPanel(props: ScreenPanelProps) {
             }}
           />
         </div>
-        <Show when={overlayActive()}>
-          <Show when={touchMode() === "trackpad" ? cursor() : null}>
-            {(point) => (
-              <svg
-                class="screen__cursor"
-                viewBox="0 0 24 24"
-                aria-hidden="true"
-                style={{ transform: `${overlayPoint(point())} translate(-4px, -3px)` }}
-              >
-                <path
-                  d="M5.8 3.8 19 12.6l-5.9 1.1-3 5.9Z"
-                  fill="#ffffff"
-                  stroke="#000000"
-                  stroke-width="1.5"
-                  stroke-linejoin="round"
-                />
-              </svg>
-            )}
-          </Show>
-          <Show when={ripple()}>
-            {(spot) => (
-              <span
-                class="screen__ripple"
-                aria-hidden="true"
-                style={{ transform: overlayPoint(spot()) }}
-              >
-                <span
-                  class={
-                    spot().kind === "right"
-                      ? "screen__ripple-ring screen__ripple-ring--right"
-                      : "screen__ripple-ring"
-                  }
-                />
-              </span>
-            )}
-          </Show>
-          <Show when={longPress()}>
-            {(press) => (
-              <span
-                class="screen__longpress"
-                aria-hidden="true"
-                style={{ transform: overlayPoint(press()) }}
-              >
-                <svg viewBox="0 0 44 44" aria-hidden="true">
-                  <circle class="screen__longpress-track" cx="22" cy="22" r={LONG_PRESS_RADIUS} />
-                  <circle
-                    class="screen__longpress-bar"
-                    cx="22"
-                    cy="22"
-                    r={LONG_PRESS_RADIUS}
-                    stroke-dasharray={`${LONG_PRESS_CIRCUMFERENCE}`}
-                    stroke-dashoffset={`${LONG_PRESS_CIRCUMFERENCE * (1 - Math.min(Math.max(press().progress, 0), 1))}`}
-                  />
-                </svg>
-              </span>
-            )}
-          </Show>
-        </Show>
-        <Show when={edgeScrollVisible()}>
-          <button
-            class="screen__edge-scroll"
-            type="button"
-            aria-label={t("screen.edgeScroll")}
-            title={t("screen.edgeScroll")}
-            onPointerDown={edgeScrollDown}
-            onPointerMove={edgeScrollMove}
-            onPointerUp={edgeScrollEnd}
-            onPointerCancel={edgeScrollEnd}
-            onKeyDown={edgeScrollKeyDown}
-          />
-        </Show>
-        <Show when={visibleIntent()}>
-          {(intent) => (
-            <div class="screen__intent" role="status">
-              {intentLabel(intent().kind)}
-            </div>
-          )}
-        </Show>
-        <Show when={intentRing()}>
-          {(spot) => (
-            <span
-              class="screen__intent-spot"
-              aria-hidden="true"
-              style={{ transform: overlayPoint(spot()) }}
-            >
-              <span class="screen__intent-ring" />
-            </span>
-          )}
-        </Show>
+        <ScreenOverlays
+          overlayActive={overlayActive()}
+          touchMode={touchMode()}
+          cursor={cursor()}
+          ripple={ripple()}
+          longPress={longPress()}
+          edgeScrollVisible={edgeScrollVisible()}
+          intent={visibleIntent()}
+          intentRing={intentRing()}
+          takeoverNotice={takeoverNotice()}
+          mobileTakeover={inputMode() === "touch"}
+          landscapeCollapsed={landscape() && chromeCollapsed()}
+          overlayPoint={overlayPoint}
+          onEdgeScrollDown={edgeScrollDown}
+          onEdgeScrollMove={edgeScrollMove}
+          onEdgeScrollEnd={edgeScrollEnd}
+          onEdgeScrollKeyDown={edgeScrollKeyDown}
+          onExpandChrome={expandChrome}
+        />
         <Show when={workbenchOpen()}>
-          <section
-            class="screen__workbench"
+          <ScreenWorkbench
             id={workbenchId}
-            aria-label={t("screen.workbench.title")}
-          >
-            <div class="screen__workbench-head">
-              <SegmentedControl<WorkbenchView>
-                class="screen__workbench-tabs"
-                label={t("screen.workbench.title")}
-                value={workbenchView()}
-                items={workbenchItems()}
-                onChange={selectWorkbenchView}
-              />
-            </div>
-            <div class="screen__workbench-body">
-              <Show
-                when={
-                  workbenchView() === "processes" && processesAvailable()
-                    ? props.commands
-                    : undefined
-                }
-              >
-                {(commands) => (
-                  <BackgroundProcessSection
-                    items={processItems()}
-                    commands={commands()}
-                    onChanged={refreshProcesses}
-                  />
-                )}
-              </Show>
-              <Show when={workbenchView() === "files" && filesAvailable()}>
-                <ComputerFiles files={props.files} />
-              </Show>
-            </div>
-          </section>
+            view={workbenchView()}
+            items={workbenchItems()}
+            commands={props.commands}
+            processItems={processItems()}
+            files={props.files}
+            processesAvailable={processesAvailable()}
+            filesAvailable={filesAvailable()}
+            onSelect={selectWorkbenchView}
+            onRefreshProcesses={refreshProcesses}
+          />
         </Show>
         <Show when={state() !== "live"}>
           <div class="screen__overlay">
@@ -2662,23 +2306,6 @@ export default function ScreenPanel(props: ScreenPanelProps) {
             </p>
           </div>
         </Show>
-        <Show when={takeoverNotice()}>
-          <div class="screen__takeover" role="status">
-            {t("screen.takeoverNotice")}
-          </div>
-        </Show>
-        <Show when={landscape() && chromeCollapsed()}>
-          <button
-            class="screen__handle"
-            type="button"
-            aria-label={t("screen.chrome.show")}
-            title={t("screen.chrome.show")}
-            aria-expanded="false"
-            onClick={expandChrome}
-          >
-            <Icon name="chevron-left" size="sm" />
-          </button>
-        </Show>
       </div>
       <Show when={state() === "live" && error()}>
         <p class="screen__note screen__note--error" role="alert">
@@ -2687,97 +2314,65 @@ export default function ScreenPanel(props: ScreenPanelProps) {
         </p>
       </Show>
       <Show when={state() === "live" && !workbenchOpen()}>
-        <div class="screen__chrome">
-          <Show
-            when={showKeys()}
-            fallback={
-              <footer class={touchActive() ? "screen__foot screen__foot--touch" : "screen__foot"}>
-                <Show
-                  when={touchActive()}
-                  fallback={
-                    <div class="screen__tools" role="toolbar" aria-label={t("screen.tools")}>
-                      <Show when={controllingText()}>
-                        {pasteButton()}
-                        <button
-                          class="screen__tool screen__keys-btn"
-                          type="button"
-                          data-keys-trigger
-                          aria-label={t("screen.keys.show")}
-                          title={t("screen.keys.show")}
-                          aria-haspopup="dialog"
-                          aria-expanded={keysOpen() ? "true" : "false"}
-                          onClick={() => {
-                            if (keysOpen()) closeDesktopKeys();
-                            else openDesktopKeys();
-                          }}
-                          onPointerDown={keepKeyFocus}
-                          onMouseDown={keepKeyFocus}
-                        >
-                          <Icon name="keyboard" size="sm" />
-                        </button>
-                      </Show>
-                      <Show when={vaultAvailable()}>{vaultButton()}</Show>
-                      <span class="screen__spacer" />
-                      {zoomOutButton()}
-                      {fitButton()}
-                      {zoomInButton()}
-                      <Show when={!props.immersive}>{expandButton()}</Show>
-                    </div>
-                  }
-                >
-                  <Show
-                    when={controllingTouch()}
-                    fallback={
-                      <div
-                        class="screen__tools screen__tools--touch screen__tools--center"
-                        role="toolbar"
-                        aria-label={t("screen.tools")}
-                      >
-                        {zoomOutButton()}
-                        {fitButton()}
-                        {zoomInButton()}
-                      </div>
-                    }
-                  >
-                    <div
-                      class="screen__tools screen__tools--touch"
-                      role="toolbar"
-                      aria-label={t("screen.tools")}
-                    >
-                      {modeSwitch()}
-                      <Show when={showScrollToggle()}>{scrollButton()}</Show>
-                      <Show when={showKeyboardButton()}>{keyboardButton()}</Show>
-                      <Show when={controllingText()}>{pasteButton()}</Show>
-                      <Show when={vaultAvailable()}>{vaultButton()}</Show>
-                      <span class="screen__spacer" />
-                      {fitButton()}
-                    </div>
-                  </Show>
-                </Show>
-              </footer>
-            }
-          >
-            <div class="screen__keys" role="toolbar" aria-label={t("screen.keys")}>
-              {keyButtons(true, true)}
-            </div>
-          </Show>
-          <Show when={vaultOpen()}>
-            <ScreenVaultPicker
-              entries={fillEntries()}
-              onPick={pickVault}
-              onClose={closeVaultPicker}
-              isTrigger={(target) => target.closest("[data-vault-trigger]") !== null}
-            />
-          </Show>
-          <Show when={keysOpen()}>
-            <div class="screen__pop screen__keys-pop" role="dialog" aria-label={t("screen.keys")}>
-              <p class="screen__pop-title">{t("screen.keys.show")}</p>
-              <div class="screen__keypad" role="toolbar" aria-label={t("screen.keys")}>
-                {keyButtons(false, false)}
-              </div>
-            </div>
-          </Show>
-        </div>
+        <ScreenDock
+          immersive={props.immersive === true}
+          expanded={expanded()}
+          touchActive={touchActive()}
+          showKeys={showKeys()}
+          controlling={controlling()}
+          controllingText={controllingText()}
+          controllingTouch={controllingTouch()}
+          showKeyboardButton={showKeyboardButton()}
+          vaultAvailable={vaultAvailable()}
+          vaultOpen={vaultOpen()}
+          keysOpen={keysOpen()}
+          capabilities={capabilities()}
+          modifiers={modifiers()}
+          touchMode={touchMode()}
+          scrollMode={scrollMode()}
+          showScrollToggle={showScrollToggle()}
+          atFit={atFit()}
+          atHundred={atHundred()}
+          atCeiling={atCeiling()}
+          zoomPercent={zoomPercent(view().scale)}
+          vaultEntries={fillEntries()}
+          onZoomOut={() => {
+            stepZoom(-1);
+            refocusInput();
+          }}
+          onZoomIn={() => {
+            stepZoom(1);
+            refocusInput();
+          }}
+          onToggleFitHundred={() => {
+            toggleFitHundred();
+            refocusInput();
+          }}
+          onKeysToggle={() => {
+            if (keysOpen()) closeDesktopKeys("panel");
+            else openDesktopKeys();
+          }}
+          onKeysClose={(via) => closeDesktopKeys(via)}
+          onPaste={pasteToScreen}
+          onVaultButton={(trigger) => {
+            if (vaultOpen()) closeVaultPicker("trigger");
+            else openVaultPicker(trigger);
+          }}
+          onVaultPick={pickVault}
+          onVaultClose={closeVaultPicker}
+          onKeyboard={() => textInput?.focus({ openKeyboard: true })}
+          onToggleScroll={toggleScrollMode}
+          onSelectTouchMode={selectTouchMode}
+          onExpand={() => setExpanded(!expanded())}
+          onHideKeyboard={hideKeyboard}
+          onTapKey={tapKey}
+          onPressModifier={pressModifier}
+          onLockModifier={(keysym, refocus) => {
+            lastModifierPress = null;
+            textInput?.lockModifier(keysym);
+            if (refocus) refocusInput();
+          }}
+        />
       </Show>
       <Show when={processFilter()}>
         {(computer) => (

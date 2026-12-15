@@ -43,8 +43,11 @@ export interface TextInputOptions {
 }
 
 export interface TextInput {
-  // Focuses the hidden field so a physical or soft keyboard can type.
-  focus(): void;
+  // Focuses the hidden field so a physical keyboard can type. `openKeyboard`
+  // asks for the mobile soft keyboard explicitly (the keyboard button); a
+  // silent focus reports nothing, so a mouse click or a forwarded physical
+  // key does not pop the soft keyboard and its extended key row.
+  focus(options?: { openKeyboard?: boolean }): void;
   // Blurs the field and releases everything the bridge pressed.
   blur(): void;
   // Enables typing only while the viewer holds a live, writable screen.
@@ -68,6 +71,11 @@ const DEFAULT_LABEL = "Type on the remote screen";
 const ENTER_KEYSYM = 0xff0d;
 const BACKSPACE_KEYSYM = 0xff08;
 const DELETE_KEYSYM = 0xffff;
+// Safari can send an Enter keydown right after a composition ends to confirm
+// it; that Enter belongs to the input method, not the desktop.
+const COMPOSITION_ENTER_GUARD_MS = 50;
+// Input types a composition's commit can produce.
+const COMPOSITION_INPUT_TYPES = new Set(["insertCompositionText", "insertFromComposition"]);
 
 // Modifier keysyms shift, control, and alt produce, including the right-hand
 // variants. A physical modifier is held by its own keydown/keyup; it does not
@@ -75,6 +83,19 @@ const DELETE_KEYSYM = 0xffff;
 const MODIFIER_KEYSYMS = new Set([
   0xffe1, 0xffe2, 0xffe3, 0xffe4, 0xffe7, 0xffe8, 0xffe9, 0xffea, 0xffeb, 0xffec,
 ]);
+// Meta and Super keysyms: macOS swallows the keyups of ordinary keys pressed
+// while Meta is held, so lifting Meta releases them here.
+const META_KEYSYMS = new Set([0xffe7, 0xffe8, 0xffeb, 0xffec]);
+
+function nowMs(): number {
+  return typeof performance !== "undefined" && typeof performance.now === "function"
+    ? performance.now()
+    : Date.now();
+}
+
+function keyIdOf(event: KeyboardEvent): string {
+  return event.code !== "" ? event.code : `key:${event.key}`;
+}
 
 function stripAnchor(value: string): string {
   return value.replaceAll(ANCHOR, "");
@@ -117,12 +138,22 @@ export function attachTextInput(host: HTMLElement, options: TextInputOptions): T
   let resetting = false;
   // A keydown already turned an input into a Key event; the beforeinput or
   // input event that may follow the same native event must not send it twice.
+  // The guard is cleared by the paired input event or by the next macrotask;
+  // a microtask would clear it before the browser's default action runs.
   let keyConsumed = false;
-  let keyGuard = 0;
+  let keyGuardTimer: ReturnType<typeof setTimeout> | null = null;
   // The input event that follows a composition's commit repeats the text the
-  // commit already sent.
+  // commit already sent. It is consumed once or cleared by the next macrotask.
   let ignoreInput = false;
-  let ignoreGuard = 0;
+  let ignoreGuardTimer: ReturnType<typeof setTimeout> | null = null;
+  // When the last composition ended, so Safari's confirming Enter is ignored
+  // for a moment afterward.
+  let compositionEndedAt: number | null = null;
+  let compositionEnterGuard = false;
+  let compositionEnterTimer: ReturnType<typeof setTimeout> | null = null;
+  // The focus() call in progress asked for the soft keyboard or only for the
+  // hidden field; the focus event reads it and clears it.
+  let pendingFocusKeyboard: boolean | null = null;
   let keyboardOpen = false;
   // The physical keys this bridge pressed, by the browser's own key code, with
   // the keysym its keydown sent. A keyup sends exactly that keysym.
@@ -146,29 +177,56 @@ export function attachTextInput(host: HTMLElement, options: TextInputOptions): T
   }
 
   function clearKeyConsumed() {
-    keyGuard += 1;
     keyConsumed = false;
+    if (keyGuardTimer !== null) {
+      clearTimeout(keyGuardTimer);
+      keyGuardTimer = null;
+    }
   }
 
   function holdKeyConsumed() {
     keyConsumed = true;
-    const token = ++keyGuard;
-    queueMicrotask(() => {
-      if (keyGuard === token) keyConsumed = false;
-    });
+    if (keyGuardTimer !== null) clearTimeout(keyGuardTimer);
+    keyGuardTimer = setTimeout(() => {
+      keyGuardTimer = null;
+      keyConsumed = false;
+    }, 0);
   }
 
   function clearIgnoreInput() {
-    ignoreGuard += 1;
     ignoreInput = false;
+    if (ignoreGuardTimer !== null) {
+      clearTimeout(ignoreGuardTimer);
+      ignoreGuardTimer = null;
+    }
+  }
+
+  function clearCompositionEnterGuard() {
+    compositionEndedAt = null;
+    compositionEnterGuard = false;
+    if (compositionEnterTimer !== null) {
+      clearTimeout(compositionEnterTimer);
+      compositionEnterTimer = null;
+    }
+  }
+
+  function holdCompositionEnterGuard() {
+    compositionEndedAt = nowMs();
+    compositionEnterGuard = true;
+    if (compositionEnterTimer !== null) clearTimeout(compositionEnterTimer);
+    compositionEnterTimer = setTimeout(() => {
+      compositionEnterTimer = null;
+      compositionEnterGuard = false;
+    }, COMPOSITION_ENTER_GUARD_MS);
   }
 
   function holdIgnoreInput() {
     ignoreInput = true;
-    const token = ++ignoreGuard;
-    queueMicrotask(() => {
-      if (ignoreGuard === token) ignoreInput = false;
-    });
+    if (ignoreGuardTimer !== null) clearTimeout(ignoreGuardTimer);
+    ignoreGuardTimer = setTimeout(() => {
+      ignoreGuardTimer = null;
+      ignoreInput = false;
+    }, 0);
   }
 
   function setKeyboardOpen(open: boolean) {
@@ -246,25 +304,60 @@ export function attachTextInput(host: HTMLElement, options: TextInputOptions): T
     releaseOneShot();
   }
 
+  // Returns the fixed keysym of a single-character typed text when the toolbar
+  // holds a sticky modifier, so Ctrl/Alt with a soft keyboard's character
+  // becomes a real chord (Ctrl+C, Ctrl+A, Ctrl+V, Alt+Tab). A paste and a
+  // multi-character input method commit keep the text path.
+  function stickyComboKeysym(text: string): number | null {
+    if (sticky.size === 0) return null;
+    const characters = Array.from(text);
+    if (characters.length !== 1) return null;
+    return keysymFor(characters[0] ?? "", { unicode: false });
+  }
+
+  // Sends typed text, as a sticky-modifier chord when the text is one fixed
+  // key and the source allows it, otherwise as text. `allowCombo` is false for
+  // paste and replacement, where a modifier must never turn the text into a
+  // shortcut.
+  function sendTypedText(text: string, report: boolean, allowCombo: boolean): boolean {
+    const combo = allowCombo ? stickyComboKeysym(text) : null;
+    if (combo !== null) {
+      tapKey(combo);
+      return true;
+    }
+    return sendText(text, report);
+  }
+
   // The explicit paste shortcut is a local action. The physical Ctrl/Cmd and
   // Shift keydowns were already sent to the desktop, so they go back up before
   // the clipboard text is read and injected, then back down for as long as the
   // keys stay held. Their keyups still release them afterwards.
-  function releasePhysicalModifiers(): { code: string; keysym: number }[] {
-    const released: { code: string; keysym: number }[] = [];
-    for (const [code, keysym] of keys.entries()) {
+  function releasePhysicalModifiers(): { id: string; keysym: number }[] {
+    const released: { id: string; keysym: number }[] = [];
+    for (const [id, keysym] of keys.entries()) {
       if (MODIFIER_KEYSYMS.has(keysym)) {
         sendKeyEvent(keysym, false);
-        released.push({ code, keysym });
+        released.push({ id, keysym });
       }
     }
     return released;
   }
 
-  function restorePhysicalModifiers(released: { code: string; keysym: number }[]) {
+  // Releases every held non-modifier key and forgets it. A macOS Meta keyup
+  // can arrive without the ordinary keys' keyups, which would otherwise leave
+  // them repeating on the desktop until another keyup arrived.
+  function releaseHeldKeys() {
+    const held = [...keys.entries()].filter(([, keysym]) => !MODIFIER_KEYSYMS.has(keysym));
+    for (const [id, keysym] of held) {
+      keys.delete(id);
+      sendKeyEvent(keysym, false);
+    }
+  }
+
+  function restorePhysicalModifiers(released: { id: string; keysym: number }[]) {
     if (!active()) return;
-    for (const { code, keysym } of released) {
-      if (keys.get(code) === keysym) sendKeyEvent(keysym, true);
+    for (const { id, keysym } of released) {
+      if (keys.get(id) === keysym) sendKeyEvent(keysym, true);
     }
   }
 
@@ -279,6 +372,8 @@ export function attachTextInput(host: HTMLElement, options: TextInputOptions): T
     keys.clear();
     sticky.clear();
     composing = false;
+    clearCompositionEnterGuard();
+    pendingFocusKeyboard = null;
     clearKeyConsumed();
     clearIgnoreInput();
     resetAnchor();
@@ -297,6 +392,7 @@ export function attachTextInput(host: HTMLElement, options: TextInputOptions): T
 
   function onCompositionEnd(event: CompositionEvent) {
     composing = false;
+    holdCompositionEnterGuard();
     if (!active()) {
       resetAnchor();
       return;
@@ -305,7 +401,7 @@ export function attachTextInput(host: HTMLElement, options: TextInputOptions): T
     const text = stripAnchor(raw);
     resetAnchor();
     holdIgnoreInput();
-    if (text !== "") sendText(text, false);
+    if (text !== "") sendTypedText(text, true, true);
   }
 
   function onKeyDown(event: KeyboardEvent) {
@@ -315,7 +411,21 @@ export function attachTextInput(host: HTMLElement, options: TextInputOptions): T
     if (composing || event.isComposing || event.keyCode === 229 || event.key === "Unidentified") {
       return;
     }
+    // Safari sends Enter after compositionend to confirm the composition; it
+    // must not also become a desktop Enter.
+    if (
+      event.key === "Enter" &&
+      compositionEnterGuard &&
+      compositionEndedAt !== null &&
+      nowMs() - compositionEndedAt <= COMPOSITION_ENTER_GUARD_MS
+    ) {
+      clearCompositionEnterGuard();
+      event.preventDefault();
+      resetAnchor();
+      return;
+    }
     clearKeyConsumed();
+    clearIgnoreInput();
     // An explicit local paste and the local way out are the two shortcuts the
     // panel owns; neither is a key the desktop should see.
     if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === "v") {
@@ -334,19 +444,22 @@ export function attachTextInput(host: HTMLElement, options: TextInputOptions): T
     let keysym = keysymFor(event.key, { unicode: false });
     if (keysym === null) {
       const unicode = keysymFor(event.key);
-      const modified =
-        event.ctrlKey || event.altKey || event.metaKey || event.shiftKey || sticky.size > 0;
+      // Shift alone is a character, not a shortcut: Shift+punctuation and
+      // Shift+accented letters travel as text so the desktop's own layout and
+      // input method see the character, not a key chord.
+      const modified = event.ctrlKey || event.altKey || event.metaKey || sticky.size > 0;
       if (unicode !== null && modified) keysym = unicode;
     }
     if (keysym === null) return;
     event.preventDefault();
     holdKeyConsumed();
-    if (keys.has(event.code)) {
+    const id = keyIdOf(event);
+    if ((event.repeat && !keys.has(id)) || keys.has(id)) {
       // Auto-repeat belongs to the desktop, which already has the key down.
       resetAnchor();
       return;
     }
-    keys.set(event.code, keysym);
+    keys.set(id, keysym);
     sendKeyEvent(keysym, true);
     if (!MODIFIER_KEYSYMS.has(keysym)) releaseOneShot();
     resetAnchor();
@@ -354,26 +467,43 @@ export function attachTextInput(host: HTMLElement, options: TextInputOptions): T
 
   function onKeyUp(event: KeyboardEvent) {
     if (!active()) return;
-    const keysym = keys.get(event.code);
+    const id = keyIdOf(event);
+    const keysym = keys.get(id);
     if (keysym === undefined) return;
-    keys.delete(event.code);
+    keys.delete(id);
     // The key is no longer waiting for its own beforeinput; anything the
     // browser reports after the release is a new input.
     clearKeyConsumed();
     event.preventDefault();
     sendKeyEvent(keysym, false);
+    if (META_KEYSYMS.has(keysym)) releaseHeldKeys();
     resetAnchor();
   }
 
   function onBeforeInput(event: InputEvent) {
     if (!active()) return;
     if (composing || event.isComposing || resetting) return;
-    if (keyConsumed || ignoreInput) {
+    const type = event.inputType;
+    if (keyConsumed) {
+      // The key's own beforeinput: the keydown already sent it, and the
+      // paired input event is consumed by the same guard.
       event.preventDefault();
       resetAnchor();
       return;
     }
-    const type = event.inputType;
+    if (ignoreInput) {
+      if (typeof type === "string" && COMPOSITION_INPUT_TYPES.has(type)) {
+        event.preventDefault();
+        resetAnchor();
+        return;
+      }
+      // A fresh input cycle; the stale commit guard must not swallow it.
+      clearIgnoreInput();
+    }
+    // A non-cancelable beforeinput or a replacement cannot be stopped, so the
+    // input event that follows the same edit is consumed instead of sending
+    // the text twice.
+    const completesCycle = !event.cancelable || type === "insertReplacementText";
     switch (type) {
       case "insertText":
       case "insertReplacementText":
@@ -383,7 +513,11 @@ export function attachTextInput(host: HTMLElement, options: TextInputOptions): T
         const raw = typeof event.data === "string" ? event.data : textarea.value;
         const text = stripAnchor(raw);
         resetAnchor();
-        if (text !== "") sendText(text, true);
+        if (text !== "") {
+          if (type === "insertText") sendTypedText(text, true, true);
+          else sendText(text, true);
+        }
+        if (completesCycle) holdIgnoreInput();
         return;
       }
       case "insertLineBreak":
@@ -391,16 +525,19 @@ export function attachTextInput(host: HTMLElement, options: TextInputOptions): T
         event.preventDefault();
         resetAnchor();
         tapKey(ENTER_KEYSYM);
+        if (completesCycle) holdIgnoreInput();
         return;
       case "deleteContentBackward":
         event.preventDefault();
         resetAnchor();
         tapKey(BACKSPACE_KEYSYM);
+        if (completesCycle) holdIgnoreInput();
         return;
       case "deleteContentForward":
         event.preventDefault();
         resetAnchor();
         tapKey(DELETE_KEYSYM);
+        if (completesCycle) holdIgnoreInput();
         return;
       default:
         break;
@@ -411,6 +548,7 @@ export function attachTextInput(host: HTMLElement, options: TextInputOptions): T
       event.preventDefault();
       resetAnchor();
       tapKey(type.includes("Forward") ? DELETE_KEYSYM : BACKSPACE_KEYSYM);
+      if (completesCycle) holdIgnoreInput();
       return;
     }
     resetAnchor();
@@ -429,10 +567,17 @@ export function attachTextInput(host: HTMLElement, options: TextInputOptions): T
       resetAnchor();
       return;
     }
-    const text = stripAnchor(textarea.value);
+    const raw = textarea.value;
+    const text = stripAnchor(raw);
     resetAnchor();
-    if (text === "") return;
-    sendText(text, true);
+    if (text !== "") {
+      sendTypedText(text, true, true);
+      return;
+    }
+    // A phone Backspace on an otherwise empty field deletes the zero-width
+    // sentinel and fires an input event without a beforeinput. The sentinel
+    // disappearing is that Backspace, not an empty edit.
+    if (!raw.includes(ANCHOR)) tapKey(BACKSPACE_KEYSYM);
   }
 
   function onPaste(event: ClipboardEvent) {
@@ -451,11 +596,15 @@ export function attachTextInput(host: HTMLElement, options: TextInputOptions): T
   function onFocus() {
     if (!enabled || destroyed) return;
     resetAnchor();
+    const requested = pendingFocusKeyboard;
+    pendingFocusKeyboard = null;
+    if (requested === false) return;
     setKeyboardOpen(true);
   }
 
   function onBlur() {
     if (destroyed) return;
+    pendingFocusKeyboard = null;
     releaseAll();
     setKeyboardOpen(false);
   }
@@ -464,11 +613,17 @@ export function attachTextInput(host: HTMLElement, options: TextInputOptions): T
     if (document.visibilityState === "hidden") releaseAll();
   }
 
-  function focus() {
+  function focus(options: { openKeyboard?: boolean } = {}) {
     if (!enabled || destroyed) return;
     resetAnchor();
-    textarea.focus({ preventScroll: true });
-    setKeyboardOpen(true);
+    const openKeyboard = options.openKeyboard === true;
+    pendingFocusKeyboard = openKeyboard;
+    try {
+      textarea.focus({ preventScroll: true });
+    } finally {
+      pendingFocusKeyboard = null;
+    }
+    if (openKeyboard) setKeyboardOpen(true);
   }
 
   function blur() {
@@ -522,7 +677,7 @@ export function attachTextInput(host: HTMLElement, options: TextInputOptions): T
     reportModifiers();
   }
 
-  function pasteWith(released: { code: string; keysym: number }[] = []) {
+  function pasteWith(released: { id: string; keysym: number }[] = []) {
     if (!active()) return;
     const clipboard = typeof navigator === "undefined" ? undefined : navigator.clipboard;
     if (typeof clipboard?.readText !== "function") {

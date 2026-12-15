@@ -42,6 +42,11 @@ describe("ComputerFiles", () => {
     );
     expect(names).toEqual(["alpha.txt", "zeta.txt"]);
     expect(view.container.querySelectorAll(".file-card").length).toBe(2);
+    // The list names the Chat's own files honestly, not the Computer Workspace.
+    expect(view.container.querySelector(".computer-files__title")?.textContent).toBe("Chat files");
+    expect(view.container.querySelector(".computer-files__hint")?.textContent).toBe(
+      "Files shared in this chat.",
+    );
     expect(view.container.querySelector('a[download="alpha.txt"]')?.getAttribute("href")).toBe(
       "/api/files/one",
     );

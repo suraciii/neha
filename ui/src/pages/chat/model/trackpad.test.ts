@@ -9,6 +9,7 @@ import {
   LONG_PRESS_ARM_MS,
   LONG_PRESS_MS,
   longPressProgress,
+  POINTER_FRAME_MS,
   startInertia,
   stepInertia,
   TOUCH_SLOP,
@@ -57,6 +58,21 @@ describe("trackpad pointer acceleration", () => {
   it("never returns NaN for unusable input", () => {
     expect(acceleratePointer(Number.NaN, 10)).toEqual({ x: 0, y: 0 });
     expect(acceleratePointer(10, Number.POSITIVE_INFINITY)).toEqual({ x: 0, y: 0 });
+    expect(acceleratePointer(10, 0, Number.NaN)).toEqual(acceleratePointer(10, 0));
+    expect(acceleratePointer(10, 0, 0)).toEqual(acceleratePointer(10, 0));
+    expect(acceleratePointer(10, 0, -5)).toEqual(acceleratePointer(10, 0));
+  });
+
+  it("normalizes acceleration to 60Hz so a 120Hz screen moves at the same speed", () => {
+    // The same finger speed delivers half the delta in one 120Hz frame; two
+    // 120Hz frames carry the same movement as one 60Hz frame.
+    const frame60 = acceleratePointer(60, 0, POINTER_FRAME_MS);
+    const frame120 = acceleratePointer(30, 0, POINTER_FRAME_MS / 2);
+    expect(frame120.x * 2).toBeCloseTo(frame60.x, 9);
+    expect(frame60.x).toBeCloseTo(acceleratePointer(60, 0).x, 9);
+    // A slow frame interval reads the distance per frame as smaller, so the
+    // gain returns toward 1:1 instead of overshooting.
+    expect(acceleratePointer(60, 0, POINTER_FRAME_MS * 2).x).toBeLessThan(frame60.x);
   });
 });
 

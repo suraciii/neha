@@ -80,25 +80,35 @@ export function screenIntentOf(
   return point ? { kind: shape.kind, point } : { kind: shape.kind };
 }
 
-// Whether an action's Computer is the one the screen shows. A missing computer
-// is the Home screen or a record that predates per-Computer actions, so it
-// matches only a Home viewer.
+// Whether an action ran on the screen the viewer shows.
+//
+// A named Computer matches only that Computer. A missing Computer is the
+// action's Home Computer: the Space writes `computer: null` for every screen
+// action on a Bot's primary Computer. Home actions belong to the Bot whose
+// screen is shown, so they match only when the viewer names that Bot, and an
+// activity whose Bot is someone else in a Group never crosses over. An older
+// record with no Bot on its activity still belongs to the shown Bot's Home.
 function onComputer(
   actionComputer: string | null | undefined,
   computerId: string | null | undefined,
+  activityBot: string | null | undefined,
+  botId: string | null | undefined,
 ): boolean {
-  if (computerId === null || computerId === undefined) {
-    return actionComputer === null || actionComputer === undefined;
+  if (actionComputer !== null && actionComputer !== undefined) {
+    return computerId !== null && computerId !== undefined && actionComputer === computerId;
   }
-  return actionComputer === computerId;
+  if (botId === null || botId === undefined) return false;
+  return activityBot === null || activityBot === undefined || activityBot === botId;
 }
 
 function runningIntent(
   action: ToolAction,
+  activityBot: string | null | undefined,
   computerId: string | null | undefined,
+  botId: string | null | undefined,
 ): ScreenIntent | null {
   if (action.status !== "running") return null;
-  if (!onComputer(action.computer, computerId)) return null;
+  if (!onComputer(action.computer, computerId, activityBot, botId)) return null;
   return action.screen ?? null;
 }
 
@@ -106,9 +116,14 @@ function runningIntent(
 // activities in the order their Runs started and each Run lists its actions
 // oldest first, so scanning both backwards finds the current one; an ended
 // action never leaves its gesture on the screen.
+//
+// `botId` names the Bot whose screen is shown, so the Home actions the Space
+// records without a Computer can match that Bot. Without it, only actions that
+// name the shown Computer match.
 export function latestScreenIntent(
   activities: readonly RunActivity[] | undefined,
   computerId: string | null | undefined,
+  botId?: string | null,
 ): ScreenIntent | null {
   if (!activities) return null;
   for (let a = activities.length - 1; a >= 0; a -= 1) {
@@ -122,7 +137,7 @@ export function latestScreenIntent(
     for (let i = actions.length - 1; i >= 0; i -= 1) {
       const action = actions[i];
       if (!action) continue;
-      const intent = runningIntent(action, computerId);
+      const intent = runningIntent(action, activity.bot, computerId, botId);
       if (intent) return intent;
     }
   }

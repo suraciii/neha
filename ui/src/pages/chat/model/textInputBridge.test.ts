@@ -173,16 +173,32 @@ describe("typing into a controlled screen", () => {
 
     text.setEnabled(true);
     expect(textarea.disabled).toBe(false);
+    // A desktop auto-focus focuses the field without reporting a soft
+    // keyboard, so no extended key row appears for a mouse click.
     text.focus();
     expect(document.activeElement).toBe(textarea);
+    expect(keyboard).toEqual([]);
+    // The phone's keyboard button asks for the soft keyboard explicitly.
+    text.focus({ openKeyboard: true });
     expect(keyboard).toEqual([true]);
+    // A silent focus while the keyboard is open leaves it open.
     text.focus();
     expect(keyboard).toEqual([true]);
     text.blur();
     expect(document.activeElement).not.toBe(textarea);
     expect(keyboard).toEqual([true, false]);
-    text.blur();
+    // A silent focus after blur does not bring the soft keyboard back.
+    text.focus();
+    expect(document.activeElement).toBe(textarea);
     expect(keyboard).toEqual([true, false]);
+    text.focus({ openKeyboard: true });
+    expect(keyboard).toEqual([true, false, true]);
+    text.blur();
+    expect(keyboard).toEqual([true, false, true, false]);
+    // A focus the browser itself gives the field is an open keyboard.
+    textarea.focus();
+    expect(keyboard).toEqual([true, false, true, false, true]);
+    text.blur();
 
     const custom = setup({ ariaLabel: "Type for the remote desktop" });
     expect(custom.textarea.getAttribute("aria-label")).toBe("Type for the remote desktop");
@@ -281,7 +297,7 @@ describe("typing into a controlled screen", () => {
     ]);
   });
 
-  it("leaves unmodified non-ASCII to text and sends modified characters as Unicode keysyms", () => {
+  it("leaves unmodified non-ASCII to text and sends modified characters as their keysyms", () => {
     const { textarea, sent } = ready();
     const plain = pressKey(textarea, "keydown", "é", "KeyE");
     expect(plain.defaultPrevented).toBe(false);
@@ -303,13 +319,31 @@ describe("typing into a controlled screen", () => {
     expect(mobile.defaultPrevented).toBe(true);
     expect(sent.at(-1)).toEqual({ kind: "text", text: "a" });
 
-    // Ctrl gives the desktop a key press; the character is its Unicode keysym.
+    // Ctrl gives the desktop a key press; a Latin-1 character keeps its
+    // Latin-1 keysym instead of the Unicode range.
     sent.length = 0;
     const modified = pressKey(textarea, "keydown", "é", "KeyE", { ctrlKey: true });
     expect(modified.defaultPrevented).toBe(true);
-    expect(sent).toEqual([{ kind: "key", keysym: 0x010000e9, pressed: true }]);
+    expect(sent).toEqual([{ kind: "key", keysym: 0xe9, pressed: true }]);
     pressKey(textarea, "keyup", "é", "KeyE");
-    expect(sent.at(-1)).toEqual({ kind: "key", keysym: 0x010000e9, pressed: false });
+    expect(sent.at(-1)).toEqual({ kind: "key", keysym: 0xe9, pressed: false });
+
+    // A higher character under Ctrl uses the Unicode keysym range.
+    sent.length = 0;
+    const higher = pressKey(textarea, "keydown", "你", "KeyN", { ctrlKey: true });
+    expect(higher.defaultPrevented).toBe(true);
+    expect(sent).toEqual([{ kind: "key", keysym: 0x01004f60, pressed: true }]);
+    pressKey(textarea, "keyup", "你", "KeyN");
+
+    // Shift alone is a character, not a modifier: shifted punctuation and
+    // accented letters travel as text so the desktop's layout sees them.
+    for (const key of ["É", "Ü", "？"]) {
+      sent.length = 0;
+      const shifted = pressKey(textarea, "keydown", key, "KeyE", { shiftKey: true });
+      expect(shifted.defaultPrevented, key).toBe(false);
+      beforeInput(textarea, "insertText", key);
+      expect(sent.at(-1), key).toEqual({ kind: "text", text: key });
+    }
   });
 
   it("sends committed IME text once and discards the unfinished composition", () => {
@@ -435,6 +469,8 @@ describe("typing into a controlled screen", () => {
     composition(textarea, "compositionstart");
     composition(textarea, "compositionend", "a\r\nb\r");
     expect(sent.at(-1)).toEqual({ kind: "text", text: "a\nb\n" });
+    // The browser's input event for the same commit is consumed.
+    inputEvent(textarea);
     await Promise.resolve();
 
     // An input fallback without beforeinput, and an explicit clipboard read.
@@ -570,7 +606,14 @@ describe("typing into a controlled screen", () => {
     composition(textarea, "compositionstart");
     composition(textarea, "compositionend", "好");
     expect(sent).toEqual([]);
-    expect(errors).toHaveLength(3);
+    // An input method commit reports unsupported text instead of dropping it
+    // silently.
+    expect(errors).toEqual([
+      "text_unsupported",
+      "text_unsupported",
+      "text_unsupported",
+      "text_unsupported",
+    ]);
     expect(textarea.value).toBe(ANCHOR);
 
     await Promise.resolve();
@@ -657,13 +700,22 @@ describe("typing into a controlled screen", () => {
       { kind: "key", keysym: 0xff52, pressed: false },
     ]);
     expect(modifiers.at(-1)).toEqual([{ keysym: 0xffe3, locked: true }]);
-    // Text raises a locked modifier for the injection and puts it back down
-    // afterwards, so the text is typed without the modifier.
+    // A single character under a locked modifier is a real chord: the key
+    // taps with the locked modifier still down, and the modifier stays locked.
     sent.length = 0;
     beforeInput(textarea, "insertText", "x");
     expect(sent).toEqual([
+      { kind: "key", keysym: 0x78, pressed: true },
+      { kind: "key", keysym: 0x78, pressed: false },
+    ]);
+    expect(modifiers.at(-1)).toEqual([{ keysym: 0xffe3, locked: true }]);
+    // A multi-character input method commit still raises the locked modifier
+    // for the injection and puts it back down afterwards.
+    sent.length = 0;
+    beforeInput(textarea, "insertText", "xy");
+    expect(sent).toEqual([
       { kind: "key", keysym: 0xffe3, pressed: false },
-      { kind: "text", text: "x" },
+      { kind: "text", text: "xy" },
       { kind: "key", keysym: 0xffe3, pressed: true },
     ]);
     expect(modifiers.at(-1)).toEqual([{ keysym: 0xffe3, locked: true }]);
@@ -741,5 +793,227 @@ describe("typing into a controlled screen", () => {
     pressKey(textarea, "keydown", "b", "KeyB");
     expect(sent).toEqual([{ kind: "key", keysym: 0x62, pressed: true }]);
     pressKey(textarea, "keyup", "b", "KeyB");
+  });
+});
+
+describe("real browser input sequences", () => {
+  it("turns a sticky modifier and one character into a real chord while paste and IME text stay text", () => {
+    const { text, textarea, sent, modifiers } = ready();
+    // Ctrl + a soft keyboard's "c" is Ctrl+C: the key taps with Ctrl held and
+    // the one-shot modifier goes back up.
+    text.toggleModifier(0xffe3);
+    sent.length = 0;
+    beforeInput(textarea, "insertText", "c");
+    expect(sent).toEqual([
+      { kind: "key", keysym: 0x63, pressed: true },
+      { kind: "key", keysym: 0x63, pressed: false },
+      { kind: "key", keysym: 0xffe3, pressed: false },
+    ]);
+    expect(modifiers.at(-1)).toEqual([]);
+
+    // Alt with a strip tap is Alt+Tab.
+    text.toggleModifier(0xffe9);
+    sent.length = 0;
+    text.sendKey(0xff09);
+    expect(sent).toEqual([
+      { kind: "key", keysym: 0xff09, pressed: true },
+      { kind: "key", keysym: 0xff09, pressed: false },
+      { kind: "key", keysym: 0xffe9, pressed: false },
+    ]);
+    expect(modifiers.at(-1)).toEqual([]);
+
+    // A paste under a sticky modifier raises it first and sends text.
+    text.toggleModifier(0xffe3);
+    sent.length = 0;
+    beforeInput(textarea, "insertFromPaste", "abc");
+    expect(sent).toEqual([
+      { kind: "key", keysym: 0xffe3, pressed: false },
+      { kind: "text", text: "abc" },
+    ]);
+    expect(modifiers.at(-1)).toEqual([]);
+
+    // A multi-character input method commit is text, not a chord.
+    text.toggleModifier(0xffe3);
+    sent.length = 0;
+    beforeInput(textarea, "insertText", "ab");
+    expect(sent).toEqual([
+      { kind: "key", keysym: 0xffe3, pressed: false },
+      { kind: "text", text: "ab" },
+    ]);
+    expect(modifiers.at(-1)).toEqual([]);
+
+    // A single-character composition commit under the modifier is a chord.
+    text.toggleModifier(0xffe3);
+    sent.length = 0;
+    composition(textarea, "compositionstart");
+    composition(textarea, "compositionend", "c");
+    expect(sent).toEqual([
+      { kind: "key", keysym: 0x63, pressed: true },
+      { kind: "key", keysym: 0x63, pressed: false },
+      { kind: "key", keysym: 0xffe3, pressed: false },
+    ]);
+    expect(modifiers.at(-1)).toEqual([]);
+    inputEvent(textarea);
+  });
+
+  it("turns a deleted sentinel into Backspace on the input fallback", () => {
+    const { textarea, sent } = ready();
+    // A phone Backspace on an empty field removes the sentinel and fires only
+    // an input event; the desktop still gets Backspace and the field resets.
+    textarea.value = "";
+    inputEvent(textarea);
+    expect(sent).toEqual([
+      { kind: "key", keysym: 0xff08, pressed: true },
+      { kind: "key", keysym: 0xff08, pressed: false },
+    ]);
+    expect(textarea.value).toBe(ANCHOR);
+
+    // An input event with the sentinel intact but no text sends nothing.
+    sent.length = 0;
+    inputEvent(textarea);
+    expect(sent).toEqual([]);
+
+    // A replacement that removes the sentinel but carries text still sends
+    // the text, not a Backspace.
+    textarea.value = "hello";
+    inputEvent(textarea);
+    expect(sent).toEqual([{ kind: "text", text: "hello" }]);
+    expect(textarea.value).toBe(ANCHOR);
+  });
+
+  it("consumes one keydown's input cycle and does not swallow the next key", () => {
+    const { textarea, sent } = ready();
+    const down = pressKey(textarea, "keydown", "a", "KeyA");
+    expect(down.defaultPrevented).toBe(true);
+    expect(sent).toEqual([{ kind: "key", keysym: 0x61, pressed: true }]);
+    sent.length = 0;
+
+    // The beforeinput and input of the same native key are suppressed.
+    const duplicate = beforeInput(textarea, "insertText", "a");
+    expect(duplicate.defaultPrevented).toBe(true);
+    expect(sent).toEqual([]);
+    textarea.value = ANCHOR + "a";
+    inputEvent(textarea);
+    expect(sent).toEqual([]);
+    expect(textarea.value).toBe(ANCHOR);
+
+    // The guard was consumed exactly once, so the next text is not swallowed.
+    beforeInput(textarea, "insertText", "b");
+    expect(sent).toEqual([{ kind: "text", text: "b" }]);
+    pressKey(textarea, "keyup", "a", "KeyA");
+  });
+
+  it("clears the keydown guard on the next macrotask when no input follows", async () => {
+    const { textarea, sent } = ready();
+    pressKey(textarea, "keydown", "a", "KeyA");
+    sent.length = 0;
+    // The keydown was prevented, so the browser never fires beforeinput or
+    // input for it. The guard must expire on its own before the next key.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    beforeInput(textarea, "insertText", "b");
+    expect(sent).toEqual([{ kind: "text", text: "b" }]);
+
+    // The same guard for a composition commit expires with its macrotask.
+    sent.length = 0;
+    composition(textarea, "compositionstart");
+    composition(textarea, "compositionend", "好");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    sent.length = 0;
+    textarea.value = ANCHOR + "x";
+    inputEvent(textarea);
+    expect(sent).toEqual([{ kind: "text", text: "x" }]);
+  });
+
+  it("does not send a non-cancelable beforeinput and its input event twice", () => {
+    const { textarea, sent } = ready();
+    const event = new Event("beforeinput", { bubbles: true, cancelable: false });
+    Object.defineProperty(event, "inputType", { value: "insertText" });
+    Object.defineProperty(event, "data", { value: "é" });
+    Object.defineProperty(event, "isComposing", { value: false });
+    textarea.dispatchEvent(event);
+    expect(sent).toEqual([{ kind: "text", text: "é" }]);
+
+    sent.length = 0;
+    textarea.value = ANCHOR + "é";
+    inputEvent(textarea);
+    expect(sent).toEqual([]);
+    expect(textarea.value).toBe(ANCHOR);
+
+    // The next real input is not swallowed.
+    textarea.value = ANCHOR + "x";
+    inputEvent(textarea);
+    expect(sent).toEqual([{ kind: "text", text: "x" }]);
+
+    // A replacement beforeinput consumes its own input event the same way.
+    sent.length = 0;
+    beforeInput(textarea, "insertReplacementText", "yo");
+    expect(sent).toEqual([{ kind: "text", text: "yo" }]);
+    textarea.value = ANCHOR + "yo";
+    inputEvent(textarea);
+    expect(sent).toHaveLength(1);
+    expect(textarea.value).toBe(ANCHOR);
+  });
+
+  it("swallows Safari's confirming Enter right after a composition", () => {
+    let time = 1000;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => time);
+    const { textarea, sent } = ready();
+    composition(textarea, "compositionstart");
+    composition(textarea, "compositionend", "好");
+    expect(sent).toEqual([{ kind: "text", text: "好" }]);
+    sent.length = 0;
+
+    // Safari fires Enter to confirm the composition; it is not a remote key.
+    const confirming = pressKey(textarea, "keydown", "Enter", "Enter");
+    expect(confirming.defaultPrevented).toBe(true);
+    expect(sent).toEqual([]);
+
+    // A real Enter after the guard window reaches the desktop.
+    time += 100;
+    pressKey(textarea, "keydown", "Enter", "Enter");
+    expect(sent).toEqual([{ kind: "key", keysym: 0xff0d, pressed: true }]);
+    pressKey(textarea, "keyup", "Enter", "Enter");
+    expect(sent.at(-1)).toEqual({ kind: "key", keysym: 0xff0d, pressed: false });
+    clock.mockRestore();
+  });
+
+  it("keys the held-key map by code or key so virtual keyboards keep keys apart", () => {
+    const { textarea, sent } = ready();
+    pressKey(textarea, "keydown", "a", "");
+    expect(sent).toEqual([{ kind: "key", keysym: 0x61, pressed: true }]);
+    // Auto-repeat of the same key sends nothing new.
+    pressKey(textarea, "keydown", "a", "", { repeat: true });
+    expect(sent).toHaveLength(1);
+    // A second virtual key with no code neither overwrites nor releases "a".
+    pressKey(textarea, "keydown", "b", "");
+    expect(sent.at(-1)).toEqual({ kind: "key", keysym: 0x62, pressed: true });
+    sent.length = 0;
+    pressKey(textarea, "keyup", "a", "");
+    expect(sent).toEqual([{ kind: "key", keysym: 0x61, pressed: false }]);
+    pressKey(textarea, "keyup", "b", "");
+    expect(sent.at(-1)).toEqual({ kind: "key", keysym: 0x62, pressed: false });
+  });
+
+  it("releases held non-modifier keys when macOS Meta lifts", () => {
+    const { textarea, sent } = ready();
+    pressKey(textarea, "keydown", "Shift", "ShiftLeft");
+    pressKey(textarea, "keydown", "Meta", "MetaLeft");
+    pressKey(textarea, "keydown", "a", "KeyA");
+    expect(sent.at(-1)).toEqual({ kind: "key", keysym: 0x61, pressed: true });
+    sent.length = 0;
+
+    pressKey(textarea, "keyup", "Meta", "MetaLeft");
+    expect(sent).toEqual([
+      { kind: "key", keysym: 0xffeb, pressed: false },
+      { kind: "key", keysym: 0x61, pressed: false },
+    ]);
+    // The held modifier is not released until its own keyup.
+    sent.length = 0;
+    pressKey(textarea, "keyup", "Shift", "ShiftLeft");
+    expect(sent).toEqual([{ kind: "key", keysym: 0xffe1, pressed: false }]);
+    // A keyup that arrives late for the already-released key sends nothing.
+    sent.length = 0;
+    pressKey(textarea, "keyup", "a", "KeyA");
+    expect(sent).toEqual([]);
   });
 });

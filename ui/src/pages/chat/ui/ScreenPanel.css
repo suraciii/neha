@@ -48,6 +48,14 @@
     height: var(--viewport-height, 100%);
   }
 
+  /* The expanded card covers the visual viewport the same way; a phone that
+     pans to keep a field visible keeps the full-screen surface in place. */
+
+  .screen.screen--expanded {
+    top: var(--viewport-top, 0);
+    bottom: auto;
+  }
+
   .screen__head {
     display: flex;
     flex: none;
@@ -105,6 +113,9 @@
     background: var(--screen-ground);
     overscroll-behavior: contain;
     touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
   }
 
   /* The reader holds the screen: a faint 1px ink boundary says so at a glance,
@@ -147,7 +158,7 @@
    removes the class before its own transform is applied. */
 
   .screen__stage--animate {
-    transition: transform 200ms cubic-bezier(0.2, 0, 0, 1);
+    transition: transform 200ms var(--ease-soft);
   }
 
   /* noVNC creates its own canvas here, so the box owns the display's size. */
@@ -155,6 +166,9 @@
   .screen__view canvas {
     display: block;
     outline: none;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
   }
 
   /* The canvas holds the keyboard while the User controls the screen, so it
@@ -327,6 +341,7 @@
     width: 0;
     height: 0;
     pointer-events: none;
+    filter: drop-shadow(0 0 1px color-mix(in srgb, var(--screen-ground) 70%, transparent));
   }
 
   .screen__longpress svg {
@@ -460,6 +475,38 @@
     color: var(--ink);
   }
 
+  /* The workbench entry names itself and shows how many background processes
+     are running, instead of leaving a bare columns glyph to guess at. */
+
+  .screen__workbench-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    width: auto;
+    padding: 0 8px;
+  }
+
+  .screen__workbench-label {
+    color: inherit;
+    font-size: var(--text-sm);
+    line-height: 1;
+    white-space: nowrap;
+  }
+
+  .screen__workbench-count {
+    display: inline-grid;
+    place-items: center;
+    min-width: 18px;
+    height: 18px;
+    padding: 0 5px;
+    border-radius: 999px;
+    background: var(--accent-soft);
+    color: var(--ink);
+    font-size: var(--text-sm);
+    font-variant-numeric: tabular-nums;
+    line-height: 1;
+  }
+
   .screen__viewport--workbench {
     touch-action: pan-y;
   }
@@ -507,7 +554,8 @@
     width: 3px;
     height: 48px;
     border-radius: 999px;
-    background: color-mix(in srgb, var(--screen-ink) 25%, transparent);
+    background: color-mix(in srgb, var(--screen-ink) 45%, transparent);
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--screen-ground) 55%, transparent);
     content: "";
     transform: translateY(-50%);
   }
@@ -843,12 +891,12 @@
     flex-direction: column;
     gap: 8px;
     max-width: 320px;
-    max-height: min(50vh, 320px);
+    max-height: min(calc(var(--viewport-height, 100vh) - 112px), 320px);
     margin-inline: auto;
     padding: 10px;
+    border: 1px solid var(--line);
     border-radius: var(--r-lg);
     background: var(--raised);
-    box-shadow: var(--shadow-pop);
     overflow-x: hidden;
     overflow-y: auto;
     overscroll-behavior: contain;
@@ -870,10 +918,34 @@
     list-style: none;
   }
 
+  .screen__vault-filter {
+    width: 100%;
+    min-height: var(--h-ctl-sm);
+    padding: 0 10px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-sm);
+    background: var(--raised);
+    color: var(--ink);
+    font: inherit;
+    font-size: 16px;
+    line-height: 1.2;
+  }
+
+  .screen__vault-filter::placeholder {
+    color: var(--ink-3);
+  }
+
+  .screen__vault-empty {
+    margin: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.4;
+  }
+
   .screen__vault-entry {
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: 4px;
     min-width: 0;
   }
 
@@ -886,6 +958,13 @@
     color: var(--ink);
     font-size: var(--text-sm);
     font-weight: 500;
+    line-height: 1.35;
+    overflow-wrap: anywhere;
+  }
+
+  .screen__vault-preview {
+    color: var(--ink-3);
+    font-size: var(--text-sm);
     line-height: 1.35;
     overflow-wrap: anywhere;
   }
@@ -986,8 +1065,8 @@
     color: var(--ink);
   }
 
-  .screen--room .screen__control,
-  .screen--expanded .screen__control {
+  .screen--room .screen__control:not(.screen__control--readonly),
+  .screen--expanded .screen__control:not(.screen__control--readonly) {
     display: none;
   }
 
@@ -1036,7 +1115,7 @@
    watching row is just zoom out, the Fit capsule, and zoom in. */
 
   .screen--room .screen__tools {
-    justify-content: center;
+    justify-content: safe center;
   }
 
   .screen--room .screen__tools .screen__spacer {
@@ -1105,10 +1184,10 @@
       min-height: 44px;
       padding: 0 6px 0 8px;
       border-bottom: 0;
+      border: 1px solid var(--line);
       border-radius: var(--r-pill);
       background: color-mix(in srgb, var(--raised) 78%, transparent);
       backdrop-filter: blur(14px);
-      box-shadow: var(--shadow-pop);
     }
 
     .screen.screen--room .screen__title,
@@ -1136,10 +1215,10 @@
       margin: 0 auto;
       padding: 3px 6px;
       border-top: 0;
+      border: 1px solid var(--line);
       border-radius: var(--r-pill);
       background: color-mix(in srgb, var(--raised) 78%, transparent);
       backdrop-filter: blur(14px);
-      box-shadow: var(--shadow-pop);
       pointer-events: auto;
     }
 
@@ -1173,6 +1252,21 @@
     .screen.screen--expanded .screen__workbench {
       top: calc(60px + var(--safe-top));
     }
+
+    /* The error note floats below the top pill, clear of the bottom capsule,
+       and remains readable whichever chrome state is showing. */
+
+    .screen.screen--room .screen__note--error,
+    .screen.screen--expanded .screen__note--error {
+      position: absolute;
+      top: calc(60px + var(--safe-top));
+      right: calc(8px + var(--safe-right));
+      left: calc(8px + var(--safe-left));
+      z-index: 5;
+      padding: 6px 10px;
+      border: 1px solid var(--danger-line);
+      border-radius: var(--r-md);
+    }
   }
 
   /* The collapsed landscape chrome leaves only a small monochrome handle at
@@ -1193,10 +1287,10 @@
     width: 44px;
     height: 44px;
     padding: 0;
+    border: 1px solid var(--line);
     border-radius: var(--r-pill);
     background: color-mix(in srgb, var(--raised) 78%, transparent);
     backdrop-filter: blur(12px);
-    box-shadow: var(--shadow-pop);
     color: var(--ink);
     cursor: pointer;
   }
@@ -1234,8 +1328,8 @@
   @media (max-width: 360px) {
     .screen__foot,
     .screen--room .screen__foot {
-      padding-right: calc(8px + var(--safe-right));
-      padding-left: calc(8px + var(--safe-left));
+      padding-right: calc(6px + var(--safe-right));
+      padding-left: calc(6px + var(--safe-left));
     }
 
     .screen__tools--touch,
@@ -1249,13 +1343,40 @@
     }
 
     .screen--room .screen__fit {
-      min-width: 48px;
+      min-width: 44px;
       height: 40px;
+      padding: 0 6px;
       font-size: var(--text-sm);
     }
 
     .screen--room .screen__mode-btn {
       width: 40px;
+    }
+
+    .screen--room .screen__mode {
+      height: 40px;
+    }
+
+    /* The narrowest phone tightens the room's top bar and drops the redundant
+       live pill so the title keeps its room beside the primary action. */
+
+    .screen--room .screen__head {
+      gap: 4px;
+      padding-right: calc(8px + var(--safe-right));
+      padding-left: calc(8px + var(--safe-left));
+    }
+
+    .screen--room .screen__title {
+      flex: 1 1 auto;
+    }
+
+    .screen--room .screen__state {
+      display: none;
+    }
+
+    .screen--room .screen__action {
+      min-height: 32px;
+      padding: 0 8px;
     }
 
     .screen--room .screen__keys {

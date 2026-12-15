@@ -16,6 +16,7 @@ import {
 // checked without a browser or a Space.
 class FakeViewer implements ScreenViewer {
   viewOnly = false;
+  focusOnClick = true;
   disconnected = false;
   qualityLevel = 6;
   compressionLevel = 2;
@@ -70,6 +71,7 @@ function open(options: ScreenOptions = {}) {
   const errors: string[] = [];
   const phases: ScreenPhase[] = [];
   const capabilities: ScreenCapabilities[] = [];
+  const ready: number[] = [];
   let viewer: FakeViewer | null = null;
   let transport: FakeTransport | null = null;
   const viewers: FakeViewer[] = [];
@@ -86,6 +88,7 @@ function open(options: ScreenOptions = {}) {
       onError: (message) => errors.push(message),
       onPhase: (phase) => phases.push(phase),
       onCapabilities: (next) => capabilities.push(next),
+      onViewerReady: () => ready.push(1),
     },
     {
       ...options,
@@ -110,6 +113,7 @@ function open(options: ScreenOptions = {}) {
     errors,
     phases,
     capabilities,
+    ready,
     screen,
     viewers,
     transports,
@@ -120,14 +124,19 @@ function open(options: ScreenOptions = {}) {
 
 describe("one Bot's screen", () => {
   it("starts, goes live, and closes without a retry", () => {
-    const { states, details, viewer } = open();
+    const { states, details, viewer, ready } = open();
     expect(states).toEqual(["starting"]);
     // The wrapper is what makes the picture watch-only: the panel sends input
     // through its own adapter, never through the frame buffer's input path.
     expect(viewer().viewOnly).toBe(true);
+    // noVNC must not take focus on a picture click; the hidden text field
+    // keeps the keyboard for the whole takeover.
+    expect(viewer().focusOnClick).toBe(false);
 
+    expect(ready).toEqual([]);
     viewer().emit("connect");
     expect(states.at(-1)).toBe("live");
+    expect(ready).toEqual([1]);
 
     viewer().emit("disconnect", { clean: true });
     expect(states.at(-1)).toBe("closed");
@@ -312,7 +321,8 @@ describe("one Bot's screen", () => {
   it("reconnects internally on a flow reconnect with a bounded quality step", () => {
     vi.useFakeTimers();
     try {
-      const { screen, viewer, transport, viewers, transports, states, details, errors } = open();
+      const { screen, viewer, transport, viewers, transports, states, details, errors, ready } =
+        open();
       viewer().emit("connect");
       expect(states).toEqual(["starting", "live"]);
 
@@ -338,14 +348,21 @@ describe("one Bot's screen", () => {
       expect(viewers).toHaveLength(2);
       expect(transports).toHaveLength(2);
       expect(viewer().viewOnly).toBe(true);
+      expect(viewer().focusOnClick).toBe(false);
       expect(viewer().qualityLevel).toBe(4);
       expect(viewer().compressionLevel).toBe(3);
+      // The replacement viewer announces itself only when it connects.
+      expect(ready).toEqual([1]);
       // A late event from the replaced viewer is ignored.
       viewers[0]?.emit("disconnect", { clean: false });
       viewers[0]?.emit("connect");
       expect(states).toEqual(["starting", "live"]);
+      expect(ready).toEqual([1]);
+      // The replacement viewer announces itself so the panel can reattach to
+      // the new canvas.
       viewer().emit("connect");
       expect(states.at(-1)).toBe("live");
+      expect(ready).toEqual([1, 1]);
       // Control and input now travel on the replacement connection.
       screen.claim();
       screen.send({ kind: "pointer", x: 1, y: 2 });
@@ -368,6 +385,7 @@ describe("one Bot's screen", () => {
       expect(viewer().compressionLevel).toBe(4);
       viewer().emit("connect");
       expect(states.at(-1)).toBe("live");
+      expect(ready).toEqual([1, 1, 1]);
       expect(errors).toEqual([]);
       expect(details).toEqual(states.map(() => null));
 
@@ -567,6 +585,54 @@ describe("one Bot's screen", () => {
       expect(transport().closed).toBe(true);
       vi.advanceTimersByTime(5000);
       expect(viewers).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("announces each connected viewer before the live state and never after close", () => {
+    vi.useFakeTimers();
+    try {
+      const events: string[] = [];
+      const viewers: FakeViewer[] = [];
+      const transports: FakeTransport[] = [];
+      const screen = openScreen(
+        document.createElement("div"),
+        "bot-1",
+        {
+          onState: (state) => events.push(`state:${state}`),
+          onControl: () => {},
+          onError: () => {},
+          onViewerReady: () => events.push("ready"),
+        },
+        {
+          create: () => {
+            const next = new FakeViewer();
+            viewers.push(next);
+            return next;
+          },
+          connect: (_url, onText) => {
+            const next = new FakeTransport(onText);
+            transports.push(next);
+            return next;
+          },
+        },
+      );
+      const currentViewer = viewers[0];
+      const currentTransport = transports[0];
+      if (!currentViewer || !currentTransport) throw new Error("the screen did not open");
+      currentViewer.emit("connect");
+      expect(events).toEqual(["state:starting", "ready", "state:live"]);
+
+      // A closed screen never announces a replacement, even if the old
+      // viewer or transport reports a late event.
+      screen.close();
+      currentViewer.emit("connect");
+      currentTransport.receive('{"type":"flow","action":"reconnect","code":"lagging"}');
+      currentViewer.emit("disconnect", { clean: true });
+      vi.advanceTimersByTime(5000);
+      expect(viewers).toHaveLength(1);
+      expect(events).toEqual(["state:starting", "ready", "state:live"]);
     } finally {
       vi.useRealTimers();
     }

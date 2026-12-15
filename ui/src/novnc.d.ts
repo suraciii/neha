@@ -8,6 +8,10 @@ declare module "@novnc/novnc" {
     options?: Record<string, unknown>,
   ) => {
     viewOnly: boolean;
+    // noVNC focuses its canvas on mousedown and touchstart even in view-only
+    // mode. A screen driven through the panel's own text bridge turns this off
+    // so clicking the picture never steals the hidden field's focus.
+    focusOnClick: boolean;
     qualityLevel: number;
     compressionLevel: number;
     addEventListener(name: string, listener: (event: Event) => void): void;

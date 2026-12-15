@@ -9,7 +9,7 @@ import {
   type ScreenView,
   type TouchMode,
 } from "./input";
-import { LONG_PRESS_ARM_MS, LONG_PRESS_MS } from "./trackpad";
+import { DOUBLE_TAP_MS, LONG_PRESS_ARM_MS, LONG_PRESS_MS } from "./trackpad";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -93,10 +93,11 @@ function touch(
   clientX: number,
   clientY: number,
   timeStamp?: number,
+  pointerType: "touch" | "pen" = "touch",
 ) {
   const event = new MouseEvent(type, { clientX, clientY, cancelable: true });
   Object.defineProperty(event, "pointerId", { value: pointerId });
-  Object.defineProperty(event, "pointerType", { value: "touch" });
+  Object.defineProperty(event, "pointerType", { value: pointerType });
   if (timeStamp !== undefined) {
     Object.defineProperty(event, "timeStamp", { value: timeStamp });
   }
@@ -118,9 +119,9 @@ function manualFrames() {
   return {
     request,
     cancel,
-    flush: () => {
+    flush: (timeStamp = 0) => {
       const next = frames.shift();
-      if (next) next(0);
+      if (next) next(timeStamp);
     },
   };
 }
@@ -330,7 +331,7 @@ describe("one screen's pointer and wheel", () => {
 });
 
 describe("the keysyms a browser key names", () => {
-  it("names named keys, ASCII characters, and modified Unicode characters", () => {
+  it("names named keys, ASCII and Latin-1 characters, and higher Unicode characters", () => {
     expect(KEYSYMS.Escape).toBe(0xff1b);
     expect(KEYSYMS.PrintScreen).toBe(0xff61);
     expect(KEYSYMS.F1).toBe(0xffbe);
@@ -342,8 +343,22 @@ describe("the keysyms a browser key names", () => {
     expect(keysymFor("Enter")).toBe(0xff0d);
     expect(keysymFor("a")).toBe(0x61);
     expect(keysymFor("!")).toBe(0x21);
-    expect(keysymFor("é")).toBe(0x010000e9);
+    // Latin-1 characters use their own keysym, not the Unicode range.
+    expect(keysymFor("é")).toBe(0xe9);
+    expect(keysymFor(" ")).toBe(0x20);
+    expect(keysymFor("\u00a0")).toBe(0xa0);
+    expect(keysymFor("\u00ff")).toBe(0xff);
+    // Higher characters use the Unicode keysym range.
+    expect(keysymFor("你")).toBe(0x01004f60);
+    expect(keysymFor("😀")).toBe(0x0101f600);
+    // C1 controls and DEL are neither text nor keys.
+    expect(keysymFor("\u007f")).toBeNull();
+    expect(keysymFor("\u0080")).toBeNull();
+    expect(keysymFor("\u009f")).toBeNull();
+    // The text path only accepts named and ASCII keys, so accented and
+    // non-ASCII characters stay text unless a modifier names them.
     expect(keysymFor("é", { unicode: false })).toBeNull();
+    expect(keysymFor("你", { unicode: false })).toBeNull();
     expect(keysymFor("Unidentified")).toBeNull();
     expect(keysymFor("")).toBeNull();
   });
@@ -396,6 +411,29 @@ describe("the picture's own gestures", () => {
     touch(canvas, "pointerup", 1, 340, 220);
     expect(events.slice(-2)).toEqual([
       { kind: "pointer", x: 660, y: 400 },
+      { kind: "button", button: 1, pressed: false },
+    ]);
+  });
+
+  it("starts a drag exactly at the touch slop and keeps a shorter move a tap", () => {
+    const exact = attach();
+    touch(exact.canvas, "pointerdown", 1, 330, 220);
+    touch(exact.canvas, "pointermove", 1, 336, 220);
+    expect(exact.events).toEqual([
+      { kind: "pointer", x: 640, y: 400 },
+      { kind: "button", button: 1, pressed: true },
+      { kind: "pointer", x: 652, y: 400 },
+    ]);
+    touch(exact.canvas, "pointerup", 1, 336, 220);
+    expect(exact.events.at(-1)).toEqual({ kind: "button", button: 1, pressed: false });
+
+    // One pixel under the slop stays a tap and clicks at the finger.
+    const tap = attach();
+    touch(tap.canvas, "pointerdown", 1, 330, 220);
+    touch(tap.canvas, "pointermove", 1, 335, 220);
+    touch(tap.canvas, "pointerup", 1, 335, 220);
+    expect(tap.events.filter((event) => event.kind === "button")).toEqual([
+      { kind: "button", button: 1, pressed: true },
       { kind: "button", button: 1, pressed: false },
     ]);
   });
@@ -518,6 +556,81 @@ describe("the picture's own gestures", () => {
       new MouseEvent("dblclick", { clientX: 300, clientY: 300, cancelable: true }),
     );
     expect(view.toggleZoom).toHaveBeenCalledTimes(1);
+  });
+
+  it("toggles a watched picture's zoom on two quick taps without sending input", () => {
+    vi.useFakeTimers();
+    const view: ScreenView = {
+      zoomAt: vi.fn(),
+      panBy: vi.fn(),
+      toggleZoom: vi.fn(),
+    };
+    const { canvas, events } = attach(() => false, view);
+    // A single tap does nothing yet.
+    touch(canvas, "pointerdown", 1, 300, 300);
+    touch(canvas, "pointerup", 1, 300, 300);
+    expect(view.toggleZoom).not.toHaveBeenCalled();
+    // A second quick tap near the first toggles around that point.
+    touch(canvas, "pointerdown", 2, 304, 301);
+    touch(canvas, "pointerup", 2, 304, 301);
+    expect(view.toggleZoom).toHaveBeenCalledWith(304, 301);
+    expect(events).toEqual([]);
+
+    // Two taps too far apart in time do not form a double tap.
+    touch(canvas, "pointerdown", 3, 300, 300);
+    touch(canvas, "pointerup", 3, 300, 300);
+    vi.advanceTimersByTime(DOUBLE_TAP_MS + 1);
+    touch(canvas, "pointerdown", 4, 300, 300);
+    touch(canvas, "pointerup", 4, 300, 300);
+    expect(view.toggleZoom).toHaveBeenCalledTimes(1);
+
+    // Two taps too far apart in place do not form a double tap either.
+    const far = attach(() => false, view);
+    touch(far.canvas, "pointerdown", 5, 300, 300);
+    touch(far.canvas, "pointerup", 5, 300, 300);
+    touch(far.canvas, "pointerdown", 6, 500, 300);
+    touch(far.canvas, "pointerup", 6, 500, 300);
+    expect(view.toggleZoom).toHaveBeenCalledTimes(1);
+
+    // A watched pan between two taps cancels the pending double tap.
+    const panned = attach(() => false, view);
+    touch(panned.canvas, "pointerdown", 7, 300, 300);
+    touch(panned.canvas, "pointerup", 7, 300, 300);
+    touch(panned.canvas, "pointerdown", 8, 300, 300);
+    touch(panned.canvas, "pointermove", 8, 360, 300);
+    touch(panned.canvas, "pointerup", 8, 360, 300);
+    touch(panned.canvas, "pointerdown", 9, 360, 300);
+    touch(panned.canvas, "pointerup", 9, 360, 300);
+    expect(view.toggleZoom).toHaveBeenCalledTimes(1);
+  });
+
+  it("zooms a watched picture with the plus, minus, and zero keys", () => {
+    const view: ScreenView = {
+      zoomAt: vi.fn(),
+      panBy: vi.fn(),
+      toggleZoom: vi.fn(),
+      zoomStep: vi.fn(),
+      toggleFitHundred: vi.fn(),
+    };
+    const { canvas } = attach(() => false, view);
+    const press = (key: string, shiftKey = false) => {
+      const event = new KeyboardEvent("keydown", { key, shiftKey, cancelable: true });
+      canvas.dispatchEvent(event);
+      return event;
+    };
+    expect(press("+", true).defaultPrevented).toBe(true);
+    expect(view.zoomStep).toHaveBeenLastCalledWith(1);
+    expect(press("-").defaultPrevented).toBe(true);
+    expect(view.zoomStep).toHaveBeenLastCalledWith(-1);
+    expect(press("0").defaultPrevented).toBe(true);
+    expect(view.toggleFitHundred).toHaveBeenCalledTimes(1);
+
+    // A controlled picture keeps the keys for the desktop's keyboard.
+    const controlled = attach(() => true, view);
+    const plus = new KeyboardEvent("keydown", { key: "+", cancelable: true });
+    controlled.canvas.dispatchEvent(plus);
+    expect(plus.defaultPrevented).toBe(false);
+    expect(view.zoomStep).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -643,6 +756,28 @@ describe("direct touch beyond a tap", () => {
     pointer(canvas, "pointerdown", { clientX: 330, clientY: 220, button: 0, pointerId: 3 });
     pointer(canvas, "pointerup", { clientX: 330, clientY: 220, button: 0, pointerId: 3 });
     expect(onRipple).toHaveBeenCalledTimes(1);
+  });
+
+  it("acts on a pen as direct touch without asking for the soft keyboard", () => {
+    const focusInput = vi.fn();
+    const onRipple = vi.fn();
+    const { canvas, events } = attach(() => true, view, {
+      focusInput,
+      onRipple,
+      // A pen is direct even while the touch language is the trackpad.
+      touchMode: () => "trackpad",
+    });
+    touch(canvas, "pointerdown", 1, 100, 100, undefined, "pen");
+    touch(canvas, "pointerup", 1, 100, 100, undefined, "pen");
+    expect(focusInput).not.toHaveBeenCalled();
+    // The pen clicked under its tip, not at the virtual cursor's center.
+    expect(events).toEqual([
+      { kind: "pointer", x: 180, y: 160 },
+      { kind: "button", button: 1, pressed: true },
+      { kind: "pointer", x: 180, y: 160 },
+      { kind: "button", button: 1, pressed: false },
+    ]);
+    expect(onRipple).toHaveBeenLastCalledWith({ kind: "left", x: 180, y: 160 });
   });
 
   it("cancels a direct drag when scrolling mode toggles mid-gesture", () => {
@@ -967,6 +1102,139 @@ describe("trackpad mode", () => {
     events.length = 0;
     touch(canvas, "pointerup", 3, 300, 300);
     expect(events).toEqual([]);
+    detach();
+  });
+
+  it("buffers a first touch's movement until the slop and drops a tap's jitter", () => {
+    const frames = manualFrames();
+    const onCursor = vi.fn();
+    const onCursorMotion = vi.fn();
+    const { canvas, events, detach } = attach(() => true, view(), {
+      touchMode: () => "trackpad",
+      onCursor,
+      onCursorMotion,
+    });
+    touch(canvas, "pointerdown", 1, 300, 300);
+    // Five pixels is under the slop: no frame is requested and the cursor
+    // stays put even if the finger lifts as a tap.
+    touch(canvas, "pointermove", 1, 305, 300);
+    expect(frames.request).not.toHaveBeenCalled();
+    expect(onCursorMotion).not.toHaveBeenCalled();
+    touch(canvas, "pointerup", 1, 305, 300);
+    expect(frames.request).not.toHaveBeenCalled();
+    expect(onCursor).toHaveBeenLastCalledWith({ x: 640, y: 400 });
+    expect(events.filter((event) => event.kind === "pointer")).toEqual([
+      { kind: "pointer", x: 640, y: 400 },
+      { kind: "pointer", x: 640, y: 400 },
+    ]);
+    expect(events.filter((event) => event.kind === "button")).toEqual([
+      { kind: "button", button: 1, pressed: true },
+      { kind: "button", button: 1, pressed: false },
+    ]);
+
+    // Once the finger leaves the slop the buffered movement moves the cursor
+    // in one frame, and the panel is told the finger is driving it.
+    events.length = 0;
+    touch(canvas, "pointerdown", 2, 300, 300);
+    touch(canvas, "pointermove", 2, 310, 300);
+    expect(frames.request).toHaveBeenCalledTimes(1);
+    expect(onCursorMotion).toHaveBeenLastCalledWith(true);
+    frames.flush();
+    expect(onCursor).toHaveBeenLastCalledWith({ x: 663, y: 400 });
+    touch(canvas, "pointerup", 2, 310, 300);
+    expect(onCursorMotion).toHaveBeenLastCalledWith(false);
+    detach();
+  });
+
+  it("does not apply a buffered cursor frame when a second finger lands", () => {
+    const frames = manualFrames();
+    const onCursor = vi.fn();
+    const onCursorMotion = vi.fn();
+    const { canvas, events, detach } = attach(() => true, view(), {
+      touchMode: () => "trackpad",
+      onCursor,
+      onCursorMotion,
+    });
+    touch(canvas, "pointerdown", 1, 300, 300);
+    touch(canvas, "pointermove", 1, 310, 300);
+    expect(frames.request).toHaveBeenCalledTimes(1);
+    expect(onCursorMotion).toHaveBeenLastCalledWith(true);
+    // The second finger drops the pending frame instead of flushing it, so
+    // the cursor does not jump before the two-finger gesture begins.
+    touch(canvas, "pointerdown", 2, 400, 300);
+    expect(onCursor).toHaveBeenLastCalledWith({ x: 640, y: 400 });
+    expect(onCursorMotion).toHaveBeenLastCalledWith(false);
+    frames.flush();
+    expect(onCursor).toHaveBeenLastCalledWith({ x: 640, y: 400 });
+    expect(events).toEqual([]);
+    detach();
+  });
+
+  it("does not click after a trackpad finger moved the cursor and returned", () => {
+    const frames = manualFrames();
+    const { canvas, events, detach } = attach(() => true, view(), {
+      touchMode: () => "trackpad",
+    });
+    touch(canvas, "pointerdown", 1, 300, 300);
+    touch(canvas, "pointermove", 1, 310, 300);
+    frames.flush();
+    touch(canvas, "pointermove", 1, 300, 300);
+    frames.flush();
+    touch(canvas, "pointerup", 1, 300, 300);
+    expect(events.some((event) => event.kind === "button")).toBe(false);
+    expect(events.some((event) => event.kind === "pointer")).toBe(true);
+    detach();
+  });
+
+  it("starts the virtual cursor at the panel's visible center when one is given", () => {
+    const onCursor = vi.fn();
+    const { canvas, detach } = attach(() => true, view(), {
+      touchMode: () => "trackpad",
+      onCursor,
+      cursorStart: () => ({ x: 200, y: 100 }),
+    });
+    touch(canvas, "pointerdown", 1, 300, 300);
+    expect(onCursor).toHaveBeenLastCalledWith({ x: 200, y: 100 });
+    detach();
+  });
+
+  it("normalizes cursor acceleration by the frame interval", () => {
+    const frames = manualFrames();
+    const onCursor = vi.fn();
+    const { canvas, detach } = attach(() => true, view(), {
+      touchMode: () => "trackpad",
+      onCursor,
+    });
+    touch(canvas, "pointerdown", 1, 300, 300);
+    // 10 CSS px is 20 display px; the first frame keeps the 60Hz calibration.
+    touch(canvas, "pointermove", 1, 310, 300);
+    frames.flush(1000);
+    expect(onCursor).toHaveBeenLastCalledWith({ x: 663, y: 400 });
+    // The next 40 display px arrive one 120Hz frame later. The longer gain
+    // and shorter interval together match what a 60Hz screen feels like.
+    touch(canvas, "pointermove", 1, 330, 300);
+    frames.flush(1000 + 1000 / 120);
+    expect(onCursor).toHaveBeenLastCalledWith({ x: 805, y: 400 });
+    detach();
+  });
+
+  it("ignores an inert third finger while two fingers scroll", () => {
+    const screenView = view();
+    const { canvas, events, detach } = attach(() => true, screenView, {
+      touchMode: () => "trackpad",
+      wheelX: () => true,
+    });
+    touch(canvas, "pointerdown", 1, 300, 300);
+    touch(canvas, "pointerdown", 2, 400, 300);
+    // The third finger is inert: its movement neither scrolls nor pinches.
+    touch(canvas, "pointerdown", 3, 500, 300);
+    touch(canvas, "pointermove", 3, 500, 500);
+    expect(events).toEqual([]);
+    expect(screenView.zoomAt).not.toHaveBeenCalled();
+    // The two active fingers still scroll together.
+    touch(canvas, "pointermove", 1, 300, 255);
+    touch(canvas, "pointermove", 2, 400, 255);
+    expect(events).toEqual([{ kind: "wheel", delta: 1 }]);
     detach();
   });
 });
