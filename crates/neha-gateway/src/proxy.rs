@@ -669,21 +669,27 @@ impl SpaceCache {
 /// Cooldown state for `421`-triggered directory reads.
 ///
 /// Failed reads share a global cooldown so a failing database is never hammered
-/// during a rollout or outage. Successful reads are keyed by `(space_id, pod)`
-/// so a handover on one Space or Pod never suppresses the refresh for another
-/// Space or Pod draining inside the same window (for example under
-/// `maxSurge: 100%`), while a `421` storm against the same Space on the same
-/// stale Pod shares one read. Each entry also remembers whether the shared
-/// read confirmed the Space absent so a cooldown cache miss still reports a
-/// deleted Space instead of retrying a stale placement.
+/// during a rollout or outage. Successful reads are keyed by
+/// `(space_id, selector, pod)` so a handover on one Space or Pod never
+/// suppresses the refresh for another Space or Pod draining inside the same
+/// window (for example under `maxSurge: 100%`), while a `421` storm against the
+/// same Space selector on the same stale Pod shares one read. Address and id
+/// lookups are separate keys because an absent active address only means the
+/// queried address is not currently routable (the Space may be disabled or
+/// soft-deleted), whereas an absent id means the Space row is gone. The
+/// `space_id` component keeps a reused address from inheriting an old Space's
+/// cooldown. Each entry also remembers whether the shared read found its
+/// queried selector absent so a cooldown cache miss reports `NotFound` only for
+/// the same Space and selector that was actually queried.
 #[derive(Default)]
 struct MisdirectedCooldown {
     last_failure: Option<FailedMisdirectedRefresh>,
-    per_source: HashMap<(Id, SocketAddr), MisdirectedCooldownEntry>,
+    per_source: HashMap<(Id, OwnedSpaceSelector, SocketAddr), MisdirectedCooldownEntry>,
 }
 
 struct MisdirectedCooldownEntry {
     at: Instant,
+    /// Whether the shared read found its queried selector absent.
     not_found: bool,
 }
 
@@ -692,7 +698,11 @@ struct FailedMisdirectedRefresh {
     message: String,
 }
 
-/// A Space an authoritative directory read confirmed absent.
+/// A queried selector an authoritative directory read found absent.
+///
+/// An address-keyed record means only that the public address is not currently
+/// routable (disabled or soft-deleted included); it never implies the Space row
+/// itself is gone.
 struct AbsentSpace {
     expires_at: Instant,
     /// The Space id behind an address-keyed absence, when known.
@@ -753,7 +763,7 @@ impl OwnerRefreshState {
         );
     }
 
-    /// Remembers an authoritatively absent Space under its handler selector.
+    /// Remembers an authoritatively absent queried selector.
     ///
     /// Only the queried selector is recorded. An address-keyed absence keeps
     /// the known Space id so a later active placement can clear it, but never
@@ -836,7 +846,10 @@ impl OwnerRefreshState {
 enum MisdirectedRefresh {
     /// The directory (or a fresher cached read) names the current placement.
     Found(SpacePlacement),
-    /// An authoritative directory read confirmed the Space is gone.
+    /// An authoritative directory read (or its selector-scoped cooldown)
+    /// confirmed the queried selector absent. For an address lookup this may
+    /// only mean the Space is disabled or soft-deleted; it never implies the
+    /// Space row is gone, and the record applies only to the same selector.
     NotFound,
     /// A shared cooldown suppressed the read and the placement cache was empty;
     /// the already-known placement must still be used to retry.
@@ -844,7 +857,13 @@ enum MisdirectedRefresh {
 }
 
 impl MisdirectedCooldown {
-    fn record(&mut self, key: (Id, SocketAddr), now: Instant, cooldown: Duration, not_found: bool) {
+    fn record(
+        &mut self,
+        key: (Id, OwnedSpaceSelector, SocketAddr),
+        now: Instant,
+        cooldown: Duration,
+        not_found: bool,
+    ) {
         self.last_failure = None;
         self.per_source
             .retain(|_, entry| now.saturating_duration_since(entry.at) < cooldown);
@@ -857,7 +876,7 @@ impl MisdirectedCooldown {
                 .per_source
                 .iter()
                 .min_by_key(|(_, entry)| entry.at)
-                .map(|(key, _)| *key)
+                .map(|(key, _)| key.clone())
         {
             self.per_source.remove(&oldest);
         }
@@ -865,11 +884,21 @@ impl MisdirectedCooldown {
             .insert(key, MisdirectedCooldownEntry { at: now, not_found });
     }
 
-    fn record_success(&mut self, key: (Id, SocketAddr), now: Instant, cooldown: Duration) {
+    fn record_success(
+        &mut self,
+        key: (Id, OwnedSpaceSelector, SocketAddr),
+        now: Instant,
+        cooldown: Duration,
+    ) {
         self.record(key, now, cooldown, false);
     }
 
-    fn record_not_found(&mut self, key: (Id, SocketAddr), now: Instant, cooldown: Duration) {
+    fn record_not_found(
+        &mut self,
+        key: (Id, OwnedSpaceSelector, SocketAddr),
+        now: Instant,
+        cooldown: Duration,
+    ) {
         self.record(key, now, cooldown, true);
     }
 }
@@ -1119,12 +1148,13 @@ impl State {
     /// Space's single cache key is evicted, membership is refreshed, and its
     /// placement is read again. A failed read is shared globally for the
     /// cooldown so a failing database is never hammered, while successful
-    /// reads are rate-limited per `(space_id, answered)`. An authoritative
-    /// `Ok(None)` is returned as [`MisdirectedRefresh::NotFound`]. A shared
-    /// cooldown that suppresses the read with an empty cache returns
-    /// [`MisdirectedRefresh::NotFound`] when its shared read confirmed the
-    /// Space absent, or [`MisdirectedRefresh::CooldownCacheMiss`] for a live
-    /// Space so a live Space is never misreported as missing.
+    /// reads are rate-limited per `(space_id, selector, answered)`. An
+    /// authoritative `Ok(None)` is returned as [`MisdirectedRefresh::NotFound`].
+    /// A shared cooldown that suppresses the read with an empty cache returns
+    /// [`MisdirectedRefresh::NotFound`] only when its shared read found the
+    /// current Space's selector absent, or [`MisdirectedRefresh::CooldownCacheMiss`]
+    /// otherwise so a live Space (or the other selector of the same Space) is
+    /// never misreported as missing.
     #[allow(clippy::too_many_arguments)]
     async fn refresh_after_misdirected(
         &self,
@@ -1149,7 +1179,7 @@ impl State {
         self.refresh_waiters.fetch_sub(1, Ordering::SeqCst);
         let now = Instant::now();
         let cooldown = Duration::from_millis(self.misdirected_cooldown_ms.load(Ordering::SeqCst));
-        let key = (space_id, answered);
+        let key = (space_id, OwnedSpaceSelector::from(selector), answered);
 
         let cooldown_entry = {
             let mut state = self

@@ -6647,7 +6647,7 @@ async fn a_completed_restore_stays_complete_across_start_stop_and_repeated_resto
 
 #[tokio::test]
 async fn archive_persists_a_completed_restore_before_reclaiming_its_job() {
-    let app = TestApp::new();
+    let app = Arc::new(TestApp::new());
     let restore_uri = worker_uri(COMPUTER, "restore");
     assert_eq!(
         app.call(
@@ -6668,16 +6668,29 @@ async fn archive_persists_a_completed_restore_before_reclaiming_its_job() {
         json!({ "active": 0, "conditions": [{ "type": "Complete", "status": "True" }] }),
     );
     // Archive without starting first: reclaiming the completed restore Job
-    // must persist its durable state before the deletion.
-    let (status, body) = app
-        .call(
-            "POST",
-            &worker_uri(COMPUTER, "archive"),
-            Some(archive_body(COMPUTER, 1)),
-            Some(2),
-            true,
-        )
-        .await;
+    // must persist its durable state before the Job delete completes.
+    let (reached, release) = app.mock.defer_next_delete("jobs", &restore_job);
+    let archive_app = Arc::clone(&app);
+    let archive = spawn_call(
+        archive_app,
+        "POST",
+        worker_uri(COMPUTER, "archive"),
+        Some(archive_body(COMPUTER, 1)),
+        Some(2),
+    );
+    await_reached(&reached).await;
+    let pvc = app
+        .mock
+        .get("persistentvolumeclaims", &pvc_name(COMPUTER))
+        .unwrap();
+    assert_eq!(
+        pvc["metadata"]["annotations"]["neha.restore-state"],
+        json!("complete"),
+        "the completed restore state must be persisted before the Job delete completes"
+    );
+    app.mock.remove("jobs", &restore_job);
+    release.notify_one();
+    let (status, body) = archive.await.unwrap();
     assert_eq!(status, StatusCode::ACCEPTED);
     assert_eq!(body, json!({ "generation": 1 }));
     assert!(app.mock.get("jobs", &restore_job).is_none());
@@ -6777,7 +6790,7 @@ async fn archive_rejects_a_failed_restore_and_keeps_its_failed_job() {
 
 #[tokio::test]
 async fn archive_persists_a_completed_reset_before_reclaiming_its_job() {
-    let app = TestApp::new();
+    let app = Arc::new(TestApp::new());
     assert_eq!(
         app.call(
             "POST",
@@ -6805,15 +6818,28 @@ async fn archive_persists_a_completed_reset_before_reclaiming_its_job() {
         &reset_job,
         json!({ "active": 0, "conditions": [{ "type": "Complete", "status": "True" }] }),
     );
-    let (status, body) = app
-        .call(
-            "POST",
-            &worker_uri(COMPUTER, "archive"),
-            Some(archive_body(COMPUTER, 1)),
-            Some(3),
-            true,
-        )
-        .await;
+    let (reached, release) = app.mock.defer_next_delete("jobs", &reset_job);
+    let archive_app = Arc::clone(&app);
+    let archive = spawn_call(
+        archive_app,
+        "POST",
+        worker_uri(COMPUTER, "archive"),
+        Some(archive_body(COMPUTER, 1)),
+        Some(3),
+    );
+    await_reached(&reached).await;
+    let pvc = app
+        .mock
+        .get("persistentvolumeclaims", &pvc_name(COMPUTER))
+        .unwrap();
+    assert_eq!(
+        pvc["metadata"]["annotations"]["neha.reset-state"],
+        json!("complete"),
+        "the completed reset state must be persisted before the Job delete completes"
+    );
+    app.mock.remove("jobs", &reset_job);
+    release.notify_one();
+    let (status, body) = archive.await.unwrap();
     assert_eq!(status, StatusCode::ACCEPTED);
     assert_eq!(body, json!({ "generation": 1 }));
     assert!(app.mock.get("jobs", &reset_job).is_none());
@@ -6840,6 +6866,21 @@ async fn archive_persists_a_completed_reset_before_reclaiming_its_job() {
         "start must not turn the completed reset into a failure"
     );
     assert!(app.mock.get("pods", &pod_name(COMPUTER)).is_some());
+    assert_eq!(
+        app.call("POST", &worker_uri(COMPUTER, "stop"), None, Some(5), true)
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    let (status, body) = app
+        .call("POST", &worker_uri(COMPUTER, "reset"), None, Some(6), true)
+        .await;
+    assert_eq!(
+        status,
+        StatusCode::ACCEPTED,
+        "reset must not turn the completed reset into a failure"
+    );
+    assert_eq!(body, json!({ "generation": 2 }));
 }
 
 #[tokio::test]

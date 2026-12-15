@@ -3647,6 +3647,432 @@ async fn a_deleted_space_inside_misdirected_cooldown_returns_404_without_waking(
     gateway.shutdown().await;
 }
 
+/// An Address refresh that authoritatively returns `None` for a disabled or
+/// soft-deleted Space must not poison the cooldown of an id lookup on the same
+/// Pod: the internal activation re-reads by id, falls back to another Pod, and
+/// returns normally instead of inheriting the address absence as 404/502.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_address_absence_does_not_poison_an_internal_id_cooldown() {
+    let id: Id = SPACE.parse().unwrap();
+    let public_arrived = Arc::new(Notify::new());
+    let release_internal = Arc::new(Notify::new());
+    let barrier = Arc::new(tokio::sync::Barrier::new(2));
+    let owner_wakes = Arc::new(AtomicUsize::new(0));
+    let owner = server(Router::new().fallback({
+        let public_arrived = Arc::clone(&public_arrived);
+        let release_internal = Arc::clone(&release_internal);
+        let barrier = Arc::clone(&barrier);
+        let owner_wakes = Arc::clone(&owner_wakes);
+        move |request: Request<Body>| {
+            let public_arrived = Arc::clone(&public_arrived);
+            let release_internal = Arc::clone(&release_internal);
+            let barrier = Arc::clone(&barrier);
+            let owner_wakes = Arc::clone(&owner_wakes);
+            async move {
+                let path = request.uri().path().to_owned();
+                if path == "/warm" {
+                    return (StatusCode::OK, "warm").into_response();
+                }
+                if path.ends_with("/wake") {
+                    owner_wakes.fetch_add(1, Ordering::SeqCst);
+                    return StatusCode::NO_CONTENT.into_response();
+                }
+                if path == "/api/first" {
+                    public_arrived.notify_one();
+                    barrier.wait().await;
+                    StatusCode::MISDIRECTED_REQUEST.into_response()
+                } else {
+                    barrier.wait().await;
+                    release_internal.notified().await;
+                    StatusCode::MISDIRECTED_REQUEST.into_response()
+                }
+            }
+        }
+    }))
+    .await;
+    let replacement_wakes = Arc::new(AtomicUsize::new(0));
+    let replacement_wake_state = Arc::clone(&replacement_wakes);
+    let replacement = server(Router::new().fallback(move |request: Request<Body>| {
+        let wakes = Arc::clone(&replacement_wake_state);
+        async move {
+            let path = request.uri().path().to_owned();
+            if path.ends_with("/wake") {
+                wakes.fetch_add(1, Ordering::SeqCst);
+                StatusCode::NO_CONTENT.into_response()
+            } else if path.ends_with("/unfreeze") {
+                (StatusCode::OK, "activated").into_response()
+            } else {
+                (StatusCode::OK, "replacement").into_response()
+            }
+        }
+    }))
+    .await;
+    let nodes = vec![node(owner.addr, false), node(replacement.addr, false)];
+    let initial = snapshot(nodes.clone(), vec![placement(id, Some(owner.addr))]);
+    let (gateway, directory, _roots) = gateway_with_options(
+        vec![],
+        initial,
+        vec!["127.0.0.1/32".parse().unwrap()],
+        Duration::from_secs(300),
+    )
+    .await;
+    gateway.set_misdirected_refresh_cooldown_for_test(Duration::from_secs(10));
+    let client = reqwest::Client::new();
+    let warm = client
+        .get(format!("http://{}/warm", gateway.addr))
+        .header("host", "space.neha.example")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(warm.status(), StatusCode::OK);
+    let disabled = SpacePlacement {
+        active: false,
+        ..placement(id, Some(owner.addr))
+    };
+    directory.set(ClusterSnapshot {
+        active: HashMap::new(),
+        by_id: HashMap::from([(id, disabled)]),
+        nodes: nodes.clone(),
+    });
+    let addr = gateway.addr;
+    let public_client = client.clone();
+    let public_request = tokio::spawn(async move {
+        public_client
+            .get(format!("http://{addr}/api/first"))
+            .header("host", "space.neha.example")
+            .send()
+            .await
+            .unwrap()
+            .status()
+    });
+    tokio::time::timeout(Duration::from_secs(5), public_arrived.notified())
+        .await
+        .expect("the public request reaches the owner with its cached placement");
+    let target = format!("/internal/spaces/{id}/unfreeze");
+    let internal_host = "gateway.internal:7337";
+    let signed = GatewaySignature::new(SECRET).sign("POST", &target, internal_host);
+    let internal_request = {
+        let client = client.clone();
+        let target = target.clone();
+        tokio::spawn(async move {
+            client
+                .post(format!("http://{addr}{target}"))
+                .header("host", internal_host)
+                .header("x-neha-gateway-signature", signed)
+                .send()
+                .await
+                .unwrap()
+                .status()
+        })
+    };
+    assert_eq!(
+        public_request.await.unwrap(),
+        StatusCode::NOT_FOUND,
+        "the public address lookup still reports the disabled Space absent"
+    );
+    release_internal.notify_one();
+    assert_eq!(
+        internal_request.await.unwrap(),
+        StatusCode::OK,
+        "the internal id lookup refreshes by id and falls back instead of inheriting the address absence"
+    );
+    assert_eq!(owner_wakes.load(Ordering::SeqCst), 0);
+    assert_eq!(replacement_wakes.load(Ordering::SeqCst), 0);
+    gateway.shutdown().await;
+}
+
+/// An id refresh that finds `active:false` must not make a concurrent public
+/// Address request on the same Pod reuse its old active placement fallback:
+/// the address cooldown is keyed separately, re-reads the directory, and
+/// returns 404 without forwarding or waking any Pod.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_inactive_id_refresh_does_not_revive_a_public_address_inside_cooldown() {
+    let id: Id = SPACE.parse().unwrap();
+    let public_arrived = Arc::new(Notify::new());
+    let release_public = Arc::new(Notify::new());
+    let barrier = Arc::new(tokio::sync::Barrier::new(2));
+    let owner = server(Router::new().fallback({
+        let public_arrived = Arc::clone(&public_arrived);
+        let release_public = Arc::clone(&release_public);
+        let barrier = Arc::clone(&barrier);
+        move |request: Request<Body>| {
+            let public_arrived = Arc::clone(&public_arrived);
+            let release_public = Arc::clone(&release_public);
+            let barrier = Arc::clone(&barrier);
+            async move {
+                let path = request.uri().path().to_owned();
+                if path == "/warm" {
+                    return (StatusCode::OK, "warm").into_response();
+                }
+                if path.ends_with("/freeze") {
+                    return (StatusCode::OK, "primed").into_response();
+                }
+                if path == "/api/second" {
+                    public_arrived.notify_one();
+                    barrier.wait().await;
+                    release_public.notified().await;
+                    StatusCode::MISDIRECTED_REQUEST.into_response()
+                } else {
+                    barrier.wait().await;
+                    StatusCode::MISDIRECTED_REQUEST.into_response()
+                }
+            }
+        }
+    }))
+    .await;
+    let replacement_wakes = Arc::new(AtomicUsize::new(0));
+    let replacement_requests = Arc::new(AtomicUsize::new(0));
+    let replacement = {
+        let wakes = Arc::clone(&replacement_wakes);
+        let requests = Arc::clone(&replacement_requests);
+        server(Router::new().fallback(move |request: Request<Body>| {
+            let wakes = Arc::clone(&wakes);
+            let requests = Arc::clone(&requests);
+            async move {
+                requests.fetch_add(1, Ordering::SeqCst);
+                let path = request.uri().path().to_owned();
+                if path.ends_with("/wake") {
+                    wakes.fetch_add(1, Ordering::SeqCst);
+                    StatusCode::NO_CONTENT.into_response()
+                } else if path.ends_with("/unfreeze") {
+                    (StatusCode::OK, "activated").into_response()
+                } else {
+                    (StatusCode::OK, "replacement").into_response()
+                }
+            }
+        }))
+        .await
+    };
+    let nodes = vec![node(owner.addr, false), node(replacement.addr, false)];
+    let initial = snapshot(nodes.clone(), vec![placement(id, Some(owner.addr))]);
+    let (gateway, directory, _roots) = gateway_with_options(
+        vec![],
+        initial,
+        vec!["127.0.0.1/32".parse().unwrap()],
+        Duration::from_secs(300),
+    )
+    .await;
+    gateway.set_misdirected_refresh_cooldown_for_test(Duration::from_secs(10));
+    let client = reqwest::Client::new();
+    let addr = gateway.addr;
+    let internal_host = "gateway.internal:7337";
+    let signed_post = |client: reqwest::Client, target: String, signature: &str| {
+        let signature = signature.to_owned();
+        let host = internal_host.to_owned();
+        async move {
+            client
+                .post(format!("http://{addr}{target}"))
+                .header("host", host)
+                .header("x-neha-gateway-signature", signature)
+                .send()
+                .await
+                .unwrap()
+                .status()
+        }
+    };
+    let warm = client
+        .get(format!("http://{addr}/warm"))
+        .header("host", "space.neha.example")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(warm.status(), StatusCode::OK);
+    let prime_target = format!("/internal/spaces/{id}/freeze");
+    let prime_signature = GatewaySignature::new(SECRET).sign("POST", &prime_target, internal_host);
+    assert_eq!(
+        signed_post(client.clone(), prime_target, &prime_signature).await,
+        StatusCode::OK,
+        "prime the by-id placement cache while the Space is active"
+    );
+    let disabled = SpacePlacement {
+        active: false,
+        ..placement(id, Some(owner.addr))
+    };
+    directory.set(ClusterSnapshot {
+        active: HashMap::new(),
+        by_id: HashMap::from([(id, disabled)]),
+        nodes: nodes.clone(),
+    });
+    // Refresh membership without clearing the placement cache so the cached
+    // placements predate the snapshot fetched_at and must be re-read on 421.
+    let miss_target = format!("/internal/spaces/{id}/freeze?target_pod={}", Uuid::new_v4());
+    let miss_signature = GatewaySignature::new(SECRET).sign("POST", &miss_target, internal_host);
+    assert_eq!(
+        signed_post(client.clone(), miss_target, &miss_signature).await,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    let address_reads = directory.address_reads();
+    let id_reads = directory.id_reads();
+    let public_client = client.clone();
+    let public_request = tokio::spawn(async move {
+        public_client
+            .get(format!("http://{addr}/api/second"))
+            .header("host", "space.neha.example")
+            .send()
+            .await
+            .unwrap()
+            .status()
+    });
+    tokio::time::timeout(Duration::from_secs(5), public_arrived.notified())
+        .await
+        .expect("the public request reaches the owner with its cached active placement");
+    let target = format!("/internal/spaces/{id}/unfreeze");
+    let signed = GatewaySignature::new(SECRET).sign("POST", &target, internal_host);
+    let internal_request = tokio::spawn(signed_post(client.clone(), target, &signed));
+    assert_eq!(
+        internal_request.await.unwrap(),
+        StatusCode::OK,
+        "the id request refreshes to the inactive placement and falls back to another Pod"
+    );
+    assert_eq!(
+        replacement_requests.load(Ordering::SeqCst),
+        1,
+        "the id request reaches the replacement Pod once"
+    );
+    assert_eq!(
+        directory.id_reads(),
+        id_reads + 1,
+        "the id refresh bypasses the stale cache and re-reads by id"
+    );
+    assert_eq!(
+        directory.address_reads(),
+        address_reads,
+        "the id refresh never queries the public address"
+    );
+    release_public.notify_one();
+    assert_eq!(
+        public_request.await.unwrap(),
+        StatusCode::NOT_FOUND,
+        "the address lookup returns None instead of reviving the disabled Space from its old active fallback"
+    );
+    assert_eq!(
+        replacement_requests.load(Ordering::SeqCst),
+        1,
+        "the public request is neither forwarded nor woken after the failed refresh"
+    );
+    assert_eq!(
+        directory.address_reads(),
+        address_reads + 1,
+        "the address lookup refreshes separately from the id cooldown entry"
+    );
+    assert_eq!(
+        replacement_wakes.load(Ordering::SeqCst),
+        0,
+        "no Pod is woken for a disabled Space"
+    );
+    gateway.shutdown().await;
+}
+
+/// Reusing a disabled or deleted Space's address for a new Space must not
+/// inherit the old Space's Address cooldown `not_found`: the cooldown key
+/// carries the Space id as well as the selector, so the new Space inside the
+/// cooldown refreshes and routes instead of returning 404.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reused_address_does_not_inherit_the_old_space_cooldown_absence() {
+    let old_id = Id::new();
+    let new_id = Id::new();
+    let directory = Arc::new(neha_gateway::MemoryDirectory::default());
+    let nodes_slot = Arc::new(Mutex::new(Vec::new()));
+    let new_arrived = Arc::new(Notify::new());
+    let release_new = Arc::new(Notify::new());
+    let pod_a = server(Router::new().fallback({
+        let directory = Arc::clone(&directory);
+        let nodes_slot = Arc::clone(&nodes_slot);
+        let new_arrived = Arc::clone(&new_arrived);
+        let release_new = Arc::clone(&release_new);
+        move |request: Request<Body>| {
+            let directory = Arc::clone(&directory);
+            let nodes_slot = Arc::clone(&nodes_slot);
+            let new_arrived = Arc::clone(&new_arrived);
+            let release_new = Arc::clone(&release_new);
+            async move {
+                let path = request.uri().path().to_owned();
+                match path.as_str() {
+                    "/warm2" => (StatusCode::OK, "primed").into_response(),
+                    "/api/old" => {
+                        let nodes = nodes_slot.lock().unwrap().clone();
+                        directory.set(snapshot(nodes, Vec::new()));
+                        StatusCode::MISDIRECTED_REQUEST.into_response()
+                    }
+                    _ => {
+                        new_arrived.notify_one();
+                        release_new.notified().await;
+                        StatusCode::MISDIRECTED_REQUEST.into_response()
+                    }
+                }
+            }
+        }
+    }))
+    .await;
+    let pod_b = server(Router::new().fallback(|request: Request<Body>| async move {
+        if request.uri().path().ends_with("/wake") {
+            StatusCode::NO_CONTENT.into_response()
+        } else {
+            (StatusCode::OK, "new space").into_response()
+        }
+    }))
+    .await;
+    let nodes = vec![node(pod_a.addr, false), node(pod_b.addr, false)];
+    *nodes_slot.lock().unwrap() = nodes.clone();
+    directory.set(snapshot(
+        nodes.clone(),
+        vec![placement(old_id, Some(pod_a.addr))],
+    ));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gateway =
+        neha_gateway::serve_with_directory(base_config(Vec::new()), listener, directory.clone())
+            .await
+            .unwrap();
+    gateway.set_misdirected_refresh_cooldown_for_test(Duration::from_secs(10));
+    let client = reqwest::Client::new();
+    let addr = gateway.addr;
+    // Phase 1: the old Space answers 421 and its Address refresh finds no
+    // active Space, recording a selector-scoped `not_found` cooldown.
+    let old = client
+        .get(format!("http://{addr}/api/old"))
+        .header("host", "space.neha.example")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(old.status(), StatusCode::NOT_FOUND);
+    // Phase 2: the same address now belongs to a new Space on the same Pod.
+    directory.set(snapshot(
+        nodes.clone(),
+        vec![placement(new_id, Some(pod_a.addr))],
+    ));
+    let warm = client
+        .get(format!("http://{addr}/warm2"))
+        .header("host", "space.neha.example")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(warm.status(), StatusCode::OK);
+    let new_client = client.clone();
+    let new_request = tokio::spawn(async move {
+        new_client
+            .get(format!("http://{addr}/api/new"))
+            .header("host", "space.neha.example")
+            .send()
+            .await
+            .unwrap()
+    });
+    tokio::time::timeout(Duration::from_secs(5), new_arrived.notified())
+        .await
+        .expect("the new Space request reaches the stale owner before its 421");
+    // Drop the placement cache while the in-flight request still holds the
+    // placement it resolved, so its cooldown check is a cache miss.
+    gateway.age_space_cache_for_test(Duration::from_secs(31));
+    release_new.notify_one();
+    let new_response = new_request.await.unwrap();
+    assert_eq!(
+        new_response.status(),
+        StatusCode::OK,
+        "the old Space's address cooldown must not report the new Space as 404"
+    );
+    assert_eq!(new_response.text().await.unwrap(), "new space");
+    gateway.shutdown().await;
+}
+
 /// A cold Space whose `/wake` returns 421 and is then authoritatively gone
 /// must answer 404 directly instead of trying another Pod with an extra wake.
 #[tokio::test(flavor = "multi_thread")]
