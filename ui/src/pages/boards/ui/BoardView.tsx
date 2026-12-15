@@ -53,7 +53,7 @@ interface BoardViewProps {
   boardId: string;
   // The Task whose Thread is open, owned by the route so phone Back closes it.
   taskId: string | null;
-  onOpenTask: (task: string) => void;
+  onOpenTask: (task: string, replace?: boolean) => void;
   onCloseTask: () => void;
   // Where a Search result lands inside this Board, once.
   focus: BoardFocusRequest | null;
@@ -342,8 +342,9 @@ export default function BoardView(props: BoardViewProps) {
       return;
     }
     setRequestNotice(null);
-    requestQueue.leave();
-    openThread(task);
+    const fromQueue = requestQueue.open();
+    requestQueue.dismiss();
+    openThread(task, fromQueue);
   }
 
   // A phone's Back closes the dialog without running its Close control, so
@@ -464,7 +465,7 @@ export default function BoardView(props: BoardViewProps) {
     taskGeneration += 1;
   });
 
-  function openThread(task: TaskView) {
+  function openThread(task: TaskView, replaceHistory = false) {
     setArchiveArmed(false);
     setDeleteArmed(false);
     setFiltersOpen(false);
@@ -472,7 +473,7 @@ export default function BoardView(props: BoardViewProps) {
     returnBoard = props.boardId;
     setReturnFocus(task.task);
     setThreadSnapshot(task);
-    props.onOpenTask(task.task);
+    props.onOpenTask(task.task, replaceHistory);
   }
 
   // Back closes at once; the lanes and their cached Tasks show immediately.

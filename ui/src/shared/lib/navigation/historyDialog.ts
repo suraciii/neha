@@ -65,12 +65,20 @@ export function createHistoryDialog({ isMobile, key }: { isMobile: () => boolean
     if (recorded()) history.replaceState(withoutMarker(), "");
   }
 
-  // A navigation takes over this dialog's step. Remove the marker without
-  // stepping back, so the push the navigation makes replaces the dialog.
+  // Drop the marker without stepping back, for a surface change that leaves
+  // this dialog's entry behind. A navigation that replaces the entry itself
+  // uses dismiss() instead.
   function leave(): void {
     if (disposed) return;
     setOpen(false);
     if (recorded()) history.replaceState(withoutMarker(), "");
+  }
+
+  // The caller's navigation replaces this dialog's history entry itself. Hide
+  // the dialog now; the caller's replaceState consumes the marker.
+  function dismiss(): void {
+    if (disposed) return;
+    setOpen(false);
   }
 
   function onPopState(): void {
@@ -85,5 +93,5 @@ export function createHistoryDialog({ isMobile, key }: { isMobile: () => boolean
     if (recorded()) history.replaceState(withoutMarker(), "");
   });
 
-  return { open, show, close, leave };
+  return { open, show, close, leave, dismiss };
 }

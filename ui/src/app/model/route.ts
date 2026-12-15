@@ -271,9 +271,13 @@ export function createRoute(deps: RouteDeps) {
 
   // Opens a Task's Thread inside the Board as its own phone history step, so
   // the system Back returns to the Board rather than to the roster.
-  function openBoardTask(task: string) {
+  function openBoardTask(task: string, options: { replace?: boolean } = {}) {
     setBoardTask(task);
-    if (isMobile()) history.pushState({ ...screen(), boardTask: task }, "");
+    if (isMobile()) {
+      const next = { ...screen(), boardTask: task };
+      if (options.replace === true) history.replaceState(next, "");
+      else history.pushState(next, "");
+    }
   }
 
   function closeBoardTask() {

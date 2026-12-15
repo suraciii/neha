@@ -2033,6 +2033,30 @@ describe("a standalone Board", () => {
     await waitFor(() => expect(view.container.querySelector(".board-thread")).toBeNull());
     expect(element(view, ".board-view__tabs")).toBeTruthy();
     expect(history.state?.view).toBe("board");
+    history.back();
+    await waitFor(() => expect(view.container.querySelector(".board-view")).toBeNull());
+  });
+
+  it("unwinds a Space-wide request selection through the Board", async () => {
+    mobile();
+    space.boards = [boardFixture()];
+    space.groupMessages = [messageFixture("m1", "Prep launch")];
+    space.groupThreads = space.groupMessages.map(threadFixture);
+    space.tasks = [taskFixture("t1", "m1", "blocked", { active_run: "r1" })];
+    space.questions = [questionFixture()];
+    const view = renderApp();
+    await waitFor(() => expect(element(view, ".roster__board-requests")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, ".roster__board-requests")));
+    await waitFor(() => expect(element(view, ".board-requests-sheet__board")).toBeTruthy());
+    flush(() => fireEvent.click(element(view, '[data-board-request="q1"]')));
+    await waitFor(() => expect(element(view, ".board-thread")).toBeTruthy());
+    expect(history.state?.boardTask).toBe("t1");
+
+    history.back();
+    await waitFor(() => expect(element(view, ".board-view__tabs")).toBeTruthy());
+    expect(view.container.querySelector(".board-thread")).toBeNull();
+    history.back();
+    await waitFor(() => expect(view.container.querySelector(".board-view")).toBeNull());
   });
 
   it("returns focus to a Task card after a docked Thread closes", async () => {

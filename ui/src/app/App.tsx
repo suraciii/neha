@@ -1536,8 +1536,15 @@ export default function App() {
     openBoardTask(task);
   }
 
-  function openBoardRequest(boardId: string, request?: string | null) {
-    openBoard(boardId, { focus: { tab: "tasks", requests: true, requestId: request ?? null } });
+  function openBoardRequest(
+    boardId: string,
+    request?: string | null,
+    options: { replace?: boolean } = {},
+  ) {
+    openBoard(boardId, {
+      replace: options.replace,
+      focus: { tab: "tasks", requests: true, requestId: request ?? null },
+    });
   }
 
   const boardInbox = createHistoryDialog({ isMobile, key: "BoardInbox" });
@@ -1810,8 +1817,8 @@ export default function App() {
                             boards={boards.active()}
                             account={account()}
                             onOpen={(id, request) => {
-                              boardInbox.leave();
-                              openBoardRequest(id, request);
+                              boardInbox.dismiss();
+                              openBoardRequest(id, request, { replace: true });
                             }}
                             onClose={() => boardInbox.close()}
                           />
@@ -1831,7 +1838,7 @@ export default function App() {
                               section={boardSection}
                               boardId={board}
                               boardTask={boardTask()}
-                              onOpenBoardTask={openBoardTask}
+                              onOpenBoardTask={(task, replace) => openBoardTask(task, { replace })}
                               onCloseBoardTask={closeBoardTask}
                               focus={boardFocus()}
                               account={account}

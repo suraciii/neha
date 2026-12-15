@@ -34,7 +34,7 @@ interface BoardsPageProps {
   boardId: () => string | null;
   // The Board Task whose Thread is open, as a route step.
   boardTask: string | null;
-  onOpenBoardTask: (task: string) => void;
+  onOpenBoardTask: (task: string, replace?: boolean) => void;
   onCloseBoardTask: () => void;
   focus: BoardFocusRequest | null;
   account: () => Account;
