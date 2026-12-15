@@ -1,0 +1,25 @@
+[package]
+name = "neha-vault"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[package.metadata.arch]
+layer = "domain"
+
+[dependencies]
+futures-util.workspace = true
+neha = { path = "../neha" }
+neha-record = { path = "../neha-record" }
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt"] }
+
+[lints]
+workspace = true

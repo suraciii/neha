@@ -433,7 +433,7 @@ async fn bot_write_scrubber(
             .map_err(|_| ApiError::unavailable("cannot read Vault values for redaction"))?;
         for (entry, owner, sealed, delivered, schema) in vault_refs {
             match crate::vault::open_stored_vault_value(
-                &server.secrets,
+                server.secrets.as_ref(),
                 entry,
                 owner,
                 sealed,

@@ -63,8 +63,7 @@ const MAX_PATH_BYTES: usize = 4 * 1024;
 /// The longest a `wait` tool call may wait.
 const MAX_WAIT_MS: u64 = MAX_WAIT.as_millis() as u64;
 
-/// The most characters one `type` or `type_secret` tool call types.
-pub const MAX_TYPE_CHARS: usize = 2000;
+pub use neha::computer::MAX_TYPE_CHARS;
 
 /// The most actions one `screen_act` call runs.
 const MAX_SCREEN_ACTIONS: usize = 16;

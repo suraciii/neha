@@ -25,6 +25,7 @@ members = [
     "crates/neha-supervisor-docker",
     "crates/neha-supervisor-k8s",
     "crates/neha-telemetry",
+    "crates/neha-vault",
     "crates/neha-wire",
 ]
 
@@ -91,6 +92,7 @@ tracing-subscriber = { version = "0.3", default-features = false, features = ["e
 opentelemetry = { version = "0.33", default-features = false, features = ["trace", "metrics"] }
 opentelemetry_sdk = { version = "0.33", default-features = false, features = ["trace", "metrics"] }
 tracing-opentelemetry = { version = "0.34", default-features = false, features = ["tracing-log"] }
+zeroize = "1.9"
 
 # Workspace-wide lints. `cargo clippy -- -D warnings` turns every warning into a
 # failure, so a crate that needs an exception narrows it locally and states why.

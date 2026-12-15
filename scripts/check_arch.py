@@ -11,8 +11,8 @@ Checks deterministic invariants over `crates/` with zero Rust compilation:
 3. `neha-host::control_plane` never references runtime/Space handles.
 4. `neha-space::board` is imported only from Tier 5 (`commands`, `dispatch`,
    `server`, `space`).
-5. `neha-space::vault` is never imported by Tier 1 (`shared`), Computer/SSH,
-   Billing, or Board modules.
+5. `neha-space::vault` and the external `neha_vault` crate are never imported
+   by Tier 1 (`shared`), Computer/SSH, Billing, or Board modules.
 6. `neha-space` 5-tier FSD layering parsed from `crates/neha-space/src/lib.rs`
    (`// Tier 1` .. `// Tier 5`) with a strict shrinking ratchet for existing
    upward edges (both new upward edges and stale allowlist entries fail).
@@ -112,8 +112,12 @@ FORBIDDEN_CRATE_DEPS: dict[str, tuple[set[str], str]] = {
         "keep `neha-space` strictly below Control Plane, Gateway, and Kubernetes RBAC; use `neha_space::seam`",
     ),
     "neha-computer": (
-        {"neha-space", "neha-host", "neha-gateway", "neha-mcp"},
+        {"neha-space", "neha-host", "neha-gateway", "neha-mcp", "neha-vault"},
         "keep `neha-computer` isolated from Space, Control Plane, Gateway, and MCP",
+    ),
+    "neha-ssh": (
+        {"neha-vault"},
+        "keep `neha-ssh` an infra adapter below the Vault domain; wire credential lookups through its port",
     ),
     "neha-supervisor-docker": (
         {"neha-space", "neha-host"},
@@ -167,8 +171,39 @@ FORBIDDEN_CRATE_DEPS: dict[str, tuple[set[str], str]] = {
             "neha-model-client",
             "neha-ssh",
             "neha-supervisor-client",
+            "neha-vault",
         },
         "keep `neha-record-sql` an infra adapter below app shells; share only domain and base infra crates",
+    ),
+    "neha-vault": (
+        {
+            "neha-app",
+            "neha-blob",
+            "neha-bot",
+            "neha-channel",
+            "neha-computer",
+            "neha-crypto",
+            "neha-deployment",
+            "neha-gateway",
+            "neha-host",
+            "neha-host-api",
+            "neha-loop",
+            "neha-mcp",
+            "neha-model-client",
+            "neha-net",
+            "neha-record-sql",
+            "neha-sandbox",
+            "neha-space",
+            "neha-space-api",
+            "neha-sql",
+            "neha-ssh",
+            "neha-supervisor-client",
+            "neha-supervisor-docker",
+            "neha-supervisor-k8s",
+            "neha-telemetry",
+            "neha-wire",
+        },
+        "keep `neha-vault` a pure domain engine depending only on `neha` and `neha-record`",
     ),
 }
 
@@ -583,6 +618,34 @@ def extract_root_targets(src: str, include_super: bool) -> list[tuple[int, str]]
             if ident:
                 found.append((_line_of(starts, ident.start()), ident.group(0)))
     return found
+
+
+def extract_external_crate_lines(src: str, crate_ident: str) -> list[int]:
+    """Extract line numbers that reference an external crate path or import.
+
+    Finds `crate_ident::...` paths anywhere, any `use` tree that names the
+    crate (including absolute, alias, and root brace trees), and
+    `extern crate crate_ident` declarations, so a module cannot reach the
+    external crate through a multi-line group or an alias the `crate::`
+    scanner would not see.
+    """
+    starts = _line_starts(src)
+    path_re = re.compile(rf"\b{re.escape(crate_ident)}\s*::")
+    extern_re = re.compile(rf"\bextern\s+crate\s+{re.escape(crate_ident)}\b")
+    lines = {
+        _line_of(starts, match.start())
+        for pattern in (path_re, extern_re)
+        for match in pattern.finditer(src)
+    }
+    # A use tree can put the crate inside a root brace group, so scan the
+    # whole tree up to its terminating semicolon rather than only the first
+    # token after `use`.
+    ident_re = re.compile(rf"\b{re.escape(crate_ident)}\b")
+    for use_tree in re.finditer(r"\buse\b([^;]*);", src, re.DOTALL):
+        tree_start = use_tree.start(1)
+        for ident in ident_re.finditer(use_tree.group(1)):
+            lines.add(_line_of(starts, tree_start + ident.start()))
+    return sorted(lines)
 
 
 def _workspace_dep_renames(root: Path) -> dict[str, str]:
@@ -1160,6 +1223,15 @@ def check_neha_space_layering(
         include_super = len(rel_in_src.parts) == 1 or (
             len(rel_in_src.parts) == 2 and rel_in_src.name == "mod.rs"
         )
+        vault_blocked = (
+            src_tier == 1 or src_mod in VAULT_FORBIDDEN_T2_MODULES or src_mod == "board"
+        )
+        if vault_blocked:
+            for lineno in extract_external_crate_lines(cleaned, "neha_vault"):
+                problems.append(
+                    f"{rel}:{lineno}: `{src_mod}` must not import `neha_vault` "
+                    f"(SSH credentials live in `space_secrets`, and Billing/Board stay Vault-free)"
+                )
         reported_edges: set[tuple[str, str]] = set()
         for lineno, dst_mod in extract_root_targets(cleaned, include_super):
             if dst_mod not in tiers or dst_mod == src_mod:

@@ -1287,7 +1287,8 @@ async fn serve_add_ssh_computer(
     let auth = crate::vault::ssh_auth_from_credential(
         plane.store.as_ref(),
         &plane.state,
-        &plane.secrets,
+        plane.secrets.as_ref(),
+        &crate::vault::VaultSshKeyValidator,
         log.acting,
         log.bot,
         log.run,

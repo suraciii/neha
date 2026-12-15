@@ -265,7 +265,7 @@ pub const MAX_CHANNEL_FRAME_BYTES: usize = 64 * 1024 * 1024;
 /// channel's input path for a long time. Keeping a submission short bounds the
 /// work one event can cause while still allowing a pasted URL, code, or
 /// verification code.
-pub const MAX_CONTROL_TEXT_CHARS: usize = 2_000;
+pub const MAX_CONTROL_TEXT_CHARS: usize = neha::computer::MAX_TYPE_CHARS;
 
 /// The largest text submission one control event may carry, in UTF-8 bytes.
 ///
