@@ -587,7 +587,7 @@ impl Screens {
         if let Some(viewer) = inner.sessions.get(change.session()) {
             // A viewer that stopped reading is gone; the session is closed by
             // its own task.
-            let _ = viewer.to_viewer.try_send(ScreenEvent::ControlReleased);
+            let _ = viewer.control_tx.send(ScreenEvent::ControlReleased);
         }
         Some(change)
     }
@@ -1019,7 +1019,7 @@ impl Screens {
                 // The relay's own signal ends it even when its picture queue is
                 // full; the event is a courtesy for a viewer still reading.
                 let _ = entry.cancel.send(true);
-                let _ = entry.to_viewer.try_send(ScreenEvent::Moved);
+                let _ = entry.control_tx.send(ScreenEvent::Moved);
             }
             inner.controls.remove(&(screen.computer, bot));
         }
@@ -2631,7 +2631,7 @@ mod tests {
         );
         // The connected viewer learns that its control ended.
         assert_eq!(
-            viewer.to_viewer.try_recv(),
+            viewer.control_events.try_recv(),
             Ok(ScreenEvent::ControlReleased)
         );
         assert_eq!(screens.grace_deadline(computer, bot), None);
@@ -2930,6 +2930,21 @@ mod operation_tests {
         let bot = Id::new();
         let account = Id::new();
         let mut first = server.screens.open(computer, bot, account);
+        let relay = server
+            .screens
+            .attach(&first.session, computer)
+            .expect("the test Computer attaches to its own session");
+        for index in 0..crate::screens::SCREEN_QUEUE {
+            relay
+                .bytes_tx
+                .try_send(vec![index as u8])
+                .expect("the picture queue takes its bound");
+        }
+        assert_eq!(
+            server.screens.picture_backlog_for_test(&first.session),
+            crate::screens::SCREEN_QUEUE,
+            "the picture queue is full before the takeover"
+        );
         assert_eq!(
             claim_control_with_pause(&server, &first.session, account, |_| async {}).await,
             ClaimOutcome::Claimed
@@ -2944,10 +2959,16 @@ mod operation_tests {
         assert!(server.screens.controls(&second.session));
         assert!(!server.screens.controls(&first.session));
         assert_eq!(
-            first.to_viewer.try_recv(),
+            first.control_events.try_recv(),
             Ok(ScreenEvent::ControlReleased),
-            "the replaced viewer is told its keyboard and mouse no longer reach the desktop"
+            "a full picture queue never drops the takeover notice: the replaced viewer is told its keyboard and mouse no longer reach the desktop"
         );
+        assert_eq!(
+            first.to_viewer.try_recv(),
+            Ok(vec![0]),
+            "the queued picture chunks stay on their own channel"
+        );
+        drop(relay);
         assert_eq!(
             server.store.last_seq().await.expect("record cursor"),
             before,

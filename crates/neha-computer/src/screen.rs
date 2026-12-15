@@ -1461,7 +1461,111 @@ mod tests {
     use super::{DesktopSettings, Desktops, ScreenAddress, ScreenError, one_component};
     use neha::record::ScreenGeometry;
 
+    /// Returns a display number this host is not using.
+    ///
+    /// A fixed number such as `:40` turns a test red on a machine that already
+    /// runs an X server there, so tests scan high display numbers whose lock,
+    /// X11 socket, and private RFB socket are all absent.
+    fn free_display() -> u16 {
+        for display in 200u16..=60_000 {
+            let files = super::display_files(display);
+            if !super::lock_is_held(&files.lock) && !files.x11.exists() && !files.vnc.exists() {
+                return display;
+            }
+        }
+        panic!("the host has no free display number");
+    }
+
+    /// A block of display numbers the host is not using, reserved for one
+    /// test until the guard is dropped.
+    ///
+    /// Two tests in parallel cannot pick the same number: each number is
+    /// reserved with a small file naming this process, which the next scan
+    /// treats as held. A number a live X server already owns is skipped.
+    struct TestDisplays {
+        range: std::ops::RangeInclusive<u16>,
+        reservations: Vec<std::path::PathBuf>,
+    }
+
+    impl TestDisplays {
+        fn new(width: u16) -> Self {
+            assert!(width > 0, "a display block has at least one number");
+            let mut start = 200u16;
+            while let Some(end) = start.checked_add(width - 1) {
+                let mut reservations = Vec::new();
+                let mut available = true;
+                for display in start..=end {
+                    match reserve_display(display) {
+                        Some(path) => reservations.push(path),
+                        None => {
+                            available = false;
+                            break;
+                        }
+                    }
+                }
+                if available {
+                    return Self {
+                        range: start..=end,
+                        reservations,
+                    };
+                }
+                for path in reservations {
+                    let _ = std::fs::remove_file(path);
+                }
+                let Some(next) = end.checked_add(1) else {
+                    break;
+                };
+                start = next;
+            }
+            panic!("the host has no free block of {width} display numbers");
+        }
+
+        fn range(&self) -> std::ops::RangeInclusive<u16> {
+            self.range.clone()
+        }
+    }
+
+    impl Drop for TestDisplays {
+        fn drop(&mut self) {
+            for path in &self.reservations {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+
+    /// Reserves one display number, or returns `None` when the host or another
+    /// test already holds it.
+    fn reserve_display(display: u16) -> Option<std::path::PathBuf> {
+        let files = super::display_files(display);
+        if super::lock_is_held(&files.lock) || files.x11.exists() || files.vnc.exists() {
+            return None;
+        }
+        let path = std::path::PathBuf::from(format!("/tmp/neha-test-display-{display}.lock"));
+        match std::fs::read_to_string(&path) {
+            Ok(contents) => match contents.trim().parse::<i32>() {
+                Ok(pid) if super::process_is_alive(pid) => return None,
+                Ok(_) => {
+                    let _ = std::fs::remove_file(&path);
+                }
+                // A reservation file that exists but names no pid is another
+                // test writing it: treat it as held instead of stealing it.
+                Err(_) => return None,
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return None,
+        }
+        use std::io::Write as _;
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .ok()?;
+        let _ = write!(file, "{}", std::process::id());
+        Some(path)
+    }
+
     fn settings(script: &str) -> DesktopSettings {
+        let display = free_display();
         DesktopSettings {
             // Every program of the desktop is one script, so a test needs no X
             // server: the desktop's readiness is the only thing under test.
@@ -1470,7 +1574,7 @@ mod tests {
             browser: script.to_owned(),
             geometry: "640x480".to_owned(),
             frame_rate: 5,
-            displays: 40..=40,
+            displays: display..=display,
             ready_limit: Duration::from_millis(300),
         }
     }
@@ -1728,27 +1832,34 @@ mod tests {
         script(&format!("echo start >> {}; sleep 60", starts.display()))
     }
 
-    /// Binds a listening RFB socket for one test display.
+    /// Binds a listening RFB socket on a display this host is not using.
     ///
-    /// Each test names its own display: tests run in parallel, so two of them
-    /// must never share a socket path. A file left by a crashed run is removed
-    /// only after a connect proves that no live server answers on it.
+    /// The bind is the reservation: a display another test or process already
+    /// answers on is skipped, and a stale file is removed only after a connect
+    /// proves that no live server answers on it.
     #[cfg(unix)]
-    fn listen_on(display: u16) -> (ScreenAddress, tokio::net::UnixListener) {
-        let address = ScreenAddress::of(display);
-        let listener = match tokio::net::UnixListener::bind(&address.vnc_socket) {
-            Ok(listener) => listener,
-            Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {
-                if std::os::unix::net::UnixStream::connect(&address.vnc_socket).is_ok() {
-                    panic!("display {} is held by a live server", address.display);
-                }
-                let _ = std::fs::remove_file(&address.vnc_socket);
-                tokio::net::UnixListener::bind(&address.vnc_socket)
-                    .expect("the stale test socket is gone")
+    fn listen_on() -> (ScreenAddress, tokio::net::UnixListener) {
+        for display in 200u16..=60_000 {
+            let files = super::display_files(display);
+            if super::lock_is_held(&files.lock) || files.x11.exists() {
+                continue;
             }
-            Err(error) => panic!("display {} is not bindable: {error}", address.display),
-        };
-        (address, listener)
+            let address = ScreenAddress::of(display);
+            match tokio::net::UnixListener::bind(&address.vnc_socket) {
+                Ok(listener) => return (address, listener),
+                Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {
+                    if std::os::unix::net::UnixStream::connect(&address.vnc_socket).is_ok() {
+                        continue;
+                    }
+                    let _ = std::fs::remove_file(&address.vnc_socket);
+                    if let Ok(listener) = tokio::net::UnixListener::bind(&address.vnc_socket) {
+                        return (address, listener);
+                    }
+                }
+                Err(_) => continue,
+            }
+        }
+        panic!("the host has no free display number to listen on");
     }
 
     #[cfg(unix)]
@@ -1816,13 +1927,13 @@ mod tests {
         let root = tempfile::tempdir().expect("a temporary root");
         // The lifecycle is what is under test; whether a socket answers for the
         // right server is the integration test's business.
-        let address = ScreenAddress::of(41);
+        let displays = TestDisplays::new(2);
         let idle = script("sleep 60");
         let settings = DesktopSettings {
             server: idle.clone(),
             window_manager: idle.clone(),
             browser: idle,
-            displays: address.display..=address.display,
+            displays: displays.range(),
             ..settings(&script("sleep 60"))
         };
         let desktops =
@@ -1831,6 +1942,7 @@ mod tests {
             .ensure("bot-1")
             .await
             .unwrap_or_else(|error| panic!("the desktop did not start: {error}"));
+        let address = ScreenAddress::of(served.display);
         assert_eq!(served.vnc_socket, address.vnc_socket);
         assert_eq!(desktops.address("bot-1"), Some(served));
         assert_eq!(desktops.running_bots(), ["bot-1".to_owned()]);
@@ -1851,11 +1963,12 @@ mod tests {
             starts.display()
         ));
         let idle = script("sleep 60");
+        let displays = TestDisplays::new(3);
         let settings = DesktopSettings {
             server: recording,
             window_manager: idle.clone(),
             browser: idle,
-            displays: 71..=72,
+            displays: displays.range(),
             ..settings(&script("sleep 60"))
         };
         let desktops = Desktops::new_with_ready(root.path(), settings, Arc::new(|_, _| true));
@@ -1899,11 +2012,12 @@ mod tests {
             starts.display()
         ));
         let idle = script("sleep 60");
+        let displays = TestDisplays::new(4);
         let settings = DesktopSettings {
             server: recording,
             window_manager: idle.clone(),
             browser: idle,
-            displays: 81..=83,
+            displays: displays.range(),
             ..settings(&script("sleep 60"))
         };
         let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -1972,11 +2086,12 @@ mod tests {
     async fn a_resize_whose_rollback_fails_is_reported_as_uncertain() {
         let root = tempfile::tempdir().expect("a temporary root");
         let idle = script("sleep 60");
+        let reserved = TestDisplays::new(3);
         let settings = DesktopSettings {
             server: idle.clone(),
             window_manager: idle.clone(),
             browser: idle,
-            displays: 84..=85,
+            displays: reserved.range(),
             ..settings(&script("sleep 60"))
         };
         let fail_hd = std::sync::Arc::new(std::sync::Mutex::new(None));
@@ -2029,13 +2144,13 @@ mod tests {
     #[tokio::test]
     async fn a_desktop_whose_x_server_gone_is_replaced_for_the_next_viewer() {
         let root = tempfile::tempdir().expect("a temporary root");
-        let address = ScreenAddress::of(42);
+        let reserved = TestDisplays::new(2);
         let idle = script("sleep 60");
         let settings = DesktopSettings {
             server: idle.clone(),
             window_manager: idle.clone(),
             browser: idle,
-            displays: address.display..=address.display,
+            displays: reserved.range(),
             ..settings(&script("sleep 60"))
         };
         let probes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -2067,11 +2182,12 @@ mod tests {
     #[tokio::test]
     async fn a_browser_that_quits_at_once_fails_the_start_instead_of_serving_a_blank_screen() {
         let root = tempfile::tempdir().expect("a temporary root");
+        let reserved = TestDisplays::new(2);
         let settings = DesktopSettings {
             server: script("sleep 60"),
             window_manager: script("sleep 60"),
             browser: script("exit 3"),
-            displays: 49..=49,
+            displays: reserved.range(),
             ..settings(&script("sleep 60"))
         };
         let desktops = Desktops::new_with_ready(root.path(), settings, Arc::new(|_, _| true));
@@ -2111,14 +2227,14 @@ mod tests {
     #[tokio::test]
     async fn a_desktop_whose_browser_quit_starts_a_new_one_on_the_same_display() {
         let root = tempfile::tempdir().expect("a temporary root");
-        let address = ScreenAddress::of(43);
+        let reserved = TestDisplays::new(2);
         let starts = root.path().join("starts");
         let idle = script("sleep 60");
         let settings = DesktopSettings {
             server: idle.clone(),
             window_manager: idle,
             browser: mark_and_sleep(&starts),
-            displays: address.display..=address.display,
+            displays: reserved.range(),
             ..settings(&script("sleep 60"))
         };
         let desktops = Desktops::new_with_ready(root.path(), settings, Arc::new(|_, _| true));
@@ -2163,18 +2279,19 @@ mod tests {
     #[tokio::test]
     async fn attaching_refuses_a_socket_this_computer_cannot_attribute() {
         let root = tempfile::tempdir().expect("a temporary root");
-        let address = ScreenAddress::of(44);
+        let reserved = TestDisplays::new(2);
         let idle = script("sleep 60");
         let settings = DesktopSettings {
             server: idle.clone(),
             window_manager: idle.clone(),
             browser: idle,
-            displays: address.display..=address.display,
+            displays: reserved.range(),
             ..settings(&script("sleep 60"))
         };
         let desktops =
             Desktops::new_with_ready(root.path(), settings, std::sync::Arc::new(|_, _| true));
         desktops.ensure("bot-1").await.expect("the desktop starts");
+        let address = desktops.address("bot-1").expect("the desktop address");
         // This test process answers on the Bot's socket: the stream is real,
         // but its peer is not the X server this Computer started.
         let stranger =
@@ -2196,7 +2313,7 @@ mod tests {
     #[tokio::test]
     async fn two_viewers_of_one_bot_start_one_desktop() {
         let root = tempfile::tempdir().expect("a temporary root");
-        let address = ScreenAddress::of(45);
+        let reserved = TestDisplays::new(2);
         // Every start appends a line, so a second desktop for the same Bot
         // would show up here.
         let starts = root.path().join("starts");
@@ -2205,7 +2322,7 @@ mod tests {
             server: script("sleep 60"),
             window_manager: wm.clone(),
             browser: wm,
-            displays: address.display..=address.display,
+            displays: reserved.range(),
             ..settings(&script("sleep 60"))
         };
         let desktops =
@@ -2233,7 +2350,7 @@ mod tests {
         let root = tempfile::tempdir().expect("a temporary root");
         // Something else holds the display and stays up, so the display is
         // skipped instead of serving the stranger's picture.
-        let (address, stranger) = listen_on(46);
+        let (address, stranger) = listen_on();
         let settings = DesktopSettings {
             displays: address.display..=address.display,
             ready_limit: Duration::from_millis(300),
@@ -2253,14 +2370,11 @@ mod tests {
     #[tokio::test]
     async fn a_stale_rfb_socket_is_removed_and_its_display_reused() {
         let root = tempfile::tempdir().expect("a temporary root");
-        let address = ScreenAddress::of(47);
         // A server that crashed leaves its socket file behind. It must not make
         // the display unusable forever. A dropped listener leaves exactly that:
         // an AF_UNIX socket nothing answers on.
-        {
-            let (_stale, listener) = listen_on(47);
-            drop(listener);
-        }
+        let (address, listener) = listen_on();
+        drop(listener);
         let settings = DesktopSettings {
             displays: address.display..=address.display,
             ..settings(&script("sleep 60"))
@@ -2427,11 +2541,12 @@ mod tests {
         // The programs ignore SIGTERM, so tearing down the first desktop still
         // waits when the shutdown future is cancelled.
         let stubborn = script("trap '' TERM; sleep 60");
+        let reserved = TestDisplays::new(3);
         let settings = DesktopSettings {
             server: stubborn.clone(),
             window_manager: stubborn.clone(),
             browser: stubborn,
-            displays: 50..=51,
+            displays: reserved.range(),
             ready_limit: Duration::from_millis(300),
             ..settings(&script("sleep 60"))
         };

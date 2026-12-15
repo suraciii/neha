@@ -32,6 +32,11 @@ A Bot runs actions on a Hosted Computer, a Local Computer the User controls, or 
 
 ## Gaps
 
+- Multiple displays are not specified yet: a Screen shows one display.
+- Wayland capture takes one portal screenshot per frame instead of a PipeWire stream, and pointer input requires the screenshot and ScreenCast stream to share one shape.
+- Local Wayland control is read-only by default unless the machine's owner opts in with `NEHA_WAYLAND_UNFENCED_CONTROL=1`, accepting unfenced input to focused windows without Neha's own-window protection.
+- The Computer closes the Wayland portal remote-control session on control release, viewer departure, or channel end. An unconfirmed or failed close leaves the session closing: new input and a replacement session are refused, and the next release, departure, or channel end retries it.
+- A portal that never answers can only be retried; its grant remains with the portal until it answers or the daemon exits.
 - Workspace save/restore and Workspace cleanup on Bot deletion are not yet implemented.
 - Full physical-machine verification for Local application control, Wayland desktop viewing/control, and Windows/macOS Screen viewing and input remains incomplete.
 

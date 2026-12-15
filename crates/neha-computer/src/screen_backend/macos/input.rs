@@ -23,7 +23,7 @@ use core_graphics::{
 
 use crate::{
     channel::ControlEvent,
-    screen_backend::{frame_point, local::verify_input_pid},
+    screen_backend::{InjectError, InjectOutcome, frame_point, local::verify_input_pid},
 };
 
 #[path = "keys.rs"]
@@ -248,7 +248,40 @@ impl QuartzState {
     }
 }
 
-pub(in crate::screen_backend) fn inject(event: ControlEvent) -> Result<(), String> {
+/// Refuses one event this backend cannot express before any target is
+/// resolved. These refusals keep the control session usable.
+fn validate_event(event: &ControlEvent) -> Result<(), String> {
+    match event {
+        ControlEvent::Key { keysym, .. } => keys::key(*keysym).map(|_| ()),
+        ControlEvent::Button { button, .. } if !(1..=3).contains(button) => {
+            Err(format!("mouse button {button}"))
+        }
+        ControlEvent::Text { text } => {
+            for character in text.chars() {
+                match character {
+                    '\n' => {
+                        keys::key(0xff0d)?;
+                    }
+                    '\t' => {
+                        keys::key(0xff09)?;
+                    }
+                    _ => {}
+                }
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+pub(in crate::screen_backend) fn inject(event: ControlEvent) -> Result<InjectOutcome, InjectError> {
+    validate_event(&event).map_err(InjectError::Unsupported)?;
+    inject_validated(event)
+        .map(|()| InjectOutcome::Applied)
+        .map_err(InjectError::Protected)
+}
+
+fn inject_validated(event: ControlEvent) -> Result<(), String> {
     // Local has one physical screen and one active controller across all Bots.
     static STATE: LazyLock<Mutex<(QuartzState, Receivers)>> = LazyLock::new(Default::default);
     let mut locked = STATE.lock().map_err(|_| UNAVAILABLE)?;
@@ -420,7 +453,7 @@ fn prepare(
                 1 => (CGMouseButton::Left, LeftMouseDown, LeftMouseUp),
                 2 => (CGMouseButton::Center, OtherMouseDown, OtherMouseUp),
                 3 => (CGMouseButton::Right, RightMouseDown, RightMouseUp),
-                other => return Err(format!("unsupported: mouse button {other}")),
+                other => return Err(format!("mouse button {other}")),
             };
             let point = cursor()?;
             let click =
@@ -447,7 +480,14 @@ fn prepare(
             (events, None, false)
         }
     };
-    let flags = state.flags();
+    // Literal text never carries the viewer's held modifiers: a Cmd or Ctrl
+    // left down would turn typed characters into system shortcuts and mangle
+    // passwords and CJK input. Shortcuts and pointer events keep the state.
+    let flags = if matches!(input, ControlEvent::Text { .. }) {
+        CGEventFlags::CGEventFlagNull
+    } else {
+        state.flags()
+    };
     for event in &events {
         event.set_flags(flags);
     }

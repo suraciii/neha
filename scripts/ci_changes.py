@@ -99,6 +99,7 @@ CHAOS_CRATE_PREFIXES = (
     "crates/neha-space/src/postgres/",
     "crates/neha-space/src/schema/",
     "crates/neha-space/src/space_backend/",
+    "crates/neha-sql/",
 )
 
 CHAOS_CRATE_FILES = {

@@ -33,9 +33,9 @@ use super::SPACE_UNREACHABLE;
 use super::Config;
 use super::config::{normalized_any_space_url, normalized_worker_url};
 use super::screen::{
-    Activities, ControlState, Controls, Draining, InjectFailure, MachineControls, Screens,
-    apply_control_mode, close_screen, inject_control, open_screen, shutdown_screens,
-    viewer_departed, wire_picture,
+    Activities, ControlState, Controls, Draining, Injector, MachineControls, ScreenInput, Screens,
+    apply_control_mode, close_screen, hosted_input, local_input, open_screen, shutdown_screens,
+    submit_control_event, viewer_departed, wire_picture,
 };
 
 pub(super) type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
@@ -509,7 +509,12 @@ pub(super) async fn connect_and_serve(
         supports_local_viewing: !worker && supports_screen,
         supports_local_control: local_control,
         supports_app_control: apps,
-        supports_text_input: true,
+        // A Hosted desktop types text through the X keyboard map; a Local one
+        // only when control is actually available, so a read-only Local screen
+        // never advertises text input (or a Vault fill gated on it). On Local
+        // Linux X11 the map covers its first two XKB levels; a character
+        // beyond them is refused as one unsupported event.
+        supports_text_input: worker || local_control,
         supports_horizontal_wheel: true,
         os: platform_os(),
         read_isolation: None,
@@ -556,6 +561,8 @@ pub(super) async fn connect_and_serve(
         local_control,
         stop,
         machine,
+        None,
+        None,
     )
     .await;
     if !worker {
@@ -632,6 +639,8 @@ pub(super) async fn serve_channel(
     local_control: bool,
     stop: watch::Sender<bool>,
     machine: Option<MachineControls>,
+    screen_input: Option<Arc<dyn ScreenInput>>,
+    desktops_override: Option<Arc<Desktops>>,
 ) -> Result<()> {
     let (sink, stream) = socket.split();
     let outbound_bytes = Arc::new(AtomicUsize::new(0));
@@ -654,26 +663,77 @@ pub(super) async fn serve_channel(
         ));
     }
     let writer_failed = Arc::new(AtomicBool::new(false));
+    // A close that must not lose an answer (a refusal the Space is waiting for)
+    // asks the writer to flush everything already queued before the socket
+    // goes away.
+    let (flush_tx, mut flush_rx) = mpsc::unbounded_channel::<tokio::sync::oneshot::Sender<()>>();
     let mut writer = tokio::spawn({
         let outbound_bytes = Arc::clone(&outbound_bytes);
         let stop = stop.clone();
         let writer_failed = Arc::clone(&writer_failed);
         async move {
             let mut sink = sink;
-            while let Some((text, size)) = outgoing.recv().await {
-                // A Space that never drains its socket must not pin this task
-                // (or the answers behind it) forever.
-                let sent = tokio::time::timeout(
-                    CHANNEL_WRITE_TIMEOUT,
-                    sink.send(Message::Text(text.into())),
-                )
-                .await;
-                if !matches!(sent, Ok(Ok(()))) {
-                    writer_failed.store(true, Ordering::SeqCst);
-                    let _ = stop.send(true);
-                    break;
+            loop {
+                tokio::select! {
+                    biased;
+                    message = outgoing.recv() => {
+                        let Some((text, size)) = message else {
+                            // No frames left: satisfy a pending flush once the
+                            // queue is empty, then end with the channel.
+                            while let Ok(ack) = flush_rx.try_recv() {
+                                let _ = ack.send(());
+                            }
+                            break;
+                        };
+                        // A Space that never drains its socket must not pin
+                        // this task (or the answers behind it) forever.
+                        let sent = tokio::time::timeout(
+                            CHANNEL_WRITE_TIMEOUT,
+                            sink.send(Message::Text(text.into())),
+                        )
+                        .await;
+                        if !matches!(sent, Ok(Ok(()))) {
+                            writer_failed.store(true, Ordering::SeqCst);
+                            let _ = stop.send(true);
+                            break;
+                        }
+                        release_bytes(&outbound_bytes, size);
+                    }
+                    Some(ack) = flush_rx.recv() => {
+                        let mut failed = false;
+                        // Send everything queued before the flush request, then
+                        // flush the socket, so the Space receives the answer
+                        // the Computer is about to close behind.
+                        while let Ok((text, size)) = outgoing.try_recv() {
+                            let sent = tokio::time::timeout(
+                                CHANNEL_WRITE_TIMEOUT,
+                                sink.send(Message::Text(text.into())),
+                            )
+                            .await;
+                            if !matches!(sent, Ok(Ok(()))) {
+                                writer_failed.store(true, Ordering::SeqCst);
+                                let _ = stop.send(true);
+                                failed = true;
+                                break;
+                            }
+                            release_bytes(&outbound_bytes, size);
+                        }
+                        if failed {
+                            break;
+                        }
+                        match tokio::time::timeout(CHANNEL_WRITE_TIMEOUT, sink.flush()).await {
+                            Ok(Ok(())) => {
+                                let _ = ack.send(());
+                            }
+                            _ => {
+                                writer_failed.store(true, Ordering::SeqCst);
+                                let _ = stop.send(true);
+                                break;
+                            }
+                        }
+                    }
+                    else => break,
                 }
-                release_bytes(&outbound_bytes, size);
             }
         }
     });
@@ -681,16 +741,39 @@ pub(super) async fn serve_channel(
     // A screen outlives one view: the desktop it shows keeps the Bot's browser
     // profile, and this channel owns every desktop it started, so the end of
     // the channel ends them (Law 7).
-    let desktops = Arc::new(Desktops::new(
-        config.workspace.clone(),
-        DesktopSettings::from_environment(),
-    ));
+    let desktops = desktops_override.unwrap_or_else(|| {
+        Arc::new(Desktops::new(
+            config.workspace.clone(),
+            DesktopSettings::from_environment(),
+        ))
+    });
     let screens: Screens = Arc::new(Mutex::new(HashMap::new()));
     let controls: Controls = Arc::new(Mutex::new(
         ControlState::new(!worker)
             .with_space(config)
             .with_machine(machine),
     ));
+    // Viewer input runs on its own blocking worker, never in the reader.
+    let input = screen_input.unwrap_or_else(|| {
+        if worker {
+            hosted_input(Arc::clone(&desktops))
+        } else {
+            local_input()
+        }
+    });
+    let injector = Injector::start(
+        !worker,
+        Arc::clone(&controls),
+        input,
+        Arc::clone(&screens),
+        answers.clone(),
+        Arc::clone(&outbound_bytes),
+        tokio::runtime::Handle::try_current().ok(),
+    );
+    if let Ok(mut state) = controls.lock() {
+        state.attach_injector(injector.handle());
+    }
+    let fatal = injector.fatal_signal();
     let draining: Draining = Arc::new(Mutex::new(Vec::new()));
     let activities: Activities = Arc::new(Mutex::new(HashMap::new()));
     // One lock per channel: every viewer and screen action on this Computer
@@ -759,6 +842,8 @@ pub(super) async fn serve_channel(
         let screen_current = Arc::clone(&current);
         let process_manager = Arc::clone(&processes);
         let stop = stop.clone();
+        let flush_tx = flush_tx.clone();
+        let mut fatal = fatal;
         let mut stopped = stop.subscribe();
         let writer_failed = Arc::clone(&writer_failed);
         async move {
@@ -784,6 +869,18 @@ pub(super) async fn serve_channel(
                             break Err(anyhow::anyhow!("the channel writer failed"));
                         }
                         break Err(ChannelStopped.into());
+                    }
+                    changed = fatal.changed() => {
+                        // A control change or release could not be queued. The
+                        // channel must not keep a stale control route: stop
+                        // here and let teardown release every held key.
+                        let reason = match changed {
+                            Ok(()) => fatal.borrow().clone().unwrap_or_else(|| {
+                                "the screen control queue stopped".to_owned()
+                            }),
+                            Err(_) => "the screen control queue stopped".to_owned(),
+                        };
+                        break Err(anyhow::anyhow!(reason));
                     }
                     permissions = async { probe.as_mut().expect("pending probe").await }, if probe.is_some() => {
                         probe = None;
@@ -857,8 +954,11 @@ pub(super) async fn serve_channel(
                                 // desktop outlives it in the grace. Another
                                 // session's held input is not this viewer's to
                                 // release.
-                                viewer_departed(&desktops, &controls, &session);
+                                let released = viewer_departed(&desktops, &controls, &session);
                                 close_screen(&screens, &session);
+                                if let Err(reason) = released {
+                                    break Err(anyhow::anyhow!(reason));
+                                }
                             }
                             Ok(HostFrame::ScreenGeometry { geometry }) if worker => {
                                 // Sizing runs here, before any control notice
@@ -899,6 +999,10 @@ pub(super) async fn serve_channel(
                                     ));
                                 }
                                 if close {
+                                    // The Space is waiting for this refusal to
+                                    // explain why the link closes. Flush what
+                                    // was queued before the socket goes away.
+                                    let _ = flush_answers(&flush_tx).await;
                                     // The Space closes the link on the error
                                     // too; closing here makes the reconnect
                                     // restate the recorded size even when the
@@ -940,43 +1044,35 @@ pub(super) async fn serve_channel(
                                 held,
                                 generation,
                             }) => {
-                                let _ordering = ControlState::order_local_action(&controls).await;
-                                apply_control_mode(
+                                if let Err(reason) = apply_control_mode(
                                     &desktops, &controls, &session, &bot, controlled, held,
                                     generation,
-                                );
+                                ) {
+                                    break Err(anyhow::anyhow!(reason));
+                                }
                             }
                             Ok(HostFrame::Control {
                                 session,
                                 bot,
                                 event,
-                            }) => match inject_control(&desktops, &controls, &session, &bot, event)
-                            {
-                                Ok(()) => {}
-                                Err(InjectFailure::Unsupported(reason)) => {
-                                    // One event this screen cannot take: tell
-                                    // the viewer and keep the session and its
-                                    // control route alive for the next event.
+                            }) => {
+                                // Injection runs on the channel's blocking
+                                // worker. The reader only queues the event, so
+                                // a long submission or a portal wait never
+                                // holds a Ping, Cancel, ControlMode, or screen
+                                // close behind it. A full queue refuses this
+                                // one event without ending the session.
+                                if let Err(reason) =
+                                    submit_control_event(&controls, &session, &bot, event)
+                                {
                                     tracing::debug!(%reason, "Local input unsupported");
-                                    if let Err(error) = observe(DeviceFrame::ControlRejected {
-                                        session: session.clone(),
-                                        reason,
-                                    }) {
+                                    if let Err(error) =
+                                        observe(DeviceFrame::ControlRejected { session, reason })
+                                    {
                                         break Err(error);
                                     }
                                 }
-                                Err(InjectFailure::Protected(reason)) => {
-                                    tracing::warn!(%reason, "Local input refused");
-                                    if let Err(error) = observe(DeviceFrame::ScreenFailed {
-                                        session: session.clone(),
-                                        reason,
-                                    }) {
-                                        break Err(error);
-                                    }
-                                    viewer_departed(&desktops, &controls, &session);
-                                    close_screen(&screens, &session);
-                                }
-                            },
+                            }
                             // A managed session outlives its frame: every
                             // process frame gets a task of its own, so a wait
                             // for output never holds an action behind it.
@@ -1193,6 +1289,9 @@ pub(super) async fn serve_channel(
         }
     };
     let _ = stop.send(true);
+    // Stop any in-flight injection immediately: a long text submission must
+    // not keep typing after the channel went away.
+    injector.cancel_all();
     // Detach before waiting for anything: the socket is gone, so every event
     // published from here on must go to the offline queue for the next
     // connection. Waiting for the process tasks first would leave a window in
@@ -1226,6 +1325,10 @@ pub(super) async fn serve_channel(
             panic = true;
         }
     }
+    // The reader and worker are gone, so the executor is too: stop its
+    // blocking worker (which holds an answer sender) and close any portal
+    // input session before the writer is allowed to drain to EOF.
+    injector.shutdown().await;
     // The reader and worker have dropped their senders. Closing the original
     // sender lets the writer observe EOF immediately instead of waiting for
     // its cancellation timeout on every normal channel shutdown.
@@ -1236,7 +1339,6 @@ pub(super) async fn serve_channel(
             panic = true;
         }
     }
-
     shutdown_screens(&desktops, &screens, &draining, &controls).await;
     // Every Run-bound session this channel started ends with it: a Space that
     // left must not leave that Run's command running. The background sessions
@@ -1393,6 +1495,22 @@ async fn queue_answer(
             queue_frame(answers, outbound, &failed).await.is_ok()
         }
     }
+}
+
+/// Asks the writer to send and flush every frame already queued, waiting a
+/// bounded time for it.
+///
+/// Used before a channel closes behind a refusal the Space is waiting for, so
+/// the Space reads the reason instead of a dropped connection.
+async fn flush_answers(flush: &mpsc::UnboundedSender<tokio::sync::oneshot::Sender<()>>) -> bool {
+    let (ack, wait) = tokio::sync::oneshot::channel();
+    if flush.send(ack).is_err() {
+        return false;
+    }
+    matches!(
+        tokio::time::timeout(CHANNEL_WRITE_TIMEOUT, wait).await,
+        Ok(Ok(()))
+    )
 }
 
 /// Counts `size` unprocessed bytes in one direction, returning false when the
@@ -2082,9 +2200,15 @@ mod background_channel_tests {
     use neha::record::ScreenGeometry;
     use tokio_tungstenite::tungstenite::Message;
 
+    use crate::HeldInput;
     use crate::channel::AccessFrame;
+    use crate::channel::ControlEvent;
     use crate::resident::Runtimes;
-    use crate::{DeviceFrame, HostFrame, ProcessManager, ProcessReply};
+    use crate::screen_backend::{InjectCancel, InjectError, InjectOutcome};
+    use crate::{
+        DesktopSettings, Desktops, DeviceFrame, HostFrame, ProcessManager, ProcessReply,
+        ScreenError,
+    };
 
     use super::super::test_support::config as test_config;
 
@@ -2118,12 +2242,15 @@ mod background_channel_tests {
         }
     }
 
-    /// Serves one channel as a Hosted Worker or a Local daemon.
-    async fn serve_as(
+    /// Serves one channel with an optional scripted screen input.
+    async fn serve_as_with(
         config: &super::super::Config,
         stream: tokio::net::TcpStream,
         processes: Arc<ProcessManager>,
         worker: bool,
+        local_control: bool,
+        input: Option<Arc<dyn super::ScreenInput>>,
+        desktops: Option<Arc<Desktops>>,
     ) -> anyhow::Result<()> {
         let stream = tokio_tungstenite::MaybeTlsStream::Plain(stream);
         let socket = tokio_tungstenite::accept_async(stream)
@@ -2140,9 +2267,11 @@ mod background_channel_tests {
             runtimes,
             processes,
             Arc::new(crate::screen_backend::LocalApps::default()),
-            false,
+            local_control,
             stop,
             None,
+            input,
+            desktops,
         )
         .await
     }
@@ -2173,6 +2302,24 @@ mod background_channel_tests {
         >,
         tokio::task::JoinHandle<anyhow::Result<()>>,
     ) {
+        connect_with_input(processes, config, worker, false, None, None).await
+    }
+
+    /// Opens one client side of a test channel with an optional scripted
+    /// screen input and Local control availability.
+    async fn connect_with_input(
+        processes: Arc<ProcessManager>,
+        config: super::super::Config,
+        worker: bool,
+        local_control: bool,
+        input: Option<Arc<dyn super::ScreenInput>>,
+        desktops: Option<Arc<Desktops>>,
+    ) -> (
+        tokio_tungstenite::WebSocketStream<
+            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+        >,
+        tokio::task::JoinHandle<anyhow::Result<()>>,
+    ) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("a listening socket");
@@ -2181,7 +2328,16 @@ mod background_channel_tests {
         let server_config = config.clone();
         let server = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.expect("a test connection");
-            serve_as(&server_config, stream, server_processes, worker).await
+            serve_as_with(
+                &server_config,
+                stream,
+                server_processes,
+                worker,
+                local_control,
+                input,
+                desktops,
+            )
+            .await
         });
         let tcp = tokio::net::TcpStream::connect(address)
             .await
@@ -2557,6 +2713,510 @@ mod background_channel_tests {
         );
         assert!(kinds.contains(&"ended"), "the exit survived: {kinds:?}");
         assert_eq!(processes.shutdown_and_wait().await, 0);
+    }
+
+    /// A scripted screen input: text types one character at a time and waits
+    /// for a permit after each one, so a test controls exactly how long a
+    /// submission is in flight.
+    struct ScriptedInput {
+        typed: Mutex<Vec<char>>,
+        received: Mutex<Vec<ControlEvent>>,
+        released: Mutex<Vec<ControlEvent>>,
+        progress: tokio::sync::mpsc::UnboundedSender<char>,
+        permits: Mutex<tokio::sync::mpsc::UnboundedReceiver<()>>,
+        received_notice: tokio::sync::mpsc::UnboundedSender<ControlEvent>,
+        released_notice: tokio::sync::mpsc::UnboundedSender<Vec<ControlEvent>>,
+        failure: Mutex<Option<InjectError>>,
+    }
+
+    impl super::ScreenInput for ScriptedInput {
+        fn inject(
+            &self,
+            _bot: &str,
+            event: &ControlEvent,
+            cancel: &InjectCancel,
+        ) -> Result<InjectOutcome, InjectError> {
+            if let Some(failure) = self.failure.lock().unwrap().take() {
+                return Err(failure);
+            }
+            if let ControlEvent::Text { text } = event {
+                let mut typed_any = false;
+                for character in text.chars() {
+                    if cancel.is_cancelled() {
+                        break;
+                    }
+                    self.typed.lock().unwrap().push(character);
+                    typed_any = true;
+                    let _ = self.progress.send(character);
+                    if self.permits.lock().unwrap().blocking_recv().is_none() {
+                        break;
+                    }
+                }
+                return Ok(if typed_any || !cancel.is_cancelled() {
+                    InjectOutcome::Applied
+                } else {
+                    InjectOutcome::Cancelled
+                });
+            }
+            self.received.lock().unwrap().push(event.clone());
+            let _ = self.received_notice.send(event.clone());
+            Ok(InjectOutcome::Applied)
+        }
+
+        fn release(&self, _bot: &str, held: &mut HeldInput) -> Vec<ControlEvent> {
+            let releases = held.releases();
+            self.released.lock().unwrap().extend(releases.clone());
+            let _ = self.released_notice.send(releases.clone());
+            releases
+        }
+    }
+
+    /// Sends one host frame on a test channel client.
+    async fn send_host(
+        client: &mut tokio_tungstenite::WebSocketStream<
+            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+        >,
+        frame: &HostFrame,
+    ) {
+        client
+            .send(Message::Text(serde_json::to_string(frame).unwrap().into()))
+            .await
+            .unwrap();
+    }
+
+    /// Reserves a block of display numbers the host is not using.
+    ///
+    /// The same reservation files the screen tests use keep two tests in
+    /// parallel from picking the same display.
+    fn reserve_displays(width: u16) -> (std::ops::RangeInclusive<u16>, Vec<std::path::PathBuf>) {
+        use std::io::Write as _;
+        fn alive(pid: i32) -> bool {
+            if pid <= 0 {
+                return false;
+            }
+            if unsafe { libc::kill(pid, 0) } == 0 {
+                return true;
+            }
+            std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+        }
+        let mut start = 200u16;
+        while let Some(end) = start.checked_add(width - 1) {
+            let mut reservations = Vec::new();
+            let mut available = true;
+            for display in start..=end {
+                let lock = format!("/tmp/.X{display}-lock");
+                let held = match std::fs::read_to_string(&lock) {
+                    Ok(contents) => match contents.trim().parse::<i32>() {
+                        Ok(pid) => alive(pid),
+                        Err(_) => true,
+                    },
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+                    Err(_) => true,
+                };
+                if held
+                    || std::path::Path::new(&format!("/tmp/.X11-unix/X{display}")).exists()
+                    || std::path::Path::new(&format!("/tmp/neha-vnc-{display}.sock")).exists()
+                {
+                    available = false;
+                    break;
+                }
+                let path =
+                    std::path::PathBuf::from(format!("/tmp/neha-test-display-{display}.lock"));
+                match std::fs::read_to_string(&path) {
+                    Ok(contents) => match contents.trim().parse::<i32>() {
+                        Ok(pid) if alive(pid) => {
+                            available = false;
+                            break;
+                        }
+                        Ok(_) => {
+                            let _ = std::fs::remove_file(&path);
+                        }
+                        Err(_) => {
+                            available = false;
+                            break;
+                        }
+                    },
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(_) => {
+                        available = false;
+                        break;
+                    }
+                }
+                let Ok(mut file) = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&path)
+                else {
+                    available = false;
+                    break;
+                };
+                let _ = write!(file, "{}", std::process::id());
+                reservations.push(path);
+            }
+            if available {
+                return (start..=end, reservations);
+            }
+            for path in reservations {
+                let _ = std::fs::remove_file(path);
+            }
+            let Some(next) = end.checked_add(1) else {
+                break;
+            };
+            start = next;
+        }
+        panic!("the host has no free block of {width} display numbers");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn slow_text_does_not_hold_ping_and_control_release_aborts_the_rest() {
+        let config = test_config(tempfile::tempdir().expect("a temporary directory").keep());
+        std::fs::create_dir_all(&config.workspace).expect("the workspace exists");
+        let processes = Arc::new(ProcessManager::with_scope("test-computer-slow-input"));
+        let (progress_tx, mut progress_rx) = tokio::sync::mpsc::unbounded_channel::<char>();
+        let (permit_tx, permit_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
+        let (received_tx, _received_rx) = tokio::sync::mpsc::unbounded_channel::<ControlEvent>();
+        let (released_tx, mut released_rx) =
+            tokio::sync::mpsc::unbounded_channel::<Vec<ControlEvent>>();
+        let input = Arc::new(ScriptedInput {
+            typed: Mutex::new(Vec::new()),
+            received: Mutex::new(Vec::new()),
+            released: Mutex::new(Vec::new()),
+            progress: progress_tx,
+            permits: Mutex::new(permit_rx),
+            received_notice: received_tx,
+            released_notice: released_tx,
+            failure: Mutex::new(None),
+        });
+        let (mut client, server) = connect_with_input(
+            Arc::clone(&processes),
+            config,
+            false,
+            true,
+            Some(input.clone()),
+            None,
+        )
+        .await;
+        let DeviceFrame::ProcessSync { .. } = next_device(&mut client).await else {
+            panic!("the first frame announces the background sessions");
+        };
+        for frame in [
+            HostFrame::ControlMode {
+                session: "s1".to_owned(),
+                bot: "bot-1".to_owned(),
+                controlled: true,
+                held: true,
+                generation: 1,
+            },
+            HostFrame::Control {
+                session: "s1".to_owned(),
+                bot: "bot-1".to_owned(),
+                event: ControlEvent::Key {
+                    keysym: 0x41,
+                    pressed: true,
+                },
+            },
+            HostFrame::Control {
+                session: "s1".to_owned(),
+                bot: "bot-1".to_owned(),
+                event: ControlEvent::Text {
+                    text: "abcdefgh".to_owned(),
+                },
+            },
+        ] {
+            send_host(&mut client, &frame).await;
+        }
+        // The first character is typed; the scripted loop now waits for a
+        // permit before the second.
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(5), progress_rx.recv())
+                .await
+                .expect("a character types"),
+            Some('a')
+        );
+        // Ping is answered by the reader while the submission is still in
+        // flight on the blocking worker.
+        send_host(&mut client, &HostFrame::Ping).await;
+        let pong = tokio::time::timeout(Duration::from_secs(2), next_device(&mut client))
+            .await
+            .expect("Ping is answered while text is still typing");
+        assert_eq!(pong, DeviceFrame::Pong);
+        assert_eq!(
+            input.typed.lock().unwrap().as_slice(),
+            &['a'],
+            "the text is still paused while Ping was answered"
+        );
+
+        // Release control. A Ping round-trip after the notice proves the
+        // reader already cancelled the session before the scripted loop is
+        // woken; it must stop instead of typing the rest.
+        send_host(
+            &mut client,
+            &HostFrame::ControlMode {
+                session: "s1".to_owned(),
+                bot: "bot-1".to_owned(),
+                controlled: false,
+                held: false,
+                generation: 2,
+            },
+        )
+        .await;
+        send_host(&mut client, &HostFrame::Ping).await;
+        assert_eq!(next_device(&mut client).await, DeviceFrame::Pong);
+        permit_tx.send(()).expect("the typing loop is woken");
+        let released = tokio::time::timeout(Duration::from_secs(5), released_rx.recv())
+            .await
+            .expect("the held key is released")
+            .expect("the release arrives");
+        assert_eq!(
+            released,
+            [ControlEvent::Key {
+                keysym: 0x41,
+                pressed: false,
+            }]
+        );
+        assert_eq!(
+            input.typed.lock().unwrap().as_slice(),
+            &['a'],
+            "no character typed after control ended"
+        );
+
+        // The route ended: a later control event is not injected.
+        let before = input.received.lock().unwrap().len();
+        send_host(
+            &mut client,
+            &HostFrame::Control {
+                session: "s1".to_owned(),
+                bot: "bot-1".to_owned(),
+                event: ControlEvent::Pointer { x: 1, y: 1 },
+            },
+        )
+        .await;
+        send_host(&mut client, &HostFrame::Ping).await;
+        assert_eq!(next_device(&mut client).await, DeviceFrame::Pong);
+        assert_eq!(
+            input.received.lock().unwrap().len(),
+            before,
+            "a released session injects nothing more"
+        );
+        drop(client);
+        let _ = tokio::time::timeout(Duration::from_secs(10), server)
+            .await
+            .expect("the channel ends")
+            .expect("the channel task ends");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_unsupported_event_keeps_the_route_while_a_protected_target_releases_held_input() {
+        let config = test_config(tempfile::tempdir().expect("a temporary directory").keep());
+        std::fs::create_dir_all(&config.workspace).expect("the workspace exists");
+        let processes = Arc::new(ProcessManager::with_scope("test-computer-protected-input"));
+        let (progress_tx, _progress_rx) = tokio::sync::mpsc::unbounded_channel::<char>();
+        let (_permit_tx, permit_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
+        let (received_tx, mut received_rx) = tokio::sync::mpsc::unbounded_channel::<ControlEvent>();
+        let (released_tx, mut released_rx) =
+            tokio::sync::mpsc::unbounded_channel::<Vec<ControlEvent>>();
+        let input = Arc::new(ScriptedInput {
+            typed: Mutex::new(Vec::new()),
+            received: Mutex::new(Vec::new()),
+            released: Mutex::new(Vec::new()),
+            progress: progress_tx,
+            permits: Mutex::new(permit_rx),
+            received_notice: received_tx,
+            released_notice: released_tx,
+            failure: Mutex::new(None),
+        });
+        let (mut client, server) =
+            connect_with_input(processes, config, false, true, Some(input.clone()), None).await;
+        let DeviceFrame::ProcessSync { .. } = next_device(&mut client).await else {
+            panic!("the first frame announces the background sessions");
+        };
+        send_host(
+            &mut client,
+            &HostFrame::ControlMode {
+                session: "s1".to_owned(),
+                bot: "bot-1".to_owned(),
+                controlled: true,
+                held: true,
+                generation: 1,
+            },
+        )
+        .await;
+        send_host(&mut client, &HostFrame::Ping).await;
+        assert_eq!(next_device(&mut client).await, DeviceFrame::Pong);
+
+        // One unsupported event is rejected without ending the session.
+        *input.failure.lock().unwrap() = Some(InjectError::Unsupported(
+            "the display's keyboard map does not support this text".to_owned(),
+        ));
+        send_host(
+            &mut client,
+            &HostFrame::Control {
+                session: "s1".to_owned(),
+                bot: "bot-1".to_owned(),
+                event: ControlEvent::Text {
+                    text: "你好".to_owned(),
+                },
+            },
+        )
+        .await;
+        match next_device(&mut client).await {
+            DeviceFrame::ControlRejected { session, reason } => {
+                assert_eq!(session, "s1");
+                assert_eq!(
+                    reason,
+                    "the display's keyboard map does not support this text"
+                );
+            }
+            other => panic!("expected a rejected event, got {other:?}"),
+        }
+
+        // A key press reaches the desktop and is recorded as held.
+        send_host(
+            &mut client,
+            &HostFrame::Control {
+                session: "s1".to_owned(),
+                bot: "bot-1".to_owned(),
+                event: ControlEvent::Key {
+                    keysym: 0x41,
+                    pressed: true,
+                },
+            },
+        )
+        .await;
+        let injected = tokio::time::timeout(Duration::from_secs(5), received_rx.recv())
+            .await
+            .expect("the key is injected")
+            .expect("the event is reported");
+        assert_eq!(
+            injected,
+            ControlEvent::Key {
+                keysym: 0x41,
+                pressed: true,
+            }
+        );
+
+        // A protected target ends the route, releases the held key, and tells
+        // the Space.
+        *input.failure.lock().unwrap() = Some(InjectError::Protected(
+            "the input target does not identify its owning process".to_owned(),
+        ));
+        send_host(
+            &mut client,
+            &HostFrame::Control {
+                session: "s1".to_owned(),
+                bot: "bot-1".to_owned(),
+                event: ControlEvent::Pointer { x: 5, y: 5 },
+            },
+        )
+        .await;
+        match next_device(&mut client).await {
+            DeviceFrame::ScreenFailed { session, reason } => {
+                assert_eq!(session, "s1");
+                assert!(reason.contains("owning process"), "{reason}");
+            }
+            other => panic!("expected a screen failure, got {other:?}"),
+        }
+        let released = tokio::time::timeout(Duration::from_secs(5), released_rx.recv())
+            .await
+            .expect("the held key is released")
+            .expect("the release arrives");
+        assert_eq!(
+            released,
+            [ControlEvent::Key {
+                keysym: 0x41,
+                pressed: false,
+            }]
+        );
+
+        // The ended route injects nothing further.
+        let before = input.received.lock().unwrap().len();
+        send_host(
+            &mut client,
+            &HostFrame::Control {
+                session: "s1".to_owned(),
+                bot: "bot-1".to_owned(),
+                event: ControlEvent::Pointer { x: 6, y: 6 },
+            },
+        )
+        .await;
+        send_host(&mut client, &HostFrame::Ping).await;
+        assert_eq!(next_device(&mut client).await, DeviceFrame::Pong);
+        assert_eq!(input.received.lock().unwrap().len(), before);
+        drop(client);
+        let _ = tokio::time::timeout(Duration::from_secs(10), server)
+            .await
+            .expect("the channel ends")
+            .expect("the channel task ends");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_resize_refusal_reaches_the_space_before_the_channel_closes() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let root = tempfile::tempdir().expect("a temporary root");
+        let idle = root.path().join("idle.sh");
+        std::fs::write(&idle, "#!/bin/sh\nsleep 60\n").expect("the script is written");
+        std::fs::set_permissions(&idle, std::fs::Permissions::from_mode(0o755))
+            .expect("the script is executable");
+        let (displays, _reservations) = reserve_displays(2);
+        let desktops = Arc::new(
+            Desktops::new_with_ready(
+                root.path(),
+                DesktopSettings {
+                    server: idle.to_string_lossy().into_owned(),
+                    window_manager: idle.to_string_lossy().into_owned(),
+                    browser: idle.to_string_lossy().into_owned(),
+                    displays,
+                    ready_limit: Duration::from_millis(300),
+                    ..DesktopSettings::default()
+                },
+                Arc::new(|_, _| true),
+            )
+            .with_resize_for_test(|_, _, _| {
+                Err(ScreenError::ResizeUncertain(
+                    "the X server refused and could not be restored".to_owned(),
+                ))
+            }),
+        );
+        desktops.ensure("bot-1").await.expect("the desktop starts");
+        let config = test_config(tempfile::tempdir().expect("a temporary directory").keep());
+        std::fs::create_dir_all(&config.workspace).expect("the workspace exists");
+        let processes = Arc::new(ProcessManager::with_scope("test-computer-resize-flush"));
+        let (mut client, server) = connect_with_input(
+            processes,
+            config,
+            true,
+            false,
+            None,
+            Some(Arc::clone(&desktops)),
+        )
+        .await;
+        let DeviceFrame::ProcessSync { .. } = next_device(&mut client).await else {
+            panic!("the first frame announces the background sessions");
+        };
+        send_host(
+            &mut client,
+            &HostFrame::SetScreenGeometry {
+                id: 7,
+                geometry: ScreenGeometry::Hd,
+            },
+        )
+        .await;
+        match next_device(&mut client).await {
+            DeviceFrame::ScreenGeometryApplied { id, error } => {
+                assert_eq!(id, 7);
+                let error = error.expect("the refusal carries its reason");
+                assert!(error.contains("could not be restored"), "{error}");
+            }
+            other => panic!("expected the flushed refusal, got {other:?}"),
+        }
+        // The answer was flushed before the reader closed the channel, so the
+        // Space reads the real refusal instead of a dropped connection.
+        let outcome = tokio::time::timeout(Duration::from_secs(10), server)
+            .await
+            .expect("the channel ends after flushing")
+            .expect("the channel task ends");
+        assert!(outcome.is_err(), "the failed resize restarts the channel");
     }
 }
 

@@ -228,6 +228,8 @@ pub async fn serve_channel(
         false,
         tokio::sync::watch::channel(false).0,
         None,
+        None,
+        None,
     )
     .await
 }

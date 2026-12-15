@@ -15,6 +15,7 @@ members = [
     "crates/neha-sandbox",
     "crates/neha-space",
     "crates/neha-space-api",
+    "crates/neha-sql",
     "crates/neha-supervisor-docker",
     "crates/neha-supervisor-k8s",
     "crates/neha-telemetry",

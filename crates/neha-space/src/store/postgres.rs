@@ -22,7 +22,7 @@ use tokio::sync::{Mutex, Semaphore};
 
 use crate::commit::CommitPlan;
 use crate::config::WorkspaceArchivePolicy;
-use crate::db::{DbExec, ScopedPgTx, set_space_config};
+use crate::db::{DbExec, ScopedPgTx, begin_fenced, set_space_config};
 use crate::ownership::OwnershipGuard;
 use crate::postgres::cluster::{self, ClusterNode};
 use crate::postgres::lease::SpaceLease;
@@ -471,7 +471,7 @@ impl PostgresStore {
     }
 
     async fn begin_fenced_write(&self) -> Result<(ScopedPgTx, Seq), StoreError> {
-        let mut tx = ScopedPgTx::begin_fenced(&self.pool, self.space_id, &self.lease).await?;
+        let mut tx = begin_fenced(&self.pool, self.space_id, &self.lease).await?;
         let last = auxiliary::read_last_seq_for_update(&mut tx.exec()).await?;
         Ok((tx, last))
     }
@@ -663,7 +663,7 @@ impl PostgresStore {
         let refuse_before_commit = self.take_refuse_before_commit(&request.fingerprint);
 
         let _write = self.write_lock.lock().await;
-        let mut tx = ScopedPgTx::begin_fenced(&self.pool, self.space_id, &self.lease).await?;
+        let mut tx = begin_fenced(&self.pool, self.space_id, &self.lease).await?;
         let planned =
             append::append_in_tx(&mut tx.exec(), request, planner, self.marker_enforced()).await?;
         if planned.result.existing {
@@ -2752,7 +2752,7 @@ async fn initialize_metadata(
     space_id: Id,
     lease: &SpaceLease,
 ) -> Result<String, StoreError> {
-    let mut tx = ScopedPgTx::begin_fenced(pool, space_id, lease).await?;
+    let mut tx = begin_fenced(pool, space_id, lease).await?;
     let space_uuid = *space_id.as_uuid();
     sqlx::query(
         "INSERT INTO space_cursors (space_id, last_seq) VALUES ($1, 0) ON CONFLICT DO NOTHING",

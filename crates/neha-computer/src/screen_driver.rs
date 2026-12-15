@@ -13,6 +13,7 @@
 
 use crate::channel::ControlEvent;
 use crate::picture::Picture;
+use crate::screen_backend::{InjectCancel, InjectOutcome};
 #[cfg(target_os = "linux")]
 use x11rb::connection::Connection as _;
 
@@ -675,27 +676,114 @@ impl ScreenDriver {
     /// becomes wheel-button turns, and a key names its keysym (see
     /// [`key_sym`](Self::key_sym)).
     pub fn inject(&self, event: ControlEvent) -> Result<(), DriverError> {
-        match event {
-            ControlEvent::Pointer { x, y } => self.fake_motion(x, y),
-            ControlEvent::Button { button, pressed } => self.button(button, pressed),
-            ControlEvent::Wheel { delta, dx } => self.wheel(delta, dx),
-            ControlEvent::Key { keysym, pressed } => self.key_sym(keysym, pressed),
-            ControlEvent::Text { text } => self.type_text(&text).map(|_| ()),
+        self.inject_cancellable(&event, &InjectCancel::new())
+            .map(|_| ())
+    }
+
+    /// Injects one viewer event, stopping a long text submission as soon as
+    /// `cancel` is raised.
+    ///
+    /// A cancelled text is a partial success: the characters already typed
+    /// stay typed, the rest are never sent, and the keyboard map is restored.
+    pub(crate) fn inject_cancellable(
+        &self,
+        event: &ControlEvent,
+        cancel: &InjectCancel,
+    ) -> Result<InjectOutcome, DriverError> {
+        // A release that landed before the backend started must not produce
+        // any key, button, wheel, or modifier change.
+        if cancel.is_cancelled() {
+            return Ok(InjectOutcome::Cancelled);
         }
+        match event {
+            ControlEvent::Pointer { x, y } => {
+                if cancel.is_cancelled() {
+                    return Ok(InjectOutcome::Cancelled);
+                }
+                self.fake_motion(*x, *y).map(|()| InjectOutcome::Applied)
+            }
+            ControlEvent::Button { button, pressed } => {
+                if cancel.is_cancelled() {
+                    return Ok(InjectOutcome::Cancelled);
+                }
+                self.button(*button, *pressed)
+                    .map(|()| InjectOutcome::Applied)
+            }
+            ControlEvent::Wheel { delta, dx } => self.wheel(*delta, *dx, cancel),
+            ControlEvent::Key { keysym, pressed } => {
+                self.key_sym_inner(*keysym, *pressed, Some(cancel))
+            }
+            ControlEvent::Text { text } => self.type_text_cancellable(text, cancel).map(|typed| {
+                if typed == 0 && cancel.is_cancelled() {
+                    InjectOutcome::Cancelled
+                } else {
+                    InjectOutcome::Applied
+                }
+            }),
+        }
+    }
+
+    /// Exposes the cancellable injection path to the integration tests.
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn inject_cancellable_for_test(
+        &self,
+        event: ControlEvent,
+        cancel: &InjectCancel,
+    ) -> Result<InjectOutcome, DriverError> {
+        self.inject_cancellable(&event, cancel)
+    }
+
+    /// Runs the Local route verification and cancels the token during it, so
+    /// a test can prove nothing reaches the display after verification.
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn inject_cancelled_after_verification_for_test(
+        &self,
+        event: ControlEvent,
+        cancel: &InjectCancel,
+    ) -> Result<InjectOutcome, DriverError> {
+        self.inject_with_route(&event, cancel, |_| {
+            cancel.cancel();
+            Ok(())
+        })
     }
 
     /// Turns both wheel axes into X wheel-button steps.
     ///
     /// The vertical axis uses buttons 4 and 5 and the horizontal axis buttons
     /// 6 and 7; each axis is capped independently at ten steps.
-    fn wheel(&self, delta: i32, dx: i32) -> Result<(), DriverError> {
+    fn wheel(
+        &self,
+        delta: i32,
+        dx: i32,
+        cancel: &InjectCancel,
+    ) -> Result<InjectOutcome, DriverError> {
+        let mut sent = false;
         for (button, steps) in [scroll_steps(delta), horizontal_scroll_steps(dx)] {
             for _ in 0..steps {
+                if cancel.is_cancelled() {
+                    return Ok(if sent {
+                        InjectOutcome::Applied
+                    } else {
+                        InjectOutcome::Cancelled
+                    });
+                }
                 self.button(button, true)?;
+                sent = true;
+                if cancel.is_cancelled() {
+                    // The button is already down; put it up before stopping.
+                    let _ = self.button(button, false);
+                    return Ok(InjectOutcome::Applied);
+                }
                 self.button(button, false)?;
             }
         }
-        Ok(())
+        Ok(if sent || !cancel.is_cancelled() {
+            InjectOutcome::Applied
+        } else {
+            InjectOutcome::Cancelled
+        })
     }
 
     /// Whether the display's current keyboard map can inject this keysym
@@ -717,8 +805,9 @@ impl ScreenDriver {
     pub(crate) fn inject_with_route(
         &self,
         event: &ControlEvent,
+        cancel: &InjectCancel,
         verify: impl FnOnce(&x11rb::rust_connection::RustConnection) -> Result<(), DriverError>,
-    ) -> Result<(), DriverError> {
+    ) -> Result<InjectOutcome, DriverError> {
         use x11rb::protocol::xproto::ConnectionExt as _;
 
         self.connection
@@ -728,7 +817,7 @@ impl ScreenDriver {
             .map_err(|error| DriverError::Refused(error.to_string()))?;
         let _server_grab = ServerGrab(&self.connection);
         verify(&self.connection)?;
-        self.inject_without_remap(event)
+        self.inject_without_remap(event, cancel)
     }
 
     /// Injects one viewer event without ever rewriting the keyboard map.
@@ -736,28 +825,73 @@ impl ScreenDriver {
     /// Level-zero keysyms use their keycode as it is. A level-one keysym uses
     /// Shift_L unless the viewer already holds Shift, in which case its
     /// keycode is sent as it is and the viewer's Shift stays down.
-    fn inject_without_remap(&self, event: &ControlEvent) -> Result<(), DriverError> {
+    fn inject_without_remap(
+        &self,
+        event: &ControlEvent,
+        cancel: &InjectCancel,
+    ) -> Result<InjectOutcome, DriverError> {
+        if cancel.is_cancelled() {
+            return Ok(InjectOutcome::Cancelled);
+        }
         match event {
-            ControlEvent::Pointer { x, y } => self.fake_motion(*x, *y),
-            ControlEvent::Button { button, pressed } => self.button(*button, *pressed),
-            ControlEvent::Wheel { delta, dx } => self.wheel(*delta, *dx),
-            ControlEvent::Key { keysym, pressed } => self.key_sym_without_remap(*keysym, *pressed),
-            ControlEvent::Text { text } => self.type_text_without_remap(text).map(|_| ()),
+            ControlEvent::Pointer { x, y } => {
+                if cancel.is_cancelled() {
+                    return Ok(InjectOutcome::Cancelled);
+                }
+                self.fake_motion(*x, *y).map(|()| InjectOutcome::Applied)
+            }
+            ControlEvent::Button { button, pressed } => {
+                if cancel.is_cancelled() {
+                    return Ok(InjectOutcome::Cancelled);
+                }
+                self.button(*button, *pressed)
+                    .map(|()| InjectOutcome::Applied)
+            }
+            ControlEvent::Wheel { delta, dx } => self.wheel(*delta, *dx, cancel),
+            ControlEvent::Key { keysym, pressed } => {
+                self.key_sym_without_remap(*keysym, *pressed, cancel)
+            }
+            ControlEvent::Text { text } => {
+                self.type_text_without_remap(text, cancel).map(|typed| {
+                    if typed == 0 && cancel.is_cancelled() {
+                        InjectOutcome::Cancelled
+                    } else {
+                        InjectOutcome::Applied
+                    }
+                })
+            }
         }
     }
 
     /// Injects one key event named by a keysym the map's first two levels
     /// produce, without touching the keyboard map.
-    fn key_sym_without_remap(&self, keysym: u32, pressed: bool) -> Result<(), DriverError> {
+    fn key_sym_without_remap(
+        &self,
+        keysym: u32,
+        pressed: bool,
+        cancel: &InjectCancel,
+    ) -> Result<InjectOutcome, DriverError> {
+        if cancel.is_cancelled() {
+            return Ok(InjectOutcome::Cancelled);
+        }
         let Some(stroke) = self.key_strokes.get(&keysym).copied() else {
             return Err(DriverError::Refused(
                 "the display's keyboard map does not support this keysym".to_owned(),
             ));
         };
+        if cancel.is_cancelled() {
+            return Ok(InjectOutcome::Cancelled);
+        }
         if stroke.shift && !self.shift_is_down()? {
-            return self.with_shift(|| self.key(stroke.keycode, pressed));
+            if cancel.is_cancelled() {
+                return Ok(InjectOutcome::Cancelled);
+            }
+            return self
+                .with_shift(|| self.key(stroke.keycode, pressed))
+                .map(|()| InjectOutcome::Applied);
         }
         self.key(stroke.keycode, pressed)
+            .map(|()| InjectOutcome::Applied)
     }
 
     /// Types literal text through the first two map levels without remapping.
@@ -767,9 +901,19 @@ impl ScreenDriver {
     /// and a tab name Return and Tab. Any Shift the viewer still holds is put
     /// up first so a level-zero character stays literal, and is put back when
     /// the text ends; level-one characters press Shift_L only for their run.
-    fn type_text_without_remap(&self, text: &str) -> Result<usize, DriverError> {
+    fn type_text_without_remap(
+        &self,
+        text: &str,
+        cancel: &InjectCancel,
+    ) -> Result<usize, DriverError> {
+        if cancel.is_cancelled() {
+            return Ok(0);
+        }
         let keysyms: Vec<u32> = text.chars().map(text_keysym_of).collect();
         if keysyms.is_empty() {
+            return Ok(0);
+        }
+        if cancel.is_cancelled() {
             return Ok(0);
         }
         let strokes: Vec<KeyStroke> = keysyms
@@ -791,6 +935,9 @@ impl ScreenDriver {
         let mut released = Vec::new();
         let mut failure = None;
         for keycode in &held_shifts {
+            if cancel.is_cancelled() {
+                break;
+            }
             match self.key(*keycode, false) {
                 Ok(()) => released.push(*keycode),
                 Err(error) => {
@@ -801,13 +948,17 @@ impl ScreenDriver {
         }
         let mut result = match failure {
             Some(error) => Err(error),
-            None => self.type_strokes_without_remap(&strokes),
+            None => self.type_strokes_without_remap(&strokes, cancel),
         };
-        for keycode in released.iter().rev() {
-            if let Err(error) = self.key(*keycode, true)
-                && result.is_ok()
-            {
-                result = Err(error);
+        // A cancelled submission came from control ending: leave the keys up
+        // and let the release path put up whatever the viewer still holds.
+        if !cancel.is_cancelled() {
+            for keycode in released.iter().rev() {
+                if let Err(error) = self.key(*keycode, true)
+                    && result.is_ok()
+                {
+                    result = Err(error);
+                }
             }
         }
         result
@@ -815,11 +966,18 @@ impl ScreenDriver {
 
     /// Types one resolved stroke sequence, holding Shift_L across a run of
     /// level-one characters and restoring every Shift it pressed on failure.
-    fn type_strokes_without_remap(&self, strokes: &[KeyStroke]) -> Result<usize, DriverError> {
+    fn type_strokes_without_remap(
+        &self,
+        strokes: &[KeyStroke],
+        cancel: &InjectCancel,
+    ) -> Result<usize, DriverError> {
         let mut typed = 0;
         let mut shift_down = false;
         let mut failure = None;
         for stroke in strokes {
+            if cancel.is_cancelled() {
+                break;
+            }
             if stroke.shift != shift_down {
                 let Some(shift) = self.shift_keycode else {
                     failure = Some(DriverError::Refused(
@@ -832,6 +990,9 @@ impl ScreenDriver {
                     break;
                 }
                 shift_down = stroke.shift;
+            }
+            if cancel.is_cancelled() {
+                break;
             }
             if let Err(error) = self.tap_keycode(stroke.keycode) {
                 failure = Some(error);
@@ -880,6 +1041,11 @@ impl ScreenDriver {
 
     /// Returns the Shift keycodes the display currently reports as down.
     fn held_shift_keycodes(&self) -> Result<Vec<u8>, DriverError> {
+        self.held_keycodes(&self.shift_keycodes)
+    }
+
+    /// Returns which of the named keycodes the display reports as down.
+    fn held_keycodes(&self, keycodes: &[u8]) -> Result<Vec<u8>, DriverError> {
         use x11rb::protocol::xproto::ConnectionExt as _;
 
         let reply = self
@@ -888,8 +1054,7 @@ impl ScreenDriver {
             .map_err(|error| DriverError::Refused(error.to_string()))?
             .reply()
             .map_err(|error| DriverError::Refused(error.to_string()))?;
-        Ok(self
-            .shift_keycodes
+        Ok(keycodes
             .iter()
             .copied()
             .filter(|keycode| {
@@ -898,6 +1063,28 @@ impl ScreenDriver {
                 reply.keys.get(byte).is_some_and(|keys| keys & bit != 0)
             })
             .collect())
+    }
+
+    /// The keycodes that produce any keyboard modifier text must not be typed
+    /// under: Shift, Control, Alt/Option, and Super/Meta on either side.
+    fn modifier_keycodes(&self) -> Vec<u8> {
+        const MODIFIERS: [u32; 10] = [
+            0xffe1, 0xffe2, 0xffe3, 0xffe4, 0xffe7, 0xffe8, 0xffe9, 0xffea, 0xffeb, 0xffec,
+        ];
+        let mut keycodes = Vec::new();
+        for keysym in MODIFIERS {
+            if let Some(keycode) = self.key_strokes.get(&keysym).map(|stroke| stroke.keycode)
+                && !keycodes.contains(&keycode)
+            {
+                keycodes.push(keycode);
+            }
+        }
+        keycodes
+    }
+
+    /// Returns the modifier keycodes the display currently reports as down.
+    fn held_modifier_keycodes(&self) -> Result<Vec<u8>, DriverError> {
+        self.held_keycodes(&self.modifier_keycodes())
     }
 
     /// Sends one key down and up, releasing it again when its up fails.
@@ -920,7 +1107,24 @@ impl ScreenDriver {
     /// keycode for this event alone, remapped and restored by the same rules
     /// [`type_text`](Self::type_text) uses for a whole string.
     pub fn key_sym(&self, keysym: u32, pressed: bool) -> Result<(), DriverError> {
+        self.key_sym_inner(keysym, pressed, None).map(|_| ())
+    }
+
+    /// Presses or releases one keysym, stopping before sending when cancelled.
+    fn key_sym_inner(
+        &self,
+        keysym: u32,
+        pressed: bool,
+        cancel: Option<&InjectCancel>,
+    ) -> Result<InjectOutcome, DriverError> {
+        if cancel.is_some_and(InjectCancel::is_cancelled) {
+            return Ok(InjectOutcome::Cancelled);
+        }
         let keyboard = self.keyboard_for(&[keysym])?;
+        if cancel.is_some_and(InjectCancel::is_cancelled) {
+            let _ = self.release_remap(&keyboard.borrowed);
+            return Ok(InjectOutcome::Cancelled);
+        }
         let Some(keycode) = keyboard.keycodes.first().copied() else {
             return Err(DriverError::Refused(
                 "no keycode can produce this input".to_owned(),
@@ -943,7 +1147,8 @@ impl ScreenDriver {
         if !keyboard.borrowed.is_empty() {
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
-        self.release_remap(&keyboard.borrowed)
+        self.release_remap(&keyboard.borrowed)?;
+        Ok(InjectOutcome::Applied)
     }
 
     /// Types text by borrowing spare keycodes in batches the spares can cover.
@@ -964,38 +1169,122 @@ impl ScreenDriver {
     /// single-batch rules, so an unmapped character is refused with nothing
     /// typed.
     pub fn type_text(&self, text: &str) -> Result<usize, DriverError> {
+        self.type_text_cancellable(text, &InjectCancel::new())
+    }
+
+    /// Types text after putting up every held modifier key.
+    ///
+    /// A viewer can still hold Shift, Control, Alt, or Super while a text
+    /// submission arrives (a sticky modifier, an IME, a password fill). Typing
+    /// under them turns literal text into shortcuts or shifted characters, so
+    /// every held modifier goes up first. When the submission is not
+    /// cancelled the modifiers are put back afterwards, leaving the desktop as
+    /// found for the viewer; when it was cancelled because control ended, the
+    /// keys stay up and the caller's release cleanup owns them.
+    ///
+    /// Cancellation stops between characters and between batches: the
+    /// characters already typed stay typed, the rest are never sent, and the
+    /// borrowed keyboard map is restored.
+    pub(crate) fn type_text_cancellable(
+        &self,
+        text: &str,
+        cancel: &InjectCancel,
+    ) -> Result<usize, DriverError> {
+        if cancel.is_cancelled() {
+            return Ok(0);
+        }
         let keysyms: Vec<u32> = text.chars().map(text_keysym_of).collect();
         if keysyms.is_empty() {
             return Ok(0);
         }
+        let held = self.held_modifier_keycodes()?;
+        let mut released = Vec::with_capacity(held.len());
+        let mut failure = None;
+        for keycode in &held {
+            if cancel.is_cancelled() {
+                break;
+            }
+            match self.key(*keycode, false) {
+                Ok(()) => released.push(*keycode),
+                Err(error) => {
+                    failure = Some(error);
+                    break;
+                }
+            }
+        }
+        let mut result = match failure {
+            Some(error) => Err(error),
+            None => self.type_keysyms_cancellable(&keysyms, cancel),
+        };
+        // A cancelled submission came from control ending: leave the modifiers
+        // up and let the release path put up whatever the viewer still holds.
+        if !cancel.is_cancelled() {
+            for keycode in released.iter().rev() {
+                if let Err(error) = self.key(*keycode, true)
+                    && result.is_ok()
+                {
+                    result = Err(error);
+                }
+            }
+        }
+        result
+    }
+
+    /// Types resolved keysyms, borrowing spares in batches and stopping at a
+    /// cancellation boundary.
+    fn type_keysyms_cancellable(
+        &self,
+        keysyms: &[u32],
+        cancel: &InjectCancel,
+    ) -> Result<usize, DriverError> {
+        if cancel.is_cancelled() {
+            return Ok(0);
+        }
         if self.spare_keycodes.is_empty() {
-            let keyboard = self.keyboard_for(&keysyms)?;
-            let typed = keyboard.keycodes.len();
             let mut settle_budget = REMAP_SETTLE_BUDGET;
-            self.type_keycodes(&keyboard, &mut settle_budget)?;
-            return Ok(typed);
+            let keyboard = self.keyboard_for(keysyms)?;
+            if cancel.is_cancelled() {
+                self.release_remap(&keyboard.borrowed)?;
+                return Ok(0);
+            }
+            return self.type_keycodes_cancellable(&keyboard, cancel, &mut settle_budget);
         }
         let mut typed = 0;
         let mut settle_budget = REMAP_SETTLE_BUDGET;
-        for batch in text_batches(&keysyms, &self.by_keysym, self.spare_keycodes.len()) {
+        for batch in text_batches(keysyms, &self.by_keysym, self.spare_keycodes.len()) {
+            if cancel.is_cancelled() {
+                break;
+            }
             let keyboard = self.keyboard_for(batch)?;
-            typed += keyboard.keycodes.len();
-            self.type_keycodes(&keyboard, &mut settle_budget)?;
+            if cancel.is_cancelled() {
+                self.release_remap(&keyboard.borrowed)?;
+                break;
+            }
+            typed += self.type_keycodes_cancellable(&keyboard, cancel, &mut settle_budget)?;
         }
         Ok(typed)
     }
 
     /// Sends one resolved keyboard's key events and restores what it borrowed.
-    fn type_keycodes(
+    ///
+    /// Cancellation stops between keycodes; the return value counts the
+    /// characters actually sent.
+    fn type_keycodes_cancellable(
         &self,
         keyboard: &Keyboard,
+        cancel: &InjectCancel,
         settle_budget: &mut Duration,
-    ) -> Result<(), DriverError> {
+    ) -> Result<usize, DriverError> {
+        let mut typed = 0;
         for keycode in &keyboard.keycodes {
+            if cancel.is_cancelled() {
+                break;
+            }
             if let Err(error) = self.tap_keycode(*keycode) {
                 let _ = self.release_remap(&keyboard.borrowed);
                 return Err(error);
             }
+            typed += 1;
         }
         // A client translates a key event against its own copy of the
         // keyboard map, and learns about a change through MappingNotify
@@ -1014,7 +1303,8 @@ impl ScreenDriver {
         if !keyboard.borrowed.is_empty() {
             std::thread::sleep(take_remap_settle(settle_budget));
         }
-        self.release_remap(&keyboard.borrowed)
+        self.release_remap(&keyboard.borrowed)?;
+        Ok(typed)
     }
 
     /// Presses a key chord: names joined by `+`, such as `ctrl+l`.
@@ -1598,6 +1888,17 @@ impl ScreenDriver {
 
     /// A machine without an X server injects no viewer input.
     pub fn inject(&self, _event: ControlEvent) -> Result<(), DriverError> {
+        Err(DriverError::Unavailable(
+            "this platform has no X server".to_owned(),
+        ))
+    }
+
+    /// A machine without an X server injects no viewer input.
+    pub(crate) fn inject_cancellable(
+        &self,
+        _event: &ControlEvent,
+        _cancel: &InjectCancel,
+    ) -> Result<InjectOutcome, DriverError> {
         Err(DriverError::Unavailable(
             "this platform has no X server".to_owned(),
         ))
