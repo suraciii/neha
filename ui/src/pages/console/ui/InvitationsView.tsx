@@ -4,7 +4,7 @@
 //! same Deployment. The Control Plane keeps them in an inbox here, where the
 //! Account accepts one into its Space or declines it; a Deployment that also
 //! lets an Account join by link keeps that one path beside the inbox.
-import { createEffect, createSignal, createUniqueId, For, Show } from "solid-js";
+import { createEffect, createSignal, createUniqueId, For, onCleanup, Show } from "solid-js";
 import { t } from "@/shared/i18n";
 import { readInvitationLink } from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
@@ -24,10 +24,20 @@ export interface InvitationsViewProps {
   onJoin: (url: string) => void;
   /** Moves to Account & security inside the Console, without a page load. */
   onOpenAccount?: () => void;
-  /** Reports how many received invitations still wait, after every change. */
-  onPendingCount?: (count: number) => void;
-  /** Reports the inbox reload so an email verification can refresh it. */
-  onReload?: (reload: () => Promise<void>) => void;
+  /**
+   * Reports how many received invitations still wait, after every change.
+   * When `accountId` names the inbox's Account, the report carries that id so
+   * the Console can reject a count belonging to an earlier session.
+   */
+  onPendingCount?: (count: number, accountId?: string) => void;
+  /**
+   * Registers the inbox reload while this view is mounted, and unregisters it
+   * with `null` on unmount so an email verification cannot reload a dismantled
+   * view.
+   */
+  onReload?: (reload: (() => Promise<void>) | null) => void;
+  /** The Account that owns this inbox; captured once when the view mounts. */
+  accountId?: string | null;
 }
 
 type RowAction = { id: string; kind: "accept" | "decline" };
@@ -41,6 +51,10 @@ function roleLabel(role: string): string {
 
 export default function InvitationsView(props: InvitationsViewProps) {
   const received = () => props.capabilities.invitations;
+  const ownerAccountId = props.accountId ?? null;
+  let disposed = false;
+  let loadGeneration = 0;
+  let actionGeneration = 0;
   const [draft, setDraft] = createSignal("");
   const [error, setError] = createSignal<string | null>(null);
   const [loading, setLoading] = createSignal(true);
@@ -66,7 +80,9 @@ export default function InvitationsView(props: InvitationsViewProps) {
   };
 
   function reportPending(next: ReceivedSpaceInvitation[]): void {
-    props.onPendingCount?.(next.length);
+    if (disposed) return;
+    if (ownerAccountId === null) props.onPendingCount?.(next.length);
+    else props.onPendingCount?.(next.length, ownerAccountId);
   }
 
   function messageOf(reason: unknown): string {
@@ -74,6 +90,8 @@ export default function InvitationsView(props: InvitationsViewProps) {
   }
 
   async function loadReceived(): Promise<void> {
+    if (disposed) return;
+    const generation = ++loadGeneration;
     setLoading(true);
     setLoadError(null);
     setUnverified(false);
@@ -85,10 +103,12 @@ export default function InvitationsView(props: InvitationsViewProps) {
         "GET",
         "/api/host/space-invitations/received",
       );
+      if (disposed || generation !== loadGeneration) return;
       const list = answer?.invitations ?? [];
       setInvitations(list);
       reportPending(list);
     } catch (reason) {
+      if (disposed || generation !== loadGeneration) return;
       // An unverified email hides the inbox rather than pretending it is
       // empty: the Account has to verify before any invitation can be read.
       if (reason instanceof HostError && reason.code === "email_unverified") {
@@ -98,7 +118,7 @@ export default function InvitationsView(props: InvitationsViewProps) {
         setLoadError(messageOf(reason));
       }
     } finally {
-      setLoading(false);
+      if (!disposed && generation === loadGeneration) setLoading(false);
     }
   }
 
@@ -116,13 +136,21 @@ export default function InvitationsView(props: InvitationsViewProps) {
     },
   );
   props.onReload?.(loadReceived);
+  onCleanup(() => {
+    disposed = true;
+    loadGeneration += 1;
+    actionGeneration += 1;
+    props.onReload?.(null);
+  });
 
   async function act(
     invitation: ReceivedSpaceInvitation,
     kind: RowAction["kind"],
     displayName?: string,
   ): Promise<void> {
-    if (acting() !== null) return;
+    if (disposed || acting() !== null) return;
+    const generation = ++actionGeneration;
+    const isCurrent = () => !disposed && generation === actionGeneration;
     setActing({ id: invitation.id, kind });
     setActionError(null);
     const base = `/api/host/space-invitations/received/${encodeURIComponent(invitation.id)}`;
@@ -134,6 +162,7 @@ export default function InvitationsView(props: InvitationsViewProps) {
           `${base}/accept`,
           displayName === undefined ? undefined : { display_name: displayName },
         );
+        if (!isCurrent()) return;
         const next = invitations().filter((entry) => entry.id !== invitation.id);
         setInvitations(next);
         reportPending(next);
@@ -144,11 +173,13 @@ export default function InvitationsView(props: InvitationsViewProps) {
         if (answer?.url) browserLocation.assign(answer.url);
       } else {
         await call("POST", `${base}/decline`);
+        if (!isCurrent()) return;
         const next = invitations().filter((entry) => entry.id !== invitation.id);
         setInvitations(next);
         reportPending(next);
       }
     } catch (reason) {
+      if (!isCurrent()) return;
       if (kind === "accept" && reason instanceof HostError && reason.code === "name_taken") {
         // The Space already holds a Member with this display name. The
         // invitation stays pending while the Account chooses another name.
@@ -160,12 +191,15 @@ export default function InvitationsView(props: InvitationsViewProps) {
         setActionError(messageOf(reason));
       }
     } finally {
-      setActing(null);
+      if (isCurrent()) setActing(null);
     }
+    if (!isCurrent()) return;
     if (askForName) {
       setNameTakenFor(invitation.id);
       if (displayName === undefined) setNameDraft("");
-      queueMicrotask(() => nameField?.focus());
+      queueMicrotask(() => {
+        if (isCurrent()) nameField?.focus();
+      });
     }
   }
 

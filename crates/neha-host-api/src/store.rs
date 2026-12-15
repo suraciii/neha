@@ -191,8 +191,7 @@ pub enum SpaceInvitationKind {
 }
 
 /// One invitation to join a Space, without its token.
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
-#[ts(export_to = "host.ts")]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct HostSpaceInvitation {
     /// The invitation identifier.
     pub id: Id,
@@ -218,21 +217,17 @@ pub struct HostSpaceInvitation {
     pub use_count: u32,
     /// The normalized email or username a direct invitation addresses.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub recipient: Option<String>,
     /// When the recipient declined it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub declined_at: Option<i64>,
     /// Whether it is a reusable link or a direct invitation.
     #[serde(default)]
-    #[ts(optional = nullable)]
     pub kind: SpaceInvitationKind,
 }
 
 /// The lifecycle of one Space invitation.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export_to = "host.ts")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SpaceInvitationStatus {
     /// Unused, unrevoked, unexpired, and not declined.
@@ -248,8 +243,7 @@ pub enum SpaceInvitationStatus {
 }
 
 /// The Owner-facing metadata of one Space invitation, without its token.
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
-#[ts(export_to = "host.ts")]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct HostSpaceInvitationSummary {
     /// The invitation identifier.
     pub id: Id,
@@ -273,15 +267,12 @@ pub struct HostSpaceInvitationSummary {
     pub status: SpaceInvitationStatus,
     /// The normalized email or username a direct invitation addresses.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub recipient: Option<String>,
     /// When the recipient declined it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
     pub declined_at: Option<i64>,
     /// Whether it is a reusable link or a direct invitation.
     #[serde(default)]
-    #[ts(optional = nullable)]
     pub kind: SpaceInvitationKind,
 }
 

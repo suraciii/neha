@@ -47,17 +47,23 @@ export function createJoinFlow(deps: JoinFlowDeps) {
   // loaded names no Console capabilities. A fresh config is the only source of
   // the signed-in counts and sections; if that read fails, drop the stale
   // Console block instead of presenting it as current.
-  async function refreshJoinedConfig(accountId: string): Promise<void> {
+  /**
+   * Re-reads the joined Account's config. Returns false when the read was
+   * superseded (including a null answer), so the caller stops instead of
+   * continuing with a session that is no longer current.
+   */
+  async function refreshJoinedConfig(accountId: string): Promise<boolean> {
     try {
-      await deps.refreshConfig(accountId);
+      return (await deps.refreshConfig(accountId)) !== null;
     } catch {
       deps.setConfig((current) =>
         current && current.account?.id === accountId ? { ...current, console: undefined } : current,
       );
+      return deps.account()?.id === accountId;
     }
   }
 
-  async function finishInvite(account: Account) {
+  async function finishInvite(account: Account): Promise<boolean> {
     deps.beginConfigSession(account.id);
     deps.setConfig((current) => ({
       ...(current ?? {
@@ -90,7 +96,7 @@ export function createJoinFlow(deps: JoinFlowDeps) {
     deps.resetEmailVerification();
     deps.setJoining(false);
     deps.onJoined();
-    await refreshJoinedConfig(account.id);
+    return await refreshJoinedConfig(account.id);
   }
 
   function switchInviteMode(login: boolean) {
@@ -142,7 +148,7 @@ export function createJoinFlow(deps: JoinFlowDeps) {
         token: value,
       });
       if (!answer.account) throw new HostError(t("console.error.generic"));
-      await finishInvite(answer.account);
+      if (!(await finishInvite(answer.account))) return;
       deps.setNotice(answer.consumed ? t("console.join.accepted") : t("console.join.not_consumed"));
       await deps.loadAccountData();
     });
@@ -154,7 +160,7 @@ export function createJoinFlow(deps: JoinFlowDeps) {
     setPassword("");
     deps.resetEmailVerification();
     setInviteLogin(false);
-    await refreshJoinedConfig(value.id);
+    if (!(await refreshJoinedConfig(value.id))) return;
   }
 
   function redeemInvitation(event: SubmitEvent) {
@@ -169,7 +175,7 @@ export function createJoinFlow(deps: JoinFlowDeps) {
         password: password(),
         ...(deps.config()?.email_delivery === true ? { code: inviteCode().trim() } : {}),
       });
-      await finishInvite(account);
+      if (!(await finishInvite(account))) return;
       deps.setNotice(t("console.join.redeemed"));
       await deps.loadAccountData();
     });

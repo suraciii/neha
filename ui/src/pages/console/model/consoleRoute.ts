@@ -42,6 +42,12 @@ const CONSOLE_SURFACE = "console";
 export interface ConsoleHistoryState {
   surface: typeof CONSOLE_SURFACE;
   step: number;
+  /**
+   * Whether this Console document was opened with another document behind it.
+   * This is document-entry heuristic metadata for diagnostics and shells; the
+   * Android shell currently reads only `surface` and `step` (plus the WebView's
+   * cross-document `canGoBack`) and does not consume `entry`.
+   */
   entry: boolean;
 }
 
