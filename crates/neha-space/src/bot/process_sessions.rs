@@ -15,6 +15,7 @@
 //! whether a background process still runs.
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -243,10 +244,11 @@ pub(crate) struct ProcessSessions {
     /// sharing it.
     ///
     /// The mark is taken before the Computer is told to stop, because an
-    /// in-process Computer can report the end synchronously. Every terminal
-    /// path consumes it so the wake can say the User stopped the process. A
-    /// failed attempt shares that rollback with the other attempts for the
-    /// same session.
+    /// in-process Computer can report the end synchronously. A confirmed
+    /// terminal path consumes it once its wake append settled so the wake can
+    /// say the User stopped the process; a reconciled end leaves it for the
+    /// Computer's late exit notice. A failed attempt shares that rollback with
+    /// the other attempts for the same session.
     user_stopped: Mutex<HashMap<(Id, String), UserStop>>,
     /// The current connection generation of each Computer.
     generations: Mutex<HashMap<Id, String>>,
@@ -259,12 +261,24 @@ pub(crate) struct ProcessSessions {
     event_scope: Mutex<Option<crate::bot::process_events::EventScope>>,
     /// The Computers whose in-process managers already deliver events.
     attached: Mutex<BTreeSet<Id>>,
-    /// Per-session gates that serialize a terminal transition and its
-    /// user-stop cause capture. The cause is consumed only after the wake
-    /// append, so racing exit paths build the same wake and the first append
-    /// claims their shared deterministic id. Entries hold weak references and
-    /// are pruned once dead.
+    /// Per-session gates that serialize a terminal transition, its user-stop
+    /// cause capture, and its terminal wake append. The cause is consumed only
+    /// after that append settled, so racing exit paths build the same wake and
+    /// the first append claims their shared deterministic id; the append stays
+    /// under the gate so a reconciled and a late confirmed wake keep their
+    /// transition order. Entries hold weak references and are pruned once
+    /// dead.
     terminal_gates: Mutex<TerminalGates>,
+    /// One latest reconciling-end token per `(Computer, session)`.
+    ///
+    /// A missing sync or calibration sweep issues a token for the deferred
+    /// end it schedules. A running sync invalidates it before counting the
+    /// session active again, and a finished or forgotten session drops it, so
+    /// an obsolete deferred end can never tombstone a process that is still
+    /// running.
+    reconcile_tokens: Mutex<HashMap<(Id, String), u64>>,
+    /// Source of fresh reconciling-end tokens; never reused after removal.
+    next_reconcile_token: AtomicU64,
     /// A test override for the reconciling grace; `None` uses the production
     /// constant so one Space's deferred ends can wait less in wall-clock time
     /// without any global setting.
@@ -757,7 +771,7 @@ impl ProcessSessions {
 
     /// Whether a background session currently carries a user-stop mark.
     ///
-    /// A reconciling end checks this without consuming it: a later confirmed
+    /// A reconciled end checks this without consuming it: a later confirmed
     /// exit still needs the mark to report the same reason, and the mark
     /// expires on its own when no exit notice ever arrives.
     pub(crate) fn peek_user_stopped(&self, computer: Id, session: &str) -> bool {
@@ -770,9 +784,12 @@ impl ProcessSessions {
         stopped.contains_key(&(computer, session.to_owned()))
     }
 
-    /// Serializes one session's terminal transition and cause capture; the
-    /// wake append follows the gate, and the user-stop mark is consumed only
-    /// after that append was attempted.
+    /// Serializes one session's terminal transition, cause capture, and
+    /// terminal wake append. The user-stop mark is consumed only after that
+    /// append settled; the append itself stays under the gate so a reconciled
+    /// and a late confirmed wake keep their transition order. Callers hold the
+    /// gate only for this per-session store/scrubber/append sequence, and wake
+    /// enqueue never takes another terminal gate.
     pub(crate) async fn terminal_gate(
         &self,
         computer: Id,
@@ -832,6 +849,10 @@ impl ProcessSessions {
     pub(crate) fn forget_background(&self, computer: Id, session: &str) {
         self.finished(computer, session);
         self.user_stopped
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(&(computer, session.to_owned()));
+        self.reconcile_tokens
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .remove(&(computer, session.to_owned()));
@@ -1045,6 +1066,60 @@ impl ProcessSessions {
             .values()
             .filter(|entry| entry.computer == computer && entry.active)
             .count()
+    }
+
+    /// Whether one background session is currently counted as active work.
+    pub(crate) fn is_active_background(&self, computer: Id, session: &str) -> bool {
+        self.sessions
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(session)
+            .is_some_and(|entry| entry.computer == computer && entry.background && entry.active)
+    }
+
+    /// Issues a token for one pending reconciling end of a session.
+    ///
+    /// Scheduling another reconciling end for the same session replaces the
+    /// earlier token; the earlier deferred task then finds its token stale.
+    pub(crate) fn begin_reconcile(&self, computer: Id, session: &str) -> u64 {
+        let token = self
+            .next_reconcile_token
+            .fetch_add(1, Ordering::Relaxed)
+            .wrapping_add(1);
+        self.reconcile_tokens
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert((computer, session.to_owned()), token);
+        token
+    }
+
+    /// Invalidates any pending reconciling end for one session.
+    pub(crate) fn invalidate_reconcile(&self, computer: Id, session: &str) {
+        self.reconcile_tokens
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(&(computer, session.to_owned()));
+    }
+
+    /// Whether one issued reconciling-end token is still the latest.
+    pub(crate) fn reconcile_current(&self, computer: Id, session: &str, token: u64) -> bool {
+        self.reconcile_tokens
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(&(computer, session.to_owned()))
+            .is_some_and(|current| *current == token)
+    }
+
+    /// Drops one reconciling-end token only while it is still the latest.
+    pub(crate) fn cancel_reconcile(&self, computer: Id, session: &str, token: u64) {
+        let mut tokens = self
+            .reconcile_tokens
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let key = (computer, session.to_owned());
+        if tokens.get(&key) == Some(&token) {
+            tokens.remove(&key);
+        }
     }
 
     /// How long a reconciling end waits for the Computer's own exit notice.
@@ -2688,6 +2763,33 @@ mod tests {
                 .sync_background(computer, &[synced("bg-live")])
                 .is_empty(),
             "a repeated sync during the grace schedules no second end"
+        );
+    }
+
+    /// A newer reconcile token or a running-sync invalidation supersedes the
+    /// older token, and forgetting the session drops it as well.
+    #[test]
+    fn reconcile_tokens_reject_superseded_and_forgotten_ends() {
+        let sessions = ProcessSessions::default();
+        let computer = Id::new();
+        let first = sessions.begin_reconcile(computer, "bg-1");
+        assert!(sessions.reconcile_current(computer, "bg-1", first));
+        let second = sessions.begin_reconcile(computer, "bg-1");
+        assert!(
+            !sessions.reconcile_current(computer, "bg-1", first),
+            "a newer schedule supersedes the older deferred end"
+        );
+        assert!(sessions.reconcile_current(computer, "bg-1", second));
+        sessions.invalidate_reconcile(computer, "bg-1");
+        assert!(
+            !sessions.reconcile_current(computer, "bg-1", second),
+            "a running sync invalidates the pending end"
+        );
+        let forgotten = sessions.begin_reconcile(computer, "bg-2");
+        sessions.forget_background(computer, "bg-2");
+        assert!(
+            !sessions.reconcile_current(computer, "bg-2", forgotten),
+            "forgetting the session drops its reconcile token"
         );
     }
 

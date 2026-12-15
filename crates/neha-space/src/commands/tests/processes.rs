@@ -648,6 +648,11 @@ async fn a_stopped_process_that_vanished_elsewhere_still_reports_a_user_stop() {
         .space
         .plane
         .process_sessions()
+        .background_ended(fixture.computer, "w-2");
+    fixture
+        .space
+        .plane
+        .process_sessions()
         .set_reconcile_exit_grace(std::time::Duration::from_millis(1));
     crate::bot::process_events::ended_elsewhere(
         fixture.space.deps(),

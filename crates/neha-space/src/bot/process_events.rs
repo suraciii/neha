@@ -354,7 +354,8 @@ pub(crate) async fn handle(scope: &EventScope, computer: Id, event: PendingEvent
     }
 }
 
-/// Applies one session's exit: durable state first, then the wake.
+/// Applies one session's exit: durable state, wake append, and cause settle
+/// all under the per-session terminal gate.
 async fn on_ended(deps: &crate::bot::run::RunDeps, computer: Id, ended: SessionEnded) {
     let plane = &deps.plane;
     // A Run-bound session's exit is answered by the Run's own read path; only
@@ -364,95 +365,89 @@ async fn on_ended(deps: &crate::bot::run::RunDeps, computer: Id, ended: SessionE
     };
     let session = ended.session;
     let sessions = plane.process_sessions();
-    let (acting_user_id, user_stopped, already_exited, backfilled) = {
-        let _gate = sessions.terminal_gate(computer, &session).await;
-        if plane.is_closed() {
+    let _gate = sessions.terminal_gate(computer, &session).await;
+    if plane.is_closed() {
+        return;
+    }
+    let row = match plane
+        .store
+        .background_process(computer, session.clone())
+        .await
+    {
+        Ok(row) => row,
+        Err(error) => {
+            tracing::warn!(
+                target: "neha::process",
+                event = "process.exit_read_failed",
+                computer = %computer,
+                error = %error,
+                "a background process's durable row could not be read"
+            );
             return;
         }
-        let row = match plane
+    };
+    let Some(row) = row else {
+        // The start answer has not registered the row yet. The registry
+        // keeps the early exit, and the answer writes the row as already
+        // exited.
+        sessions.background_ended(computer, &session);
+        return;
+    };
+    if row.owner_key != owner_key {
+        // A frame naming another owner cannot address this row.
+        return;
+    }
+    let already_exited = row.status == BackgroundProcessStatus::Exited;
+    let mut backfilled = false;
+    if row.status == BackgroundProcessStatus::Running {
+        if let Err(error) = plane
             .store
-            .background_process(computer, session.clone())
+            .mark_background_process_exited(
+                computer,
+                session.clone(),
+                ended.exit_code,
+                now_millis(),
+            )
             .await
         {
-            Ok(row) => row,
-            Err(error) => {
-                tracing::warn!(
-                    target: "neha::process",
-                    event = "process.exit_read_failed",
-                    computer = %computer,
-                    error = %error,
-                    "a background process's durable row could not be read"
-                );
-                return;
-            }
-        };
-        let Some(row) = row else {
-            // The start answer has not registered the row yet. The registry
-            // keeps the early exit, and the answer writes the row as already
-            // exited.
-            sessions.background_ended(computer, &session);
-            return;
-        };
-        if row.owner_key != owner_key {
-            // A frame naming another owner cannot address this row.
-            return;
+            tracing::warn!(
+                target: "neha::process",
+                event = "process.exit_write_failed",
+                computer = %computer,
+                error = %error,
+                "a background process's exit could not be recorded"
+            );
         }
-        let already_exited = row.status == BackgroundProcessStatus::Exited;
-        let mut backfilled = false;
-        if row.status == BackgroundProcessStatus::Running {
-            if let Err(error) = plane
-                .store
-                .mark_background_process_exited(
-                    computer,
-                    session.clone(),
-                    ended.exit_code,
-                    now_millis(),
-                )
-                .await
-            {
+    } else if row.exit_code.is_none() && ended.exit_code.is_some() {
+        // A reconciled end tombstoned the row without its exit code. The
+        // Computer's late notice still fills it in (the update COALESCEs
+        // the original exit instant) so clients and details stop showing
+        // an unknown code.
+        match plane
+            .store
+            .mark_background_process_exited(
+                computer,
+                session.clone(),
+                ended.exit_code,
+                now_millis(),
+            )
+            .await
+        {
+            Ok(()) => backfilled = true,
+            Err(error) => {
                 tracing::warn!(
                     target: "neha::process",
                     event = "process.exit_write_failed",
                     computer = %computer,
                     error = %error,
-                    "a background process's exit could not be recorded"
+                    "a late background process exit code could not be recorded"
                 );
             }
-        } else if row.exit_code.is_none() && ended.exit_code.is_some() {
-            // A reconciled end tombstoned the row without its exit code. The
-            // Computer's late notice still fills it in (the update COALESCEs
-            // the original exit instant) so clients and details stop showing
-            // an unknown code.
-            match plane
-                .store
-                .mark_background_process_exited(
-                    computer,
-                    session.clone(),
-                    ended.exit_code,
-                    now_millis(),
-                )
-                .await
-            {
-                Ok(()) => backfilled = true,
-                Err(error) => {
-                    tracing::warn!(
-                        target: "neha::process",
-                        event = "process.exit_write_failed",
-                        computer = %computer,
-                        error = %error,
-                        "a late background process exit code could not be recorded"
-                    );
-                }
-            }
         }
-        sessions.background_ended(computer, &session);
-        (
-            row.acting_user_id,
-            sessions.peek_user_stopped(computer, &session),
-            already_exited,
-            backfilled,
-        )
-    };
+    }
+    sessions.background_ended(computer, &session);
+    let acting_user_id = row.acting_user_id;
+    let user_stopped = sessions.peek_user_stopped(computer, &session);
     let stop_reason = if user_stopped && ended.stop_reason.is_none() {
         Some(USER_STOPPED_REASON)
     } else {
@@ -489,10 +484,10 @@ async fn on_ended(deps: &crate::bot::run::RunDeps, computer: Id, ended: SessionE
         .await
     };
     // Consume the mark only after the wake append settled: duplicate exit
-    // notices that race this one all see the same mark and build the same
-    // user-stop wake, and the first append claims the deterministic id. A
-    // transient append failure keeps the mark so a replay still reports the
-    // user stop instead of falling back to the Computer's kill signal.
+    // notices that race this one wait on the gate and then see the cause the
+    // first append used. A transient append failure keeps the mark so a replay
+    // still reports the user stop instead of falling back to the Computer's
+    // kill signal.
     if settled {
         sessions.take_user_stopped(computer, &session);
     }
@@ -703,7 +698,23 @@ async fn wake_ended(
 /// Reconciles the Space's background sessions with a reconnect sync.
 async fn on_sync(deps: &crate::bot::run::RunDeps, computer: Id, synced: Vec<SyncedProcessSession>) {
     let plane = &deps.plane;
+    if plane.is_closed() {
+        return;
+    }
     let sessions = plane.process_sessions();
+    // A running sync cancels any pending reconciling end before the session is
+    // counted active again. The per-session gate serializes this with a
+    // deferred finish that may already be checking its token.
+    for sync in synced.iter().filter(|sync| sync.running) {
+        let _gate = sessions.terminal_gate(computer, &sync.session).await;
+        if plane.is_closed() {
+            return;
+        }
+        sessions.invalidate_reconcile(computer, &sync.session);
+    }
+    if plane.is_closed() {
+        return;
+    }
     // Windows first: the Computer's cursors are the boundary the next read
     // continues from, and an unread tail the old process held is unrecoverable.
     let missing = sessions.sync_background(computer, &synced);
@@ -729,7 +740,8 @@ async fn on_sync(deps: &crate::bot::run::RunDeps, computer: Id, synced: Vec<Sync
         }
         if sync.running {
             // The window was reconciled by `sync_background`, which keeps a
-            // live window's withheld tail across a transient reconnect.
+            // live window's withheld tail across a transient reconnect, and
+            // any pending reconciling end was cancelled above.
             continue;
         }
         if sync.has_pending_exit_event {
@@ -741,65 +753,58 @@ async fn on_sync(deps: &crate::bot::run::RunDeps, computer: Id, synced: Vec<Sync
             continue;
         }
         if row.status == BackgroundProcessStatus::Running {
-            let ended_here = {
-                let _gate = sessions.terminal_gate(computer, &sync.session).await;
-                if plane.is_closed() {
-                    return;
-                }
-                let current = plane
-                    .store
-                    .background_process(computer, sync.session.clone())
-                    .await
-                    .ok()
-                    .flatten();
-                match current {
-                    Some(current) if current.status == BackgroundProcessStatus::Running => {
-                        let _ = plane
-                            .store
-                            .mark_background_process_exited(
-                                computer,
-                                sync.session.clone(),
-                                sync.exit_code,
-                                now_millis(),
-                            )
-                            .await;
-                        sessions.background_ended(computer, &sync.session);
-                        Some((
-                            current.acting_user_id,
-                            sessions.peek_user_stopped(computer, &sync.session),
-                        ))
-                    }
-                    // Another exit path already recorded and woke this end.
-                    _ => None,
-                }
+            let _gate = sessions.terminal_gate(computer, &sync.session).await;
+            if plane.is_closed() {
+                return;
+            }
+            let current = plane
+                .store
+                .background_process(computer, sync.session.clone())
+                .await
+                .ok()
+                .flatten();
+            let Some(current) =
+                current.filter(|current| current.status == BackgroundProcessStatus::Running)
+            else {
+                // Another exit path already recorded and woke this end.
+                continue;
             };
-            if let Some((acting_user_id, user_stopped)) = ended_here {
-                let stop_reason = if user_stopped {
-                    USER_STOPPED_REASON
-                } else {
-                    "the Computer reconnected after the process ended"
-                };
-                plane
-                    .links
-                    .notify_background_changed(computer, Some(acting_user_id));
-                // A reconnect sync that records the end before the Computer's
-                // exit notice arrived is a reconciled end: a later exit notice
-                // can still append its final snapshot under the ordinary id.
-                let settled = wake_ended(
-                    deps,
+            let _ = plane
+                .store
+                .mark_background_process_exited(
                     computer,
-                    &sync.session,
+                    sync.session.clone(),
                     sync.exit_code,
-                    None,
-                    Some(stop_reason),
-                    None,
-                    EndStage::Reconciled,
+                    now_millis(),
                 )
                 .await;
-                if settled {
-                    sessions.take_user_stopped(computer, &sync.session);
-                }
-            }
+            sessions.background_ended(computer, &sync.session);
+            let acting_user_id = current.acting_user_id;
+            let user_stopped = sessions.peek_user_stopped(computer, &sync.session);
+            let stop_reason = if user_stopped {
+                USER_STOPPED_REASON
+            } else {
+                "the Computer reconnected after the process ended"
+            };
+            plane
+                .links
+                .notify_background_changed(computer, Some(acting_user_id));
+            // A reconnect sync that records the end before the Computer's
+            // exit notice arrived is a reconciled end: the mark stays for the
+            // late confirmed exit notice to consume (and expires on its own if
+            // none comes), and the late notice can append final output under
+            // the ordinary wake id.
+            wake_ended(
+                deps,
+                computer,
+                &sync.session,
+                sync.exit_code,
+                None,
+                Some(stop_reason),
+                None,
+                EndStage::Reconciled,
+            )
+            .await;
         }
     }
     // A session the Space counted as running but the Computer no longer
@@ -828,6 +833,11 @@ async fn on_sync(deps: &crate::bot::run::RunDeps, computer: Id, synced: Vec<Sync
 /// wake under the ordinary id; an empty or whitespace notice is recorded
 /// without a second wake. The reconciled wake never claims output it does not
 /// carry.
+///
+/// Each schedule takes a fresh reconcile token. A running reconnect sync
+/// invalidates it before reactivating the session (and a finish re-checks the
+/// token and active state under the terminal gate), so an obsolete deferred
+/// end can never tombstone a process that is still running.
 pub(crate) async fn ended_elsewhere(
     deps: &crate::bot::run::RunDeps,
     computer: Id,
@@ -838,31 +848,42 @@ pub(crate) async fn ended_elsewhere(
     if plane.is_closed() {
         return;
     }
+    let sessions = plane.process_sessions();
+    let token = sessions.begin_reconcile(computer, &session);
+    if sessions.is_active_background(computer, &session) {
+        // A running sync counted the session again after the missing
+        // observation; there is no end to reconcile.
+        sessions.cancel_reconcile(computer, &session, token);
+        return;
+    }
     let row = plane
         .store
         .background_process(computer, session.clone())
         .await
         .ok()
         .flatten();
+    if plane.is_closed() {
+        sessions.cancel_reconcile(computer, &session, token);
+        return;
+    }
     let Some(row) = row else {
-        plane
-            .process_sessions()
-            .forget_background(computer, &session);
+        sessions.forget_background(computer, &session);
         return;
     };
     if row.status == BackgroundProcessStatus::Exited {
         // The Computer's own exit notice already recorded and woke this end.
+        sessions.cancel_reconcile(computer, &session, token);
         return;
     }
     let scope = EventScope::from_deps(deps);
     let reason = reason.to_owned();
-    let grace = plane.process_sessions().reconcile_exit_grace();
+    let grace = sessions.reconcile_exit_grace();
     tokio::spawn(async move {
         tokio::time::sleep(grace).await;
         let Some(deps) = scope.upgrade() else {
             return;
         };
-        finish_reconciled_end(&deps, computer, session, &reason).await;
+        finish_reconciled_end(&deps, computer, session, &reason, token).await;
     });
 }
 
@@ -879,33 +900,29 @@ pub(crate) async fn wake_unregistered_exit(
 ) {
     let plane = &deps.plane;
     let sessions = plane.process_sessions();
-    let (acting_user_id, user_stopped) = {
-        let _gate = sessions.terminal_gate(computer, &session).await;
-        if plane.is_closed() {
-            return;
-        }
-        let row = plane
-            .store
-            .background_process(computer, session.clone())
-            .await
-            .ok()
-            .flatten();
-        let Some(row) = row else {
-            sessions.forget_background(computer, &session);
-            return;
-        };
-        if row.status == BackgroundProcessStatus::Running {
-            let _ = plane
-                .store
-                .mark_background_process_exited(computer, session.clone(), None, now_millis())
-                .await;
-        }
-        sessions.background_ended(computer, &session);
-        (
-            row.acting_user_id,
-            sessions.peek_user_stopped(computer, &session),
-        )
+    let _gate = sessions.terminal_gate(computer, &session).await;
+    if plane.is_closed() {
+        return;
+    }
+    let row = plane
+        .store
+        .background_process(computer, session.clone())
+        .await
+        .ok()
+        .flatten();
+    let Some(row) = row else {
+        sessions.forget_background(computer, &session);
+        return;
     };
+    if row.status == BackgroundProcessStatus::Running {
+        let _ = plane
+            .store
+            .mark_background_process_exited(computer, session.clone(), None, now_millis())
+            .await;
+    }
+    sessions.background_ended(computer, &session);
+    let acting_user_id = row.acting_user_id;
+    let user_stopped = sessions.peek_user_stopped(computer, &session);
     plane
         .links
         .notify_background_changed(computer, Some(acting_user_id));
@@ -932,46 +949,59 @@ pub(crate) async fn wake_unregistered_exit(
 
 /// Records the end the reconciling grace did not see replaced by the
 /// Computer's own exit notice.
+///
+/// The terminal gate covers the token/active check, the durable transition,
+/// and the wake append, so a race with a confirmed exit notice or a running
+/// sync is serialized and the reconciled wake is appended before any late
+/// output wake.
 async fn finish_reconciled_end(
     deps: &crate::bot::run::RunDeps,
     computer: Id,
     session: String,
     reason: &str,
+    token: u64,
 ) {
     let plane = &deps.plane;
     let sessions = plane.process_sessions();
-    let user_stopped;
-    let acting_user_id = {
-        let _gate = sessions.terminal_gate(computer, &session).await;
-        if plane.is_closed() {
-            return;
-        }
-        let row = plane
-            .store
-            .background_process(computer, session.clone())
-            .await
-            .ok()
-            .flatten();
-        let Some(row) = row else {
-            sessions.forget_background(computer, &session);
-            return;
-        };
-        if row.status == BackgroundProcessStatus::Exited {
-            // The Computer's exit notice landed during the grace and woke with
-            // its final snapshot; nothing is left to reconcile.
-            return;
-        }
-        // The gate orders this read against a confirmed exit's transition;
-        // the mark stays until that exit's wake append, so both wakes tell
-        // the same user-stop story.
-        user_stopped = sessions.peek_user_stopped(computer, &session);
-        let _ = plane
-            .store
-            .mark_background_process_exited(computer, session.clone(), None, now_millis())
-            .await;
-        sessions.background_ended(computer, &session);
-        row.acting_user_id
+    let _gate = sessions.terminal_gate(computer, &session).await;
+    if plane.is_closed() {
+        return;
+    }
+    if !sessions.reconcile_current(computer, &session, token) {
+        // A later running sync or another schedule superseded this end.
+        return;
+    }
+    if sessions.is_active_background(computer, &session) {
+        // The Computer still runs the session, so this end is obsolete.
+        sessions.cancel_reconcile(computer, &session, token);
+        return;
+    }
+    let row = plane
+        .store
+        .background_process(computer, session.clone())
+        .await
+        .ok()
+        .flatten();
+    let Some(row) = row else {
+        sessions.forget_background(computer, &session);
+        return;
     };
+    if row.status == BackgroundProcessStatus::Exited {
+        // The Computer's exit notice landed during the grace and woke with
+        // its final snapshot; nothing is left to reconcile.
+        sessions.cancel_reconcile(computer, &session, token);
+        return;
+    }
+    // The gate orders this read against a confirmed exit's transition; the
+    // mark stays until that exit's wake append, so both wakes tell the same
+    // user-stop story.
+    let user_stopped = sessions.peek_user_stopped(computer, &session);
+    let _ = plane
+        .store
+        .mark_background_process_exited(computer, session.clone(), None, now_millis())
+        .await;
+    sessions.background_ended(computer, &session);
+    let acting_user_id = row.acting_user_id;
     plane
         .links
         .notify_background_changed(computer, Some(acting_user_id));
@@ -2262,8 +2292,8 @@ mod tests {
             "a buffered exit must leave the mark to the ProcessEnded frame"
         );
         assert!(
-            !sessions.take_user_stopped(computer, "gone"),
-            "the branch that records the end consumes the mark"
+            sessions.peek_user_stopped(computer, "gone"),
+            "the reconciled branch that records the end leaves the mark for the late exit notice"
         );
     }
 
@@ -2367,6 +2397,11 @@ mod tests {
             "bg-1",
             Some(Arc::new(LaunchSecrets::default())),
         );
+        // The missing sync has already stopped counting this session as
+        // active work; only then does the reconcile path schedule its end.
+        plane
+            .process_sessions()
+            .background_ended(fixture.computer, "bg-1");
         plane
             .process_sessions()
             .mark_user_stopped(fixture.computer, "bg-1");
@@ -2413,11 +2448,15 @@ mod tests {
         assert!(!input.contains("SIGKILL"), "{input}");
         // The deferred task runs this after its grace; the row is already
         // ended, so it records nothing and appends no wake.
+        let token = plane
+            .process_sessions()
+            .begin_reconcile(fixture.computer, "bg-1");
         super::finish_reconciled_end(
             fixture.space.deps(),
             fixture.computer,
             "bg-1".to_owned(),
             "the Computer no longer holds this process",
+            token,
         )
         .await;
         assert_eq!(
@@ -2458,6 +2497,9 @@ mod tests {
             "bg-1",
             Some(Arc::new(LaunchSecrets::default())),
         );
+        plane
+            .process_sessions()
+            .background_ended(fixture.computer, "bg-1");
         plane
             .process_sessions()
             .mark_user_stopped(fixture.computer, "bg-1");
@@ -2533,7 +2575,13 @@ mod tests {
         );
         plane
             .process_sessions()
+            .background_ended(fixture.computer, "bg-1");
+        plane
+            .process_sessions()
             .mark_user_stopped(fixture.computer, "bg-1");
+        let token = plane
+            .process_sessions()
+            .begin_reconcile(fixture.computer, "bg-1");
         let ended = neha_computer::SessionEnded {
             bot: fixture.bot.to_string(),
             run: Id::new().to_string(),
@@ -2552,6 +2600,7 @@ mod tests {
                     fixture.computer,
                     "bg-1".to_owned(),
                     "the Computer no longer holds this process",
+                    token,
                 ),
             );
         } else {
@@ -2561,6 +2610,7 @@ mod tests {
                     fixture.computer,
                     "bg-1".to_owned(),
                     "the Computer no longer holds this process",
+                    token,
                 ),
                 super::on_ended(fixture.space.deps(), fixture.computer, ended),
             );
@@ -2594,6 +2644,21 @@ mod tests {
             "{:?}",
             with_output[0]
         );
+        if !on_ended_first {
+            assert_eq!(
+                inputs.len(),
+                2,
+                "the reconciler and late notice both wake: {inputs:?}"
+            );
+            assert!(
+                !inputs[0].contains("late words"),
+                "the reconciled wake is appended before the late output: {inputs:?}"
+            );
+            assert!(
+                inputs[1].contains("late words"),
+                "the late output follows the reconciled wake: {inputs:?}"
+            );
+        }
         assert!(
             !plane
                 .process_sessions()
@@ -2626,7 +2691,13 @@ mod tests {
         );
         plane
             .process_sessions()
+            .background_ended(fixture.computer, "bg-1");
+        plane
+            .process_sessions()
             .mark_user_stopped(fixture.computer, "bg-1");
+        let token = plane
+            .process_sessions()
+            .begin_reconcile(fixture.computer, "bg-1");
         super::on_ended(
             fixture.space.deps(),
             fixture.computer,
@@ -2647,6 +2718,7 @@ mod tests {
             fixture.computer,
             "bg-1".to_owned(),
             "the Computer no longer holds this process",
+            token,
         )
         .await;
         let inputs = fixture.wake_inputs("bg-1");
@@ -2757,6 +2829,16 @@ mod tests {
             "{:?}",
             with_output[0]
         );
+        if inputs.len() == 2 {
+            assert!(
+                !inputs[0].contains("late words"),
+                "the reconciled wake is appended before the late output: {inputs:?}"
+            );
+            assert!(
+                inputs[1].contains("late words"),
+                "the late output follows the reconciled wake: {inputs:?}"
+            );
+        }
         assert!(
             !plane
                 .process_sessions()
@@ -2772,6 +2854,109 @@ mod tests {
     async fn a_reconnect_sync_and_the_exit_notice_keep_one_user_stop_cause() {
         reconnect_sync_ended_race(false).await;
         reconnect_sync_ended_race(true).await;
+    }
+
+    /// A sync that records a user stop reports it once as a reconciled wake
+    /// but keeps the mark: the Computer's late confirmed exit notice must
+    /// still report the same user-stop cause rather than its kill signal.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_sync_reconciled_end_keeps_the_stop_mark_for_the_late_confirmed_exit() {
+        let fixture = WakeFixture::open(true).await;
+        let plane = Arc::clone(&fixture.space.plane);
+        plane.process_sessions().opened_background(
+            fixture.computer,
+            fixture.bot,
+            &fixture.owner_key,
+            "bg-1",
+            Some(Arc::new(LaunchSecrets::default())),
+        );
+        plane
+            .process_sessions()
+            .mark_user_stopped(fixture.computer, "bg-1");
+        super::on_sync(
+            fixture.space.deps(),
+            fixture.computer,
+            vec![neha_computer::SyncedProcessSession {
+                bot: fixture.bot.to_string(),
+                owner_key: fixture.owner_key.clone(),
+                session: "bg-1".to_owned(),
+                pty: false,
+                running: false,
+                exit_code: None,
+                has_pending_exit_event: false,
+                stdout_cursor: 0,
+                stderr_cursor: 0,
+            }],
+        )
+        .await;
+        let first = fixture
+            .wake_input("bg-1")
+            .expect("the sync queues its reconciled wake");
+        assert!(
+            first.contains("End: stopped directly by a user."),
+            "{first}"
+        );
+        assert!(!first.contains("SIGKILL"), "{first}");
+        assert!(
+            !first.contains("the Computer reconnected after the process ended"),
+            "{first}"
+        );
+        assert!(
+            plane
+                .process_sessions()
+                .peek_user_stopped(fixture.computer, "bg-1"),
+            "a reconciled sync must leave the mark for a late confirmed exit"
+        );
+        super::on_ended(
+            fixture.space.deps(),
+            fixture.computer,
+            neha_computer::SessionEnded {
+                bot: fixture.bot.to_string(),
+                run: Id::new().to_string(),
+                session: "bg-1".to_owned(),
+                owner_key: Some(fixture.owner_key.clone()),
+                exit_code: Some(137),
+                signal: Some("SIGKILL".to_owned()),
+                stop_reason: None,
+                snapshot: Some("late words\n".to_owned()),
+            },
+        )
+        .await;
+        let inputs = fixture.wake_inputs("bg-1");
+        assert_eq!(
+            inputs.len(),
+            2,
+            "the late confirmed exit appends its final output: {inputs:?}"
+        );
+        assert!(
+            inputs[1].contains("late words"),
+            "the late wake carries the final output: {inputs:?}"
+        );
+        assert!(
+            inputs[1].contains("End: stopped directly by a user."),
+            "the late wake keeps the user-stop cause: {inputs:?}"
+        );
+        assert!(
+            !inputs[1].contains("SIGKILL"),
+            "the kill signal is never reported: {inputs:?}"
+        );
+        assert!(
+            !inputs[1].contains("the Computer reconnected after the process ended"),
+            "the late wake keeps the user-stop story: {inputs:?}"
+        );
+        assert!(
+            !plane
+                .process_sessions()
+                .peek_user_stopped(fixture.computer, "bg-1"),
+            "the confirmed exit consumes the mark"
+        );
+        let row = plane
+            .store
+            .background_process(fixture.computer, "bg-1".to_owned())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.exit_code, Some(137));
     }
 
     /// Closing the Space between the grace and the deferred write must record
@@ -2799,6 +2984,7 @@ mod tests {
             fixture.computer,
             "bg-1".to_owned(),
             "the Computer no longer holds this process",
+            0,
         )
         .await;
         let row = plane
@@ -2880,19 +3066,48 @@ mod tests {
         super::on_sync(
             fixture.space.deps(),
             fixture.computer,
-            vec![neha_computer::SyncedProcessSession {
-                bot: fixture.bot.to_string(),
-                owner_key: fixture.owner_key.clone(),
-                session: "bg-2".to_owned(),
-                pty: false,
-                running: false,
-                exit_code: None,
-                has_pending_exit_event: false,
-                stdout_cursor: 0,
-                stderr_cursor: 0,
-            }],
+            vec![
+                neha_computer::SyncedProcessSession {
+                    bot: fixture.bot.to_string(),
+                    owner_key: fixture.owner_key.clone(),
+                    session: "bg-1".to_owned(),
+                    pty: false,
+                    running: true,
+                    exit_code: None,
+                    has_pending_exit_event: false,
+                    stdout_cursor: 50,
+                    stderr_cursor: 7,
+                },
+                neha_computer::SyncedProcessSession {
+                    bot: fixture.bot.to_string(),
+                    owner_key: fixture.owner_key.clone(),
+                    session: "bg-2".to_owned(),
+                    pty: false,
+                    running: false,
+                    exit_code: None,
+                    has_pending_exit_event: false,
+                    stdout_cursor: 3,
+                    stderr_cursor: 0,
+                },
+            ],
         )
         .await;
+        let sessions = plane.process_sessions();
+        assert_eq!(
+            sessions.active(fixture.computer),
+            1,
+            "a closed sync does not change the active count"
+        );
+        assert_eq!(
+            sessions.model_cursors(fixture.computer, "bg-1"),
+            (0, 0),
+            "a closed sync does not reconcile read windows"
+        );
+        assert_eq!(
+            sessions.active_background_sessions().len(),
+            1,
+            "a closed sync leaves active background sessions unchanged"
+        );
         for session in ["bg-1", "bg-2"] {
             let row = plane
                 .store
@@ -2935,12 +3150,19 @@ mod tests {
         );
         plane
             .process_sessions()
+            .background_ended(fixture.computer, "bg-1");
+        plane
+            .process_sessions()
             .mark_user_stopped(fixture.computer, "bg-1");
+        let token = plane
+            .process_sessions()
+            .begin_reconcile(fixture.computer, "bg-1");
         super::finish_reconciled_end(
             fixture.space.deps(),
             fixture.computer,
             "bg-1".to_owned(),
             "the Computer no longer holds this process",
+            token,
         )
         .await;
         let ended = plane
@@ -3072,6 +3294,141 @@ mod tests {
         );
     }
 
+    /// A duplicate confirmed exit after the first one consumed the stop mark
+    /// reuses the deterministic `ended` wake id: it neither appends a second
+    /// wake nor loses the original user-stop cause or exit code.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_duplicate_confirmed_exit_reuses_the_ended_wake_and_keeps_the_stop_cause() {
+        let fixture = WakeFixture::open(true).await;
+        let plane = Arc::clone(&fixture.space.plane);
+        plane.process_sessions().opened_background(
+            fixture.computer,
+            fixture.bot,
+            &fixture.owner_key,
+            "bg-1",
+            Some(Arc::new(LaunchSecrets::default())),
+        );
+        plane
+            .process_sessions()
+            .mark_user_stopped(fixture.computer, "bg-1");
+        super::on_ended(
+            fixture.space.deps(),
+            fixture.computer,
+            neha_computer::SessionEnded {
+                bot: fixture.bot.to_string(),
+                run: Id::new().to_string(),
+                session: "bg-1".to_owned(),
+                owner_key: Some(fixture.owner_key.clone()),
+                exit_code: Some(5),
+                signal: None,
+                stop_reason: None,
+                snapshot: Some("first words\n".to_owned()),
+            },
+        )
+        .await;
+        let first = fixture.wake_input("bg-1").expect("the confirmed wake");
+        assert!(
+            first.contains("End: stopped directly by a user."),
+            "{first}"
+        );
+        assert!(first.contains("first words"), "{first}");
+        assert!(
+            !plane
+                .process_sessions()
+                .peek_user_stopped(fixture.computer, "bg-1"),
+            "the confirmed exit consumes the mark"
+        );
+        super::on_ended(
+            fixture.space.deps(),
+            fixture.computer,
+            neha_computer::SessionEnded {
+                bot: fixture.bot.to_string(),
+                run: Id::new().to_string(),
+                session: "bg-1".to_owned(),
+                owner_key: Some(fixture.owner_key.clone()),
+                exit_code: None,
+                signal: Some("SIGKILL".to_owned()),
+                stop_reason: None,
+                snapshot: Some("second words\n".to_owned()),
+            },
+        )
+        .await;
+        let inputs = fixture.wake_inputs("bg-1");
+        assert_eq!(
+            inputs.len(),
+            1,
+            "a duplicate confirmed exit reuses the ended wake id: {inputs:?}"
+        );
+        assert_eq!(inputs[0], first, "the original wake is unchanged");
+        let row = plane
+            .store
+            .background_process(fixture.computer, "bg-1".to_owned())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.exit_code, Some(5), "the original exit code stays");
+        assert_eq!(row.status, BackgroundProcessStatus::Exited);
+    }
+
+    /// Two confirmed exit frames racing on the same session are serialized by
+    /// the terminal gate: the later one sees the consumed mark and reuses the
+    /// deterministic `ended` wake instead of appending a second wake.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn concurrent_duplicate_confirmed_exits_share_one_user_stop_wake() {
+        let fixture = WakeFixture::open(true).await;
+        let plane = Arc::clone(&fixture.space.plane);
+        plane.process_sessions().opened_background(
+            fixture.computer,
+            fixture.bot,
+            &fixture.owner_key,
+            "bg-1",
+            Some(Arc::new(LaunchSecrets::default())),
+        );
+        plane
+            .process_sessions()
+            .mark_user_stopped(fixture.computer, "bg-1");
+        let ended = || neha_computer::SessionEnded {
+            bot: fixture.bot.to_string(),
+            run: Id::new().to_string(),
+            session: "bg-1".to_owned(),
+            owner_key: Some(fixture.owner_key.clone()),
+            exit_code: Some(137),
+            signal: Some("SIGKILL".to_owned()),
+            stop_reason: None,
+            snapshot: Some("dup words\n".to_owned()),
+        };
+        let (_, _) = tokio::join!(
+            super::on_ended(fixture.space.deps(), fixture.computer, ended()),
+            super::on_ended(fixture.space.deps(), fixture.computer, ended()),
+        );
+        let inputs = fixture.wake_inputs("bg-1");
+        assert_eq!(
+            inputs.len(),
+            1,
+            "the shared ended id appends one wake: {inputs:?}"
+        );
+        assert!(
+            inputs[0].contains("End: stopped directly by a user."),
+            "the single wake keeps the user-stop cause: {:?}",
+            inputs[0]
+        );
+        assert!(inputs[0].contains("dup words"), "{:?}", inputs[0]);
+        assert!(!inputs[0].contains("SIGKILL"), "{:?}", inputs[0]);
+        assert!(
+            !plane
+                .process_sessions()
+                .peek_user_stopped(fixture.computer, "bg-1"),
+            "the first confirmed exit consumed the mark"
+        );
+        let row = plane
+            .store
+            .background_process(fixture.computer, "bg-1".to_owned())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.exit_code, Some(137));
+    }
+
     /// A late natural exit with real final output wakes once more in explicit
     /// late-output language: it does not repeat the end notice or promise the
     /// output stays readable through process_read.
@@ -3086,11 +3443,18 @@ mod tests {
             "bg-1",
             Some(Arc::new(LaunchSecrets::default())),
         );
+        plane
+            .process_sessions()
+            .background_ended(fixture.computer, "bg-1");
+        let token = plane
+            .process_sessions()
+            .begin_reconcile(fixture.computer, "bg-1");
         super::finish_reconciled_end(
             fixture.space.deps(),
             fixture.computer,
             "bg-1".to_owned(),
             "the Computer no longer holds this process",
+            token,
         )
         .await;
         let first = fixture.wake_input("bg-1").expect("the reconciled wake");
@@ -3354,6 +3718,93 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(row.status, BackgroundProcessStatus::Exited);
+    }
+
+    /// A running sync that arrives during the reconcile grace cancels the
+    /// pending deferred end: after the grace the row stays Running, no wake
+    /// is queued, and the session remains counted as active work.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_running_sync_cancels_a_pending_reconcile_before_the_grace_expires() {
+        let fixture = WakeFixture::open(true).await;
+        let plane = Arc::clone(&fixture.space.plane);
+        let sessions = plane.process_sessions();
+        sessions.set_reconcile_exit_grace(Duration::from_millis(60));
+        sessions.opened_background(
+            fixture.computer,
+            fixture.bot,
+            &fixture.owner_key,
+            "bg-1",
+            Some(Arc::new(LaunchSecrets::default())),
+        );
+        assert_eq!(sessions.active(fixture.computer), 1);
+        // A missing sync schedules the deferred reconciled end and stops
+        // counting the session active while the grace runs.
+        super::on_sync(fixture.space.deps(), fixture.computer, Vec::new()).await;
+        assert_eq!(sessions.active(fixture.computer), 0);
+        // The Computer reconnects and reports the session still running well
+        // inside the grace; the pending end must be invalidated and the
+        // session counted active again.
+        super::on_sync(
+            fixture.space.deps(),
+            fixture.computer,
+            vec![neha_computer::SyncedProcessSession {
+                bot: fixture.bot.to_string(),
+                owner_key: fixture.owner_key.clone(),
+                session: "bg-1".to_owned(),
+                pty: false,
+                running: true,
+                exit_code: None,
+                has_pending_exit_event: false,
+                stdout_cursor: 0,
+                stderr_cursor: 0,
+            }],
+        )
+        .await;
+        assert_eq!(sessions.active(fixture.computer), 1);
+        // A fresh token after the running sync still cannot write: the
+        // reconciled end checks that the session is not active again.
+        let stale_after_sync = sessions.begin_reconcile(fixture.computer, "bg-1");
+        super::finish_reconciled_end(
+            fixture.space.deps(),
+            fixture.computer,
+            "bg-1".to_owned(),
+            "the Computer no longer holds this process",
+            stale_after_sync,
+        )
+        .await;
+        assert_eq!(
+            sessions.active(fixture.computer),
+            1,
+            "the running sync keeps the session active"
+        );
+        assert!(
+            fixture.wake_inputs("bg-1").is_empty(),
+            "an active session is never tombstoned by a reconcile"
+        );
+        // Wait past the injected grace (60 ms; a bounded margin covers
+        // scheduler jitter) so the scheduled deferred task runs its stale
+        // token check too.
+        tokio::time::sleep(Duration::from_millis(160)).await;
+        assert_eq!(
+            sessions.active(fixture.computer),
+            1,
+            "the session stays active work"
+        );
+        assert!(
+            fixture.wake_inputs("bg-1").is_empty(),
+            "the stale reconcile queues no exit wake"
+        );
+        let row = plane
+            .store
+            .background_process(fixture.computer, "bg-1".to_owned())
+            .await
+            .unwrap()
+            .expect("the row stays");
+        assert_eq!(
+            row.status,
+            BackgroundProcessStatus::Running,
+            "the running session is not tombstoned"
+        );
     }
 
     /// The bounded event queue protects the socket, but an exit must still land

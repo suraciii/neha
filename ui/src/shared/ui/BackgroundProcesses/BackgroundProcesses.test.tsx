@@ -1238,6 +1238,69 @@ describe("ProcessTerminalDialog", () => {
     await waitFor(() => expect(document.activeElement).toBe(header));
   });
 
+  it("closes the dialog and restores header focus when its row leaves every list", async () => {
+    vi.useFakeTimers();
+    try {
+      const settle = async () => {
+        flush();
+        await vi.advanceTimersByTimeAsync(0);
+        flush();
+        await vi.advanceTimersByTimeAsync(0);
+        flush();
+      };
+      const [items, setItems] = createSignal([item()]);
+      const [allItems, setAllItems] = createSignal([item()]);
+      const command = vi.fn(async (name: string) => {
+        if (name === "process_session_inspect") return snapshot();
+        throw new Error(`unexpected command ${name}`);
+      });
+      const commands = { command } as unknown as Commands;
+      const view = render(() => (
+        <header>
+          <button class="chat__name" type="button">
+            Report Scout
+          </button>
+          <BackgroundProcessPill
+            items={items()}
+            allItems={allItems()}
+            commands={commands}
+            onOpen={vi.fn()}
+            onChanged={vi.fn()}
+          />
+        </header>
+      ));
+      fireEvent.click(element<HTMLButtonElement>(view.container, ".chat__processes"));
+      await settle();
+      const panel = element<HTMLElement>(document, ".chat__processes-panel");
+      fireEvent.click(element<HTMLButtonElement>(panel, ".process-dialog-open"));
+      await settle();
+      const dialog = element<HTMLElement>(document, ".dialog");
+      expect(dialog.querySelector(".process-dialog__screen")?.textContent).toContain(
+        "ready on :4000",
+      );
+      expect(dialog.querySelector(".process-dialog__field .process-copy")).not.toBeNull();
+      const before = inspectCalls(command);
+
+      // The row leaves the pill and the full list: no stale dialog, screen,
+      // copies, or polling may remain; the keyboard returns to the header.
+      setItems([]);
+      setAllItems([]);
+      await settle();
+      expect(document.querySelector(".dialog")).toBeNull();
+      expect(document.querySelector(".process-dialog__screen")).toBeNull();
+      expect(document.querySelector(".process-dialog__body .process-copy")).toBeNull();
+      expect(view.container.querySelector(".chat__processes")).toBeNull();
+      const header = element<HTMLButtonElement>(view.container, ".chat__name");
+      await settle();
+      expect(document.activeElement).toBe(header);
+      await vi.advanceTimersByTimeAsync(7_500);
+      await settle();
+      expect(inspectCalls(command)).toBe(before);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("follows the tail of the wide screen only while the reader is near it", async () => {
     vi.useFakeTimers();
     try {
@@ -1786,51 +1849,184 @@ describe("live refresh safeguards", () => {
     }
   });
 
-  it("hides the directory and session when the shown dialog row is redacted", async () => {
-    const commands = commandOf((name) => {
-      if (name === "process_session_inspect") return snapshot();
-      throw new Error(`unexpected command ${name}`);
-    });
-    const [items, setItems] = createSignal([
-      item({ label: undefined, command: "dsh --session-id session-abc" }),
-    ]);
-    const view = render(() => (
-      <BackgroundProcessPill
-        items={items()}
-        allItems={items()}
-        commands={commands}
-        onOpen={vi.fn()}
-        onChanged={vi.fn()}
-      />
-    ));
-    fireEvent.click(element<HTMLButtonElement>(view.container, ".chat__processes"));
-    const panel = await waitFor(() => element<HTMLElement>(document, ".chat__processes-panel"));
-    fireEvent.click(element<HTMLButtonElement>(panel, ".process-dialog-open"));
-    const dialog = await waitFor(() => {
-      const found = document.querySelector<HTMLElement>(".dialog");
-      if (!found) throw new Error("the wide terminal did not open");
-      return found;
-    });
-    await waitFor(() => expect(dialog.querySelector(".process-dialog__screen")).not.toBeNull());
-    expect(dialog.querySelector(".process-dialog__path")?.textContent).toContain(
-      "/workspace/neha/ui",
-    );
-    expect(dialog.querySelector(".process-dialog__field")).not.toBeNull();
+  it("hides the dialog output and directory while the shown row is redacted, then reloads on reauthorization", async () => {
+    vi.useFakeTimers();
+    try {
+      const command = vi.fn(async (name: string) => {
+        if (name === "process_session_inspect") return snapshot();
+        throw new Error(`unexpected command ${name}`);
+      });
+      const commands = { command } as unknown as Commands;
+      const [items, setItems] = createSignal([
+        item({ label: undefined, command: "dsh --session-id session-abc" }),
+      ]);
+      const view = render(() => (
+        <BackgroundProcessPill
+          items={items()}
+          allItems={items()}
+          commands={commands}
+          onOpen={vi.fn()}
+          onChanged={vi.fn()}
+        />
+      ));
+      fireEvent.click(element<HTMLButtonElement>(view.container, ".chat__processes"));
+      await settle();
+      const panel = element<HTMLElement>(document, ".chat__processes-panel");
+      fireEvent.click(element<HTMLButtonElement>(panel, ".process-dialog-open"));
+      await settle();
+      const dialog = element<HTMLElement>(document, ".dialog");
+      expect(dialog.querySelector(".process-dialog__screen")?.textContent).toContain(
+        "ready on :4000",
+      );
+      expect(dialog.querySelector(".process-dialog__path")?.textContent).toContain(
+        "/workspace/neha/ui",
+      );
+      expect(dialog.querySelector(".process-dialog__field")).not.toBeNull();
+      expect(dialog.querySelector(".process-copy")).not.toBeNull();
 
-    // The same row becomes another User's redacted process: the dialog must
-    // not keep reading a directory or session from an uninspectable item.
-    setItems([
-      item({
-        can_inspect: false,
-        cwd: "/workspace/secret",
-        label: undefined,
-        command: undefined,
-        pty: undefined,
-      }),
-    ]);
-    await waitFor(() => expect(dialog.querySelector(".process-dialog__path")).toBeNull());
-    expect(dialog.querySelector(".process-dialog__field")).toBeNull();
-    expect(dialog.querySelector(".badge")).toBeNull();
+      // The same row becomes another User's redacted process with stale inspect
+      // fields still attached: the dialog must drop its output, copies, badge,
+      // directory, and session, and stop polling.
+      setItems([
+        item({
+          can_inspect: false,
+          cwd: "/workspace/secret",
+          label: "Secret task",
+          command: "dsh --session-id session-abc",
+          pty: true,
+          can_stop: true,
+        }),
+      ]);
+      await settle();
+      expect(dialog.querySelector(".dialog__title")?.textContent).toBe("Another user's process");
+      expect(dialog.querySelector(".process-dialog__screen")).toBeNull();
+      expect(dialog.querySelector(".process-dialog__body .process-note")).toBeNull();
+      expect(dialog.querySelector(".process-copy")).toBeNull();
+      expect(dialog.querySelector(".process-dialog__path")).toBeNull();
+      expect(dialog.querySelector(".process-dialog__field")).toBeNull();
+      expect(dialog.querySelector(".badge")).toBeNull();
+      expect(dialog.querySelector(".process-stop")).not.toBeNull();
+      const stopped = inspectCalls(command);
+      await vi.advanceTimersByTimeAsync(7_500);
+      await settle();
+      expect(inspectCalls(command)).toBe(stopped);
+
+      // Restoring inspect authority reloads the terminal and resumes polling.
+      setItems([item()]);
+      await settle();
+      expect(dialog.querySelector(".process-dialog__screen")?.textContent).toContain(
+        "ready on :4000",
+      );
+      expect(inspectCalls(command)).toBe(stopped + 1);
+      await vi.advanceTimersByTimeAsync(2_500);
+      await settle();
+      expect(inspectCalls(command)).toBe(stopped + 2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("hides the inline terminal and stops polling when inspect permission is revoked", async () => {
+    vi.useFakeTimers();
+    try {
+      let sessions = [
+        item({
+          label: undefined,
+          command: "dsh --profile headless --session-id session-abc",
+        }),
+      ];
+      const command = vi.fn(async (name: string) => {
+        if (name === "process_session_list") return { sessions };
+        if (name === "process_session_inspect") return snapshot();
+        throw new Error(`unexpected command ${name}`);
+      });
+      const commands = { command } as unknown as Commands;
+      const view = render(() => (
+        <ActivityHarness commands={commands} filter={() => ({ computer: "p1" })} />
+      ));
+      await settle();
+      fireEvent.click(element<HTMLButtonElement>(view.container, ".process-expand"));
+      await settle();
+      const row = element<HTMLElement>(view.container, "[data-session='session-1']");
+      expect(row.querySelector(".process-screen")?.textContent).toContain("ready on :4000");
+      expect(row.querySelector(".badge")?.textContent).toBe("dsh");
+      expect(row.querySelector(".process-ref-row .process-copy")).not.toBeNull();
+
+      // Revoked in place with stale inspect fields still on the item: nothing
+      // from the old view or copies may remain, and the poll must stop.
+      sessions = [
+        item({
+          can_inspect: false,
+          label: "Secret task",
+          command: "dsh --profile headless --session-id session-abc",
+          cwd: "/workspace/secret",
+          pty: true,
+          can_stop: true,
+        }),
+      ];
+      fireEvent.click(element<HTMLButtonElement>(view.container, ".list-refresh"));
+      await settle();
+      expect(row.querySelector(".process-name")?.textContent).toBe("Another user's process");
+      expect(row.querySelector(".process-icon")).toBeNull();
+      expect(row.querySelector(".badge")).toBeNull();
+      expect(row.querySelector(".process-cwd-row")).toBeNull();
+      expect(row.querySelector(".process-ref-row")).toBeNull();
+      expect(row.querySelector(".process-copy")).toBeNull();
+      expect(row.querySelector(".process-terminal")).toBeNull();
+      expect(row.querySelector(".process-screen")).toBeNull();
+      expect(row.querySelector(".process-expand")).toBeNull();
+      expect(row.querySelector(".process-dialog-open")).toBeNull();
+      // Ownership still allows stopping its resource line.
+      expect(row.querySelector(".process-stop")).not.toBeNull();
+      const stopped = inspectCalls(command);
+      await vi.advanceTimersByTimeAsync(7_500);
+      await settle();
+      expect(inspectCalls(command)).toBe(stopped);
+
+      // Restoring inspect authority reloads the terminal and resumes polling.
+      sessions = [item()];
+      fireEvent.click(element<HTMLButtonElement>(view.container, ".list-refresh"));
+      await settle();
+      expect(inspectCalls(command)).toBe(stopped + 1);
+      expect(row.querySelector(".process-screen")?.textContent).toContain("ready on :4000");
+      await vi.advanceTimersByTimeAsync(2_500);
+      await settle();
+      expect(inspectCalls(command)).toBe(stopped + 2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("closes the section dialog and stops polling when its row leaves the list", async () => {
+    vi.useFakeTimers();
+    try {
+      const [items, setItems] = createSignal([item()]);
+      const command = vi.fn(async (name: string) => {
+        if (name === "process_session_inspect") return snapshot();
+        throw new Error(`unexpected command ${name}`);
+      });
+      const commands = { command } as unknown as Commands;
+      const view = render(() => (
+        <BackgroundProcessSection items={items()} commands={commands} onChanged={vi.fn()} />
+      ));
+      fireEvent.click(element<HTMLButtonElement>(view.container, ".process-dialog-open"));
+      await settle();
+      expect(document.querySelector(".process-dialog__screen")).not.toBeNull();
+      expect(document.querySelector(".process-copy")).not.toBeNull();
+      const before = inspectCalls(command);
+
+      setItems([]);
+      await settle();
+      expect(document.querySelector(".dialog")).toBeNull();
+      expect(document.querySelector(".process-dialog__screen")).toBeNull();
+      expect(document.querySelector(".process-copy")).toBeNull();
+      expect(view.container.querySelector(".computer__processes")).toBeNull();
+      await vi.advanceTimersByTimeAsync(7_500);
+      await settle();
+      expect(inspectCalls(command)).toBe(before);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("keeps only one row expanded in the header popover", async () => {
