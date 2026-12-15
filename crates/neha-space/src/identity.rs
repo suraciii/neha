@@ -145,7 +145,7 @@ impl Identity {
                 lease,
             } => {
                 let lease = lease.as_ref().ok_or(IdentityError::Fenced)?;
-                DbTx::begin_space_fenced(pool, *space_id, lease)
+                crate::db::begin_space_fenced(pool, *space_id, lease)
                     .await
                     .map_err(identity_lease_error)
             }

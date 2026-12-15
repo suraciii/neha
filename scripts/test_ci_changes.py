@@ -83,6 +83,8 @@ def test_cluster_rust_enables_chaos() -> None:
         "crates/neha-space/src/server/startup.rs",
         "crates/neha-space/src/workers.rs",
         "crates/neha-gateway/src/lib.rs",
+        "crates/neha-sql/src/lib.rs",
+        "crates/neha-sql/src/postgres.rs",
         "crates/neha-app/tests/chaos/mod.rs",
         "rust-toolchain.toml",
     ):

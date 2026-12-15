@@ -16,11 +16,12 @@ test-support = [
     "neha-channel/test-support",
     "neha-mcp/test-support",
     "neha-net/test-support",
+    "neha-sql/test-support",
     "neha-space-api/test-support",
     "neha-telemetry/test-support",
 ]
 # PostgreSQL is opt-in so Local desktop builds keep zero PostgreSQL dependencies.
-postgres = ["sqlx/postgres", "sqlx/uuid", "dep:uuid"]
+postgres = ["sqlx/postgres", "sqlx/uuid", "dep:uuid", "neha-sql/postgres"]
 
 [dependencies]
 axum = { workspace = true, features = ["http1", "json", "tokio", "ws"] }
@@ -39,6 +40,7 @@ neha-loop = { path = "../neha-loop" }
 neha-mcp = { path = "../neha-mcp" }
 neha-net = { path = "../neha-net", features = ["cluster"] }
 neha-space-api = { path = "../neha-space-api" }
+neha-sql = { path = "../neha-sql" }
 neha-telemetry = { path = "../neha-telemetry" }
 opendal = { version = "0.59", default-features = false, features = ["services-fs", "services-s3", "executors-tokio", "http-transport-reqwest"] }
 rand.workspace = true
@@ -72,6 +74,7 @@ socket2 = "0.6"
 neha-mcp = { path = "../neha-mcp", features = ["test-support"] }
 neha-net = { path = "../neha-net", features = ["test-support"] }
 neha-space-api = { path = "../neha-space-api", features = ["test-support"] }
+neha-sql = { path = "../neha-sql", features = ["test-support"] }
 neha-telemetry = { path = "../neha-telemetry", features = ["test-support"] }
 tar.workspace = true
 tower = { workspace = true, features = ["util"] }
