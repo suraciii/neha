@@ -1159,18 +1159,39 @@ impl Supervisor {
                 "the Worker Pod still occupies this Worker's Workspace".to_owned(),
             ));
         }
-        match observed_reset_state(&pvc, reset_job.as_ref())? {
+        let (reset_state, pvc, interrupted) = self
+            .reconcile_reset_state(computer, actual_space.as_deref(), &pvc)
+            .await?;
+        match reset_state {
             ResetState::Running => {
                 return Err(Error::Conflict(
                     "a reset Job has not completed for this Worker".to_owned(),
                 ));
             }
             ResetState::Failed => {
-                return Err(Error::Conflict(
-                    "the last reset failed; reset again".to_owned(),
-                ));
+                return Err(Error::Conflict(if interrupted {
+                    "the reset was interrupted; reset again".to_owned()
+                } else {
+                    "the last reset failed; reset again".to_owned()
+                }));
             }
             ResetState::None | ResetState::Complete => {}
+        }
+        let (restore_state, pvc) = self
+            .reconcile_restore_state(computer, actual_space.as_deref(), &pvc)
+            .await?;
+        match restore_state {
+            TransferState::Running => {
+                return Err(Error::Conflict(
+                    "a restore Job has not completed for this Worker".to_owned(),
+                ));
+            }
+            TransferState::Failed => {
+                return Err(Error::Conflict(
+                    "the last restore failed; delete and restore again".to_owned(),
+                ));
+            }
+            TransferState::Complete | TransferState::None => {}
         }
         let jobs = self.jobs_using_pvc(computer).await?;
         if jobs
@@ -1209,12 +1230,16 @@ impl Supervisor {
             .await?;
         }
         let jobs = self.jobs_using_pvc(computer).await?;
-        if jobs.iter().any(|job| {
-            !is_owned_worker_job(job, computer, actual_space.as_deref()) || job_is_active(job)
-        }) {
+        if jobs
+            .iter()
+            .any(|job| !is_owned_worker_job(job, computer, actual_space.as_deref()))
+        {
             return Err(Error::Conflict(
-                "a Job still occupies this Worker's Workspace".to_owned(),
+                "an unowned Job occupies this Worker's Workspace".to_owned(),
             ));
+        }
+        if let Some(error) = active_job_conflict(&jobs) {
+            return Err(error);
         }
         let terminal_job_uids = terminal_job_uids(&jobs);
         if !self
@@ -6318,26 +6343,6 @@ fn intent_is_generation_scoped(annotation: &str) -> bool {
         annotation,
         RESET_INTENT_ANNOTATION | ARCHIVE_INTENT_ANNOTATION | RESTORE_INTENT_ANNOTATION
     )
-}
-
-fn observed_reset_state(
-    pvc: &PersistentVolumeClaim,
-    job: Option<&Job>,
-) -> Result<ResetState, Error> {
-    let recorded = pvc_reset_state(pvc)?;
-    Ok(if job.is_some_and(job_is_active) {
-        ResetState::Running
-    } else if job.is_some_and(job_is_complete) {
-        ResetState::Complete
-    } else if job.is_some_and(job_is_failed) {
-        ResetState::Failed
-    } else {
-        match recorded {
-            Some(ResetState::Running) => ResetState::Failed,
-            Some(state) => state,
-            None => ResetState::None,
-        }
-    })
 }
 
 /// The restore state a Worker PVC's annotations and transfer Job imply.

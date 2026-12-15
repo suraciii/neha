@@ -3344,15 +3344,35 @@ async fn a_new_pod_owner_pod_is_reached_without_a_misdirected_wake() {
     .await;
     let id: Id = SPACE.parse().unwrap();
     let pod_id = Uuid::new_v4();
-    let initial = snapshot(Vec::new(), vec![placement_with_pod(id, None, Some(pod_id))]);
+    let unrelated_requests = Arc::new(AtomicUsize::new(0));
+    let unrelated_state = Arc::clone(&unrelated_requests);
+    let unrelated = server(Router::new().fallback(move |_request: Request<Body>| {
+        let state = Arc::clone(&unrelated_state);
+        async move {
+            state.fetch_add(1, Ordering::SeqCst);
+            (StatusCode::INTERNAL_SERVER_ERROR, "unrelated").into_response()
+        }
+    }))
+    .await;
+    let initial = snapshot(
+        vec![node(unrelated.addr, false)],
+        vec![placement_with_pod(id, None, Some(pod_id))],
+    );
+    assert!(
+        neha_gateway::rendezvous::select(&id.to_string(), "default", &initial.nodes).is_some(),
+        "an online unrelated Pod must be selectable so only the owner_pod refresh path reaches the new owner"
+    );
     let (gateway, directory, _roots) = gateway(vec![], initial).await;
     directory.set(snapshot(
-        vec![ClusterNode {
-            pod_id,
-            addr: backend.addr,
-            draining: false,
-            compute_pool: "default".to_owned(),
-        }],
+        vec![
+            node(unrelated.addr, false),
+            ClusterNode {
+                pod_id,
+                addr: backend.addr,
+                draining: false,
+                compute_pool: "default".to_owned(),
+            },
+        ],
         vec![placement_with_pod(id, None, Some(pod_id))],
     ));
 
@@ -3365,6 +3385,11 @@ async fn a_new_pod_owner_pod_is_reached_without_a_misdirected_wake() {
         assert_eq!(requests.len(), 1, "the owner Pod needs no wake");
         assert_eq!(requests[0].target, "/api/me");
     }
+    assert_eq!(
+        unrelated_requests.load(Ordering::SeqCst),
+        0,
+        "the unrelated Pod is never contacted"
+    );
     assert_eq!(directory.reads(), 2, "startup plus one owner refresh");
     assert_eq!(
         directory.address_reads(),
@@ -3374,46 +3399,317 @@ async fn a_new_pod_owner_pod_is_reached_without_a_misdirected_wake() {
     gateway.shutdown().await;
 }
 
-/// A 421 inside the shared misdirected-refresh cooldown must not turn a live
-/// Space into 404 after the failing request invalidated its cached placement.
+/// Two concurrent requests reach a stale owner before either is answered. The
+/// first makes the stale owner answer `421`, triggers the shared refresh, and
+/// resolves to the replacement Pod. The second then answers `421` while
+/// blocked at the stale owner, so it enters the cooldown path with the cached
+/// placement expired: the cooldown cache miss must fall back to the placement
+/// it resolves before the 421, retry on the replacement Pod, and never turn a
+/// live Space into 404.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_misdirected_request_inside_cooldown_never_becomes_404() {
-    let owner = server(
-        Router::new().fallback(|| async { StatusCode::MISDIRECTED_REQUEST.into_response() }),
-    )
+    let (race, _owner, _replacement) = start_cooldown_race().await;
+    let first = race.first.await.unwrap();
+    assert_eq!(first.status(), StatusCode::OK);
+    assert_eq!(first.text().await.unwrap(), "replacement");
+    let address_reads = race.directory.address_reads();
+    assert_eq!(
+        address_reads, 2,
+        "the warm lookup plus the first request's 421 refresh"
+    );
+    assert_eq!(race.replacement_wakes.load(Ordering::SeqCst), 1);
+
+    // Evict the placement cached by the first refresh while the second
+    // request still holds the placement it resolved before reaching the owner.
+    race.gateway
+        .age_space_cache_for_test(Duration::from_secs(31));
+    race.release_second.notify_one();
+    let second = race.second.await.unwrap();
+    assert_eq!(
+        second.status(),
+        StatusCode::OK,
+        "a live Space inside the 421 cooldown must retry from its placement instead of becoming 404"
+    );
+    assert_eq!(second.text().await.unwrap(), "replacement");
+    assert_eq!(
+        race.directory.address_reads(),
+        address_reads,
+        "the cooldown cache miss reuses the placement without another directory read"
+    );
+    assert_eq!(
+        race.replacement_wakes.load(Ordering::SeqCst),
+        2,
+        "the cache-miss fallback path wakes the replacement Pod again"
+    );
+    race.gateway.shutdown().await;
+}
+
+/// A 421 inside the shared misdirected-refresh cooldown whose placement cache
+/// still holds the refreshed placement reports `Found` and reaches the
+/// replacement owner directly without another wake or a 404.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_misdirected_request_inside_cooldown_uses_the_cached_fresh_placement() {
+    let (race, _owner, _replacement) = start_cooldown_race().await;
+    let first = race.first.await.unwrap();
+    assert_eq!(first.status(), StatusCode::OK);
+    assert_eq!(first.text().await.unwrap(), "replacement");
+    let address_reads = race.directory.address_reads();
+    assert_eq!(address_reads, 2);
+    assert_eq!(race.replacement_wakes.load(Ordering::SeqCst), 1);
+
+    race.release_second.notify_one();
+    let second = race.second.await.unwrap();
+    assert_eq!(
+        second.status(),
+        StatusCode::OK,
+        "a cached placement inside the 421 cooldown must not become 404"
+    );
+    assert_eq!(second.text().await.unwrap(), "replacement");
+    assert_eq!(
+        race.directory.address_reads(),
+        address_reads,
+        "the cooldown still serves from the cached placement"
+    );
+    assert_eq!(
+        race.replacement_wakes.load(Ordering::SeqCst),
+        1,
+        "the cached fresh placement reaches the replacement owner without another wake"
+    );
+    race.gateway.shutdown().await;
+}
+
+/// An owner that answers the first concurrent request with 421 and waits for
+/// the test to release the second one, while both requests hold the placement
+/// resolved before reaching the owner. `/warm` answers normally so a test can
+/// prime the placement cache first.
+async fn cooperative_misdirected_owner() -> (TestServer, Arc<Notify>) {
+    let barrier = Arc::new(tokio::sync::Barrier::new(2));
+    let release_second = Arc::new(Notify::new());
+    let owner = server(Router::new().fallback({
+        let barrier = Arc::clone(&barrier);
+        let release_second = Arc::clone(&release_second);
+        move |request: Request<Body>| {
+            let barrier = Arc::clone(&barrier);
+            let release_second = Arc::clone(&release_second);
+            async move {
+                let path = request.uri().path().to_owned();
+                if path == "/warm" {
+                    return (StatusCode::OK, "warm").into_response();
+                }
+                barrier.wait().await;
+                if path == "/api/first" {
+                    StatusCode::MISDIRECTED_REQUEST.into_response()
+                } else {
+                    release_second.notified().await;
+                    StatusCode::MISDIRECTED_REQUEST.into_response()
+                }
+            }
+        }
+    }))
+    .await;
+    (owner, release_second)
+}
+
+struct CooldownRace {
+    gateway: neha_gateway::RunningGateway,
+    directory: Arc<neha_gateway::MemoryDirectory>,
+    replacement_wakes: Arc<AtomicUsize>,
+    release_second: Arc<Notify>,
+    first: tokio::task::JoinHandle<reqwest::Response>,
+    second: tokio::task::JoinHandle<reqwest::Response>,
+}
+
+async fn start_cooldown_race() -> (CooldownRace, TestServer, TestServer) {
+    let (owner, release_second) = cooperative_misdirected_owner().await;
+    let replacement_wakes = Arc::new(AtomicUsize::new(0));
+    let replacement_state = Arc::clone(&replacement_wakes);
+    let replacement = server(Router::new().fallback(move |request: Request<Body>| {
+        let wakes = Arc::clone(&replacement_state);
+        async move {
+            if request.uri().path().ends_with("/wake") {
+                wakes.fetch_add(1, Ordering::SeqCst);
+                StatusCode::NO_CONTENT.into_response()
+            } else {
+                (StatusCode::OK, "replacement").into_response()
+            }
+        }
+    }))
     .await;
     let id: Id = SPACE.parse().unwrap();
     let initial = snapshot(
-        vec![node(owner.addr, false)],
+        vec![node(owner.addr, false), node(replacement.addr, false)],
         vec![placement(id, Some(owner.addr))],
     );
     let (gateway, directory, _roots) = gateway(vec![], initial).await;
     gateway.set_misdirected_refresh_cooldown_for_test(Duration::from_secs(10));
     let client = reqwest::Client::new();
-    let request = || {
-        let client = client.clone();
-        let addr = gateway.addr;
-        async move {
+    let warm = client
+        .get(format!("http://{}/warm", gateway.addr))
+        .header("host", "space.neha.example")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(warm.status(), StatusCode::OK);
+    let addr = gateway.addr;
+    let spawn_request = |client: reqwest::Client, path: &'static str| {
+        tokio::spawn(async move {
             client
-                .get(format!("http://{addr}/api/me"))
+                .get(format!("http://{addr}{path}"))
+                .header("host", "space.neha.example")
+                .send()
+                .await
+                .unwrap()
+        })
+    };
+    let first = spawn_request(client.clone(), "/api/first");
+    let second = spawn_request(client, "/api/second");
+    (
+        CooldownRace {
+            gateway,
+            directory,
+            replacement_wakes,
+            release_second,
+            first,
+            second,
+        },
+        owner,
+        replacement,
+    )
+}
+
+/// Once a refresh authoritatively confirms a Space absent, a concurrent 421
+/// inside the cooldown must return 404 and wake no Pod at all.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deleted_space_inside_misdirected_cooldown_returns_404_without_waking() {
+    let (owner, release_second) = cooperative_misdirected_owner().await;
+    let other_wakes = Arc::new(AtomicUsize::new(0));
+    let other_wake_state = Arc::clone(&other_wakes);
+    let other = server(Router::new().fallback(move |request: Request<Body>| {
+        let wakes = Arc::clone(&other_wake_state);
+        async move {
+            if request.uri().path().ends_with("/wake") {
+                wakes.fetch_add(1, Ordering::SeqCst);
+                StatusCode::NO_CONTENT.into_response()
+            } else {
+                (StatusCode::OK, "other").into_response()
+            }
+        }
+    }))
+    .await;
+    let id: Id = SPACE.parse().unwrap();
+    let nodes = vec![node(owner.addr, false), node(other.addr, false)];
+    let initial = snapshot(nodes.clone(), vec![placement(id, Some(owner.addr))]);
+    let (gateway, directory, _roots) = gateway(vec![], initial).await;
+    gateway.set_misdirected_refresh_cooldown_for_test(Duration::from_secs(10));
+    let client = reqwest::Client::new();
+    let warm = client
+        .get(format!("http://{}/warm", gateway.addr))
+        .header("host", "space.neha.example")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(warm.status(), StatusCode::OK);
+    // The Space row is gone before the two in-flight requests get their 421s.
+    directory.set(snapshot(nodes, Vec::new()));
+    let addr = gateway.addr;
+    let spawn_request = |client: reqwest::Client, path: &'static str| {
+        tokio::spawn(async move {
+            client
+                .get(format!("http://{addr}{path}"))
                 .header("host", "space.neha.example")
                 .send()
                 .await
                 .unwrap()
                 .status()
-        }
+        })
     };
-    assert_eq!(request().await, StatusCode::SERVICE_UNAVAILABLE);
+    let first = spawn_request(client.clone(), "/api/first");
+    let second = spawn_request(client, "/api/second");
+    assert_eq!(first.await.unwrap(), StatusCode::NOT_FOUND);
     let address_reads = directory.address_reads();
+    assert_eq!(address_reads, 2, "the warm lookup plus the 421 refresh");
+    release_second.notify_one();
     assert_eq!(
-        request().await,
-        StatusCode::SERVICE_UNAVAILABLE,
-        "a live Space inside the 421 cooldown must not become a cache-miss 404"
+        second.await.unwrap(),
+        StatusCode::NOT_FOUND,
+        "the second request reports the authoritative absence directly"
     );
     assert_eq!(
         directory.address_reads(),
         address_reads,
-        "the cooldown still shares the failed placement refresh"
+        "the cooldown serves the absence without another directory read"
+    );
+    assert_eq!(
+        other_wakes.load(Ordering::SeqCst),
+        0,
+        "a deleted Space must not wake any Pod"
+    );
+    gateway.shutdown().await;
+}
+
+/// A cold Space whose `/wake` returns 421 and is then authoritatively gone
+/// must answer 404 directly instead of trying another Pod with an extra wake.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cold_wake_for_a_deleted_space_returns_404_without_waking_another_pod() {
+    let id: Id = SPACE.parse().unwrap();
+    let directory = Arc::new(neha_gateway::MemoryDirectory::default());
+    let nodes_slot = Arc::new(Mutex::new(Vec::new()));
+    let first_hits = Arc::new(AtomicUsize::new(0));
+    let second_hits = Arc::new(AtomicUsize::new(0));
+    let pod_router = |hits: Arc<AtomicUsize>| {
+        let directory = Arc::clone(&directory);
+        let nodes_slot = Arc::clone(&nodes_slot);
+        Router::new().fallback(move |request: Request<Body>| {
+            let directory = Arc::clone(&directory);
+            let nodes_slot = Arc::clone(&nodes_slot);
+            let hits = Arc::clone(&hits);
+            async move {
+                hits.fetch_add(1, Ordering::SeqCst);
+                if request.uri().path().ends_with("/wake") {
+                    let nodes = nodes_slot.lock().unwrap().clone();
+                    directory.set(snapshot(nodes, Vec::new()));
+                    StatusCode::MISDIRECTED_REQUEST.into_response()
+                } else {
+                    (StatusCode::OK, "wrong pod").into_response()
+                }
+            }
+        })
+    };
+    let first = server(pod_router(Arc::clone(&first_hits))).await;
+    let second = server(pod_router(Arc::clone(&second_hits))).await;
+    let nodes = vec![node(first.addr, false), node(second.addr, false)];
+    *nodes_slot.lock().unwrap() = nodes.clone();
+    directory.set(snapshot(nodes.clone(), vec![placement(id, None)]));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gateway =
+        neha_gateway::serve_with_directory(base_config(Vec::new()), listener, directory.clone())
+            .await
+            .unwrap();
+    let response = reqwest::Client::new()
+        .get(format!("http://{}/api/me", gateway.addr))
+        .header("host", "space.neha.example")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let selected = neha_gateway::rendezvous::select(&id.to_string(), "default", &nodes)
+        .unwrap()
+        .addr;
+    let (selected_hits, other_hits) = if selected == first.addr {
+        (&first_hits, &second_hits)
+    } else {
+        (&second_hits, &first_hits)
+    };
+    assert_eq!(selected_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        other_hits.load(Ordering::SeqCst),
+        0,
+        "a deleted Space must not try another /wake"
+    );
+    assert_eq!(
+        directory.address_reads(),
+        2,
+        "one lookup plus the 421 refresh"
     );
     gateway.shutdown().await;
 }
