@@ -1342,7 +1342,7 @@ pub(super) async fn serve_channel(
             panic = true;
         }
     }
-    shutdown_screens(&desktops, &screens, &draining, &controls).await;
+    shutdown_screens(&desktops, &screens, &draining).await;
     // Every Run-bound session this channel started ends with it: a Space that
     // left must not leave that Run's command running. The background sessions
     // keep running, because their whole point is to outlive the connection.

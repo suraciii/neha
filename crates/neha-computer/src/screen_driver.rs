@@ -923,9 +923,10 @@ impl ScreenDriver {
     ///
     /// Every character is resolved before any key is sent, so text naming a
     /// keysym the map cannot inject is refused with nothing typed. A newline
-    /// and a tab name Return and Tab. Any Shift the viewer still holds is put
-    /// up first so a level-zero character stays literal, and is put back when
-    /// the text ends; level-one characters press Shift_L only for their run.
+    /// and a tab name Return and Tab. Any Shift, Control, Alt, or Super the
+    /// viewer still holds is put up first so literal text cannot become a
+    /// shortcut or a shifted character, and is put back when the text ends;
+    /// level-one characters press Shift_L only for their run.
     pub(crate) fn type_text_without_remap(
         &self,
         text: &str,
@@ -956,10 +957,10 @@ impl ScreenDriver {
                 "the display's keyboard map has no Shift key".to_owned(),
             ));
         }
-        let held_shifts = self.held_shift_keycodes()?;
+        let held_modifiers = self.held_modifier_keycodes()?;
         let mut released = Vec::new();
         let mut failure = None;
-        for keycode in &held_shifts {
+        for keycode in &held_modifiers {
             if cancel.is_cancelled() {
                 break;
             }
@@ -1371,7 +1372,10 @@ impl ScreenDriver {
         // client-acknowledged input and is tracked separately. The per-call
         // budget keeps a schema-valid long text under the remote action
         // timeout by falling back to the previous settle once it is spent.
-        if !keyboard.borrowed.is_empty() {
+        // A cancelled submission that typed nothing owes no client settle:
+        // the keys were never sent, so waiting would only delay control
+        // release.
+        if !keyboard.borrowed.is_empty() && (typed > 0 || !cancel.is_cancelled()) {
             std::thread::sleep(take_remap_settle(settle_budget));
         }
         self.release_remap(&keyboard.borrowed)?;

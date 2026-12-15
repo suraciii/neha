@@ -215,6 +215,53 @@ async fn a_daemon_without_control_capabilities_reports_no_text_or_horizontal_whe
     running.shutdown().await;
 }
 
+// A v19 greeting cannot carry text or horizontal wheel input even when it
+// claims both: the Space clamps the recorded capabilities, keeps the channel
+// alive, and advertises only what the negotiated version can decode.
+#[tokio::test]
+async fn an_old_daemon_claiming_control_capabilities_is_clamped_without_dropping_its_channel() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, owner) = admin(&running, &invite).await;
+    let (computer, machine) = paired_computer(&mut socket, &running).await;
+    let (bot, _chat) = local_bot(&mut socket, computer, "Scout").await;
+    let mut device = raw_computer(&running, &machine).await;
+    let hello = json!({
+        "type": "hello",
+        "version": neha_computer::channel::CONTROL_INPUT_VERSION - 1,
+        "computer": computer,
+        "workspace": MACHINE_WORKSPACE,
+        "sandbox": true,
+        "supports_screen": true,
+        "supports_local_viewing": true,
+        "supports_local_control": true,
+        "supports_text_input": true,
+        "supports_horizontal_wheel": true,
+        "permissions": [],
+    });
+    device
+        .send(Message::Text(hello.to_string().into()))
+        .await
+        .unwrap();
+    wait_online(&mut socket, computer).await;
+
+    let mut viewer = open_viewer(&running, bot, &owner).await;
+    next_screen_open(&mut device).await;
+    assert_eq!(
+        next_viewer_capabilities(&mut viewer).await,
+        json!({
+            "type": "capabilities",
+            "text": false,
+            "wheel_x": false,
+            "vault_fill": false,
+        })
+    );
+
+    viewer.close(None).await.ok();
+    device.close(None).await.ok();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
 // A daemon that declared no text or horizontal wheel support cannot take a
 // text event or the horizontal wheel axis: printable text falls back to key
 // presses behind the waiting pointer move, unsupported characters are refused

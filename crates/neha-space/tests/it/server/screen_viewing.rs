@@ -164,12 +164,14 @@ async fn a_hard_lagging_viewer_is_told_to_reconnect_and_the_watch_ends_cleanly()
         }
     ));
 
-    // One hard-lagging picture write names the reason and ends the watch.
+    // One hard-lagging picture write names the reason and ends the watch. The
+    // chunk is below the soft-lag window: a single write that stalls past the
+    // hard limit still ends the watch whatever its size.
     neha_space::test_support::server::script_viewer_lag_for_test(
         bot,
         vec![FLOW_HARD_WRITE_LATENCY],
     );
-    let chunk = vec![9u8; 64 * 1024];
+    let chunk = vec![9u8; 512];
     picture
         .send(Message::Binary(chunk.clone().into()))
         .await

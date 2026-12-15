@@ -393,7 +393,18 @@ pub(super) async fn vault_entry_readable(
         // names: a sealed row that opens to something else cannot serve a form
         // or an action, so the listing says so too.
         let readable = open_stored_vault_value(secrets, entry, owner, sealed, values)
-            .is_ok_and(|plaintext| decode_secret_values(schema, &plaintext).is_some());
+            .map(Zeroizing::new)
+            .is_ok_and(|plaintext| {
+                let Some(fields) = decode_secret_values(schema, &plaintext) else {
+                    return false;
+                };
+                // The probe only checks the payload's shape; clear the decoded
+                // secrets with the plaintext when it ends.
+                let cleared: Vec<Zeroizing<String>> =
+                    fields.into_values().map(Zeroizing::new).collect();
+                drop(cleared);
+                true
+            });
         let current = state.read().ok().and_then(|state| {
             state
                 .vault_entry(entry)
@@ -549,18 +560,24 @@ where
     let mut attempted = selected.sealed;
     for _ in 0..attempts {
         attempted = selected.sealed;
+        // A changed projection discards this attempt's plaintext; keep it in a
+        // clearing wrapper so the retry, unavailable, and error paths clear it
+        // on drop just like the returned value.
         let opened = open_stored_vault_value(
             secrets,
             selected.entry,
             selected.owner,
             selected.sealed,
             values,
-        );
+        )
+        .map(Zeroizing::new);
         let Some(current) = current(selected.entry)? else {
             return Ok(VaultRead::Unavailable);
         };
         if current.owner != selected.owner || current.sealed != selected.sealed {
             selected = current;
+            // Clear the stale plaintext before awaiting the replacement row.
+            drop(opened);
             refresh_vault_value(store, selected.entry, values)
                 .await
                 .map_err(|error| format!("cannot read the Vault entry: {error}"))?;
@@ -568,7 +585,7 @@ where
         }
 
         return Ok(match opened {
-            Ok(value) => VaultRead::Value(Zeroizing::new(value)),
+            Ok(value) => VaultRead::Value(value),
             Err(_) => VaultRead::Unreadable(attempted),
         });
     }

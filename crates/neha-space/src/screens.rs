@@ -47,13 +47,12 @@ static ACCOUNT_RELEASE_PAUSES: Mutex<Option<HashMap<Id, ReleasePause>>> = Mutex:
 static FLOW_LATENCY_SCRIPTS: Mutex<Option<HashMap<Id, std::collections::VecDeque<Duration>>>> =
     Mutex::new(None);
 
-/// Scripts how long a test's next full-size picture writes to one Bot's viewer
-/// take.
+/// Scripts how long a test's next picture writes to one Bot's viewer take.
 ///
 /// The viewer loop asks for the next scripted duration after each picture
-/// chunk that feeds the flow policy (at least [`FLOW_MIN_CHUNK_BYTES`]), so the
-/// policy can be exercised without a slow socket or a real wait. Once the
-/// script runs out, writes are measured as usual.
+/// chunk that feeds the flow policy, whatever its size, so the policy can be
+/// exercised without a slow socket or a real wait. Once the script runs out,
+/// writes are measured as usual.
 #[cfg(any(test, feature = "test-support"))]
 pub fn script_viewer_lag_for_test(bot: Id, latencies: impl IntoIterator<Item = Duration>) {
     if let Ok(mut scripts) = FLOW_LATENCY_SCRIPTS.lock() {
@@ -217,7 +216,9 @@ pub const FLOW_QUALITY_START: u8 = 6;
 ///
 /// A small chunk can complete inside a congested socket's remaining buffer,
 /// so a single fast small write does not prove the picture stream recovered.
-/// Chunks below this size neither count as slow nor reset a slow run.
+/// Chunks below this size neither count as soft-slow nor reset a slow run;
+/// a small chunk whose own write crosses the hard limit still asks for a
+/// reconnect, because no buffer can hide a stall that long.
 pub const FLOW_MIN_CHUNK_BYTES: usize = 16 * 1024;
 
 /// How far each sustained lag step lowers the requested JPEG quality.
@@ -306,16 +307,17 @@ impl FlowPolicy {
 
     /// Observes one picture write of `bytes` bytes and returns what to ask.
     ///
-    /// A chunk smaller than [`FLOW_MIN_CHUNK_BYTES`] is ignored: its write
-    /// time says too little about a congested stream, so it neither starts
-    /// nor clears a slow run.
+    /// A hard write asks for a reconnect whatever the chunk size. A chunk
+    /// smaller than [`FLOW_MIN_CHUNK_BYTES`] is otherwise ignored: its soft
+    /// write time says too little about a congested stream, so it neither
+    /// starts nor clears a slow run.
     pub fn observe_chunk(&mut self, bytes: usize, took: Duration) -> FlowAction {
-        if bytes < FLOW_MIN_CHUNK_BYTES {
-            return FlowAction::None;
-        }
         if took >= self.thresholds.hard_write {
             self.slow_writes = 0;
             return FlowAction::Reconnect;
+        }
+        if bytes < FLOW_MIN_CHUNK_BYTES {
+            return FlowAction::None;
         }
         if took < self.thresholds.soft_write {
             self.slow_writes = 0;
@@ -1410,7 +1412,7 @@ mod tests {
         );
         // A small slow chunk is not evidence of sustained lag either.
         assert_eq!(
-            policy.observe_chunk(128, FLOW_HARD_WRITE_LATENCY),
+            policy.observe_chunk(128, FLOW_SOFT_WRITE_LATENCY),
             FlowAction::None
         );
         assert_eq!(
@@ -1419,6 +1421,31 @@ mod tests {
                 quality: FLOW_QUALITY_START - FLOW_QUALITY_STEP,
             },
             "the slow run survives small chunks and completes on a full chunk"
+        );
+    }
+
+    #[test]
+    fn an_extremely_slow_small_chunk_still_asks_for_reconnect() {
+        let mut policy = FlowPolicy::new();
+        assert_eq!(
+            policy.observe_chunk(0, FLOW_HARD_WRITE_LATENCY),
+            FlowAction::Reconnect,
+            "a small chunk that took the hard limit long still ends the watch"
+        );
+        assert_eq!(
+            policy.observe_chunk(
+                FLOW_MIN_CHUNK_BYTES - 1,
+                FLOW_HARD_WRITE_LATENCY + Duration::from_secs(1)
+            ),
+            FlowAction::Reconnect
+        );
+        assert_eq!(
+            policy.observe_chunk(
+                FLOW_MIN_CHUNK_BYTES - 1,
+                FLOW_HARD_WRITE_LATENCY - Duration::from_millis(1)
+            ),
+            FlowAction::None,
+            "the soft-window boundary for a small chunk is unchanged"
         );
     }
 

@@ -12,6 +12,7 @@
 //! shared verbatim.
 
 use serde::{Deserialize, Serialize};
+use zeroize::Zeroize;
 
 use crate::action::{Action, ActionStatus, ToolOutput};
 use neha::folder::PathStyle;
@@ -905,6 +906,21 @@ impl std::fmt::Debug for ControlEvent {
     }
 }
 
+impl Drop for ControlEvent {
+    fn drop(&mut self) {
+        // A text submission can carry a password or a one-time code. Zero the
+        // plaintext when the event goes away instead of leaving it in the
+        // allocator for a later read.
+        if let Self::Text { text } = self {
+            zeroize_text(text);
+        }
+    }
+}
+
+fn zeroize_text(text: &mut String) {
+    text.zeroize();
+}
+
 /// One picture a screenshot result carries.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WirePicture {
@@ -1331,6 +1347,32 @@ mod tests {
         };
         let debug = format!("{frame:?}");
         assert!(!debug.contains("correct-horse"), "{debug}");
+    }
+
+    #[test]
+    fn dropped_control_text_zeroizes_its_plaintext() {
+        let mut text = String::from("vault-secret-text");
+        let pointer = text.as_ptr();
+        let capacity = text.capacity();
+        super::zeroize_text(&mut text);
+        assert!(text.is_empty());
+        // The allocation is still owned by `text`; zeroize cleared its length
+        // and every byte up to its capacity.
+        let bytes = unsafe { std::slice::from_raw_parts(pointer, capacity) };
+        assert!(
+            bytes.iter().all(|byte| *byte == 0),
+            "the plaintext bytes are cleared: {bytes:?}"
+        );
+
+        // The wire spelling and equality are unchanged by the Drop guard.
+        let event = ControlEvent::Text {
+            text: "你好".to_owned(),
+        };
+        let json = serde_json::to_value(&event).unwrap();
+        assert_eq!(json, json!({ "kind": "text", "text": "你好" }));
+        assert_eq!(serde_json::from_value::<ControlEvent>(json).unwrap(), event);
+        let moved = event;
+        assert!(matches!(moved, ControlEvent::Text { .. }));
     }
 
     #[test]

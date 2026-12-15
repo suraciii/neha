@@ -748,7 +748,7 @@ async fn serve_viewer(
                         Err(()) => break,
                     };
                     if let Some(flow) = flow.as_mut() {
-                        let took = picture_write_latency(bot, bytes_len, took);
+                        let took = picture_write_latency(bot, took);
                         match flow.observe_chunk(bytes_len, took) {
                             crate::screens::FlowAction::None => {}
                             crate::screens::FlowAction::LowerQuality { quality } => {
@@ -1022,10 +1022,13 @@ impl ViewerSession {
         if !self.server.screens.controls(&self.session) {
             return None;
         }
-        match event {
+        // Match by reference so a text event keeps ownership of its plaintext
+        // until the event drops and clears it; moving the string out of a
+        // ControlEvent would also be rejected once it clears its text on drop.
+        match &event {
             neha_computer::channel::ControlEvent::Pointer { x, y } => {
                 let now = std::time::Instant::now();
-                if let Some(position) = self.pointer.offer(x, y, now) {
+                return if let Some(position) = self.pointer.offer(*x, *y, now) {
                     let sent = matches!(
                         self.forward(neha_computer::channel::ControlEvent::Pointer {
                             x: position.0,
@@ -1044,16 +1047,18 @@ impl ViewerSession {
                     Some(tokio::time::Instant::now() + wait)
                 } else {
                     None
-                }
+                };
             }
-            neha_computer::channel::ControlEvent::Text { text } => self.on_text(&text).await,
+            neha_computer::channel::ControlEvent::Text { text } => {
+                return self.on_text(text).await;
+            }
             neha_computer::channel::ControlEvent::Wheel { delta, dx } => {
                 // The Space bounds one wheel event and never sends a horizontal
                 // axis to a daemon that cannot take it. A wheel that turns
                 // neither way is not forwarded at all.
-                let delta = delta.clamp(-10, 10);
+                let delta = (*delta).clamp(-10, 10);
                 let dx = if self.link.supports_horizontal_wheel() {
-                    dx.clamp(-10, 10)
+                    (*dx).clamp(-10, 10)
                 } else {
                     0
                 };
@@ -1062,13 +1067,12 @@ impl ViewerSession {
                 }
                 self.forward_ordered(neha_computer::channel::ControlEvent::Wheel { delta, dx })
                     .await;
-                None
+                return None;
             }
-            event => {
-                self.forward_ordered(event).await;
-                None
-            }
+            _ => {}
         }
+        self.forward_ordered(event).await;
+        None
     }
 
     /// Validates and forwards one text submission.
@@ -1755,18 +1759,12 @@ async fn pause_viewer_teardown(bot: Id) {
 ///
 /// A test can script this duration for one Bot, so the lag policy is checked
 /// without a slow socket or a real wait.
-fn picture_write_latency(
-    bot: Id,
-    bytes: usize,
-    measured: std::time::Duration,
-) -> std::time::Duration {
+fn picture_write_latency(bot: Id, measured: std::time::Duration) -> std::time::Duration {
     #[cfg(any(test, feature = "test-support"))]
-    if bytes >= crate::screens::FLOW_MIN_CHUNK_BYTES
-        && let Some(scripted) = crate::screens::take_flow_latency_for_test(bot)
-    {
+    if let Some(scripted) = crate::screens::take_flow_latency_for_test(bot) {
         return scripted;
     }
-    let _ = (bot, bytes);
+    let _ = bot;
     measured
 }
 

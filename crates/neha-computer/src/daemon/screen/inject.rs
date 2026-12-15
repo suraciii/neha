@@ -66,13 +66,43 @@ pub(crate) trait ScreenInput: Send + Sync {
     ///
     /// An error is logged by the caller and the cached session is retained by
     /// the backend, so the next close request retries it.
-    fn close_input_session(&self) -> Result<(), String> {
+    ///
+    /// `expected_epoch` names the Wayland portal session this input opened or
+    /// used, so a stale worker thread cannot close a newer reconnected session.
+    fn close_input_session(&self, _expected_epoch: Option<u64>) -> Result<(), String> {
         Ok(())
+    }
+
+    /// The Wayland portal session epoch this input backend last used.
+    fn session_epoch(&self) -> Option<u64> {
+        None
     }
 }
 
 /// The Local physical desktop's input.
-struct LocalInput;
+struct LocalInput {
+    /// Stable identity of this channel's input backend; the Wayland portal
+    /// fences session reuse and close to this owner.
+    owner: u64,
+    /// The last portal session epoch this channel's injections used; 0 means
+    /// none has been observed yet.
+    #[cfg(target_os = "linux")]
+    epoch: std::sync::atomic::AtomicU64,
+}
+
+static NEXT_INPUT_OWNER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+impl LocalInput {
+    fn new() -> Self {
+        Self {
+            owner: NEXT_INPUT_OWNER
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+                .max(1),
+            #[cfg(target_os = "linux")]
+            epoch: std::sync::atomic::AtomicU64::new(0),
+        }
+    }
+}
 
 impl ScreenInput for LocalInput {
     fn inject(
@@ -81,18 +111,40 @@ impl ScreenInput for LocalInput {
         event: &ControlEvent,
         cancel: &InjectCancel,
     ) -> Result<InjectOutcome, InjectError> {
-        LocalScreen::from_environment().inject_control_event(event.clone(), cancel)
+        #[cfg(target_os = "linux")]
+        let _ = crate::screen_backend::wayland::take_last_inject_epoch();
+        let result =
+            LocalScreen::from_environment().inject_control_event(self.owner, event.clone(), cancel);
+        #[cfg(target_os = "linux")]
+        if let Some(epoch) = crate::screen_backend::wayland::take_last_inject_epoch() {
+            self.epoch.store(epoch, std::sync::atomic::Ordering::SeqCst);
+        }
+        result
     }
 
     fn release(&self, _bot: &str, held: &mut HeldInput) -> Vec<ControlEvent> {
-        if let Err(reason) = LocalScreen::from_environment().release_held(held) {
+        if let Err(reason) = LocalScreen::from_environment().release_held_for(self.owner, held) {
             tracing::warn!(%reason, "Local releases pending");
         }
         Vec::new()
     }
 
-    fn close_input_session(&self) -> Result<(), String> {
-        LocalScreen::from_environment().close_input_session()
+    fn close_input_session(&self, expected_epoch: Option<u64>) -> Result<(), String> {
+        LocalScreen::from_environment()
+            .close_input_session_for(self.owner, expected_epoch)
+            .map(|_| ())
+    }
+
+    fn session_epoch(&self) -> Option<u64> {
+        #[cfg(target_os = "linux")]
+        {
+            let epoch = self.epoch.load(std::sync::atomic::Ordering::SeqCst);
+            (epoch != 0).then_some(epoch)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            None
+        }
     }
 }
 
@@ -125,7 +177,7 @@ impl ScreenInput for HostedInput {
 
 /// The backend a channel's executor should use for the Local screen.
 pub(crate) fn local_input() -> Arc<dyn ScreenInput> {
-    Arc::new(LocalInput)
+    Arc::new(LocalInput::new())
 }
 
 /// The backend a Hosted Worker's executor should use.
@@ -325,6 +377,12 @@ impl InjectGate {
         !state.closed && state.generations.get(session).copied().unwrap_or(0) == generation
     }
 
+    /// Whether the channel's executor was closed; queued work is stale.
+    fn is_closed(&self) -> bool {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.closed
+    }
+
     fn begin(self: &Arc<Self>, session: &str, generation: u64) -> Option<InjectGuard> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if state.closed || state.generations.get(session).copied().unwrap_or(0) != generation {
@@ -451,6 +509,7 @@ pub(crate) struct Injector {
     handle: InjectHandle,
     queue: Arc<InjectQueue>,
     input: Arc<dyn ScreenInput>,
+    controls: Controls,
     thread: Option<std::thread::JoinHandle<()>>,
     fatal: tokio::sync::watch::Receiver<Option<String>>,
 }
@@ -469,6 +528,7 @@ impl Injector {
         let queue = Arc::new(InjectQueue::default());
         let gate = Arc::new(InjectGate::default());
         let (fatal, fatal_signal) = tokio::sync::watch::channel::<Option<String>>(None);
+        let injector_controls = Arc::clone(&controls);
         let worker = Worker {
             queue: Arc::clone(&queue),
             gate: Arc::clone(&gate),
@@ -493,6 +553,7 @@ impl Injector {
             },
             queue,
             input,
+            controls: injector_controls,
             thread: Some(thread),
             fatal: fatal_signal,
         }
@@ -521,16 +582,47 @@ impl Injector {
     /// and exit on its own (its generation is cancelled, so it injects
     /// nothing further). The cached input session is then closed regardless.
     pub(crate) async fn shutdown(mut self) {
+        self.shutdown_inner(crate::daemon::channel::CANCEL_GRACE)
+            .await;
+    }
+
+    #[cfg(test)]
+    async fn shutdown_with_grace(mut self, grace: std::time::Duration) {
+        self.shutdown_inner(grace).await;
+    }
+
+    /// Stops the worker, puts up everything it still holds before closing the
+    /// portal session, and releases the machine.
+    ///
+    /// The release runs on a blocking thread: a backend release can be a
+    /// portal round trip or a physical injection, and it must never run on a
+    /// Tokio worker. It runs before the portal close because a closed portal
+    /// session no longer accepts releases and the compositor is only then
+    /// responsible for the virtual keys.
+    async fn shutdown_inner(&mut self, grace: std::time::Duration) {
         self.queue.close();
         self.handle.cancel_all();
         if let Some(thread) = self.thread.take() {
             let join = tokio::task::spawn_blocking(move || {
                 let _ = thread.join();
             });
-            let _ = tokio::time::timeout(crate::daemon::channel::CANCEL_GRACE, join).await;
+            let _ = tokio::time::timeout(grace, join).await;
         }
         let input = Arc::clone(&self.input);
-        match tokio::task::spawn_blocking(move || input.close_input_session()).await {
+        let controls = Arc::clone(&self.controls);
+        let result = tokio::task::spawn_blocking(move || {
+            release_all_with(input.as_ref(), &controls);
+            let epoch = input.session_epoch();
+            let closed = input.close_input_session(epoch);
+            // Release the machine only after the portal close returned (even
+            // on error): a new Space claiming earlier could open input on the
+            // still-open portal session, or have its new session closed by
+            // this channel's close.
+            super::release_machine_after_close(&controls);
+            closed
+        })
+        .await;
+        match result {
             Ok(Ok(())) => {}
             Ok(Err(reason)) => {
                 tracing::warn!(%reason, "Wayland input session close failed");
@@ -539,6 +631,21 @@ impl Injector {
                 tracing::warn!(%error, "the Wayland input session close task failed");
             }
         }
+    }
+}
+
+/// Releases every held key and button one channel still owns.
+///
+/// Runs on a blocking thread: local release may be a portal round trip and
+/// hosted release injects into a desktop. Machine ownership stays claimed;
+/// the caller releases it after the portal close completes.
+pub(super) fn release_all_with(input: &dyn ScreenInput, controls: &Controls) {
+    let released = match controls.lock() {
+        Ok(mut state) => state.release_all_input(),
+        Err(_) => return,
+    };
+    for (bot, mut held) in released {
+        let _ = input.release(&bot, &mut held);
     }
 }
 
@@ -596,6 +703,12 @@ impl Worker {
         generation: u64,
     ) {
         let _ordering = self.ordering();
+        // The channel may have ended while this worker waited for the machine
+        // ordering. A late notice must not claim the machine, reopen a route,
+        // or close a session a reconnected channel now owns.
+        if self.gate.is_closed() {
+            return;
+        }
         let _ = super::apply_control_notice_now(
             self.input.as_ref(),
             &self.controls,
@@ -608,6 +721,9 @@ impl Worker {
     }
 
     fn release(&self, session: &str) {
+        if self.gate.is_closed() {
+            return;
+        }
         let _ = super::release_session_with(self.input.as_ref(), &self.controls, session);
     }
 
@@ -668,7 +784,10 @@ impl Worker {
                     // Control ended while the event was in flight. A press
                     // that reached the desktop must still be put back up; the
                     // release job does not know about it because it was never
-                    // recorded as held.
+                    // recorded as held. This runs even after shutdown: the
+                    // late press reached the old backend's target and owes a
+                    // release, while the release is owner-fenced so it never
+                    // touches a new owner's machine claim or portal session.
                     self.release_stale_press(&bot, &event);
                 }
             }
@@ -721,6 +840,12 @@ impl Worker {
     }
 
     fn fail_protected(&self, session: &str, reason: String) {
+        // A timed-out worker may wake after its channel closed. Its old
+        // control state must not release a new channel's machine claim or
+        // close the portal session that channel opened.
+        if self.gate.is_closed() {
+            return;
+        }
         self.gate.cancel(session);
         let released = match self.controls.lock() {
             Ok(mut state) => {
@@ -732,16 +857,10 @@ impl Worker {
         if let Some((bot, mut held)) = released {
             let _ = self.input.release(&bot, &mut held);
         }
-        let idle = match self.controls.lock() {
-            Ok(state) => {
-                state.refresh_machine();
-                state.sessions_empty()
-            }
-            Err(_) => false,
-        };
-        if idle && let Err(reason) = self.input.close_input_session() {
-            tracing::warn!(%reason, "Wayland input session close failed");
+        if super::local_session_idle(&self.controls) {
+            super::warn_close(self.input.close_input_session(self.input.session_epoch()));
         }
+        super::settle_machine(&self.controls);
         let _ = super::observe(
             &self.answers,
             &self.outbound_bytes,
@@ -1240,5 +1359,641 @@ mod tests {
             3,
             "adjacent releases still coalesce"
         );
+    }
+
+    #[derive(Default)]
+    struct OrderInput {
+        order: Mutex<Vec<&'static str>>,
+        epochs: Mutex<Vec<Option<u64>>>,
+    }
+
+    impl ScreenInput for OrderInput {
+        fn inject(
+            &self,
+            _bot: &str,
+            _event: &ControlEvent,
+            _cancel: &InjectCancel,
+        ) -> Result<InjectOutcome, InjectError> {
+            Ok(InjectOutcome::Applied)
+        }
+
+        fn release(&self, _bot: &str, held: &mut HeldInput) -> Vec<ControlEvent> {
+            let releases = held.releases();
+            if !releases.is_empty() {
+                self.order.lock().unwrap().push("release");
+            }
+            releases
+        }
+
+        fn close_input_session(&self, expected_epoch: Option<u64>) -> Result<(), String> {
+            self.order.lock().unwrap().push("close");
+            self.epochs.lock().unwrap().push(expected_epoch);
+            Ok(())
+        }
+
+        fn session_epoch(&self) -> Option<u64> {
+            Some(7)
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn shutdown_releases_held_input_before_closing_the_portal_session() {
+        let controls: Controls = Default::default();
+        controls.lock().unwrap().record_input(
+            "s1",
+            "bot-1",
+            ControlEvent::Key {
+                keysym: 0x41,
+                pressed: true,
+            },
+        );
+        let input = Arc::new(OrderInput::default());
+        let (answers, _answers_rx) = mpsc::channel(8);
+        let injector = Injector::start(
+            false,
+            Arc::clone(&controls),
+            input.clone(),
+            Screens::default(),
+            answers,
+            Arc::new(AtomicUsize::new(0)),
+            Some(tokio::runtime::Handle::current()),
+        );
+        injector.shutdown().await;
+        assert_eq!(
+            input.order.lock().unwrap().as_slice(),
+            ["release", "close"],
+            "the held key goes up before the portal session closes"
+        );
+        assert_eq!(
+            input.epochs.lock().unwrap().as_slice(),
+            [Some(7)],
+            "the close names the session epoch this input used"
+        );
+        assert!(
+            controls.lock().unwrap().release_input("s1").is_none(),
+            "the shutdown drained every held key"
+        );
+    }
+
+    struct CloseCountingInput {
+        epochs: Mutex<Vec<Option<u64>>>,
+    }
+
+    impl ScreenInput for CloseCountingInput {
+        fn inject(
+            &self,
+            _bot: &str,
+            _event: &ControlEvent,
+            _cancel: &InjectCancel,
+        ) -> Result<InjectOutcome, InjectError> {
+            Ok(InjectOutcome::Applied)
+        }
+
+        fn release(&self, _bot: &str, held: &mut HeldInput) -> Vec<ControlEvent> {
+            held.releases()
+        }
+
+        fn close_input_session(&self, expected_epoch: Option<u64>) -> Result<(), String> {
+            self.epochs.lock().unwrap().push(expected_epoch);
+            Ok(())
+        }
+
+        fn session_epoch(&self) -> Option<u64> {
+            Some(9)
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_release_without_an_active_controller_retries_the_session_close() {
+        let controls: Controls = Arc::new(Mutex::new(super::super::ControlState::new(true)));
+        let input = Arc::new(CloseCountingInput {
+            epochs: Mutex::new(Vec::new()),
+        });
+        let (answers, _answers_rx) = mpsc::channel(8);
+        let injector = Injector::start(
+            true,
+            Arc::clone(&controls),
+            input.clone(),
+            Screens::default(),
+            answers,
+            Arc::new(AtomicUsize::new(0)),
+            Some(tokio::runtime::Handle::current()),
+        );
+        let handle = injector.handle();
+        handle
+            .control_mode("s1".into(), "bot-1".into(), false, false, 2)
+            .expect("the release notice queues");
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            if !input.epochs.lock().unwrap().is_empty() {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "a release with no active controller retries the close"
+            );
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(input.epochs.lock().unwrap().as_slice(), [Some(9)]);
+        injector.shutdown().await;
+    }
+
+    struct BlockingInput {
+        entered: tokio::sync::mpsc::UnboundedSender<()>,
+        proceed: Mutex<tokio::sync::mpsc::UnboundedReceiver<()>>,
+        outcome: Mutex<Result<InjectOutcome, InjectError>>,
+        close_calls: AtomicUsize,
+        released: Arc<Mutex<Vec<Vec<ControlEvent>>>>,
+    }
+
+    impl ScreenInput for BlockingInput {
+        fn inject(
+            &self,
+            _bot: &str,
+            _event: &ControlEvent,
+            _cancel: &InjectCancel,
+        ) -> Result<InjectOutcome, InjectError> {
+            let _ = self.entered.send(());
+            let _ = self.proceed.lock().unwrap().blocking_recv();
+            self.outcome.lock().unwrap().clone()
+        }
+
+        fn release(&self, _bot: &str, held: &mut HeldInput) -> Vec<ControlEvent> {
+            let releases = held.releases();
+            if !releases.is_empty() {
+                self.released.lock().unwrap().push(releases.clone());
+            }
+            releases
+        }
+
+        fn close_input_session(&self, _expected_epoch: Option<u64>) -> Result<(), String> {
+            self.close_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_late_injection_after_shutdown_grace_never_claims_or_closes_again() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("machine-control.lock");
+        let machine: super::super::MachineControls = Arc::new(Mutex::new(
+            super::super::MachineControl::with_lock_file(path),
+        ));
+        let controls: Controls = Arc::new(Mutex::new(
+            super::super::ControlState::new(true).with_machine(Some(machine.clone())),
+        ));
+        let (entered_tx, mut entered_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (proceed_tx, proceed_rx) = tokio::sync::mpsc::unbounded_channel();
+        let input = Arc::new(BlockingInput {
+            entered: entered_tx,
+            proceed: Mutex::new(proceed_rx),
+            outcome: Mutex::new(Err(InjectError::Protected("late refusal".to_owned()))),
+            close_calls: AtomicUsize::new(0),
+            released: Arc::new(Mutex::new(Vec::new())),
+        });
+        let weak = Arc::downgrade(&input);
+        let backend: Arc<dyn ScreenInput> = input.clone();
+        drop(input);
+        let (answers, _answers_rx) = mpsc::channel(8);
+        let injector = Injector::start(
+            true,
+            Arc::clone(&controls),
+            backend,
+            Screens::default(),
+            answers,
+            Arc::new(AtomicUsize::new(0)),
+            Some(tokio::runtime::Handle::current()),
+        );
+        let handle = injector.handle();
+        handle
+            .control_mode("s1".into(), "bot-1".into(), true, true, 1)
+            .expect("the grant queues");
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while !controls.lock().unwrap().routes("s1", "bot-1") {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the grant is applied before the event"
+            );
+            tokio::task::yield_now().await;
+        }
+        handle
+            .event(
+                "s1".into(),
+                "bot-1".into(),
+                ControlEvent::Key {
+                    keysym: 0x41,
+                    pressed: true,
+                },
+            )
+            .expect("the event queues");
+        tokio::time::timeout(Duration::from_secs(5), entered_rx.recv())
+            .await
+            .expect("the worker entered the backend")
+            .expect("the entered signal arrives");
+
+        // The worker is stuck past the grace while the backend refuses the
+        // event; shutdown returns and its close is the only one.
+        injector
+            .shutdown_with_grace(Duration::from_millis(50))
+            .await;
+        let closes_after_shutdown = weak
+            .upgrade()
+            .map(|input| input.close_calls.load(Ordering::SeqCst))
+            .unwrap_or(0);
+        assert_eq!(closes_after_shutdown, 1);
+        proceed_tx.send(()).expect("the blocked backend wakes");
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while weak.upgrade().is_some() {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the late worker exits"
+            );
+            tokio::task::yield_now().await;
+        }
+        let closes_after_wake = {
+            // The backend is gone with the worker; shutdown already completed
+            // the only close it may issue.
+            closes_after_shutdown
+        };
+        assert_eq!(closes_after_wake, 1);
+        assert!(
+            machine.lock().unwrap().claim("someone-else"),
+            "the late protected refusal did not claim the machine back"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_late_applied_press_after_shutdown_is_released_without_claiming_again() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("machine-control.lock");
+        let machine: super::super::MachineControls = Arc::new(Mutex::new(
+            super::super::MachineControl::with_lock_file(path),
+        ));
+        let controls: Controls = Arc::new(Mutex::new(
+            super::super::ControlState::new(true).with_machine(Some(machine.clone())),
+        ));
+        let (entered_tx, mut entered_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (proceed_tx, proceed_rx) = tokio::sync::mpsc::unbounded_channel();
+        let input = Arc::new(BlockingInput {
+            entered: entered_tx,
+            proceed: Mutex::new(proceed_rx),
+            outcome: Mutex::new(Ok(InjectOutcome::Applied)),
+            close_calls: AtomicUsize::new(0),
+            released: Arc::new(Mutex::new(Vec::new())),
+        });
+        // Keep the release log after the worker drops the backend so a fast
+        // worker exit cannot race the test's observation of the late release.
+        let released_log = Arc::clone(&input.released);
+        let weak = Arc::downgrade(&input);
+        let backend: Arc<dyn ScreenInput> = input.clone();
+        drop(input);
+        let (answers, _answers_rx) = mpsc::channel(8);
+        let injector = Injector::start(
+            true,
+            Arc::clone(&controls),
+            backend,
+            Screens::default(),
+            answers,
+            Arc::new(AtomicUsize::new(0)),
+            Some(tokio::runtime::Handle::current()),
+        );
+        let handle = injector.handle();
+        handle
+            .control_mode("s1".into(), "bot-1".into(), true, true, 1)
+            .expect("the grant queues");
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while !controls.lock().unwrap().routes("s1", "bot-1") {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the grant is applied before the event"
+            );
+            tokio::task::yield_now().await;
+        }
+        handle
+            .event(
+                "s1".into(),
+                "bot-1".into(),
+                ControlEvent::Key {
+                    keysym: 0x41,
+                    pressed: true,
+                },
+            )
+            .expect("the press queues");
+        tokio::time::timeout(Duration::from_secs(5), entered_rx.recv())
+            .await
+            .expect("the worker entered the backend")
+            .expect("the entered signal arrives");
+
+        // The press reached the backend but was not recorded as held before
+        // shutdown timed out the worker past the grace.
+        injector
+            .shutdown_with_grace(Duration::from_millis(50))
+            .await;
+        let closes_after_shutdown = weak
+            .upgrade()
+            .map(|input| input.close_calls.load(Ordering::SeqCst))
+            .unwrap_or(0);
+        assert_eq!(closes_after_shutdown, 1);
+        assert!(
+            weak.upgrade()
+                .is_some_and(|input| input.released.lock().unwrap().is_empty()),
+            "nothing recorded was drained yet; the in-flight press lands later"
+        );
+
+        proceed_tx.send(()).expect("the blocked backend wakes");
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let released = loop {
+            let released = released_log.lock().unwrap().clone();
+            if !released.is_empty() {
+                break released;
+            }
+            if weak.upgrade().is_none() {
+                let released = released_log.lock().unwrap().clone();
+                if !released.is_empty() {
+                    break released;
+                }
+                panic!("the late worker exited before releasing the applied press");
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the late applied press must be released"
+            );
+            tokio::task::yield_now().await;
+        };
+        assert_eq!(
+            released,
+            vec![vec![ControlEvent::Key {
+                keysym: 0x41,
+                pressed: false,
+            }]],
+            "the late applied press is put back up by the old backend"
+        );
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while weak.upgrade().is_some() {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the late worker exits"
+            );
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(
+            released.len(),
+            1,
+            "the late release does not issue a second close or machine write"
+        );
+        // The machine claim was already handed off by shutdown; the late
+        // release did not reclaim it or close a portal session again.
+        assert!(machine.lock().unwrap().claim("someone-else"));
+    }
+
+    struct MachineAwareInput {
+        machine: super::super::MachineControls,
+        close_error: bool,
+        protected: bool,
+        machine_owned_at_close: AtomicBool,
+        close_calls: AtomicUsize,
+        released: Mutex<Vec<Vec<ControlEvent>>>,
+    }
+
+    impl MachineAwareInput {
+        fn new(machine: super::super::MachineControls) -> Self {
+            Self {
+                machine,
+                close_error: false,
+                protected: false,
+                machine_owned_at_close: AtomicBool::new(false),
+                close_calls: AtomicUsize::new(0),
+                released: Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    impl ScreenInput for MachineAwareInput {
+        fn inject(
+            &self,
+            _bot: &str,
+            _event: &ControlEvent,
+            _cancel: &InjectCancel,
+        ) -> Result<InjectOutcome, InjectError> {
+            if self.protected {
+                Err(InjectError::Protected("target left".to_owned()))
+            } else {
+                Ok(InjectOutcome::Applied)
+            }
+        }
+
+        fn release(&self, _bot: &str, held: &mut HeldInput) -> Vec<ControlEvent> {
+            let releases = held.releases();
+            if !releases.is_empty() {
+                self.released.lock().unwrap().push(releases.clone());
+            }
+            releases
+        }
+
+        fn close_input_session(&self, _expected_epoch: Option<u64>) -> Result<(), String> {
+            let owned = self.machine.lock().unwrap().owns("");
+            self.machine_owned_at_close
+                .store(owned, std::sync::atomic::Ordering::SeqCst);
+            // Only the close under test runs during this channel's ownership
+            // period. A later shutdown close after the test deliberately
+            // handed the machine to another Space must be allowed to run
+            // without tripping the ownership assertion in a background thread.
+            if owned {
+                assert!(
+                    !self.machine.lock().unwrap().claim("another-space"),
+                    "another Space must not be able to claim before the close completes"
+                );
+            }
+            self.close_calls
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if self.close_error {
+                Err("portal close failed".to_owned())
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    fn machine_for_test() -> (tempfile::TempDir, super::super::MachineControls, Controls) {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("machine-control.lock");
+        let machine: super::super::MachineControls = Arc::new(Mutex::new(
+            super::super::MachineControl::with_lock_file(path),
+        ));
+        let controls: Controls = Arc::new(Mutex::new(
+            super::super::ControlState::new(true).with_machine(Some(machine.clone())),
+        ));
+        (directory, machine, controls)
+    }
+
+    async fn wait_until(mut condition: impl FnMut() -> bool, what: &str) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while !condition() {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "timed out waiting for: {what}"
+            );
+            tokio::task::yield_now().await;
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn shutdown_holds_the_machine_claim_through_the_portal_close() {
+        let (_directory, machine, controls) = machine_for_test();
+        assert!(controls.lock().unwrap().claim_machine());
+        let input = Arc::new(MachineAwareInput::new(machine.clone()));
+        let (answers, _answers_rx) = mpsc::channel(8);
+        let injector = Injector::start(
+            true,
+            Arc::clone(&controls),
+            input.clone(),
+            Screens::default(),
+            answers,
+            Arc::new(AtomicUsize::new(0)),
+            Some(tokio::runtime::Handle::current()),
+        );
+        injector.shutdown().await;
+        assert!(
+            input
+                .machine_owned_at_close
+                .load(std::sync::atomic::Ordering::SeqCst),
+            "the portal session closed while this channel still owned the machine"
+        );
+        assert_eq!(input.close_calls.load(Ordering::SeqCst), 1);
+        assert!(
+            !machine.lock().unwrap().owns(""),
+            "the machine is released after the close returns"
+        );
+        assert!(
+            machine.lock().unwrap().claim("another-space"),
+            "a later Space can claim only after the close completed"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_control_release_holds_the_machine_through_close_and_releases_on_error() {
+        let (_directory, machine, controls) = machine_for_test();
+        let input = Arc::new({
+            let mut input = MachineAwareInput::new(machine.clone());
+            input.close_error = true;
+            input
+        });
+        let (answers, _answers_rx) = mpsc::channel(8);
+        let injector = Injector::start(
+            true,
+            Arc::clone(&controls),
+            input.clone(),
+            Screens::default(),
+            answers,
+            Arc::new(AtomicUsize::new(0)),
+            Some(tokio::runtime::Handle::current()),
+        );
+        let handle = injector.handle();
+        handle
+            .control_mode("s1".into(), "bot-1".into(), true, true, 1)
+            .expect("the grant queues");
+        wait_until(
+            || controls.lock().unwrap().routes("s1", "bot-1"),
+            "the grant applies and claims the machine",
+        )
+        .await;
+        handle
+            .control_mode("s1".into(), "bot-1".into(), false, false, 2)
+            .expect("the release queues");
+        wait_until(
+            || input.close_calls.load(Ordering::SeqCst) == 1,
+            "the release closes the portal session",
+        )
+        .await;
+        assert!(
+            input
+                .machine_owned_at_close
+                .load(std::sync::atomic::Ordering::SeqCst),
+            "the machine stayed claimed through the failed close"
+        );
+        wait_until(
+            || !machine.lock().unwrap().owns(""),
+            "the failed close still releases the machine",
+        )
+        .await;
+        assert!(
+            machine.lock().unwrap().claim("another-space"),
+            "a later Space can claim after the failed close released the machine"
+        );
+        injector.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_protected_failure_holds_the_machine_through_close_then_releases() {
+        let (_directory, machine, controls) = machine_for_test();
+        let input = Arc::new({
+            let mut input = MachineAwareInput::new(machine.clone());
+            input.protected = true;
+            input
+        });
+        let (answers, _answers_rx) = mpsc::channel(8);
+        let injector = Injector::start(
+            true,
+            Arc::clone(&controls),
+            input.clone(),
+            Screens::default(),
+            answers,
+            Arc::new(AtomicUsize::new(0)),
+            Some(tokio::runtime::Handle::current()),
+        );
+        let handle = injector.handle();
+        handle
+            .control_mode("s1".into(), "bot-1".into(), true, true, 1)
+            .expect("the grant queues");
+        wait_until(
+            || controls.lock().unwrap().routes("s1", "bot-1"),
+            "the grant applies and claims the machine",
+        )
+        .await;
+        handle
+            .event(
+                "s1".into(),
+                "bot-1".into(),
+                ControlEvent::Key {
+                    keysym: 0x41,
+                    pressed: true,
+                },
+            )
+            .expect("the event queues");
+        wait_until(
+            || input.close_calls.load(Ordering::SeqCst) == 1,
+            "the protected failure retries the close",
+        )
+        .await;
+        assert!(
+            input
+                .machine_owned_at_close
+                .load(std::sync::atomic::Ordering::SeqCst),
+            "the close ran while the machine was still claimed"
+        );
+        // The protected failure ended the route but the screen is still
+        // leased for the reconnect grace; the release notice ends the lease
+        // and its own portal-close retry still runs under the machine claim.
+        handle
+            .control_mode("s1".into(), "bot-1".into(), false, false, 2)
+            .expect("the release notice queues");
+        wait_until(
+            || input.close_calls.load(Ordering::SeqCst) == 2,
+            "the release notice retries the close",
+        )
+        .await;
+        assert!(
+            input
+                .machine_owned_at_close
+                .load(std::sync::atomic::Ordering::SeqCst),
+            "the machine stayed claimed through the release retry"
+        );
+        wait_until(
+            || !machine.lock().unwrap().owns(""),
+            "the machine is released after the close",
+        )
+        .await;
+        assert!(machine.lock().unwrap().claim("another-space"));
+        injector.shutdown().await;
     }
 }

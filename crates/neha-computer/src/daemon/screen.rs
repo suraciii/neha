@@ -551,10 +551,9 @@ impl ControlState {
     }
 
     pub(super) fn new(local: bool) -> Self {
-        Self {
-            local,
-            ..Self::default()
-        }
+        let mut state = Self::default();
+        state.local = local;
+        state
     }
 
     /// Names the Space this channel serves in its status events.
@@ -720,6 +719,36 @@ impl ControlState {
         held: bool,
         generation: u64,
     ) -> Option<String> {
+        self.set_inner(session, bot, controlled, held, generation, true)
+    }
+
+    /// Records a control notice without settling machine ownership.
+    ///
+    /// Production callers close a Wayland portal session (when no controller
+    /// remains) while this channel still owns the machine, and only settle
+    /// ownership afterwards. Settling before the close would let another
+    /// Space claim the machine and start input on the same still-open portal
+    /// session in the gap.
+    fn set_deferring_machine_settle(
+        &mut self,
+        session: &str,
+        bot: &str,
+        controlled: bool,
+        held: bool,
+        generation: u64,
+    ) -> Option<String> {
+        self.set_inner(session, bot, controlled, held, generation, false)
+    }
+
+    fn set_inner(
+        &mut self,
+        session: &str,
+        bot: &str,
+        controlled: bool,
+        held: bool,
+        generation: u64,
+        settle_machine: bool,
+    ) -> Option<String> {
         // Every notice states the current generation, whatever it says about
         // control: a newer one is the truth input is judged against.
         if self.local {
@@ -781,7 +810,7 @@ impl ControlState {
         let owed = ended
             .as_ref()
             .is_some_and(|session| self.held.contains_key(session));
-        if !owed {
+        if !owed && settle_machine {
             self.refresh_machine();
         }
         ended
@@ -839,6 +868,15 @@ impl ControlState {
     /// is ending.
     fn release_all_input(&mut self) -> Vec<(String, HeldInput)> {
         self.held.drain().map(|(_, entry)| entry).collect()
+    }
+}
+
+impl Drop for ControlState {
+    fn drop(&mut self) {
+        // A channel that ends abnormally (a panic or an aborted task) still
+        // drops its control state: never leave this Space's machine claim and
+        // lock file behind for every later owner.
+        self.release_machine();
     }
 }
 
@@ -1603,13 +1641,20 @@ pub(super) fn apply_control_mode(
         )?;
         return Ok(Vec::new());
     }
-    let ended = controls
-        .lock()
-        .ok()
-        .and_then(|mut controls| controls.set(session, bot, controlled, held, generation));
+    let ended = controls.lock().ok().and_then(|mut controls| {
+        controls.set_deferring_machine_settle(session, bot, controlled, held, generation)
+    });
     match ended {
         Some(ended) => Ok(release_session(desktops, controls, &ended)),
-        None => Ok(Vec::new()),
+        None => {
+            if !controlled && !held && local_session_idle(controls) {
+                warn_close(
+                    crate::screen_backend::LocalScreen::from_environment().close_input_session(),
+                );
+            }
+            settle_machine(controls);
+            Ok(Vec::new())
+        }
     }
 }
 
@@ -1624,13 +1669,21 @@ pub(super) fn apply_control_notice_now(
     held: bool,
     generation: u64,
 ) -> Vec<ControlEvent> {
-    let ended = controls
-        .lock()
-        .ok()
-        .and_then(|mut state| state.set(session, bot, controlled, held, generation));
+    let ended = controls.lock().ok().and_then(|mut state| {
+        state.set_deferring_machine_settle(session, bot, controlled, held, generation)
+    });
     match ended {
         Some(ended) => release_session_with(input, controls, &ended),
-        None => Vec::new(),
+        None => {
+            // A release or grace expiry that names a session no longer
+            // holding the screen still retries a previously unconfirmed
+            // session close once no active controller remains.
+            if !controlled && !held && local_session_idle(controls) {
+                warn_close(input.close_input_session(input.session_epoch()));
+            }
+            settle_machine(controls);
+            Vec::new()
+        }
     }
 }
 
@@ -1690,22 +1743,14 @@ fn release_session(desktops: &Desktops, controls: &Controls, session: &str) -> V
         }
         None => Vec::new(),
     };
-    // The route and any held input are gone; end the lease's ownership only
-    // after the releases above, so a new owner never starts while an old key
-    // is still down.
-    let close = match controls.lock() {
-        Ok(state) => {
-            state.refresh_machine();
-            state.local && state.sessions_empty()
-        }
-        Err(_) => false,
-    };
-    if close
-        && let Err(reason) =
-            crate::screen_backend::LocalScreen::from_environment().close_input_session()
-    {
-        tracing::warn!(%reason, "Wayland input session close failed");
+    // The route and any held input are gone; close the portal session while
+    // this channel still owns the machine, and only then settle ownership so
+    // another Space cannot claim and reuse the same open portal session in
+    // the gap.
+    if local_session_idle(controls) {
+        warn_close(crate::screen_backend::LocalScreen::from_environment().close_input_session());
     }
+    settle_machine(controls);
     releases
 }
 
@@ -1731,58 +1776,44 @@ fn release_session_with(
         Some((bot, mut held)) => input.release(&bot, &mut held),
         None => Vec::new(),
     };
-    let close = match controls.lock() {
-        Ok(state) => {
-            state.refresh_machine();
-            state.local && state.sessions_empty()
-        }
-        Err(_) => false,
-    };
-    if close && let Err(reason) = input.close_input_session() {
-        tracing::warn!(%reason, "Wayland input session close failed");
+    // The machine stays claimed through the portal session close: another
+    // Space must not be able to claim the machine and open or reuse the same
+    // portal session before this channel has closed it. Release ownership
+    // after the close completes, including when the close reports an error.
+    if local_session_idle(controls) {
+        warn_close(input.close_input_session(input.session_epoch()));
     }
+    settle_machine(controls);
     releases
 }
 
-/// Releases what every screen of one channel holds down, for a channel that is
-/// ending.
-///
-/// The screen tasks release their own screens as they end; this covers a task
-/// that was aborted before it could, so no desktop outlives the channel still
-/// holding a key or button.
-fn release_all_control(desktops: &Desktops, controls: &Controls) {
-    let (released, local) = match controls.lock() {
-        Ok(mut state) => (state.release_all_input(), state.local),
-        Err(_) => return,
-    };
-    // Put up what this channel still holds while it is the machine's owner,
-    // then release ownership; another Space may claim only after the physical
-    // keys are up. The state lock is not held across the blocking injection.
-    for (bot, mut held) in released {
-        if local {
-            if let Err(reason) =
-                crate::screen_backend::LocalScreen::from_environment().release_held(&mut held)
-            {
-                tracing::warn!(%reason, "Local releases pending");
-            }
-            continue;
-        }
-        let releases = held.releases();
-        if !releases.is_empty()
-            && let Err(reason) = desktops.inject(&bot, &releases)
-        {
-            tracing::warn!(%reason, "screen releases refused");
-        }
-    }
+/// Whether a local channel has no active controller routing input.
+fn local_session_idle(controls: &Controls) -> bool {
+    controls
+        .lock()
+        .ok()
+        .is_some_and(|state| state.local && state.sessions_empty())
+}
+
+/// Settles machine ownership after a release or portal close completed.
+fn settle_machine(controls: &Controls) {
     if let Ok(state) = controls.lock() {
-        // A channel that ends releases the machine even when its Space never
-        // sent the release notice.
+        state.refresh_machine();
+    }
+}
+
+/// Releases the machine claim after a channel-ending close attempt, even when
+/// the close failed, so an error can never hold the physical screen forever.
+pub(super) fn release_machine_after_close(controls: &Controls) {
+    if let Ok(state) = controls.lock() {
         state.release_machine();
     }
-    if local
-        && let Err(reason) =
-            crate::screen_backend::LocalScreen::from_environment().close_input_session()
-    {
+}
+
+/// Logs a failed portal close; the session stays retained in its closing state
+/// so a later control notice retries the close.
+pub(super) fn warn_close(result: Result<(), String>) {
+    if let Err(reason) = result {
         tracing::warn!(%reason, "Wayland input session close failed");
     }
 }
@@ -1832,12 +1863,7 @@ pub(super) fn observe(
 /// table. Every retained screen task is joined, and one that will not end is
 /// aborted and awaited before the last held input is released and the desktops
 /// shut down.
-pub(super) async fn shutdown_screens(
-    desktops: &Desktops,
-    screens: &Screens,
-    draining: &Draining,
-    controls: &Controls,
-) {
+pub(super) async fn shutdown_screens(desktops: &Desktops, screens: &Screens, draining: &Draining) {
     desktops.close();
     let served: Vec<ScreenSession> = match screens.lock() {
         Ok(mut screens) => screens.drain().map(|(_, session)| session).collect(),
@@ -1858,9 +1884,6 @@ pub(super) async fn shutdown_screens(
             let _ = task.await;
         }
     }
-    // A screen task that was aborted released nothing; the desktop is still
-    // up at this point, so what any viewer still held goes up now.
-    release_all_control(desktops, controls);
     desktops.shutdown().await;
 }
 
@@ -2772,6 +2795,30 @@ mod tests {
 
     #[test]
     fn every_screen_a_channel_ends_puts_up_what_it_holds() {
+        #[derive(Default)]
+        struct RecordingInput {
+            released: Mutex<Vec<Vec<ControlEvent>>>,
+            close_calls: std::sync::atomic::AtomicUsize,
+        }
+        impl super::ScreenInput for RecordingInput {
+            fn inject(
+                &self,
+                _bot: &str,
+                _event: &ControlEvent,
+                _cancel: &crate::screen_backend::InjectCancel,
+            ) -> Result<crate::screen_backend::InjectOutcome, crate::screen_backend::InjectError>
+            {
+                Ok(crate::screen_backend::InjectOutcome::Applied)
+            }
+            fn release(&self, _bot: &str, held: &mut crate::HeldInput) -> Vec<ControlEvent> {
+                self.released.lock().unwrap().push(held.releases());
+                Vec::new()
+            }
+            fn close_input_session(&self, _: Option<u64>) -> Result<(), String> {
+                self.close_calls.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }
+        }
         let controls = super::Controls::default();
         {
             let mut state = controls.lock().unwrap();
@@ -2794,8 +2841,26 @@ mod tests {
                 },
             );
         }
-        let desktops = Desktops::new(std::env::temp_dir(), DesktopSettings::default());
-        super::release_all_control(&desktops, &controls);
+        let input = RecordingInput::default();
+        super::inject::release_all_with(&input, &controls);
+        let released = input.released.lock().unwrap();
+        assert_eq!(released.len(), 2, "both sessions' held input went up");
+        assert!(
+            released
+                .iter()
+                .any(|events| events.contains(&ControlEvent::Key {
+                    keysym: 0xffe1,
+                    pressed: false,
+                }))
+        );
+        assert!(
+            released
+                .iter()
+                .any(|events| events.contains(&ControlEvent::Button {
+                    button: 3,
+                    pressed: false,
+                }))
+        );
         let mut state = controls.lock().unwrap();
         assert!(
             state.release_input("session-1").is_none(),

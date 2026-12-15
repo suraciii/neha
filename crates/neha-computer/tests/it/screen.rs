@@ -1149,6 +1149,42 @@ async fn local_linux_text_and_keys_never_rewrite_the_keyboard_map() {
     assert_eq!(written_line(&received, 4).await, "a");
     assert_eq!(keyboard_mapping(&display), before);
 
+    // Held Control, Alt, and Super must not turn a literal text submission
+    // into shortcuts: the no-remap text path puts every held modifier up and
+    // restores it when the text ends.
+    for keysym in [0xffe3, 0xffe9, 0xffeb] {
+        local
+            .inject(
+                "bot-1",
+                &[ControlEvent::Key {
+                    keysym,
+                    pressed: true,
+                }],
+            )
+            .expect("the held modifier goes down");
+    }
+    local
+        .inject(
+            "bot-1",
+            &[ControlEvent::Text {
+                text: "Ctrl-safe\n".to_owned(),
+            }],
+        )
+        .expect("literal text types with modifiers held");
+    for keysym in [0xffe3, 0xffe9, 0xffeb] {
+        local
+            .inject(
+                "bot-1",
+                &[ControlEvent::Key {
+                    keysym,
+                    pressed: false,
+                }],
+            )
+            .expect("the held modifier goes up");
+    }
+    assert_eq!(written_line(&received, 5).await, "Ctrl-safe");
+    assert_eq!(keyboard_mapping(&display), before);
+
     let _ = std::process::Command::new("kill")
         .arg(external_pid.to_string())
         .status();
@@ -2658,13 +2694,25 @@ async fn chromium_receives_composed_text_and_horizontal_wheel_on_xvnc() {
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
         assert!(ready.exists(), "the unregistered terminal is ready");
-        let mut xterm_window = client_window(&connection, root_window);
+        use x11rb::protocol::xproto::MapState;
+        let mut xterm_window = None;
         for _ in 0..400 {
-            if xterm_window.is_some() {
+            let candidate = client_window(&connection, root_window);
+            let viewable = candidate
+                .and_then(|candidate| {
+                    connection
+                        .get_window_attributes(candidate)
+                        .ok()
+                        .and_then(|cookie| cookie.reply().ok())
+                        .map(|attributes| (candidate, attributes.map_state))
+                })
+                .filter(|(_, map_state)| *map_state == MapState::VIEWABLE)
+                .map(|(candidate, _)| candidate);
+            if viewable.is_some() {
+                xterm_window = viewable;
                 break;
             }
             tokio::time::sleep(Duration::from_millis(25)).await;
-            xterm_window = client_window(&connection, root_window);
         }
         let xterm_window = xterm_window.unwrap_or_else(|| {
             panic!(
