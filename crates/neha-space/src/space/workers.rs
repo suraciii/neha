@@ -545,6 +545,7 @@ impl ManagerState {
                 reconcile_pending: runtime.reconcile_pending(computer),
                 held: runtime.held(computer),
                 active: active_now(&server, &runtime, computer),
+                interactive_active: live_interactive_demand(&server, &runtime, computer),
                 last_start,
                 now: Instant::now(),
                 always_on,
@@ -742,6 +743,10 @@ struct ComputerTick {
     last_work_active: Option<Instant>,
     reconcile_pending: bool,
     held: bool,
+    /// Whether the Computer has live interactive demand — a running
+    /// interactive Run, a watched or held screen, or an active background
+    /// process — rather than only a quiet Watcher check.
+    interactive_active: bool,
     active: bool,
     last_start: Option<Instant>,
     now: Instant,
@@ -1070,6 +1075,7 @@ async fn run_computer_tick(
         mut last_work_active,
         reconcile_pending,
         mut held,
+        interactive_active,
         active,
         last_start,
         now,
@@ -1079,22 +1085,24 @@ async fn run_computer_tick(
     } = tick;
     // Interactive work can arrive and finish between two manager passes (a
     // 50ms command, a screen look, a background process registration): its
-    // recorded time is part of the work clock even when no tick saw `active`.
-    last_work_active = last_work_active.max(runtime.last_interactive_activity(computer));
+    // recorded time is part of the work clock even when no tick saw `active`,
+    // and its own clock drives the longer interactive idle deadline.
+    let mut last_interactive_active = runtime.last_interactive_activity(computer);
+    last_work_active = last_work_active.max(last_interactive_active);
     // A manual Wake's hold that ran out while this task waited is no longer
-    // demand. When no real work happened during it, the Wake is this boot's
-    // whole life: old work from before the Wake must not extend the run past
-    // the hold, so the idle decision below stops the Worker now.
-    let mut expired_hold_started = None;
+    // demand. The hold is not interactive work: activity from before the Wake
+    // must not extend the run past the hold, even when a quiet Watcher check
+    // ran during it. Clearing the interactive time persists the reset in the
+    // runtime, so the old mark is not absorbed again on the next pass and a
+    // failed stop retries immediately.
     if let Some(started) = runtime.take_expired_hold(computer, now) {
         held = false;
+        if last_interactive_active.is_none_or(|last| last < started) {
+            runtime.clear_interactive_activity_before(computer, started);
+            last_interactive_active = runtime.last_interactive_activity(computer);
+        }
         if last_work_active.is_none_or(|last| last < started) {
             last_work_active = None;
-            expired_hold_started = Some(started);
-            // Persist the reset: the old activity must not be absorbed again
-            // on the next pass, or a failed stop would wait for the old
-            // activity's idle window before retrying.
-            runtime.clear_interactive_activity_before(computer, started);
         }
     }
     let mut created_now = false;
@@ -1112,14 +1120,6 @@ async fn run_computer_tick(
         running = false;
     }
     let demand = always_on || active || held;
-    // Interactive work buys the full idle window for the rest of this boot.
-    // A Worker only silent Watcher checks woke keeps the short window, so a
-    // check without changes cannot hold the Desktop open for interactive idle.
-    let effective_idle = if runtime.was_interactive_since_boot(computer) {
-        idle
-    } else {
-        watcher_idle
-    };
     let create_held = runtime
         .create_after(computer)
         .is_some_and(|after| now < after);
@@ -1153,6 +1153,7 @@ async fn run_computer_tick(
         running = true;
         stopped = false;
         last_work_active = Some(now);
+        last_interactive_active = Some(now);
         phase = Some(WorkerPhase::Awake);
         runtime.mark_interactive(computer);
         archive::note_awake(&server, &runtime, computer).await;
@@ -1288,6 +1289,14 @@ async fn run_computer_tick(
         // idle timer of its own.
         if always_on || active {
             last_work_active = Some(now);
+        }
+        // Interactive work refreshes its own clock until it ends, so a long
+        // Run or screen keeps the full idle window afterwards. A quiet Watcher
+        // check refreshes only the work clock above and never this one: a
+        // check without changes cannot hold the Desktop open for interactive
+        // idle.
+        if always_on || interactive_active {
+            runtime.mark_interactive(computer);
         }
         stopped = false;
         // A worker that slept may predate the current image or resources.
@@ -1492,32 +1501,37 @@ async fn run_computer_tick(
         }
     } else if !stopped
         && (provisioned || running)
-        && last_work_active.is_none_or(|last| now.saturating_duration_since(last) >= effective_idle)
+        && is_worker_idle(
+            now,
+            last_work_active,
+            last_interactive_active,
+            idle,
+            watcher_idle,
+        )
     {
         // Demand or interactive work may have appeared after this pass read
         // it: a Wake, a viewer, a held screen, queued work, or a short
         // interactive command that has already completed. Stopping would take
-        // the Desktop away from it, so re-read the live demand and the work's
-        // own time immediately before the stop; a new interactive mark also
-        // re-arms the full interactive window.
-        // Re-read the activity, but ignore a mark from before a naturally
-        // expired Wake: that Wake already reset the clock, and an old timestamp
-        // must not resurrect it. Work that landed after the Wake still counts.
-        if let Some(activity) = runtime.last_interactive_activity(computer)
-            && expired_hold_started.is_none_or(|started| activity >= started)
-        {
+        // the Desktop away from it, so re-read the live demand and both clocks
+        // immediately before the stop; a new interactive mark also re-arms the
+        // full interactive window. A naturally expired Wake already reset the
+        // old clocks above, so anything read here arrived after it.
+        last_interactive_active = runtime.last_interactive_activity(computer);
+        if let Some(activity) = last_interactive_active {
             last_work_active = last_work_active.max(Some(activity));
         }
-        let live_idle = if runtime.was_interactive_since_boot(computer) {
-            idle
-        } else {
-            watcher_idle
-        };
-        let idle_now =
-            last_work_active.is_none_or(|last| now.saturating_duration_since(last) >= live_idle);
         if demanded(&server, &runtime, computer) {
             last_work_active = Some(now);
-        } else if idle_now {
+            if live_interactive_demand(&server, &runtime, computer) {
+                runtime.mark_interactive(computer);
+            }
+        } else if is_worker_idle(
+            now,
+            last_work_active,
+            last_interactive_active,
+            idle,
+            watcher_idle,
+        ) {
             // The idle path must not end a manual hold: a Wake that lands
             // while this Supervisor call is in flight still has to wake the
             // Worker on the next pass. Explicit stops go through `stop`.
@@ -1637,6 +1651,28 @@ fn active_now(server: &SpaceServer, runtime: &WorkerRuntime, computer: Id) -> bo
     )
 }
 
+/// Whether both idle deadlines passed: no work for the short Watcher window
+/// and no interactive work for the full interactive window.
+///
+/// The two clocks are independent. A quiet Watcher check refreshes only the
+/// work clock, so periodic checks cannot keep a Desktop up past the
+/// interactive window of its last real interactive work; a long interactive
+/// Run or screen keeps the interactive clock current on every pass, so its
+/// full window starts when it ends rather than when it began.
+fn is_worker_idle(
+    now: Instant,
+    last_work_active: Option<Instant>,
+    last_interactive_active: Option<Instant>,
+    idle: Duration,
+    watcher_idle: Duration,
+) -> bool {
+    let work_idle =
+        last_work_active.is_none_or(|last| now.saturating_duration_since(last) >= watcher_idle);
+    let interactive_idle =
+        last_interactive_active.is_none_or(|last| now.saturating_duration_since(last) >= idle);
+    work_idle && interactive_idle
+}
+
 /// Whether a Run that still exists in the record holds this Computer's demand.
 ///
 /// A Run's runtime holds its demand guard until its pump drops it, which can
@@ -1646,7 +1682,29 @@ fn active_now(server: &SpaceServer, runtime: &WorkerRuntime, computer: Id) -> bo
 /// The projection, not the guard, is authoritative here because the guard's
 /// lifetime trails the record by one pump cycle.
 fn live_run_demand(server: &SpaceServer, runtime: &WorkerRuntime, computer: Id) -> bool {
-    let runs = runtime.demanding_runs(computer);
+    runs_running(server, runtime.demanding_runs(computer))
+}
+
+/// Whether this Computer has live interactive demand: a running interactive
+/// Run, a watched or held screen, or an active background process.
+///
+/// A quiet Watcher check is not interactive: it keeps the Worker up while it
+/// runs but never refreshes the interactive idle clock.
+fn live_interactive_demand(server: &SpaceServer, runtime: &WorkerRuntime, computer: Id) -> bool {
+    // A managed or background process — a dev server or a long build — is
+    // interactive work a person can follow.
+    if server.process_sessions().active(computer) > 0 {
+        return true;
+    }
+    computer_active(
+        &server.screens,
+        runs_running(server, runtime.demanding_interactive_runs(computer)),
+        computer,
+    )
+}
+
+/// Whether any of `runs` is still the projected Running Run in the record.
+fn runs_running(server: &SpaceServer, runs: Vec<Id>) -> bool {
     if runs.is_empty() {
         // The common case: no guard at all, so no record read.
         return false;

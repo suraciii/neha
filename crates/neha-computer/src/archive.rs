@@ -780,10 +780,12 @@ fn target_steps(target: &Path) -> Option<(Option<PathBuf>, Vec<PathStep>)> {
 ///
 /// The target is walked one component at a time with `symlink_metadata` and
 /// `read_link`, as the kernel would, so a `..` after another symlink is judged
-/// against that symlink's target. A missing component continues lexically (a
-/// dangling link stays checkable), `..` may never step outside `root`
-/// (including after an absolute target), an absolute target must resolve under
-/// the canonical `root`, and a chain or cycle past
+/// against that symlink's target. Only relative targets are accepted: a
+/// Workspace keeps its links inside itself, so every absolute target is
+/// refused. A missing component continues lexically (a dangling link stays
+/// checkable), but the number of missing components is tracked so that a `..`
+/// returning to a real directory resumes the filesystem check below it; `..`
+/// may never step outside `root`, and a chain or cycle past
 /// [`MAX_SYMLINK_EXPANSIONS`] expansions is refused. Every inspection error
 /// fails closed.
 fn symlink_target_resolves_inside(root: &Path, link_relative: &Path, target: &Path) -> bool {
@@ -793,27 +795,33 @@ fn symlink_target_resolves_inside(root: &Path, link_relative: &Path, target: &Pa
     let Some((base, steps)) = target_steps(target) else {
         return false;
     };
-    let mut current = match base {
-        Some(base) => base,
-        None => match link_relative.parent() {
-            Some(parent) => root.join(parent),
-            None => root.to_path_buf(),
-        },
+    // Absolute targets are refused: a relocated Workspace cannot carry a link
+    // that names a host path, even one that happens to land under `root`.
+    if base.is_some() {
+        return false;
+    }
+    let mut current = match link_relative.parent() {
+        Some(parent) => root.join(parent),
+        None => root.to_path_buf(),
     };
     let mut pending = VecDeque::from(steps);
     let mut expansions = 0_usize;
-    let mut lexical = false;
+    let mut missing_depth = 0_usize;
     while let Some(step) = pending.pop_front() {
         match step {
             PathStep::Cur => {}
             PathStep::Parent => {
-                if current == root || !current.pop() {
+                if missing_depth > 0 {
+                    current.pop();
+                    missing_depth -= 1;
+                } else if current == root || !current.pop() {
                     return false;
                 }
             }
             PathStep::Normal(name) => {
-                if lexical {
+                if missing_depth > 0 {
                     current.push(name);
+                    missing_depth += 1;
                     continue;
                 }
                 let candidate = current.join(&name);
@@ -832,8 +840,10 @@ fn symlink_target_resolves_inside(root: &Path, link_relative: &Path, target: &Pa
                         let Some((link_base, link_steps)) = target_steps(&link_target) else {
                             return false;
                         };
-                        if let Some(base) = link_base {
-                            current = base;
+                        // A link to an absolute target is refused even when the
+                        // link itself lives inside the Workspace.
+                        if link_base.is_some() {
+                            return false;
                         }
                         for step in link_steps.into_iter().rev() {
                             pending.push_front(step);
@@ -847,7 +857,7 @@ fn symlink_target_resolves_inside(root: &Path, link_relative: &Path, target: &Pa
                     }
                     Err(error) if error.kind() == io::ErrorKind::NotFound => {
                         current = candidate;
-                        lexical = true;
+                        missing_depth = 1;
                     }
                     Err(_) => return false,
                 }
@@ -1962,6 +1972,9 @@ mod tests {
         std::os::unix::fs::symlink("/etc/passwd", workspace.join("absolute-escape")).unwrap();
         let absolute_inside = workspace.join("keep.txt");
         std::os::unix::fs::symlink(&absolute_inside, workspace.join("absolute-inside")).unwrap();
+        std::os::unix::fs::symlink("/proc/self/cwd", workspace.join("absolute-proc")).unwrap();
+        std::os::unix::fs::symlink("/etc/../workspace/a", workspace.join("absolute-normalized"))
+            .unwrap();
         let _socket = std::os::unix::net::UnixListener::bind(workspace.join("sock")).unwrap();
         let fifo = workspace.join("pipe");
         let fifo_c = CString::new(fifo.as_os_str().as_bytes()).unwrap();
@@ -1974,7 +1987,6 @@ mod tests {
         let expected: Vec<String> = [
             ".browser",
             ".browser/Cookies",
-            "absolute-inside",
             "hard.txt",
             "keep.txt",
             "nested",
@@ -2005,15 +2017,15 @@ mod tests {
             entry(&entries, "node_modules/inside-link").link.as_deref(),
             Some("../keep.txt")
         );
-        let absolute = entry(&entries, "absolute-inside");
-        assert_eq!(absolute.kind, EntryType::Symlink);
-        assert_eq!(
-            absolute.link.as_deref(),
-            Some(absolute_inside.to_string_lossy().as_ref())
-        );
         assert!(!entries.iter().any(|entry| entry.path.contains("Singleton")));
         assert!(!entries.iter().any(|entry| entry.path == "escape"));
         assert!(!entries.iter().any(|entry| entry.path == "absolute-escape"));
+        for skipped in ["absolute-inside", "absolute-proc", "absolute-normalized"] {
+            assert!(
+                !entries.iter().any(|entry| entry.path == skipped),
+                "{skipped} was archived"
+            );
+        }
         assert!(!entries.iter().any(|entry| entry.path == "sock"));
         assert!(!entries.iter().any(|entry| entry.path == "pipe"));
 
@@ -2192,6 +2204,32 @@ mod tests {
                 )]),
             ),
             (
+                "missing component escape",
+                raw_archive(&[
+                    (b"sub", EntryType::Directory, None, b""),
+                    (b"sub/to_root", EntryType::Symlink, Some(b".."), b""),
+                    (
+                        b"sub/escape",
+                        EntryType::Symlink,
+                        Some(b"missing/../to_root/../../etc/passwd"),
+                        b"",
+                    ),
+                ]),
+            ),
+            (
+                "nested missing component escape",
+                raw_archive(&[
+                    (b"sub", EntryType::Directory, None, b""),
+                    (b"sub/to_root", EntryType::Symlink, Some(b".."), b""),
+                    (
+                        b"sub/escape",
+                        EntryType::Symlink,
+                        Some(b"missing/sub/../../to_root/../../etc/passwd"),
+                        b"",
+                    ),
+                ]),
+            ),
+            (
                 "workspace-prefix absolute target",
                 raw_archive(&[(
                     b"abs",
@@ -2302,11 +2340,29 @@ mod tests {
         std::os::unix::fs::symlink("alias/../../keep.txt", root.join("weird_inside")).unwrap();
         std::os::unix::fs::symlink("missing/../keep.txt", root.join("dangling_inside")).unwrap();
         std::os::unix::fs::symlink("missing/../../outside", root.join("dangling_outside")).unwrap();
+        std::os::unix::fs::symlink("missing_file", root.join("sub/a")).unwrap();
+        std::os::unix::fs::symlink("..", root.join("sub/to_root")).unwrap();
+        std::os::unix::fs::symlink(
+            "missing/../to_root/../../etc/passwd",
+            root.join("sub/missing_escape"),
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(
+            "missing/sub/../../to_root/../../etc/passwd",
+            root.join("sub/nested_missing_escape"),
+        )
+        .unwrap();
         std::os::unix::fs::symlink("/etc/passwd", root.join("absolute_outside")).unwrap();
 
         let archived = write_archive(root, Vec::new()).unwrap();
         let entries = read_archive(&archived);
-        for skipped in ["escape_chain", "dangling_outside", "absolute_outside"] {
+        for skipped in [
+            "escape_chain",
+            "dangling_outside",
+            "sub/missing_escape",
+            "sub/nested_missing_escape",
+            "absolute_outside",
+        ] {
             assert!(
                 !entries.iter().any(|entry| entry.path == skipped),
                 "{skipped} was archived"
@@ -2329,12 +2385,23 @@ mod tests {
             entry(&entries, "dangling_inside").link.as_deref(),
             Some("missing/../keep.txt")
         );
+        assert_eq!(
+            entry(&entries, "sub/a").link.as_deref(),
+            Some("missing_file")
+        );
+        assert_eq!(entry(&entries, "sub/to_root").link.as_deref(), Some(".."));
 
         // The packer's output passes the strict restore check.
         let target = tempfile::tempdir().unwrap();
         let expected = hex_digest(&Sha256::digest(&archived));
         restore_from_reader(archived.as_slice(), target.path(), &expected).unwrap();
         assert!(!target.path().join("escape_chain").exists());
+        assert!(!target.path().join("sub/missing_escape").exists());
+        assert!(!target.path().join("sub/nested_missing_escape").exists());
+        assert_eq!(
+            std::fs::read_link(target.path().join("sub/a")).unwrap(),
+            PathBuf::from("missing_file")
+        );
         assert_eq!(
             std::fs::read(target.path().join("node_modules/pkg/bin.js")).unwrap(),
             b"bin"
@@ -2393,6 +2460,12 @@ mod tests {
                 Some(b"missing/file.txt"),
                 b"",
             ),
+            (
+                b"dangling_target",
+                EntryType::Symlink,
+                Some(b"missing_file"),
+                b"",
+            ),
         ]);
         let root = tempfile::tempdir().unwrap();
         let expected = hex_digest(&Sha256::digest(&archive));
@@ -2418,6 +2491,10 @@ mod tests {
             PathBuf::from("missing/../keep.txt")
         );
         assert_eq!(
+            std::fs::read_link(root.path().join("dangling_target")).unwrap(),
+            PathBuf::from("missing_file")
+        );
+        assert_eq!(
             std::fs::canonicalize(root.path().join("node_modules/.bin/x")).unwrap(),
             std::fs::canonicalize(root.path().join("node_modules/pkg/bin.js")).unwrap()
         );
@@ -2432,53 +2509,38 @@ mod tests {
     }
 
     #[test]
-    fn unpack_checks_absolute_symlink_targets_against_the_root() {
-        let root_dir = tempfile::tempdir().unwrap();
-        let root = std::fs::canonicalize(root_dir.path()).unwrap();
-        let inside = root.join("keep.txt");
-        let archive = raw_archive(&[
-            (b"keep.txt", EntryType::Regular, None, b"keep"),
-            (
-                b"abs_inside",
-                EntryType::Symlink,
-                Some(inside.as_os_str().as_bytes()),
-                b"",
-            ),
-        ]);
-        let expected = hex_digest(&Sha256::digest(&archive));
-        restore_from_reader(archive.as_slice(), &root, &expected).unwrap();
-        assert_eq!(std::fs::read_link(root.join("abs_inside")).unwrap(), inside);
-        assert_eq!(
-            std::fs::canonicalize(root.join("abs_inside")).unwrap(),
-            std::fs::canonicalize(root.join("keep.txt")).unwrap()
-        );
-
-        let sibling = PathBuf::from(format!("{}2", root.display())).join("keep.txt");
-        let parent_escape = root.parent().unwrap().join("escape.txt");
-        for target in [
-            PathBuf::from("/etc/passwd"),
-            PathBuf::from("/workspace2/keep.txt"),
-            sibling,
-            parent_escape,
-        ] {
+    fn unpack_rejects_all_absolute_symlink_targets() {
+        let cases: [fn(&Path) -> PathBuf; 6] = [
+            |root| root.join("keep.txt"),
+            |_root| PathBuf::from("/proc/self/cwd"),
+            |_root| PathBuf::from("/etc/../workspace/a"),
+            |_root| PathBuf::from("/etc/passwd"),
+            |_root| PathBuf::from("/workspace2/keep.txt"),
+            |root| {
+                let name = root.file_name().unwrap().to_string_lossy();
+                root.with_file_name(format!("{name}2")).join("keep.txt")
+            },
+        ];
+        for make_target in cases {
+            let fresh = tempfile::tempdir().unwrap();
+            let root = std::fs::canonicalize(fresh.path()).unwrap();
+            let target = make_target(&root);
             let archive = raw_archive(&[
                 (b"keep.txt", EntryType::Regular, None, b"keep"),
                 (
-                    b"abs_outside",
+                    b"abs_link",
                     EntryType::Symlink,
                     Some(target.as_os_str().as_bytes()),
                     b"",
                 ),
             ]);
-            let fresh = tempfile::tempdir().unwrap();
-            let fresh_root = std::fs::canonicalize(fresh.path()).unwrap();
             let expected = hex_digest(&Sha256::digest(&archive));
             assert!(
-                restore_from_reader(archive.as_slice(), &fresh_root, &expected).is_err(),
+                restore_from_reader(archive.as_slice(), &root, &expected).is_err(),
                 "{target:?} was accepted"
             );
             assert!(
-                std::fs::read_dir(&fresh_root).unwrap().next().is_none(),
+                std::fs::read_dir(&root).unwrap().next().is_none(),
                 "{target:?} left files behind"
             );
         }

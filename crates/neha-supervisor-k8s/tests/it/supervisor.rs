@@ -101,6 +101,17 @@ impl TestApp {
         Self::from_config(config, REQUEST_BUDGET, 64)
     }
 
+    fn with_egress_proxy(proxy: &str, no_proxy: &[&str]) -> Self {
+        let config = Config::new("neha-workers", TOKEN)
+            .with_worker_image("worker:test")
+            .with_runtime_class("kata")
+            .with_space_url("http://neha-gateway.neha-system.svc.cluster.local")
+            .with_public_host("neha.test")
+            .with_worker_egress_proxy(proxy)
+            .with_worker_no_proxy(no_proxy.iter().copied());
+        Self::from_config(config, REQUEST_BUDGET, 64)
+    }
+
     fn from_config(config: Config, budget: Duration, capacity: usize) -> Self {
         Self::from_config_and_clock(config, budget, capacity, None)
     }
@@ -1282,6 +1293,117 @@ async fn worker_pod_forwards_the_orphan_disconnect_window_only_when_configured()
         .find(|entry| entry["name"] == "NEHA_WORKER_ORPHAN_DISCONNECT_SECONDS")
         .unwrap_or_else(|| panic!("the configured orphan window is missing: {env:?}"));
     assert_eq!(forwarded["value"], json!("900"));
+}
+
+#[tokio::test]
+async fn worker_pods_receive_the_egress_proxy_and_transfer_jobs_do_not() {
+    let proxy = "http://proxy.internal:3128/";
+    let app = TestApp::with_egress_proxy(proxy, &["corp.internal", "localhost"]);
+    app.call(
+        "POST",
+        "/v1/workers",
+        Some(worker_body(COMPUTER, None)),
+        Some(1),
+        true,
+    )
+    .await;
+    assert_eq!(
+        app.call("POST", &worker_uri(COMPUTER, "start"), None, Some(2), true)
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    let pod = app.mock.get("pods", &pod_name(COMPUTER)).unwrap();
+    let environment = pod["spec"]["containers"][0]["env"]
+        .as_array()
+        .expect("Worker environment");
+    let value = |name: &str| {
+        environment
+            .iter()
+            .find(|variable| variable["name"] == json!(name))
+            .and_then(|variable| variable["value"].as_str())
+    };
+    for name in ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"] {
+        assert_eq!(value(name), Some(proxy), "{name}");
+    }
+    let expected_no_proxy =
+        "localhost,127.0.0.1,::1,neha-gateway.neha-system.svc.cluster.local,corp.internal";
+    assert_eq!(value("NO_PROXY"), Some(expected_no_proxy));
+    assert_eq!(value("no_proxy"), Some(expected_no_proxy));
+    let names: Vec<&str> = environment
+        .iter()
+        .map(|variable| variable["name"].as_str().expect("env name"))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "NEHA_WORKER_SPACE_URL",
+            "NEHA_SPACE_URL",
+            "NEHA_WORKER_HOST",
+            "NEHA_PUBLIC_HOST",
+            "NEHA_WORKER_COMPUTER",
+            "NEHA_WORKER_TOKEN",
+            "NEHA_WORKER_WORKSPACE",
+            "HTTP_PROXY",
+            "HTTPS_PROXY",
+            "http_proxy",
+            "https_proxy",
+            "NO_PROXY",
+            "no_proxy",
+        ],
+        "only the Worker contract and proxy variables are injected"
+    );
+
+    // Archive and restore Jobs never inherit the Worker proxy environment.
+    let archive_app = TestApp::with_egress_proxy(proxy, &["corp.internal"]);
+    archive_app
+        .call(
+            "POST",
+            "/v1/workers",
+            Some(worker_body(COMPUTER, None)),
+            Some(1),
+            true,
+        )
+        .await;
+    archive_app
+        .call(
+            "POST",
+            &worker_uri(COMPUTER, "archive"),
+            Some(archive_body(COMPUTER, 1)),
+            Some(2),
+            true,
+        )
+        .await;
+    let archive_job = archive_app
+        .mock
+        .get("jobs", &transfer_job_name("archive", COMPUTER, 1))
+        .unwrap();
+    assert_eq!(
+        archive_job["spec"]["template"]["spec"]["containers"][0]["env"],
+        json!([{ "name": "NEHA_XFER_DIR", "value": "/run/neha-xfer" }])
+    );
+
+    let restore_app = TestApp::with_egress_proxy(proxy, &["corp.internal"]);
+    restore_app
+        .call(
+            "POST",
+            &worker_uri(COMPUTER, "restore"),
+            Some(restore_body(COMPUTER, 1)),
+            Some(1),
+            true,
+        )
+        .await;
+    let restore_job = restore_app
+        .mock
+        .get("jobs", &transfer_job_name("restore", COMPUTER, 1))
+        .unwrap();
+    assert_eq!(
+        restore_job["spec"]["template"]["spec"]["containers"][0]["env"],
+        json!([
+            { "name": "NEHA_XFER_DIR", "value": "/run/neha-xfer" },
+            { "name": "NEHA_XFER_SHA256", "value": TRANSFER_SHA },
+        ])
+    );
 }
 
 #[tokio::test]
@@ -6265,6 +6387,265 @@ async fn start_reclaims_a_terminal_restore_job_and_releases_the_transfer_label()
 }
 
 #[tokio::test]
+async fn a_failed_restore_blocks_start_and_reset_and_keeps_the_failed_job() {
+    // A failed restore Job condition.
+    let failed_job = TestApp::new();
+    let restore_uri = worker_uri(COMPUTER, "restore");
+    assert_eq!(
+        failed_job
+            .call(
+                "POST",
+                &restore_uri,
+                Some(restore_body(COMPUTER, 1)),
+                Some(1),
+                true,
+            )
+            .await
+            .0,
+        StatusCode::ACCEPTED
+    );
+    let job_name = transfer_job_name("restore", COMPUTER, 1);
+    assert_eq!(
+        failed_job
+            .mock
+            .get("persistentvolumeclaims", &pvc_name(COMPUTER))
+            .unwrap()["metadata"]["annotations"]["neha.restore-state"],
+        json!("running")
+    );
+    failed_job.mock.update_status(
+        "jobs",
+        &job_name,
+        json!({ "active": 0, "conditions": [{ "type": "Failed", "status": "True" }] }),
+    );
+    assert_eq!(
+        failed_job
+            .call("POST", &worker_uri(COMPUTER, "start"), None, Some(2), true)
+            .await
+            .0,
+        StatusCode::CONFLICT,
+        "start must not mount a failed restore"
+    );
+    assert!(
+        failed_job.mock.get("jobs", &job_name).is_some(),
+        "start must keep the failed restore Job"
+    );
+    assert!(failed_job.mock.get("pods", &pod_name(COMPUTER)).is_none());
+    assert_eq!(
+        failed_job
+            .mock
+            .get("persistentvolumeclaims", &pvc_name(COMPUTER))
+            .unwrap()["metadata"]["annotations"]["neha.restore-state"],
+        json!("failed")
+    );
+    assert_eq!(
+        failed_job
+            .call("POST", &worker_uri(COMPUTER, "reset"), None, Some(3), true)
+            .await
+            .0,
+        StatusCode::CONFLICT,
+        "reset must not clear a failed restore in place"
+    );
+    assert!(failed_job.mock.get("jobs", &job_name).is_some());
+    assert!(failed_job.mock.get("pods", &pod_name(COMPUTER)).is_none());
+
+    // A restore Pod reporting an error while its Job is still active.
+    let failed_pod = TestApp::new();
+    let restore_uri = worker_uri(COMPUTER, "restore");
+    failed_pod
+        .call(
+            "POST",
+            &restore_uri,
+            Some(restore_body(COMPUTER, 1)),
+            Some(1),
+            true,
+        )
+        .await;
+    let job = failed_pod.mock.get("jobs", &job_name).unwrap();
+    seed_transfer_child(
+        &failed_pod.mock,
+        COMPUTER,
+        &job,
+        &format!("{job_name}-bad"),
+        "Succeeded",
+        0,
+        Some(r#"{"error":"sha256 mismatch"}"#),
+    );
+    assert_eq!(
+        failed_pod
+            .call("POST", &worker_uri(COMPUTER, "start"), None, Some(2), true)
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        failed_pod
+            .call("POST", &worker_uri(COMPUTER, "reset"), None, Some(3), true)
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+    assert!(failed_pod.mock.get("jobs", &job_name).is_some());
+    assert!(failed_pod.mock.get("pods", &pod_name(COMPUTER)).is_none());
+}
+
+#[tokio::test]
+async fn a_completed_restore_stays_complete_across_start_stop_and_repeated_restore() {
+    let app = TestApp::new();
+    let restore_uri = worker_uri(COMPUTER, "restore");
+    assert_eq!(
+        app.call(
+            "POST",
+            &restore_uri,
+            Some(restore_body(COMPUTER, 1)),
+            Some(1),
+            true,
+        )
+        .await
+        .0,
+        StatusCode::ACCEPTED
+    );
+    let job_name = transfer_job_name("restore", COMPUTER, 1);
+    app.mock.update_status(
+        "jobs",
+        &job_name,
+        json!({ "active": 0, "conditions": [{ "type": "Complete", "status": "True" }] }),
+    );
+    assert_eq!(
+        app.call("POST", &worker_uri(COMPUTER, "start"), None, Some(2), true)
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    assert!(
+        app.mock.get("jobs", &job_name).is_none(),
+        "the completed restore Job is reclaimed on start"
+    );
+    let pvc = app
+        .mock
+        .get("persistentvolumeclaims", &pvc_name(COMPUTER))
+        .unwrap();
+    assert_eq!(
+        pvc["metadata"]["annotations"]["neha.restore-state"],
+        json!("complete")
+    );
+    let pod = app.mock.get("pods", &pod_name(COMPUTER)).unwrap();
+    assert_eq!(
+        pod["spec"]["containers"][0]["image"],
+        json!("worker:restore")
+    );
+    let pod_uid = pod["metadata"]["uid"].clone();
+
+    assert_eq!(
+        app.call("POST", &worker_uri(COMPUTER, "stop"), None, Some(3), true)
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+    assert!(app.mock.get("pods", &pod_name(COMPUTER)).is_none());
+    assert_eq!(
+        app.call("POST", &worker_uri(COMPUTER, "start"), None, Some(4), true)
+            .await
+            .0,
+        StatusCode::NO_CONTENT,
+        "a stop and second start keep the completed restore"
+    );
+    let pod = app.mock.get("pods", &pod_name(COMPUTER)).unwrap();
+    assert_ne!(pod["metadata"]["uid"], pod_uid, "the Worker restarted");
+
+    // A same-generation restore retry after completion is idempotent and must
+    // not rebuild the Job, relabel the PVC, or touch the started Worker.
+    let pvc_uid = pvc["metadata"]["uid"].clone();
+    let pod_uid = pod["metadata"]["uid"].clone();
+    let (status, body) = app
+        .call(
+            "POST",
+            &restore_uri,
+            Some(restore_body(COMPUTER, 1)),
+            Some(5),
+            true,
+        )
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(body, json!({ "generation": 1 }));
+    assert!(
+        app.mock.get("jobs", &job_name).is_none(),
+        "a completed restore must not rerun its Job"
+    );
+    let pvc = app
+        .mock
+        .get("persistentvolumeclaims", &pvc_name(COMPUTER))
+        .unwrap();
+    assert_eq!(pvc["metadata"]["uid"], pvc_uid);
+    assert_eq!(
+        pvc["metadata"]["annotations"]["neha.restore-state"],
+        json!("complete")
+    );
+    assert!(
+        pvc["metadata"]["labels"].get("neha.transfer").is_none(),
+        "an idempotent restore must not restore the transfer index label"
+    );
+    assert_eq!(
+        app.mock.get("pods", &pod_name(COMPUTER)).unwrap()["metadata"]["uid"],
+        pod_uid,
+        "the running Worker is left alone"
+    );
+    let (_, body) = app.call("GET", &restore_uri, None, None, true).await;
+    assert_eq!(body, json!({ "state": "complete", "generation": 1 }));
+}
+
+#[tokio::test]
+async fn a_legacy_restored_pvc_without_restore_state_still_starts() {
+    let app = TestApp::new();
+    app.call(
+        "POST",
+        "/v1/workers",
+        Some(worker_body(COMPUTER, None)),
+        Some(1),
+        true,
+    )
+    .await;
+    app.mock.update_annotation(
+        "persistentvolumeclaims",
+        &pvc_name(COMPUTER),
+        "neha.restore-generation",
+        "1",
+    );
+    app.mock.update_annotation(
+        "persistentvolumeclaims",
+        &pvc_name(COMPUTER),
+        "neha.image",
+        "worker:restore",
+    );
+    assert!(
+        app.mock
+            .get("persistentvolumeclaims", &pvc_name(COMPUTER))
+            .unwrap()["metadata"]["annotations"]
+            .get("neha.restore-state")
+            .is_none()
+    );
+    assert_eq!(
+        app.call("POST", &worker_uri(COMPUTER, "start"), None, Some(2), true)
+            .await
+            .0,
+        StatusCode::NO_CONTENT,
+        "a pre-upgrade restored PVC with no Job, intent, or restore-state must start"
+    );
+    let pvc = app
+        .mock
+        .get("persistentvolumeclaims", &pvc_name(COMPUTER))
+        .unwrap();
+    assert_eq!(
+        pvc["metadata"]["annotations"]["neha.restore-state"],
+        json!("complete")
+    );
+    let pod = app.mock.get("pods", &pod_name(COMPUTER)).unwrap();
+    assert_eq!(
+        pod["spec"]["containers"][0]["image"],
+        json!("worker:restore")
+    );
+}
+
+#[tokio::test]
 async fn reconciliation_cleans_transfer_secrets_and_orphaned_transfer_resources() {
     let app = TestApp::new();
     app.call(
@@ -7666,6 +8047,23 @@ async fn retrying_a_restore_generation_repairs_a_missing_secret_and_job() {
             .get("jobs", &transfer_job_name("restore", COMPUTER, 1))
             .is_none()
     );
+    // A status read in the interrupted state reports failed without patching
+    // the PVC, so the same-generation retry can still repair the restore.
+    let patches_before = app.mock.patches().len();
+    let (_, body) = app.call("GET", &restore_uri, None, None, true).await;
+    assert_eq!(body, json!({ "state": "failed", "generation": 1 }));
+    assert_eq!(
+        app.mock.patches().len(),
+        patches_before,
+        "GET /restore must not patch the PVC"
+    );
+    assert_eq!(
+        app.mock
+            .get("persistentvolumeclaims", &pvc_name(COMPUTER))
+            .unwrap()["metadata"]["annotations"]["neha.restore-state"],
+        json!("running"),
+        "GET /restore must not poison the crash-repair state"
+    );
     let (status, body) = app
         .call(
             "POST",
@@ -7726,6 +8124,28 @@ async fn retrying_a_restore_generation_repairs_a_missing_secret_and_job() {
     assert!(
         app.mock
             .get("secrets", &transfer_secret_name(COMPUTER, 1))
+            .is_some()
+    );
+    let patches_before = app.mock.patches().len();
+    let (_, body) = app.call("GET", &restore_uri, None, None, true).await;
+    assert_eq!(body, json!({ "state": "failed", "generation": 1 }));
+    assert_eq!(
+        app.mock.patches().len(),
+        patches_before,
+        "GET /restore must not patch the PVC"
+    );
+    let pvc = app
+        .mock
+        .get("persistentvolumeclaims", &pvc_name(COMPUTER))
+        .unwrap();
+    assert_eq!(
+        pvc["metadata"]["annotations"]["neha.restore-state"],
+        json!("running"),
+        "the interrupted restore intent keeps the crash-repair path"
+    );
+    assert!(
+        pvc["metadata"]["annotations"]
+            .get("neha.restore-intent")
             .is_some()
     );
     let (status, body) = app

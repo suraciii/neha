@@ -1,10 +1,12 @@
 //! HTTP routing, authentication, and request validation.
-
-//! `/healthz` is public. Every other route requires the shared Bearer token and
-//! every mutating route requires `X-Neha-Epoch`; a missing or malformed epoch is
-//! a `400`, while an epoch older than durable state is a `409`. Reset status is
-//! read-only and therefore needs no epoch. Ports and Space addresses accept
-//! ASCII digits and letters only; Unicode decimal digits are rejected.
+//!
+//! `/healthz` and `/readyz` are public probes. Every other route first
+//! requires the shared Bearer token, including requests a Standby would
+//! forward to the Leader, and every mutating route requires `X-Neha-Epoch`; a
+//! missing or malformed epoch is a `400`, while an epoch older than durable
+//! state is a `409`. Reset status is read-only and therefore needs no epoch.
+//! Ports and Space addresses accept ASCII digits and letters only; Unicode
+//! decimal digits are rejected.
 
 use std::collections::{HashMap, HashSet};
 use std::future::{Future, IntoFuture};
@@ -391,8 +393,8 @@ pub fn router(state: Arc<AppState>) -> Router {
             "/v1/spaces/{space_id}/workers",
             delete(delete_space_workers),
         )
-        .layer(from_fn_with_state(Arc::clone(&state), authorize))
-        .layer(from_fn_with_state(Arc::clone(&state), route_to_leader));
+        .layer(from_fn_with_state(Arc::clone(&state), route_to_leader))
+        .layer(from_fn_with_state(Arc::clone(&state), authorize));
     Router::new()
         .route("/healthz", get(health))
         .route("/readyz", get(readiness))
@@ -420,6 +422,10 @@ async fn readiness(State(state): State<Arc<AppState>>) -> Response {
 /// API routes are served by the ready Leader; a Standby transparently forwards
 /// them with the anti-loop header, and returns a retryable 503 when no ready
 /// Leader exists or when the request already came from another Supervisor.
+/// Authorization is the outer layer, so an unauthenticated request is refused
+/// before a Standby buffers its body or forwards it. A Standby holds one
+/// `max_inflight` permit for the buffered body and the whole forward, while a
+/// Leader leaves that accounting to `spawn_operation`.
 async fn route_to_leader(
     State(state): State<Arc<AppState>>,
     request: Request,
@@ -433,6 +439,9 @@ async fn route_to_leader(
     if !leader.enabled() || leader.is_ready_leader() {
         return next.run(request).await;
     }
+    let Ok(_permit) = state.max_inflight.clone().try_acquire_owned() else {
+        return Error::NotLeader.into_response();
+    };
     if request.headers().contains_key(FORWARDED_HEADER) {
         return Error::NotLeader.into_response();
     }
@@ -1166,6 +1175,263 @@ fn query_error(error: axum::extract::rejection::QueryRejection) -> Error {
 mod tests {
     use super::*;
     use axum::http::HeaderValue;
+    use axum::http::Method;
+    use std::net::SocketAddr;
+    use std::sync::atomic::AtomicUsize;
+    use tower::ServiceExt as _;
+
+    use crate::config::Config;
+
+    const TOKEN: &str = "supervisor-secret";
+    const SPACE: &str = "01a22190-0000-7000-8000-000000000000";
+    const COMPUTER: &str = "01a22191-0000-7000-8000-000000000000";
+
+    fn config(leader_election: bool) -> Config {
+        let config = Config::new("neha-workers", TOKEN);
+        if leader_election {
+            config
+                .with_leader_election(
+                    "supervisor-a",
+                    "127.0.0.1:8787".parse().expect("a Pod address"),
+                )
+                .with_leader_timing(
+                    Duration::from_secs(15),
+                    Duration::from_millis(50),
+                    Duration::from_secs(1),
+                )
+                .with_leader_request_timeout(Duration::from_millis(250))
+        } else {
+            config
+        }
+    }
+
+    /// A kube client whose every request is answered with `404 NotFound`.
+    fn not_found_client() -> kube::Client {
+        let service =
+            tower::service_fn(|_request: axum::http::Request<kube::client::Body>| async {
+                let body = serde_json::json!({
+                    "apiVersion": "v1",
+                    "kind": "Status",
+                    "metadata": {},
+                    "status": "Failure",
+                    "message": "not found",
+                    "reason": "NotFound",
+                    "code": 404,
+                });
+                Ok::<_, std::convert::Infallible>(
+                    axum::http::Response::builder()
+                        .status(StatusCode::NOT_FOUND)
+                        .header("content-type", "application/json")
+                        .body(axum::body::Body::from(
+                            serde_json::to_vec(&body).expect("status JSON"),
+                        ))
+                        .expect("response builder"),
+                )
+            });
+        kube::Client::new(service, "neha-workers")
+    }
+
+    fn supervisor(leader_election: bool) -> Arc<Supervisor> {
+        Arc::new(Supervisor::new(not_found_client(), config(leader_election)))
+    }
+
+    fn app_state(supervisor: Arc<Supervisor>, max_inflight: usize) -> Arc<AppState> {
+        Arc::new(AppState::with_limits(
+            supervisor,
+            TOKEN,
+            Duration::from_secs(5),
+            max_inflight,
+        ))
+    }
+
+    #[derive(Clone)]
+    struct FakeLeaderState {
+        hits: Arc<AtomicUsize>,
+        reached: Arc<Notify>,
+        release: Arc<Notify>,
+        gated: bool,
+    }
+
+    struct FakeLeader {
+        addr: SocketAddr,
+        hits: Arc<AtomicUsize>,
+        reached: Arc<Notify>,
+        release: Arc<Notify>,
+        task: JoinHandle<()>,
+    }
+
+    async fn fake_leader_handler(State(state): State<FakeLeaderState>) -> Response {
+        state.hits.fetch_add(1, Ordering::SeqCst);
+        state.reached.notify_one();
+        if state.gated {
+            state.release.notified().await;
+        }
+        StatusCode::ACCEPTED.into_response()
+    }
+
+    async fn spawn_fake_leader(gated: bool) -> FakeLeader {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind the fake Leader");
+        let addr = listener.local_addr().expect("the fake Leader address");
+        let hits = Arc::new(AtomicUsize::new(0));
+        let reached = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let app = Router::new()
+            .fallback(fake_leader_handler)
+            .with_state(FakeLeaderState {
+                hits: Arc::clone(&hits),
+                reached: Arc::clone(&reached),
+                release: Arc::clone(&release),
+                gated,
+            });
+        let task = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        FakeLeader {
+            addr,
+            hits,
+            reached,
+            release,
+            task,
+        }
+    }
+
+    async fn send(
+        app: &Router,
+        method: Method,
+        uri: &str,
+        authorization: Option<&str>,
+        forwarded: bool,
+    ) -> Response {
+        let mut builder = axum::http::Request::builder().method(method).uri(uri);
+        if let Some(authorization) = authorization {
+            builder = builder.header("authorization", authorization);
+        }
+        if forwarded {
+            builder = builder.header(FORWARDED_HEADER, "1");
+        }
+        app.clone()
+            .oneshot(builder.body(axum::body::Body::empty()).expect("request"))
+            .await
+            .expect("router response")
+    }
+
+    fn reset_status_uri() -> String {
+        format!("/v1/workers/{COMPUTER}/reset?space_id={SPACE}")
+    }
+
+    #[tokio::test]
+    async fn unauthenticated_requests_never_reach_a_standby_forward() {
+        let leader = spawn_fake_leader(false).await;
+        let authorization = format!("Bearer {TOKEN}");
+        let wrong = format!("Bearer {TOKEN}-wrong");
+        let target = format!("leader@{}", leader.addr);
+        let path = reset_status_uri();
+        // (state, leader observed, draining, anti-loop header present)
+        let cases = [
+            ("with_leader", true, false, false),
+            ("without_leader", false, false, false),
+            ("draining", true, true, false),
+            ("forwarded", true, false, true),
+        ];
+        for (state, observed_leader, draining, forwarded) in cases {
+            let supervisor = supervisor(true);
+            if observed_leader {
+                supervisor.leader().test_set_standby_leader(&target);
+            }
+            if draining {
+                supervisor.begin_draining();
+            }
+            let app = router(app_state(supervisor, 8));
+            for authorization in [None, Some(wrong.as_str())] {
+                let response = send(&app, Method::GET, &path, authorization, forwarded).await;
+                assert_eq!(
+                    response.status(),
+                    StatusCode::UNAUTHORIZED,
+                    "{state} accepted an unauthenticated request"
+                );
+            }
+        }
+        // The valid token is accepted by the same router shape so the rejection
+        // above is authorization, not a broken request.
+        let supervisor = supervisor(true);
+        supervisor.leader().test_set_standby_leader(&target);
+        let app = router(app_state(supervisor, 8));
+        let response = send(&app, Method::GET, &path, Some(&authorization), false).await;
+        assert_eq!(response.status(), StatusCode::ACCEPTED);
+        tokio::task::yield_now().await;
+        assert_eq!(
+            leader.hits.load(Ordering::SeqCst),
+            1,
+            "only the authenticated request reached the Leader"
+        );
+        leader.task.abort();
+    }
+
+    #[tokio::test]
+    async fn a_leader_serves_with_max_inflight_one_without_self_locking() {
+        let supervisor = supervisor(true);
+        supervisor.leader().test_mark_ready_leader();
+        let app = router(app_state(supervisor, 1));
+        let authorization = format!("Bearer {TOKEN}");
+        let path = reset_status_uri();
+        for attempt in 0..2 {
+            let response = send(&app, Method::GET, &path, Some(&authorization), false).await;
+            assert_eq!(
+                response.status(),
+                StatusCode::NOT_FOUND,
+                "attempt {attempt}: the Leader must dispatch its own operation"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_standby_forward_at_capacity_returns_retryable_503() {
+        let leader = spawn_fake_leader(true).await;
+        let supervisor = supervisor(true);
+        supervisor
+            .leader()
+            .test_set_standby_leader(&format!("leader@{}", leader.addr));
+        let app = router(app_state(supervisor, 1));
+        let authorization = format!("Bearer {TOKEN}");
+        let path = reset_status_uri();
+        let first_app = app.clone();
+        let first_authorization = authorization.clone();
+        let first_path = path.clone();
+        let first = tokio::spawn(async move {
+            send(
+                &first_app,
+                Method::GET,
+                &first_path,
+                Some(&first_authorization),
+                false,
+            )
+            .await
+        });
+        tokio::time::timeout(Duration::from_secs(5), leader.reached.notified())
+            .await
+            .expect("the Standby forwarded the first request");
+        assert_eq!(leader.hits.load(Ordering::SeqCst), 1);
+        let refused = send(&app, Method::GET, &path, Some(&authorization), false).await;
+        assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            refused
+                .headers()
+                .get(axum::http::header::RETRY_AFTER)
+                .and_then(|value| value.to_str().ok()),
+            Some("1")
+        );
+        assert_eq!(
+            leader.hits.load(Ordering::SeqCst),
+            1,
+            "the refused forward must not reach the Leader"
+        );
+        leader.release.notify_one();
+        let first_response = first.await.expect("the first request joins");
+        assert_eq!(first_response.status(), StatusCode::ACCEPTED);
+        leader.task.abort();
+    }
 
     #[test]
     fn end_to_end_headers_preserve_multi_values_and_drop_connection_named_fields() {

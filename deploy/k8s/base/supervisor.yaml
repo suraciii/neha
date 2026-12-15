@@ -72,6 +72,23 @@ spec:
               value: 2Gi
             - name: NEHA_WORKER_EPHEMERAL_STORAGE_LIMIT
               value: 1Gi
+            # Option A Worker egress proxy. Both settings are empty by default,
+            # so regular Worker Pods keep the image's direct egress until an
+            # operator sets NEHA_WORKER_EGRESS_PROXY here. The Supervisor then
+            # injects HTTP_PROXY, HTTPS_PROXY, http_proxy, https_proxy,
+            # NO_PROXY, and no_proxy into regular Worker Pods only (shell,
+            # managed processes, and Chromium); Transfer Jobs never receive
+            # them. The URL must be http:// or https:// with a valid host and
+            # optional port, and must not contain userinfo (no plaintext
+            # credentials in the Pod spec), a query, a fragment, or a non-root
+            # path. NEHA_WORKER_NO_PROXY is a comma-separated bypass list;
+            # NO_PROXY also includes localhost, 127.0.0.1, ::1, and the Gateway
+            # host. Option B (transparent L3 NAT or CNI egress gateway) does
+            # not use these settings or the TCP 3128 policy.
+            - name: NEHA_WORKER_EGRESS_PROXY
+              value: ""
+            - name: NEHA_WORKER_NO_PROXY
+              value: ""
             - name: NEHA_WORKER_ORPHAN_DISCONNECT_SECONDS
               value: "1800"
             - name: NEHA_SPACE_URL

@@ -213,14 +213,18 @@ they stay deployment configuration and never become Worker input.
 
 The Supervisor refuses to start when a value is not a positive Kubernetes
 quantity, when a request exceeds its own limit, or when a value is outside the
-exactly comparable range (at most 15 significant decimal digits and at most
-`2^53` base units: CPU cores, bytes, or ephemeral bytes). A missing variable
-keeps the default, so a deployment that sets none still starts. What it sees
-differ from the previous release: Worker Pods now carry explicit requests and
-limits, cleanup Jobs a light quota, and `neha-workers` a LimitRange; each new
-Worker PVC defaults to `5Gi` instead of `10Gi`. The Supervisor never resizes an
-existing PVC. The production StorageClass must allow volume expansion
-(`allowVolumeExpansion: true`) to grow a workspace later.
+shared exact range. The Supervisor compares every quantity as an exact integer
+count of nanounits (`10^-9` base units): decimal and binary suffixes are exact
+shifts (no float rounding), a non-zero value finer than `10^-9` base units is
+rejected, and the value may not exceed `i64::MAX` base units expressed in
+`10^-9` steps, so `1Ei` is valid while `8Ei` is rejected (CPU cores, bytes, or
+ephemeral bytes). A missing variable keeps the default, so a deployment that
+sets none still starts. What it sees differ from the previous release: Worker
+Pods now carry explicit requests and limits, cleanup Jobs a light quota, and
+`neha-workers` a LimitRange; each new Worker PVC defaults to `5Gi` instead of
+`10Gi`. The Supervisor never resizes an existing PVC. The production
+StorageClass must allow volume expansion (`allowVolumeExpansion: true`) to grow
+a workspace later.
 
 Every managed Pod writes all three resources as explicit requests and limits,
 so the namespace LimitRange defaults never fill one:
@@ -312,9 +316,14 @@ migration.
 
 The default Cluster overlay gives Workers public IPv4 and IPv6 egress plus DNS
 and the Gateway. A public SaaS that must stop abuse from Worker network traffic
-can compose the optional
+has two supported designs; only Option A uses the
 [`saas-egress-proxy`](../deploy/k8s/overlays/cluster/saas-egress-proxy/)
-component instead:
+component and its TCP 3128 policy.
+
+### Option A: explicit HTTP/HTTPS proxy
+
+Compose the optional component to replace the public egress policies with one
+operator-provided Egress Proxy:
 
 ```yaml
 apiVersion: kustomize.config.k8s.io/v1beta1
@@ -328,26 +337,56 @@ components:
 The component deletes `allow-public-ipv4` and `allow-public-ipv6` and adds
 `allow-egress-proxy`, leaving Workers with DNS (TCP/UDP 53), the Gateway (TCP
 7337), and one Egress Proxy on TCP 3128. The proxy is operator-provided; the
-component ships only the NetworkPolicy. Reverting is removing the `components:`
-entry and re-applying the Cluster overlay.
+component ships only the NetworkPolicy. Set `NEHA_WORKER_EGRESS_PROXY` on the
+`neha-supervisor` Deployment to the proxy's `http://` or `https://` URL, for
+example `http://neha-egress.neha-egress.svc.cluster.local:3128`, and optionally
+set `NEHA_WORKER_NO_PROXY` to a comma-separated bypass list. Both settings ship
+with an empty default, which leaves Worker proxy injection off. The Supervisor
+injects `HTTP_PROXY`, `HTTPS_PROXY`, `http_proxy`, `https_proxy`, `NO_PROXY`,
+and `no_proxy` into regular Worker Pods and nowhere else: the shell, managed
+processes, and Chromium in the Worker container use the proxy, while
+`neha-archive-*` and `neha-restore-*` Transfer Jobs never receive the proxy
+environment and keep their direct TCP 443 object-store path. Reverting is
+removing the `components:` entry, clearing `NEHA_WORKER_EGRESS_PROXY`, and
+re-applying the Cluster overlay; the public egress policies come back.
 
-A NetworkPolicy sees addresses and ports, never SMTP or HTTP, so the Egress
-Proxy or NAT Gateway enforces the anti-abuse policy: block SMTP submission
-ports TCP 25, 465, and 587; apply per-tenant connection-count and bandwidth
-limits; give hosted Workers egress IPs distinct from the business main site;
+The Supervisor validates the proxy URL: it must be an `http://` or `https://`
+URL with a valid host and optional port. Userinfo (`user:pass@host`) is
+forbidden so credentials are never stored in plaintext in the Pod spec, as are
+a query, a fragment, and a non-root path. `NEHA_WORKER_NO_PROXY` is a
+comma-separated bypass list without whitespace or control characters; empty
+items are ignored. The injected `NO_PROXY`/`no_proxy` always includes
+`localhost`, `127.0.0.1`, `::1`, and the Gateway host, plus the
+`NEHA_WORKER_NO_PROXY` entries.
+
+A NetworkPolicy sees addresses and ports, never SMTP or HTTP, so in Option A
+the Egress Proxy enforces the anti-abuse policy: block SMTP submission ports
+TCP 25, 465, and 587; apply per-tenant connection-count and bandwidth limits;
+give hosted Workers egress IP addresses distinct from the business main site;
 and log each connection with the `neha.computer` Pod label.
 
-The Worker egress allowlist is fixed: DNS 53, Gateway TCP 7337, and the Egress
-Proxy on TCP 3128. `deploy/k8s/tests/audit.py` validates every Worker egress
-rule fail-closed: an empty or omitted destination or port list, a wildcard
-selector, a non-TCP protocol (except DNS), a port range or `endPort`, any other
-port, or any other destination rejects the render. An `ipBlock` peer is
-accepted only as the Egress Proxy hop on TCP 3128 and must name a specific
-network; catch-all ranges fail. For a NAT Gateway or proxy VM instead of a Pod
-proxy, replace the peer in `worker-egress-proxy-policy.yaml` with the gateway's
-specific `ipBlock` and keep TCP 3128; every other `ipBlock` egress is rejected.
-The audit also fails closed on `neha-system` ingress rules, so the Gateway and
-Space allowances (including `allow-workers`) cannot be widened.
+### Option B: transparent L3 NAT or CNI egress gateway
+
+Option B (transparent L3 NAT or CNI egress gateway) does not enable the TCP
+3128 policy and does not use the `saas-egress-proxy` component. Do not set
+`NEHA_WORKER_EGRESS_PROXY` for this design. Keep the default Cluster overlay's
+public egress allowances (or your CNI's equivalent) and enforce the anti-abuse
+policy below the Worker Pod, in the CNI or NAT layer: block SMTP submission
+ports TCP 25, 465, and 587, apply per-tenant connection-count and bandwidth
+limits, bind egress IP addresses distinct from the business main site, and log
+the `neha.computer` Pod label. A proxy VM or load balancer can be named with
+its specific `ipBlock` on TCP 3128 in `worker-egress-proxy-policy.yaml` only
+for Option A; do not point that peer at a transparent NAT gateway.
+
+The Worker egress allowlist in the component is fixed for Option A: DNS 53,
+Gateway TCP 7337, and the Egress Proxy on TCP 3128. `deploy/k8s/tests/audit.py`
+validates every Worker egress rule fail-closed: an empty or omitted destination
+or port list, a wildcard selector, a non-TCP protocol (except DNS), a port
+range or `endPort`, any other port, or any other destination rejects the
+render. An `ipBlock` peer is accepted only as the Egress Proxy hop on TCP 3128
+and must name a specific network; catch-all ranges fail. The audit also fails
+closed on `neha-system` ingress rules, so the Gateway and Space allowances
+(including `allow-workers`) cannot be widened.
 
 Both `neha-workers` and `neha-system` must keep a `default-deny` NetworkPolicy
 that selects every Pod (`podSelector: {}`), lists both `Ingress` and `Egress`
@@ -437,8 +476,10 @@ separately:
 
 - Regular Workers (`neha.worker=1` with `neha.role` not `transfer`) keep DNS,
   the Gateway or Space on TCP 7337, and public egress. Under the optional
-  [egress hardening](#saas-egress-hardening-optional), the Egress Proxy on
-  TCP 3128 replaces direct public egress.
+  [egress hardening](#saas-egress-hardening-optional) component (Option A,
+  explicit HTTP/HTTPS proxy), the Egress Proxy on TCP 3128 replaces direct
+  public egress; Option B keeps the public egress allowances and enforces the
+  anti-abuse policy in the CNI or NAT layer.
 - Transfer Jobs (`neha.worker=1` with `neha.role=transfer`) get DNS and TCP 443
   only. The base `allow-transfer-https-ipv4` and `allow-transfer-https-ipv6`
   policies exclude private, CGNAT, link-local, metadata, loopback, unspecified,

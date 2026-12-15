@@ -622,7 +622,30 @@ impl ComputerLink {
         working_dir_fallback: bool,
         access: &neha_computer::channel::AccessFrame,
     ) -> Answer {
-        self.request(
+        match self
+            .read_attempt(id, bot, path, working_dir, working_dir_fallback, access)
+            .await
+        {
+            RequestAttempt::Answered(answer) => answer,
+            RequestAttempt::NotSentClosed => Answer::Gone(OFFLINE.to_owned()),
+        }
+    }
+
+    /// Reads a File's bytes, reporting whether the frame left before the
+    /// channel closed.
+    ///
+    /// A frame that never entered the queue ran nothing, so a caller holding
+    /// a binder may bind a replacement channel and ask once more.
+    pub(crate) async fn read_attempt(
+        &self,
+        id: u64,
+        bot: Id,
+        path: &str,
+        working_dir: Option<&str>,
+        working_dir_fallback: bool,
+        access: &neha_computer::channel::AccessFrame,
+    ) -> RequestAttempt {
+        self.request_authorized(
             id,
             HostFrame::Read {
                 id,
@@ -632,6 +655,7 @@ impl ComputerLink {
                 working_dir_fallback,
                 access: access.clone(),
             },
+            || None,
         )
         .await
     }
@@ -651,7 +675,41 @@ impl ComputerLink {
         working_dir_fallback: bool,
         access: &neha_computer::channel::AccessFrame,
     ) -> Answer {
-        self.request(
+        match self
+            .write_attempt(
+                id,
+                bot,
+                path,
+                &bytes,
+                working_dir,
+                working_dir_fallback,
+                access,
+            )
+            .await
+        {
+            RequestAttempt::Answered(answer) => answer,
+            RequestAttempt::NotSentClosed => Answer::Gone(OFFLINE.to_owned()),
+        }
+    }
+
+    /// Writes a File's bytes, reporting whether the frame left before the
+    /// channel closed.
+    ///
+    /// The bytes are borrowed, so a caller that rebinds after
+    /// [`RequestAttempt::NotSentClosed`] sends the same content again without
+    /// consuming it.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn write_attempt(
+        &self,
+        id: u64,
+        bot: Id,
+        path: &str,
+        bytes: &[u8],
+        working_dir: Option<&str>,
+        working_dir_fallback: bool,
+        access: &neha_computer::channel::AccessFrame,
+    ) -> RequestAttempt {
+        self.request_authorized(
             id,
             HostFrame::Write {
                 id,
@@ -662,6 +720,7 @@ impl ComputerLink {
                 working_dir_fallback,
                 access: access.clone(),
             },
+            || None,
         )
         .await
     }

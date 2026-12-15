@@ -75,9 +75,10 @@ use crate::error::Error;
 use crate::leader::{LeaderRuntime, LeaderTasks};
 use crate::transfer::{
     self, ARCHIVE_INTENT_ANNOTATION, ARCHIVE_JOB_PREFIX, ArchiveRequest, ArchiveStatusResponse,
-    RESTORE_INTENT_ANNOTATION, RESTORE_JOB_PREFIX, RestoreRequest, RestoreStatusResponse,
-    TRANSFER_LABEL, TRANSFER_ROLE, TransferKind, TransferState, WORKER_BINARY, WORKER_ROLE,
-    XFER_DIR_ENV, XFER_HEADERS_KEY, XFER_MOUNT_PATH, XFER_SHA256_ENV, XFER_URL_KEY,
+    RESTORE_INTENT_ANNOTATION, RESTORE_JOB_PREFIX, RESTORE_STATE_ANNOTATION, RestoreRequest,
+    RestoreStatusResponse, TRANSFER_LABEL, TRANSFER_ROLE, TransferKind, TransferState,
+    WORKER_BINARY, WORKER_ROLE, XFER_DIR_ENV, XFER_HEADERS_KEY, XFER_MOUNT_PATH, XFER_SHA256_ENV,
+    XFER_URL_KEY,
 };
 
 const EPOCH_ANNOTATION: &str = "neha.epoch";
@@ -580,6 +581,22 @@ impl Supervisor {
             }
             ResetState::None | ResetState::Complete => {}
         }
+        let (restore_state, pvc) = self
+            .reconcile_restore_state(computer, actual_space.as_deref(), &pvc)
+            .await?;
+        match restore_state {
+            TransferState::Running => {
+                return Err(Error::Conflict(
+                    "a restore Job has not completed for this Worker".to_owned(),
+                ));
+            }
+            TransferState::Failed => {
+                return Err(Error::Conflict(
+                    "the last restore failed; delete and restore again".to_owned(),
+                ));
+            }
+            TransferState::Complete | TransferState::None => {}
+        }
         let reset_jobs = self.jobs_using_pvc(computer).await?;
         if reset_jobs
             .iter()
@@ -615,12 +632,16 @@ impl Supervisor {
             .await?;
         }
         let reset_jobs = self.jobs_using_pvc(computer).await?;
-        if reset_jobs.iter().any(|job| {
-            !is_owned_worker_job(job, computer, actual_space.as_deref()) || job_is_active(job)
-        }) {
+        if reset_jobs
+            .iter()
+            .any(|job| !is_owned_worker_job(job, computer, actual_space.as_deref()))
+        {
             return Err(Error::Conflict(
-                "a reset Job still occupies this Worker".to_owned(),
+                "an unowned Job occupies this Worker's Workspace".to_owned(),
             ));
+        }
+        if let Some(error) = active_job_conflict(&reset_jobs) {
+            return Err(error);
         }
         let initial_terminal_job_uids = terminal_job_uids(&reset_jobs);
         if self
@@ -865,6 +886,22 @@ impl Supervisor {
                 job.as_ref(),
             )
             .await?;
+        let (restore_state, pvc) = self
+            .reconcile_restore_state(computer, actual_space.as_deref(), &pvc)
+            .await?;
+        match restore_state {
+            TransferState::Running => {
+                return Err(Error::Conflict(
+                    "a restore Job has not completed for this Worker".to_owned(),
+                ));
+            }
+            TransferState::Failed => {
+                return Err(Error::Conflict(
+                    "the last restore failed; delete and restore again".to_owned(),
+                ));
+            }
+            TransferState::Complete | TransferState::None => {}
+        }
         let reset_jobs = self.jobs_using_pvc(computer).await?;
         if reset_jobs
             .iter()
@@ -884,10 +921,8 @@ impl Supervisor {
                 "a Pod still exists or is terminating".to_owned(),
             ));
         }
-        if reset_jobs.iter().any(job_is_active) {
-            return Err(Error::Conflict(
-                "a reset Job still occupies this Worker".to_owned(),
-            ));
+        if let Some(error) = active_job_conflict(&reset_jobs) {
+            return Err(error);
         }
         let recorded = pvc_reset_state(&pvc)?;
         let current_job = self
@@ -909,12 +944,16 @@ impl Supervisor {
             .await?;
         }
         let reset_jobs = self.jobs_using_pvc(computer).await?;
-        if reset_jobs.iter().any(|job| {
-            !is_owned_worker_job(job, computer, actual_space.as_deref()) || job_is_active(job)
-        }) {
+        if reset_jobs
+            .iter()
+            .any(|job| !is_owned_worker_job(job, computer, actual_space.as_deref()))
+        {
             return Err(Error::Conflict(
-                "a reset Job still occupies this Worker".to_owned(),
+                "an unowned Job occupies this Worker's Workspace".to_owned(),
             ));
+        }
+        if let Some(error) = active_job_conflict(&reset_jobs) {
+            return Err(error);
         }
         let terminal_job_uids = terminal_job_uids(&reset_jobs);
         if !self
@@ -1142,15 +1181,8 @@ impl Supervisor {
                 "an unowned Job occupies this Worker's Workspace".to_owned(),
             ));
         }
-        if jobs.iter().any(job_is_active) {
-            let transfer_active = jobs.iter().any(|job| {
-                job_is_active(job) && managed_role(job.meta()).ok() == Some(ManagedRole::Transfer)
-            });
-            return Err(Error::Conflict(if transfer_active {
-                "a transfer Job is already running for this Worker".to_owned()
-            } else {
-                "a reset Job still occupies this Worker".to_owned()
-            }));
+        if let Some(error) = active_job_conflict(&jobs) {
+            return Err(error);
         }
         let initial_terminal_job_uids = terminal_job_uids(&jobs);
         if !self
@@ -1392,7 +1424,6 @@ impl Supervisor {
                     "the restore generation changed during the request".to_owned(),
                 ));
             }
-            let pvc = self.ensure_pvc_transfer_label(computer, &pvc).await?;
             let actual_space = pvc_space(&pvc);
             if let Some(job) = self
                 .current_transfer_job(
@@ -1403,6 +1434,8 @@ impl Supervisor {
                 )
                 .await?
             {
+                let pvc = self.ensure_pvc_transfer_label(computer, &pvc).await?;
+                let actual_space = pvc_space(&pvc);
                 if job_is_failed(&job) || job_is_complete(&job) {
                     self.reconcile_delete_transfer_secret(
                         computer,
@@ -1456,6 +1489,28 @@ impl Supervisor {
                 }
                 return Ok(generation);
             }
+            // A same-generation retry without its Job must honor the durable
+            // restore state: a completed restore never re-runs its Job over a
+            // live Worker's new writes, and a failed restore needs an explicit
+            // delete before another attempt. Running (interrupted) restores
+            // and a legacy PVC carrying a restore intent keep the crash-repair
+            // path; a legacy PVC without either was already restored.
+            match (
+                pvc_restore_state(&pvc)?,
+                pvc_has_intent(&pvc, TransferKind::Restore),
+            ) {
+                (Some(TransferState::Complete), _) | (None | Some(TransferState::None), false) => {
+                    return Ok(generation);
+                }
+                (Some(TransferState::Failed), _) => {
+                    return Err(Error::Conflict(
+                        "the last restore failed; delete and restore again".to_owned(),
+                    ));
+                }
+                (Some(TransferState::Running), _) | (None | Some(TransferState::None), true) => {}
+            }
+            let pvc = self.ensure_pvc_transfer_label(computer, &pvc).await?;
+            let actual_space = pvc_space(&pvc);
             if let Some(pod) = self
                 .pods
                 .get_opt(&pod_name(computer))
@@ -1619,23 +1674,23 @@ impl Supervisor {
                 TransferKind::Restore,
             )
             .await?;
-        let (state, terminal) = match &job {
-            None => (
-                TransferState::Failed,
-                !pvc_has_intent(&pvc, TransferKind::Restore),
-            ),
-            Some(job) => {
-                let pod = self.transfer_pod(job, computer).await?;
-                let pod_failed = pod.as_ref().is_some_and(transfer::restore_pod_failed);
-                let state = if job_is_failed(job) || pod_failed {
-                    TransferState::Failed
-                } else if job_is_complete(job) {
-                    TransferState::Complete
-                } else {
-                    TransferState::Running
-                };
-                (state, job_is_failed(job) || job_is_complete(job))
-            }
+        let pod_failed = match &job {
+            Some(job) => self
+                .transfer_pod(job, computer)
+                .await?
+                .as_ref()
+                .is_some_and(transfer::restore_pod_failed),
+            None => false,
+        };
+        let state = observed_restore_state(
+            pvc_restore_state(&pvc)?,
+            job.as_ref(),
+            pod_failed,
+            pvc_has_intent(&pvc, TransferKind::Restore),
+        );
+        let terminal = match &job {
+            None => !pvc_has_intent(&pvc, TransferKind::Restore),
+            Some(job) => job_is_failed(job) || job_is_complete(job),
         };
         if terminal
             && let Err(error) = self
@@ -3508,6 +3563,48 @@ impl Supervisor {
         Ok((observed, pvc, interrupted))
     }
 
+    /// Observes one Worker's restore state and persists a changed value.
+    ///
+    /// Only live write paths call this, so the read-only restore status
+    /// endpoint never patches the PVC. A Worker with no recorded restore
+    /// generation is complete. The caller receives the reconciled state
+    /// together with the latest PVC.
+    async fn reconcile_restore_state(
+        &self,
+        computer: &str,
+        space_id: Option<&str>,
+        pvc: &PersistentVolumeClaim,
+    ) -> Result<(TransferState, PersistentVolumeClaim), Error> {
+        if pvc_transfer_generation(pvc, TransferKind::Restore)? == 0 {
+            return Ok((TransferState::Complete, pvc.clone()));
+        }
+        let recorded = pvc_restore_state(pvc)?;
+        let job = self
+            .current_transfer_job(computer, space_id, pvc, TransferKind::Restore)
+            .await?;
+        let pod_failed = match &job {
+            Some(job) => self
+                .transfer_pod(job, computer)
+                .await?
+                .as_ref()
+                .is_some_and(transfer::restore_pod_failed),
+            None => false,
+        };
+        let observed = observed_restore_state(
+            recorded,
+            job.as_ref(),
+            pod_failed,
+            pvc_has_intent(pvc, TransferKind::Restore),
+        );
+        let pvc = if recorded == Some(observed) {
+            pvc.clone()
+        } else {
+            self.update_pvc_restore_state(computer, pvc, observed)
+                .await?
+        };
+        Ok((observed, pvc))
+    }
+
     async fn persist_reset_before_freeze(
         &self,
         computer: &str,
@@ -4045,6 +4142,55 @@ impl Supervisor {
                     "namespace": self.config.namespace(),
                     "resourceVersion": resource_version,
                     "annotations": annotations,
+                }
+            });
+            self.assert_live()?;
+            match self
+                .pvcs
+                .patch(
+                    &pvc_name(computer),
+                    &PatchParams::default(),
+                    &Patch::Merge(&patch),
+                )
+                .await
+            {
+                Ok(pvc) => return Ok(pvc),
+                Err(error) if is_conflict(&error) => continue,
+                Err(error) => return Err(backend_error(error)),
+            }
+        }
+        Err(epoch_did_not_converge())
+    }
+
+    /// Writes one restore state annotation with a generation CAS.
+    async fn update_pvc_restore_state(
+        &self,
+        computer: &str,
+        expected: &PersistentVolumeClaim,
+        state: TransferState,
+    ) -> Result<PersistentVolumeClaim, Error> {
+        let expected_space = pvc_space(expected);
+        for _ in 0..EPOCH_ATTEMPTS {
+            let current = self
+                .pvcs
+                .get(&pvc_name(computer))
+                .await
+                .map_err(backend_error)?;
+            validate_pvc_owner(&current, computer, expected_space.as_deref())?;
+            ensure_same_uid(&current, expected)?;
+            ensure_pvc_generations_unchanged(&current, expected)?;
+            if pvc_restore_state(&current)? == Some(state) {
+                return Ok(current);
+            }
+            let resource_version = resource_version(current.meta())?;
+            let patch = json!({
+                "apiVersion": "v1",
+                "kind": "PersistentVolumeClaim",
+                "metadata": {
+                    "name": pvc_name(computer),
+                    "namespace": self.config.namespace(),
+                    "resourceVersion": resource_version,
+                    "annotations": { RESTORE_STATE_ANNOTATION: state.as_str() },
                 }
             });
             self.assert_live()?;
@@ -5199,13 +5345,15 @@ impl Supervisor {
         generation: u64,
     ) -> PersistentVolumeClaim {
         let mut pvc = self.pvc_object(computer, space_id, image, public_host, epoch);
-        pvc.metadata
-            .annotations
-            .get_or_insert_with(BTreeMap::new)
-            .insert(
-                transfer::RESTORE_GENERATION_ANNOTATION.to_owned(),
-                generation.to_string(),
-            );
+        let annotations = pvc.metadata.annotations.get_or_insert_with(BTreeMap::new);
+        annotations.insert(
+            transfer::RESTORE_GENERATION_ANNOTATION.to_owned(),
+            generation.to_string(),
+        );
+        annotations.insert(
+            RESTORE_STATE_ANNOTATION.to_owned(),
+            TransferState::Running.as_str().to_owned(),
+        );
         pvc.metadata
             .labels
             .get_or_insert_with(BTreeMap::new)
@@ -5289,6 +5437,8 @@ impl Supervisor {
                         public_host,
                         self.config.space_url(),
                         self.config.worker_orphan_disconnect_seconds(),
+                        self.config.worker_egress_proxy.as_deref(),
+                        &self.config.worker_no_proxy,
                     )),
                     resources: Some(worker_resource_requirements(&self.config)),
                     security_context: Some(container_security_context()),
@@ -5639,6 +5789,8 @@ fn worker_environment(
     public_host: &str,
     space_url: &str,
     orphan_disconnect_seconds: Option<u64>,
+    egress_proxy: Option<&str>,
+    configured_no_proxy: &[String],
 ) -> Vec<EnvVar> {
     let mut environment = vec![
         EnvVar {
@@ -5691,7 +5843,54 @@ fn worker_environment(
             ..EnvVar::default()
         });
     }
+    if let Some(proxy) = egress_proxy
+        .map(str::trim)
+        .filter(|proxy| !proxy.is_empty())
+    {
+        for name in ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"] {
+            environment.push(EnvVar {
+                name: name.to_owned(),
+                value: Some(proxy.to_owned()),
+                ..EnvVar::default()
+            });
+        }
+        let no_proxy = worker_no_proxy(space_url, configured_no_proxy);
+        for name in ["NO_PROXY", "no_proxy"] {
+            environment.push(EnvVar {
+                name: name.to_owned(),
+                value: Some(no_proxy.clone()),
+                ..EnvVar::default()
+            });
+        }
+    }
     environment
+}
+
+/// Builds the `NO_PROXY` bypass list for ordinary Worker Pods.
+///
+/// The loopback names, the in-cluster Gateway host (with any IPv6 brackets
+/// stripped), and the configured entries are merged without duplicates while
+/// keeping their first-seen order.
+fn worker_no_proxy(space_url: &str, configured: &[String]) -> String {
+    let mut entries: Vec<String> = Vec::new();
+    let mut push = |entry: &str| {
+        if !entry.is_empty() && !entries.iter().any(|existing| existing == entry) {
+            entries.push(entry.to_owned());
+        }
+    };
+    for loopback in ["localhost", "127.0.0.1", "::1"] {
+        push(loopback);
+    }
+    if let Some(host) = url::Url::parse(space_url)
+        .ok()
+        .and_then(|parsed| parsed.host_str().map(str::to_owned))
+    {
+        push(host.trim_matches(['[', ']']));
+    }
+    for entry in configured {
+        push(entry.trim());
+    }
+    entries.join(",")
 }
 
 fn container_security_context() -> SecurityContext {
@@ -5929,6 +6128,29 @@ fn is_owned_worker_job(job: &Job, computer: &str, space_id: Option<&str>) -> boo
     }
 }
 
+/// Names the active Job that blocks a Worker lifecycle operation.
+///
+/// The same PVC is mounted by reset Jobs and archive/restore transfer Jobs, so
+/// the conflict names which kind still occupies the Worker.
+fn active_job_conflict(jobs: &[Job]) -> Option<Error> {
+    let mut transfer_active = false;
+    let mut any_active = false;
+    for job in jobs.iter().filter(|job| job_is_active(job)) {
+        any_active = true;
+        if managed_role(job.meta()).ok() == Some(ManagedRole::Transfer) {
+            transfer_active = true;
+        }
+    }
+    if !any_active {
+        return None;
+    }
+    Some(Error::Conflict(if transfer_active {
+        "a transfer Job is already running for this Worker".to_owned()
+    } else {
+        "a reset Job still occupies this Worker".to_owned()
+    }))
+}
+
 fn terminal_job_uids(jobs: &[Job]) -> Vec<String> {
     jobs.iter()
         .filter(|job| job_is_complete(job) || job_is_failed(job))
@@ -5996,6 +6218,26 @@ fn pvc_reset_state(pvc: &PersistentVolumeClaim) -> Result<Option<ResetState>, Er
         "failed" => Ok(Some(ResetState::Failed)),
         _ => Err(Error::Internal(
             "the Worker reset state is invalid".to_owned(),
+        )),
+    }
+}
+
+fn pvc_restore_state(pvc: &PersistentVolumeClaim) -> Result<Option<TransferState>, Error> {
+    let Some(value) = pvc
+        .metadata
+        .annotations
+        .as_ref()
+        .and_then(|annotations| annotations.get(RESTORE_STATE_ANNOTATION))
+    else {
+        return Ok(None);
+    };
+    match value.as_str() {
+        "none" => Ok(None),
+        "running" => Ok(Some(TransferState::Running)),
+        "complete" => Ok(Some(TransferState::Complete)),
+        "failed" => Ok(Some(TransferState::Failed)),
+        _ => Err(Error::Internal(
+            "the Worker restore state is invalid".to_owned(),
         )),
     }
 }
@@ -6083,6 +6325,47 @@ fn observed_reset_state(
             None => ResetState::None,
         }
     })
+}
+
+/// The restore state a Worker PVC's annotations and transfer Job imply.
+///
+/// `recorded` is the durable `neha.restore-state` annotation; `job` is the
+/// restore Job named by the recorded generation, if it still exists. A
+/// restore Pod that reported failure counts as a failed restore even while
+/// the Job condition lags. With no Job, a recorded `running` restore was
+/// interrupted and failed, while a legacy PVC from before this annotation
+/// existed is complete unless it still carries a restore intent (its Job
+/// creation was interrupted). Callers invoke this only when the PVC records a
+/// restore generation greater than zero.
+fn observed_restore_state(
+    recorded: Option<TransferState>,
+    job: Option<&Job>,
+    pod_failed: bool,
+    has_intent: bool,
+) -> TransferState {
+    match job {
+        Some(job) => {
+            if job_is_failed(job) || pod_failed {
+                TransferState::Failed
+            } else if job_is_complete(job) {
+                TransferState::Complete
+            } else {
+                TransferState::Running
+            }
+        }
+        None => match recorded {
+            Some(TransferState::Complete) => TransferState::Complete,
+            Some(TransferState::Failed) => TransferState::Failed,
+            Some(TransferState::Running) => TransferState::Failed,
+            None | Some(TransferState::None) => {
+                if has_intent {
+                    TransferState::Failed
+                } else {
+                    TransferState::Complete
+                }
+            }
+        },
+    }
 }
 
 fn unix_now() -> i64 {
@@ -6813,5 +7096,200 @@ mod tests {
         drop(first);
         second.await.unwrap();
         assert!(locks.len() <= 1);
+    }
+
+    fn env_value<'a>(environment: &'a [EnvVar], name: &str) -> Option<&'a str> {
+        environment
+            .iter()
+            .find(|variable| variable.name == name)
+            .and_then(|variable| variable.value.as_deref())
+    }
+
+    fn env_names(environment: &[EnvVar]) -> BTreeSet<&str> {
+        environment
+            .iter()
+            .map(|variable| variable.name.as_str())
+            .collect()
+    }
+
+    const PROXY_ENV_NAMES: [&str; 6] = [
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "NO_PROXY",
+        "no_proxy",
+    ];
+
+    #[test]
+    fn worker_environment_omits_proxy_variables_by_default_and_for_blank_values() {
+        let config = Config::new("neha-workers", "token");
+        assert!(config.worker_egress_proxy.is_none());
+        assert!(config.worker_no_proxy.is_empty());
+        for proxy in [None, Some(""), Some("   ")] {
+            let environment = worker_environment(
+                "computer",
+                "work.neha.test",
+                "http://neha-gateway.neha-system.svc.cluster.local",
+                None,
+                proxy,
+                &[],
+            );
+            let names = env_names(&environment);
+            for name in PROXY_ENV_NAMES {
+                assert!(!names.contains(name), "{name} was injected for {proxy:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn worker_environment_injects_the_egress_proxy_and_merged_no_proxy_list() {
+        let proxy = "http://proxy.internal:3128/";
+        let configured = vec![
+            "corp.internal".to_owned(),
+            "localhost".to_owned(),
+            "gateway.internal:8443".to_owned(),
+            "127.0.0.1".to_owned(),
+        ];
+        let environment = worker_environment(
+            "computer",
+            "work.neha.test",
+            "http://neha-gateway.neha-system.svc.cluster.local",
+            Some(30),
+            Some(proxy),
+            &configured,
+        );
+        for name in ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"] {
+            assert_eq!(env_value(&environment, name), Some(proxy), "{name}");
+        }
+        let expected = concat!(
+            "localhost,127.0.0.1,::1,",
+            "neha-gateway.neha-system.svc.cluster.local,",
+            "corp.internal,gateway.internal:8443",
+        );
+        assert_eq!(env_value(&environment, "NO_PROXY"), Some(expected));
+        assert_eq!(env_value(&environment, "no_proxy"), Some(expected));
+        assert_eq!(
+            env_names(&environment),
+            BTreeSet::from([
+                "NEHA_WORKER_SPACE_URL",
+                "NEHA_SPACE_URL",
+                "NEHA_WORKER_HOST",
+                "NEHA_PUBLIC_HOST",
+                "NEHA_WORKER_COMPUTER",
+                "NEHA_WORKER_TOKEN",
+                "NEHA_WORKER_WORKSPACE",
+                WORKER_ORPHAN_DISCONNECT_ENV,
+                "HTTP_PROXY",
+                "HTTPS_PROXY",
+                "http_proxy",
+                "https_proxy",
+                "NO_PROXY",
+                "no_proxy",
+            ]),
+            "only the Worker contract and proxy variables are injected"
+        );
+    }
+
+    #[test]
+    fn worker_no_proxy_strips_ipv6_brackets_and_deduplicates_configured_entries() {
+        let environment = worker_environment(
+            "computer",
+            "work.neha.test",
+            "http://[::1]:7337",
+            None,
+            Some("http://proxy.internal:3128"),
+            &[
+                "::1".to_owned(),
+                "gateway.internal".to_owned(),
+                "localhost".to_owned(),
+            ],
+        );
+        assert_eq!(
+            env_value(&environment, "NO_PROXY"),
+            Some("localhost,127.0.0.1,::1,gateway.internal")
+        );
+        assert_eq!(
+            env_value(&environment, "no_proxy"),
+            env_value(&environment, "NO_PROXY")
+        );
+        assert_eq!(
+            worker_no_proxy("https://[2001:db8::7]:8443", &[]),
+            "localhost,127.0.0.1,::1,2001:db8::7"
+        );
+    }
+
+    fn job_with_conditions(conditions: &[(&str, &str)]) -> Job {
+        let conditions: Vec<_> = conditions
+            .iter()
+            .map(|(kind, status)| serde_json::json!({ "type": kind, "status": status }))
+            .collect();
+        serde_json::from_value(serde_json::json!({
+            "apiVersion": "batch/v1",
+            "kind": "Job",
+            "metadata": { "name": "neha-restore-computer-g1" },
+            "spec": {
+                "template": {
+                    "spec": {
+                        "containers": [{ "name": "transfer", "image": "worker:test" }],
+                        "restartPolicy": "Never",
+                    },
+                },
+            },
+            "status": { "conditions": conditions },
+        }))
+        .expect("a valid Job")
+    }
+
+    #[test]
+    fn observed_restore_state_follows_the_restore_decision_table() {
+        let running = job_with_conditions(&[]);
+        let complete = job_with_conditions(&[("Complete", "True")]);
+        let failed = job_with_conditions(&[("Failed", "True")]);
+
+        // With a Job: a failed Job or Pod wins over a Complete condition.
+        assert_eq!(
+            observed_restore_state(None, Some(&failed), false, false),
+            TransferState::Failed
+        );
+        assert_eq!(
+            observed_restore_state(Some(TransferState::Complete), Some(&running), true, false),
+            TransferState::Failed
+        );
+        assert_eq!(
+            observed_restore_state(Some(TransferState::Running), Some(&complete), false, false),
+            TransferState::Complete
+        );
+        assert_eq!(
+            observed_restore_state(Some(TransferState::Complete), Some(&running), false, false),
+            TransferState::Running
+        );
+        assert_eq!(
+            observed_restore_state(None, Some(&running), false, true),
+            TransferState::Running
+        );
+
+        // Without a Job: only a recorded Complete (or a legacy PVC with no
+        // intent) is complete; a recorded Running was interrupted.
+        assert_eq!(
+            observed_restore_state(Some(TransferState::Complete), None, false, false),
+            TransferState::Complete
+        );
+        assert_eq!(
+            observed_restore_state(Some(TransferState::Failed), None, false, false),
+            TransferState::Failed
+        );
+        assert_eq!(
+            observed_restore_state(Some(TransferState::Running), None, false, false),
+            TransferState::Failed
+        );
+        assert_eq!(
+            observed_restore_state(None, None, false, true),
+            TransferState::Failed
+        );
+        assert_eq!(
+            observed_restore_state(None, None, false, false),
+            TransferState::Complete
+        );
     }
 }

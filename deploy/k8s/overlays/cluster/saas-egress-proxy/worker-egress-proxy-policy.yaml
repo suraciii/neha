@@ -1,13 +1,35 @@
-# Routes every Worker's public egress through one Egress Proxy.
+# Option A (explicit HTTP/HTTPS proxy): routes every regular Worker's public
+# egress through one operator-provided Egress Proxy on TCP 3128. Compose the
+# `saas-egress-proxy` component and set NEHA_WORKER_EGRESS_PROXY (and optional
+# NEHA_WORKER_NO_PROXY) on the neha-supervisor Deployment; both settings ship
+# with an empty default, which leaves proxy injection off. The Supervisor
+# injects HTTP_PROXY, HTTPS_PROXY, http_proxy, https_proxy, NO_PROXY, and
+# no_proxy into regular Worker Pods: the shell, managed processes, and Chromium
+# use the proxy. Transfer Jobs never receive the proxy environment and keep
+# their direct TCP 443 object-store access.
 #
-# Replace the namespace and labels when the proxy lives elsewhere. The proxy
-# is operator-provided: this overlay ships the NetworkPolicy, not the proxy
-# Deployment or its NAT Gateway. For a NAT Gateway instead of a Pod proxy,
-# replace the peer below with the gateway's `ipBlock` and transport port, and
-# keep the same no-direct-internet contract.
+# Option B (transparent L3 NAT or CNI egress gateway): does not enable the TCP
+# 3128 policy and does not use this NetworkPolicy. Do not set
+# NEHA_WORKER_EGRESS_PROXY for this design. Block SMTP submission ports TCP 25,
+# 465, and 587 in the CNI/NAT layer and bind egress IP addresses distinct from
+# the business main site there.
 #
-# The proxy must block SMTP (TCP 25/465/587), enforce per-tenant connection and
-# bandwidth limits, and use egress IPs distinct from the business main site.
+# The Supervisor validates the proxy URL: it must be an http:// or https:// URL
+# with a valid host and optional port. Userinfo (user:pass@host) is forbidden
+# so credentials are never stored in plaintext in the Pod spec, as are a query,
+# a fragment, and a non-root path. NEHA_WORKER_NO_PROXY is a comma-separated
+# bypass list without whitespace or control characters; empty items are ignored.
+# The injected NO_PROXY/no_proxy always includes localhost, 127.0.0.1, ::1, and
+# the Gateway host, plus the NEHA_WORKER_NO_PROXY entries.
+#
+# Replace the namespace and labels when the proxy lives elsewhere: use a proxy
+# Pod selector, or a specific ipBlock for an external proxy VM or load balancer,
+# on TCP 3128. The proxy is operator-provided: this component ships the
+# NetworkPolicy, not the proxy Deployment. Catch-all ranges and every other
+# ipBlock egress are rejected by the audit. For Option A the proxy must block
+# SMTP submission (TCP 25, 465, and 587), enforce per-tenant connection and
+# bandwidth limits, and use egress IP addresses distinct from the business main
+# site. Do not point this peer at a transparent NAT gateway.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -16,7 +38,7 @@ metadata:
   labels:
     neha.example.com/part-of: neha
   annotations:
-    neha.example.com/egress-proxy: replace neha-egress/neha-egress-proxy TCP 3128 with the deployment's proxy
+    neha.example.com/egress-proxy: Option A; set NEHA_WORKER_EGRESS_PROXY on the Supervisor and point this peer at the proxy on TCP 3128
 spec:
   podSelector:
     matchLabels:

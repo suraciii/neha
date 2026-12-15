@@ -17,9 +17,10 @@ use serde_json::json;
 use super::test_support::{
     close_space, manager_space, recorded_operations, recording_supervisor, run_manager_tick,
 };
-use crate::workers::{START_RETRY_BACKOFF, WorkerPhase};
+use crate::state::RunStatus;
+use crate::workers::{DemandKind, START_RETRY_BACKOFF, WorkerPhase};
 
-use super::{ManagerSpawn, ManagerState, ManagerTask};
+use super::{ManagerSpawn, ManagerState, ManagerTask, is_worker_idle, live_interactive_demand};
 
 /// A projected Run with the fields the manager's demand check reads.
 fn run_view(id: Id, status: crate::state::RunStatus) -> crate::state::RunView {
@@ -216,7 +217,8 @@ async fn a_naturally_expired_wake_hold_stops_even_with_an_older_work_clock() {
     let mut state = ManagerState::default();
     state.provisioned.insert(computer);
     state.running.insert(computer);
-    // Work from before the Wake: the Bot check that woke it earlier.
+    // Work from before the Wake: the Bot check that woke it earlier. Old
+    // interactive activity from before the Wake is in the runtime as well.
     state
         .last_work_active
         .insert(computer, Some(Instant::now() - Duration::from_secs(700)));
@@ -225,7 +227,6 @@ async fn a_naturally_expired_wake_hold_stops_even_with_an_older_work_clock() {
     let started = Instant::now() - Duration::from_secs(600);
     let until = Instant::now() - Duration::from_secs(1);
     runtime.set_hold_for_test(computer, started, until);
-    // Old runtime activity from before the Wake, and the Wake's window mark.
     runtime.set_interactive_activity_for_test(computer, started - Duration::from_secs(300));
     assert!(!runtime.held(computer));
     assert_eq!(runtime.hold_started(computer), Some(started));
@@ -249,9 +250,10 @@ async fn a_naturally_expired_wake_hold_stops_even_with_an_older_work_clock() {
         None,
         "activity from before the Wake survived the clock reset"
     );
-    assert!(
-        !runtime.was_interactive_since_boot(computer),
-        "a successful stop kept the Wake's interactive window"
+    assert_eq!(
+        runtime.interactive_generation(computer),
+        0,
+        "a successful stop kept the stopped Worker's interactive mark"
     );
     supervisor_task.abort();
     close_space(&server).await;
@@ -362,9 +364,10 @@ async fn a_naturally_expired_wake_hold_retries_its_stop_after_a_failure() {
         None,
         "the old activity survived the clock reset"
     );
-    assert!(
-        runtime.was_interactive_since_boot(computer),
-        "the Wake's window was cleared with its old activity"
+    assert_eq!(
+        runtime.hold_started(computer),
+        None,
+        "the failed stop kept the expired Wake hold"
     );
 
     run_manager_tick(&mut state, &manager, &mut tasks, &server, computer).await;
@@ -656,8 +659,8 @@ async fn a_restarted_manager_adopts_an_online_worker_and_stops_it_after_idle() {
     assert!(!state.stopped.contains(&computer));
     assert_eq!(runtime.phase(computer), WorkerPhase::Awake);
     assert!(
-        runtime.was_interactive_since_boot(computer),
-        "an adopted Worker was treated as a silent Watcher boot"
+        runtime.interactive_generation(computer) > 0,
+        "adoption did not mark the Worker interactive"
     );
     assert!(
         runtime.last_interactive_activity(computer).is_some(),
@@ -707,8 +710,8 @@ async fn a_restarted_manager_adopts_an_online_worker_and_stops_it_after_idle() {
 }
 
 /// A manual Wake with no work stops when its ten-minute hold ends: the hold
-/// keeps the Desktop awake and marks the interactive window, but it is not
-/// work and does not refresh the work clock.
+/// keeps the Desktop awake, but it is not interactive work and does not
+/// refresh either idle clock.
 #[tokio::test]
 async fn a_manual_wake_without_work_stops_when_its_hold_ends() {
     let (supervisor, calls, supervisor_task) = recording_supervisor().await;
@@ -725,9 +728,10 @@ async fn a_manual_wake_without_work_stops_when_its_hold_ends() {
     let mut state = ManagerState::default();
 
     runtime.wake(computer).await.unwrap();
-    assert!(
-        runtime.was_interactive_since_boot(computer),
-        "a Wake did not mark the interactive window"
+    assert_eq!(
+        runtime.interactive_generation(computer),
+        0,
+        "a Wake marked the Computer as interactive work"
     );
     assert_eq!(
         runtime.last_interactive_activity(computer),
@@ -782,7 +786,11 @@ async fn a_silent_watcher_keeps_only_the_short_idle_window() {
     state
         .last_work_active
         .insert(computer, Some(Instant::now() - Duration::from_secs(61)));
-    assert!(!runtime.was_interactive_since_boot(computer));
+    assert_eq!(
+        runtime.last_interactive_activity(computer),
+        None,
+        "a silent Watcher check recorded interactive activity"
+    );
 
     run_manager_tick(&mut state, &manager, &mut tasks, &server, computer).await;
 
@@ -819,7 +827,7 @@ async fn a_brief_interactive_command_upgrades_the_idle_window() {
     // any manager tick observes the demand.
     drop(runtime.acquire_run_demand(computer, Id::new(), Id::new()));
     assert!(
-        runtime.was_interactive_since_boot(computer),
+        runtime.interactive_generation(computer) > 0,
         "a short interactive command did not mark the Worker interactive"
     );
     assert!(
@@ -844,6 +852,346 @@ async fn a_brief_interactive_command_upgrades_the_idle_window() {
     state.last_work_active.insert(computer, Some(past_601s));
     run_manager_tick(&mut state, &manager, &mut tasks, &server, computer).await;
     assert_eq!(recorded_operations(&calls, "stop", computer), 1);
+    supervisor_task.abort();
+    close_space(&server).await;
+}
+
+#[test]
+fn is_worker_idle_requires_both_deadlines() {
+    let now = Instant::now();
+    let idle = Duration::from_secs(600);
+    let watcher_idle = Duration::from_secs(60);
+
+    // No activity at all is idle.
+    assert!(is_worker_idle(now, None, None, idle, watcher_idle));
+
+    // A quiet Watcher check inside the short window keeps the Worker up.
+    let recent_work = now - Duration::from_secs(59);
+    assert!(!is_worker_idle(
+        now,
+        Some(recent_work),
+        None,
+        idle,
+        watcher_idle
+    ));
+
+    // The short work window elapsed and there is no interactive activity.
+    let old_work = now - watcher_idle;
+    assert!(is_worker_idle(
+        now,
+        Some(old_work),
+        None,
+        idle,
+        watcher_idle
+    ));
+
+    // Recent interactive work keeps the Worker up for the full window even
+    // after the short work window passed.
+    let recent_interactive = now - Duration::from_secs(300);
+    assert!(!is_worker_idle(
+        now,
+        Some(old_work),
+        Some(recent_interactive),
+        idle,
+        watcher_idle
+    ));
+
+    // Once the interactive window passes too, both deadlines are met.
+    let old_interactive = now - idle;
+    assert!(is_worker_idle(
+        now,
+        Some(old_work),
+        Some(old_interactive),
+        idle,
+        watcher_idle
+    ));
+}
+
+/// Interactive demand is a Running interactive Run, a watched or held
+/// screen, or a background process. A quiet Watcher check or a cancelled
+/// Run's trailing guard is not.
+#[tokio::test]
+async fn live_interactive_demand_counts_only_running_interactive_work() {
+    let (_directory, server, runtime, _config, _computer) =
+        manager_space("http://127.0.0.1:1".to_owned()).await;
+
+    // A Running interactive Run is interactive demand; a cancelled Run whose
+    // guard trails the record is not.
+    let run_computer = Id::new();
+    let run = Id::new();
+    server
+        .state
+        .write()
+        .unwrap()
+        .runs
+        .insert(run, run_view(run, RunStatus::Running));
+    let guard = runtime.acquire_run_demand(run_computer, run, Id::new());
+    assert!(live_interactive_demand(&server, &runtime, run_computer));
+    server
+        .state
+        .write()
+        .unwrap()
+        .runs
+        .get_mut(&run)
+        .expect("the Run was projected")
+        .status = RunStatus::Cancelled;
+    assert!(
+        !live_interactive_demand(&server, &runtime, run_computer),
+        "a cancelled Run's trailing guard counted as interactive demand"
+    );
+    drop(guard);
+
+    // A quiet Watcher check is demand, but never interactive demand.
+    let watcher_computer = Id::new();
+    let watcher_run = Id::new();
+    server
+        .state
+        .write()
+        .unwrap()
+        .runs
+        .insert(watcher_run, run_view(watcher_run, RunStatus::Running));
+    let watcher = runtime.acquire_run_demand_of_kind(
+        watcher_computer,
+        watcher_run,
+        Id::new(),
+        DemandKind::Watcher,
+    );
+    assert!(runtime.has_run_demand(watcher_computer));
+    assert!(
+        !live_interactive_demand(&server, &runtime, watcher_computer),
+        "a quiet Watcher check counted as interactive demand"
+    );
+    drop(watcher);
+
+    // A watched screen is interactive demand.
+    let screen_computer = Id::new();
+    let _viewer = server.screens.open(screen_computer, Id::new(), Id::new());
+    assert!(
+        live_interactive_demand(&server, &runtime, screen_computer),
+        "a watched screen was not interactive demand"
+    );
+
+    // An active background process is interactive demand.
+    let process_computer = Id::new();
+    assert!(server.process_sessions().opened_background(
+        process_computer,
+        Id::new(),
+        "owner-key",
+        "session",
+        None
+    ));
+    assert!(
+        live_interactive_demand(&server, &runtime, process_computer),
+        "an active background process was not interactive demand"
+    );
+
+    close_space(&server).await;
+}
+
+/// After one interactive turn, a quiet Watcher that keeps running every
+/// five minutes refreshes only the work clock: the Worker stops once the
+/// interactive idle window passed and the last Watcher's short window ended.
+#[tokio::test]
+async fn interactive_then_periodic_quiet_watchers_sleep_after_interactive_idle() {
+    let (supervisor, calls, supervisor_task) = recording_supervisor().await;
+    let (_directory, server, runtime, config, computer) = manager_space(supervisor).await;
+    let config = config.with_idle(Duration::from_secs(600), Duration::from_secs(60));
+    let manager = ManagerSpawn {
+        server: &server,
+        runtime: &runtime,
+        config: &config,
+    };
+    let mut tasks = tokio::task::JoinSet::new();
+    let mut state = ManagerState::default();
+    state.provisioned.insert(computer);
+    state.running.insert(computer);
+
+    let watcher_run = Id::new();
+    server
+        .state
+        .write()
+        .unwrap()
+        .runs
+        .insert(watcher_run, run_view(watcher_run, RunStatus::Running));
+
+    // t0: interactive work completed. A quiet Watcher check at t0+300s and
+    // another at t0+600s are each demand of kind Watcher for a Running Run.
+    for age in [Duration::from_secs(300), Duration::from_secs(600)] {
+        let t0 = Instant::now() - age;
+        runtime.set_interactive_activity_for_test(computer, t0);
+        state.last_work_active.insert(computer, Some(t0));
+        let watcher = runtime.acquire_run_demand_of_kind(
+            computer,
+            watcher_run,
+            Id::new(),
+            DemandKind::Watcher,
+        );
+        let before = Instant::now();
+        run_manager_tick(&mut state, &manager, &mut tasks, &server, computer).await;
+        assert_eq!(
+            runtime.last_interactive_activity(computer),
+            Some(t0),
+            "a quiet Watcher check refreshed the interactive clock"
+        );
+        assert!(
+            state
+                .last_work_active
+                .get(&computer)
+                .copied()
+                .flatten()
+                .is_some_and(|active| active >= before),
+            "a quiet Watcher check did not refresh the work clock"
+        );
+        assert_eq!(
+            recorded_operations(&calls, "stop", computer),
+            0,
+            "the Worker stopped while a quiet Watcher check still ran"
+        );
+        drop(watcher);
+    }
+
+    // The last Watcher check ended 30s ago: the short work window still runs.
+    state
+        .last_work_active
+        .insert(computer, Some(Instant::now() - Duration::from_secs(30)));
+    run_manager_tick(&mut state, &manager, &mut tasks, &server, computer).await;
+    assert_eq!(
+        recorded_operations(&calls, "stop", computer),
+        0,
+        "the Watcher's short idle window was cut short"
+    );
+
+    // A full watcher_idle after that check passed: both deadlines are met,
+    // even though the interactive window is long gone and the old boot latch
+    // would have kept the Worker up forever.
+    state
+        .last_work_active
+        .insert(computer, Some(Instant::now() - Duration::from_secs(60)));
+    run_manager_tick(&mut state, &manager, &mut tasks, &server, computer).await;
+    assert_eq!(
+        recorded_operations(&calls, "stop", computer),
+        1,
+        "periodic quiet Watcher checks kept the Worker up past the interactive idle window"
+    );
+    supervisor_task.abort();
+    close_space(&server).await;
+}
+
+/// A long interactive Run refreshes the interactive clock on every tick while
+/// it runs, so its full idle window starts when it ends, not when it began.
+#[tokio::test]
+async fn long_interactive_run_refreshes_interactive_clock_before_finishing() {
+    let (supervisor, calls, supervisor_task) = recording_supervisor().await;
+    let (_directory, server, runtime, config, computer) = manager_space(supervisor).await;
+    let config = config.with_idle(Duration::from_secs(600), Duration::from_secs(60));
+    let manager = ManagerSpawn {
+        server: &server,
+        runtime: &runtime,
+        config: &config,
+    };
+    let mut tasks = tokio::task::JoinSet::new();
+    let mut state = ManagerState::default();
+    state.provisioned.insert(computer);
+    state.running.insert(computer);
+
+    let run = Id::new();
+    server
+        .state
+        .write()
+        .unwrap()
+        .runs
+        .insert(run, run_view(run, RunStatus::Running));
+    let guard = runtime.acquire_run_demand(computer, run, Id::new());
+    // The interactive Run has been working longer than the idle window: its
+    // last recorded mark is 700s old even though the Run still holds demand.
+    let stale = Instant::now() - Duration::from_secs(700);
+    runtime.set_interactive_activity_for_test(computer, stale);
+    state.last_work_active.insert(computer, Some(stale));
+    let before = Instant::now();
+    run_manager_tick(&mut state, &manager, &mut tasks, &server, computer).await;
+    let refreshed = runtime
+        .last_interactive_activity(computer)
+        .expect("the Run's tick recorded an interactive time");
+    assert!(
+        refreshed >= before,
+        "a long interactive Run did not refresh the interactive clock before finishing"
+    );
+    assert_eq!(recorded_operations(&calls, "stop", computer), 0);
+
+    // The Run ends. 61s later the short work window passed, but the full
+    // interactive window from the end of the Run has not: the Worker stays up.
+    drop(guard);
+    let ended_61s_ago = refreshed - Duration::from_secs(61);
+    runtime.set_interactive_activity_for_test(computer, ended_61s_ago);
+    state.last_work_active.insert(computer, Some(ended_61s_ago));
+    run_manager_tick(&mut state, &manager, &mut tasks, &server, computer).await;
+    assert_eq!(
+        recorded_operations(&calls, "stop", computer),
+        0,
+        "a long interactive Run's idle window started when the Run began"
+    );
+
+    // Ten minutes after the Run ended the Worker stops.
+    let expired = Instant::now() - Duration::from_secs(601);
+    runtime.set_interactive_activity_for_test(computer, expired);
+    state.last_work_active.insert(computer, Some(expired));
+    run_manager_tick(&mut state, &manager, &mut tasks, &server, computer).await;
+    assert_eq!(recorded_operations(&calls, "stop", computer), 1);
+    supervisor_task.abort();
+    close_space(&server).await;
+}
+
+/// A manual Wake's hold is not interactive work, and a quiet Watcher check
+/// during the hold does not inherit an interactive window from before it.
+#[tokio::test]
+async fn a_hold_with_only_quiet_watchers_does_not_inherit_the_old_interactive_window() {
+    let (supervisor, calls, supervisor_task) = recording_supervisor().await;
+    let (_directory, server, runtime, config, computer) = manager_space(supervisor).await;
+    let config = config.with_idle(Duration::from_secs(3600), Duration::from_secs(60));
+    let manager = ManagerSpawn {
+        server: &server,
+        runtime: &runtime,
+        config: &config,
+    };
+    let mut tasks = tokio::task::JoinSet::new();
+    let mut state = ManagerState::default();
+    state.provisioned.insert(computer);
+    state.running.insert(computer);
+    let now = Instant::now();
+    let started = now - Duration::from_secs(600);
+    let until = now - Duration::from_secs(1);
+    // Interactive work from before the Wake, a quiet Watcher check that ran
+    // 30s before the hold expired, and the expired hold itself.
+    runtime.set_interactive_activity_for_test(computer, started - Duration::from_secs(300));
+    state
+        .last_work_active
+        .insert(computer, Some(now - Duration::from_secs(30)));
+    runtime.set_hold_for_test(computer, started, until);
+
+    run_manager_tick(&mut state, &manager, &mut tasks, &server, computer).await;
+    assert_eq!(
+        recorded_operations(&calls, "stop", computer),
+        0,
+        "the hold ended while the Watcher's short window still ran"
+    );
+    assert_eq!(
+        runtime.last_interactive_activity(computer),
+        None,
+        "the old interactive activity survived the expired hold"
+    );
+    assert_eq!(runtime.hold_started(computer), None);
+
+    // 30s later the Watcher's short window ended. The pre-Wake interactive
+    // window must not keep the Worker up.
+    state
+        .last_work_active
+        .insert(computer, Some(Instant::now() - Duration::from_secs(60)));
+    run_manager_tick(&mut state, &manager, &mut tasks, &server, computer).await;
+    assert_eq!(
+        recorded_operations(&calls, "stop", computer),
+        1,
+        "a hold with only quiet Watcher checks inherited the old interactive window"
+    );
     supervisor_task.abort();
     close_space(&server).await;
 }
@@ -1507,6 +1855,7 @@ async fn an_idle_computer_without_demand_never_provisions_and_demand_recovers() 
 
 mod archive_tests {
     use std::sync::Arc;
+    use std::time::{Duration, Instant};
 
     use neha::id::Id;
     use neha::time::Timestamp;
@@ -1516,9 +1865,9 @@ mod archive_tests {
         recorded_operations, run_manager_tick, test_archive_timings,
     };
     use crate::store::archive::{WorkspaceArchiveRow, WorkspaceArchiveState};
-    use crate::workers::{WorkerConfig, WorkerRuntime, WorkspaceArchiveTimings};
+    use crate::workers::{WorkerConfig, WorkerPhase, WorkerRuntime, WorkspaceArchiveTimings};
 
-    use super::super::{ManagerSpawn, ManagerState};
+    use super::super::{ComputerTick, ComputerTickOutcome, ManagerSpawn, ManagerState};
 
     const DAY_MICROS: i64 = 86_400_000_000;
 
@@ -1568,6 +1917,45 @@ mod archive_tests {
             let manager = self.manager();
             let mut tasks = tokio::task::JoinSet::new();
             run_manager_tick(state, &manager, &mut tasks, &self.server, self.computer).await;
+        }
+
+        /// Runs one archive state-machine tick directly, without the ledger
+        /// sync the manager performs before its pass.
+        async fn archive_tick(&self) -> Option<ComputerTickOutcome> {
+            let tick = ComputerTick {
+                computer: self.computer,
+                workspace: format!("workspaces/{}", self.computer),
+                provisioned: false,
+                running: false,
+                stopped: true,
+                last_work_active: None,
+                reconcile_pending: false,
+                held: false,
+                active: false,
+                interactive_active: false,
+                last_start: None,
+                now: Instant::now(),
+                always_on: false,
+                idle: Duration::from_secs(600),
+                watcher_idle: Duration::from_secs(60),
+            };
+            crate::space::workers::archive::tick(&self.server, &self.runtime, &tick).await
+        }
+
+        /// Seeds one Computer's in-memory transfer bookkeeping.
+        fn seed_restore_run(
+            &self,
+            started_at: i64,
+            restore_generation: Option<i64>,
+            last_poll: Option<Instant>,
+            failures: u32,
+        ) {
+            let mut memory = self.runtime.archive_memory();
+            let run = memory.runs.entry(self.computer).or_default();
+            run.started_at = started_at;
+            run.restore_generation = restore_generation;
+            run.last_poll = last_poll;
+            run.failures = failures;
         }
 
         fn stopped_state(&self) -> ManagerState {
@@ -2390,6 +2778,347 @@ mod archive_tests {
         fixture.close().await;
     }
 
+    /// F10: a restore failure whose `restoring -> archived` CAS misses (the
+    /// row was deleted or moved to active concurrently) never resurrects or
+    /// overwrites the ledger and never charges another restore failure.
+    #[tokio::test]
+    async fn a_stale_restore_failure_never_resurrects_or_overwrites_the_ledger() {
+        // The ledger row was deleted while the mirror still said restoring.
+        let fixture = Fixture::open(timings()).await;
+        let now = Timestamp::now().as_microseconds();
+        let stale = WorkspaceArchiveRow {
+            computer_id: fixture.computer,
+            state: WorkspaceArchiveState::Restoring,
+            last_awake_at: now,
+            unassigned_since: Some(now - 1),
+            archive_generation: 1,
+            object_key: Some(fixture.object_key(1)),
+            sha256: Some(crate::blobs::digest(b"stale-restore")),
+            bytes: Some(14),
+            updated_at: now,
+        };
+        fixture
+            .server
+            .store
+            .upsert_workspace_archive(stale.clone())
+            .await
+            .unwrap();
+        fixture.runtime.set_workspace_archive_row(stale.clone());
+        fixture
+            .server
+            .store
+            .delete_computer_workspace_archive(fixture.computer)
+            .await
+            .unwrap();
+        fixture
+            .supervisor
+            .seed_restore(fixture.computer, 1, "failed", true);
+        fixture.seed_restore_run(now, Some(1), None, 2);
+
+        let outcome = fixture
+            .archive_tick()
+            .await
+            .expect("the restoring mirror row owns the tick");
+        assert_eq!(outcome.phase, Some(WorkerPhase::Asleep));
+        assert!(!outcome.provisioned && !outcome.running && !outcome.stopped);
+        assert!(outcome.error.is_none());
+        assert_eq!(
+            fixture
+                .server
+                .store
+                .computer_workspace_archive(fixture.computer)
+                .await
+                .unwrap(),
+            None,
+            "a stale restore failure resurrected a deleted ledger row"
+        );
+        assert!(
+            fixture
+                .runtime
+                .workspace_archive_row(fixture.computer)
+                .is_none(),
+            "the mirror kept a deleted ledger row"
+        );
+        assert!(!fixture.runtime.has_start_failure(fixture.computer));
+        assert!(
+            fixture
+                .runtime
+                .archive_memory()
+                .runs
+                .get(&fixture.computer)
+                .is_none_or(|run| run.failures <= 2),
+            "a missed restore rollback charged another failure"
+        );
+        fixture.close().await;
+
+        // The restore completed elsewhere, so the ledger row is active while
+        // the mirror still said restoring.
+        let fixture = Fixture::open(timings()).await;
+        let now = Timestamp::now().as_microseconds();
+        let stale = WorkspaceArchiveRow {
+            computer_id: fixture.computer,
+            state: WorkspaceArchiveState::Restoring,
+            last_awake_at: now,
+            unassigned_since: Some(now - 1),
+            archive_generation: 1,
+            object_key: Some(fixture.object_key(1)),
+            sha256: Some(crate::blobs::digest(b"stale-restore")),
+            bytes: Some(14),
+            updated_at: now,
+        };
+        let active = WorkspaceArchiveRow {
+            computer_id: fixture.computer,
+            state: WorkspaceArchiveState::Active,
+            last_awake_at: now,
+            unassigned_since: None,
+            archive_generation: 2,
+            object_key: None,
+            sha256: None,
+            bytes: None,
+            updated_at: now,
+        };
+        fixture
+            .server
+            .store
+            .upsert_workspace_archive(active.clone())
+            .await
+            .unwrap();
+        fixture.runtime.set_workspace_archive_row(stale);
+        fixture
+            .supervisor
+            .seed_restore(fixture.computer, 1, "failed", true);
+        fixture.seed_restore_run(now, Some(1), None, 2);
+
+        let outcome = fixture
+            .archive_tick()
+            .await
+            .expect("the restoring mirror row owns the tick");
+        assert_eq!(outcome.phase, Some(WorkerPhase::Asleep));
+        assert!(outcome.error.is_none());
+        assert_eq!(
+            fixture.row().await,
+            active,
+            "a stale restore failure overwrote an active ledger row"
+        );
+        assert_eq!(
+            fixture.runtime.workspace_archive_row(fixture.computer),
+            Some(active)
+        );
+        let run = fixture
+            .runtime
+            .archive_memory()
+            .runs
+            .get(&fixture.computer)
+            .cloned()
+            .expect("the active row keeps its run");
+        assert_eq!(
+            run.failures, 2,
+            "a missed restore rollback charged a failure"
+        );
+        assert_eq!(run.restore_generation, None);
+        assert_eq!(run.last_poll, None);
+        assert!(!run.restore_timeout_reported);
+        assert!(!fixture.runtime.has_start_failure(fixture.computer));
+        fixture.close().await;
+    }
+
+    /// F10: a failed archive's mirror row must carry the refreshed clock the
+    /// store committed so the next tick does not immediately re-archive.
+    #[tokio::test]
+    async fn a_failed_archive_refreshes_the_mirror_before_the_next_tick() {
+        let fixture = Fixture::open(timings()).await;
+        fixture.supervisor.set_pvc(fixture.computer, true);
+        let now = Timestamp::now().as_microseconds();
+        let due = WorkspaceArchiveRow {
+            computer_id: fixture.computer,
+            state: WorkspaceArchiveState::Active,
+            last_awake_at: now,
+            unassigned_since: Some(now - 1),
+            archive_generation: 0,
+            object_key: None,
+            sha256: None,
+            bytes: None,
+            updated_at: now,
+        };
+        fixture
+            .server
+            .store
+            .upsert_workspace_archive(due)
+            .await
+            .unwrap();
+        crate::space::workers::archive::sync(&fixture.server, &fixture.runtime).await;
+        let started = fixture
+            .archive_tick()
+            .await
+            .expect("the unassigned due row starts archiving");
+        assert_eq!(started.phase, Some(WorkerPhase::Asleep));
+        assert_eq!(fixture.calls("archive"), 1);
+        assert_eq!(fixture.row().await.state, WorkspaceArchiveState::Archiving);
+
+        fixture.supervisor.fail_archive(fixture.computer);
+        let before_failure = Timestamp::now().as_microseconds();
+        let failed = fixture
+            .archive_tick()
+            .await
+            .expect("the archiving row owns the tick");
+        assert_eq!(failed.phase, Some(WorkerPhase::Asleep));
+        let mirror = fixture
+            .runtime
+            .workspace_archive_row(fixture.computer)
+            .expect("the active mirror row survives the rollback");
+        let ledger = fixture.row().await;
+        assert_eq!(mirror, ledger, "the mirror matches the committed row");
+        assert_eq!(mirror.state, WorkspaceArchiveState::Active);
+        assert_eq!(mirror.object_key, None);
+        assert!(
+            mirror.last_awake_at >= before_failure,
+            "the mirror kept the old archive clock: {} < {before_failure}",
+            mirror.last_awake_at
+        );
+        assert_eq!(mirror.unassigned_since, None);
+        assert_eq!(fixture.calls("archive"), 1);
+
+        let next = fixture.archive_tick().await;
+        assert!(
+            next.is_none(),
+            "the next tick re-archived before the deferred idle window"
+        );
+        assert_eq!(
+            fixture.calls("archive"),
+            1,
+            "the failed archive was immediately re-posted"
+        );
+        assert_eq!(fixture.row().await, mirror);
+        fixture.close().await;
+    }
+
+    /// F10: once a restore times out, cleanup of a still-running Job is retried
+    /// on every poll until the Supervisor releases it or the Job ends, instead
+    /// of being suppressed after the first timeout report.
+    #[tokio::test]
+    async fn a_timed_out_restore_retries_cleanup_until_the_job_is_released() {
+        let fixture = Fixture::open(timings()).await;
+        let bytes = b"slow-restore";
+        let sha = crate::blobs::digest(bytes);
+        fixture.object_in_store(1, bytes);
+        let old = Timestamp::now().as_microseconds() - 10 * 60 * 1_000_000;
+        let restoring = WorkspaceArchiveRow {
+            computer_id: fixture.computer,
+            state: WorkspaceArchiveState::Restoring,
+            last_awake_at: old,
+            unassigned_since: None,
+            archive_generation: 1,
+            object_key: Some(fixture.object_key(1)),
+            sha256: Some(sha),
+            bytes: Some(bytes.len() as i64),
+            updated_at: old,
+        };
+        fixture
+            .server
+            .store
+            .upsert_workspace_archive(restoring.clone())
+            .await
+            .unwrap();
+        fixture.runtime.set_workspace_archive_row(restoring);
+        fixture
+            .supervisor
+            .seed_restore(fixture.computer, 1, "running", true);
+        fixture.supervisor.set_delete_conflicts(true);
+
+        let first = fixture
+            .archive_tick()
+            .await
+            .expect("the restoring row owns the tick");
+        assert_eq!(first.phase, Some(WorkerPhase::Starting));
+        assert_eq!(fixture.calls("delete"), 1);
+        assert_eq!(fixture.row().await.state, WorkspaceArchiveState::Restoring);
+        assert!(fixture.runtime.has_start_failure(fixture.computer));
+
+        // The Supervisor still refuses the delete: the next tick retries it.
+        let second = fixture
+            .archive_tick()
+            .await
+            .expect("the restoring row owns the tick");
+        assert_eq!(second.phase, Some(WorkerPhase::Starting));
+        assert_eq!(
+            fixture.calls("delete"),
+            2,
+            "a timed-out restore stopped retrying the Job cleanup"
+        );
+        assert_eq!(fixture.row().await.state, WorkspaceArchiveState::Restoring);
+        assert_eq!(fixture.calls("restore"), 0);
+
+        // Once the Job is terminal, the cleanup succeeds and the next
+        // generation is archived for a later retry.
+        fixture.supervisor.set_delete_conflicts(false);
+        fixture.supervisor.fail_restore(fixture.computer);
+        let third = fixture
+            .archive_tick()
+            .await
+            .expect("the restoring row owns the tick");
+        assert_eq!(third.phase, Some(WorkerPhase::Asleep));
+        let row = fixture.row().await;
+        assert_eq!(row.state, WorkspaceArchiveState::Archived);
+        assert_eq!(row.archive_generation, 2);
+        assert_eq!(row.object_key, Some(fixture.object_key(1)));
+        assert_eq!(fixture.calls("delete"), 3);
+        fixture.close().await;
+    }
+
+    /// F10: the first timeout tick observes the Job even when the poll interval
+    /// has not elapsed, so a not-yet-due poll cannot swallow the cleanup.
+    #[tokio::test]
+    async fn a_first_timeout_cleans_up_before_the_next_poll_interval() {
+        let mut slow_poll = timings();
+        slow_poll.poll = Duration::from_secs(60);
+        let fixture = Fixture::open(slow_poll).await;
+        let bytes = b"slow-restore";
+        let sha = crate::blobs::digest(bytes);
+        fixture.object_in_store(1, bytes);
+        let now = Timestamp::now().as_microseconds();
+        let old = now - 10 * 60 * 1_000_000;
+        let restoring = WorkspaceArchiveRow {
+            computer_id: fixture.computer,
+            state: WorkspaceArchiveState::Restoring,
+            last_awake_at: old,
+            unassigned_since: None,
+            archive_generation: 1,
+            object_key: Some(fixture.object_key(1)),
+            sha256: Some(sha),
+            bytes: Some(bytes.len() as i64),
+            updated_at: old,
+        };
+        fixture
+            .server
+            .store
+            .upsert_workspace_archive(restoring.clone())
+            .await
+            .unwrap();
+        fixture.runtime.set_workspace_archive_row(restoring);
+        fixture
+            .supervisor
+            .seed_restore(fixture.computer, 1, "running", true);
+        // The previous poll just happened and the timeout is first observed
+        // while the next poll is still an interval away.
+        fixture.seed_restore_run(old, Some(1), Some(Instant::now()), 0);
+
+        let outcome = fixture
+            .archive_tick()
+            .await
+            .expect("the restoring row owns the tick");
+        assert_eq!(outcome.phase, Some(WorkerPhase::Asleep));
+        assert_eq!(
+            fixture.calls("delete"),
+            1,
+            "the first timeout waited for the next poll instead of cleaning up"
+        );
+        assert_eq!(fixture.calls("restore"), 0);
+        let row = fixture.row().await;
+        assert_eq!(row.state, WorkspaceArchiveState::Archived);
+        assert_eq!(row.archive_generation, 2);
+        fixture.close().await;
+    }
+
     fn archive_payload() -> &'static [u8] {
         b"archive-payload-0123456789abcdef"
     }
@@ -3057,6 +3786,7 @@ mod archive_tests {
             reconcile_pending: false,
             held: false,
             active: false,
+            interactive_active: false,
             last_start: None,
             now: std::time::Instant::now(),
             always_on: false,

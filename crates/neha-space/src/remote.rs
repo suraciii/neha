@@ -1232,7 +1232,7 @@ impl RemoteRuntime {
         run: Id,
         call: neha_computer::ProcessCall,
         cursors: neha_computer::local::ProcessCursors,
-        authorize: impl FnOnce() -> Option<String> + Send,
+        authorize: impl FnMut() -> Option<String> + Send,
     ) -> ActionResult {
         self.process_as(run, call, cursors, None, authorize).await
     }
@@ -1249,161 +1249,181 @@ impl RemoteRuntime {
         call: neha_computer::ProcessCall,
         cursors: neha_computer::local::ProcessCursors,
         owner_key: Option<&str>,
-        authorize: impl FnOnce() -> Option<String> + Send,
+        mut authorize: impl FnMut() -> Option<String> + Send,
     ) -> ActionResult {
+        let id = self.next_id();
         // A lazy runtime binds its channel on the first call, which also holds
         // the Run's demand against the Worker: a process_start may be the first
-        // thing a Run does on a sleeping Computer.
-        let link = match self.ensure_link().await {
-            Ok(link) => link,
-            Err(message) => return ActionResult::failed(message),
-        };
-        let version = link.channel_version();
-        // The gate belongs here, not only at the caller: a lazy runtime has no
-        // negotiated version until this bind, and a frame an older daemon does
-        // not know would drop the whole channel or silently ignore `cwd` /
-        // `wait_for_exit`.
-        if let Some(reason) = process_call_version_refusal(version, &call, owner_key) {
-            return ActionResult::failed(reason);
-        }
-        let id = self.next_id();
-        let bot = self.bot.to_string();
-        let run = run.to_string();
-        let (frame, timeout) = match call {
-            neha_computer::ProcessCall::Start {
-                command,
-                cwd,
-                pty,
-                wait_ms,
-                background,
-                label,
-                notify_on_exit,
-                watch_idle_secs,
-                watch_max_secs,
-            } => {
-                let wait_ms =
-                    wait_ms.min(neha_computer::local::MAX_PROCESS_START_WAIT.as_millis() as u64);
-                let timeout = self
-                    .timeout
-                    .max(Duration::from_millis(wait_ms).saturating_add(TIMEOUT_GRACE));
-                // A Hosted Computer bills by the second, so its background
-                // processes carry both limits on the frame: the Worker enforces
-                // them locally even while the Space is unreachable.
-                let (max_ttl_secs, unwatched_idle_ttl_secs) = if background && self.hosted {
+        // thing a Run does on a sleeping Computer. A channel that closed before
+        // the frame left moves the call to the replacement channel; a frame
+        // that may have run is never replayed, so the call gets at most one
+        // such retry.
+        let mut rebinds = 0u8;
+        let answer = loop {
+            let link = match self.ensure_link().await {
+                Ok(link) => link,
+                Err(message) => return ActionResult::failed(message),
+            };
+            let version = link.channel_version();
+            // The gate belongs here, not only at the caller: a lazy runtime has
+            // no negotiated version until this bind, a replacement channel may
+            // speak another version, and a frame an older daemon does not know
+            // would drop the whole channel or silently ignore `cwd` /
+            // `wait_for_exit`.
+            if let Some(reason) = process_call_version_refusal(version, &call, owner_key) {
+                return ActionResult::failed(reason);
+            }
+            let bot = self.bot.to_string();
+            let run = run.to_string();
+            let (frame, timeout) = match call.clone() {
+                neha_computer::ProcessCall::Start {
+                    command,
+                    cwd,
+                    pty,
+                    wait_ms,
+                    background,
+                    label,
+                    notify_on_exit,
+                    watch_idle_secs,
+                    watch_max_secs,
+                } => {
+                    let wait_ms = wait_ms
+                        .min(neha_computer::local::MAX_PROCESS_START_WAIT.as_millis() as u64);
+                    let timeout = self
+                        .timeout
+                        .max(Duration::from_millis(wait_ms).saturating_add(TIMEOUT_GRACE));
+                    // A Hosted Computer bills by the second, so its background
+                    // processes carry both limits on the frame: the Worker enforces
+                    // them locally even while the Space is unreachable.
+                    let (max_ttl_secs, unwatched_idle_ttl_secs) = if background && self.hosted {
+                        (
+                            Some(neha_computer::local::HOSTED_BACKGROUND_MAX_TTL.as_secs()),
+                            Some(
+                                neha_computer::local::HOSTED_BACKGROUND_UNWATCHED_IDLE_TTL
+                                    .as_secs(),
+                            ),
+                        )
+                    } else {
+                        (None, None)
+                    };
                     (
-                        Some(neha_computer::local::HOSTED_BACKGROUND_MAX_TTL.as_secs()),
-                        Some(neha_computer::local::HOSTED_BACKGROUND_UNWATCHED_IDLE_TTL.as_secs()),
+                        HostFrame::ProcessStart {
+                            id,
+                            bot,
+                            run,
+                            command,
+                            pty,
+                            working_dir: self.working_dir.clone(),
+                            working_dir_fallback: self.working_dir_fallback,
+                            cwd,
+                            access: self.access.clone(),
+                            env: self.env.lock().map(|env| env.clone()).unwrap_or_default(),
+                            secret_files: self
+                                .secret_files
+                                .lock()
+                                .map(|files| files.clone())
+                                .unwrap_or_default(),
+                            wait_ms,
+                            background,
+                            owner_key: owner_key.map(ToOwned::to_owned),
+                            label,
+                            notify_on_exit,
+                            watch_idle_secs,
+                            watch_max_secs,
+                            max_ttl_secs,
+                            unwatched_idle_ttl_secs,
+                        },
+                        timeout,
                     )
-                } else {
-                    (None, None)
-                };
-                (
-                    HostFrame::ProcessStart {
+                }
+                neha_computer::ProcessCall::Read {
+                    session,
+                    wait_ms,
+                    wait_for_exit,
+                    view,
+                    watch_idle_secs,
+                    ..
+                } => {
+                    let max_wait_ms = if version < neha_computer::channel::PROCESS_CWD_WAIT_VERSION
+                    {
+                        LEGACY_PROCESS_READ_WAIT_MS
+                    } else {
+                        neha_computer::local::MAX_PROCESS_WAIT.as_millis() as u64
+                    };
+                    let wait_ms = wait_ms.min(max_wait_ms);
+                    let timeout = self
+                        .timeout
+                        .max(Duration::from_millis(wait_ms).saturating_add(TIMEOUT_GRACE));
+                    (
+                        HostFrame::ProcessRead {
+                            id,
+                            bot,
+                            run,
+                            session,
+                            stdout_cursor: cursors.stdout,
+                            stderr_cursor: cursors.stderr,
+                            wait_ms,
+                            wait_for_exit,
+                            owner_key: owner_key.map(ToOwned::to_owned),
+                            view,
+                            watch_idle_secs,
+                        },
+                        timeout,
+                    )
+                }
+                neha_computer::ProcessCall::Write {
+                    session,
+                    input,
+                    signal,
+                    watch_idle_secs,
+                } => (
+                    HostFrame::ProcessWrite {
                         id,
                         bot,
                         run,
-                        command,
-                        pty,
-                        working_dir: self.working_dir.clone(),
-                        working_dir_fallback: self.working_dir_fallback,
-                        cwd,
-                        access: self.access.clone(),
-                        env: self.env.lock().map(|env| env.clone()).unwrap_or_default(),
-                        secret_files: self
-                            .secret_files
-                            .lock()
-                            .map(|files| files.clone())
-                            .unwrap_or_default(),
-                        wait_ms,
-                        background,
+                        session,
+                        input,
+                        signal,
                         owner_key: owner_key.map(ToOwned::to_owned),
-                        label,
-                        notify_on_exit,
                         watch_idle_secs,
-                        watch_max_secs,
-                        max_ttl_secs,
-                        unwatched_idle_ttl_secs,
                     },
-                    timeout,
-                )
-            }
-            neha_computer::ProcessCall::Read {
-                session,
-                wait_ms,
-                wait_for_exit,
-                view,
-                watch_idle_secs,
-                ..
-            } => {
-                let max_wait_ms = if version < neha_computer::channel::PROCESS_CWD_WAIT_VERSION {
-                    LEGACY_PROCESS_READ_WAIT_MS
-                } else {
-                    neha_computer::local::MAX_PROCESS_WAIT.as_millis() as u64
-                };
-                let wait_ms = wait_ms.min(max_wait_ms);
-                let timeout = self
-                    .timeout
-                    .max(Duration::from_millis(wait_ms).saturating_add(TIMEOUT_GRACE));
-                (
-                    HostFrame::ProcessRead {
+                    self.timeout,
+                ),
+                neha_computer::ProcessCall::Stop { session } => (
+                    HostFrame::ProcessStop {
                         id,
                         bot,
                         run,
                         session,
                         stdout_cursor: cursors.stdout,
                         stderr_cursor: cursors.stderr,
-                        wait_ms,
-                        wait_for_exit,
                         owner_key: owner_key.map(ToOwned::to_owned),
-                        view,
-                        watch_idle_secs,
                     },
-                    timeout,
-                )
+                    self.timeout,
+                ),
+                neha_computer::ProcessCall::List => (
+                    HostFrame::ProcessList {
+                        id,
+                        bot,
+                        run,
+                        owner_key: owner_key.map(ToOwned::to_owned),
+                        include_all_background: false,
+                    },
+                    self.timeout,
+                ),
+            };
+            let answer =
+                tokio::time::timeout(timeout, link.request_authorized(id, frame, &mut authorize))
+                    .await;
+            match answer {
+                Ok(RequestAttempt::NotSentClosed) if self.connector.is_some() && rebinds == 0 => {
+                    // Nothing ran on the old channel: bind the replacement and
+                    // send the same call on it once.
+                    rebinds += 1;
+                }
+                other => break other,
             }
-            neha_computer::ProcessCall::Write {
-                session,
-                input,
-                signal,
-                watch_idle_secs,
-            } => (
-                HostFrame::ProcessWrite {
-                    id,
-                    bot,
-                    run,
-                    session,
-                    input,
-                    signal,
-                    owner_key: owner_key.map(ToOwned::to_owned),
-                    watch_idle_secs,
-                },
-                self.timeout,
-            ),
-            neha_computer::ProcessCall::Stop { session } => (
-                HostFrame::ProcessStop {
-                    id,
-                    bot,
-                    run,
-                    session,
-                    stdout_cursor: cursors.stdout,
-                    stderr_cursor: cursors.stderr,
-                    owner_key: owner_key.map(ToOwned::to_owned),
-                },
-                self.timeout,
-            ),
-            neha_computer::ProcessCall::List => (
-                HostFrame::ProcessList {
-                    id,
-                    bot,
-                    run,
-                    owner_key: owner_key.map(ToOwned::to_owned),
-                    include_all_background: false,
-                },
-                self.timeout,
-            ),
         };
-        let answer =
-            tokio::time::timeout(timeout, link.request_authorized(id, frame, authorize)).await;
         match answer {
             Ok(RequestAttempt::Answered(Answer::ActionResult { result, .. })) => result,
             Ok(RequestAttempt::Answered(Answer::Bytes(_))) => {
@@ -1457,33 +1477,58 @@ impl ComputerRuntime for RemoteRuntime {
     ) -> impl std::future::Future<Output = Result<Vec<u8>, ByteError>> + Send {
         let path = path.to_owned();
         async move {
-            let link = match self.ensure_link().await {
-                Ok(link) => link,
-                Err(reason) => return Err(ByteError::Failed(reason)),
-            };
             let id = self.next_id();
-            let answer = tokio::time::timeout(
-                self.timeout,
-                link.read(
-                    id,
-                    self.bot,
-                    &path,
-                    self.working_dir.as_deref(),
-                    self.working_dir_fallback,
-                    &self.access,
-                ),
-            )
-            .await;
+            // A channel that closed before the frame left moves the read to the
+            // replacement channel; a frame that may have run is never replayed,
+            // so the read gets at most one such retry.
+            let mut rebinds = 0u8;
+            let answer = loop {
+                let link = match self.ensure_link().await {
+                    Ok(link) => link,
+                    Err(reason) => return Err(ByteError::Failed(reason)),
+                };
+                let answer = tokio::time::timeout(
+                    self.timeout,
+                    link.read_attempt(
+                        id,
+                        self.bot,
+                        &path,
+                        self.working_dir.as_deref(),
+                        self.working_dir_fallback,
+                        &self.access,
+                    ),
+                )
+                .await;
+                match answer {
+                    Ok(RequestAttempt::NotSentClosed)
+                        if self.connector.is_some() && rebinds == 0 =>
+                    {
+                        rebinds += 1;
+                    }
+                    other => break other,
+                }
+            };
             match answer {
-                Ok(Answer::Bytes(bytes)) => Ok(bytes),
-                Ok(Answer::ActionResult { .. }) => Err(ByteError::Failed(
-                    "the Computer answered a File take with an action result".to_owned(),
-                )),
-                Ok(Answer::ScreenGeometryApplied { .. }) => Err(ByteError::Failed(
-                    "the Computer answered a File take with a screen size answer".to_owned(),
-                )),
-                Ok(Answer::Failed(message)) => Err(ByteError::Failed(message)),
-                Ok(Answer::Gone(message)) => Err(ByteError::Lost(message)),
+                Ok(RequestAttempt::Answered(Answer::Bytes(bytes))) => Ok(bytes),
+                Ok(RequestAttempt::Answered(Answer::ActionResult { .. })) => {
+                    Err(ByteError::Failed(
+                        "the Computer answered a File take with an action result".to_owned(),
+                    ))
+                }
+                Ok(RequestAttempt::Answered(Answer::ScreenGeometryApplied { .. })) => {
+                    Err(ByteError::Failed(
+                        "the Computer answered a File take with a screen size answer".to_owned(),
+                    ))
+                }
+                Ok(RequestAttempt::Answered(Answer::Failed(message))) => {
+                    Err(ByteError::Failed(message))
+                }
+                Ok(RequestAttempt::Answered(Answer::Gone(message))) => {
+                    Err(ByteError::Lost(message))
+                }
+                // No channel could take a frame that never left: nothing ran,
+                // and there is no channel left to ask.
+                Ok(RequestAttempt::NotSentClosed) => Err(ByteError::Lost(OFFLINE.to_owned())),
                 Err(_) => Err(ByteError::TimedOut(
                     "the Computer did not answer in time".to_owned(),
                 )),
@@ -1499,10 +1544,6 @@ impl ComputerRuntime for RemoteRuntime {
     ) -> impl std::future::Future<Output = Result<(), ByteError>> + Send {
         let path = path.to_owned();
         async move {
-            let link = match self.ensure_link().await {
-                Ok(link) => link,
-                Err(reason) => return Err(ByteError::Failed(reason)),
-            };
             let id = self.next_id();
             let absolute = is_absolute_delivery_path(&path);
             let working_dir = if absolute {
@@ -1510,44 +1551,73 @@ impl ComputerRuntime for RemoteRuntime {
             } else {
                 self.working_dir.as_deref()
             };
-            if working_dir.is_some()
-                && let Some(reason) = write_working_dir_version_refusal(link.channel_version())
-            {
-                return Err(ByteError::Failed(reason));
-            }
             let working_dir_fallback = working_dir.is_some() && self.working_dir_fallback;
-            let answer = tokio::time::timeout(
-                self.timeout,
-                link.write(
-                    id,
-                    self.bot,
-                    &path,
-                    bytes,
-                    working_dir,
-                    working_dir_fallback,
-                    &self.access,
-                ),
-            )
-            .await;
+            // A channel that closed before the frame left moves the delivery to
+            // the replacement channel; a frame that may have run is never
+            // replayed, so the delivery gets at most one such retry.
+            let mut rebinds = 0u8;
+            let answer = loop {
+                let link = match self.ensure_link().await {
+                    Ok(link) => link,
+                    Err(reason) => return Err(ByteError::Failed(reason)),
+                };
+                // Re-check the channel version inside the loop: a replacement
+                // channel may speak a version that would ignore the working
+                // directory the frame carries.
+                if working_dir.is_some()
+                    && let Some(reason) = write_working_dir_version_refusal(link.channel_version())
+                {
+                    return Err(ByteError::Failed(reason));
+                }
+                let answer = tokio::time::timeout(
+                    self.timeout,
+                    link.write_attempt(
+                        id,
+                        self.bot,
+                        &path,
+                        &bytes,
+                        working_dir,
+                        working_dir_fallback,
+                        &self.access,
+                    ),
+                )
+                .await;
+                match answer {
+                    Ok(RequestAttempt::NotSentClosed)
+                        if self.connector.is_some() && rebinds == 0 =>
+                    {
+                        rebinds += 1;
+                    }
+                    other => break other,
+                }
+            };
             match answer {
                 // A File delivery is acknowledged with no bytes back, or with
                 // a successful action result.
-                Ok(Answer::Bytes(_)) => Ok(()),
-                Ok(Answer::ActionResult { result, .. })
+                Ok(RequestAttempt::Answered(Answer::Bytes(_))) => Ok(()),
+                Ok(RequestAttempt::Answered(Answer::ActionResult { result, .. }))
                     if result.status == ActionStatus::Succeeded =>
                 {
                     Ok(())
                 }
-                Ok(Answer::ActionResult { result, .. }) => {
+                Ok(RequestAttempt::Answered(Answer::ActionResult { result, .. })) => {
                     Err(ByteError::Failed(result.error.unwrap_or_else(|| {
                         "the Computer refused the File".to_owned()
                     })))
                 }
-                Ok(Answer::ScreenGeometryApplied { .. }) => Err(ByteError::Failed(
-                    "the Computer answered a File delivery with a screen size answer".to_owned(),
-                )),
-                Ok(Answer::Failed(message)) => Err(ByteError::Failed(message)),
-                Ok(Answer::Gone(message)) => Err(ByteError::Lost(message)),
+                Ok(RequestAttempt::Answered(Answer::ScreenGeometryApplied { .. })) => {
+                    Err(ByteError::Failed(
+                        "the Computer answered a File delivery with a screen size answer"
+                            .to_owned(),
+                    ))
+                }
+                Ok(RequestAttempt::Answered(Answer::Failed(message))) => {
+                    Err(ByteError::Failed(message))
+                }
+                Ok(RequestAttempt::Answered(Answer::Gone(message))) => {
+                    Err(ByteError::Lost(message))
+                }
+                Ok(RequestAttempt::NotSentClosed) => Err(ByteError::Lost(OFFLINE.to_owned())),
                 Err(_) => Err(ByteError::TimedOut(
                     "the Computer did not answer in time".to_owned(),
                 )),

@@ -54,6 +54,20 @@ const BROWSER_LIVENESS: Duration = Duration::from_millis(75);
 const DESKTOP_PATH: &str = "/usr/local/bin:/usr/bin:/bin";
 /// The locale a desktop's browser gets when the Worker process carries none.
 const DESKTOP_LANG: &str = "C.UTF-8";
+/// The standard proxy variables Chromium reads from its environment.
+///
+/// When the Supervisor configures a Worker egress proxy with
+/// `NEHA_WORKER_EGRESS_PROXY`, Chromium reaches the internet through it by
+/// inheriting these six non-empty variables; no other Worker process variable
+/// follows.
+const BROWSER_PROXY_ENV: [&str; 6] = [
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "NO_PROXY",
+    "no_proxy",
+];
 /// The displays one Computer hands out by default.
 const DISPLAYS: std::ops::RangeInclusive<u16> = 10..=99;
 /// What a Hosted desktop reports where this platform cannot run one.
@@ -1081,7 +1095,17 @@ fn browser_command(settings: &DesktopSettings, display: &str, folder: &Path) -> 
             std::env::var_os("LANG")
                 .filter(|value| !value.is_empty())
                 .unwrap_or_else(|| std::ffi::OsString::from(DESKTOP_LANG)),
-        )
+        );
+    // Under the `saas-egress-proxy` hardening a containerized Worker has no
+    // direct internet egress, so Chromium needs the same proxy environment the
+    // Supervisor injects into the Worker container. Only non-empty standard
+    // proxy variables follow; no other Worker process variable does.
+    for name in BROWSER_PROXY_ENV {
+        if let Some(proxy) = std::env::var_os(name).filter(|value| !value.is_empty()) {
+            browser.env(name, proxy);
+        }
+    }
+    browser
         // Debian's chromium wrapper reorders unknown flags and their separate
         // values, so the profile must be one argument.
         .arg(format!("--user-data-dir={}", profile.display()))
@@ -1525,6 +1549,139 @@ mod tests {
         match original {
             Some(value) => unsafe { std::env::set_var("LANG", value) },
             None => unsafe { std::env::remove_var("LANG") },
+        }
+    }
+
+    /// Chromium reaches the internet through the Worker's egress proxy, so it
+    /// inherits the six standard proxy variables and no other Worker variable.
+    #[cfg(unix)]
+    #[test]
+    fn the_browser_passes_the_worker_proxy_environment_and_no_secrets() {
+        const PROXIES: [(&str, &str); 6] = [
+            (
+                "HTTP_PROXY",
+                "http://neha-egress.neha-egress.svc.cluster.local:3128",
+            ),
+            (
+                "HTTPS_PROXY",
+                "http://neha-egress.neha-egress.svc.cluster.local:3128",
+            ),
+            (
+                "http_proxy",
+                "http://neha-egress.neha-egress.svc.cluster.local:3128",
+            ),
+            (
+                "https_proxy",
+                "http://neha-egress.neha-egress.svc.cluster.local:3128",
+            ),
+            (
+                "NO_PROXY",
+                "localhost,127.0.0.1,::1,neha-space.neha-system.svc.cluster.local",
+            ),
+            (
+                "no_proxy",
+                "localhost,127.0.0.1,::1,neha-space.neha-system.svc.cluster.local",
+            ),
+        ];
+        const SECRET: &str = "NEHA_MASTER_KEY_SCREEN_TEST";
+        const HOST_ONLY: &str = "HTTPS_PROXY_SCREEN_TEST";
+        let mut touched: Vec<&str> = PROXIES.iter().map(|(key, _)| *key).collect();
+        touched.push(SECRET);
+        touched.push(HOST_ONLY);
+        let restore: Vec<(&str, Option<std::ffi::OsString>)> = touched
+            .iter()
+            .map(|key| (*key, std::env::var_os(key)))
+            .collect();
+
+        // SAFETY: nextest runs each test in its own process, and every
+        // variable set here is restored before the test returns.
+        unsafe {
+            for (key, value) in PROXIES {
+                std::env::set_var(key, value);
+            }
+            std::env::set_var(SECRET, "daemon-master-secret");
+            std::env::set_var(HOST_ONLY, "http://127.0.0.1:7890");
+        }
+        let command = super::browser_command(
+            &settings("x"),
+            ":90",
+            std::path::Path::new("/workspace/bot-1"),
+        );
+        let environment: Vec<(std::ffi::OsString, Option<std::ffi::OsString>)> = command
+            .as_std()
+            .get_envs()
+            .map(|(name, value)| {
+                (
+                    name.to_os_string(),
+                    value.map(std::ffi::OsStr::to_os_string),
+                )
+            })
+            .collect();
+        let value_of = |name: &str| {
+            environment
+                .iter()
+                .find(|(key, _)| key == std::ffi::OsStr::new(name))
+                .and_then(|(_, value)| value.as_deref())
+        };
+        for (key, value) in PROXIES {
+            assert_eq!(
+                value_of(key),
+                Some(std::ffi::OsStr::new(value)),
+                "{key} must reach Chromium"
+            );
+        }
+        let expected: std::collections::BTreeSet<&str> = std::iter::once("PATH")
+            .chain(["DISPLAY", "HOME", "LANG"])
+            .chain(PROXIES.iter().map(|(key, _)| *key))
+            .collect();
+        let actual: std::collections::BTreeSet<String> = environment
+            .iter()
+            .map(|(key, _)| key.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            actual,
+            expected.iter().map(|key| (*key).to_owned()).collect(),
+            "only the desktop environment and the proxy variables reach Chromium"
+        );
+        for (key, _) in &environment {
+            assert!(
+                !key.to_string_lossy().starts_with("NEHA_"),
+                "{key:?} leaked a Worker process variable into Chromium"
+            );
+        }
+        assert_eq!(value_of(SECRET), None, "a daemon credential must not leak");
+        assert_eq!(
+            value_of(HOST_ONLY),
+            None,
+            "a non-proxy Worker variable must not leak"
+        );
+
+        // An empty proxy variable is not a configured proxy.
+        // SAFETY: as above; the value is restored with the rest.
+        unsafe { std::env::set_var("HTTP_PROXY", "") };
+        let command = super::browser_command(
+            &settings("x"),
+            ":90",
+            std::path::Path::new("/workspace/bot-1"),
+        );
+        assert_eq!(
+            command
+                .as_std()
+                .get_envs()
+                .find(|(name, _)| *name == std::ffi::OsStr::new("HTTP_PROXY"))
+                .and_then(|(_, value)| value),
+            None,
+            "an empty HTTP_PROXY must not be passed to Chromium"
+        );
+
+        // SAFETY: restores the process variables this test changed.
+        unsafe {
+            for (key, value) in restore {
+                match value {
+                    Some(value) => std::env::set_var(key, value),
+                    None => std::env::remove_var(key),
+                }
+            }
         }
     }
 

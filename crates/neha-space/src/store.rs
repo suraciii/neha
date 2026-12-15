@@ -1213,12 +1213,14 @@ pub(crate) trait RecordBackend: ReadBackend + Send + Sync {
         computer: Id,
         now: i64,
     ) -> BoxFuture<'_, Result<bool, StoreError>>;
-    /// Rolls a failed restore back to `archived`.
+    /// Rolls a failed restore back to `archived`, optionally advancing the
+    /// restore generation, and returns the updated row.
     fn fail_workspace_restore(
         &self,
         computer: Id,
+        bump_generation: bool,
         now: i64,
-    ) -> BoxFuture<'_, Result<bool, StoreError>>;
+    ) -> BoxFuture<'_, Result<Option<WorkspaceArchiveRow>, StoreError>>;
     /// Removes one Computer's archive row.
     fn delete_computer_workspace_archive(
         &self,
@@ -2912,14 +2914,18 @@ impl Store {
         self.backend.complete_workspace_restore(computer, now).await
     }
 
-    /// Rolls a failed restore back to `archived`.
+    /// Rolls a failed restore back to `archived`, optionally advancing the
+    /// restore generation.
     #[allow(dead_code)]
     pub(crate) async fn fail_workspace_restore(
         &self,
         computer: Id,
+        bump_generation: bool,
         now: i64,
-    ) -> Result<bool, StoreError> {
-        self.backend.fail_workspace_restore(computer, now).await
+    ) -> Result<Option<WorkspaceArchiveRow>, StoreError> {
+        self.backend
+            .fail_workspace_restore(computer, bump_generation, now)
+            .await
     }
 
     /// Removes one Computer's archive row.

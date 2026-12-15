@@ -2147,6 +2147,37 @@ async fn wait_for_pending_request(links: &Arc<ComputerLinks>, computer: Id) {
     }
 }
 
+/// A lazy runtime over a paired Local Computer and its first channel.
+fn lazy_local_runtime(
+    links: &Arc<ComputerLinks>,
+    computer: Id,
+) -> (
+    Arc<RemoteRuntime>,
+    Arc<ComputerLink>,
+    mpsc::Receiver<HostFrame>,
+) {
+    let (frames, outgoing) = mpsc::channel(crate::computer_link::FRAME_QUEUE);
+    let link = links.connect(
+        computer,
+        frames,
+        crate::computer_link::AccessCapabilities::SUPPORTED,
+    );
+    let runtime = Arc::new(RemoteRuntime::lazy(
+        local_connector(computer, links),
+        Id::new(),
+        links.ids(),
+        Duration::from_secs(5),
+    ));
+    (runtime, link, outgoing)
+}
+
+/// Fills a channel's queue so its next frame has to wait for room.
+fn fill_queue(link: &ComputerLink) {
+    for _ in 0..crate::computer_link::FRAME_QUEUE {
+        assert!(link.notify(HostFrame::Ping), "the queue has room");
+    }
+}
+
 #[tokio::test]
 async fn a_disconnect_between_actions_rebinds_the_next_action() {
     let (worker, runs, state, links, computer, run) = hosted_bind_fixture();
@@ -2709,6 +2740,326 @@ async fn an_action_already_sent_is_not_replayed_when_the_channel_closes() {
         "the replacement channel receives no copy of the action"
     );
     assert_eq!(link_b.pending_actions(), 0);
+}
+
+#[tokio::test]
+async fn a_process_call_that_never_left_is_sent_once_more_on_the_new_channel() {
+    let links = Arc::new(ComputerLinks::new());
+    let computer = Id::new();
+    let (runtime, link_a, outgoing_a) = lazy_local_runtime(&links, computer);
+    fill_queue(&link_a);
+    let call = tokio::spawn({
+        let runtime = Arc::clone(&runtime);
+        async move {
+            runtime
+                .process_as(
+                    Id::new(),
+                    neha_computer::ProcessCall::List,
+                    neha_computer::local::ProcessCursors::default(),
+                    None,
+                    || None,
+                )
+                .await
+        }
+    });
+    wait_for_pending_request(&links, computer).await;
+    drop(outgoing_a);
+    let (frames_b, mut outgoing_b) = mpsc::channel(crate::computer_link::FRAME_QUEUE);
+    let link_b = links.connect(
+        computer,
+        frames_b,
+        crate::computer_link::AccessCapabilities::SUPPORTED,
+    );
+    assert!(link_a.is_closed(), "the reconnect closed the old channel");
+    let HostFrame::ProcessList { id, .. } =
+        tokio::time::timeout(Duration::from_secs(2), outgoing_b.recv())
+            .await
+            .expect("the process call is sent again")
+            .expect("a frame reached the new channel")
+    else {
+        panic!("expected a process list frame");
+    };
+    link_b.deliver(
+        id,
+        Answer::ActionResult {
+            result: neha_computer::ActionResult::succeeded(ToolOutput::full("{}")),
+            picture: None,
+        },
+    );
+    let result = call.await.unwrap();
+    assert_eq!(result.status, ActionStatus::Succeeded, "{result:?}");
+    assert_eq!(link_a.pending_actions(), 0, "the old request is forgotten");
+}
+
+#[tokio::test]
+async fn a_file_read_that_never_left_is_sent_once_more_on_the_new_channel() {
+    let links = Arc::new(ComputerLinks::new());
+    let computer = Id::new();
+    let (runtime, link_a, outgoing_a) = lazy_local_runtime(&links, computer);
+    fill_queue(&link_a);
+    let reader = tokio::spawn({
+        let runtime = Arc::clone(&runtime);
+        async move { runtime.read_bytes("report.pdf").await }
+    });
+    wait_for_pending_request(&links, computer).await;
+    drop(outgoing_a);
+    let (frames_b, mut outgoing_b) = mpsc::channel(crate::computer_link::FRAME_QUEUE);
+    let link_b = links.connect(
+        computer,
+        frames_b,
+        crate::computer_link::AccessCapabilities::SUPPORTED,
+    );
+    assert!(link_a.is_closed(), "the reconnect closed the old channel");
+    let HostFrame::Read { id, path, .. } =
+        tokio::time::timeout(Duration::from_secs(2), outgoing_b.recv())
+            .await
+            .expect("the read is sent again")
+            .expect("a frame reached the new channel")
+    else {
+        panic!("expected a read frame");
+    };
+    assert_eq!(path, "report.pdf");
+    link_b.deliver(id, Answer::Bytes(b"%PDF".to_vec()));
+    assert_eq!(reader.await.unwrap(), Ok(b"%PDF".to_vec()));
+    assert_eq!(link_a.pending_actions(), 0, "the old request is forgotten");
+}
+
+#[tokio::test]
+async fn a_file_write_that_never_left_is_sent_once_more_on_the_new_channel() {
+    let links = Arc::new(ComputerLinks::new());
+    let computer = Id::new();
+    let (runtime, link_a, outgoing_a) = lazy_local_runtime(&links, computer);
+    fill_queue(&link_a);
+    let writer = tokio::spawn({
+        let runtime = Arc::clone(&runtime);
+        async move { runtime.write_bytes("out.bin", b"hello".to_vec()).await }
+    });
+    wait_for_pending_request(&links, computer).await;
+    drop(outgoing_a);
+    let (frames_b, mut outgoing_b) = mpsc::channel(crate::computer_link::FRAME_QUEUE);
+    let link_b = links.connect(
+        computer,
+        frames_b,
+        crate::computer_link::AccessCapabilities::SUPPORTED,
+    );
+    assert!(link_a.is_closed(), "the reconnect closed the old channel");
+    let HostFrame::Write { id, bytes, .. } =
+        tokio::time::timeout(Duration::from_secs(2), outgoing_b.recv())
+            .await
+            .expect("the write is sent again")
+            .expect("a frame reached the new channel")
+    else {
+        panic!("expected a write frame");
+    };
+    assert_eq!(URL_SAFE_NO_PAD.decode(bytes).unwrap(), b"hello");
+    link_b.deliver(id, Answer::Bytes(Vec::new()));
+    assert_eq!(writer.await.unwrap(), Ok(()));
+    assert_eq!(link_a.pending_actions(), 0, "the old request is forgotten");
+}
+
+#[tokio::test]
+async fn a_sent_process_call_is_not_replayed_when_the_channel_closes() {
+    let links = Arc::new(ComputerLinks::new());
+    let computer = Id::new();
+    let (runtime, link_a, mut outgoing_a) = lazy_local_runtime(&links, computer);
+    let call = tokio::spawn({
+        let runtime = Arc::clone(&runtime);
+        async move {
+            runtime
+                .process_as(
+                    Id::new(),
+                    neha_computer::ProcessCall::List,
+                    neha_computer::local::ProcessCursors::default(),
+                    None,
+                    || None,
+                )
+                .await
+        }
+    });
+    let HostFrame::ProcessList { .. } = outgoing_a
+        .recv()
+        .await
+        .expect("the process call left the Space")
+    else {
+        panic!("expected a process list frame");
+    };
+    let (frames_b, mut outgoing_b) = mpsc::channel(crate::computer_link::FRAME_QUEUE);
+    let link_b = links.connect(
+        computer,
+        frames_b,
+        crate::computer_link::AccessCapabilities::SUPPORTED,
+    );
+    assert!(link_a.is_closed(), "the reconnect closed the old channel");
+    let result = call.await.unwrap();
+    assert_eq!(
+        result.status,
+        ActionStatus::Unknown,
+        "a process call that may have run is never replayed: {result:?}"
+    );
+    assert_eq!(result.error.as_deref(), Some(OFFLINE));
+    assert!(
+        outgoing_b.try_recv().is_err(),
+        "the replacement channel receives no copy of the process call"
+    );
+    assert_eq!(link_b.pending_actions(), 0);
+}
+
+#[tokio::test]
+async fn a_sent_file_read_is_not_replayed_when_the_channel_closes() {
+    let links = Arc::new(ComputerLinks::new());
+    let computer = Id::new();
+    let (runtime, link_a, mut outgoing_a) = lazy_local_runtime(&links, computer);
+    let reader = tokio::spawn({
+        let runtime = Arc::clone(&runtime);
+        async move { runtime.read_bytes("report.pdf").await }
+    });
+    let HostFrame::Read { .. } = outgoing_a.recv().await.expect("the read left the Space") else {
+        panic!("expected a read frame");
+    };
+    let (frames_b, mut outgoing_b) = mpsc::channel(crate::computer_link::FRAME_QUEUE);
+    let link_b = links.connect(
+        computer,
+        frames_b,
+        crate::computer_link::AccessCapabilities::SUPPORTED,
+    );
+    assert!(link_a.is_closed(), "the reconnect closed the old channel");
+    assert_eq!(
+        reader.await.unwrap(),
+        Err(ByteError::Lost(OFFLINE.to_owned())),
+        "a read that may have run is never replayed"
+    );
+    assert!(
+        outgoing_b.try_recv().is_err(),
+        "the replacement channel receives no copy of the read"
+    );
+    assert_eq!(link_b.pending_actions(), 0);
+}
+
+#[tokio::test]
+async fn a_sent_file_write_is_not_replayed_when_the_channel_closes() {
+    let links = Arc::new(ComputerLinks::new());
+    let computer = Id::new();
+    let (runtime, link_a, mut outgoing_a) = lazy_local_runtime(&links, computer);
+    let writer = tokio::spawn({
+        let runtime = Arc::clone(&runtime);
+        async move { runtime.write_bytes("out.bin", b"hello".to_vec()).await }
+    });
+    let HostFrame::Write { .. } = outgoing_a.recv().await.expect("the write left the Space") else {
+        panic!("expected a write frame");
+    };
+    let (frames_b, mut outgoing_b) = mpsc::channel(crate::computer_link::FRAME_QUEUE);
+    let link_b = links.connect(
+        computer,
+        frames_b,
+        crate::computer_link::AccessCapabilities::SUPPORTED,
+    );
+    assert!(link_a.is_closed(), "the reconnect closed the old channel");
+    assert_eq!(
+        writer.await.unwrap(),
+        Err(ByteError::Lost(OFFLINE.to_owned())),
+        "a write that may have run is never replayed"
+    );
+    assert!(
+        outgoing_b.try_recv().is_err(),
+        "the replacement channel receives no copy of the write"
+    );
+    assert_eq!(link_b.pending_actions(), 0);
+}
+
+#[tokio::test]
+async fn a_process_call_is_refused_when_the_replacement_channel_is_too_old() {
+    let links = Arc::new(ComputerLinks::new());
+    let computer = Id::new();
+    let (runtime, link_a, outgoing_a) = lazy_local_runtime(&links, computer);
+    fill_queue(&link_a);
+    let call = tokio::spawn({
+        let runtime = Arc::clone(&runtime);
+        async move {
+            runtime
+                .process_as(
+                    Id::new(),
+                    neha_computer::ProcessCall::List,
+                    neha_computer::local::ProcessCursors::default(),
+                    None,
+                    || None,
+                )
+                .await
+        }
+    });
+    wait_for_pending_request(&links, computer).await;
+    drop(outgoing_a);
+    let (frames_b, mut outgoing_b) = mpsc::channel(crate::computer_link::FRAME_QUEUE);
+    let _link_b = links.connect_with_version(
+        computer,
+        frames_b,
+        crate::computer_link::AccessCapabilities::SUPPORTED,
+        None,
+        None,
+        crate::computer_link::ScreenDeclaration::default(),
+        neha_computer::PROCESS_VERSION - 1,
+        None,
+    );
+    let result = call.await.unwrap();
+    assert_eq!(result.status, ActionStatus::Failed, "{result:?}");
+    assert!(
+        result
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("channel version")),
+        "{result:?}"
+    );
+    assert!(
+        outgoing_b.try_recv().is_err(),
+        "no process frame reaches the older replacement channel"
+    );
+}
+
+#[tokio::test]
+async fn a_file_write_is_refused_when_the_replacement_channel_is_too_old() {
+    let links = Arc::new(ComputerLinks::new());
+    let computer = Id::new();
+    let (frames, outgoing_a) = mpsc::channel(crate::computer_link::FRAME_QUEUE);
+    let link_a = links.connect(
+        computer,
+        frames,
+        crate::computer_link::AccessCapabilities::SUPPORTED,
+    );
+    let runtime = Arc::new(
+        RemoteRuntime::lazy(
+            local_connector(computer, &links),
+            Id::new(),
+            links.ids(),
+            Duration::from_secs(5),
+        )
+        .with_working_dir("/data/work"),
+    );
+    fill_queue(&link_a);
+    let writer = tokio::spawn({
+        let runtime = Arc::clone(&runtime);
+        async move { runtime.write_bytes("out.bin", b"hello".to_vec()).await }
+    });
+    wait_for_pending_request(&links, computer).await;
+    drop(outgoing_a);
+    let (frames_b, mut outgoing_b) = mpsc::channel(crate::computer_link::FRAME_QUEUE);
+    let _link_b = links.connect_with_version(
+        computer,
+        frames_b,
+        crate::computer_link::AccessCapabilities::SUPPORTED,
+        None,
+        None,
+        crate::computer_link::ScreenDeclaration::default(),
+        neha_computer::channel::WRITE_WORKING_DIR_VERSION - 1,
+        None,
+    );
+    let refused = writer.await.unwrap();
+    let Err(ByteError::Failed(message)) = refused else {
+        panic!("the older replacement channel must refuse a relative write: {refused:?}");
+    };
+    assert!(message.contains("channel version"), "{message}");
+    assert!(
+        outgoing_b.try_recv().is_err(),
+        "no Write frame reaches the older replacement channel"
+    );
 }
 
 /// Builds one runtime over a Computer that negotiated `version`.

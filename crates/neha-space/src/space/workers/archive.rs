@@ -1217,6 +1217,8 @@ async fn fail_archive(
     {
         Ok(true) => {
             active.state = WorkspaceArchiveState::Active;
+            active.last_awake_at = now;
+            active.unassigned_since = None;
             active.object_key = None;
             active.sha256 = None;
             active.bytes = None;
@@ -1433,6 +1435,7 @@ async fn advance_restore(
     };
     let timed_out = elapsed(run.started_at, timing.restore_timeout);
     let timeout_reported_before = run.restore_timeout_reported;
+    let first_timeout = timed_out && !timeout_reported_before;
     let restoring_outcome = |error: Option<String>| {
         outcome(
             computer,
@@ -1456,7 +1459,11 @@ async fn advance_restore(
             .or_default()
             .restore_timeout_reported = true;
     }
-    if !poll_due(&run, timing.poll) {
+    // The first timeout tick always observes the Job so cleanup can start even
+    // when the poll interval has not elapsed; later timeout ticks retry the
+    // cleanup on the ordinary poll cadence until the Supervisor releases the
+    // delete or the Job reaches a terminal state.
+    if !poll_due(&run, timing.poll) && !first_timeout {
         return restoring_outcome(None);
     }
     mark_polled(runtime, computer, Some(generation), true);
@@ -1464,14 +1471,13 @@ async fn advance_restore(
         TransferStatusOutcome::Status(status) if status.generation == generation as u64 => {
             match status.state {
                 TransferState::Running => {
-                    if timed_out && !timeout_reported_before {
+                    if timed_out {
                         match runtime.delete_supervisor_worker(computer).await {
                             Ok(()) => {
                                 abort_restore(
                                     server,
                                     runtime,
                                     tick,
-                                    &row,
                                     "the Workspace restore did not finish in time".to_owned(),
                                     true,
                                     None,
@@ -1500,7 +1506,6 @@ async fn advance_restore(
                             server,
                             runtime,
                             tick,
-                            &row,
                             "the Workspace restore job failed".to_owned(),
                             true,
                             None,
@@ -1521,7 +1526,6 @@ async fn advance_restore(
                         server,
                         runtime,
                         tick,
-                        &row,
                         "the Supervisor reported a different restore generation".to_owned(),
                         true,
                         None,
@@ -1537,7 +1541,6 @@ async fn advance_restore(
                     server,
                     runtime,
                     tick,
-                    &row,
                     "the Workspace restore did not finish in time".to_owned(),
                     false,
                     None,
@@ -1578,7 +1581,6 @@ async fn start_restore(
             server,
             runtime,
             tick,
-            row,
             "the Computer's archive record is incomplete".to_owned(),
             false,
             Some(runtime.config.workspace_archive.restore_unsupported_retry),
@@ -1639,7 +1641,6 @@ async fn start_restore(
                 server,
                 runtime,
                 tick,
-                row,
                 message,
                 false,
                 Some(runtime.config.workspace_archive.restore_unsupported_retry),
@@ -1650,14 +1651,13 @@ async fn start_restore(
             // A restore Job or PVC still occupies the Worker; clean it so the
             // next generation starts from a clean slate.
             let _ = runtime.delete_supervisor_worker(computer).await;
-            abort_restore(server, runtime, tick, row, message, true, None).await
+            abort_restore(server, runtime, tick, message, true, None).await
         }
         TransferPostOutcome::Rejected(message) => {
             abort_restore(
                 server,
                 runtime,
                 tick,
-                row,
                 message,
                 true,
                 Some(runtime.config.workspace_archive.restore_retry),
@@ -1755,7 +1755,6 @@ async fn abort_restore(
     server: &SpaceServer,
     runtime: &WorkerRuntime,
     tick: &ComputerTick,
-    row: &WorkspaceArchiveRow,
     reason: String,
     bump_generation: bool,
     force_backoff: Option<Duration>,
@@ -1763,14 +1762,34 @@ async fn abort_restore(
     let computer = tick.computer;
     let now = now_micros();
     let timing = runtime.config.workspace_archive;
-    let mut archived = row.clone();
-    match server.store.fail_workspace_restore(computer, now).await {
-        Ok(true) => {
-            archived.state = WorkspaceArchiveState::Archived;
-            archived.updated_at = now;
-        }
-        Ok(false) => {
+    let archived = match server
+        .store
+        .fail_workspace_restore(computer, bump_generation, now)
+        .await
+    {
+        Ok(Some(updated)) => updated,
+        Ok(None) => {
+            // The row was deleted or left `restoring` concurrently (for
+            // example an archived reset removed it). Never resurrect or
+            // overwrite it; reload the mirror and forget the stale attempt
+            // without charging a retry failure.
             refresh_row(server, runtime, computer).await;
+            let mut memory = runtime.archive_memory();
+            if let Some(run) = memory.runs.get_mut(&computer) {
+                run.restore_generation = None;
+                run.last_poll = None;
+                run.restore_timeout_reported = false;
+            }
+            drop(memory);
+            return outcome(
+                computer,
+                WorkerPhase::Asleep,
+                false,
+                false,
+                false,
+                tick.last_work_active,
+                None,
+            );
         }
         Err(error) => {
             return outcome(
@@ -1783,24 +1802,8 @@ async fn abort_restore(
                 Some(scrub_error(&error.to_string())),
             );
         }
-    }
-    if bump_generation {
-        archived.archive_generation = archived.archive_generation.saturating_add(1);
-        if let Err(error) = server
-            .store
-            .upsert_workspace_archive(archived.clone())
-            .await
-        {
-            tracing::warn!(
-                target: "neha::worker",
-                event = "worker.restore.generation_failed",
-                computer_id = %computer,
-                error_message = scrub_error(&error.to_string()).as_str(),
-                "the next restore generation could not be recorded"
-            );
-        }
-    }
-    runtime.set_workspace_archive_row(archived.clone());
+    };
+    runtime.set_workspace_archive_row(archived);
     let scrubbed = scrub_error(&reason);
     let mut memory = runtime.archive_memory();
     let run = memory.runs.entry(computer).or_default();

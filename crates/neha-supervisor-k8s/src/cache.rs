@@ -9,11 +9,15 @@
 //!
 //! A watch cache is eventually consistent and must never look fresher than it
 //! is. The cache is marked synced only after a fresh list and an open watch
-//! stream both succeeded; any watch error, expiration, disconnect, relist, or
-//! `Supervisor::resync_cache` clears the synced bit and wakes every waiter.
-//! Mutating operations wait for the bit before they read foreign candidates,
-//! and `/readyz` reports the same bit. Watch failures reconnect with a capped
-//! exponential backoff so a persistent 403/500 does not spin on the API server.
+//! stream both succeeded. A healthy watch that reaches its normal server-side
+//! timeout resumes from the last seen resource version (including watch
+//! bookmarks) without clearing the bit or relisting; any watch error,
+//! expiration, rapid empty EOF, relist, or `Supervisor::resync_cache` clears
+//! the synced bit and wakes every waiter. Mutating operations wait for the bit
+//! before they read foreign candidates, and `/readyz` reports the same bit.
+//! Watch failures reconnect with a capped exponential backoff so a persistent
+//! 403/500 does not spin on the API server, and a stream that keeps ending
+//! immediately is treated as unhealthy rather than resumed in place.
 //!
 //! Residual window (accepted trade-off of PR-2 §2.1): a foreign Pod or Job
 //! created after the last delivered watch event and before the next one is
@@ -430,13 +434,19 @@ impl std::fmt::Display for ReflectorError {
 }
 
 enum CycleOutcome {
-    /// The watch stream ended cleanly, normally because its server-side
-    /// `timeoutSeconds` elapsed.
+    /// The watch stream ended cleanly without enough healthy-watch evidence to
+    /// resume it, so the next cycle must relist after a backoff.
     Closed { healthy: bool },
     Failed {
         error: ReflectorError,
         healthy: bool,
     },
+}
+
+/// Returns whether a Kubernetes API error means the watch resource version
+/// expired and the reflector must relist.
+fn is_gone(error: &kube::Error) -> bool {
+    matches!(error, kube::Error::Api(status) if status.code == 410)
 }
 
 async fn run_reflector<K: CachedResource>(
@@ -464,8 +474,8 @@ async fn run_reflector<K: CachedResource>(
         if healthy {
             backoff = REFLECTOR_RETRY_INITIAL;
         }
-        // A healthy watch that reached its normal server-side timeout reconnects
-        // with a fresh list immediately; failures back off exponentially.
+        // A healthy watch that reached its normal server-side timeout resumes in
+        // place without a relist; every terminal cycle relists after a backoff.
         if !(clean && healthy) {
             tokio::time::sleep(backoff).await;
         }
@@ -516,25 +526,9 @@ async fn sync_once<K: CachedResource>(
         };
     };
     let watch_params = WatchParams::default().timeout(WATCH_TIMEOUT_SECS);
-    let watch = match tokio::time::timeout(
-        REFLECTOR_REQUEST_TIMEOUT,
-        api.watch(&watch_params, &resource_version),
-    )
-    .await
-    {
-        Ok(Ok(watch)) => watch,
-        Ok(Err(error)) => {
-            return CycleOutcome::Failed {
-                error: ReflectorError::Api(error),
-                healthy: false,
-            };
-        }
-        Err(_) => {
-            return CycleOutcome::Failed {
-                error: ReflectorError::Timeout("watch"),
-                healthy: false,
-            };
-        }
+    let watch = match open_watch(api, &watch_params, &resource_version).await {
+        Ok(watch) => watch,
+        Err(outcome) => return outcome,
     };
 
     let mut index = ResourceIndex::default();
@@ -549,59 +543,127 @@ async fn sync_once<K: CachedResource>(
         .expect("the Supervisor resource index") = index;
     mark_synced::<K>(view, notify);
 
-    let connected_at = tokio::time::Instant::now();
-    let mut saw_event = false;
-    futures_util::pin_mut!(watch);
+    let mut last_rv = resource_version;
+    let mut rapid_eofs = 0_u32;
+    let mut watch = Box::pin(watch);
     loop {
-        match tokio::time::timeout(WATCH_IDLE_TIMEOUT, watch.next()).await {
-            Err(_) => {
-                mark_unsynced::<K>(view, notify);
-                return CycleOutcome::Failed {
-                    error: ReflectorError::Timeout("watch idle"),
-                    healthy: saw_event || connected_at.elapsed() >= REFLECTOR_HEALTHY_WINDOW,
-                };
-            }
-            Ok(None) => {
-                mark_unsynced::<K>(view, notify);
-                return CycleOutcome::Closed {
-                    healthy: saw_event || connected_at.elapsed() >= REFLECTOR_HEALTHY_WINDOW,
-                };
-            }
-            Ok(Some(Err(error))) => {
-                mark_unsynced::<K>(view, notify);
-                return CycleOutcome::Failed {
-                    error: ReflectorError::Api(error),
-                    healthy: saw_event || connected_at.elapsed() >= REFLECTOR_HEALTHY_WINDOW,
-                };
-            }
-            Ok(Some(Ok(WatchEvent::Added(object) | WatchEvent::Modified(object)))) => {
-                saw_event = true;
-                let name = object.name_any();
-                let claims = object.claim_names();
-                writer.apply_watcher_event(&Event::Apply(object));
-                K::index(view)
-                    .write()
-                    .expect("the Supervisor resource index")
-                    .apply(&name, claims);
-            }
-            Ok(Some(Ok(WatchEvent::Deleted(object)))) => {
-                saw_event = true;
-                let name = object.name_any();
-                writer.apply_watcher_event(&Event::Delete(object));
-                K::index(view)
-                    .write()
-                    .expect("the Supervisor resource index")
-                    .remove(&name);
-            }
-            Ok(Some(Ok(WatchEvent::Bookmark(_)))) => {}
-            Ok(Some(Ok(WatchEvent::Error(status)))) => {
-                mark_unsynced::<K>(view, notify);
-                return CycleOutcome::Failed {
-                    error: ReflectorError::Watch(status),
-                    healthy: saw_event || connected_at.elapsed() >= REFLECTOR_HEALTHY_WINDOW,
-                };
+        let segment_started = tokio::time::Instant::now();
+        let mut segment_saw_event = false;
+        loop {
+            match tokio::time::timeout(WATCH_IDLE_TIMEOUT, watch.next()).await {
+                Err(_) => {
+                    let healthy =
+                        segment_saw_event || segment_started.elapsed() >= REFLECTOR_HEALTHY_WINDOW;
+                    mark_unsynced::<K>(view, notify);
+                    return CycleOutcome::Failed {
+                        error: ReflectorError::Timeout("watch idle"),
+                        healthy,
+                    };
+                }
+                Ok(None) => {
+                    let elapsed = segment_started.elapsed();
+                    let segment_healthy = segment_saw_event || elapsed >= REFLECTOR_HEALTHY_WINDOW;
+                    if elapsed >= REFLECTOR_HEALTHY_WINDOW {
+                        rapid_eofs = 0;
+                    } else {
+                        rapid_eofs += 1;
+                    }
+                    if !(segment_healthy && rapid_eofs < 3) {
+                        mark_unsynced::<K>(view, notify);
+                        return CycleOutcome::Closed { healthy: false };
+                    }
+                    break;
+                }
+                Ok(Some(Err(error))) => {
+                    let healthy = is_gone(&error)
+                        || segment_saw_event
+                        || segment_started.elapsed() >= REFLECTOR_HEALTHY_WINDOW;
+                    mark_unsynced::<K>(view, notify);
+                    return CycleOutcome::Failed {
+                        error: ReflectorError::Api(error),
+                        healthy,
+                    };
+                }
+                Ok(Some(Ok(WatchEvent::Added(object) | WatchEvent::Modified(object)))) => {
+                    segment_saw_event = true;
+                    if let Some(resource_version) = object.resource_version() {
+                        last_rv = resource_version;
+                    }
+                    let name = object.name_any();
+                    let claims = object.claim_names();
+                    writer.apply_watcher_event(&Event::Apply(object));
+                    K::index(view)
+                        .write()
+                        .expect("the Supervisor resource index")
+                        .apply(&name, claims);
+                }
+                Ok(Some(Ok(WatchEvent::Deleted(object)))) => {
+                    segment_saw_event = true;
+                    if let Some(resource_version) = object.resource_version() {
+                        last_rv = resource_version;
+                    }
+                    let name = object.name_any();
+                    writer.apply_watcher_event(&Event::Delete(object));
+                    K::index(view)
+                        .write()
+                        .expect("the Supervisor resource index")
+                        .remove(&name);
+                }
+                Ok(Some(Ok(WatchEvent::Bookmark(bookmark)))) => {
+                    if !bookmark.metadata.resource_version.is_empty() {
+                        last_rv = bookmark.metadata.resource_version;
+                        segment_saw_event = true;
+                    }
+                }
+                Ok(Some(Ok(WatchEvent::Error(status)))) => {
+                    let healthy = status.code == 410
+                        || segment_saw_event
+                        || segment_started.elapsed() >= REFLECTOR_HEALTHY_WINDOW;
+                    mark_unsynced::<K>(view, notify);
+                    return CycleOutcome::Failed {
+                        error: ReflectorError::Watch(status),
+                        healthy,
+                    };
+                }
             }
         }
+        // A healthy watch that reached its normal server-side timeout resumes
+        // from the last seen resource version without clearing readiness or
+        // relisting the whole namespace.
+        match open_watch(api, &watch_params, &last_rv).await {
+            Ok(next) => watch = Box::pin(next),
+            Err(outcome) => {
+                mark_unsynced::<K>(view, notify);
+                return outcome;
+            }
+        }
+    }
+}
+
+/// Opens one watch stream with the reflector's request timeout.
+async fn open_watch<K: CachedResource>(
+    api: &Api<K>,
+    watch_params: &WatchParams,
+    resource_version: &str,
+) -> Result<
+    impl futures_util::Stream<Item = Result<WatchEvent<K>, kube::Error>> + use<K>,
+    CycleOutcome,
+> {
+    match tokio::time::timeout(
+        REFLECTOR_REQUEST_TIMEOUT,
+        api.watch(watch_params, resource_version),
+    )
+    .await
+    {
+        Ok(Ok(watch)) => Ok(watch),
+        Ok(Err(error)) => Err(CycleOutcome::Failed {
+            healthy: is_gone(&error),
+            error: ReflectorError::Api(error),
+        }),
+        Err(_) => Err(CycleOutcome::Failed {
+            error: ReflectorError::Timeout("watch"),
+            healthy: false,
+        }),
     }
 }
 
