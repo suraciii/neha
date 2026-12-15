@@ -197,6 +197,9 @@ const USER_STOPPED_TTL: Duration = Duration::from_secs(10 * 60);
 /// bound; the oldest mark is dropped when a fresh one would exceed it.
 const MAX_USER_STOPPED: usize = 1024;
 
+/// Per-session terminal gates, keyed by Computer and session.
+type TerminalGates = HashMap<(Id, String), Weak<tokio::sync::Mutex<()>>>;
+
 /// One session's user-stop mark and the stop attempts that share it.
 ///
 /// Several stops can target one running session at once. The first inserts
@@ -261,7 +264,7 @@ pub(crate) struct ProcessSessions {
     /// append, so racing exit paths build the same wake and the first append
     /// claims their shared deterministic id. Entries hold weak references and
     /// are pruned once dead.
-    terminal_gates: Mutex<HashMap<(Id, String), Weak<tokio::sync::Mutex<()>>>>,
+    terminal_gates: Mutex<TerminalGates>,
 }
 
 impl ProcessSessions {
