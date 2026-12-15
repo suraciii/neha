@@ -15,7 +15,7 @@
 //! whether a background process still runs.
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use neha::id::Id;
@@ -256,11 +256,12 @@ pub(crate) struct ProcessSessions {
     event_scope: Mutex<Option<crate::bot::process_events::EventScope>>,
     /// The Computers whose in-process managers already deliver events.
     attached: Mutex<BTreeSet<Id>>,
-    /// Serializes the terminal transition two exit paths can both start:
-    /// the Computer's own notice and the reconciling sweep. One path records
-    /// the row's end while the other is waiting; the second then sees the
-    /// row ended instead of inventing a second cause.
-    terminal_gate: OnceLock<tokio::sync::Mutex<()>>,
+    /// Per-session gates that serialize a terminal transition and its
+    /// user-stop cause capture. The cause is consumed only after the wake
+    /// append, so racing exit paths build the same wake and the first append
+    /// claims their shared deterministic id. Entries hold weak references and
+    /// are pruned once dead.
+    terminal_gates: Mutex<HashMap<(Id, String), Weak<tokio::sync::Mutex<()>>>>,
 }
 
 impl ProcessSessions {
@@ -763,11 +764,33 @@ impl ProcessSessions {
         stopped.contains_key(&(computer, session.to_owned()))
     }
 
-    /// Returns the gate that serializes a session's terminal transition
-    /// between the Computer's exit notice and the reconciling sweep.
-    pub(crate) fn terminal_gate(&self) -> &tokio::sync::Mutex<()> {
-        self.terminal_gate
-            .get_or_init(|| tokio::sync::Mutex::const_new(()))
+    /// Serializes one session's terminal transition and cause capture; the
+    /// wake append follows the gate, and the user-stop mark is consumed only
+    /// after that append was attempted.
+    pub(crate) async fn terminal_gate(
+        &self,
+        computer: Id,
+        session: &str,
+    ) -> tokio::sync::OwnedMutexGuard<()> {
+        let key = (computer, session.to_owned());
+        let gate = {
+            let mut gates = self
+                .terminal_gates
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if gates.len() > 256 {
+                gates.retain(|_, weak| weak.strong_count() > 0);
+            }
+            match gates.get(&key).and_then(Weak::upgrade) {
+                Some(gate) => gate,
+                None => {
+                    let gate = Arc::new(tokio::sync::Mutex::const_new(()));
+                    gates.insert(key, Arc::downgrade(&gate));
+                    gate
+                }
+            }
+        };
+        gate.lock_owned().await
     }
 
     /// Consumes the user-stop mark of one background session, when present.
