@@ -288,8 +288,8 @@ function ProcessCopyButton(props: { value: string; label: string; iconOnly?: boo
 
 // The one Stop control a row offers. Every surface arms it first: the list
 // stays open beside the process it would change, and a second press confirms.
-// While armed, Escape disarms the control without closing the surface it sits
-// in; closing that surface unmounts the control and disarms it too.
+// While armed, Escape disarms the focused control without closing the surface
+// it sits in; closing that surface unmounts the control and disarms it too.
 function ProcessStop(props: {
   item: ProcessSessionItem;
   commands: Commands;
@@ -299,6 +299,31 @@ function ProcessStop(props: {
   const [stopping, setStopping] = createSignal(false);
   const [failed, setFailed] = createSignal(false);
   const name = () => processTitle(props.item);
+  let trigger: HTMLButtonElement | undefined;
+  let cancelButton: HTMLButtonElement | undefined;
+  let confirmButton: HTMLButtonElement | undefined;
+
+  function focusSoon(target: HTMLButtonElement | undefined) {
+    queueMicrotask(() => {
+      if (target?.isConnected && !target.disabled) target.focus();
+    });
+  }
+
+  function disarm() {
+    setConfirming(false);
+  }
+
+  createEffect(
+    () => confirming(),
+    (armed, previous) => {
+      // Arming replaces the pressed Stop with Cancel and Confirm. Move the
+      // keyboard to Cancel so Escape belongs to this confirmation and the
+      // rest of the surface keeps its own Escape behavior.
+      if (armed && previous === false) focusSoon(cancelButton);
+      // Disarming puts the keyboard back on the Stop control it replaced.
+      if (!armed && previous === true) focusSoon(trigger);
+    },
+  );
 
   createEffect(
     () => confirming(),
@@ -306,9 +331,19 @@ function ProcessStop(props: {
       if (!armed) return;
       const onEscape = (event: KeyboardEvent) => {
         if (event.key !== "Escape") return;
+        const target = event.target;
+        // A second row or a wide dialog can hold an armed Stop at the same
+        // time. Only the confirmation that owns the focused control answers
+        // Escape; every other surface, including DialogShell, keeps its own.
+        if (
+          !(target instanceof Node) ||
+          !(cancelButton?.contains(target) || confirmButton?.contains(target))
+        ) {
+          return;
+        }
         event.preventDefault();
         event.stopImmediatePropagation();
-        setConfirming(false);
+        disarm();
       };
       document.addEventListener("keydown", onEscape, true);
       return () => document.removeEventListener("keydown", onEscape, true);
@@ -339,6 +374,7 @@ function ProcessStop(props: {
         when={confirming()}
         fallback={
           <button
+            ref={trigger}
             class="link-btn process-stop"
             type="button"
             aria-label={t("chat.processes.stopAria", { name: name() })}
@@ -350,14 +386,16 @@ function ProcessStop(props: {
         }
       >
         <button
+          ref={cancelButton}
           class="link-btn process-cancel"
           type="button"
           disabled={stopping()}
-          onClick={() => setConfirming(false)}
+          onClick={() => disarm()}
         >
           {t("common.cancel")}
         </button>
         <button
+          ref={confirmButton}
           class="link-btn process-confirm-stop"
           type="button"
           aria-label={t("chat.processes.stopAria", { name: name() })}

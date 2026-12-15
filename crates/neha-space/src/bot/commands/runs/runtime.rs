@@ -1219,7 +1219,7 @@ impl RedactingRuntime<'_> {
                 .and_then(|plane| plane.process_sessions().event_scope())
                 .and_then(|scope| scope.upgrade())
             {
-                crate::bot::process_events::ended_elsewhere(
+                crate::bot::process_events::wake_unregistered_exit(
                     &deps,
                     computer,
                     row.session_id.clone(),

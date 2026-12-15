@@ -197,6 +197,20 @@ const USER_STOPPED_TTL: Duration = Duration::from_secs(10 * 60);
 /// bound; the oldest mark is dropped when a fresh one would exceed it.
 const MAX_USER_STOPPED: usize = 1024;
 
+/// One session's user-stop mark and the stop attempts that share it.
+///
+/// Several stops can target one running session at once. The first inserts
+/// the mark and every attempt counts as pending until its stop request
+/// settles; the mark leaves only when the last attempt failed without a
+/// success, so a failure cannot roll back another attempt that stopped the
+/// process.
+#[derive(Clone, Copy)]
+struct UserStop {
+    marked: Instant,
+    pending: usize,
+    succeeded: bool,
+}
+
 /// What one tracked Run holds in the session registry.
 #[derive(Default)]
 struct TrackedRun {
@@ -222,14 +236,15 @@ pub(crate) struct ProcessSessions {
     /// Watches that fired before their start answer wrote the row.
     early_watches: Mutex<VecDeque<EarlyWatch>>,
     /// Background sessions a person asked to stop from a client, by Computer
-    /// and session id, with the instant the mark was taken.
+    /// and session id, with the instant the mark was taken and the attempts
+    /// sharing it.
     ///
     /// The mark is taken before the Computer is told to stop, because an
     /// in-process Computer can report the end synchronously. Every terminal
-    /// path consumes it so the wake can say the User stopped the process, and
-    /// a failed stop rolls it back while only the stop that inserted it owns
-    /// that rollback.
-    user_stopped: Mutex<HashMap<(Id, String), Instant>>,
+    /// path consumes it so the wake can say the User stopped the process. A
+    /// failed attempt shares that rollback with the other attempts for the
+    /// same session.
+    user_stopped: Mutex<HashMap<(Id, String), UserStop>>,
     /// The current connection generation of each Computer.
     generations: Mutex<HashMap<Id, String>>,
     /// The weak Run dependencies whose consumer owns in-process sessions.
@@ -670,29 +685,77 @@ impl ProcessSessions {
         });
     }
 
-    /// Marks one background session as stopped directly by a person.
+    /// Begins one stop attempt on a background session.
     ///
-    /// Returns whether this call inserted the mark. A second stop racing the
-    /// first observes `false` and must not roll back the first stop's mark
-    /// when its own stop request fails.
+    /// Returns whether this call inserted the mark. Every attempt must call
+    /// [`Self::finish_user_stop`] with its outcome; the mark survives while
+    /// any attempt is pending or has succeeded.
     pub(crate) fn mark_user_stopped(&self, computer: Id, session: &str) -> bool {
         let mut stopped = self
             .user_stopped
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         let now = Instant::now();
-        stopped.retain(|_, marked| now.saturating_duration_since(*marked) < USER_STOPPED_TTL);
+        stopped.retain(|_, entry| now.saturating_duration_since(entry.marked) < USER_STOPPED_TTL);
         let key = (computer, session.to_owned());
-        if stopped.len() >= MAX_USER_STOPPED && !stopped.contains_key(&key) {
+        if let Some(entry) = stopped.get_mut(&key) {
+            entry.pending = entry.pending.saturating_add(1);
+            entry.marked = now;
+            return false;
+        }
+        if stopped.len() >= MAX_USER_STOPPED {
             let oldest = stopped
                 .iter()
-                .min_by_key(|(_, marked)| **marked)
+                .min_by_key(|(_, entry)| entry.marked)
                 .map(|(key, _)| key.clone());
             if let Some(oldest) = oldest {
                 stopped.remove(&oldest);
             }
         }
-        stopped.insert(key, now).is_none()
+        stopped.insert(
+            key,
+            UserStop {
+                marked: now,
+                pending: 1,
+                succeeded: false,
+            },
+        );
+        true
+    }
+
+    /// Settles one stop attempt, keeping the mark until no failed-only
+    /// attempts remain.
+    pub(crate) fn finish_user_stop(&self, computer: Id, session: &str, succeeded: bool) {
+        let mut stopped = self
+            .user_stopped
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let key = (computer, session.to_owned());
+        let Some(entry) = stopped.get_mut(&key) else {
+            return;
+        };
+        entry.pending = entry.pending.saturating_sub(1);
+        if succeeded {
+            entry.succeeded = true;
+        }
+        if entry.pending == 0 && !entry.succeeded {
+            stopped.remove(&key);
+        }
+    }
+
+    /// Whether a background session currently carries a user-stop mark.
+    ///
+    /// A reconciling end checks this without consuming it: a later confirmed
+    /// exit still needs the mark to report the same reason, and the mark
+    /// expires on its own when no exit notice ever arrives.
+    pub(crate) fn peek_user_stopped(&self, computer: Id, session: &str) -> bool {
+        let mut stopped = self
+            .user_stopped
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let now = Instant::now();
+        stopped.retain(|_, entry| now.saturating_duration_since(entry.marked) < USER_STOPPED_TTL);
+        stopped.contains_key(&(computer, session.to_owned()))
     }
 
     /// Consumes the user-stop mark of one background session, when present.
@@ -702,7 +765,7 @@ impl ProcessSessions {
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         let now = Instant::now();
-        stopped.retain(|_, marked| now.saturating_duration_since(*marked) < USER_STOPPED_TTL);
+        stopped.retain(|_, entry| now.saturating_duration_since(entry.marked) < USER_STOPPED_TTL);
         stopped.remove(&(computer, session.to_owned())).is_some()
     }
 
@@ -1805,37 +1868,52 @@ mod tests {
         assert_eq!(sessions.active(computer), 0);
     }
 
-    /// A stop mark belongs to the stop that inserted it: a racing second stop
-    /// observes the existing mark, so its own failure cannot roll the first
-    /// mark back, and forgetting the background session drops it.
+    /// Concurrent stops share one mark: it survives while any attempt is
+    /// pending or has succeeded, and leaves when every attempt failed. A mark
+    /// belongs to its Computer, and forgetting the session drops it.
     #[test]
-    fn a_second_user_stop_does_not_own_the_first_mark() {
+    fn concurrent_user_stops_keep_the_mark_until_every_attempt_settles() {
         let sessions = ProcessSessions::default();
         let computer = Id::new();
         let other = Id::new();
         assert!(sessions.mark_user_stopped(computer, "bg-1"));
         assert!(
             !sessions.mark_user_stopped(computer, "bg-1"),
-            "a concurrent second stop only observes the existing mark"
+            "a concurrent second stop joins the existing mark"
         );
         assert!(
             !sessions.take_user_stopped(other, "bg-1"),
             "a mark belongs to its Computer"
         );
-        assert!(
-            sessions.take_user_stopped(computer, "bg-1"),
-            "the first stop's mark survives the second stop"
-        );
+        // The second stop fails while the first is still in flight: the mark
+        // must stay for the first attempt.
+        sessions.finish_user_stop(computer, "bg-1", false);
+        assert!(sessions.peek_user_stopped(computer, "bg-1"));
+        // The first then fails too: no attempt stopped the process.
+        sessions.finish_user_stop(computer, "bg-1", false);
         assert!(!sessions.take_user_stopped(computer, "bg-1"));
 
+        // The first stop fails while a concurrent stop succeeds: the success
+        // keeps the mark even though the inserting attempt failed.
         assert!(sessions.mark_user_stopped(computer, "bg-2"));
-        sessions.clear_user_stopped(computer, "bg-2");
-        assert!(!sessions.take_user_stopped(computer, "bg-2"));
+        assert!(!sessions.mark_user_stopped(computer, "bg-2"));
+        sessions.finish_user_stop(computer, "bg-2", true);
+        sessions.finish_user_stop(computer, "bg-2", false);
+        assert!(
+            sessions.take_user_stopped(computer, "bg-2"),
+            "a failure must not roll back another attempt's success"
+        );
 
         assert!(sessions.mark_user_stopped(computer, "bg-3"));
-        sessions.forget_background(computer, "bg-3");
+        sessions.finish_user_stop(computer, "bg-3", true);
+        assert!(sessions.peek_user_stopped(computer, "bg-3"));
+        sessions.clear_user_stopped(computer, "bg-3");
+        assert!(!sessions.take_user_stopped(computer, "bg-3"));
+
+        assert!(sessions.mark_user_stopped(computer, "bg-4"));
+        sessions.forget_background(computer, "bg-4");
         assert!(
-            !sessions.take_user_stopped(computer, "bg-3"),
+            !sessions.take_user_stopped(computer, "bg-4"),
             "forgetting a background session drops its mark"
         );
     }

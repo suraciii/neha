@@ -1120,4 +1120,224 @@ describe("ProcessTerminalDialog", () => {
     expect(document.querySelector(".chat__processes-panel")).toBe(panel);
     expect(commands.command).not.toHaveBeenCalledWith("process_session_stop", expect.anything());
   });
+
+  it("scopes Escape to the armed Stop so the wide dialog keeps its own Escape", async () => {
+    const command = vi.fn(async (name: string) => {
+      if (name === "process_session_list") return { sessions: [item()] };
+      if (name === "process_session_inspect") return snapshot();
+      throw new Error(`unexpected command ${name}`);
+    });
+    const commands = { command } as unknown as Commands;
+    const view = render(() => (
+      <ActivityHarness commands={commands} filter={() => ({ computer: "p1" })} />
+    ));
+    await waitFor(() => expect(view.container.querySelector(".process-expand")).not.toBeNull());
+    fireEvent.click(element<HTMLButtonElement>(view.container, ".process-stop"));
+    const cancel = await waitFor(() =>
+      element<HTMLButtonElement>(view.container, ".process-cancel"),
+    );
+    await waitFor(() => expect(document.activeElement).toBe(cancel));
+
+    // The armed inline Stop stays mounted while the same process opens in the
+    // wide dialog.
+    fireEvent.click(element<HTMLButtonElement>(view.container, ".process-dialog-open"));
+    const dialog = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>(".dialog");
+      if (!found) throw new Error("the wide terminal did not open");
+      return found;
+    });
+    const close = element<HTMLButtonElement>(dialog, ".dialog__close");
+    close.focus();
+    const outer = vi.fn();
+    document.addEventListener("keydown", outer);
+    try {
+      const event = new KeyboardEvent("keydown", {
+        key: "Escape",
+        bubbles: true,
+        cancelable: true,
+      });
+      close.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(false);
+      expect(outer).toHaveBeenCalled();
+    } finally {
+      document.removeEventListener("keydown", outer);
+    }
+    expect(document.querySelector(".dialog")).not.toBeNull();
+    expect(view.container.querySelector(".process-confirm-stop")).not.toBeNull();
+    fireEvent.click(close);
+    await waitFor(() => expect(document.querySelector(".dialog")).toBeNull());
+
+    // Escape on the inline confirmation itself disarms only that control and
+    // returns focus to the Stop button.
+    cancel.focus();
+    const inner = vi.fn();
+    document.addEventListener("keydown", inner);
+    try {
+      const event = new KeyboardEvent("keydown", {
+        key: "Escape",
+        bubbles: true,
+        cancelable: true,
+      });
+      cancel.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(true);
+      expect(inner).not.toHaveBeenCalled();
+    } finally {
+      document.removeEventListener("keydown", inner);
+    }
+    await waitFor(() => expect(view.container.querySelector(".process-confirm-stop")).toBeNull());
+    const stop = element<HTMLButtonElement>(view.container, ".process-stop");
+    await waitFor(() => expect(document.activeElement).toBe(stop));
+  });
+});
+
+describe("live refresh safeguards", () => {
+  async function settle() {
+    flush();
+    await vi.advanceTimersByTimeAsync(0);
+    flush();
+    await vi.advanceTimersByTimeAsync(0);
+    flush();
+  }
+
+  it("keeps the last frame when a silent refresh fails", async () => {
+    vi.useFakeTimers();
+    try {
+      let inspectCalls = 0;
+      const command = vi.fn(async (name: string) => {
+        if (name === "process_session_list") return { sessions: [item()] };
+        if (name === "process_session_inspect") {
+          inspectCalls += 1;
+          if (inspectCalls === 2) throw new Error("temporary network failure");
+          return snapshot({
+            screen: {
+              columns: 80,
+              rows: 24,
+              cursor_row: 0,
+              cursor_col: 0,
+              content: `frame ${inspectCalls}`,
+            },
+          });
+        }
+        throw new Error(`unexpected command ${name}`);
+      });
+      const commands = { command } as unknown as Commands;
+      const view = render(() => (
+        <ActivityHarness commands={commands} filter={() => ({ computer: "p1" })} />
+      ));
+      await settle();
+      fireEvent.click(element<HTMLButtonElement>(view.container, ".process-expand"));
+      await settle();
+      expect(view.container.querySelector(".process-screen")?.textContent).toBe("frame 1");
+
+      await vi.advanceTimersByTimeAsync(2_500);
+      await settle();
+      expect(inspectCalls).toBe(2);
+      expect(view.container.querySelector(".process-screen")?.textContent).toBe("frame 1");
+      expect(view.container.querySelector(".process-error")).toBeNull();
+
+      await vi.advanceTimersByTimeAsync(2_500);
+      await settle();
+      expect(inspectCalls).toBe(3);
+      expect(view.container.querySelector(".process-screen")?.textContent).toBe("frame 3");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps one inspect request in flight at a time", async () => {
+    vi.useFakeTimers();
+    try {
+      let inspectCalls = 0;
+      let release: ((value: Snapshot) => void) | undefined;
+      const command = vi.fn(async (name: string) => {
+        if (name === "process_session_list") return { sessions: [item()] };
+        if (name === "process_session_inspect") {
+          inspectCalls += 1;
+          if (inspectCalls === 1) {
+            return await new Promise<Snapshot>((resolve) => {
+              release = resolve;
+            });
+          }
+          return snapshot();
+        }
+        throw new Error(`unexpected command ${name}`);
+      });
+      const commands = { command } as unknown as Commands;
+      const view = render(() => (
+        <ActivityHarness commands={commands} filter={() => ({ computer: "p1" })} />
+      ));
+      await settle();
+      fireEvent.click(element<HTMLButtonElement>(view.container, ".process-expand"));
+      await settle();
+      expect(inspectCalls).toBe(1);
+
+      // Five seconds of polling passes while the first answer is still out.
+      await vi.advanceTimersByTimeAsync(5_000);
+      await settle();
+      expect(inspectCalls).toBe(1);
+
+      release?.(snapshot());
+      await settle();
+      expect(view.container.querySelector(".process-screen")?.textContent).toContain(
+        "ready on :4000",
+      );
+      await vi.advanceTimersByTimeAsync(2_500);
+      await settle();
+      expect(inspectCalls).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("closes the open popover and dialog when resetKey changes", async () => {
+    const [resetKey, setResetKey] = createSignal("chat-a");
+    const commands = commandOf((name) => {
+      if (name === "process_session_inspect") return snapshot();
+      throw new Error(`unexpected command ${name}`);
+    });
+    const view = render(() => (
+      <BackgroundProcessPill
+        items={[item()]}
+        commands={commands}
+        onOpen={vi.fn()}
+        onChanged={vi.fn()}
+        resetKey={resetKey()}
+      />
+    ));
+    fireEvent.click(element<HTMLButtonElement>(view.container, ".chat__processes"));
+    let panel = await waitFor(() => element<HTMLElement>(document, ".chat__processes-panel"));
+    fireEvent.click(element<HTMLButtonElement>(panel, ".process-dialog-open"));
+    await waitFor(() => expect(document.querySelector(".dialog")).not.toBeNull());
+
+    setResetKey("chat-b");
+    await waitFor(() => expect(document.querySelector(".dialog")).toBeNull());
+    expect(document.querySelector(".chat__processes-panel")).toBeNull();
+    fireEvent.click(element<HTMLButtonElement>(view.container, ".chat__processes"));
+    panel = await waitFor(() => element<HTMLElement>(document, ".chat__processes-panel"));
+    expect(panel).not.toBeNull();
+  });
+
+  it("keeps only one row expanded in the header popover", async () => {
+    const commands = commandOf((name) => {
+      if (name === "process_session_inspect") return snapshot();
+      throw new Error(`unexpected command ${name}`);
+    });
+    const view = render(() => (
+      <BackgroundProcessPill
+        items={[item(), item({ session_id: "session-2", label: "Build", command: "bun build" })]}
+        commands={commands}
+        onOpen={vi.fn()}
+        onChanged={vi.fn()}
+      />
+    ));
+    fireEvent.click(element<HTMLButtonElement>(view.container, ".chat__processes"));
+    const panel = await waitFor(() => element<HTMLElement>(document, ".chat__processes-panel"));
+    const first = element<HTMLElement>(panel, "[data-session='session-1']");
+    const second = element<HTMLElement>(panel, "[data-session='session-2']");
+    fireEvent.click(element<HTMLButtonElement>(first, ".process-expand"));
+    await waitFor(() => expect(first.querySelector(".process-screen")).not.toBeNull());
+    fireEvent.click(element<HTMLButtonElement>(second, ".process-expand"));
+    await waitFor(() => expect(second.querySelector(".process-screen")).not.toBeNull());
+    expect(first.querySelector(".process-screen")).toBeNull();
+  });
 });

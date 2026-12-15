@@ -249,20 +249,20 @@ pub(crate) async fn process_session_stop(
     if row.status == BackgroundProcessStatus::Running {
         // Mark the stop before the Computer hears it: an in-process Computer
         // reports the session's end synchronously, and that wake must already
-        // see why the process ended. Only the stop that inserted the mark may
-        // clear it when its own stop request fails, so a concurrent second
-        // stop cannot undo the first one's mark.
-        let marked = context
+        // see why the process ended. Concurrent stops share this mark; a
+        // failure rolls it back only when no attempt remains or succeeded.
+        context
             .processes
             .mark_user_stopped(row.computer_id, &row.session_id);
         if let Err(error) = stop_row(context, &row) {
-            if marked {
-                context
-                    .processes
-                    .clear_user_stopped(row.computer_id, &row.session_id);
-            }
+            context
+                .processes
+                .finish_user_stop(row.computer_id, &row.session_id, false);
             return Err(error);
         }
+        context
+            .processes
+            .finish_user_stop(row.computer_id, &row.session_id, true);
     }
     context
         .links

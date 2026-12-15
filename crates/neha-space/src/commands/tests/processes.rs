@@ -651,7 +651,9 @@ async fn a_stopped_process_that_vanished_elsewhere_still_reports_a_user_stop() {
         "the Computer no longer holds this process",
     )
     .await;
-    let input = wake_input(&fixture.space, "w-2").expect("the reconciling wake is queued");
+    let input = wait_wake_input(&fixture.space, "w-2")
+        .await
+        .expect("the reconciling wake is queued");
     assert!(
         input.contains("End: stopped directly by a user."),
         "{input}"
@@ -823,6 +825,20 @@ fn wake_input(space: &TestSpace, session: &str) -> Option<String> {
                     .is_some_and(|input| input.lines().next() == Some(marker.as_str()))
         })
         .and_then(|run| run.input.clone())
+}
+
+/// Waits for the reconciling wake, which sleeps its grace before appending.
+async fn wait_wake_input(space: &TestSpace, session: &str) -> Option<String> {
+    let deadline = tokio::time::Instant::now() + tokio::time::Duration::from_secs(5);
+    loop {
+        if let Some(input) = wake_input(space, session) {
+            return Some(input);
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return None;
+        }
+        tokio::time::sleep(tokio::time::Duration::from_millis(10)).await;
+    }
 }
 
 /// Adds one background row in the Fixture's owner Chat with an anchor Message

@@ -49,6 +49,10 @@ pub(crate) enum WakeKind<'a> {
         stop_reason: Option<&'a str>,
         /// Its last output, when the Computer sent one.
         snapshot: Option<&'a str>,
+        /// Whether this wake records an end reconciled without the Computer's
+        /// own exit notice. A late notice can then still append its final
+        /// snapshot under the ordinary wake id.
+        reconciled: bool,
     },
     /// The process stayed silent for its watch's window.
     WatchFired {
@@ -65,6 +69,9 @@ impl WakeKind<'_> {
     /// The stable tag that names this wake in its deterministic ids.
     fn tag(&self) -> String {
         match self {
+            Self::Ended {
+                reconciled: true, ..
+            } => "ended-reconciled".to_owned(),
             Self::Ended { .. } => "ended".to_owned(),
             Self::WatchFired { watch_id, .. } => format!("watch-{watch_id}"),
         }
@@ -287,6 +294,7 @@ fn wake_text(
             signal,
             stop_reason,
             snapshot,
+            ..
         } => {
             text.push_str("A background process you started has ended.\n");
             text.push_str(&format!("Command: {}\n", row.command_summary));
@@ -311,9 +319,19 @@ fn wake_text(
             if user_stopped {
                 text.push_str(
                     "This background process was stopped directly by a user. Do not restart it \
-                     unless the User asks. Its final output is below; the session is closed and \
-                     cannot be read with process_read. Reply briefly only if something needs to \
-                     be handed off; otherwise answer NO_REPLY.\n",
+                     unless the User asks.",
+                );
+                if snapshot.is_some_and(|snapshot| !snapshot.is_empty()) {
+                    text.push_str(
+                        " Its final output is below; the session is closed and cannot be read \
+                         with process_read.",
+                    );
+                } else {
+                    text.push_str(" The session is closed and cannot be read with process_read.");
+                }
+                text.push_str(
+                    " Reply briefly only if something needs to be handed off; otherwise answer \
+                     NO_REPLY.\n",
                 );
             } else if stop_reason.is_some() {
                 // A stop reason other than a user stop still ended the session
@@ -496,6 +514,7 @@ mod tests {
                 signal: None,
                 stop_reason: None,
                 snapshot: Some("build failed after bot-token-value\n"),
+                reconciled: false,
             },
             Some(&scrubber),
         );
@@ -537,6 +556,7 @@ mod tests {
                 signal: None,
                 stop_reason: None,
                 snapshot: Some("some output\n"),
+                reconciled: false,
             },
             None,
         );
@@ -579,6 +599,7 @@ mod tests {
                 signal: None,
                 stop_reason: None,
                 snapshot: None,
+                reconciled: false,
             },
             Some(&Scrubbed::empty()),
         );
@@ -594,6 +615,7 @@ mod tests {
                 signal: None,
                 stop_reason: None,
                 snapshot: None,
+                reconciled: false,
             },
             Some(&Scrubbed::empty()),
         );
@@ -627,6 +649,7 @@ mod tests {
                 signal: Some("SIGKILL"),
                 stop_reason: Some(USER_STOPPED_REASON),
                 snapshot: Some(&snapshot),
+                reconciled: false,
             },
             Some(&Scrubbed::empty()),
         );
@@ -643,6 +666,42 @@ mod tests {
         assert!(!text.contains("used all automatic wakeups"), "{text}");
     }
 
+    /// A reconciled user stop wakes under its own deterministic id and does
+    /// not promise output it does not carry; the Computer's own exit notice
+    /// can still append the final snapshot under the ordinary id.
+    #[test]
+    fn a_reconciled_user_stop_omits_the_missing_output_and_keeps_its_own_id() {
+        let reconciled = WakeKind::Ended {
+            exit_code: None,
+            signal: None,
+            stop_reason: Some(USER_STOPPED_REASON),
+            snapshot: None,
+            reconciled: true,
+        };
+        assert_eq!(reconciled.tag(), "ended-reconciled");
+        let text = wake_text(&row(), &reconciled, Some(&Scrubbed::empty()));
+        assert!(text.contains("End: stopped directly by a user."), "{text}");
+        assert!(
+            text.contains("Do not restart it unless the User asks"),
+            "{text}"
+        );
+        assert!(text.contains("cannot be read with process_read"), "{text}");
+        assert!(!text.contains("final output is below"), "{text}");
+        assert!(!text.contains("Last output"), "{text}");
+
+        let confirmed = WakeKind::Ended {
+            exit_code: None,
+            signal: None,
+            stop_reason: Some(USER_STOPPED_REASON),
+            snapshot: Some("last words\n"),
+            reconciled: false,
+        };
+        assert_eq!(confirmed.tag(), "ended");
+        let text = wake_text(&row(), &confirmed, Some(&Scrubbed::empty()));
+        assert!(text.contains("Its final output is below;"), "{text}");
+        assert!(text.contains("last words"), "{text}");
+    }
+
     /// Another Computer stop reason ends the session too, so its wake must not
     /// promise that process_read continues to work.
     #[test]
@@ -656,6 +715,7 @@ mod tests {
                     "the Hosted Computer's background-process lifetime limit was reached",
                 ),
                 snapshot: None,
+                reconciled: false,
             },
             Some(&Scrubbed::empty()),
         );

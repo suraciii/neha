@@ -711,7 +711,7 @@ target/debug/neha computer process stop "$COMPUTER_ID" "$SESSION_ID"
 
 A successful stop prints `Stop requested for <session-id>.`. The User who authorized the process, the Computer's owner, and the Bot's owner after the User's Bot access was withdrawn may stop it. A background process that already exited reports the same success. A caller without that authority gets the Space's refusal, and `neha` exits 2. `neha computer list` prints full Computer ids, and `process list` prints the session ids to pass to `show` and `stop`.
 
-After a User stops a running background process, its Conversation wake reports that a User stopped it and tells the Bot not to restart it unless asked; the session closes, so `process_read` can no longer read it. The ended row stays in `process list`, so its working directory and session identifier remain visible.
+After a User stops a running background process, its Conversation wake reports that a User stopped it and tells the Bot not to restart it unless asked; the session closes, so `process_read` can no longer read it. The ended row stays in `process list`, so its session identifier remains visible; `process list --json` also keeps its working directory.
 
 ## While the machine is offline
 
