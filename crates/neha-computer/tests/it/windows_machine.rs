@@ -145,6 +145,51 @@ async fn a_windows_denied_short_name_is_refused_before_a_write() {
 }
 
 #[tokio::test]
+async fn a_windows_hidden_short_name_refuses_a_read_with_a_missing_tail() {
+    let workspace = tempfile::tempdir().unwrap();
+    let bot = workspace.path().join("bot");
+    std::fs::create_dir(&bot).unwrap();
+    let hidden = workspace.path().join("hidden-configuration");
+    std::fs::create_dir(&hidden).unwrap();
+    let secret = hidden.join("secret.txt");
+    std::fs::write(&secret, "hidden-secret").unwrap();
+    let Some(alias) = short_path(&hidden) else {
+        return;
+    };
+    let runtime = LocalRuntime::machine_with_hidden(&bot, vec![hidden.clone()]).unwrap();
+
+    // Both an existing file and a missing final component spell the hidden
+    // root through its short name. The deepest existing ancestor must be
+    // resolved before the open, so neither turns into NotFound and the
+    // secret never reaches the refusal.
+    for path in [alias.join("secret.txt"), alias.join("missing.db")] {
+        let read = runtime
+            .execute(Action::ReadFile {
+                path: path.to_string_lossy().into_owned(),
+            })
+            .await;
+        assert_eq!(read.status, ActionStatus::Failed, "{read:?}");
+        assert!(
+            read.output
+                .text
+                .contains("the path is hidden from this Computer"),
+            "{}",
+            read.output.text
+        );
+        assert!(!read.output.text.contains("hidden-secret"));
+    }
+    let error = runtime
+        .read_bytes(&alias.join("missing.db").to_string_lossy())
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("the path is hidden from this Computer"),
+        "{error}"
+    );
+}
+
+#[tokio::test]
 async fn a_windows_denied_short_name_creates_nothing_below_it() {
     let workspace = tempfile::tempdir().unwrap();
     let bot = workspace.path().join("bot");
