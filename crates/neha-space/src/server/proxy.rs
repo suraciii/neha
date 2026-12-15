@@ -1,13 +1,14 @@
 //! Proxy and authority rules: public origins, browser Hosts, loopback
 //! listeners, and forwarding markers.
 
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
 use std::path::Path;
 
 use axum::http::HeaderMap;
 use axum::http::header::HOST;
 use sha2::{Digest, Sha256};
 
+pub use crate::authority::loopback_host;
 use crate::authority::{canonical_authority, split_authority};
 
 use super::{ApiError, ServerError, SpaceServer};
@@ -61,23 +62,6 @@ pub fn normalize_public_url(public_url: Option<String>) -> Result<Option<String>
         ));
     }
     Ok(Some(url.origin().ascii_serialization()))
-}
-
-#[doc(hidden)]
-pub fn loopback_host(value: &str) -> bool {
-    let Some((host, port)) = split_authority(value) else {
-        return false;
-    };
-    if let Some(port) = port
-        && !port.parse::<u16>().is_ok_and(|port| port != 0)
-    {
-        return false;
-    }
-
-    host == "localhost"
-        || host
-            .parse::<IpAddr>()
-            .is_ok_and(|address| address.is_loopback())
 }
 
 /// Refuses a listener beyond this machine without a public origin.
@@ -231,27 +215,11 @@ mod origin_proptests {
         #![proptest_config(config())]
 
         #[test]
-        fn loopback_aliases_are_never_confused_with_browser_host_or_foreign_hosts(
-            a in 0_u8..=255,
-            b in 0_u8..=255,
-            c in 0_u8..=255,
+        fn browser_host_is_a_dedicated_localhost_name_never_a_bare_loopback_alias(
             port in prop::option::of(1_u16..=65_535),
             home_suffix in "[a-z0-9/_-]{1,24}",
-            foreign_label in "[a-z]{2,10}",
         ) {
             let port_part = port.map(|p| format!(":{p}")).unwrap_or_default();
-            for alias in [
-                format!("127.{a}.{b}.{c}{port_part}"),
-                format!("[::1]{port_part}"),
-                format!("localhost{port_part}"),
-            ] {
-                prop_assert!(loopback_host(&alias), "expected loopback alias: {:?}", alias);
-            }
-
-            // Port 0 is never a valid loopback authority.
-            prop_assert!(!loopback_host("127.0.0.1:0"));
-            prop_assert!(!loopback_host("localhost:0"));
-
             // Dedicated per-Space `neha-<hash>.localhost` host is never a bare loopback alias,
             // guaranteeing bare loopback cookies/hosts can never collide with a Space's browser origin.
             let dedicated = browser_host(Path::new(&format!("/tmp/{home_suffix}")));
@@ -260,10 +228,6 @@ mod origin_proptests {
             prop_assert!(!loopback_host(&dedicated));
             let dedicated_with_port = format!("{dedicated}{port_part}");
             prop_assert!(!loopback_host(&dedicated_with_port));
-
-            // Arbitrary non-loopback domains never pass `loopback_host`.
-            let foreign = format!("{foreign_label}.example.com{port_part}");
-            prop_assert!(!loopback_host(&foreign));
         }
 
         #[test]

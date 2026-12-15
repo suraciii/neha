@@ -1,0 +1,31 @@
+[package]
+name = "neha-net"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[package.metadata.arch]
+layer = "infra"
+base = true
+
+[features]
+# Gateway-authenticated proxy policy and cluster authority helpers depend on
+# the shared cluster MAC contract in `neha`.
+cluster = ["neha/cluster"]
+# Builds the in-process proxy policies that integration tests reach for.
+test-support = []
+
+[dependencies]
+http = { workspace = true }
+neha = { path = "../neha" }
+reqwest = { workspace = true }
+tokio = { workspace = true, features = ["net", "time"] }
+
+[dev-dependencies]
+proptest.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
+
+[lints]
+workspace = true
