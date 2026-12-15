@@ -60,6 +60,22 @@ spec:
               value: https://neha.example.com
             - name: NEHA_PUBLIC_HOST
               value: neha.example.com
+            # Compute pools this Host may place Spaces in and reach directly.
+            # The defaults keep the single-cluster single-pool deployment
+            # unchanged. A single cluster with several pools lists every pool
+            # in both variables, for example
+            # NEHA_COMPUTE_POOLS=pool-a,pool-b and
+            # NEHA_LOCAL_COMPUTE_POOLS=pool-a,pool-b. A pool served by another
+            # K8s cluster belongs only in NEHA_COMPUTE_POOLS; the Host keeps
+            # this cluster's pools in NEHA_LOCAL_COMPUTE_POOLS and reaches a
+            # remote pool through the local Gateway. See
+            # docs/cluster.md#run-more-than-one-compute-pool.
+            - name: NEHA_COMPUTE_POOL
+              value: "default"
+            - name: NEHA_COMPUTE_POOLS
+              value: "default"
+            - name: NEHA_LOCAL_COMPUTE_POOLS
+              value: "default"
             - name: NEHA_DATABASE_URL
               valueFrom:
                 secretKeyRef:

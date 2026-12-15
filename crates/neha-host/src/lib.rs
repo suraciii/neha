@@ -51,6 +51,7 @@ pub use control_plane::routes::{
     SpacesResponse, UrlResponse,
 };
 pub use control_plane::security::HostLogin;
+pub use neha_host_api::store::{default_compute_pool, valid_compute_pool};
 pub use runtime::{
     DeploymentRuntime, DrainPolicy, Hosting, RunningHosting, local_domain,
     validate_cluster_single_origin_origin,
@@ -64,8 +65,8 @@ pub use store::{
     SpaceInvitationStatus, SpaceLeave, invalidate_restored_host_credentials,
 };
 pub use types::{
-    AdmissionSettings, Config, EmailOtpOutcome, HostingError, MailTransport, Mailer,
-    OpenRegistration, Role, SPACE_RETENTION, SmtpScheme, SmtpUrl, SpaceInvitationInfo,
+    AdmissionSettings, ComputePoolConfig, Config, EmailOtpOutcome, HostingError, MailTransport,
+    Mailer, OpenRegistration, Role, SPACE_RETENTION, SmtpScheme, SmtpUrl, SpaceInvitationInfo,
     SpaceInvitationRegistration, reject_legacy_home,
 };
 
@@ -77,7 +78,7 @@ pub mod deployment {
 }
 
 /// The Control Plane Host schema version this build writes.
-pub const HOST_SCHEMA_VERSION: i64 = 14;
+pub const HOST_SCHEMA_VERSION: i64 = 15;
 
 pub use auth::passkey::MAX_PASSKEYS;
 pub use auth::password::MIN_PASSWORD_BYTES;

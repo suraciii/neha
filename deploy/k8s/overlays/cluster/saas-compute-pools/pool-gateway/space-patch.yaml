@@ -1,0 +1,19 @@
+# Every Space Pod in this cluster belongs to the remote pool. The Edge Host
+# creates the Space rows with this pool; the Pool Gateway forwards by pool.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: neha-space
+  namespace: neha-system
+spec:
+  template:
+    spec:
+      containers:
+        - name: space
+          env:
+            - name: NEHA_COMPUTE_POOL
+              value: pool-b
+            - name: NEHA_COMPUTE_POOLS
+              value: pool-b
+            - name: NEHA_LOCAL_COMPUTE_POOLS
+              value: pool-b

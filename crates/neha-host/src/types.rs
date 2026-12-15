@@ -119,6 +119,119 @@ pub enum Role {
     Space,
 }
 
+/// The compute-pool configuration one Host or Space process resolves at start.
+///
+/// Each value has a single authoritative environment variable: `compute_pool`
+/// is this process's own pool (`NEHA_COMPUTE_POOL`), `compute_pools` are the
+/// pools new Spaces may be assigned to (`NEHA_COMPUTE_POOLS`), and
+/// `local_compute_pools` are the pools this cluster's Pod IPs can reach
+/// directly (`NEHA_LOCAL_COMPUTE_POOLS`). A value that is set but empty,
+/// malformed, or not UTF-8 is a configuration error rather than a default.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ComputePoolConfig {
+    /// The one compute pool this process belongs to.
+    pub compute_pool: String,
+    /// The compute pools new Spaces may be assigned to.
+    pub compute_pools: Vec<String>,
+    /// The compute pools this cluster's Pod IPs can reach directly.
+    pub local_compute_pools: Vec<String>,
+}
+
+impl Default for ComputePoolConfig {
+    fn default() -> Self {
+        let default = neha_host_api::store::default_compute_pool();
+        Self {
+            compute_pool: default.clone(),
+            compute_pools: vec![default.clone()],
+            local_compute_pools: vec![default],
+        }
+    }
+}
+
+impl ComputePoolConfig {
+    /// Reads the three compute-pool variables once at process start.
+    pub fn from_env() -> Result<Self, HostingError> {
+        Self::from_lookup(|name| std::env::var_os(name)).map_err(HostingError::Message)
+    }
+
+    /// Parses the compute-pool variables through a caller-supplied lookup.
+    pub(crate) fn from_lookup(
+        mut lookup: impl FnMut(&str) -> Option<std::ffi::OsString>,
+    ) -> Result<Self, String> {
+        let compute_pool = match lookup("NEHA_COMPUTE_POOL") {
+            None => neha_host_api::store::default_compute_pool(),
+            Some(value) => {
+                let value = value
+                    .into_string()
+                    .map_err(|_| "NEHA_COMPUTE_POOL must be valid UTF-8".to_owned())?;
+                let value = value.trim();
+                if !neha_host_api::store::valid_compute_pool(value) {
+                    return Err("NEHA_COMPUTE_POOL must match [a-z0-9][a-z0-9-]{0,31}".to_owned());
+                }
+                value.to_owned()
+            }
+        };
+        let compute_pools = compute_pool_list(&mut lookup, "NEHA_COMPUTE_POOLS")?
+            .unwrap_or_else(|| vec![neha_host_api::store::default_compute_pool()]);
+        let local_compute_pools = compute_pool_list(&mut lookup, "NEHA_LOCAL_COMPUTE_POOLS")?
+            .unwrap_or_else(|| vec![neha_host_api::store::default_compute_pool()]);
+        Ok(Self {
+            compute_pool,
+            compute_pools,
+            local_compute_pools,
+        })
+    }
+
+    /// Refuses a configuration a single-pool deployment cannot serve.
+    ///
+    /// A `Role::All` process (which is every in-process deployment) opens every
+    /// Space it creates, so its new-Space pool list must be exactly its own
+    /// pool. Split Host and Space roles may list other pools for new Spaces.
+    pub fn validate_for_role(&self, role: Role) -> Result<(), String> {
+        if role == Role::All
+            && (self.compute_pools.len() != 1 || self.compute_pools[0] != self.compute_pool)
+        {
+            return Err(
+                "NEHA_COMPUTE_POOLS must contain only NEHA_COMPUTE_POOL for a single-pool \
+                 deployment"
+                    .to_owned(),
+            );
+        }
+        Ok(())
+    }
+}
+
+/// Parses one comma-separated compute-pool list, refusing empty or malformed entries.
+///
+/// Surrounding whitespace is ignored and repeated names keep their first
+/// position. An unset variable returns `None`; a variable set to an empty or
+/// malformed value is an error.
+fn compute_pool_list(
+    lookup: &mut impl FnMut(&str) -> Option<std::ffi::OsString>,
+    name: &str,
+) -> Result<Option<Vec<String>>, String> {
+    let Some(value) = lookup(name) else {
+        return Ok(None);
+    };
+    let value = value
+        .into_string()
+        .map_err(|_| format!("{name} must be valid UTF-8"))?;
+    let mut pools: Vec<String> = Vec::new();
+    for entry in value.split(',') {
+        let entry = entry.trim();
+        if !neha_host_api::store::valid_compute_pool(entry) {
+            return Err(format!(
+                "{name} must be a comma-separated list of compute pools matching \
+                 [a-z0-9][a-z0-9-]{{0,31}}"
+            ));
+        }
+        if !pools.iter().any(|pool| pool == entry) {
+            pools.push(entry.to_owned());
+        }
+    }
+    Ok(Some(pools))
+}
+
 /// The deployment's hosting configuration.
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -648,4 +761,100 @@ pub(crate) fn personal_space_name(display_name: &str) -> String {
     let max_base = 64usize.saturating_sub(suffix.chars().count());
     let prefix: String = trimmed.chars().take(max_base).collect();
     format!("{prefix}{suffix}")
+}
+
+#[cfg(test)]
+mod compute_pool_tests {
+    use super::{ComputePoolConfig, Role};
+
+    fn parse(vars: &[(&str, &str)]) -> Result<ComputePoolConfig, String> {
+        let values = vars
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), std::ffi::OsString::from(value)))
+            .collect::<std::collections::HashMap<_, _>>();
+        ComputePoolConfig::from_lookup(|name| values.get(name).cloned())
+    }
+
+    #[test]
+    fn unset_compute_pool_variables_default_to_the_default_pool() {
+        let config = parse(&[]).unwrap();
+        assert_eq!(config.compute_pool, "default");
+        assert_eq!(config.compute_pools, ["default"]);
+        assert_eq!(config.local_compute_pools, ["default"]);
+        assert!(config.validate_for_role(Role::All).is_ok());
+    }
+
+    #[test]
+    fn compute_pool_lists_drop_trimmed_duplicates_and_keep_first_position() {
+        let config = parse(&[
+            ("NEHA_COMPUTE_POOL", " pool-a "),
+            ("NEHA_COMPUTE_POOLS", "pool-b, pool-a ,pool-b"),
+            ("NEHA_LOCAL_COMPUTE_POOLS", "pool-a,pool-b,pool-a"),
+        ])
+        .unwrap();
+        assert_eq!(config.compute_pool, "pool-a");
+        assert_eq!(config.compute_pools, ["pool-b", "pool-a"]);
+        assert_eq!(config.local_compute_pools, ["pool-a", "pool-b"]);
+        assert!(config.validate_for_role(Role::Host).is_ok());
+        assert!(config.validate_for_role(Role::Space).is_ok());
+    }
+
+    #[test]
+    fn empty_or_malformed_compute_pool_values_are_refused() {
+        for (name, value) in [
+            ("NEHA_COMPUTE_POOL", ""),
+            ("NEHA_COMPUTE_POOL", "Pool-A"),
+            ("NEHA_COMPUTE_POOL", "-pool"),
+            ("NEHA_COMPUTE_POOL", "pool_a"),
+            ("NEHA_COMPUTE_POOL", "a12345678901234567890123456789012"),
+            ("NEHA_COMPUTE_POOLS", ""),
+            ("NEHA_COMPUTE_POOLS", "pool-a,"),
+            ("NEHA_COMPUTE_POOLS", ",pool-a"),
+            ("NEHA_COMPUTE_POOLS", "pool-a,,pool-b"),
+            ("NEHA_COMPUTE_POOLS", "pool a"),
+            ("NEHA_LOCAL_COMPUTE_POOLS", "Pool-A"),
+            ("NEHA_LOCAL_COMPUTE_POOLS", " "),
+        ] {
+            assert!(
+                parse(&[(name, value)]).is_err(),
+                "{name}={value:?} must be refused"
+            );
+        }
+        assert_eq!(
+            parse(&[("NEHA_COMPUTE_POOL", "a1234567890123456789012345678901")])
+                .unwrap()
+                .compute_pool,
+            "a1234567890123456789012345678901",
+            "a 32-byte name is valid"
+        );
+    }
+
+    #[test]
+    fn a_single_pool_deployment_requires_its_pool_list_to_match_its_pool() {
+        let config = parse(&[
+            ("NEHA_COMPUTE_POOL", "pool-a"),
+            ("NEHA_COMPUTE_POOLS", "pool-a,pool-b"),
+        ])
+        .unwrap();
+        assert!(config.validate_for_role(Role::All).is_err());
+        assert!(config.validate_for_role(Role::Host).is_ok());
+        assert!(config.validate_for_role(Role::Space).is_ok());
+
+        let single = parse(&[
+            ("NEHA_COMPUTE_POOL", "pool-a"),
+            ("NEHA_COMPUTE_POOLS", "pool-a,pool-a"),
+        ])
+        .unwrap();
+        assert!(
+            single.validate_for_role(Role::All).is_ok(),
+            "deduplication leaves exactly the process pool"
+        );
+
+        let other = parse(&[
+            ("NEHA_COMPUTE_POOL", "pool-a"),
+            ("NEHA_COMPUTE_POOLS", "pool-b"),
+        ])
+        .unwrap();
+        assert!(other.validate_for_role(Role::All).is_err());
+    }
 }

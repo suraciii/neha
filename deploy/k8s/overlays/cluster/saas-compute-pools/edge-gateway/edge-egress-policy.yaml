@@ -1,0 +1,25 @@
+# Edge Gateway egress to the remote Pool Gateway endpoint on TCP 443. Replace
+# the documentation CIDR with the L4 endpoint address (NLB/PrivateLink/VPC
+# private address). A NetworkPolicy cannot see the HTTP Host header; the L4
+# endpoint itself must pass any <space>.<domain> Host header through.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-gateway-to-remote-compute-pools
+  namespace: neha-system
+  labels:
+    neha.example.com/part-of: neha
+  annotations:
+    neha.example.com/remote-compute-pool-endpoint: replace 203.0.113.10/32 with the remote Pool Gateway's L4 TCP endpoint; keep TCP 443
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: neha-gateway
+  policyTypes: ["Egress"]
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 203.0.113.10/32
+      ports:
+        - protocol: TCP
+          port: 443

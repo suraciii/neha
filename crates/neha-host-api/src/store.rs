@@ -176,6 +176,46 @@ pub struct HostSpace {
     #[serde(default, skip_serializing)]
     #[ts(skip)]
     pub directory_synced_seq: Option<Seq>,
+    /// The compute pool that serves this Space.
+    ///
+    /// Internal scheduling state: it is absent from every public response and
+    /// generated wire type. A value saved before the field existed, or decoded
+    /// from JSON that omits it, reads as the default pool.
+    #[serde(default = "default_compute_pool", skip_serializing)]
+    #[ts(skip)]
+    pub compute_pool: String,
+}
+
+/// The compute pool every Space belongs to unless assigned another.
+pub const DEFAULT_COMPUTE_POOL: &str = "default";
+
+/// The longest valid compute pool name, in ASCII bytes.
+pub const COMPUTE_POOL_MAX_LEN: usize = 32;
+
+/// Returns the default compute pool name.
+#[must_use]
+pub fn default_compute_pool() -> String {
+    DEFAULT_COMPUTE_POOL.to_owned()
+}
+
+/// Returns whether `value` is a valid compute pool name.
+///
+/// A pool name starts with an ASCII lowercase letter or digit and continues
+/// with at most 31 ASCII lowercase letters, digits, or hyphens:
+/// `[a-z0-9][a-z0-9-]{0,31}`.
+#[must_use]
+pub fn valid_compute_pool(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if bytes.is_empty() || bytes.len() > COMPUTE_POOL_MAX_LEN {
+        return false;
+    }
+    let first = bytes[0];
+    if !(first.is_ascii_lowercase() || first.is_ascii_digit()) {
+        return false;
+    }
+    bytes[1..]
+        .iter()
+        .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'-')
 }
 
 /// Whether a Space invitation is a reusable link or addresses one recipient.

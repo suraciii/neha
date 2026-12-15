@@ -112,8 +112,14 @@ impl DeploymentRuntime {
         }
     }
 
-    /// Runs one cross-process singleton maintenance round and reports whether
-    /// this Pod acquired the maintenance lock and ran it.
+    /// Runs one cross-process maintenance round and reports whether this Pod
+    /// acquired at least one of its maintenance locks and ran that part.
+    ///
+    /// The round holds two independent leases: a per-compute-pool lease for
+    /// every task that touches Spaces, and the deployment-wide lease for the
+    /// pool-agnostic tasks. Pool tasks only ever inspect Spaces in this
+    /// process's pool, so a pool's runner can never command another pool's
+    /// Supervisor or purge another pool's Space row.
     pub(crate) async fn maintenance_round(self: &Arc<Self>) -> Result<bool, HostingError> {
         // Drain this process's failed post-Record directory syncs first so
         // every Pod self-heals its own failed role/transfer syncs even when
@@ -122,19 +128,59 @@ impl DeploymentRuntime {
         if !self.placement.hosts_spaces() {
             return Ok(false);
         }
-        let Some(_lease) = self.cp.store.try_maintenance_lock().await? else {
-            return Ok(false);
+        let mut ran = false;
+        if let Some(_lease) = self
+            .cp
+            .store
+            .try_pool_maintenance_lock(&self.compute_pool)
+            .await?
+        {
+            self.retry_pending_worker_cleanups().await?;
+            self.retry_pending_member_cleanups().await?;
+            self.purge_expired_spaces().await?;
+            ran = true;
+        }
+        if let Some(_lease) = self.cp.store.try_maintenance_lock().await? {
+            self.cp
+                .auth_state
+                .sweep()
+                .await
+                .map_err(|error| HostingError::Message(error.to_string()))?;
+            self.reconcile_drifted_space_directories().await;
+            ran = true;
+        }
+        Ok(ran)
+    }
+
+    /// Picks the compute pool with the fewest Spaces, in `NEHA_COMPUTE_POOLS`
+    /// order.
+    ///
+    /// Equal loads go to the earlier configured pool, so repeated creates
+    /// rotate through the list deterministically. A pool removed from the list
+    /// stops receiving new Spaces while the Spaces already in it stay put.
+    async fn select_compute_pool(&self) -> Result<String, HostingError> {
+        let Some(first) = self.compute_pools.first() else {
+            return Err(HostingError::Message(
+                "NEHA_COMPUTE_POOLS must name at least one compute pool".to_owned(),
+            ));
         };
-        self.cp
-            .auth_state
-            .sweep()
-            .await
-            .map_err(|error| HostingError::Message(error.to_string()))?;
-        self.retry_pending_worker_cleanups().await?;
-        self.retry_pending_member_cleanups().await?;
-        self.reconcile_drifted_space_directories().await;
-        self.purge_expired_spaces().await?;
-        Ok(true)
+        let spaces = self.cp.store.all_spaces().await?;
+        let mut selected = first;
+        let mut selected_load = spaces
+            .iter()
+            .filter(|space| space.compute_pool == *first)
+            .count();
+        for pool in &self.compute_pools[1..] {
+            let load = spaces
+                .iter()
+                .filter(|space| space.compute_pool == *pool)
+                .count();
+            if load < selected_load {
+                selected = pool;
+                selected_load = load;
+            }
+        }
+        Ok(selected.clone())
     }
 
     /// Creates one Space and its owner Membership.
@@ -186,16 +232,24 @@ impl DeploymentRuntime {
             }
         };
         let id = Id::new();
+        // A SingleOrigin deployment's one default Space always belongs to the
+        // default pool, so an upgraded single-cluster deployment is unchanged.
+        let compute_pool = if single_default {
+            neha_host_api::store::default_compute_pool()
+        } else {
+            self.select_compute_pool().await?
+        };
         let space = self
             .cp
             .store
-            .reserve_space(
+            .reserve_space_in_pool(
                 id,
                 &address,
                 name,
                 owner.id,
                 owner.space_quota,
                 self.cp.policy.max_spaces,
+                &compute_pool,
             )
             .await?;
         #[cfg(any(test, feature = "test-support"))]
@@ -541,8 +595,19 @@ impl DeploymentRuntime {
         let now = Timestamp::now().as_microseconds();
         let before =
             now.saturating_sub(i64::try_from(SPACE_RETENTION.as_micros()).unwrap_or(i64::MAX));
+        // Purge only this process's compute pool: an expired Space of another
+        // pool must be cleaned up by a Pod that can reach that pool's
+        // Supervisor, or its volume would be orphaned.
+        let deleted = self
+            .cp
+            .store
+            .spaces_by_status("deleted")
+            .await?
+            .into_iter()
+            .filter(|space| space.compute_pool == self.compute_pool)
+            .collect::<Vec<_>>();
         let mut failed_workers = HashSet::new();
-        for space in self.cp.store.spaces_by_status("deleted").await? {
+        for space in &deleted {
             let lifecycle = self.restore_lifecycle_lock(space.id).await;
             let _lifecycle = lifecycle.lock().await;
             let Some(current) = self.cp.store.space(space.id).await? else {
@@ -563,9 +628,18 @@ impl DeploymentRuntime {
                 );
             }
         }
-        let candidates = self.cp.store.purge_deleted_spaces(before).await?;
+        let mut candidates = deleted
+            .iter()
+            .filter_map(|space| {
+                space
+                    .deleted_at
+                    .filter(|at| *at <= before)
+                    .map(|at| (at, space.id, space.address.clone()))
+            })
+            .collect::<Vec<_>>();
+        candidates.sort_by_key(|(deleted_at, id, _)| (*deleted_at, *id));
         let mut purged = Vec::with_capacity(candidates.len());
-        for (id, address) in candidates {
+        for (_, id, address) in candidates {
             if failed_workers.contains(&id) {
                 continue;
             }
@@ -835,7 +909,14 @@ impl DeploymentRuntime {
 
     /// Retries a Space a previous start reserved but never opened.
     pub(crate) async fn reconcile_spaces(self: &Arc<Self>) -> Result<(), HostingError> {
-        let creating = self.cp.store.spaces_by_status("creating").await?;
+        let creating = self
+            .cp
+            .store
+            .spaces_by_status("creating")
+            .await?
+            .into_iter()
+            .filter(|space| space.compute_pool == self.compute_pool)
+            .collect::<Vec<_>>();
         for space in creating {
             match self.open_space(&space).await {
                 Ok(runtime) => {

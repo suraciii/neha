@@ -1,0 +1,9 @@
+# The Pool Gateway is not exposed through a public ingress controller. Remove
+# the Cluster overlay's ingress-controller allowance; only the Edge source
+# NetworkPolicy, Workers, Supervisors, and in-cluster Space Pods reach it.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-ingress-controller
+  namespace: neha-system
+$patch: delete

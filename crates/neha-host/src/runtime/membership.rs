@@ -642,7 +642,12 @@ impl Hosting {
             let Some(space) = self.cp.store.space(space_id).await? else {
                 continue;
             };
-            if space.status != "active" || space.deleted_at.is_some() {
+            // Another compute pool's Member cleanup belongs to that pool's
+            // Supervisor and open runtimes; this Pod must not drive it.
+            if space.status != "active"
+                || space.deleted_at.is_some()
+                || space.compute_pool != self.compute_pool
+            {
                 continue;
             }
             if self.placement.is_cluster() {

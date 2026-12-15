@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 
 use futures_util::future::BoxFuture;
@@ -11,20 +12,32 @@ use sqlx::Row;
 use sqlx::postgres::{PgConnectOptions, PgPool, PgPoolOptions, PgRow};
 use uuid::Uuid;
 
-use crate::config::GatewayDatabaseConfig;
+use crate::config::{DEFAULT_COMPUTE_POOL, GatewayDatabaseConfig};
 use crate::directory::{ClusterDirectory, ClusterNode, DirectoryError, SpacePlacement};
 
 /// Public traffic may only reach active, non-deleted Spaces. The `address`
 /// UNIQUE index keeps this a single-row read.
 const SPACE_ROUTING_BY_ADDRESS: &str = "SELECT s.id, s.address, s.status, s.deleted_at, \
-     l.owner_pod_id FROM host_spaces s \
+     l.owner_pod_id, s.compute_pool FROM host_spaces s \
      LEFT JOIN space_leases l ON l.space_id = s.id::uuid \
      WHERE s.address = $1 AND s.deleted_at IS NULL AND s.status = 'active'";
 
 /// Internal control must find disabled and soft-deleted Spaces too, so an
 /// owner Pod can still be told to freeze or stop workers while draining.
 const SPACE_ROUTING_BY_ID: &str = "SELECT s.id, s.address, s.status, s.deleted_at, \
-     l.owner_pod_id FROM host_spaces s \
+     l.owner_pod_id, s.compute_pool FROM host_spaces s \
+     LEFT JOIN space_leases l ON l.space_id = s.id::uuid \
+     WHERE s.id = $1";
+
+/// Pre-expand queries read Host schema v14 rows, where every Space belongs to
+/// the default pool.
+const SPACE_ROUTING_BY_ADDRESS_LEGACY: &str = "SELECT s.id, s.address, s.status, s.deleted_at, \
+     l.owner_pod_id, 'default' AS compute_pool FROM host_spaces s \
+     LEFT JOIN space_leases l ON l.space_id = s.id::uuid \
+     WHERE s.address = $1 AND s.deleted_at IS NULL AND s.status = 'active'";
+
+const SPACE_ROUTING_BY_ID_LEGACY: &str = "SELECT s.id, s.address, s.status, s.deleted_at, \
+     l.owner_pod_id, 'default' AS compute_pool FROM host_spaces s \
      LEFT JOIN space_leases l ON l.space_id = s.id::uuid \
      WHERE s.id = $1";
 
@@ -32,21 +45,40 @@ const SPACE_ROUTING_BY_ID: &str = "SELECT s.id, s.address, s.status, s.deleted_a
 #[derive(Clone, Debug)]
 pub struct PostgresDirectory {
     pool: PgPool,
-    /// Owner Pod addresses from the most recent membership snapshot.
-    nodes: Arc<RwLock<HashMap<Uuid, SocketAddr>>>,
+    local_compute_pools: Vec<String>,
+    /// Owner Pods from the most recent local-pool membership snapshot.
+    nodes: Arc<RwLock<HashMap<Uuid, ClusterNode>>>,
+    /// Whether `cluster_nodes.compute_pool` exists (Space schema 46 expanded).
+    cluster_nodes_compute_pool: Arc<AtomicBool>,
+    /// Whether `host_spaces.compute_pool` exists (Host schema 15 expanded).
+    host_spaces_compute_pool: Arc<AtomicBool>,
 }
 
 impl PostgresDirectory {
     /// Connects with the restricted Gateway role and validates its privileges,
     /// using the default Gateway and runtime role names and pool size.
     pub async fn connect(url: &str) -> Result<Self, DirectoryError> {
-        Self::connect_with_config(&GatewayDatabaseConfig::new(url)).await
+        Self::connect_with_config_and_compute_pools(
+            &GatewayDatabaseConfig::new(url),
+            &[DEFAULT_COMPUTE_POOL.to_owned()],
+        )
+        .await
     }
 
     /// Connects with validated [`GatewayDatabaseConfig`] settings and validates
     /// the Gateway role's privileges and routing policy.
     pub async fn connect_with_config(
         config: &GatewayDatabaseConfig,
+    ) -> Result<Self, DirectoryError> {
+        Self::connect_with_config_and_compute_pools(config, &[DEFAULT_COMPUTE_POOL.to_owned()])
+            .await
+    }
+
+    /// Connects with validated [`GatewayDatabaseConfig`] settings and loads only
+    /// the given local compute pools into the routing snapshot.
+    pub async fn connect_with_config_and_compute_pools(
+        config: &GatewayDatabaseConfig,
+        local_compute_pools: &[String],
     ) -> Result<Self, DirectoryError> {
         config.validate().map_err(|error| DirectoryError(error.0))?;
         let options: PgConnectOptions = config
@@ -119,10 +151,15 @@ impl PostgresDirectory {
                 "the Gateway routing policy is missing; run schema initialization with NEHA_PG_INIT_DATABASE_URL".to_owned(),
             ));
         }
-        Ok(Self {
+        let directory = Self {
             pool,
+            local_compute_pools: local_compute_pools.to_vec(),
             nodes: Arc::new(RwLock::new(HashMap::new())),
-        })
+            cluster_nodes_compute_pool: Arc::new(AtomicBool::new(false)),
+            host_spaces_compute_pool: Arc::new(AtomicBool::new(false)),
+        };
+        directory.detect_compute_pool_columns().await?;
+        Ok(directory)
     }
 }
 
@@ -148,13 +185,59 @@ impl ClusterDirectory for PostgresDirectory {
 }
 
 impl PostgresDirectory {
+    /// Detects the optional `compute_pool` columns so a Gateway rolling out
+    /// before the schema expand keeps routing legacy rows as `default`.
+    async fn detect_compute_pool_columns(&self) -> Result<(), DirectoryError> {
+        for (table, column) in [
+            ("cluster_nodes", &self.cluster_nodes_compute_pool),
+            ("host_spaces", &self.host_spaces_compute_pool),
+        ] {
+            let present: bool = sqlx::query_scalar(
+                "SELECT EXISTS( \
+                 SELECT 1 FROM information_schema.columns \
+                 WHERE table_schema = current_schema() \
+                 AND table_name = $1 AND column_name = 'compute_pool')",
+            )
+            .bind(table)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(|error| DirectoryError(format!("Gateway schema probe: {error}")))?;
+            column.store(present, Ordering::SeqCst);
+        }
+        Ok(())
+    }
+
+    async fn cluster_nodes_search_path(&self) -> Result<String, DirectoryError> {
+        if !self.cluster_nodes_compute_pool.load(Ordering::SeqCst)
+            || !self.host_spaces_compute_pool.load(Ordering::SeqCst)
+        {
+            self.detect_compute_pool_columns().await?;
+        }
+        if self.cluster_nodes_compute_pool.load(Ordering::SeqCst) {
+            Ok(format!(
+                "SELECT pod_id, pod_addr, draining, compute_pool FROM cluster_nodes \
+                 WHERE compute_pool = ANY($1) \
+                 AND last_heartbeat >= now() - interval '{CLUSTER_LEASE_TTL_SECS} seconds'"
+            ))
+        } else {
+            Ok(format!(
+                "SELECT pod_id, pod_addr, draining, 'default' AS compute_pool FROM cluster_nodes \
+                 WHERE last_heartbeat >= now() - interval '{CLUSTER_LEASE_TTL_SECS} seconds'"
+            ))
+        }
+    }
+
     async fn read_nodes(&self) -> Result<Vec<ClusterNode>, DirectoryError> {
-        let node_rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-            "SELECT pod_id, pod_addr, draining FROM cluster_nodes \
-             WHERE last_heartbeat >= now() - interval '{CLUSTER_LEASE_TTL_SECS} seconds'",
-        )))
-        .fetch_all(&self.pool)
-        .await
+        let sql = self.cluster_nodes_search_path().await?;
+        let query = sqlx::query(sqlx::AssertSqlSafe(sql));
+        let node_rows = if self.cluster_nodes_compute_pool.load(Ordering::SeqCst) {
+            query
+                .bind(&self.local_compute_pools)
+                .fetch_all(&self.pool)
+                .await
+        } else {
+            query.fetch_all(&self.pool).await
+        }
         .map_err(|error| DirectoryError(format!("Gateway cluster_nodes: {error}")))?;
         let mut nodes = Vec::with_capacity(node_rows.len());
         let mut by_pod = HashMap::with_capacity(node_rows.len());
@@ -169,14 +252,22 @@ impl PostgresDirectory {
             let Some(addr) = addr.filter(|addr| routable_node_addr(*addr)) else {
                 continue;
             };
-            by_pod.insert(pod_id, addr);
-            nodes.push(ClusterNode {
+            let compute_pool: String = row
+                .try_get("compute_pool")
+                .map_err(|error| DirectoryError(error.to_string()))?;
+            if !self.local_compute_pools.contains(&compute_pool) {
+                continue;
+            }
+            let node = ClusterNode {
                 pod_id,
                 addr,
                 draining: row
                     .try_get("draining")
                     .map_err(|error| DirectoryError(error.to_string()))?,
-            });
+                compute_pool,
+            };
+            by_pod.insert(pod_id, node.clone());
+            nodes.push(node);
         }
         *self.nodes.write().expect("Gateway directory nodes lock") = by_pod;
         Ok(nodes)
@@ -186,7 +277,12 @@ impl PostgresDirectory {
         &self,
         address: &str,
     ) -> Result<Option<SpacePlacement>, DirectoryError> {
-        let row = sqlx::query(SPACE_ROUTING_BY_ADDRESS)
+        let sql = if self.host_spaces_compute_pool.load(Ordering::SeqCst) {
+            SPACE_ROUTING_BY_ADDRESS
+        } else {
+            SPACE_ROUTING_BY_ADDRESS_LEGACY
+        };
+        let row = sqlx::query(sql)
             .bind(address)
             .fetch_optional(&self.pool)
             .await
@@ -195,7 +291,12 @@ impl PostgresDirectory {
     }
 
     async fn read_space_by_id(&self, id: Id) -> Result<Option<SpacePlacement>, DirectoryError> {
-        let row = sqlx::query(SPACE_ROUTING_BY_ID)
+        let sql = if self.host_spaces_compute_pool.load(Ordering::SeqCst) {
+            SPACE_ROUTING_BY_ID
+        } else {
+            SPACE_ROUTING_BY_ID_LEGACY
+        };
+        let row = sqlx::query(sql)
             .bind(id.to_string())
             .fetch_optional(&self.pool)
             .await
@@ -221,17 +322,22 @@ impl PostgresDirectory {
         let owner_pod: Option<Uuid> = row
             .try_get("owner_pod_id")
             .map_err(|error| DirectoryError(error.to_string()))?;
+        let compute_pool: String = row
+            .try_get("compute_pool")
+            .map_err(|error| DirectoryError(error.to_string()))?;
         let owner = owner_pod.and_then(|pod_id| {
             self.nodes
                 .read()
                 .expect("Gateway directory nodes lock")
                 .get(&pod_id)
-                .copied()
+                .filter(|node| node.compute_pool == compute_pool)
+                .map(|node| node.addr)
         });
         Ok(Some(SpacePlacement {
             id,
             owner,
             active: deleted_at.is_none() && status == "active",
+            compute_pool,
         }))
     }
 }

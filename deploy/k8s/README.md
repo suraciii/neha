@@ -19,6 +19,11 @@ Supervisor. The Supervisor also runs short-lived `neha.role=transfer` Jobs to
 archive a silent Workspace to S3 or restore it on wake. The default
 `NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS` is `0`; [Cluster operations](../../docs/cluster.md#archive-silent-workspaces)
 covers the switch, schema rollout, storage layout, and network policies.
+The Cluster overlays default to the single `default` compute pool; the
+`NEHA_COMPUTE_POOL`, `NEHA_COMPUTE_POOLS`, and `NEHA_LOCAL_COMPUTE_POOLS`
+settings keep that default explicit, and
+[Run more than one compute pool](../../docs/cluster.md#run-more-than-one-compute-pool)
+covers local pools and the optional cross-cluster components.
 
 ## Layout
 
@@ -30,6 +35,7 @@ covers the switch, schema rollout, storage layout, and network policies.
 | `overlays/cluster/` | PostgreSQL/S3/KEK Gateway, Host, and multi-Space overlay |
 | `overlays/cluster/saas-egress-proxy/` | Optional component that narrows regular Worker egress to DNS, the Gateway, and one Egress Proxy; transfer Jobs keep direct S3 HTTPS |
 | `overlays/cluster/saas-addons/` | Optional Worker image prepull and overprovision add-ons; never part of the default render |
+| `overlays/cluster/saas-compute-pools/` | Optional Edge Gateway and remote Pool Gateway components for cross-cluster compute pools; never part of the default render |
 | `overlays/cluster-single/` | The same Cluster roles with one root origin and default Space |
 | `overlays/cluster/jobs/` | Explicit pre-upgrade expand and post-rollout contract Jobs |
 | `chaos.sh` | Three-node Kind rolling-update and node-drain exercise |
@@ -236,7 +242,10 @@ mode that `validate.sh` invokes remains mandatory.
 The audit also checks the Supervisor readiness/drain fields, leader-election
 RBAC, the leader Lease, the Supervisor PDB and forwarding policy, and the
 optional `saas-addons` directory, including that the default overlays never
-render those add-ons.
+render those add-ons. It checks the compute-pool defaults and pool-name
+validation, renders both `saas-compute-pools` components to verify the Edge
+egress and Pool Gateway ingress contract, and verifies the default overlays
+never include those components.
 
 When a cluster is reachable, the script also runs
 `kubectl apply --dry-run=client --validate=false` for every overlay. The

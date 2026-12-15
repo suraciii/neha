@@ -17,7 +17,7 @@ pub(crate) const HOST_SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS host_accounts (id TEXT PRIMARY KEY, email TEXT UNIQUE, username TEXT, display_name TEXT NOT NULL, password_hash TEXT NOT NULL, is_operator BIGINT NOT NULL, space_quota BIGINT NOT NULL, status TEXT NOT NULL DEFAULT 'active', email_verified BIGINT NOT NULL DEFAULT 0, created_at BIGINT NOT NULL, CONSTRAINT host_accounts_identifier CHECK (email IS NOT NULL OR username IS NOT NULL))",
     "CREATE UNIQUE INDEX IF NOT EXISTS host_accounts_username ON host_accounts(lower(username COLLATE \"C\")) WHERE username IS NOT NULL",
     "CREATE TABLE IF NOT EXISTS host_sessions (id TEXT PRIMARY KEY, token_hash BYTEA NOT NULL UNIQUE, account_id TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, created_at BIGINT NOT NULL, last_seen BIGINT NOT NULL, passkey_id BYTEA)",
-    "CREATE TABLE IF NOT EXISTS host_spaces (id TEXT PRIMARY KEY, address TEXT NOT NULL UNIQUE, name TEXT NOT NULL, owner_account_id TEXT NOT NULL, status TEXT NOT NULL, created_at BIGINT NOT NULL, deleted_at BIGINT, directory_synced_seq BIGINT)",
+    "CREATE TABLE IF NOT EXISTS host_spaces (id TEXT PRIMARY KEY, address TEXT NOT NULL UNIQUE, name TEXT NOT NULL, owner_account_id TEXT NOT NULL, status TEXT NOT NULL, created_at BIGINT NOT NULL, deleted_at BIGINT, directory_synced_seq BIGINT, compute_pool TEXT NOT NULL DEFAULT 'default')",
     "CREATE INDEX IF NOT EXISTS host_spaces_owner ON host_spaces(owner_account_id, status)",
     "CREATE TABLE IF NOT EXISTS sealed_addresses (address TEXT PRIMARY KEY, sealed_at BIGINT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS space_sessions (id TEXT PRIMARY KEY, token_hash BYTEA NOT NULL UNIQUE, space_id TEXT NOT NULL, account_id TEXT NOT NULL, host_session_id TEXT NOT NULL, created_at BIGINT NOT NULL, last_seen BIGINT NOT NULL)",
@@ -146,6 +146,11 @@ const HOST_V14_SCHEMA: [&str; 3] = [
     "CREATE INDEX IF NOT EXISTS space_invitations_recipient ON space_invitations(recipient_identifier, expires_at) WHERE recipient_identifier IS NOT NULL",
 ];
 
+/// Additive Host schema 15 compute pool assignment applied to an expanded v14 baseline.
+const HOST_V15_SCHEMA: [&str; 1] = [
+    "ALTER TABLE host_spaces ADD COLUMN IF NOT EXISTS compute_pool TEXT NOT NULL DEFAULT 'default'",
+];
+
 static HOST_SCHEMA_UPGRADE_SQL: LazyLock<String> = LazyLock::new(|| {
     let mut sql = String::new();
     for statement in HOST_V11_SCHEMA
@@ -153,6 +158,7 @@ static HOST_SCHEMA_UPGRADE_SQL: LazyLock<String> = LazyLock::new(|| {
         .chain(HOST_V12_SCHEMA.iter())
         .chain(HOST_V13_SCHEMA.iter())
         .chain(HOST_V14_SCHEMA.iter())
+        .chain(HOST_V15_SCHEMA.iter())
     {
         sql.push_str(statement);
         sql.push_str(";\n");
@@ -178,7 +184,7 @@ pub(super) async fn ensure_host_cluster_schema(
     Ok(())
 }
 
-/// Adds the Host schema 11/12/13/14 columns, constraints, tables, and indexes in place.
+/// Adds the Host schema 11/12/13/14/15 columns, constraints, tables, and indexes in place.
 pub(crate) async fn ensure_host_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
     let rate_marker_present = space_schema::column_exists(
         connection,
@@ -322,6 +328,25 @@ pub(crate) async fn host_v14_schema_present(
     .await?)
 }
 
+/// Returns whether a Host baseline already has the schema 15 compute pool column.
+pub(crate) async fn host_v15_schema_present(
+    connection: &mut PgConnection,
+) -> Result<bool, SchemaError> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 \
+                       FROM pg_catalog.pg_attribute a \
+                       JOIN pg_catalog.pg_class c ON c.oid = a.attrelid \
+                       JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+                       WHERE n.nspname = current_schema() \
+                         AND c.relname = 'host_spaces' \
+                         AND c.relkind IN ('r', 'p', 'v', 'f') \
+                         AND a.attname = 'compute_pool' AND a.attnum > 0 \
+                         AND NOT a.attisdropped AND a.attnotnull)",
+    )
+    .fetch_one(&mut *connection)
+    .await?)
+}
+
 /// Returns whether a Host baseline already has every schema 11 object.
 pub(crate) async fn host_v11_schema_present(
     connection: &mut PgConnection,
@@ -430,10 +455,11 @@ pub async fn initialize_connection(connection: &mut PgConnection) -> Result<(), 
                     if !previous_ready
                         || !host_v13_schema_present(&mut transaction).await?
                         || !host_v14_schema_present(&mut transaction).await?
+                        || !host_v15_schema_present(&mut transaction).await?
                     {
                         return Err(SchemaError::Database(sqlx::Error::Configuration(
                             format!(
-                                "the PostgreSQL Host schema {host} baseline has no schema 12/13/14 objects; run migrate-schema --expand before startup"
+                                "the PostgreSQL Host schema {host} baseline has no schema 12/13/14/15 objects; run migrate-schema --expand before startup"
                             )
                             .into(),
                         )));
@@ -484,7 +510,7 @@ async fn initialize_convergence(connection: &mut PgConnection) -> Result<(), Sch
 mod tests {
     use super::{
         HOST_SCHEMA, ensure_host_schema, host_v12_schema_present, host_v14_schema_present,
-        initialize, initialize_convergence,
+        host_v15_schema_present, initialize, initialize_convergence,
     };
     use crate::postgres::{test_admin_pool, test_database_url, test_pool, verify_schema_versions};
 
@@ -498,7 +524,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn postgres_host_v12_without_expanded_objects_is_refused() {
+    async fn postgres_host_oldest_supported_without_expanded_objects_is_refused() {
         let Some(url) = test_database_url() else {
             return;
         };
@@ -517,7 +543,8 @@ mod tests {
             "DROP TABLE IF EXISTS host_passkeys",
             "DROP TABLE IF EXISTS host_deployment_compute_usage",
             "DROP TABLE IF EXISTS host_account_identities",
-            "UPDATE host_schema SET version = 12, min_reader_version = 12",
+            "ALTER TABLE host_spaces DROP COLUMN IF EXISTS compute_pool",
+            "UPDATE host_schema SET version = 13, min_reader_version = 13",
         ] {
             sqlx::query(sqlx::AssertSqlSafe(statement))
                 .execute(&admin)
@@ -560,6 +587,34 @@ mod tests {
         assert!(
             host_v14_schema_present(&mut connection).await.unwrap(),
             "the in-place upgrade restores the recipient index the probe requires"
+        );
+        drop(connection);
+        admin.close().await;
+    }
+
+    #[tokio::test]
+    async fn postgres_v15_probe_requires_the_compute_pool_column() {
+        let Some(url) = test_database_url() else {
+            return;
+        };
+        let (_pool, schema) = test_pool(&url).await.unwrap();
+        let admin = test_admin_pool(&url, &schema).await.unwrap();
+        initialize(&admin).await.unwrap();
+        sqlx::query("ALTER TABLE host_spaces DROP COLUMN compute_pool")
+            .execute(&admin)
+            .await
+            .unwrap();
+        let mut connection = admin.acquire().await.unwrap();
+        assert!(
+            !host_v15_schema_present(&mut connection).await.unwrap(),
+            "a Host without the compute pool column must fail the v15 probe"
+        );
+        drop(connection);
+        let mut connection = admin.acquire().await.unwrap();
+        ensure_host_schema(&mut connection).await.unwrap();
+        assert!(
+            host_v15_schema_present(&mut connection).await.unwrap(),
+            "the in-place upgrade restores the compute pool column the probe requires"
         );
         drop(connection);
         admin.close().await;

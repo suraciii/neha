@@ -918,10 +918,10 @@ async fn dry_run_writes_nothing_and_a_running_space_is_refused() {
     target.cleanup().await;
 }
 
-/// A stopped previous-version (v13) SQLite Host has neither the Space
-/// invitation recipient columns nor their partial index. `neha migrate-db`
-/// must accept the H-1 source, copy its invitations, and let the fresh
-/// PostgreSQL target supply the added columns as `NULL`.
+/// A stopped Host 13 SQLite Host has neither the Space invitation recipient
+/// columns nor their partial index, nor the Host 15 compute pool column.
+/// `neha migrate-db` must accept the H-2 source, copy its rows, and let the
+/// fresh PostgreSQL target supply the added columns as `NULL` / `'default'`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn previous_host_sqlite_migrates_missing_space_invitation_target_columns() {
     let Some(target) = PgTarget::new().await else {
@@ -971,12 +971,13 @@ async fn previous_host_sqlite_migrates_missing_space_invitation_target_columns()
             "DROP INDEX IF EXISTS space_invitations_recipient",
             "ALTER TABLE space_invitations DROP COLUMN recipient_identifier",
             "ALTER TABLE space_invitations DROP COLUMN declined_at",
+            "ALTER TABLE host_spaces DROP COLUMN compute_pool",
         ] {
             sqlx::query(statement).execute(&mut source).await.unwrap();
         }
         sqlx::query(sqlx::AssertSqlSafe(format!(
             "PRAGMA user_version = {}",
-            HOST_SCHEMA_VERSION - 1
+            HOST_SCHEMA_VERSION - 2
         )))
         .execute(&mut source)
         .await
@@ -1004,7 +1005,187 @@ async fn previous_host_sqlite_migrates_missing_space_invitation_target_columns()
         (None, None),
         "the target supplies the added invitation columns as NULL"
     );
+    let compute_pool: String =
+        sqlx::query_scalar("SELECT compute_pool FROM host_spaces WHERE id = $1")
+            .bind(space_id.to_string())
+            .fetch_one(&target.admin)
+            .await
+            .unwrap();
+    assert_eq!(
+        compute_pool, "default",
+        "the target supplies the added compute pool column as its default"
+    );
 
+    target.cleanup().await;
+}
+
+/// A stopped Host 14 SQLite Host predates only the Host 15 compute pool
+/// column. `neha migrate-db` must accept the H-1 source and let the fresh
+/// PostgreSQL target default the column to the single `"default"` pool.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn previous_host_sqlite_migrates_missing_compute_pool_column() {
+    let Some(target) = PgTarget::new().await else {
+        eprintln!("skipping migrate-db: NEHA_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("deployment");
+    let host = HostStore::open(&root).await.unwrap();
+    let owner = host
+        .create_account(
+            "previous-pool@example.com",
+            "Previous Pool",
+            &neha_host::test_support::password_hash(PASSWORD),
+            true,
+            1,
+        )
+        .await
+        .unwrap();
+    let space_id = Id::new();
+    host.insert_space(space_id, "previous-pool", "Previous Pool", owner.id)
+        .await
+        .unwrap();
+    host.activate_space(space_id).await.unwrap();
+    host.ensure_space_member(space_id, owner.id, "owner")
+        .await
+        .unwrap();
+    seed_space(&root.join("spaces").join(space_id.to_string()), space_id).await;
+    drop(host);
+
+    {
+        let mut source = open_sqlite(&root.join("host").join("host.db")).await;
+        sqlx::query("ALTER TABLE host_spaces DROP COLUMN compute_pool")
+            .execute(&mut source)
+            .await
+            .unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "PRAGMA user_version = {}",
+            HOST_SCHEMA_VERSION - 1
+        )))
+        .execute(&mut source)
+        .await
+        .unwrap();
+        source.close().await.unwrap();
+    }
+
+    let migrated = migrate(&target, &root, false, false, &[]);
+    assert_success(&migrated);
+    let host_version: (i64, i64) =
+        sqlx::query_as("SELECT version, min_reader_version FROM host_schema")
+            .fetch_one(&target.admin)
+            .await
+            .unwrap();
+    assert_eq!(host_version, (HOST_SCHEMA_VERSION, HOST_SCHEMA_VERSION));
+    let compute_pool: String =
+        sqlx::query_scalar("SELECT compute_pool FROM host_spaces WHERE id = $1")
+            .bind(space_id.to_string())
+            .fetch_one(&target.admin)
+            .await
+            .unwrap();
+    assert_eq!(compute_pool, "default");
+    target.cleanup().await;
+}
+
+/// A Host 15 source carries each Space's compute pool, and the migration copies
+/// it faithfully into the PostgreSQL target.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn host_compute_pool_copies_faithfully_into_postgres() {
+    let Some(target) = PgTarget::new().await else {
+        eprintln!("skipping migrate-db: NEHA_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("deployment");
+    let host = HostStore::open(&root).await.unwrap();
+    let owner = host
+        .create_account(
+            "pool-copy@example.com",
+            "Pool Copy",
+            &neha_host::test_support::password_hash(PASSWORD),
+            true,
+            1,
+        )
+        .await
+        .unwrap();
+    let space_id = Id::new();
+    host.insert_space_in_pool(space_id, "pool-copy", "Pool Copy", owner.id, "pool-a")
+        .await
+        .unwrap();
+    host.activate_space(space_id).await.unwrap();
+    host.ensure_space_member(space_id, owner.id, "owner")
+        .await
+        .unwrap();
+    seed_space(&root.join("spaces").join(space_id.to_string()), space_id).await;
+    drop(host);
+
+    let migrated = migrate(&target, &root, false, false, &[]);
+    assert_success(&migrated);
+    let compute_pool: String =
+        sqlx::query_scalar("SELECT compute_pool FROM host_spaces WHERE id = $1")
+            .bind(space_id.to_string())
+            .fetch_one(&target.admin)
+            .await
+            .unwrap();
+    assert_eq!(compute_pool, "pool-a");
+    target.cleanup().await;
+}
+
+/// A source row whose compute pool does not satisfy
+/// `[a-z0-9][a-z0-9-]{0,31}` fails closed before the target is initialized.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_invalid_host_compute_pool_refuses_migration_before_writing() {
+    let Some(target) = PgTarget::new().await else {
+        eprintln!("skipping migrate-db: NEHA_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("deployment");
+    let host = HostStore::open(&root).await.unwrap();
+    let owner = host
+        .create_account(
+            "bad-pool@example.com",
+            "Bad Pool",
+            &neha_host::test_support::password_hash(PASSWORD),
+            true,
+            1,
+        )
+        .await
+        .unwrap();
+    let space_id = Id::new();
+    host.insert_space(space_id, "bad-pool", "Bad Pool", owner.id)
+        .await
+        .unwrap();
+    host.activate_space(space_id).await.unwrap();
+    host.ensure_space_member(space_id, owner.id, "owner")
+        .await
+        .unwrap();
+    seed_space(&root.join("spaces").join(space_id.to_string()), space_id).await;
+    drop(host);
+    {
+        let mut source = open_sqlite(&root.join("host").join("host.db")).await;
+        sqlx::query("UPDATE host_spaces SET compute_pool = 'Bad Pool'")
+            .execute(&mut source)
+            .await
+            .unwrap();
+        source.close().await.unwrap();
+    }
+
+    for dry_run in [true, false] {
+        let refused = migrate(&target, &root, dry_run, false, &[]);
+        assert!(
+            !refused.status.success(),
+            "an invalid compute pool name was accepted (dry_run={dry_run})"
+        );
+        assert!(
+            stderr(&refused).contains("invalid compute pool name"),
+            "dry_run={dry_run}: {}",
+            stderr(&refused)
+        );
+    }
+    assert!(
+        !target.initialized().await,
+        "a refused compute pool source initialized the target"
+    );
     target.cleanup().await;
 }
 
@@ -1153,7 +1334,7 @@ async fn a_pre_hosted_compute_v12_host_source_migrates_with_billing_defaults() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_version_forty_four_source_skips_retired_identity_tables_and_copies_v38_data() {
+async fn a_version_forty_five_source_skips_retired_identity_tables_and_copies_v38_data() {
     let Some(target) = PgTarget::new().await else {
         eprintln!("skipping migrate-db: NEHA_TEST_DATABASE_URL is not set");
         return;
@@ -1198,9 +1379,8 @@ async fn a_version_forty_four_source_skips_retired_identity_tables_and_copies_v3
         "INSERT INTO authenticators (account_id, sealed, confirmed, last_step, created_at) VALUES ('acc', x'06', 1, 0, 1)",
         "CREATE TABLE passkeys (credential_id BLOB PRIMARY KEY, account_id TEXT NOT NULL, passkey TEXT NOT NULL, created_at INTEGER NOT NULL, name TEXT)",
         "INSERT INTO passkeys (credential_id, account_id, passkey, created_at, name) VALUES (x'07', 'acc', '{}', 1, 'Key')",
-        "DROP TABLE computer_workspace_archives",
-        "PRAGMA user_version = 44",
-        "UPDATE meta SET value = '44' WHERE key = 'min_reader_version'",
+        "PRAGMA user_version = 45",
+        "UPDATE meta SET value = '45' WHERE key = 'min_reader_version'",
     ] {
         sqlx::query(statement).execute(&mut source).await.unwrap();
     }
@@ -1261,11 +1441,11 @@ async fn a_version_forty_four_source_skips_retired_identity_tables_and_copies_v3
     }
     assert!(
         report.contains("background_processes: 0 -> 0"),
-        "a v44 source has no background process rows yet: {report}"
+        "a v45 source has no background process rows yet: {report}"
     );
     assert!(
         report.contains("computer_workspace_archives: 0 -> 0"),
-        "a v44 source predates the archive ledger and starts it empty: {report}"
+        "a v45 source has no archive rows yet: {report}"
     );
     assert!(
         report.matches("checksum:").count()
@@ -1315,7 +1495,7 @@ async fn a_pre_contract_target_with_retired_identity_rows_fails_closed() {
     let directory = tempfile::tempdir().unwrap();
     let seed = seed_space(&directory.path().join("home"), Id::new()).await;
     initialize_target(&target, &directory.path().join("credential.json"));
-    sqlx::query("UPDATE neha_schema SET version = 44, min_reader_version = 44")
+    sqlx::query("UPDATE neha_schema SET version = 45, min_reader_version = 45")
         .execute(&target.admin)
         .await
         .unwrap();
@@ -1404,7 +1584,7 @@ async fn a_version_thirty_seven_source_is_refused_before_any_target_write() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_expanded_v44_target_keeps_matching_minimum_reader_versions() {
+async fn an_expanded_v45_target_keeps_matching_minimum_reader_versions() {
     let Some(target) = PgTarget::new().await else {
         eprintln!("skipping migrate-db: NEHA_TEST_DATABASE_URL is not set");
         return;
@@ -1412,7 +1592,7 @@ async fn an_expanded_v44_target_keeps_matching_minimum_reader_versions() {
     let directory = tempfile::tempdir().unwrap();
     let seed = seed_space(&directory.path().join("home"), Id::new()).await;
     initialize_target(&target, &directory.path().join("credential.json"));
-    sqlx::query("UPDATE neha_schema SET version = 44, min_reader_version = 44")
+    sqlx::query("UPDATE neha_schema SET version = 45, min_reader_version = 45")
         .execute(&target.admin)
         .await
         .unwrap();
@@ -1431,13 +1611,13 @@ async fn an_expanded_v44_target_keeps_matching_minimum_reader_versions() {
     .fetch_one(&target.admin)
     .await
     .unwrap();
-    assert_eq!(minimum, "44");
+    assert_eq!(minimum, "45");
     assert_success(&migrate(&target, &seed.root, true, false, &[]));
     target.cleanup().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_expanded_v44_target_is_refused_while_workspace_archiving_is_enabled() {
+async fn an_expanded_v45_target_is_refused_while_workspace_archiving_is_enabled() {
     let Some(target) = PgTarget::new().await else {
         eprintln!("skipping migrate-db: NEHA_TEST_DATABASE_URL is not set");
         return;
@@ -1445,12 +1625,12 @@ async fn an_expanded_v44_target_is_refused_while_workspace_archiving_is_enabled(
     let directory = tempfile::tempdir().unwrap();
     let seed = seed_space(&directory.path().join("home"), Id::new()).await;
     initialize_target(&target, &directory.path().join("credential.json"));
-    sqlx::query("UPDATE neha_schema SET version = 44, min_reader_version = 44")
+    sqlx::query("UPDATE neha_schema SET version = 45, min_reader_version = 45")
         .execute(&target.admin)
         .await
         .unwrap();
     // A source with only an archived row schedules no wakeup; with archiving
-    // disabled it can still migrate into an expanded 44/44 target.
+    // disabled it can still migrate into an expanded 45/45 target.
     let archived_computer = Id::new();
     let database = seed.root.join("db").join(neha_space::SPACE_DATABASE_FILE);
     let mut source = open_sqlite(&database).await;
@@ -1519,7 +1699,7 @@ async fn an_expanded_v44_target_is_refused_while_workspace_archiving_is_enabled(
         .fetch_one(&target.admin)
         .await
         .unwrap();
-    assert_eq!(version, (44, 44));
+    assert_eq!(version, (45, 45));
     let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM events")
         .fetch_one(&target.admin)
         .await
@@ -1552,7 +1732,7 @@ async fn an_expanded_v44_target_is_refused_while_workspace_archiving_is_enabled(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_expanded_v44_target_is_refused_for_source_rows_needing_a_wakeup() {
+async fn an_expanded_v45_target_is_refused_for_source_rows_needing_a_wakeup() {
     for state in ["active", "archiving", "restoring"] {
         let Some(target) = PgTarget::new().await else {
             eprintln!("skipping migrate-db: NEHA_TEST_DATABASE_URL is not set");
@@ -1579,7 +1759,7 @@ async fn an_expanded_v44_target_is_refused_for_source_rows_needing_a_wakeup() {
         .unwrap();
         source.close().await.unwrap();
         initialize_target(&target, &directory.path().join("credential.json"));
-        sqlx::query("UPDATE neha_schema SET version = 44, min_reader_version = 44")
+        sqlx::query("UPDATE neha_schema SET version = 45, min_reader_version = 45")
             .execute(&target.admin)
             .await
             .unwrap();
@@ -1653,7 +1833,7 @@ async fn assert_unsupported_target_matrix_refused(case: &str) {
                 .unwrap();
         }
         "missing-v37" => {
-            sqlx::query("UPDATE neha_schema SET version = 44, min_reader_version = 44")
+            sqlx::query("UPDATE neha_schema SET version = 45, min_reader_version = 45")
                 .execute(&target.admin)
                 .await
                 .unwrap();
@@ -1667,7 +1847,7 @@ async fn assert_unsupported_target_matrix_refused(case: &str) {
             }
         }
         "missing-v38" => {
-            sqlx::query("UPDATE neha_schema SET version = 44, min_reader_version = 44")
+            sqlx::query("UPDATE neha_schema SET version = 45, min_reader_version = 45")
                 .execute(&target.admin)
                 .await
                 .unwrap();
@@ -1681,7 +1861,7 @@ async fn assert_unsupported_target_matrix_refused(case: &str) {
             }
         }
         "missing-v40" => {
-            sqlx::query("UPDATE neha_schema SET version = 44, min_reader_version = 44")
+            sqlx::query("UPDATE neha_schema SET version = 45, min_reader_version = 45")
                 .execute(&target.admin)
                 .await
                 .unwrap();
@@ -1695,7 +1875,7 @@ async fn assert_unsupported_target_matrix_refused(case: &str) {
             }
         }
         "missing-v44" => {
-            sqlx::query("UPDATE neha_schema SET version = 44, min_reader_version = 44")
+            sqlx::query("UPDATE neha_schema SET version = 45, min_reader_version = 45")
                 .execute(&target.admin)
                 .await
                 .unwrap();
@@ -1709,7 +1889,7 @@ async fn assert_unsupported_target_matrix_refused(case: &str) {
             }
         }
         "missing-v45" => {
-            sqlx::query("UPDATE neha_schema SET version = 44, min_reader_version = 44")
+            sqlx::query("UPDATE neha_schema SET version = 45, min_reader_version = 45")
                 .execute(&target.admin)
                 .await
                 .unwrap();
@@ -1722,12 +1902,32 @@ async fn assert_unsupported_target_matrix_refused(case: &str) {
                 .unwrap();
             }
         }
+        "missing-v46" => {
+            sqlx::query("UPDATE neha_schema SET version = 45, min_reader_version = 45")
+                .execute(&target.admin)
+                .await
+                .unwrap();
+            sqlx::query("DROP INDEX cluster_nodes_compute_pool")
+                .execute(&target.admin)
+                .await
+                .unwrap();
+            sqlx::query("ALTER TABLE cluster_nodes DROP COLUMN compute_pool")
+                .execute(&target.admin)
+                .await
+                .unwrap();
+        }
         "missing-v14" => {
             sqlx::query("DROP INDEX space_invitations_recipient")
                 .execute(&target.admin)
                 .await
                 .unwrap();
             sqlx::query("ALTER TABLE space_invitations DROP COLUMN declined_at")
+                .execute(&target.admin)
+                .await
+                .unwrap();
+        }
+        "missing-v15" => {
+            sqlx::query("ALTER TABLE host_spaces DROP COLUMN compute_pool")
                 .execute(&target.admin)
                 .await
                 .unwrap();
@@ -1806,8 +2006,16 @@ unsupported_target_matrix_test!(
     "missing-v45"
 );
 unsupported_target_matrix_test!(
+    unsupported_target_matrix_missing_v46_is_refused_before_any_rows_migrate,
+    "missing-v46"
+);
+unsupported_target_matrix_test!(
     unsupported_target_matrix_missing_v14_is_refused_before_any_rows_migrate,
     "missing-v14"
+);
+unsupported_target_matrix_test!(
+    unsupported_target_matrix_missing_v15_is_refused_before_any_rows_migrate,
+    "missing-v15"
 );
 unsupported_target_matrix_test!(
     unsupported_target_matrix_stale_minimum_is_refused_before_any_rows_migrate,
@@ -2602,10 +2810,12 @@ async fn an_overdue_queued_standing_run_is_due_after_migration() {
     assert!(next_due <= now_after);
     let mut scanner = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
-            if let Some(scanner) =
-                neha_space::test_support::postgres::try_wake_scanner_lock(&target.runtime)
-                    .await
-                    .unwrap()
+            if let Some(scanner) = neha_space::test_support::postgres::try_wake_scanner_lock(
+                &target.runtime,
+                "default",
+            )
+            .await
+            .unwrap()
             {
                 break scanner;
             }

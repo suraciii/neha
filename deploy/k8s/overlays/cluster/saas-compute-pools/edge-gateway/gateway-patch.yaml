@@ -1,0 +1,25 @@
+# The Edge Gateway is the only process that holds the remote-pool mapping.
+# Host Pods keep no cross-cluster egress: they reach a remote pool through
+# this local Gateway. The endpoint must pass any Host header unchanged, so use
+# an L4 TCP endpoint such as an NLB, PrivateLink, or VPC private address; do
+# not put an L7 ingress in front that requires SNI == Host.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: neha-gateway
+  namespace: neha-system
+spec:
+  template:
+    spec:
+      containers:
+        - name: gateway
+          env:
+            # Local pools this cluster dials directly; the remote `pool-b` is
+            # deliberately absent. Keep this equal to the Gateway's local pools.
+            - name: NEHA_LOCAL_COMPUTE_POOLS
+              value: default
+            # One `<pool>=<http(s)://url>` entry per remote pool. Multiple
+            # endpoints for one pool rotate per request; a pool listed twice as
+            # a separate entry is rejected at startup. Replace the example host.
+            - name: NEHA_COMPUTE_POOL_GATEWAYS
+              value: pool-b=https://pool-b.neha.example.com

@@ -1,0 +1,33 @@
+# A remote compute pool has no Host. Its Gateway serves only Space traffic for
+# this pool and forwards control requests to the local Space Pods. It must not
+# hold a remote-pool mapping of its own.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: neha-gateway
+  namespace: neha-system
+spec:
+  template:
+    spec:
+      containers:
+        - name: gateway
+          env:
+            # Pool-only mode permits no root upstreams and requires that
+            # NEHA_GATEWAY_SINGLE_SPACE_ADDRESS stay unset. `/healthz`,
+            # `/readyz`, Space subdomains, and `/internal/*` keep working;
+            # HostPlane and SingleOriginMetrics answer 404.
+            - name: NEHA_GATEWAY_ROOT_UPSTREAMS
+              value: ""
+            - name: NEHA_GATEWAY_POOL_ONLY
+              value: "1"
+            - name: NEHA_LOCAL_COMPUTE_POOLS
+              value: pool-b
+            - name: NEHA_COMPUTE_POOL_GATEWAYS
+              value: ""
+            # Must include the Edge Gateway source network that reaches this
+            # Pool Gateway (the same CIDR as pool-ingress-policy.yaml), or
+            # `X-Forwarded-For`/`X-Forwarded-Proto` and `/internal/*` are
+            # refused. When the L4 endpoint re-originates TCP, list the
+            # endpoint's source CIDR that the Pod actually sees.
+            - name: NEHA_GATEWAY_TRUSTED_PROXIES
+              value: 198.51.100.0/24

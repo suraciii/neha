@@ -20,18 +20,18 @@ use super::rows::{
     space_invitation_from_row, space_member_from_row,
 };
 use super::{
-    DELETED_SPACE_RETENTION, DepartLockedOutcome, HostAccount, HostError, HostMaintenanceLock,
-    HostSession, HostSpace, HostSpaceDirectoryLock, HostSpaceInvitation,
+    DEFAULT_COMPUTE_POOL, DELETED_SPACE_RETENTION, DepartLockedOutcome, HostAccount, HostError,
+    HostMaintenanceLock, HostSession, HostSpace, HostSpaceDirectoryLock, HostSpaceInvitation,
     HostSpaceInvitationSummary, HostSpaceMember, HostSpaceTransferLock, HostStore,
     MAX_PENDING_DIRECT_INVITATIONS, SpaceInvitationKind, SpaceInvitationLookup, SpaceLeave,
     StorePool, hash_token, normalize_email, normalize_invitation_label, normalize_username,
-    random_token, space_invitation_code_purpose, space_invitation_token,
+    random_token, space_invitation_code_purpose, space_invitation_token, valid_compute_pool,
     validate_space_invitation_max_uses,
 };
 
 /// The columns every `HostSpace` read expects.
-const SPACE_COLUMNS: &str =
-    "id, address, name, owner_account_id, status, created_at, deleted_at, directory_synced_seq";
+const SPACE_COLUMNS: &str = "id, address, name, owner_account_id, status, created_at, \
+     deleted_at, directory_synced_seq, compute_pool";
 
 /// The columns every `HostSpaceInvitation` read expects.
 const SPACE_INVITATION_COLUMNS: &str = "id, space_id, created_by, created_at, expires_at, \
@@ -463,6 +463,7 @@ impl HostStore {
     /// Both create paths share this body; each caller keeps its own locking,
     /// quota checks, and transaction boundary. Every `host_spaces` unique
     /// violation is an address take, while a `space_members` failure propagates.
+    #[allow(clippy::too_many_arguments)]
     async fn insert_space_row(
         &self,
         exec: &mut DbExec<'_>,
@@ -471,7 +472,13 @@ impl HostStore {
         name: &str,
         owner: Id,
         created_at: i64,
+        compute_pool: &str,
     ) -> Result<HostSpace, HostError> {
+        if !valid_compute_pool(compute_pool) {
+            return Err(HostError::Invalid(format!(
+                "invalid compute pool name {compute_pool:?}"
+            )));
+        }
         if sealed_address_in(exec, address).await? {
             return Err(HostError::AddressTaken);
         }
@@ -484,6 +491,7 @@ impl HostStore {
             .col("owner_account_id", owner)
             .col("status", "creating")
             .col("created_at", created_at)
+            .col("compute_pool", compute_pool)
             .finish();
         if let Err(error) = exec.execute(insert_space).await {
             if is_unique_violation(&error) {
@@ -512,6 +520,7 @@ impl HostStore {
             created_at,
             deleted_at: None,
             directory_synced_seq: None,
+            compute_pool: compute_pool.to_owned(),
         })
     }
 
@@ -523,12 +532,33 @@ impl HostStore {
         name: &str,
         owner: Id,
     ) -> Result<HostSpace, HostError> {
+        self.insert_space_in_pool(id, address, name, owner, DEFAULT_COMPUTE_POOL)
+            .await
+    }
+
+    /// Reserves a Space row in an explicit compute pool before its home is made.
+    pub async fn insert_space_in_pool(
+        &self,
+        id: Id,
+        address: &str,
+        name: &str,
+        owner: Id,
+        compute_pool: &str,
+    ) -> Result<HostSpace, HostError> {
         let created_at = Timestamp::now().as_microseconds();
         let mut tx = self.begin_write().await?;
         let result = async {
             let mut exec = tx.exec();
-            self.insert_space_row(&mut exec, id, address, name, owner, created_at)
-                .await
+            self.insert_space_row(
+                &mut exec,
+                id,
+                address,
+                name,
+                owner,
+                created_at,
+                compute_pool,
+            )
+            .await
         }
         .await;
         match result {
@@ -557,6 +587,36 @@ impl HostStore {
         quota: u32,
         deployment_max: Option<u32>,
     ) -> Result<HostSpace, HostError> {
+        self.reserve_space_in_pool(
+            id,
+            address,
+            name,
+            owner,
+            quota,
+            deployment_max,
+            DEFAULT_COMPUTE_POOL,
+        )
+        .await
+    }
+
+    /// Reserves a Space row in an explicit compute pool, checking the Account's
+    /// quota under the write lock.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn reserve_space_in_pool(
+        &self,
+        id: Id,
+        address: &str,
+        name: &str,
+        owner: Id,
+        quota: u32,
+        deployment_max: Option<u32>,
+        compute_pool: &str,
+    ) -> Result<HostSpace, HostError> {
+        if !valid_compute_pool(compute_pool) {
+            return Err(HostError::Invalid(format!(
+                "invalid compute pool name {compute_pool:?}"
+            )));
+        }
         let created_at = Timestamp::now().as_microseconds();
         let mut tx = self.begin_write().await?;
         let result = async {
@@ -595,8 +655,16 @@ impl HostStore {
                     return Err(HostError::Capacity);
                 }
             }
-            self.insert_space_row(&mut exec, id, address, name, owner, created_at)
-                .await
+            self.insert_space_row(
+                &mut exec,
+                id,
+                address,
+                name,
+                owner,
+                created_at,
+                compute_pool,
+            )
+            .await
         }
         .await;
         match result {
@@ -712,7 +780,7 @@ impl HostStore {
         let mut q = exec.sql();
         q.push(
             "SELECT s.id, s.address, s.name, s.owner_account_id, s.status, s.created_at, \
-                    s.deleted_at, s.directory_synced_seq FROM host_spaces s \
+                    s.deleted_at, s.directory_synced_seq, s.compute_pool FROM host_spaces s \
              WHERE s.deleted_at IS NULL AND s.status IN ('active', 'disabled') AND \
                    (s.owner_account_id = ",
         )
@@ -3197,6 +3265,47 @@ impl HostStore {
                     space_id: None,
                 }
                 .try_lock(LockKey::HostMaintenance)
+                .await?;
+                if acquired {
+                    Ok(Some(HostMaintenanceLock::Postgres {
+                        _lease: transaction,
+                    }))
+                } else {
+                    let _ = transaction.rollback().await;
+                    Ok(None)
+                }
+            }
+        }
+    }
+
+    /// Takes the cross-process maintenance lease for one compute pool.
+    ///
+    /// The default pool keeps the existing `(734_220_099, hashtext(schema))`
+    /// lock key, so Pods of the previous release and this one stay mutually
+    /// exclusive on the default pool. Every other pool adds its name to the
+    /// hash input, so distinct pools run their maintenance concurrently.
+    pub(crate) async fn try_pool_maintenance_lock(
+        &self,
+        compute_pool: &str,
+    ) -> Result<Option<HostMaintenanceLock>, HostError> {
+        match &self.pool {
+            StorePool::Sqlite(_) => {
+                let _ = compute_pool;
+                Ok(Some(HostMaintenanceLock::Local))
+            }
+            #[cfg(feature = "postgres")]
+            StorePool::Postgres { control_pool, .. } => {
+                let mut transaction = control_pool.begin().await?;
+                let acquired: bool = sqlx::query_scalar(
+                    "SELECT pg_try_advisory_xact_lock(734_220_099, \
+                       CASE WHEN $1 = $2 \
+                            THEN hashtext(COALESCE(current_schema(), '')) \
+                            ELSE hashtext(COALESCE(current_schema(), '') || ':' || $1) \
+                       END)",
+                )
+                .bind(compute_pool)
+                .bind(neha_host_api::store::default_compute_pool())
+                .fetch_one(&mut *transaction)
                 .await?;
                 if acquired {
                     Ok(Some(HostMaintenanceLock::Postgres {

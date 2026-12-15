@@ -10,10 +10,10 @@ use axum::body::{Body, to_bytes};
 use axum::http::HeaderValue;
 use axum::http::{Request, StatusCode};
 use axum::response::{IntoResponse, Response};
-use neha::cluster::GATEWAY_SIGNATURE_HEADER;
 use neha::id::Id;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use uuid::Uuid;
 
 #[cfg(feature = "postgres")]
 use sqlx::Row;
@@ -193,7 +193,7 @@ const CONTROL_RETRY_MAX_ATTEMPTS: u32 = 3_600;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Owner {
     Local { epoch: u64 },
-    Remote { address: String },
+    Remote { pod_id: Uuid, address: String },
     Cold { epoch: u64 },
     Unavailable,
 }
@@ -343,21 +343,55 @@ impl Hosting {
                     Err(error)
                 }
             },
-            Owner::Remote { address } => match self.post_control(&address, &request).await {
-                Ok(()) => Ok(ControlDelivery::Completed),
-                Err(error) => {
-                    if enqueue {
-                        self.enqueue_control(
-                            request,
-                            Some(Owner::Remote {
-                                address: address.clone(),
-                            }),
-                        )
-                        .await;
+            Owner::Remote { pod_id, address } => {
+                let pool = match self.space_compute_pool(request.space_id()).await {
+                    Ok(pool) => pool.unwrap_or_else(|| self.compute_pool.clone()),
+                    Err(error) => {
+                        if enqueue {
+                            self.enqueue_control(
+                                request,
+                                Some(Owner::Remote {
+                                    pod_id,
+                                    address: address.clone(),
+                                }),
+                            )
+                            .await;
+                        }
+                        return Err(error);
                     }
-                    Err(error)
+                };
+                #[cfg(feature = "postgres")]
+                let via_gateway = !self.compute_pool_is_local(&pool);
+                match self.post_control(&pool, pod_id, &address, &request).await {
+                    Ok(()) => Ok(ControlDelivery::Completed),
+                    Err(error) => {
+                        // A Gateway 503 for a dead remote Owner Pod falls back to
+                        // the cold path: the fence already cleared the lease's
+                        // owner, so the durable Record and the Worker cleanup
+                        // are authoritative. It must never look like success.
+                        #[cfg(feature = "postgres")]
+                        if via_gateway
+                            && request.fenced_epoch().is_some()
+                            && let Ok(owner) = self.owner(request.space_id()).await
+                            && matches!(owner, Owner::Cold { .. } | Owner::Unavailable)
+                        {
+                            return Box::pin(self.deliver_control_to(request, owner, enqueue))
+                                .await;
+                        }
+                        if enqueue {
+                            self.enqueue_control(
+                                request,
+                                Some(Owner::Remote {
+                                    pod_id,
+                                    address: address.clone(),
+                                }),
+                            )
+                            .await;
+                        }
+                        Err(error)
+                    }
                 }
-            },
+            }
         }
     }
 
@@ -424,6 +458,8 @@ impl Hosting {
 
     async fn post_control(
         &self,
+        pool: &str,
+        pod_id: Uuid,
         address: &str,
         request: &ControlRequest,
     ) -> Result<(), HostingError> {
@@ -432,33 +468,32 @@ impl Hosting {
             request.space_id(),
             request.action()
         );
-        let url = reqwest::Url::parse(&format!("http://{address}{path}"))
-            .map_err(|error| HostingError::Message(format!("the Owner Pod address: {error}")))?;
-        let host = url
-            .host_str()
-            .map(|host| match url.port() {
-                Some(port) => format!("{host}:{port}"),
-                None => host.to_owned(),
-            })
-            .ok_or_else(|| HostingError::Message("the Owner Pod URL has no host".to_owned()))?;
-        let uri = path.parse::<axum::http::Uri>().map_err(|error| {
-            HostingError::Message(format!("the Owner Pod control path: {error}"))
-        })?;
-        let signature = self
-            .cp
-            .proxy
-            .sign_internal(&axum::http::Method::POST, &uri, &host)
-            .ok_or_else(|| {
-                HostingError::Message("the Gateway secret is not configured".to_owned())
+        // The Space's compute pool decides whether this Owner Pod is directly
+        // reachable or must be reached through this cluster's Edge Gateway.
+        let (target, timeout) = if self.compute_pool_is_local(pool) {
+            (
+                Self::internal_target(&format!("http://{address}"), &path, None)?,
+                Duration::from_secs(2),
+            )
+        } else {
+            // A remote-pool Owner is addressed through the Edge Gateway. The
+            // exact Owner Pod is named in the signed query so the target
+            // cluster can still deliver a fenced stop after the lease's
+            // owner was cleared.
+            let gateway = self.gateway_url().ok_or_else(|| {
+                HostingError::Unavailable(
+                    "the Space compute pool is remote but no Gateway URL is configured".to_owned(),
+                )
             })?;
+            let query = format!("target_pod={pod_id}");
+            (
+                Self::internal_target(gateway, &path, Some(&query))?,
+                self.gateway_control_timeout,
+            )
+        };
         let response = self
-            .cp
-            .mail_http
-            .post(url)
-            .header("host", host)
-            .header(GATEWAY_SIGNATURE_HEADER, signature)
+            .signed_internal_post(&target, timeout)?
             .json(&request.body())
-            .timeout(Duration::from_secs(2))
             .send()
             .await
             .map_err(|error| {
@@ -485,11 +520,11 @@ impl Hosting {
         }
     }
 
-    /// Returns the current Owner without activating a cold Space.
+    /// Returns the current Owner and the compute pool of the Node that owns it.
     #[cfg(feature = "postgres")]
-    pub(crate) async fn owner(&self, space_id: Id) -> Result<Owner, HostingError> {
+    async fn owner_lookup(&self, space_id: Id) -> Result<(Owner, Option<String>), HostingError> {
         let Some(pool) = &self.cp.cluster_pool else {
-            return Ok(Owner::Unavailable);
+            return Ok((Owner::Unavailable, None));
         };
         let mut tx = neha_space::db::ScopedPgTx::begin_read(pool, space_id)
             .await
@@ -498,6 +533,7 @@ impl Hosting {
             })?;
         let sql = format!(
             "SELECT sl.owner_pod_id, sl.fencing_token, cn.pod_addr, \
+             cn.compute_pool AS pod_pool, \
              (cn.last_heartbeat >= now() - interval '{} seconds') AS live \
              FROM space_leases sl LEFT JOIN cluster_nodes cn ON cn.pod_id = sl.owner_pod_id \
              WHERE sl.space_id = $1",
@@ -514,7 +550,7 @@ impl Hosting {
             HostingError::Message(format!("the Space Owner lookup failed: {error}"))
         })?;
         let Some(row) = row else {
-            return Ok(Owner::Cold { epoch: 0 });
+            return Ok((Owner::Cold { epoch: 0 }, None));
         };
         let owner: Option<uuid::Uuid> = row
             .try_get("owner_pod_id")
@@ -523,10 +559,16 @@ impl Hosting {
             let epoch = row
                 .try_get::<i64, _>("fencing_token")
                 .map_err(|error| HostingError::Message(error.to_string()))?;
-            return Ok(Owner::Cold {
-                epoch: u64::try_from(epoch).unwrap_or(0),
-            });
+            return Ok((
+                Owner::Cold {
+                    epoch: u64::try_from(epoch).unwrap_or(0),
+                },
+                None,
+            ));
         };
+        let pod_pool: Option<String> = row
+            .try_get("pod_pool")
+            .map_err(|error| HostingError::Message(error.to_string()))?;
         if self
             .placement
             .cluster_node()
@@ -535,9 +577,12 @@ impl Hosting {
             let epoch = row
                 .try_get::<i64, _>("fencing_token")
                 .map_err(|error| HostingError::Message(error.to_string()))?;
-            return Ok(Owner::Local {
-                epoch: u64::try_from(epoch).unwrap_or(0),
-            });
+            return Ok((
+                Owner::Local {
+                    epoch: u64::try_from(epoch).unwrap_or(0),
+                },
+                pod_pool,
+            ));
         }
         let address: Option<String> = row
             .try_get("pod_addr")
@@ -546,16 +591,36 @@ impl Hosting {
             .try_get("live")
             .map_err(|error| HostingError::Message(error.to_string()))?;
         match address.filter(|address| !address.is_empty()) {
-            Some(address) if live == Some(true) => Ok(Owner::Remote { address }),
-            _ => Ok(Owner::Unavailable),
+            Some(address) if live == Some(true) => Ok((
+                Owner::Remote {
+                    pod_id: owner,
+                    address,
+                },
+                pod_pool,
+            )),
+            _ => Ok((Owner::Unavailable, pod_pool)),
         }
     }
 
+    /// Returns the current Owner without activating a cold Space.
+    #[cfg(feature = "postgres")]
+    pub(crate) async fn owner(&self, space_id: Id) -> Result<Owner, HostingError> {
+        Ok(self.owner_lookup(space_id).await?.0)
+    }
+
     /// Returns a remote Owner address for the 421 response header.
+    ///
+    /// Only an Owner Pod in this process's compute pool is named: a Pod in
+    /// another pool never gets its address handed to a misdirected caller.
     #[cfg(feature = "postgres")]
     pub(super) async fn owner_address(&self, space_id: Id) -> Option<String> {
-        match self.owner(space_id).await.ok()? {
-            Owner::Remote { address } => Some(address),
+        let (owner, pod_pool) = self.owner_lookup(space_id).await.ok()?;
+        match owner {
+            Owner::Remote { address, .. }
+                if pod_pool.as_deref() == Some(self.compute_pool.as_str()) =>
+            {
+                Some(address)
+            }
             _ => None,
         }
     }
@@ -795,10 +860,10 @@ impl Hosting {
         for mut pending in pending {
             let result = if pending.request.fenced_epoch().is_some() {
                 match pending.target.clone() {
-                    Some(Owner::Remote { address }) => {
+                    Some(Owner::Remote { pod_id, address }) => {
                         self.deliver_control_to(
                             pending.request.clone(),
-                            Owner::Remote { address },
+                            Owner::Remote { pod_id, address },
                             false,
                         )
                         .await
@@ -1028,7 +1093,9 @@ impl Hosting {
         #[cfg(feature = "postgres")]
         let space_id = control.space_id();
         #[cfg(feature = "postgres")]
-        match self.owner(space_id).await? {
+        let (owner, pod_pool) = self.owner_lookup(space_id).await?;
+        #[cfg(feature = "postgres")]
+        match owner {
             Owner::Cold { epoch } => {
                 // A cold Owner has no live runtime to revoke, but its rows
                 // still hold credentials. Do that here for the actions that
@@ -1043,14 +1110,20 @@ impl Hosting {
                     Ok(StatusCode::NO_CONTENT.into_response())
                 }
             }
-            Owner::Remote { address } => Ok((
-                StatusCode::MISDIRECTED_REQUEST,
-                [(
-                    neha::cluster::OWNER_ADDR_HEADER,
-                    HeaderValue::from_str(&address).unwrap_or(HeaderValue::from_static("")),
-                )],
-            )
-                .into_response()),
+            Owner::Remote { address, .. } => {
+                if pod_pool.as_deref() == Some(self.compute_pool.as_str()) {
+                    Ok((
+                        StatusCode::MISDIRECTED_REQUEST,
+                        [(
+                            neha::cluster::OWNER_ADDR_HEADER,
+                            HeaderValue::from_str(&address).unwrap_or(HeaderValue::from_static("")),
+                        )],
+                    )
+                        .into_response())
+                } else {
+                    Ok(StatusCode::MISDIRECTED_REQUEST.into_response())
+                }
+            }
             Owner::Unavailable => Ok(StatusCode::SERVICE_UNAVAILABLE.into_response()),
             Owner::Local { epoch } => {
                 Ok(self.apply_control(&control, epoch).await?.into_response())

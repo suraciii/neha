@@ -9,7 +9,7 @@ use neha_space::postgres::schema::{
     event_guard_finalized, expand_space_in_tx, finalize_event_delete_guard,
     preserve_finalized_event_delete_guard, quote_pg_identifier, table_exists, v37_tables_present,
     v38_tables_present, v40_tables_present, v42_tables_present, v44_tables_present,
-    v45_tables_present,
+    v45_tables_present, v46_schema_present,
 };
 use neha_space::schema::{SCHEMA_VERSION, SchemaError, schema_build_label};
 use sqlx::Connection as _;
@@ -21,7 +21,7 @@ use crate::HOST_SCHEMA_VERSION;
 use super::schema::{
     OLDEST_SUPPORTED_HOST_VERSION, ensure_host_cluster_schema, ensure_host_schema,
     grant_gateway_host_role, host_v11_schema_present, host_v12_schema_present,
-    host_v13_schema_present, host_v14_schema_present,
+    host_v13_schema_present, host_v14_schema_present, host_v15_schema_present,
 };
 
 /// The rollout phase to run.
@@ -198,7 +198,7 @@ async fn apply(
                 )));
             }
             if host_version == HOST_SCHEMA_VERSION - 2
-                && !host_v13_schema_present(connection).await?
+                && !host_v14_schema_present(connection).await?
             {
                 return Err(PostgresError::Config(format!(
                     "the PostgreSQL Host schema {} baseline has no schema {} objects; upgrade through Host {} (with its schema {} objects) before expanding to Host {}",
@@ -338,13 +338,15 @@ async fn verify_contract_objects_present(
         || !v42_tables_present(connection).await?
         || !v44_tables_present(connection).await?
         || !v45_tables_present(connection).await?
+        || !v46_schema_present(connection).await?
         || !host_v11_schema_present(connection).await?
         || !host_v12_schema_present(connection).await?
         || !host_v13_schema_present(connection).await?
         || !host_v14_schema_present(connection).await?
+        || !host_v15_schema_present(connection).await?
     {
         return Err(PostgresError::Config(
-            "contract requires schema 37, 38, 40, 42, 44, 45, and Host schema 11/12/13/14 objects; run migrate-schema --expand first"
+            "contract requires schema 37, 38, 40, 42, 44, 45, 46, and Host schema 11/12/13/14/15 objects; run migrate-schema --expand first"
                 .to_owned(),
         ));
     }
@@ -734,6 +736,44 @@ mod tests {
             "{refused}"
         );
         transaction.rollback().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn postgres_expand_refuses_host_thirteen_without_host_fourteen_objects() {
+        let Some(url) = test_database_url() else {
+            return;
+        };
+        let (_runtime, schema) = test_pool(&url).await.unwrap();
+        let admin = test_admin_pool(&url, &schema).await.unwrap();
+        for statement in [
+            "DROP INDEX IF EXISTS space_invitations_recipient",
+            "ALTER TABLE space_invitations DROP COLUMN IF EXISTS recipient_identifier",
+            "ALTER TABLE space_invitations DROP COLUMN IF EXISTS declined_at",
+            "ALTER TABLE host_spaces DROP COLUMN IF EXISTS compute_pool",
+        ] {
+            sqlx::query(sqlx::AssertSqlSafe(statement))
+                .execute(&admin)
+                .await
+                .unwrap();
+        }
+        sqlx::query("UPDATE host_schema SET version = $1, min_reader_version = $1")
+            .bind(HOST_SCHEMA_VERSION - 2)
+            .execute(&admin)
+            .await
+            .unwrap();
+
+        let mut transaction = admin.begin().await.unwrap();
+        let refused = apply(&mut transaction, SchemaMigration::Expand)
+            .await
+            .unwrap_err();
+        assert!(
+            refused
+                .to_string()
+                .contains(&format!("upgrade through Host {}", HOST_SCHEMA_VERSION - 1)),
+            "{refused}"
+        );
+        transaction.rollback().await.unwrap();
+        admin.close().await;
     }
 
     #[tokio::test]
@@ -1505,6 +1545,29 @@ mod tests {
             .await
             .unwrap();
 
+        // 2c) A missing schema 15 Host object is refused before any change.
+        sqlx::query("SAVEPOINT missing_v15_object_check")
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        sqlx::query("ALTER TABLE host_spaces DROP COLUMN compute_pool")
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        let incomplete_host_pool_contract = apply(&mut transaction, SchemaMigration::Contract)
+            .await
+            .unwrap_err();
+        assert!(
+            incomplete_host_pool_contract
+                .to_string()
+                .contains("migrate-schema --expand"),
+            "{incomplete_host_pool_contract}"
+        );
+        sqlx::query("ROLLBACK TO SAVEPOINT missing_v15_object_check")
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+
         // 3) A contract without the event-delete guard is refused before any
         //    schema change instead of failing on a raw missing function.
         sqlx::query("SAVEPOINT missing_guard_check")
@@ -1903,7 +1966,7 @@ mod tests {
 
         let (runtime, schema) = test_pool(&url).await.unwrap();
         let admin = test_admin_pool(&url, &schema).await.unwrap();
-        // Simulate an expanded 43/43 + Host 13/13 record with no guard, no
+        // Simulate an expanded N-1 Space and Host record with no guard, no
         // finalization marker, and the prior runtime event grant.
         sqlx::query("DROP FUNCTION neha_purge_space_events(UUID)")
             .execute(&admin)

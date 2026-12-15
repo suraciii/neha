@@ -103,6 +103,9 @@ fn single_origin_config(root_upstream: SocketAddr) -> neha_gateway::Config {
         domain: DOMAIN.to_owned(),
         root_upstreams: vec![root_upstream.to_string()],
         single_space_address: Some("default".to_owned()),
+        local_compute_pools: vec!["default".to_owned()],
+        compute_pool_gateways: HashMap::new(),
+        pool_only: false,
         secret: SECRET.to_vec(),
         trusted_proxies: Vec::new(),
         connect_timeout: Duration::from_millis(750),
@@ -636,7 +639,7 @@ async fn a_cold_space_wakes_the_hrw_node_and_cold_control_does_not_activate_it()
     }))
     .await;
     let nodes = vec![node(first.addr, false), node(second.addr, false)];
-    let selected = neha_gateway::rendezvous::select(SPACE, &nodes)
+    let selected = neha_gateway::rendezvous::select(SPACE, "default", &nodes)
         .unwrap()
         .addr;
     let snapshot = snapshot(nodes, vec![placement(SPACE.parse().unwrap(), None)]);
@@ -838,6 +841,7 @@ async fn internal_control_by_id_refreshes_missing_nodes_for_a_disabled_space() {
                 id: disabled,
                 owner: None,
                 active: false,
+                compute_pool: "default".to_owned(),
             },
         )]),
         nodes: Vec::new(),
@@ -876,6 +880,7 @@ async fn internal_control_by_id_refreshes_missing_nodes_for_a_disabled_space() {
                 id: disabled,
                 owner: Some(backend.addr),
                 active: false,
+                compute_pool: "default".to_owned(),
             },
         )]),
         nodes: vec![node(backend.addr, false)],
@@ -1808,6 +1813,7 @@ async fn inactive_spaces_allow_internal_control_without_public_routing() {
                     id: disabled,
                     owner: None,
                     active: false,
+                    compute_pool: "default".to_owned(),
                 },
             ),
             (
@@ -1816,6 +1822,7 @@ async fn inactive_spaces_allow_internal_control_without_public_routing() {
                     id: deleted,
                     owner: None,
                     active: false,
+                    compute_pool: "default".to_owned(),
                 },
             ),
         ]),
@@ -1864,6 +1871,7 @@ async fn inactive_spaces_allow_internal_control_without_public_routing() {
                     id: disabled,
                     owner: Some(backend.addr),
                     active: false,
+                    compute_pool: "default".to_owned(),
                 },
             ),
             (
@@ -1872,6 +1880,7 @@ async fn inactive_spaces_allow_internal_control_without_public_routing() {
                     id: deleted,
                     owner: Some(backend.addr),
                     active: false,
+                    compute_pool: "default".to_owned(),
                 },
             ),
         ]),
@@ -1922,6 +1931,7 @@ async fn cold_internal_activation_forwards_the_original_request_once() {
                 id,
                 owner: None,
                 active: false,
+                compute_pool: "default".to_owned(),
             },
         )]),
         nodes: vec![node(backend.addr, false)],
@@ -2155,6 +2165,9 @@ async fn a_stalled_root_upstream_times_out_with_504() {
         domain: DOMAIN.to_owned(),
         root_upstreams: vec![stalled_addr.to_string()],
         single_space_address: None,
+        local_compute_pools: vec!["default".to_owned()],
+        compute_pool_gateways: HashMap::new(),
+        pool_only: false,
         secret: SECRET.to_vec(),
         trusted_proxies: Vec::new(),
         connect_timeout: Duration::from_millis(750),
@@ -2376,7 +2389,7 @@ async fn a_cold_wake_that_misdirects_retries_another_node() {
     }))
     .await;
     let nodes = vec![node(first.addr, false), node(second.addr, false)];
-    let selected = neha_gateway::rendezvous::select(SPACE, &nodes)
+    let selected = neha_gateway::rendezvous::select(SPACE, "default", &nodes)
         .unwrap()
         .addr;
     if selected == first.addr {
@@ -2685,6 +2698,9 @@ async fn a_failed_directory_refresh_is_shared_by_concurrent_421s() {
         domain: DOMAIN.to_owned(),
         root_upstreams: Vec::new(),
         single_space_address: None,
+        local_compute_pools: vec!["default".to_owned()],
+        compute_pool_gateways: HashMap::new(),
+        pool_only: false,
         secret: SECRET.to_vec(),
         trusted_proxies: Vec::new(),
         connect_timeout: Duration::from_millis(750),
@@ -2981,6 +2997,9 @@ async fn root_retry_fails_over_upstreams_and_recovers_from_idle_keepalive_close(
         domain: DOMAIN.to_owned(),
         root_upstreams: vec![dead_addr.to_string(), live.addr.to_string()],
         single_space_address: None,
+        local_compute_pools: vec!["default".to_owned()],
+        compute_pool_gateways: HashMap::new(),
+        pool_only: false,
         secret: SECRET.to_vec(),
         trusted_proxies: Vec::new(),
         connect_timeout: Duration::from_millis(750),
@@ -3038,6 +3057,9 @@ async fn root_retry_fails_over_upstreams_and_recovers_from_idle_keepalive_close(
         domain: DOMAIN.to_owned(),
         root_upstreams: vec![root_addr.to_string()],
         single_space_address: None,
+        local_compute_pools: vec!["default".to_owned()],
+        compute_pool_gateways: HashMap::new(),
+        pool_only: false,
         secret: SECRET.to_vec(),
         trusted_proxies: Vec::new(),
         connect_timeout: Duration::from_millis(750),
@@ -3113,6 +3135,9 @@ async fn cold_wake_on_single_replica_replacement_reaches_new_pod() {
         domain: DOMAIN.to_owned(),
         root_upstreams: vec!["127.0.0.1:1".to_owned()],
         single_space_address: None,
+        local_compute_pools: vec!["default".to_owned()],
+        compute_pool_gateways: HashMap::new(),
+        pool_only: false,
         secret: SECRET.to_vec(),
         trusted_proxies: Vec::new(),
         connect_timeout: Duration::from_millis(750),
@@ -3173,6 +3198,9 @@ async fn root_delete_does_not_retry_after_connection_closed_before_response() {
         domain: DOMAIN.to_owned(),
         root_upstreams: vec![root_addr.to_string()],
         single_space_address: None,
+        local_compute_pools: vec!["default".to_owned()],
+        compute_pool_gateways: HashMap::new(),
+        pool_only: false,
         secret: SECRET.to_vec(),
         trusted_proxies: Vec::new(),
         connect_timeout: Duration::from_millis(750),

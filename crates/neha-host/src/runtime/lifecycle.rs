@@ -6,7 +6,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::http::StatusCode;
-use neha::cluster::GATEWAY_SIGNATURE_HEADER;
 use neha::id::Id;
 use neha_space::home::Home;
 use neha_space::server::SessionAuthority;
@@ -103,6 +102,9 @@ impl DeploymentRuntime {
             };
             let mut spaces = self.cp.store.all_spaces().await?;
             spaces.extend(self.cp.store.deleted_spaces().await?);
+            // A pod only retries Worker cleanup for Spaces in its own compute
+            // pool: another pool's Supervisor is not reachable from here.
+            spaces.retain(|space| space.compute_pool == self.compute_pool);
             for space in spaces {
                 let Some((epoch, keep_data)) =
                     neha_space::postgres::cluster::pending_worker_cleanup(pool, space.id)
@@ -183,9 +185,23 @@ impl DeploymentRuntime {
         epoch: u64,
     ) -> Result<(), HostingError> {
         if !self.placement.hosts_spaces() {
-            let address = self.healthy_space_node().await?;
-            self.post_stop_workers(&address, id, keep_data, epoch)
-                .await?;
+            let pool = self.space_compute_pool(id).await?.ok_or_else(|| {
+                HostingError::Unavailable("the Space compute pool is unavailable".to_owned())
+            })?;
+            if self.compute_pool_is_local(&pool) {
+                let address = self.healthy_space_node(&pool).await?;
+                self.post_stop_workers(&address, id, keep_data, epoch)
+                    .await?;
+            } else {
+                let gateway = self.gateway_url().ok_or_else(|| {
+                    HostingError::Unavailable(
+                        "the Space compute pool is remote but no Gateway URL is configured"
+                            .to_owned(),
+                    )
+                })?;
+                self.post_stop_workers_through_gateway(gateway, id, keep_data, epoch)
+                    .await?;
+            }
         } else {
             self.stop_space_runtime(id).await;
             self.stop_space_workers_at(id, keep_data, epoch)
@@ -195,9 +211,10 @@ impl DeploymentRuntime {
         Ok(())
     }
 
-    /// Selects a live Space Pod, preferring one that is not draining.
+    /// Selects a live Space Pod in one compute pool, preferring one that is
+    /// not draining.
     #[cfg(feature = "postgres")]
-    async fn healthy_space_node(&self) -> Result<String, HostingError> {
+    async fn healthy_space_node(&self, compute_pool: &str) -> Result<String, HostingError> {
         let Some(pool) = &self.cp.cluster_pool else {
             return Err(HostingError::Unavailable(
                 "the Cluster has no Space membership".to_owned(),
@@ -205,10 +222,12 @@ impl DeploymentRuntime {
         };
         let address: Option<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT pod_addr FROM cluster_nodes \
-             WHERE pod_addr <> '' AND last_heartbeat >= now() - interval '{} seconds' \
+             WHERE compute_pool = $1 AND pod_addr <> '' \
+               AND last_heartbeat >= now() - interval '{} seconds' \
              ORDER BY draining ASC, pod_addr ASC LIMIT 1",
             neha::cluster::CLUSTER_LEASE_TTL_SECS,
         )))
+        .bind(compute_pool)
         .fetch_optional(pool)
         .await
         .map_err(|error| {
@@ -220,7 +239,7 @@ impl DeploymentRuntime {
     }
 
     #[cfg(not(feature = "postgres"))]
-    async fn healthy_space_node(&self) -> Result<String, HostingError> {
+    async fn healthy_space_node(&self, _compute_pool: &str) -> Result<String, HostingError> {
         Err(HostingError::Unavailable(
             "the Cluster has no Space membership".to_owned(),
         ))
@@ -235,33 +254,10 @@ impl DeploymentRuntime {
         epoch: u64,
     ) -> Result<(), HostingError> {
         let path = format!("/internal/spaces/{space_id}/stop-workers");
-        let url = reqwest::Url::parse(&format!("http://{address}{path}"))
-            .map_err(|error| HostingError::Message(format!("the Space Pod address: {error}")))?;
-        let host = url
-            .host_str()
-            .map(|host| match url.port() {
-                Some(port) => format!("{host}:{port}"),
-                None => host.to_owned(),
-            })
-            .ok_or_else(|| HostingError::Message("the Space Pod URL has no host".to_owned()))?;
-        let uri = path.parse::<axum::http::Uri>().map_err(|error| {
-            HostingError::Message(format!("the Space Pod control path: {error}"))
-        })?;
-        let signature = self
-            .cp
-            .proxy
-            .sign_internal(&axum::http::Method::POST, &uri, &host)
-            .ok_or_else(|| {
-                HostingError::Message("the Gateway secret is not configured".to_owned())
-            })?;
+        let target = Self::internal_target(&format!("http://{address}"), &path, None)?;
         let response = self
-            .cp
-            .mail_http
-            .post(url)
-            .header("host", host)
-            .header(GATEWAY_SIGNATURE_HEADER, signature)
+            .signed_internal_post(&target, Duration::from_secs(2))?
             .json(&json!({"epoch": epoch, "keep_data": keep_data}))
-            .timeout(Duration::from_secs(2))
             .send()
             .await
             .map_err(|error| {
@@ -277,6 +273,35 @@ impl DeploymentRuntime {
         }
     }
 
+    /// Sends Worker cleanup for a Space in another cluster's compute pool
+    /// through this cluster's Edge Gateway.
+    async fn post_stop_workers_through_gateway(
+        &self,
+        gateway: &str,
+        space_id: Id,
+        keep_data: bool,
+        epoch: u64,
+    ) -> Result<(), HostingError> {
+        let path = format!("/internal/spaces/{space_id}/stop-workers");
+        let target = Self::internal_target(gateway, &path, None)?;
+        let response = self
+            .signed_internal_post(&target, self.gateway_control_timeout)?
+            .json(&json!({"epoch": epoch, "keep_data": keep_data}))
+            .send()
+            .await
+            .map_err(|error| {
+                HostingError::Unavailable(format!("the Gateway Worker cleanup failed: {error}"))
+            })?;
+        if response.status().is_success() {
+            Ok(())
+        } else {
+            Err(HostingError::Unavailable(format!(
+                "the Gateway Worker cleanup returned {}",
+                response.status()
+            )))
+        }
+    }
+
     pub(crate) async fn open_space(
         self: &Arc<Self>,
         space: &HostSpace,
@@ -285,6 +310,11 @@ impl DeploymentRuntime {
             return Err(HostingError::Unavailable(
                 "a stateless Host cannot open a Space runtime".to_owned(),
             ));
+        }
+        // A Space in another compute pool belongs to another cluster's Pods;
+        // claiming its lease here would serve it from the wrong pool.
+        if space.compute_pool != self.compute_pool {
+            return Err(HostingError::OwnerMoved);
         }
         let space_path = self.space_path(space.id);
         if self.placement.is_cluster() {
@@ -656,6 +686,12 @@ impl DeploymentRuntime {
             .await
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
             .ok_or(StatusCode::NOT_FOUND)?;
+        // A Space in another compute pool is served by that pool's Pods. Refuse
+        // it before any lease claim, runtime open, or Supervisor call, and
+        // answer the bare 421 that moves the request to its real owner.
+        if space.compute_pool != self.compute_pool {
+            return Err(StatusCode::MISDIRECTED_REQUEST);
+        }
         if space.deleted_at.is_some() || space.status != "active" {
             return Err(StatusCode::NOT_FOUND);
         }
@@ -717,7 +753,9 @@ impl DeploymentRuntime {
                 pause_open(space.id).await;
                 let current = self.cp.store.space(space.id).await.ok().flatten();
                 if current.is_none_or(|current| {
-                    current.deleted_at.is_some() || current.status != "active"
+                    current.compute_pool != self.compute_pool
+                        || current.deleted_at.is_some()
+                        || current.status != "active"
                 }) {
                     return Err("the Space was deleted".to_owned());
                 }
@@ -778,7 +816,9 @@ impl DeploymentRuntime {
                     return Err(StatusCode::MISDIRECTED_REQUEST);
                 }
                 if current.is_none_or(|current| {
-                    current.deleted_at.is_some() || current.status != "active"
+                    current.compute_pool != self.compute_pool
+                        || current.deleted_at.is_some()
+                        || current.status != "active"
                 }) {
                     drop(spaces);
                     self.abort_unpublished_open(space.id, &cell, runtime, false)
@@ -1080,7 +1120,10 @@ impl DeploymentRuntime {
             let gateway = self.gateway_url()?.to_owned();
             let hosting = Arc::clone(self);
             Some(tokio::spawn(async move {
-                if let Err(error) = hosting.wake_space_through_gateway(id, &gateway).await {
+                if let Err(error) = hosting
+                    .wake_space_through_gateway(id, &gateway, LOCAL_GATEWAY_CONTROL_TIMEOUT)
+                    .await
+                {
                     tracing::warn!(
                         target: "neha::cluster",
                         event = "cluster.handoff_wake_failed",
@@ -1113,14 +1156,19 @@ impl DeploymentRuntime {
             .all_spaces()
             .await?
             .into_iter()
-            .filter(|space| space.deleted_at.is_none() && space.status == "active")
+            .filter(|space| {
+                space.compute_pool == self.compute_pool
+                    && space.deleted_at.is_none()
+                    && space.status == "active"
+            })
             .map(|space| space.id)
             .collect::<Vec<_>>();
-        let Some(mut scanner) = neha_space::postgres::cluster::try_wake_scanner_lock(pool)
-            .await
-            .map_err(|error| {
-                HostingError::Message(format!("the wakeup scanner lock failed: {error}"))
-            })?
+        let Some(mut scanner) =
+            neha_space::postgres::cluster::try_wake_scanner_lock(pool, &self.compute_pool)
+                .await
+                .map_err(|error| {
+                    HostingError::Message(format!("the wakeup scanner lock failed: {error}"))
+                })?
         else {
             return Ok(());
         };
@@ -1165,10 +1213,25 @@ impl DeploymentRuntime {
     /// Wakes one active Space through the Gateway, or locally when none exists.
     #[cfg(feature = "postgres")]
     pub(crate) async fn wake_space(self: &Arc<Self>, id: Id) -> Result<(), HostingError> {
-        if let Some(gateway) = self.gateway_url() {
-            return self.wake_space_through_gateway(id, gateway).await;
+        let pool = self
+            .space_compute_pool(id)
+            .await?
+            .unwrap_or_else(|| self.compute_pool.clone());
+        if self.compute_pool_is_local(&pool) {
+            if let Some(gateway) = self.gateway_url() {
+                return self
+                    .wake_space_through_gateway(id, gateway, LOCAL_GATEWAY_CONTROL_TIMEOUT)
+                    .await;
+            }
+            return self.wake_space_local(id).await;
         }
-        self.wake_space_local(id).await
+        let gateway = self.gateway_url().ok_or_else(|| {
+            HostingError::Unavailable(
+                "the Space compute pool is remote but no Gateway URL is configured".to_owned(),
+            )
+        })?;
+        self.wake_space_through_gateway(id, gateway, self.gateway_control_timeout)
+            .await
     }
 
     pub(super) fn gateway_url(&self) -> Option<&str> {
@@ -1182,6 +1245,9 @@ impl DeploymentRuntime {
         };
         if space.deleted_at.is_some() || space.status != "active" {
             return Ok(());
+        }
+        if space.compute_pool != self.compute_pool {
+            return Err(HostingError::OwnerMoved);
         }
         let runtime = self.open_runtime(&space.address).await.map_err(|status| {
             if status == StatusCode::MISDIRECTED_REQUEST {
@@ -1208,6 +1274,9 @@ impl DeploymentRuntime {
             .await?
             .filter(|space| space.deleted_at.is_none() && space.status == "active")
             .ok_or(HostingError::NotFound("no such Space"))?;
+        if space.compute_pool != self.compute_pool {
+            return Err(HostingError::OwnerMoved);
+        }
         #[cfg(any(test, feature = "test-support"))]
         let _done = UnfreezeDoneGuard(take_unfreeze_done(id));
         let runtime = self.open_runtime(&space.address).await.map_err(|status| {
@@ -1247,37 +1316,12 @@ impl DeploymentRuntime {
         self: &Arc<Self>,
         id: Id,
         gateway: &str,
+        timeout: Duration,
     ) -> Result<(), HostingError> {
-        let url = reqwest::Url::parse(&format!("{gateway}/internal/spaces/{id}/wake"))
-            .map_err(|error| HostingError::Message(format!("the Gateway URL: {error}")))?;
-        let host = match (url.host_str(), url.port()) {
-            (Some(host), Some(port)) => format!("{host}:{port}"),
-            (Some(host), None) => host.to_owned(),
-            (None, _) => {
-                return Err(HostingError::Message(
-                    "the Gateway URL has no host".to_owned(),
-                ));
-            }
-        };
-        let path = url.path().to_owned();
-        let method = axum::http::Method::POST;
-        let uri = path
-            .parse::<axum::http::Uri>()
-            .map_err(|_| HostingError::Message("the Gateway wake path is invalid".to_owned()))?;
-        let signature = self
-            .cp
-            .proxy
-            .sign_internal(&method, &uri, &host)
-            .ok_or_else(|| {
-                HostingError::Message("the Gateway secret is not configured".to_owned())
-            })?;
+        let path = format!("/internal/spaces/{id}/wake");
+        let target = Self::internal_target(gateway, &path, None)?;
         let response = self
-            .cp
-            .mail_http
-            .post(url)
-            .header("host", host)
-            .header(GATEWAY_SIGNATURE_HEADER, signature)
-            .timeout(Duration::from_secs(2))
+            .signed_internal_post(&target, timeout)?
             .send()
             .await
             .map_err(|error| HostingError::Message(format!("the Gateway wake failed: {error}")))?;
@@ -1296,44 +1340,35 @@ impl DeploymentRuntime {
         id: Id,
     ) -> Result<(), HostingError> {
         let path = format!("/internal/spaces/{id}/unfreeze");
-        if let Some(gateway) = self.gateway_url() {
-            let url = reqwest::Url::parse(&format!("{gateway}{path}"))
-                .map_err(|error| HostingError::Message(format!("the Gateway URL: {error}")))?;
-            return self.post_unfreeze(url, &path).await;
+        let pool = self.space_compute_pool(id).await?.ok_or_else(|| {
+            HostingError::Unavailable("the Space compute pool is unavailable".to_owned())
+        })?;
+        if self.compute_pool_is_local(&pool) {
+            if let Some(gateway) = self.gateway_url() {
+                let target = Self::internal_target(gateway, &path, None)?;
+                return self.post_unfreeze(&target, self.unfreeze_timeout).await;
+            }
+            let address = self.healthy_space_node(&pool).await?;
+            let target = Self::internal_target(&format!("http://{address}"), &path, None)?;
+            return self.post_unfreeze(&target, self.unfreeze_timeout).await;
         }
-        let address = self.healthy_space_node().await?;
-        let url = reqwest::Url::parse(&format!("http://{address}{path}"))
-            .map_err(|error| HostingError::Message(format!("the Space Pod address: {error}")))?;
-        self.post_unfreeze(url, &path).await
+        let gateway = self.gateway_url().ok_or_else(|| {
+            HostingError::Unavailable(
+                "the Space compute pool is remote but no Gateway URL is configured".to_owned(),
+            )
+        })?;
+        let target = Self::internal_target(gateway, &path, None)?;
+        self.post_unfreeze(&target, self.gateway_control_timeout)
+            .await
     }
 
-    async fn post_unfreeze(&self, url: reqwest::Url, path: &str) -> Result<(), HostingError> {
-        let host = match (url.host_str(), url.port()) {
-            (Some(host), Some(port)) => format!("{host}:{port}"),
-            (Some(host), None) => host.to_owned(),
-            (None, _) => {
-                return Err(HostingError::Message(
-                    "the unfreeze URL has no host".to_owned(),
-                ));
-            }
-        };
-        let uri = path
-            .parse::<axum::http::Uri>()
-            .map_err(|_| HostingError::Message("the unfreeze path is invalid".to_owned()))?;
-        let signature = self
-            .cp
-            .proxy
-            .sign_internal(&axum::http::Method::POST, &uri, &host)
-            .ok_or_else(|| {
-                HostingError::Message("the Gateway secret is not configured".to_owned())
-            })?;
+    async fn post_unfreeze(
+        &self,
+        target: &InternalTarget,
+        timeout: Duration,
+    ) -> Result<(), HostingError> {
         let response = self
-            .cp
-            .mail_http
-            .post(url)
-            .header("host", host)
-            .header(GATEWAY_SIGNATURE_HEADER, signature)
-            .timeout(self.unfreeze_timeout)
+            .signed_internal_post(target, timeout)?
             .send()
             .await
             .map_err(|error| {

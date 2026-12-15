@@ -405,6 +405,52 @@ fn utf8_env(
 /// The address one deployment gives its only Space when it hosts one.
 pub const DEFAULT_SPACE_ADDRESS: &str = "default";
 
+/// The compute pool a Process belongs to when `NEHA_COMPUTE_POOL` is unset.
+pub const DEFAULT_COMPUTE_POOL: &str = "default";
+
+/// The longest valid compute pool name, in ASCII bytes.
+pub const COMPUTE_POOL_MAX_LEN: usize = 32;
+
+/// Returns whether `value` is a valid compute pool name.
+///
+/// A pool name matches `[a-z0-9][a-z0-9-]{0,31}`: it starts with an ASCII
+/// lowercase letter or digit and continues with at most 31 ASCII lowercase
+/// letters, digits, or hyphens.
+#[must_use]
+pub fn valid_compute_pool(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if bytes.is_empty() || bytes.len() > COMPUTE_POOL_MAX_LEN {
+        return false;
+    }
+    let first = bytes[0];
+    if !(first.is_ascii_lowercase() || first.is_ascii_digit()) {
+        return false;
+    }
+    bytes[1..]
+        .iter()
+        .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'-')
+}
+
+/// Reads `NEHA_COMPUTE_POOL`; an unset or empty value names the default pool.
+pub fn compute_pool_from_env() -> Result<String, ConfigError> {
+    let Some(value) = std::env::var_os("NEHA_COMPUTE_POOL") else {
+        return Ok(DEFAULT_COMPUTE_POOL.to_owned());
+    };
+    let value = value
+        .to_str()
+        .ok_or_else(|| ConfigError::Invalid("NEHA_COMPUTE_POOL is not UTF-8".to_owned()))?;
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Ok(DEFAULT_COMPUTE_POOL.to_owned());
+    }
+    if !valid_compute_pool(trimmed) {
+        return Err(ConfigError::Invalid(
+            "NEHA_COMPUTE_POOL must match [a-z0-9][a-z0-9-]{0,31}".to_owned(),
+        ));
+    }
+    Ok(trimmed.to_owned())
+}
+
 /// Reads the optional `NEHA_DEFAULT_SPACE_QUOTA` environment default for open registration.
 pub fn default_space_quota_from_env() -> Result<Option<u32>, ConfigError> {
     let Some(value) = std::env::var_os("NEHA_DEFAULT_SPACE_QUOTA") else {

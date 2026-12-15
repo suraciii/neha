@@ -154,7 +154,7 @@ const SPACE_SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS space_leases (space_id UUID PRIMARY KEY, owner_id UUID, owner_pod_id UUID, fencing_token BIGINT NOT NULL DEFAULT 0, heartbeat_at TIMESTAMPTZ, draining BOOLEAN NOT NULL DEFAULT false)",
     "CREATE TABLE IF NOT EXISTS space_worker_cleanups (space_id UUID PRIMARY KEY, epoch BIGINT NOT NULL, keep_data BOOLEAN NOT NULL, created_at BIGINT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS space_next_wakeups (space_id UUID PRIMARY KEY, next_due_at BIGINT NOT NULL)",
-    "CREATE TABLE IF NOT EXISTS cluster_nodes (pod_id UUID PRIMARY KEY, pod_addr TEXT NOT NULL DEFAULT '', last_heartbeat TIMESTAMPTZ NOT NULL, draining BOOLEAN NOT NULL DEFAULT false)",
+    "CREATE TABLE IF NOT EXISTS cluster_nodes (pod_id UUID PRIMARY KEY, pod_addr TEXT NOT NULL DEFAULT '', last_heartbeat TIMESTAMPTZ NOT NULL, draining BOOLEAN NOT NULL DEFAULT false, compute_pool TEXT NOT NULL DEFAULT 'default')",
     "CREATE INDEX IF NOT EXISTS space_next_wakeups_due ON space_next_wakeups(next_due_at)",
     "CREATE OR REPLACE FUNCTION neha_current_space_id() RETURNS UUID LANGUAGE sql STABLE AS $$ SELECT NULLIF(current_setting('neha.space_id', true), '')::UUID $$",
 ];
@@ -373,6 +373,8 @@ static FRESH_BASELINE_SQL: LazyLock<String> = LazyLock::new(|| {
     for statement in [
         "ALTER TABLE cluster_nodes ADD COLUMN IF NOT EXISTS app_version TEXT",
         "CREATE INDEX IF NOT EXISTS cluster_nodes_app_version ON cluster_nodes(app_version)",
+        "ALTER TABLE cluster_nodes ADD COLUMN IF NOT EXISTS compute_pool TEXT NOT NULL DEFAULT 'default'",
+        "CREATE INDEX IF NOT EXISTS cluster_nodes_compute_pool ON cluster_nodes(compute_pool)",
         "ALTER TABLE neha_schema ADD COLUMN IF NOT EXISTS min_reader_version BIGINT",
         "ALTER TABLE neha_schema ADD COLUMN IF NOT EXISTS event_guard_finalized BOOLEAN NOT NULL DEFAULT false",
     ] {
@@ -615,9 +617,10 @@ pub async fn verify_existing_space_objects_in_tx(
         || !v42_tables_present(connection).await?
         || !v44_tables_present(connection).await?
         || !v45_tables_present(connection).await?
+        || !v46_schema_present(connection).await?
     {
         return Err(SchemaError::Database(sqlx::Error::Configuration(
-            "the PostgreSQL schema has no schema 37, 38, 40, 42, 44, or 45 objects; run migrate-schema --expand before startup"
+            "the PostgreSQL schema has no schema 37, 38, 40, 42, 44, 45, or 46 objects; run migrate-schema --expand before startup"
                 .into(),
         )));
     }
@@ -1153,8 +1156,9 @@ pub(super) async fn ensure_v37_entity_index(
 /// Adds the Space Cluster placement tables without rewriting an existing baseline.
 pub async fn ensure_cluster_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
     sqlx::raw_sql(
-        "CREATE TABLE IF NOT EXISTS cluster_nodes (pod_id UUID PRIMARY KEY, pod_addr TEXT NOT NULL DEFAULT '', last_heartbeat TIMESTAMPTZ NOT NULL, draining BOOLEAN NOT NULL DEFAULT false, app_version TEXT);\n\
+        "CREATE TABLE IF NOT EXISTS cluster_nodes (pod_id UUID PRIMARY KEY, pod_addr TEXT NOT NULL DEFAULT '', last_heartbeat TIMESTAMPTZ NOT NULL, draining BOOLEAN NOT NULL DEFAULT false, app_version TEXT, compute_pool TEXT NOT NULL DEFAULT 'default');\n\
          ALTER TABLE cluster_nodes ADD COLUMN IF NOT EXISTS app_version TEXT;\n\
+         ALTER TABLE cluster_nodes ADD COLUMN IF NOT EXISTS compute_pool TEXT NOT NULL DEFAULT 'default';\n\
          CREATE TABLE IF NOT EXISTS space_next_wakeups (space_id UUID PRIMARY KEY, next_due_at BIGINT NOT NULL);\n\
          CREATE INDEX IF NOT EXISTS space_next_wakeups_due ON space_next_wakeups(next_due_at);\n\
          ALTER TABLE space_leases ADD COLUMN IF NOT EXISTS owner_pod_id UUID;\n\
@@ -1163,7 +1167,8 @@ pub async fn ensure_cluster_schema(connection: &mut PgConnection) -> Result<(), 
          ALTER TABLE neha_schema ADD COLUMN IF NOT EXISTS min_reader_version BIGINT;\n\
          UPDATE neha_schema SET min_reader_version = version WHERE min_reader_version IS NULL;\n\
          ALTER TABLE neha_schema ADD COLUMN IF NOT EXISTS event_guard_finalized BOOLEAN NOT NULL DEFAULT false;\n\
-         CREATE INDEX IF NOT EXISTS cluster_nodes_app_version ON cluster_nodes(app_version);\n",
+         CREATE INDEX IF NOT EXISTS cluster_nodes_app_version ON cluster_nodes(app_version);\n\
+         CREATE INDEX IF NOT EXISTS cluster_nodes_compute_pool ON cluster_nodes(compute_pool);\n",
     )
     .execute(&mut *connection)
     .await?;
@@ -1631,6 +1636,30 @@ pub async fn v45_tables_present(connection: &mut PgConnection) -> Result<bool, S
     )
     .await?
         == 10)
+}
+
+/// Returns whether the schema 46 Cluster node compute pool column and index
+/// exist.
+pub async fn v46_schema_present(connection: &mut PgConnection) -> Result<bool, SchemaError> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 \
+                       FROM pg_catalog.pg_attribute a \
+                       JOIN pg_catalog.pg_class c ON c.oid = a.attrelid \
+                       JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+                       WHERE n.nspname = current_schema() \
+                         AND c.relname = 'cluster_nodes' \
+                         AND c.relkind IN ('r', 'p', 'v', 'f') \
+                         AND a.attname = 'compute_pool' AND a.attnum > 0 \
+                         AND NOT a.attisdropped AND a.attnotnull) \
+          AND EXISTS(SELECT 1 \
+                     FROM pg_catalog.pg_class c \
+                     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+                     WHERE n.nspname = current_schema() \
+                       AND c.relname = 'cluster_nodes_compute_pool' \
+                       AND c.relkind IN ('i', 'I'))",
+    )
+    .fetch_one(&mut *connection)
+    .await?)
 }
 
 pub async fn check_version(
@@ -2576,6 +2605,56 @@ mod tests {
             error.to_string().contains("migrate-schema --expand"),
             "{error}"
         );
+    }
+
+    #[tokio::test]
+    async fn postgres_v46_cluster_compute_pool_requires_the_column_and_index() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            return;
+        };
+        let (runtime, schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let admin = crate::postgres::test_admin_pool(&url, &schema)
+            .await
+            .unwrap();
+        let mut connection = admin.acquire().await.unwrap();
+        assert!(super::v46_schema_present(&mut connection).await.unwrap());
+        sqlx::query("DROP INDEX cluster_nodes_compute_pool")
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        assert!(
+            !super::v46_schema_present(&mut connection).await.unwrap(),
+            "the compute pool index is part of schema 46"
+        );
+        super::ensure_cluster_schema(&mut connection).await.unwrap();
+        assert!(super::v46_schema_present(&mut connection).await.unwrap());
+        sqlx::query("DROP INDEX cluster_nodes_compute_pool")
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        sqlx::query("ALTER TABLE cluster_nodes DROP COLUMN compute_pool")
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        assert!(
+            !super::v46_schema_present(&mut connection).await.unwrap(),
+            "the compute pool column is part of schema 46"
+        );
+        drop(connection);
+        let error = crate::postgres::verify_schema_versions(&runtime)
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("migrate-schema --expand"),
+            "{error}"
+        );
+        let mut connection = admin.acquire().await.unwrap();
+        super::ensure_cluster_schema(&mut connection).await.unwrap();
+        assert!(super::v46_schema_present(&mut connection).await.unwrap());
+        drop(connection);
+        crate::postgres::verify_schema_versions(&runtime)
+            .await
+            .unwrap();
     }
 
     #[tokio::test]

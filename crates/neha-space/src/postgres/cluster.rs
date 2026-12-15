@@ -33,6 +33,7 @@ pub const WAKE_SCANNER_LOCK: i32 = 734_220_004;
 pub struct ClusterNode {
     pool: PgPool,
     pod_id: Uuid,
+    compute_pool: String,
     last_send: std::sync::Mutex<tokio::time::Instant>,
     last_success: std::sync::Mutex<tokio::time::Instant>,
     fenced_signal: Notify,
@@ -44,9 +45,13 @@ pub struct ClusterNode {
 
 impl ClusterNode {
     /// Registers this Pod and starts its reserved-capacity heartbeat.
-    pub async fn start(pool: PgPool, pod_addr: String) -> Result<Arc<Self>, StoreError> {
+    pub async fn start(
+        pool: PgPool,
+        pod_addr: String,
+        compute_pool: &str,
+    ) -> Result<Arc<Self>, StoreError> {
         let pod_addr = Self::advertised_pod_addr(pod_addr)?;
-        Self::start_with(pool, pod_addr, |node| {
+        Self::start_with(pool, pod_addr, compute_pool, |node| {
             Box::pin(async move { node.renew().await })
         })
         .await
@@ -56,8 +61,9 @@ impl ClusterNode {
     pub(crate) async fn start_without_override(
         pool: PgPool,
         pod_addr: String,
+        compute_pool: &str,
     ) -> Result<Arc<Self>, StoreError> {
-        Self::start_with(pool, pod_addr, |node| {
+        Self::start_with(pool, pod_addr, compute_pool, |node| {
             Box::pin(async move { node.renew().await })
         })
         .await
@@ -66,23 +72,33 @@ impl ClusterNode {
     async fn start_with<F>(
         pool: PgPool,
         pod_addr: String,
+        compute_pool: &str,
         renewal: F,
     ) -> Result<Arc<Self>, StoreError>
     where
         F: Fn(Arc<Self>) -> BoxFuture<'static, Result<(), StoreError>> + Send + Sync + 'static,
     {
+        if !crate::config::valid_compute_pool(compute_pool) {
+            return Err(StoreError::Corrupt(format!(
+                "invalid compute pool name {compute_pool:?}"
+            )));
+        }
+        let compute_pool = compute_pool.to_owned();
         let pod_id = Uuid::new_v4();
         let started_at = tokio::time::Instant::now();
         if crate::schema::build_schema_version() == crate::schema::SCHEMA_VERSION {
             sqlx::query(
-                "INSERT INTO cluster_nodes (pod_id, pod_addr, last_heartbeat, draining, app_version) \
-                 VALUES ($1, $2, now(), false, $3) \
+                "INSERT INTO cluster_nodes \
+                 (pod_id, pod_addr, last_heartbeat, draining, app_version, compute_pool) \
+                 VALUES ($1, $2, now(), false, $3, $4) \
                  ON CONFLICT(pod_id) DO UPDATE SET pod_addr = excluded.pod_addr, \
-                 last_heartbeat = now(), draining = false, app_version = excluded.app_version",
+                 last_heartbeat = now(), draining = false, app_version = excluded.app_version, \
+                 compute_pool = excluded.compute_pool",
             )
             .bind(pod_id)
             .bind(pod_addr)
             .bind(crate::schema::schema_build_label())
+            .bind(&compute_pool)
             .execute(&pool)
             .await?;
         } else {
@@ -100,6 +116,7 @@ impl ClusterNode {
         let node = Arc::new(Self {
             pool,
             pod_id,
+            compute_pool,
             last_send: std::sync::Mutex::new(started_at),
             last_success: std::sync::Mutex::new(started_at),
             fenced_signal: Notify::new(),
@@ -170,6 +187,12 @@ impl ClusterNode {
     #[must_use]
     pub fn pod_id(&self) -> Uuid {
         self.pod_id
+    }
+
+    /// Returns the compute pool this Pod serves.
+    #[must_use]
+    pub fn compute_pool(&self) -> &str {
+        &self.compute_pool
     }
 
     /// Renews only the Pod row through the isolated control pool.
@@ -438,16 +461,37 @@ pub async fn pending_worker_cleanup(
 }
 
 /// Takes the cross-process wake-scanner lock for one maintenance transaction.
+///
+/// The default pool keeps the historical key so an N-1 scanner and this build
+/// stay mutually exclusive on `"default"`. Every other pool appends its name to
+/// the schema key so pools scan independently.
 pub async fn try_wake_scanner_lock(
     pool: &PgPool,
+    compute_pool: &str,
 ) -> Result<Option<sqlx::Transaction<'static, sqlx::Postgres>>, StoreError> {
+    if !crate::config::valid_compute_pool(compute_pool) {
+        return Err(StoreError::Corrupt(format!(
+            "invalid compute pool name {compute_pool:?}"
+        )));
+    }
     let mut transaction = pool.begin().await?;
-    let elected: bool = sqlx::query_scalar(
-        "SELECT pg_try_advisory_xact_lock($1, hashtext(COALESCE(current_schema(), '')))",
-    )
-    .bind(WAKE_SCANNER_LOCK)
-    .fetch_one(&mut *transaction)
-    .await?;
+    let elected: bool = if compute_pool == crate::config::DEFAULT_COMPUTE_POOL {
+        sqlx::query_scalar(
+            "SELECT pg_try_advisory_xact_lock($1, hashtext(COALESCE(current_schema(), '')))",
+        )
+        .bind(WAKE_SCANNER_LOCK)
+        .fetch_one(&mut *transaction)
+        .await?
+    } else {
+        sqlx::query_scalar(
+            "SELECT pg_try_advisory_xact_lock($1, \
+             hashtext(COALESCE(current_schema(), '') || ':' || $2))",
+        )
+        .bind(WAKE_SCANNER_LOCK)
+        .bind(compute_pool)
+        .fetch_one(&mut *transaction)
+        .await?
+    };
     Ok(elected.then_some(transaction))
 }
 
@@ -571,6 +615,7 @@ mod tests {
         let node = Arc::new(ClusterNode {
             pool,
             pod_id: Uuid::new_v4(),
+            compute_pool: "default".to_owned(),
             last_send: std::sync::Mutex::new(now),
             last_success: std::sync::Mutex::new(now),
             fenced_signal: Notify::new(),
@@ -612,7 +657,7 @@ mod tests {
         let admin = crate::postgres::test_admin_pool(&url, &schema)
             .await
             .unwrap();
-        let node = ClusterNode::start((*pool).clone(), "127.0.0.1:7337".to_owned())
+        let node = ClusterNode::start((*pool).clone(), "127.0.0.1:7337".to_owned(), "default")
             .await
             .unwrap();
         node.stop_heartbeat_for_test();
@@ -671,7 +716,7 @@ mod tests {
         let expired_space = Id::new();
         let past = Timestamp::from_microseconds(1_700_000_000_000_000).unwrap();
 
-        let live_node = ClusterNode::start((*pool).clone(), "127.0.0.1:7337".to_owned())
+        let live_node = ClusterNode::start((*pool).clone(), "127.0.0.1:7337".to_owned(), "default")
             .await
             .unwrap();
         let owned_lease = crate::postgres::lease::SpaceLease::acquire(
@@ -682,7 +727,7 @@ mod tests {
         .await
         .unwrap();
 
-        let dead_node = ClusterNode::start((*pool).clone(), "127.0.0.1:7338".to_owned())
+        let dead_node = ClusterNode::start((*pool).clone(), "127.0.0.1:7338".to_owned(), "default")
             .await
             .unwrap();
         let _expired_lease = crate::postgres::lease::SpaceLease::acquire(
@@ -703,7 +748,10 @@ mod tests {
         }
         tx.commit().await.unwrap();
 
-        let mut scanner = try_wake_scanner_lock(&pool).await.unwrap().unwrap();
+        let mut scanner = try_wake_scanner_lock(&pool, "default")
+            .await
+            .unwrap()
+            .unwrap();
         let due = due_wakeups_in(&mut scanner, &[unowned_space, owned_space, expired_space])
             .await
             .unwrap();
@@ -716,9 +764,194 @@ mod tests {
 
         // Once the live owner releases its lease, the due wakeup becomes visible.
         owned_lease.release().await.unwrap();
-        let mut scanner = try_wake_scanner_lock(&pool).await.unwrap().unwrap();
+        let mut scanner = try_wake_scanner_lock(&pool, "default")
+            .await
+            .unwrap()
+            .unwrap();
         let due_after_release = due_wakeups_in(&mut scanner, &[owned_space]).await.unwrap();
         scanner.commit().await.unwrap();
         assert_eq!(due_after_release, vec![owned_space]);
+    }
+
+    #[tokio::test]
+    async fn a_current_schema_node_registers_its_compute_pool() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            eprintln!("skipping PostgreSQL compute pool test: NEHA_TEST_DATABASE_URL is not set");
+            return;
+        };
+        let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let node = ClusterNode::start((*pool).clone(), "127.0.0.1:7337".to_owned(), "pool-a")
+            .await
+            .unwrap();
+        node.stop_heartbeat_for_test();
+        let row: (String, Option<String>) =
+            sqlx::query_as("SELECT compute_pool, app_version FROM cluster_nodes WHERE pod_id = $1")
+                .bind(node.pod_id())
+                .fetch_one(&*pool)
+                .await
+                .unwrap();
+        assert_eq!(row.0, "pool-a");
+        assert_eq!(
+            row.1.as_deref(),
+            Some(crate::schema::schema_build_label().as_str()),
+            "a current build registers its app version"
+        );
+        assert_eq!(node.compute_pool(), "pool-a");
+        assert!(
+            ClusterNode::start((*pool).clone(), "127.0.0.1:7337".to_owned(), "Pool_A")
+                .await
+                .is_err(),
+            "a malformed compute pool name is refused"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_n_minus_one_build_node_omits_the_compute_pool() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            eprintln!(
+                "skipping PostgreSQL N-1 computer pool test: NEHA_TEST_DATABASE_URL is not set"
+            );
+            return;
+        };
+        #[cfg(not(feature = "test-support"))]
+        {
+            let _ = url;
+            return;
+        }
+        #[cfg(feature = "test-support")]
+        {
+            let output =
+                std::process::Command::new(std::env::current_exe().expect("the test binary"))
+                    .args([
+                        "postgres::cluster::tests::cluster_node_n_minus_one_probe_child",
+                        "--exact",
+                        "--nocapture",
+                    ])
+                    .env("NEHA_TEST_DATABASE_URL", &url)
+                    .env(
+                        "NEHA_TEST_SCHEMA_BUILD_VERSION",
+                        (crate::schema::SCHEMA_VERSION - 1).to_string(),
+                    )
+                    .env("NEHA_TEST_CLUSTER_N_MINUS_ONE_CHILD", "1")
+                    .output()
+                    .unwrap();
+            assert!(
+                output.status.success(),
+                "N-1 Cluster node probe failed:\n{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn cluster_node_n_minus_one_probe_child() {
+        if std::env::var_os("NEHA_TEST_CLUSTER_N_MINUS_ONE_CHILD").is_none() {
+            return;
+        }
+        let url = std::env::var("NEHA_TEST_DATABASE_URL").expect("the probe database URL");
+        let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let node = ClusterNode::start((*pool).clone(), "127.0.0.1:7337".to_owned(), "pool-a")
+            .await
+            .unwrap();
+        node.stop_heartbeat_for_test();
+        let row: (String, Option<String>) =
+            sqlx::query_as("SELECT compute_pool, app_version FROM cluster_nodes WHERE pod_id = $1")
+                .bind(node.pod_id())
+                .fetch_one(&*pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            row.0, "default",
+            "an N-1 insert leaves the compute pool at the column default"
+        );
+        assert_eq!(row.1, None, "an N-1 insert omits app_version");
+        assert_eq!(node.compute_pool(), "pool-a");
+    }
+
+    #[tokio::test]
+    async fn wake_scanner_lock_keeps_the_default_key_and_isolates_other_pools() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            eprintln!(
+                "skipping PostgreSQL wake scanner lock test: NEHA_TEST_DATABASE_URL is not set"
+            );
+            return;
+        };
+        let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
+
+        // An N-1 scanner holds the historical default key.
+        let mut legacy = pool.begin().await.unwrap();
+        let held: bool = sqlx::query_scalar(
+            "SELECT pg_try_advisory_xact_lock($1, hashtext(COALESCE(current_schema(), '')))",
+        )
+        .bind(WAKE_SCANNER_LOCK)
+        .fetch_one(&mut *legacy)
+        .await
+        .unwrap();
+        assert!(held);
+        assert!(
+            try_wake_scanner_lock(&pool, "default")
+                .await
+                .unwrap()
+                .is_none(),
+            "the default pool shares the legacy scanner lock key"
+        );
+        let pool_a = try_wake_scanner_lock(&pool, "pool-a")
+            .await
+            .unwrap()
+            .expect("a non-default pool uses its own lock key");
+        assert!(
+            try_wake_scanner_lock(&pool, "pool-a")
+                .await
+                .unwrap()
+                .is_none(),
+            "one pool has one scanner at a time"
+        );
+        let pool_b = try_wake_scanner_lock(&pool, "pool-b")
+            .await
+            .unwrap()
+            .expect("different pools scan independently");
+        legacy.commit().await.unwrap();
+        drop(pool_a);
+        drop(pool_b);
+
+        // Holding the exact non-default key blocks only that pool.
+        let mut manual = pool.begin().await.unwrap();
+        let held: bool = sqlx::query_scalar(
+            "SELECT pg_try_advisory_xact_lock($1, \
+             hashtext(COALESCE(current_schema(), '') || ':' || $2))",
+        )
+        .bind(WAKE_SCANNER_LOCK)
+        .bind("pool-a")
+        .fetch_one(&mut *manual)
+        .await
+        .unwrap();
+        assert!(held);
+        assert!(
+            try_wake_scanner_lock(&pool, "pool-a")
+                .await
+                .unwrap()
+                .is_none(),
+            "the non-default key is the schema-scoped pool name"
+        );
+        assert!(
+            try_wake_scanner_lock(&pool, "pool-b")
+                .await
+                .unwrap()
+                .is_some(),
+            "another pool keeps its own lock"
+        );
+        assert!(
+            try_wake_scanner_lock(&pool, "default")
+                .await
+                .unwrap()
+                .is_some(),
+            "the default pool uses its historical key"
+        );
+        manual.commit().await.unwrap();
+        assert!(
+            try_wake_scanner_lock(&pool, "Pool_A").await.is_err(),
+            "a malformed pool name is refused"
+        );
     }
 }

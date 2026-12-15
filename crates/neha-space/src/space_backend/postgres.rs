@@ -435,8 +435,15 @@ impl PgSpaceBackend {
         subject: &str,
         display_name: &str,
     ) -> Result<(), SpaceBackendError> {
-        let node =
-            ClusterNode::start_without_override(self.control_pool.clone(), String::new()).await?;
+        let compute_pool = crate::config::compute_pool_from_env().map_err(|error| {
+            SpaceBackendError::Store(crate::store::StoreError::Corrupt(error.to_string()))
+        })?;
+        let node = ClusterNode::start_without_override(
+            self.control_pool.clone(),
+            String::new(),
+            &compute_pool,
+        )
+        .await?;
         let mut store: Option<Arc<ProjectedStore>> = None;
         let result = async {
             let opened = Store::open_postgres_with_node(

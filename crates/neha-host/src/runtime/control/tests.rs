@@ -335,6 +335,7 @@ async fn retry_preserves_controls_enqueued_while_it_waits() {
         .enqueue_control(
             first,
             Some(Owner::Remote {
+                pod_id: Uuid::new_v4(),
                 address: owner.authority().to_owned(),
             }),
         )
@@ -401,7 +402,7 @@ async fn local_apply_failure_is_queued_with_its_target() {
     let Some(mut fixture) = Fixture::open().await else {
         return;
     };
-    let node = ClusterNode::start(fixture.control.clone(), "127.0.0.1:1".to_owned())
+    let node = ClusterNode::start(fixture.control.clone(), "127.0.0.1:1".to_owned(), "default")
         .await
         .unwrap();
     crate::runtime::with_runtime_mut(&mut fixture.hosting, |runtime| {

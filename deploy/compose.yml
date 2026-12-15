@@ -94,6 +94,12 @@ services:
       # The unified single-Space runtime is the default. Multi-Space uses the
       # subdomain router and Caddyfile.multi from the same Compose project.
       NEHA_MULTI_SPACE: ${NEHA_MULTI_SPACE:-0}
+      # A Compose stack serves one compute pool. Keep NEHA_COMPUTE_POOLS equal
+      # to NEHA_COMPUTE_POOL: a Role::All process refuses a mismatch. The
+      # defaults keep single-pool behavior unchanged. Multi-pool and remote
+      # pools use the Kubernetes Cluster overlays; see docs/cluster.md.
+      NEHA_COMPUTE_POOL: ${NEHA_COMPUTE_POOL:-default}
+      NEHA_COMPUTE_POOLS: ${NEHA_COMPUTE_POOLS:-default}
       NEHA_DOMAIN: ${NEHA_DOMAIN:?set NEHA_DOMAIN in .env}
       NEHA_MAX_SPACES: ${NEHA_MAX_SPACES:-0}
       NEHA_REGISTRATION_MODE: ${NEHA_REGISTRATION_MODE:-invite_only}

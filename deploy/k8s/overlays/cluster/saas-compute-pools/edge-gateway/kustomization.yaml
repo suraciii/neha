@@ -1,0 +1,24 @@
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+
+# Optional Edge Gateway component for cross-cluster compute pools. Compose it
+# with the Cluster overlay in a deployment-owned kustomization:
+#
+#   resources:
+#     - deploy/k8s/overlays/cluster
+#   components:
+#     - deploy/k8s/overlays/cluster/saas-compute-pools/edge-gateway
+#
+# It adds only the remote-pool mapping and the egress policy to the remote
+# Pool Gateway endpoint. It is not part of the default Cluster or
+# cluster-single render.
+#
+# Replace the example endpoint in gateway-patch.yaml and the documentation
+# CIDR in edge-egress-policy.yaml before applying. See README.md and
+# docs/cluster.md#run-more-than-one-compute-pool.
+resources:
+  - edge-egress-policy.yaml
+
+patches:
+  - path: gateway-patch.yaml
+  - path: host-patch.yaml

@@ -5,7 +5,8 @@ use std::sync::Arc;
 use crate::HOST_SCHEMA_VERSION;
 use crate::postgres::{
     HOST_SCHEMA, HOST_V12_DIRECTORY_INDEXES, host_v12_schema_present, host_v13_schema_present,
-    host_v14_schema_present, initialize, test_admin_pool, test_pool, verify_schema_versions,
+    host_v14_schema_present, host_v15_schema_present, initialize, test_admin_pool, test_pool,
+    verify_schema_versions,
 };
 use neha::id::Id;
 use neha::time::Timestamp;
@@ -468,10 +469,13 @@ async fn control_pool_survives_a_full_business_pool() {
         .unwrap();
     let first = Id::new();
     let second = Id::new();
-    let node =
-        neha_space::postgres::cluster::ClusterNode::start(control_pool.clone(), "test".to_owned())
-            .await
-            .unwrap();
+    let node = neha_space::postgres::cluster::ClusterNode::start(
+        control_pool.clone(),
+        "test".to_owned(),
+        "default",
+    )
+    .await
+    .unwrap();
     let first_lease =
         neha_space::postgres::lease::SpaceLease::acquire(control_pool.clone(), first, node.clone())
             .await
@@ -582,6 +586,7 @@ async fn postgres_host_v13_baseline_requires_expand_and_preserves_rows() {
         "DROP INDEX IF EXISTS space_invitations_recipient",
         "ALTER TABLE space_invitations DROP COLUMN IF EXISTS recipient_identifier",
         "ALTER TABLE space_invitations DROP COLUMN IF EXISTS declined_at",
+        "ALTER TABLE host_spaces DROP COLUMN IF EXISTS compute_pool",
         "UPDATE host_schema SET version = 13, min_reader_version = 13",
     ] {
         sqlx::query(sqlx::AssertSqlSafe(statement))
@@ -594,6 +599,7 @@ async fn postgres_host_v13_baseline_requires_expand_and_preserves_rows() {
     assert!(host_v12_schema_present(&mut connection).await.unwrap());
     assert!(host_v13_schema_present(&mut connection).await.unwrap());
     assert!(!host_v14_schema_present(&mut connection).await.unwrap());
+    assert!(!host_v15_schema_present(&mut connection).await.unwrap());
     drop(connection);
     let error = initialize(&admin).await.unwrap_err();
     assert!(
@@ -617,6 +623,7 @@ async fn postgres_host_v13_baseline_requires_expand_and_preserves_rows() {
             .unwrap();
     assert_eq!(expanded, (13, 13));
     assert!(host_v14_schema_present(&mut connection).await.unwrap());
+    assert!(host_v15_schema_present(&mut connection).await.unwrap());
     drop(connection);
     verify_schema_versions(&pool).await.unwrap();
     initialize(&admin).await.unwrap();
@@ -681,17 +688,15 @@ async fn postgres_host_v13_baseline_requires_expand_and_preserves_rows() {
 }
 
 #[tokio::test]
-async fn postgres_host_v12_with_v13_objects_expands_to_v14_without_advancing() {
+async fn postgres_host_v13_with_v14_objects_expands_to_v15_without_advancing() {
     let Some(url) = neha_space::postgres::test_database_url() else {
         return;
     };
     let (pool, schema) = test_pool(&url).await.unwrap();
     let admin = test_admin_pool(&url, &schema).await.unwrap();
     for statement in [
-        "DROP INDEX IF EXISTS space_invitations_recipient",
-        "ALTER TABLE space_invitations DROP COLUMN IF EXISTS recipient_identifier",
-        "ALTER TABLE space_invitations DROP COLUMN IF EXISTS declined_at",
-        "UPDATE host_schema SET version = 12, min_reader_version = 12",
+        "ALTER TABLE host_spaces DROP COLUMN IF EXISTS compute_pool",
+        "UPDATE host_schema SET version = 13, min_reader_version = 13",
     ] {
         sqlx::query(sqlx::AssertSqlSafe(statement))
             .execute(&admin)
@@ -701,7 +706,8 @@ async fn postgres_host_v12_with_v13_objects_expands_to_v14_without_advancing() {
     let mut connection = admin.acquire().await.unwrap();
     assert!(host_v12_schema_present(&mut connection).await.unwrap());
     assert!(host_v13_schema_present(&mut connection).await.unwrap());
-    assert!(!host_v14_schema_present(&mut connection).await.unwrap());
+    assert!(host_v14_schema_present(&mut connection).await.unwrap());
+    assert!(!host_v15_schema_present(&mut connection).await.unwrap());
     drop(connection);
     assert!(initialize(&admin).await.is_err());
     assert!(verify_schema_versions(&pool).await.is_err());
@@ -710,7 +716,7 @@ async fn postgres_host_v12_with_v13_objects_expands_to_v14_without_advancing() {
     crate::postgres::migrate_schema::expand(&mut connection)
         .await
         .unwrap();
-    assert!(host_v14_schema_present(&mut connection).await.unwrap());
+    assert!(host_v15_schema_present(&mut connection).await.unwrap());
     drop(connection);
     verify_schema_versions(&pool).await.unwrap();
     initialize(&admin).await.unwrap();
@@ -719,11 +725,11 @@ async fn postgres_host_v12_with_v13_objects_expands_to_v14_without_advancing() {
             .fetch_one(&admin)
             .await
             .unwrap();
-    assert_eq!(versions, (12, 12));
+    assert_eq!(versions, (13, 13));
     let host = crate::HostStore::open_postgres((*pool).clone())
         .await
         .unwrap();
-    assert_eq!(host.schema_version(), 12);
+    assert_eq!(host.schema_version(), 13);
     pool.close().await;
 }
 

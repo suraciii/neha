@@ -1495,6 +1495,7 @@ async fn cluster_cold_invitation_entry_retries_with_the_requested_space_name() {
             pod_id: uuid::Uuid::new_v4(),
             addr: owner.running.addr,
             draining: false,
+            compute_pool: "default".to_owned(),
         }],
     });
     let gateway_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1511,6 +1512,9 @@ async fn cluster_cold_invitation_entry_retries_with_the_requested_space_name() {
             websocket_idle_timeout: Duration::from_secs(300),
             unknown_rate_limit: 2,
             unknown_rate_window: Duration::from_secs(10),
+            local_compute_pools: vec!["default".to_owned()],
+            compute_pool_gateways: std::collections::HashMap::new(),
+            pool_only: false,
         },
         gateway_listener,
         gateway_directory.clone(),
@@ -1554,6 +1558,7 @@ async fn cluster_cold_invitation_entry_retries_with_the_requested_space_name() {
         id: space_id,
         owner: None,
         active: true,
+        compute_pool: "default".to_owned(),
     };
     gateway_directory.set(neha_gateway::ClusterSnapshot {
         active: std::collections::HashMap::from([("default".to_owned(), placement.clone())]),
@@ -1562,6 +1567,7 @@ async fn cluster_cold_invitation_entry_retries_with_the_requested_space_name() {
             pod_id: uuid::Uuid::new_v4(),
             addr: owner.running.addr,
             draining: false,
+            compute_pool: "default".to_owned(),
         }],
     });
     gateway.refresh().await.unwrap();
@@ -1676,6 +1682,7 @@ async fn cluster_cold_invitation_entry_waits_out_a_slow_owner_open() {
                 id: space_id,
                 owner: None,
                 active: true,
+                compute_pool: "default".to_owned(),
             },
         )]),
         by_id: std::collections::HashMap::from([(
@@ -1684,12 +1691,14 @@ async fn cluster_cold_invitation_entry_waits_out_a_slow_owner_open() {
                 id: space_id,
                 owner: None,
                 active: true,
+                compute_pool: "default".to_owned(),
             },
         )]),
         nodes: vec![neha_gateway::ClusterNode {
             pod_id: uuid::Uuid::new_v4(),
             addr: owner.running.addr,
             draining: false,
+            compute_pool: "default".to_owned(),
         }],
     });
     let gateway_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1706,6 +1715,9 @@ async fn cluster_cold_invitation_entry_waits_out_a_slow_owner_open() {
             websocket_idle_timeout: Duration::from_secs(300),
             unknown_rate_limit: 2,
             unknown_rate_window: Duration::from_secs(10),
+            local_compute_pools: vec!["default".to_owned()],
+            compute_pool_gateways: std::collections::HashMap::new(),
+            pool_only: false,
         },
         gateway_listener,
         gateway_directory.clone(),
@@ -1796,6 +1808,7 @@ async fn cluster_member_provision_pending_survives_a_lease_release_race() {
             pod_id: uuid::Uuid::new_v4(),
             addr: owner.running.addr,
             draining: false,
+            compute_pool: "default".to_owned(),
         }],
     });
     let gateway_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1812,6 +1825,9 @@ async fn cluster_member_provision_pending_survives_a_lease_release_race() {
             websocket_idle_timeout: Duration::from_secs(300),
             unknown_rate_limit: 2,
             unknown_rate_window: Duration::from_secs(10),
+            local_compute_pools: vec!["default".to_owned()],
+            compute_pool_gateways: std::collections::HashMap::new(),
+            pool_only: false,
         },
         gateway_listener,
         gateway_directory.clone(),
@@ -1856,6 +1872,7 @@ async fn cluster_member_provision_pending_survives_a_lease_release_race() {
         id: space_id,
         owner: None,
         active: true,
+        compute_pool: "default".to_owned(),
     };
     gateway_directory.set(neha_gateway::ClusterSnapshot {
         active: std::collections::HashMap::from([("default".to_owned(), placement.clone())]),
@@ -1864,6 +1881,7 @@ async fn cluster_member_provision_pending_survives_a_lease_release_race() {
             pod_id: uuid::Uuid::new_v4(),
             addr: owner.running.addr,
             draining: false,
+            compute_pool: "default".to_owned(),
         }],
     });
     gateway.refresh().await.unwrap();
@@ -2016,6 +2034,9 @@ async fn gateway_serves_real_single_origin_roles_before_and_after_setup() {
         websocket_idle_timeout: Duration::from_secs(300),
         unknown_rate_limit: 2,
         unknown_rate_window: Duration::from_secs(10),
+        local_compute_pools: vec!["default".to_owned()],
+        compute_pool_gateways: std::collections::HashMap::new(),
+        pool_only: false,
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let gateway = neha_gateway::serve_with_directory(gateway_config, listener, directory.clone())
@@ -2081,6 +2102,7 @@ async fn gateway_serves_real_single_origin_roles_before_and_after_setup() {
         id: space_id,
         owner: Some(owner.running.addr),
         active: true,
+        compute_pool: "default".to_owned(),
     };
     directory.set(neha_gateway::ClusterSnapshot {
         active: std::collections::HashMap::from([("default".to_owned(), placement.clone())]),
@@ -2089,6 +2111,7 @@ async fn gateway_serves_real_single_origin_roles_before_and_after_setup() {
             pod_id: uuid::Uuid::new_v4(),
             addr: owner.running.addr,
             draining: false,
+            compute_pool: "default".to_owned(),
         }],
     });
     gateway.refresh().await.unwrap();

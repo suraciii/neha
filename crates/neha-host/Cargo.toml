@@ -11,7 +11,7 @@ publish.workspace = true
 # turns it on; a production build does not compile it.
 test-support = ["neha-channel/test-support", "neha-space/test-support"]
 # PostgreSQL is opt-in so Local desktop builds keep zero PostgreSQL dependencies.
-postgres = ["neha-space/postgres", "sqlx/postgres", "sqlx/uuid", "dep:uuid"]
+postgres = ["neha-space/postgres", "sqlx/postgres", "sqlx/uuid"]
 
 [dependencies]
 argon2 = "0.6"
@@ -39,7 +39,7 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "net", "process", "rt", "sync", "time"] }
 tower = { workspace = true, features = ["util"] }
 tracing.workspace = true
-uuid = { workspace = true, optional = true, features = ["v7"] }
+uuid = { workspace = true, features = ["v7"] }
 webauthn-rs = { version = "0.6.2", default-features = false, features = ["danger-allow-state-serialisation"] }
 
 [dev-dependencies]

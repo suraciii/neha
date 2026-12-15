@@ -71,7 +71,7 @@ async fn cluster_node_env_child() {
     }
     let url = std::env::var("NEHA_TEST_DATABASE_URL").unwrap();
     let (pool, _schema) = pg_test::test_pool(&url).await.unwrap();
-    let node = pg_test::ClusterNode::start((*pool).clone(), "0.0.0.0:7337".to_owned())
+    let node = pg_test::ClusterNode::start((*pool).clone(), "0.0.0.0:7337".to_owned(), "default")
         .await
         .unwrap();
     let registered: String =
@@ -661,7 +661,7 @@ async fn a_cold_space_keeps_its_due_wakeup_for_the_elected_scanner() {
         .await
         .unwrap();
     let _scanner_serial = SCANNER_TEST_LOCK.lock().await;
-    let mut scanner = pg_test::try_wake_scanner_lock(&fixture.pool)
+    let mut scanner = pg_test::try_wake_scanner_lock(&fixture.pool, "default")
         .await
         .unwrap()
         .unwrap();
@@ -674,7 +674,7 @@ async fn a_cold_space_keeps_its_due_wakeup_for_the_elected_scanner() {
     // Once a live successor claims the Space, the scanner skips it instead of
     // spamming wake requests to an already-owned Space.
     let second = fixture.second().await;
-    let mut scanner = pg_test::try_wake_scanner_lock(&fixture.pool)
+    let mut scanner = pg_test::try_wake_scanner_lock(&fixture.pool, "default")
         .await
         .unwrap()
         .unwrap();
@@ -791,7 +791,7 @@ async fn a_crashed_owner_wakes_its_due_standing_work_after_takeover() {
     drop(first);
 
     let _scanner_serial = SCANNER_TEST_LOCK.lock().await;
-    let mut scanner = pg_test::try_wake_scanner_lock(&pool)
+    let mut scanner = pg_test::try_wake_scanner_lock(&pool, "default")
         .await
         .unwrap()
         .unwrap();
@@ -813,7 +813,7 @@ async fn a_crashed_owner_wakes_its_due_standing_work_after_takeover() {
         .await
         .unwrap(),
     );
-    let mut scanner = pg_test::try_wake_scanner_lock(&pool)
+    let mut scanner = pg_test::try_wake_scanner_lock(&pool, "default")
         .await
         .unwrap()
         .unwrap();
