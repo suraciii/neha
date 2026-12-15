@@ -122,10 +122,17 @@ sudo /usr/local/bin/neha computer service install --system --space https://neha.
 ```
 
 The system unit lives at `/etc/systemd/system/neha-computer.service` and runs
-as the account that invoked `sudo` (never root). `uninstall`, `start`, `stop`,
-`restart`, and `status --json` take the same `--system` flag. A deployment that
-keeps the pairing under a dedicated `NEHA_COMPUTER_HOME` must pass that same
-value to pairing and to the `sudo` install, for example
+as the account that invoked `sudo` (never root). A `--system` install (or any
+install run as root) never creates a missing `--workspace` directory as root:
+create it as the account that runs the service first, for example
+`sudo -u ada mkdir -p /srv/neha-workspace`, and keep it writable by that
+account. A user install run as your own account creates a missing
+`--workspace` only after validation passes. `uninstall`, `start`, `stop`,
+`restart`, and `status --json` take the same `--system` flag. `uninstall` also
+removes a unit file that systemd reports as not loaded, so an orphaned unit
+can be cleaned up. A deployment that keeps the pairing under a dedicated
+`NEHA_COMPUTER_HOME` must pass that same value to pairing and to the `sudo`
+install, for example
 `sudo env NEHA_COMPUTER_HOME=/var/lib/neha-computer /usr/local/bin/neha computer
 service install --system --space https://neha.example.com`; the unit pins it.
 If the install lacks permission to write the unit or talk to systemd, the

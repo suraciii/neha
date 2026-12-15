@@ -350,17 +350,17 @@ pub(crate) fn validate_service_pairing(
     }
     let pairings = Pairings::load_from(&pairing::config_path_in(config_directory))?;
     let mut configs = selected_pairings(&pairings, space)?;
-    apply_workspace(
+    let workspace = resolve_workspace_override(
         &mut configs,
         space.is_some(),
         pairings.spaces().len(),
-        workspace.map(std::path::Path::to_path_buf),
+        workspace,
     )?;
     refuse_workspaces(
         config_directory,
         &pairing_table_workspaces(&pairings, &configs),
     )?;
-    Ok(workspace.map(|_| configs[0].workspace.clone()))
+    Ok(workspace)
 }
 
 /// Asserts that the desktop shell's origin names the one pairing this run
@@ -397,6 +397,47 @@ fn apply_workspace(
     let Some(workspace) = workspace else {
         return Ok(());
     };
+    refuse_workspace_override(explicit_space, paired, &workspace)?;
+    std::fs::create_dir_all(&workspace)
+        .with_context(|| format!("cannot create {}", workspace.display()))?;
+    let workspace = std::fs::canonicalize(&workspace)
+        .with_context(|| format!("cannot resolve {}", workspace.display()))?;
+    if let Some(config) = configs.first_mut() {
+        config.workspace = workspace;
+    }
+
+    Ok(())
+}
+
+/// Resolves a `--workspace` override without creating it.
+///
+/// Service validation must not touch the filesystem: the service command
+/// creates the directory only after every check passes.
+#[cfg(target_os = "linux")]
+fn resolve_workspace_override(
+    configs: &mut [Config],
+    explicit_space: bool,
+    paired: usize,
+    workspace: Option<&std::path::Path>,
+) -> Result<Option<PathBuf>> {
+    let Some(workspace) = workspace else {
+        return Ok(None);
+    };
+    refuse_workspace_override(explicit_space, paired, workspace)?;
+    let workspace = pairing::resolved_path(workspace);
+    if let Some(config) = configs.first_mut() {
+        config.workspace = workspace.clone();
+    }
+
+    Ok(Some(workspace))
+}
+
+/// Refuses a `--workspace` override that would be shared by several Spaces.
+fn refuse_workspace_override(
+    explicit_space: bool,
+    paired: usize,
+    workspace: &std::path::Path,
+) -> Result<()> {
     // One directory cannot be the Workspace of several Spaces: each Bot folder
     // would be visible to every Space.
     if !explicit_space && paired > 1 {
@@ -406,13 +447,6 @@ fn apply_workspace(
             paired,
             workspace.display()
         );
-    }
-    std::fs::create_dir_all(&workspace)
-        .with_context(|| format!("cannot create {}", workspace.display()))?;
-    let workspace = std::fs::canonicalize(&workspace)
-        .with_context(|| format!("cannot resolve {}", workspace.display()))?;
-    if let Some(config) = configs.first_mut() {
-        config.workspace = workspace;
     }
 
     Ok(())

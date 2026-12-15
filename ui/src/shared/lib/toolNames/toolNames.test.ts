@@ -1,8 +1,45 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+
+import { flush } from "solid-js";
 import { beforeEach, describe, expect, it } from "vitest";
 import { setLocale } from "@/shared/i18n";
 import { actionDetail, actionSummary, isBuiltInTool, toolDisplayName } from "./toolNames";
 
-beforeEach(() => setLocale("en-US"));
+beforeEach(() => flush(() => setLocale("en-US")));
+
+// The Space owns the management tool list; read it from the Rust source rather
+// than keeping a second hardcoded copy here, so a new tool cannot ship without
+// a frontend name.
+function spaceManagementNames(): string[] {
+  const source = readFileSync(
+    resolve(process.cwd(), "..", "crates", "neha-loop", "src", "tools", "space_management.rs"),
+    "utf8",
+  );
+  const constants = new Map<string, string>();
+  for (const match of source.matchAll(/pub const (SPACE_[A-Z_]+): &str = "([a-z0-9_]+)";/g)) {
+    const [, constant, name] = match;
+    if (constant !== undefined && name !== undefined) constants.set(constant, name);
+  }
+  const list = /pub const SPACE_MANAGEMENT_NAMES: \[&str; \d+\] = \[([\s\S]*?)\];/.exec(source);
+  const entries = list?.[1];
+  if (entries === undefined) {
+    throw new Error("SPACE_MANAGEMENT_NAMES is missing from space_management.rs");
+  }
+  return entries
+    .split(",")
+    .map((entry) => entry.replace(/\/\/.*$/gm, "").trim())
+    .filter((entry) => entry !== "")
+    .map((entry) => {
+      const literal = /^"([a-z0-9_]+)"$/.exec(entry);
+      if (literal?.[1] !== undefined) return literal[1];
+      const name = constants.get(entry);
+      if (name === undefined) {
+        throw new Error(`SPACE_MANAGEMENT_NAMES names an unknown constant: ${entry}`);
+      }
+      return name;
+    });
+}
 
 describe("built-in tool names", () => {
   it("names the Automation, task, memory, and handoff tools in the reader's language", () => {
@@ -53,6 +90,53 @@ describe("built-in tool names", () => {
     expect(toolDisplayName("process_write")).toBe("写入进程");
     expect(toolDisplayName("process_stop")).toBe("停止进程");
     expect(toolDisplayName("process_list")).toBe("列出进程");
+  });
+
+  it("names the Primary Bot's Space tools in both languages", () => {
+    for (const locale of ["en-US", "zh-CN"] as const) {
+      flush(() => setLocale(locale));
+      const expected =
+        locale === "en-US"
+          ? {
+              space_info: "Space info",
+              space_read_context: "Read context",
+              space_update_group: "Update Group",
+              space_add_computer: "Add Computer",
+              space_add_ssh_computer: "Add SSH Computer",
+              space_grant_computer: "Grant Computer access",
+              space_ungrant_computer: "Revoke Computer access",
+              space_move_bot: "Move Bot",
+            }
+          : {
+              space_info: "查看 Space 信息",
+              space_read_context: "读取上下文",
+              space_update_group: "更新群组",
+              space_add_computer: "添加计算机",
+              space_add_ssh_computer: "添加 SSH 计算机",
+              space_grant_computer: "授予计算机访问权限",
+              space_ungrant_computer: "撤销计算机访问权限",
+              space_move_bot: "移动 Bot",
+            };
+      for (const [tool, name] of Object.entries(expected)) {
+        expect(isBuiltInTool(tool), tool).toBe(true);
+        expect(toolDisplayName(tool), `${tool} in ${locale}`).toBe(name);
+      }
+    }
+  });
+
+  it("names every Space management tool the Space defines in both languages", () => {
+    const tools = spaceManagementNames();
+    expect(tools.length).toBeGreaterThan(0);
+    expect(tools).toContain("space_info");
+    for (const locale of ["en-US", "zh-CN"] as const) {
+      flush(() => setLocale(locale));
+      for (const tool of tools) {
+        expect(isBuiltInTool(tool), `${tool} is built in`).toBe(true);
+        const name = toolDisplayName(tool);
+        expect(name, `${tool} in ${locale}`).not.toBe(tool);
+        expect(name, `${tool} in ${locale}`).not.toMatch(/^tool\./);
+      }
+    }
   });
 
   it("keeps an external MCP tool's own name even when it borrows a built-in one", () => {
