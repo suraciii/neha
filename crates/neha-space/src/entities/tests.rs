@@ -419,6 +419,7 @@ fn an_ssh_computer_keeps_its_settings_through_materialization_and_hydration() {
     let settings = EntityPayload::SpaceSettings(SpaceSettingsDto {
         singleton: (),
         default_thinking: None,
+        review_model: None,
         welcome_bot_setting: None,
         standing_work_paused: false,
         allow_personal_providers_setting: None,
@@ -463,6 +464,67 @@ fn an_ssh_computer_keeps_its_settings_through_materialization_and_hydration() {
     assert!(!view.supports_grants);
     assert!(!view.supports_full_access);
     assert_eq!(view, &replayed.computers[&id]);
+}
+
+#[test]
+fn a_space_review_model_survives_materialization_and_hydration() {
+    let model = Id::new();
+    let mut state = State::default();
+    state.review_model = Some(model);
+    let initial = EntityMaterializer::initial_settings(&state).unwrap();
+    let EntityChange::Upsert { data_json, .. } = &initial.change else {
+        panic!("the singleton settings row must upsert");
+    };
+    assert_eq!(
+        serde_json::from_str::<Value>(data_json).unwrap()["review_model"],
+        json!(model)
+    );
+
+    // A reducer touch updates the singleton at the event sequence.
+    let base = State::default();
+    let mut overlay = OverlayState::new(&base, ReadSet::all());
+    overlay.begin_event(seq(7));
+    overlay.set_review_model(Some(model));
+    overlay.commit_event();
+    let mutations = EntityMaterializer::mutations(&overlay.into_delta(), &base, &[]).unwrap();
+    let saved = find(&mutations, EntityKindName::SpaceSettings, "singleton");
+    let EntityChange::Upsert {
+        data_json,
+        updated_seq,
+    } = &saved.change
+    else {
+        panic!("the touched singleton must upsert");
+    };
+    assert_eq!(*updated_seq, seq(7));
+    let EntityPayload::SpaceSettings(dto) = EntityPayload::decode(
+        EntityKindName::SpaceSettings,
+        "singleton",
+        saved.dto_version,
+        data_json,
+    )
+    .unwrap() else {
+        panic!("a Space settings payload");
+    };
+    assert_eq!(dto.review_model, Some(model));
+
+    // Hydration restores the choice that replay projects.
+    let hydrated = super::hydrate_hot_state(
+        &[StoredEntityRow {
+            kind: EntityKindName::SpaceSettings.as_str().to_owned(),
+            entity_id: "singleton".to_owned(),
+            dto_version: ENTITY_DTO_VERSION.into(),
+            data_json: data_json.clone(),
+            updated_seq: 7,
+        }],
+        &HotProjectionRows::default(),
+    )
+    .unwrap();
+    assert_eq!(hydrated.review_model, Some(model));
+    assert_eq!(
+        super::verify_hot_state_parity(&hydrated, &state),
+        Ok(()),
+        "hydration and replay agree on the review Model"
+    );
 }
 
 #[test]

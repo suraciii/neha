@@ -1044,6 +1044,7 @@ impl SpaceServer {
                 quota_reservations: Arc::new(crate::billing::QuotaReservations::default()),
                 browser_host,
                 public_url,
+                external_origin: external_origin.clone(),
             }),
             run_wake: std::sync::OnceLock::new(),
             storage,
@@ -1513,10 +1514,6 @@ impl SpaceServer {
                 .route(
                     "/api/space/members/{local_user_id}/remove",
                     post(directory::remove_member),
-                )
-                .route(
-                    "/api/space/members/{local_user_id}/reset-authenticator",
-                    post(directory::reset_authenticator),
                 )
                 .route(
                     "/api/space/leave-impact",
@@ -2242,11 +2239,17 @@ async fn space_bootstrap(
         crate::config::DeploymentMode::Standalone => neha::deployment::DeploymentMode::Standalone,
         crate::config::DeploymentMode::Cluster => neha::deployment::DeploymentMode::Cluster,
     };
+    let direct_invitations = server
+        .authority
+        .direct_invitations_enabled(&server.space_id)
+        .await
+        .unwrap_or(false);
     Ok(Json(neha_space_api::SpaceBootstrap {
         ux_mode,
         address_mode,
         deployment_mode,
         root_origin,
+        direct_invitations: Some(direct_invitations),
         // The default policy permits private endpoints; only its explicit
         // prohibition changes the client's SSH form. Omitting the default
         // keeps older bootstrap readers byte-compatible.

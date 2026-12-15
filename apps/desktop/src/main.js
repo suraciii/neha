@@ -330,6 +330,25 @@ function readModel() {
 }
 
 /**
+ * Clears stale SingleOrigin state a previous build saved, and persists it.
+ *
+ * A SingleOrigin Hosted Space shares its Console's origin, so that origin is
+ * not a deployment root and has no `default.<host>` Space. Returning the same
+ * model keeps a clean launch from rewriting the file.
+ */
+function healSavedModel(model) {
+  const healed = selection.healModel(model);
+  if (healed === model) return model;
+  ctx.log("removed stale single-origin entries from the saved Space list");
+  try {
+    return ctx.writeModel(healed);
+  } catch (error) {
+    ctx.log("could not save the cleaned Space list:", error.message);
+    return healed;
+  }
+}
+
+/**
  * Replaces the saved list, and returns what is now saved.
  *
  * The list is written to a temporary file beside the saved one and moved
@@ -670,8 +689,23 @@ async function syncCatalogNow() {
       if (Number.isFinite(declared) && declared > 1_000_000) continue;
       const body = JSON.parse(await ctx.readLimited(response, 1_000_000));
       if (!Array.isArray(body?.spaces) || body.spaces.length > 100) continue;
+      // A SingleOrigin deployment answers with its one default Space, whose
+      // address is not a subdomain. Ask the deployment when that address
+      // appears so the catalog never invents `default.<host>`.
+      let singleOrigin = selection.isSingleOriginRoot(ctx.model, root);
+      if (
+        !singleOrigin &&
+        body.spaces.some(
+          (space) =>
+            typeof space?.address === "string" &&
+            space.address.trim().toLowerCase() === "default",
+        )
+      ) {
+        const config = await ctx.fetchHostConfig(root);
+        singleOrigin = config?.address_mode === "single_origin";
+      }
       const before = new Set(ctx.model.remotes.map((entry) => selection.originKey(entry.url)));
-      const merged = selection.mergeCatalog(ctx.model, root, body.spaces);
+      const merged = selection.mergeCatalog(ctx.model, root, body.spaces, { singleOrigin });
       const kept = new Set(merged.remotes.map((entry) => selection.originKey(entry.url)));
       const dropped = [...before].filter((key) => key !== null && !kept.has(key));
       // A Space the catalog dropped is cleaned up before its row leaves the
@@ -681,7 +715,10 @@ async function syncCatalogNow() {
       for (const key of dropped) {
         if (!(await ctx.dropCatalogSpace(key))) pending.push(key);
       }
-      const next = selection.mergeCatalog(ctx.model, root, body.spaces, { keep: pending });
+      const next = selection.mergeCatalog(ctx.model, root, body.spaces, {
+        keep: pending,
+        singleOrigin,
+      });
       const listChanged = JSON.stringify(next.remotes) !== JSON.stringify(ctx.model.remotes);
       if (JSON.stringify(next) === JSON.stringify(ctx.model)) continue;
       ctx.writeModel(next);
@@ -767,6 +804,30 @@ async function fetchSpaceBootstrap(origin) {
 }
 
 /**
+ * Reads a deployment's public config from `/api/host/config`.
+ *
+ * Returns the parsed object only on a 2xx JSON answer, or null when the
+ * deployment is unreachable or does not expose it.
+ */
+async function fetchHostConfig(origin) {
+  const key = selection.originKey(origin);
+  if (key === null) return null;
+  try {
+    const info = await sendSpaceRequest(key, {
+      method: "GET",
+      path: "/api/host/config",
+      headers: { accept: "application/json" },
+      timeout: 5_000,
+    });
+    if (!(info.status >= 200 && info.status < 300)) return null;
+    return JSON.parse(info.body);
+  } catch (error) {
+    ctx.log("the deployment config could not be read:", error.message);
+    return null;
+  }
+}
+
+/**
  * Stops one Space's controller and forgets the pairing it owns.
  *
  * The daemon stops first. Then the record under the Space's key goes only
@@ -788,30 +849,18 @@ async function addRemoteSpace(input, probedBootstrap) {
   // handoff. A SingleOrigin deployment keeps them inside its one Space.
   let singleOriginConsole = false;
   if (selection.isRootEntryPath(location.pathname)) {
-    try {
-      const info = await sendSpaceRequest(key, {
-        method: "GET",
-        path: "/api/host/config",
-        headers: { accept: "application/json" },
-        timeout: 5_000,
-      });
-      if (info.status >= 200 && info.status < 300) {
-        const config = JSON.parse(info.body);
-        if (config?.address_mode === "subdomain") {
-          await ctx.openRoot(key, location.href);
-          return;
-        }
-        // A SingleOrigin Hosted Deployment serves its Console and its one
-        // Space from the same origin. That address is the Console, never a
-        // Space page, so it may only load in the bridge-less root view.
-        singleOriginConsole =
-          config?.address_mode === "single_origin" &&
-          config?.deployment_mode !== "local" &&
-          selection.isConsolePath(location.pathname);
-      }
-    } catch (error) {
-      ctx.log("the deployment root could not be read:", error.message);
+    const config = await ctx.fetchHostConfig(key);
+    if (config?.address_mode === "subdomain") {
+      await ctx.openRoot(key, location.href);
+      return;
     }
+    // A SingleOrigin Hosted Deployment serves its Console and its one
+    // Space from the same origin. That address is the Console, never a
+    // Space page, so it may only load in the bridge-less root view.
+    singleOriginConsole =
+      config?.address_mode === "single_origin" &&
+      config?.deployment_mode !== "local" &&
+      selection.isConsolePath(location.pathname);
   }
   // Do not follow a redirect here: the Space may redirect to its browser host
   // (`*.localhost`), which Node cannot resolve on Windows. Chromium resolves it
@@ -832,7 +881,7 @@ async function addRemoteSpace(input, probedBootstrap) {
       addressMode: "single_origin",
     });
     ctx.writeModel(saved);
-    await ctx.openRoot(key, location.href, key);
+    await ctx.openRoot(key, location.href, key, { rememberRoot: false });
     return;
   }
   ctx.writeModel(selection.withRemote(ctx.model, normalized, bootstrap));
@@ -909,28 +958,20 @@ async function removeSpace(key) {
       const hosts = cookies.filter((item) => selection.isHostCookie(item.name) && item.value);
       if (hosts.length === 1) {
         const cookie = `${hosts[0].name}=${hosts[0].value}`;
-        const info = await sendSpaceRequest(origin, {
-          method: "GET",
-          path: "/api/host/config",
-          headers: { accept: "application/json" },
-          timeout: 5_000,
-        });
-        if (info.status >= 200 && info.status < 300) {
-          const config = JSON.parse(info.body);
-          if (config?.address_mode === "single_origin") {
-            // Remember the verified cookie before the request: a failed or
-            // timed-out logout must still clear it from the browser.
-            hostCookieName = hosts[0].name;
-            const response = await sendSpaceRequest(origin, {
-              method: "POST",
-              path: "/api/host/logout",
-              headers: { accept: "application/json", cookie, "content-type": "application/json" },
-              body: "{}",
-              timeout: 5_000,
-            });
-            if (!(response.status >= 200 && response.status < 300)) {
-              throw new Error(`the deployment refused the sign-out (${response.status})`);
-            }
+        const config = await ctx.fetchHostConfig(origin);
+        if (config?.address_mode === "single_origin") {
+          // Remember the verified cookie before the request: a failed or
+          // timed-out logout must still clear it from the browser.
+          hostCookieName = hosts[0].name;
+          const response = await sendSpaceRequest(origin, {
+            method: "POST",
+            path: "/api/host/logout",
+            headers: { accept: "application/json", cookie, "content-type": "application/json" },
+            body: "{}",
+            timeout: 5_000,
+          });
+          if (!(response.status >= 200 && response.status < 300)) {
+            throw new Error(`the deployment refused the sign-out (${response.status})`);
           }
         }
       }
@@ -982,7 +1023,7 @@ function renameSpace(key, label) {
 
 async function openSavedSpace() {
   // The one read of the saved list; the menu and the picker read it from here.
-  ctx.model = ctx.readModel();
+  ctx.model = ctx.healSavedModel(ctx.readModel());
   const key = selection.nextAfterRemoval(ctx.model);
   if (key === null) {
     await ctx.showLauncher();
@@ -1701,8 +1742,10 @@ const shellFunctions = {
   dropCatalogSpace,
   effectiveLocale,
   fail,
+  fetchHostConfig,
   fetchSpaceBootstrap,
   hasLocalServices,
+  healSavedModel,
   hostedComputerWorkspace,
   installMenu,
   installTray,
@@ -1858,7 +1901,7 @@ if (!app.requestSingleInstanceLock()) {
       app.setAsDefaultProtocolClient("neha");
     }
     ctx.installUiProtocol();
-    ctx.model = ctx.readModel();
+    ctx.model = ctx.healSavedModel(ctx.readModel());
     ctx.lastSystemLocale = ctx.systemLocale();
     ctx.installTray();
     ctx.createWindow();

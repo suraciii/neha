@@ -848,6 +848,67 @@ fn question_wait_advice_names_the_conversation_and_both_commands() {
 }
 
 #[test]
+fn review_model_and_all_rules_parse() {
+    use super::approvals::RuleCommand;
+    use super::preferences::PreferenceCommand;
+
+    let model = Id::new().to_string();
+    let Top::Preference { command } = parse(&["preference", "review-model", &model]) else {
+        panic!("preference review-model parses");
+    };
+    assert!(matches!(
+        command,
+        PreferenceCommand::ReviewModel {
+            model: Some(_),
+            clear: false
+        }
+    ));
+    let Top::Preference { command } = parse(&["preference", "review-model", "--clear"]) else {
+        panic!("preference review-model --clear parses");
+    };
+    assert!(matches!(
+        command,
+        PreferenceCommand::ReviewModel {
+            model: None,
+            clear: true
+        }
+    ));
+    assert!(
+        Cli::try_parse_from(["neha", "preference", "review-model", "--clear", &model]).is_err(),
+        "--clear and a model id exclude each other"
+    );
+    assert!(
+        Cli::try_parse_from(["neha", "preference", "review-model"]).is_err(),
+        "a bare review-model must name a model or clear the choice"
+    );
+
+    let Top::Rule { command } = parse(&["rule", "list", "--all"]) else {
+        panic!("rule list --all parses");
+    };
+    assert!(matches!(
+        command,
+        RuleCommand::List {
+            bot: None,
+            all: true
+        }
+    ));
+    let Top::Rule { command } = parse(&["rule", "list", "--bot", &model]) else {
+        panic!("rule list --bot parses");
+    };
+    assert!(matches!(
+        command,
+        RuleCommand::List {
+            bot: Some(_),
+            all: false
+        }
+    ));
+    assert!(
+        Cli::try_parse_from(["neha", "rule", "list", "--all", "--bot", &model]).is_err(),
+        "--all and --bot exclude each other"
+    );
+}
+
+#[test]
 fn a_rule_prefix_is_checked_against_its_tool() {
     validate_rule_arguments("shell", None, None, None, None, None).unwrap();
     validate_rule_arguments("shell", Some("git"), None, None, None, None).unwrap();

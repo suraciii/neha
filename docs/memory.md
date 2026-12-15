@@ -25,7 +25,7 @@ Memory belongs to the Bot, not to a Chat. It stays with the Bot when the owner [
 
 ## Instructions
 
-The owner sets the Bot's instructions under **Working instructions** in its settings. Instructions apply in every Chat and Group, and they are not memory entries: they use no memory capacity. Only the owner changes them. A Bot that changes them through its management tools asks for approval each time.
+The owner sets the Bot's instructions under **Working instructions** in its settings. Instructions apply in every Chat and Group, and they are not memory entries: they use no memory capacity. Only the owner changes them. Your Primary Bot asks for approval each time it changes them through its management tools.
 
 ## Where an entry applies
 

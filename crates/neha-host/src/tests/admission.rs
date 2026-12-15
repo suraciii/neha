@@ -641,6 +641,8 @@ async fn reusable_space_invitations_enforce_max_uses_and_support_unlimited() {
     let root_cookie = fixture.set_up().await;
     let space = fixture.create_space(&root_cookie, "Team").await;
     let space_id = space["id"].as_str().unwrap();
+    let address = space["address"].as_str().unwrap();
+    let (host, space_cookie) = fixture.enter_space(&root_cookie, space_id, address).await;
 
     let (_m1, cookie1) = fixture.account_cookie("m1@example.com", 0).await;
     let (_m2, cookie2) = fixture.account_cookie("m2@example.com", 0).await;
@@ -649,9 +651,9 @@ async fn reusable_space_invitations_enforce_max_uses_and_support_unlimited() {
     // 1. Bounded multi-use invitation (max_uses = 2).
     let created = fixture
         .post(
-            &format!("/api/host/spaces/{space_id}/invitations"),
-            DOMAIN,
-            Some(&root_cookie),
+            "/api/space/invitations",
+            &host,
+            Some(&space_cookie),
             json!({ "label": "Team batch", "max_uses": 2 }),
         )
         .await;
@@ -692,16 +694,12 @@ async fn reusable_space_invitations_enforce_max_uses_and_support_unlimited() {
         StatusCode::OK
     );
     let listed = fixture
-        .get(
-            &format!("/api/host/spaces/{space_id}/space-invitations"),
-            DOMAIN,
-            Some(&root_cookie),
-        )
+        .get("/api/space/invitations", &host, Some(&space_cookie))
         .await
         .json::<Value>()
         .await
         .unwrap();
-    let row = listed["invitations"]
+    let row = listed
         .as_array()
         .unwrap()
         .iter()
@@ -741,9 +739,9 @@ async fn reusable_space_invitations_enforce_max_uses_and_support_unlimited() {
     // 2. Unlimited invitation (max_uses = 0) admits m3 until revoked.
     let unlimited = fixture
         .post(
-            &format!("/api/host/spaces/{space_id}/invitations"),
-            DOMAIN,
-            Some(&root_cookie),
+            "/api/space/invitations",
+            &host,
+            Some(&space_cookie),
             json!({ "label": "Open cohort", "max_uses": 0 }),
         )
         .await;
@@ -769,9 +767,9 @@ async fn reusable_space_invitations_enforce_max_uses_and_support_unlimited() {
     assert_eq!(
         fixture
             .post(
-                &format!("/api/host/spaces/{space_id}/space-invitations/{unlim_id}/revoke"),
-                DOMAIN,
-                Some(&root_cookie),
+                &format!("/api/space/invitations/{unlim_id}/revoke"),
+                &host,
+                Some(&space_cookie),
                 json!({}),
             )
             .await

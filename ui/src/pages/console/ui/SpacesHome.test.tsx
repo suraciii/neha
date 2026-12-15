@@ -1,4 +1,5 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setLocale, t } from "@/shared/i18n";
 import { browserLocation } from "@/shared/lib/navigation";
@@ -32,7 +33,10 @@ const space: Space = {
   deleted_at: null,
 };
 
-function props(actions: SpacesHomeActions): SpacesHomeProps {
+function props(
+  actions: SpacesHomeActions,
+  state: Partial<SpacesHomeProps["state"]> = {},
+): SpacesHomeProps {
   return {
     state: {
       account,
@@ -49,6 +53,7 @@ function props(actions: SpacesHomeActions): SpacesHomeProps {
       emailCodeSent: false,
       emailCodeBusy: null,
       emailVerificationError: null,
+      ...state,
     },
     actions,
     refs: { setSpacesHeading: () => {}, setEmailCodeInput: () => {} },
@@ -106,6 +111,57 @@ describe("a Space card's settings action", () => {
     expect(enter).toBeDefined();
     expect(enter?.init?.method).toBe("POST");
     expect(JSON.parse(String(enter?.init?.body))).toEqual({ destination: "settings" });
+  });
+});
+
+describe("a Space card's owner menu", () => {
+  const ownedSpace: Space = {
+    ...space,
+    owner_account_id: "a1",
+    role: "owner",
+  };
+
+  function ownerActions() {
+    const actions = createSpaceActions({
+      busy: () => false,
+      withBusy: (action) => action(),
+      ownsSpace: () => true,
+      setSpaces: () => {},
+      setAdminSpaces: () => {},
+      setNotice: () => {},
+      loadSpaces: async () => {},
+      refs: {},
+    });
+    return { ...spacesHomeActions(actions), ownsSpace: () => true };
+  }
+
+  it("keeps the ellipsis and Delete Space off a SingleOrigin Hosted Space", () => {
+    const view = render(() => (
+      <SpacesHome
+        {...props(ownerActions(), { spaces: [ownedSpace], ownedSpaceCount: 1, singleOrigin: true })}
+      />
+    ));
+
+    const row = view.baseElement.querySelector<HTMLElement>("li.host__space");
+    if (!row) throw new Error("the Space card is missing");
+    expect(row.textContent).not.toContain("Delete Space");
+    expect(row.querySelector('[aria-haspopup="menu"]')).toBeNull();
+    expect(view.getByRole("button", { name: t("console.spaces.settings") })).toBeTruthy();
+    expect(view.getByRole("button", { name: t("console.spaces.open") })).toBeTruthy();
+  });
+
+  it("keeps Delete Space in the Owner's menu on a subdomain Deployment", async () => {
+    const view = render(() => (
+      <SpacesHome {...props(ownerActions(), { spaces: [ownedSpace], ownedSpaceCount: 1 })} />
+    ));
+
+    const row = view.baseElement.querySelector<HTMLElement>("li.host__space");
+    if (!row) throw new Error("the Space card is missing");
+    const trigger = row.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]');
+    if (!trigger) throw new Error("the actions menu trigger is missing");
+    flush(() => fireEvent.click(trigger));
+    await waitFor(() => expect(document.querySelector(".action-menu")).toBeTruthy());
+    expect(document.body.textContent).toContain(t("console.space_delete.action"));
   });
 });
 

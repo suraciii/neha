@@ -799,6 +799,12 @@ pub struct State {
     pub models: HashMap<Id, ModelView>,
     /// The Space's default thinking level.
     pub default_thinking: Option<neha::surface::ThinkingLevel>,
+    /// The Model Auto review calls, when an Admin chose one.
+    ///
+    /// A dangling id is kept on replay; Auto review skips a Model that no
+    /// longer resolves and follows the default resolution instead.
+    #[serde(default)]
+    pub review_model: Option<Id>,
     /// Whether a User who joins without a Bot receives one. `None` is the
     /// record before the setting existed, which reads as on.
     pub(crate) welcome_bot_setting: Option<bool>,
@@ -1643,6 +1649,9 @@ pub(crate) fn apply_event<S: StateAccess>(state: &mut S, event: &Event) -> Resul
             EventData::SpaceUpdated(data) => users::apply_space_updated(state, event, data)?,
             EventData::SpaceQuotasUpdated(data) => {
                 users::apply_space_quotas_updated(state, event, data)?
+            }
+            EventData::SpaceReviewModel(data) => {
+                users::apply_space_review_model(state, event, data)?
             }
             EventData::UserTransferred(data) => users::apply_transferred(state, event, data)?,
             EventData::ProviderAdded(data) => providers::apply_added(state, data)?,

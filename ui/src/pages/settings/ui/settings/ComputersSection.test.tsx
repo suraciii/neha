@@ -318,6 +318,15 @@ afterEach(() => {
 });
 
 describe("ComputersSection confirmations", () => {
+  it("explains when to choose each kind of Computer", () => {
+    const view = renderSection();
+    expect(
+      view.getByText(
+        "Run a Bot in the Space (Hosted), on this computer (Local), or on a server you reach over SSH.",
+      ),
+    ).toBeTruthy();
+  });
+
   it.each(destructiveCases)(
     "$name asks for inline confirmation before writing",
     async (testCase) => {

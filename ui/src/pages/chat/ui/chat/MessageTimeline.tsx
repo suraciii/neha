@@ -105,6 +105,7 @@ type MessageTimelineProps = Pick<
   | "onOpenRun"
   | "onOpenPlugins"
   | "onOpenModelsSettings"
+  | "onOpenApprovalsSettings"
   | "vendors"
   | "providerBusy"
   | "error"
@@ -457,6 +458,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
         group={!!props.group}
         pending={false}
         readOnly={unavailable()}
+        onOpenApprovalsSettings={props.onOpenApprovalsSettings}
         onDecide={props.onDecide}
       />
     );
@@ -589,6 +591,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             }
             pending={props.deciding === approval().approval}
             readOnly={unavailable()}
+            onOpenApprovalsSettings={props.onOpenApprovalsSettings}
             stack={status.waiting()}
             position={timeline.position()}
             onDecide={props.onDecide}
@@ -782,13 +785,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                   }
                 >
                   <div class="chat__suggestions">
-                    <For
-                      each={
-                        props.bot?.manage_bots && props.bot.owner === props.account.id
-                          ? managerSuggestions
-                          : suggestions
-                      }
-                    >
+                    <For each={props.bot?.primary === true ? managerSuggestions : suggestions}>
                       {(suggestion) => {
                         const text = () => t(suggestion);
                         return (

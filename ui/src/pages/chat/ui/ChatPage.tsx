@@ -127,6 +127,7 @@ export default function ChatPage(props: ChatPageProps) {
     onOpenRun,
     onOpenPlugins,
     onOpenModelsSettings,
+    onOpenApprovalsSettings,
   } = props.shell.navigate;
   const [pairing, setPairing] = createSignal<{ computer: string; localId: string | null }>();
   const localComputerId = () => {
@@ -482,6 +483,7 @@ export default function ChatPage(props: ChatPageProps) {
                 onOpenRun={onOpenRun}
                 onOpenPlugins={onOpenPlugins}
                 onOpenModelsSettings={onOpenModelsSettings}
+                onOpenApprovalsSettings={onOpenApprovalsSettings}
                 providerBusy={providerBusy()}
                 onConnectVendor={
                   onConnectVendor

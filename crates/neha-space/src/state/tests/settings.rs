@@ -87,3 +87,80 @@ fn desktop_quotas_are_a_space_setting() {
     );
     assert_eq!(state.desktop_limits((3, 10)), (1, 2));
 }
+
+#[test]
+fn a_space_review_model_takes_an_admin_and_replays_a_dangling_id() {
+    let owner = Id::new();
+    let admin = Id::new();
+    let member = Id::new();
+    let mut state = State::default();
+    for (id, name, is_admin, seq) in [
+        (owner, "Ada", true, 0),
+        (admin, "Grace", false, 1),
+        (member, "Eve", false, 2),
+    ] {
+        state
+            .apply(&event(
+                EventKind::UserJoined,
+                Author::User(id),
+                serde_json::json!({"display_name": name, "is_admin": is_admin}),
+                seq,
+            ))
+            .unwrap();
+    }
+    state
+        .apply(&event(
+            EventKind::UserUpdated,
+            Author::User(owner),
+            serde_json::json!({"user": admin, "role": "admin"}),
+            3,
+        ))
+        .unwrap();
+
+    // A record that never wrote the choice follows the default resolution.
+    assert_eq!(state.review_model, None);
+    let chosen = Id::new();
+    state
+        .apply(&event(
+            EventKind::SpaceReviewModel,
+            Author::User(admin),
+            serde_json::json!({"model": chosen}),
+            4,
+        ))
+        .unwrap();
+    assert_eq!(state.review_model, Some(chosen));
+
+    // A Member cannot change it.
+    assert!(
+        state
+            .apply(&event(
+                EventKind::SpaceReviewModel,
+                Author::User(member),
+                serde_json::json!({"model": Id::new()}),
+                5,
+            ))
+            .is_err()
+    );
+    assert_eq!(state.review_model, Some(chosen));
+
+    // The Owner may clear it or choose an id the record no longer resolves.
+    state
+        .apply(&event(
+            EventKind::SpaceReviewModel,
+            Author::User(owner),
+            serde_json::json!({"model": null}),
+            6,
+        ))
+        .unwrap();
+    assert_eq!(state.review_model, None);
+    let dangling = Id::new();
+    state
+        .apply(&event(
+            EventKind::SpaceReviewModel,
+            Author::User(owner),
+            serde_json::json!({"model": dangling}),
+            7,
+        ))
+        .unwrap();
+    assert_eq!(state.review_model, Some(dangling));
+}

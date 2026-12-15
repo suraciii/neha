@@ -19,6 +19,7 @@ pub use neha_host::{
     DeviceApprovalResponse, HostAccount, HostInvitation, HostMe, HostSpace, InvitationsResponse,
     MailTestResponse, SessionView, SpaceInvitationInfo, SpaceView, SpacesResponse, UrlResponse,
 };
+pub use neha_host_api::{ReceivedSpaceInvitationAccepted, ReceivedSpaceInvitationsResponse};
 pub use neha_space::commands::plane::DepartureImpact;
 use neha_space::server::{
     SpaceDirectoryInvitation, SpaceDirectoryInvitationCreated, SpaceDirectoryMember,
@@ -508,43 +509,6 @@ struct RefusalAnswer {
     /// The sentence the deployment gave, when it gave one.
     #[serde(default)]
     message: Option<String>,
-}
-
-/// One Space invitation as its recipient's inbox reports it.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct ReceivedSpaceInvitation {
-    /// The invitation identifier.
-    pub id: String,
-    /// The Space it admits the Account to.
-    pub space_id: String,
-    /// The readable Space name.
-    pub space_name: String,
-    /// The Space's routing address.
-    pub space_address: String,
-    /// Who sent the invitation.
-    pub inviter: String,
-    /// The role the invitation grants.
-    pub role: String,
-    /// When the invitation was made, in Unix microseconds.
-    pub created_at: i64,
-    /// When it stops being valid, in Unix microseconds.
-    pub expires_at: i64,
-}
-
-/// The signed-in Account's received Space invitations.
-#[derive(Debug, Serialize, Deserialize)]
-pub struct ReceivedSpaceInvitationsResponse {
-    /// Every pending invitation addressed to this Account.
-    pub invitations: Vec<ReceivedSpaceInvitation>,
-}
-
-/// The answer that accepts one received Space invitation.
-#[derive(Debug, Serialize, Deserialize)]
-pub struct AcceptedSpaceInvitation {
-    /// The Space the Account joined.
-    pub space: SpaceView,
-    /// The URL that opens the Space in a browser.
-    pub url: String,
 }
 
 /// The Account and Space URL a Space-invitation registration answers.
@@ -1811,6 +1775,43 @@ mod tests {
     }
 
     #[test]
+    fn an_accepted_space_url_never_carries_the_handoff_secret() {
+        let accepted: ReceivedSpaceInvitationAccepted = serde_json::from_value(json!({
+            "space": {
+                "id": "01890a5d-ac96-774b-bcce-b302099a8057",
+                "address": "studio",
+                "name": "Studio",
+                "owner_account_id": "01890a5d-ac96-774b-bcce-b302099a8058",
+                "status": "active",
+                "created_at": 1,
+                "deleted_at": null,
+                "role": "member",
+                "url": "",
+            },
+            "url": "https://studio.example.com/__auth?code=secret",
+        }))
+        .expect("an accepted invitation");
+        assert_eq!(
+            accepted_space_url(&accepted).unwrap(),
+            "https://studio.example.com"
+        );
+
+        let mut public = accepted.clone();
+        public.space.url = "https://studio.example.com".to_owned();
+        assert_eq!(
+            accepted_space_url(&public).unwrap(),
+            "https://studio.example.com"
+        );
+
+        let mut tainted = accepted;
+        tainted.space.url = "https://studio.example.com/space?code=secret".to_owned();
+        assert_eq!(
+            accepted_space_url(&tainted).unwrap(),
+            "https://studio.example.com"
+        );
+    }
+
+    #[test]
     fn admin_usage_asks_the_deployment_for_one_usage_family() {
         assert_eq!(
             admin_usage_url("https://neha.example", "month", None, "compute"),
@@ -2523,8 +2524,13 @@ pub async fn received_space_invitations(
 pub async fn accept_received_space_invitation(
     credential: &HostCredential,
     invitation_id: &str,
-) -> Result<AcceptedSpaceInvitation> {
+    display_name: Option<&str>,
+) -> Result<ReceivedSpaceInvitationAccepted> {
     let origin = origin(&credential.url)?;
+    let body = match display_name {
+        Some(display_name) => serde_json::json!({"display_name": display_name}),
+        None => serde_json::json!({}),
+    };
     let response = client()
         .post(format!(
             "{}/api/host/space-invitations/received/{invitation_id}/accept",
@@ -2532,7 +2538,7 @@ pub async fn accept_received_space_invitation(
         ))
         .header(ORIGIN, origin)
         .bearer_auth(&credential.token)
-        .json(&serde_json::json!({}))
+        .json(&body)
         .send()
         .await
         .map_err(reqwest::Error::without_url)
@@ -2566,17 +2572,41 @@ pub async fn decline_received_space_invitation(
     Ok(())
 }
 
+/// Returns the public Space address an accepted invitation points at.
+///
+/// The acceptance answer also carries a one-time `/__auth` handoff URL whose
+/// code would admit the holder as this Account. Only the public Space origin
+/// may be printed or saved; the handoff URL never leaves this module.
+pub fn accepted_space_url(accepted: &ReceivedSpaceInvitationAccepted) -> Result<String> {
+    if !accepted.space.url.is_empty() {
+        let url = reqwest::Url::parse(&accepted.space.url)
+            .context("the accepted Space URL is not a URL")?;
+        if !matches!(url.scheme(), "http" | "https")
+            || url.host_str().is_none()
+            || !url.username().is_empty()
+            || url.password().is_some()
+        {
+            bail!("the accepted Space URL is not an http(s) address");
+        }
+        if url.query().is_none() && url.fragment().is_none() {
+            return Ok(accepted.space.url.clone());
+        }
+        return Ok(url.origin().ascii_serialization());
+    }
+    let handoff = reqwest::Url::parse(&accepted.url).context("the Space handoff is not a URL")?;
+    if !matches!(handoff.scheme(), "http" | "https") || handoff.host_str().is_none() {
+        bail!("the accepted Space URL is not an http(s) address");
+    }
+    Ok(handoff.origin().ascii_serialization())
+}
+
 /// Saves one accepted Space into the deployment credential and selects it.
 pub fn remember_accepted_space(
     credential: &mut HostCredential,
-    accepted: &AcceptedSpaceInvitation,
+    accepted: &ReceivedSpaceInvitationAccepted,
 ) -> Result<()> {
     let space = &accepted.space;
-    let url = if space.url.is_empty() {
-        crate::computer::normalized_any_space_url(&origin(&accepted.url)?)?
-    } else {
-        space.url.clone()
-    };
+    let url = accepted_space_url(accepted)?;
     let id = space.space.id.to_string();
     let previous = credential
         .spaces
@@ -2745,6 +2775,11 @@ impl HostRefusal {
         self.status
     }
 
+    /// The stable wire error code, when the deployment named one.
+    pub(crate) fn code(&self) -> &str {
+        &self.code
+    }
+
     /// Whether the deployment rejected the saved Session itself.
     pub(crate) fn is_unauthorized(&self) -> bool {
         self.status == reqwest::StatusCode::UNAUTHORIZED
@@ -2759,11 +2794,6 @@ impl HostRefusal {
     pub(crate) fn is_username_taken(&self) -> bool {
         self.status == reqwest::StatusCode::FORBIDDEN
             && self.message.contains("username is already registered")
-    }
-
-    /// Whether the deployment requires a verified email address first.
-    pub(crate) fn is_email_unverified(&self) -> bool {
-        self.status == reqwest::StatusCode::FORBIDDEN && self.code == "email_unverified"
     }
 
     /// Whether removing this identity would leave the Account no way to sign in.

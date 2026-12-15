@@ -13,7 +13,7 @@ use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _, Window};
 use x11rb::protocol::xtest::{ConnectionExt as _, X11_EXTENSION_NAME};
 
 use crate::channel::ControlEvent;
-use crate::screen_driver::{DriverError, ScreenDriver};
+use crate::screen_driver::{DriverError, ScreenDriver, text_keysym_of};
 
 type ButtonTarget = (Window, u32);
 
@@ -56,20 +56,32 @@ pub(super) fn control_available(display: &str) -> bool {
 
 /// Verifies the event's receiving application, then injects it with XTest.
 pub(super) fn inject(display: &str, event: ControlEvent) -> Result<(), String> {
-    if let ControlEvent::Button { button, .. } = event
-        && !(1..=3).contains(&button)
+    if let ControlEvent::Button { button, .. } = &event
+        && !(1..=3).contains(button)
     {
         return Err(unsupported(
             "only pointer buttons 1 through 3 are supported; use Wheel for scrolling",
         ));
     }
     let driver = ScreenDriver::open(display).map_err(unsupported)?;
-    if let ControlEvent::Key { keysym, .. } = event
-        && !driver.supports_key_sym(keysym)
-    {
-        return Err(unsupported(
-            "the display's keyboard map does not support this keysym",
-        ));
+    match &event {
+        ControlEvent::Key { keysym, .. } if !driver.supports_key_sym(*keysym) => {
+            return Err(unsupported(
+                "the display's keyboard map does not support this keysym",
+            ));
+        }
+        // Local control never rewrites the shared keyboard map, so every
+        // character must be typeable without borrowing a spare keycode.
+        ControlEvent::Text { text }
+            if text_keysyms(text)
+                .iter()
+                .any(|keysym| !driver.supports_key_sym(*keysym)) =>
+        {
+            return Err(unsupported(
+                "the display's keyboard map does not support this text",
+            ));
+        }
+        _ => {}
     }
     let (connection, screen) = x11rb::connect(Some(display)).map_err(unsupported)?;
     let root = connection
@@ -82,43 +94,43 @@ pub(super) fn inject(display: &str, event: ControlEvent) -> Result<(), String> {
     if let ControlEvent::Button {
         button,
         pressed: false,
-    } = event
+    } = &event
     {
-        let original = held_button(display, button)
+        let original = held_button(display, *button)
             .ok_or_else(|| unsupported("no verified press is held for this button"))?;
-        if !button_is_down(&connection, root, button)? {
+        if !button_is_down(&connection, root, *button)? {
             // The machine already released the physical button. There is no
             // synthetic up to deliver, and a destroyed recipient must not keep
             // the desktop blocked forever.
-            clear_button(display, button, original);
+            clear_button(display, *button, original);
             return Ok(());
         }
     }
     let held = held_target(display)?;
     let pointer_held = held.is_some()
         && matches!(
-            event,
+            &event,
             ControlEvent::Pointer { .. } | ControlEvent::Button { .. } | ControlEvent::Wheel { .. }
         );
     let owner = if pointer_held {
         held.expect("a held pointer event has a saved target")
     } else {
-        target_owner(&connection, root, event)?
+        target_owner(&connection, root, &event)?
     };
     super::local::verify_input_pid(owner.1)?;
     let pointed = if pointer_held {
-        let pointed = target_owner(&connection, root, event)?;
+        let pointed = target_owner(&connection, root, &event)?;
         super::local::verify_input_pid(pointed.1)?;
         Some(pointed)
     } else {
         None
     };
-    let pressed_target = match event {
+    let pressed_target = match &event {
         ControlEvent::Button {
             button,
             pressed: true,
         } => {
-            if held_button(display, button).is_some() {
+            if held_button(display, *button).is_some() {
                 return Err(unsupported("this pointer button is already held"));
             }
             None
@@ -127,7 +139,7 @@ pub(super) fn inject(display: &str, event: ControlEvent) -> Result<(), String> {
             button,
             pressed: false,
         } => {
-            let original = held_button(display, button)
+            let original = held_button(display, *button)
                 .ok_or_else(|| unsupported("no verified press is held for this button"))?;
             if original != owner {
                 return Err(unsupported(
@@ -142,11 +154,11 @@ pub(super) fn inject(display: &str, event: ControlEvent) -> Result<(), String> {
     // route on its own connection under a server grab, so no other client can
     // change focus or install a grab between that check and XTest injection.
     let result = driver
-        .inject_with_route(event, |connection| {
+        .inject_with_route(&event, |connection| {
             let current = if pointer_held {
                 window_owner(connection, root, owner.0, None)
             } else {
-                target_owner(connection, root, event)
+                target_owner(connection, root, &event)
             }
             .map_err(DriverError::Refused)?;
             if current != owner {
@@ -156,7 +168,7 @@ pub(super) fn inject(display: &str, event: ControlEvent) -> Result<(), String> {
             }
             if let Some(pointed) = pointed {
                 let current_pointed =
-                    target_owner(connection, root, event).map_err(DriverError::Refused)?;
+                    target_owner(connection, root, &event).map_err(DriverError::Refused)?;
                 if current_pointed != pointed {
                     return Err(DriverError::Refused(
                         "the pointer target changed while it was being verified".into(),
@@ -166,24 +178,24 @@ pub(super) fn inject(display: &str, event: ControlEvent) -> Result<(), String> {
             if pointer_held {
                 Ok(())
             } else {
-                probe_input_grab(connection, root, event).map_err(DriverError::Refused)
+                probe_input_grab(connection, root, &event).map_err(DriverError::Refused)
             }
         })
         .map_err(unsupported);
     if result.is_ok() {
-        match event {
+        match &event {
             ControlEvent::Button {
                 button,
                 pressed: true,
             } => {
-                button_targets().insert((display.to_owned(), button), owner);
+                button_targets().insert((display.to_owned(), *button), owner);
             }
             ControlEvent::Button {
                 button,
                 pressed: false,
             } => {
                 if let Some(original) = pressed_target {
-                    clear_button(display, button, original);
+                    clear_button(display, *button, original);
                 }
             }
             _ => {}
@@ -354,24 +366,30 @@ fn map_event(event: ControlEvent, size: (u16, u16)) -> Result<ControlEvent, Stri
     }
 }
 
+/// Returns the keysyms one submitted text types, with newline and tab asking
+/// for Return and Tab rather than their C0 code points.
+fn text_keysyms(text: &str) -> Vec<u32> {
+    text.chars().map(text_keysym_of).collect()
+}
+
 /// Returns the owning client window and process an event will reach. A pointer event names its
-/// destination; button and wheel events use the current pointer; key events use
-/// the actual X input focus.
+/// destination; button and wheel events use the current pointer; key and text
+/// events use the actual X input focus.
 fn target_owner(
     connection: &x11rb::rust_connection::RustConnection,
     root: Window,
-    event: ControlEvent,
+    event: &ControlEvent,
 ) -> Result<(Window, u32), String> {
     match event {
         ControlEvent::Pointer { x, y } => {
-            let window = window_at(connection, root, x, y)?;
-            window_owner(connection, root, window, Some((x, y)))
+            let window = window_at(connection, root, *x, *y)?;
+            window_owner(connection, root, window, Some((*x, *y)))
         }
         ControlEvent::Button { .. } | ControlEvent::Wheel { .. } => {
             let (window, point) = pointer_window(connection, root)?;
             window_owner(connection, root, window, Some(point))
         }
-        ControlEvent::Key { .. } => {
+        ControlEvent::Key { .. } | ControlEvent::Text { .. } => {
             let (window, point) = focus_window(connection, root)?;
             window_owner(connection, root, window, point)
         }
@@ -391,12 +409,12 @@ fn target_owner(
 fn probe_input_grab(
     connection: &x11rb::rust_connection::RustConnection,
     root: Window,
-    event: ControlEvent,
+    event: &ControlEvent,
 ) -> Result<(), String> {
     use x11rb::protocol::xproto::{EventMask, GrabMode, GrabStatus};
 
     match event {
-        ControlEvent::Key { .. } => {
+        ControlEvent::Key { .. } | ControlEvent::Text { .. } => {
             let reply = connection
                 .grab_keyboard(
                     false,
@@ -693,7 +711,7 @@ fn unsupported(error: impl std::fmt::Display) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::map_pointer;
+    use super::{map_pointer, text_keysyms};
 
     #[test]
     fn a_frame_point_is_mapped_to_the_display_once() {
@@ -704,5 +722,13 @@ mod tests {
     fn a_point_outside_the_capture_frame_is_refused() {
         assert!(map_pointer(1280, 720, (2560, 1440)).is_err());
         assert!(map_pointer(640, 721, (2560, 1440)).is_err());
+    }
+
+    #[test]
+    fn submitted_text_names_return_tab_and_each_character() {
+        assert_eq!(
+            text_keysyms("a\n\t世"),
+            vec![0x61, 0xff0d, 0xff09, 0x0100_4e16]
+        );
     }
 }

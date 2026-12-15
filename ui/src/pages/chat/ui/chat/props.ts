@@ -214,6 +214,9 @@ export interface ChatViewProps {
   // Opens Settings → Models. A Run that failed on a Model or Provider offers
   // this shortcut beside its reason.
   onOpenModelsSettings?: () => void;
+  // Opens Settings → Approvals from a waiting Approval Card without answering
+  // it, so the Run keeps waiting.
+  onOpenApprovalsSettings?: () => void;
   // In-chat Provider onboarding actions, used when the Chat's Bot has no
   // usable Model yet.
   providerBusy?: boolean;

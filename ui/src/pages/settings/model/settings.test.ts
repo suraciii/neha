@@ -128,6 +128,7 @@ function harness(
       writeInFlightMode: vi.fn(async () => {}),
       readApprovalMode: vi.fn(async () => {}),
       writeApprovalMode: vi.fn(async () => {}),
+      writeReviewModel: vi.fn(async () => {}),
       open: () => route.open,
       section: () => route.section,
     } satisfies SettingsDeps);
@@ -308,6 +309,17 @@ describe("Space Settings requests", () => {
     );
     expect(list).toHaveBeenCalledOnce();
     expect(state.invitations).toEqual([direct]);
+  });
+
+  it("keeps a non-forbidden invitation refusal for messageFor", async () => {
+    const refusal = new ApiError(409, "already_member", "already a member");
+    vi.spyOn(api, "createSpaceInvitation").mockRejectedValue(refusal);
+    vi.spyOn(api, "spaceInvitations").mockResolvedValue([]);
+    const { settings, state } = harness();
+
+    expect(await settings.createInvitation("", undefined, "grace@example.com")).toBeNull();
+
+    expect(state.manageError).toBe(refusal);
   });
 
   it("reuses a direct invitation's request id only for the same recipient", async () => {
@@ -495,6 +507,42 @@ describe("Space Settings requests", () => {
     expect(state.deployment?.ux_mode).toBe("single");
     expect(state.deployment?.passkey_enabled).toBe(true);
     expect(state.deployment?.require_email).toBe(false);
+  });
+
+  it("carries direct invitation capability from the bootstrap onto the Space deployment", async () => {
+    const { settings, state } = harness(account, config, undefined, {
+      ux_mode: "multi",
+      address_mode: "subdomain",
+      deployment_mode: "cluster",
+      root_origin: "https://neha.test",
+      direct_invitations: false,
+    } as SpaceBootstrap & { direct_invitations?: boolean });
+
+    expect(await settings.refreshSpacePolicies()).toBe(true);
+
+    const deployment = state.deployment as
+      | (DeploymentConfig & { direct_invitations?: boolean })
+      | null;
+    expect(deployment?.direct_invitations).toBe(false);
+  });
+
+  it("carries direct invitation capability from the bootstrap onto SingleOrigin config", async () => {
+    const deployment = { ...config, root_origin: location.origin, require_email: true };
+    const { settings, state, spaceBootstrap } = harness(account, deployment, undefined, {
+      ux_mode: "single",
+      address_mode: "single_origin",
+      deployment_mode: "standalone",
+      root_origin: location.origin,
+      direct_invitations: false,
+    } as SpaceBootstrap & { direct_invitations?: boolean });
+
+    expect(await settings.refreshSpacePolicies()).toBe(true);
+
+    expect(spaceBootstrap).toHaveBeenCalledOnce();
+    const resolved = state.deployment as
+      | (DeploymentConfig & { direct_invitations?: boolean })
+      | null;
+    expect(resolved?.direct_invitations).toBe(false);
   });
 });
 

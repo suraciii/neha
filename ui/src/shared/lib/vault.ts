@@ -445,6 +445,36 @@ export function vaultEntrySchema(entry: VaultEntry): VaultSchema | null {
   return entry.schema ?? null;
 }
 
+// One saved field a controlled screen can blind fill: the Space injects only
+// single-line strings and numbers, so a login entry offers the fields of its
+// schema that hold one. The picker names the field; the value never leaves the
+// Space.
+export interface VaultFillField {
+  key: string;
+  title: string;
+}
+
+/** The fields of a login entry a controlled screen can fill. */
+export function vaultFillFields(entry: VaultEntry): VaultFillField[] {
+  if (entry.template !== "login") return [];
+  const schema = vaultEntrySchema(entry);
+  if (!schema) return [];
+  return schema.fields
+    .filter(
+      (field) =>
+        (field.type === "string" && !isMultilineField(field)) ||
+        field.type === "number" ||
+        field.type === "integer",
+    )
+    .map((field) => ({ key: field.key, title: field.title }));
+}
+
+/** The saved login entries that have at least one field a screen can fill. */
+export function vaultFillEntries(entries: readonly VaultEntry[] | undefined): VaultEntry[] {
+  if (!entries || entries.length === 0) return [];
+  return entries.filter((entry) => vaultFillFields(entry).length > 0);
+}
+
 /** One readable field as a row shows it. */
 export interface VaultShownValue {
   key: string;

@@ -72,6 +72,7 @@ export interface SettingsPageProps {
   writeInFlightMode: (mode: InFlightMode) => Promise<void>;
   readApprovalMode: () => Promise<void>;
   writeApprovalMode: (mode: ApprovalMode) => Promise<void>;
+  writeReviewModel: (model: string | null) => Promise<void>;
   onSpaceRenamed?: (name: string) => void;
 }
 
@@ -109,6 +110,7 @@ export default function SettingsPage(props: SettingsPageProps) {
     writeInFlightMode: props.writeInFlightMode,
     readApprovalMode: props.readApprovalMode,
     writeApprovalMode: props.writeApprovalMode,
+    writeReviewModel: props.writeReviewModel,
     onSpaceRenamed: props.onSpaceRenamed,
     open,
     section,
@@ -122,6 +124,9 @@ export default function SettingsPage(props: SettingsPageProps) {
     },
     onInFlightMode: settings.setInFlightMode,
     onApprovalMode: settings.setApprovalMode,
+    onReviewModel: settings.setReviewModel,
+    onRefreshRules: settings.refreshRules,
+    onRemoveRule: settings.removeRule,
     get onClose() {
       return props.onClose;
     },
@@ -359,6 +364,18 @@ export default function SettingsPage(props: SettingsPageProps) {
           },
           get autoReviewAvailable() {
             return props.state.autoReviewAvailable;
+          },
+          get reviewModelConfigured() {
+            return props.state.reviewModelConfigured;
+          },
+          get reviewModelEffective() {
+            return props.state.reviewModelEffective;
+          },
+          get rules() {
+            return props.state.rules;
+          },
+          get rulesStatus() {
+            return props.state.rulesStatus;
           },
           get busy() {
             return props.state.managing;

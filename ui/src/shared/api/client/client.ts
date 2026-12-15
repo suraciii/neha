@@ -54,7 +54,6 @@ export type {
   LinkedIdentityView,
   RegistrationMode,
   SessionView,
-  SpaceInvitationStatus,
 } from "@/generated/host";
 export type { SpaceBootstrap } from "@/generated/space";
 
@@ -108,8 +107,10 @@ export interface ExternalSignInRequest {
 export function deploymentFromSpaceBootstrap(
   bootstrap: SpaceBootstrap,
   currentOrigin: string,
-): DeploymentConfig & { allow_private_endpoints?: boolean } {
+): DeploymentConfig & { allow_private_endpoints?: boolean; direct_invitations?: boolean } {
   const rootOrigin = bootstrap.root_origin || currentOrigin;
+  const directInvitations = (bootstrap as SpaceBootstrap & { direct_invitations?: boolean })
+    .direct_invitations;
   let domain: string;
   try {
     domain = new URL(rootOrigin).hostname;
@@ -134,6 +135,7 @@ export function deploymentFromSpaceBootstrap(
     password_login: true,
     external_providers: [],
     account: null,
+    ...(directInvitations === undefined ? {} : { direct_invitations: directInvitations }),
     ...(bootstrap.allow_private_endpoints === undefined
       ? {}
       : { allow_private_endpoints: bootstrap.allow_private_endpoints }),

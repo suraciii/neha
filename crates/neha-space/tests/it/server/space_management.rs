@@ -124,37 +124,16 @@ impl Fixture {
         reply["run_summary"].clone()
     }
 
-    async fn set_manage(&mut self, manage_bots: bool) {
-        command(
-            &mut self.socket,
-            Id::new(),
-            CommandCall::BotUpdate(neha::surface::BotUpdate {
-                description: None,
-                clear_description: false,
-                picture: None,
-                bot: self.bot,
-                name: None,
-                full_access: None,
-                full_access_consent: None,
-                grants: None,
-                grant_add: None,
-                read_grants: None,
-                read_grant_add: None,
-                read_grant_remove: None,
-                grant_remove: None,
-                model: None,
-                thinking: None,
-                reset_model: false,
-                reset_thinking: false,
-                response_mode: None,
-                manage_bots: Some(manage_bots),
+    /// Creates another Bot the owner owns, so a test can move the Primary slot
+    /// away from this Fixture's Bot or onto a fresh Bot.
+    async fn add_owned_bot(&mut self) -> Id {
+        let (bot, _chat, _computer) = hosted_bot(&mut self.socket).await;
+        bot
+    }
 
-                instructions: None,
-                clear_instructions: false,
-                computer: None,
-            }),
-        )
-        .await;
+    /// Points the owner's Primary Bot at `bot`, which carries Space management.
+    async fn set_primary(&mut self, bot: Id) {
+        command(&mut self.socket, Id::new(), user_primary_bot_set(bot)).await;
     }
 
     async fn reprovide(&mut self, script: Vec<ScriptedReply>) {
@@ -409,13 +388,191 @@ async fn the_owner_gets_the_management_offer_and_reads_metadata_without_approval
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_bot_with_management_off_gets_no_tools_and_a_forged_call_is_refused() {
+async fn switching_the_primary_bot_moves_the_management_offer_and_authority() {
+    let mut fixture = Fixture::new(vec![
+        tool(SPACE_LIST_BOTS, json!({})),
+        text("old read"),
+        tool(SPACE_LIST_BOTS, json!({})),
+        text("new read"),
+        tool(SPACE_CREATE_BOT, json!({"name": "Not offered"})),
+        text("done"),
+    ])
+    .await;
+    let old = fixture.bot;
+    let (next, next_chat, _computer) = hosted_bot(&mut fixture.socket).await;
+
+    // The old Primary Bot is offered the management tools and may read.
+    let start = fixture.recorded.lock().unwrap().len();
+    let run = run_of(&submit(&mut fixture.socket, fixture.chat, "list", None).await);
+    assert_eq!(
+        wait_run(&mut fixture.socket, run).await["status"],
+        "succeeded"
+    );
+    let offer = fixture.recorded.lock().unwrap()[start].clone();
+    assert!(
+        requested_tool_names(&offer)
+            .iter()
+            .any(|name| name.as_str() == SPACE_LIST_BOTS)
+    );
+    assert!(
+        offer["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("Space management:")
+    );
+
+    // Switching the Primary slot moves the offer and the authority at once.
+    fixture.set_primary(next).await;
+    let start = fixture.recorded.lock().unwrap().len();
+    let run = run_of(&submit(&mut fixture.socket, next_chat, "list", None).await);
+    assert_eq!(
+        wait_run(&mut fixture.socket, run).await["status"],
+        "succeeded"
+    );
+    let offer = fixture.recorded.lock().unwrap()[start].clone();
+    assert!(
+        requested_tool_names(&offer)
+            .iter()
+            .any(|name| name.as_str() == SPACE_LIST_BOTS)
+    );
+    assert!(
+        offer["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("Space management:")
+    );
+    let listed: Value = serde_json::from_str(&action_output(
+        &fixture.events().await,
+        run,
+        SPACE_LIST_BOTS,
+    ))
+    .unwrap();
+    let rows = listed["bots"].as_array().unwrap();
+    let old_row = rows.iter().find(|row| row["id"] == json!(old)).unwrap();
+    let new_row = rows.iter().find(|row| row["id"] == json!(next)).unwrap();
+    assert_eq!(old_row["is_primary"], json!(false));
+    assert_eq!(new_row["is_primary"], json!(true));
+    assert_eq!(
+        old_row["manage_bots"],
+        json!(true),
+        "the compatibility field stays on the old Bot without granting authority"
+    );
+    assert!(new_row.get("manage_bots").is_some());
+
+    // The old Primary Bot lost the tools, and a forged call is refused.
+    let start = fixture.recorded.lock().unwrap().len();
+    let run = run_of(&submit(&mut fixture.socket, fixture.chat, "make one", None).await);
+    assert_eq!(
+        wait_run(&mut fixture.socket, run).await["status"],
+        "succeeded"
+    );
+    let offer = fixture.recorded.lock().unwrap()[start].clone();
+    assert!(
+        !requested_tool_names(&offer)
+            .iter()
+            .any(|name| name.starts_with("space_"))
+    );
+    assert!(
+        !offer["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("Space management:")
+    );
+    let events = fixture.events().await;
+    assert!(action_output(&events, run, SPACE_CREATE_BOT).contains("not offered"));
+    assert!(
+        !events
+            .iter()
+            .any(|event| event.kind == EventKind::ApprovalRequested)
+    );
+    assert_eq!(fixture.bot_count().await, 2);
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn switching_the_primary_bot_waits_for_an_in_flight_management_write() {
+    let mut fixture = Fixture::new(vec![
+        tool(SPACE_CREATE_BOARD, json!({"name": "Launch"})),
+        text("done"),
+    ])
+    .await;
+    let next = fixture.add_owned_bot().await;
+    let (reached, release) =
+        neha_space::test_support::management::pause_after_steps_for_test(fixture.bot);
+    let run = run_of(&submit(&mut fixture.socket, fixture.chat, "make a board", None).await);
+    reached.notified().await;
+
+    // The write is in flight with the management lock held. A switch queued
+    // now must wait for it instead of changing the authority under it.
+    let mut switching = Box::pin(command(
+        &mut fixture.socket,
+        Id::new(),
+        user_primary_bot_set(next),
+    ));
+    let waited = tokio::time::timeout(std::time::Duration::from_millis(300), &mut switching).await;
+    assert!(
+        waited.is_err(),
+        "the Primary switch waits for the in-flight management write"
+    );
+    let recorded = fixture
+        .running
+        .test_fields()
+        .store
+        .events_from(Seq::ZERO, 100_000)
+        .await
+        .unwrap()
+        .events;
+    assert!(
+        recorded.iter().all(|event| {
+            event.kind != EventKind::UserPrimaryBotSet || event.data["bot"] != json!(next)
+        }),
+        "the switch is not recorded while the management write holds the lock"
+    );
+
+    release.notify_one();
+    switching.await;
+    assert_eq!(
+        wait_run(&mut fixture.socket, run).await["status"],
+        "succeeded"
+    );
+    let events = fixture.events().await;
+    let created = events
+        .iter()
+        .position(|event| event.kind == EventKind::BoardCreated)
+        .expect("the write created its Board");
+    let switched = events
+        .iter()
+        .position(|event| {
+            event.kind == EventKind::UserPrimaryBotSet && event.data["bot"] == json!(next)
+        })
+        .expect("the switch recorded");
+    assert!(
+        created < switched,
+        "the management write lands before the switch that waited for it"
+    );
+    let bots = command(&mut fixture.socket, Id::new(), CommandCall::BotList).await;
+    let row = bots
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|bot| bot["id"] == json!(next))
+        .unwrap();
+    assert_eq!(row["primary"], json!(true));
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_non_primary_bot_gets_no_tools_and_a_forged_call_is_refused() {
     let mut fixture = Fixture::new(vec![
         tool(SPACE_CREATE_BOT, json!({"name":"Not offered"})),
         text("done"),
     ])
     .await;
-    fixture.set_manage(false).await;
+    // Another Bot the same User owns holds the Primary slot, so the Bot this
+    // Chat runs is not the one that manages the Space.
+    let primary = fixture.add_owned_bot().await;
+    fixture.set_primary(primary).await;
+    let before = fixture.bot_count().await;
     let run = run_of(&submit(&mut fixture.socket, fixture.chat, "make one", None).await);
     assert_eq!(
         wait_run(&mut fixture.socket, run).await["status"],
@@ -440,7 +597,7 @@ async fn a_bot_with_management_off_gets_no_tools_and_a_forged_call_is_refused() 
             .iter()
             .any(|event| event.kind == EventKind::ApprovalRequested)
     );
-    assert_eq!(fixture.bot_count().await, 1);
+    assert_eq!(fixture.bot_count().await, before);
     fixture.shutdown().await;
 }
 
@@ -484,7 +641,7 @@ async fn a_shared_member_never_gets_the_owners_management_tools() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn allowing_create_writes_the_bot_and_chat_once_with_management_off() {
+async fn allowing_create_writes_the_bot_and_chat_once_without_making_it_primary() {
     let mut fixture = Fixture::new(vec![
         tool(SPACE_CREATE_BOT, json!({"name":"Researcher"})),
         text("done"),
@@ -535,6 +692,7 @@ async fn allowing_create_writes_the_bot_and_chat_once_with_management_off() {
         .find(|bot| bot["name"] == "Researcher")
         .unwrap();
     assert_eq!(created["manage_bots"], false);
+    assert_eq!(created["primary"], false);
     let summary = fixture.reply_summary(run).await;
     assert_eq!(
         summary["created_bots"],
@@ -645,22 +803,24 @@ async fn revoking_management_refuses_a_waiting_write() {
     .await;
     let run = run_of(&submit(&mut fixture.socket, fixture.chat, "make one", None).await);
     let approval = approval_for_run(&mut fixture.socket, run).await;
-    // The owner takes the capability away while the card waits.
-    fixture.set_manage(false).await;
+    // The owner moves the Primary slot to another Bot while the card waits.
+    let other = fixture.add_owned_bot().await;
+    let bots = fixture.bot_count().await;
+    fixture.set_primary(other).await;
     let id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
     decide_approval(&mut fixture.socket, id, true, false).await;
 
     // The Model sees a failed action; no management event is written.
     let finished = wait_run(&mut fixture.socket, run).await;
     assert_ne!(finished["status"], "failed", "the Run itself still ends");
-    assert_eq!(fixture.bot_count().await, 1);
+    assert_eq!(fixture.bot_count().await, bots);
     let events = fixture.events().await;
     assert_eq!(
         events
             .iter()
             .filter(|event| event.kind == EventKind::BotCreated)
             .count(),
-        1
+        bots
     );
     let action = events
         .iter()
@@ -940,34 +1100,11 @@ async fn a_local_run_also_waits_for_management_approval() {
         ],
     )
     .await;
+    // The local Bot is the acting User's Primary Bot, so it manages the Space.
     command(
         &mut local.socket,
         Id::new(),
-        CommandCall::BotUpdate(neha::surface::BotUpdate {
-            description: None,
-            clear_description: false,
-            picture: None,
-            bot: local.bot,
-            name: None,
-            full_access: None,
-            full_access_consent: None,
-            grants: None,
-            grant_add: None,
-            read_grants: None,
-            read_grant_add: None,
-            read_grant_remove: None,
-            grant_remove: None,
-            model: None,
-            thinking: None,
-            reset_model: false,
-            reset_thinking: false,
-            response_mode: None,
-            manage_bots: Some(true),
-
-            instructions: None,
-            clear_instructions: false,
-            computer: None,
-        }),
+        user_primary_bot_set(local.bot),
     )
     .await;
     command(
@@ -1439,7 +1576,6 @@ async fn granting_a_role_or_adding_a_human_still_asks() {
 #[tokio::test(flavor = "multi_thread")]
 async fn never_ask_keeps_a_group_space_management_write() {
     let mut fixture = Fixture::new(vec![]).await;
-    fixture.set_manage(true).await;
     let group: Id = serde_json::from_value(
         command(
             &mut fixture.socket,
@@ -1524,7 +1660,6 @@ async fn never_ask_keeps_a_group_space_management_write() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_group_raises_the_routine_create_bot_card() {
     let mut fixture = Fixture::new(vec![]).await;
-    fixture.set_manage(true).await;
     let group: Id = serde_json::from_value(
         command(
             &mut fixture.socket,
@@ -2489,7 +2624,6 @@ async fn a_non_owned_assignee_keeps_auto_and_minimal_review_human() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_invalid_board_description_commits_no_grant() {
     let mut fixture = Fixture::new(vec![]).await;
-    fixture.set_manage(true).await;
     let created = command(
         &mut fixture.socket,
         Id::new(),
@@ -2554,7 +2688,6 @@ async fn an_invalid_board_description_commits_no_grant() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_revoked_page_is_missing_from_space_context_and_the_pull_library() {
     let mut fixture = Fixture::new(vec![]).await;
-    fixture.set_manage(true).await;
     let owner = {
         let state = fixture.running.test_fields().state.read().unwrap();
         state.bots[&fixture.bot].owner
@@ -2710,7 +2843,6 @@ async fn a_revoked_page_is_missing_from_space_context_and_the_pull_library() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_primary_bot_reads_one_task_thread_and_refuses_an_unknown_page() {
     let mut fixture = Fixture::new(vec![]).await;
-    fixture.set_manage(true).await;
     let created = command(
         &mut fixture.socket,
         Id::new(),
@@ -3377,8 +3509,8 @@ async fn a_group_with_people_always_asks_and_a_rule_cannot_cover_it() {
     fixture.shutdown().await;
 }
 
-/// A `BotUpdate` that only touches management capability or the description.
-fn bot_update_call(bot: Id, manage_bots: Option<bool>, description: Option<&str>) -> CommandCall {
+/// A `BotUpdate` that only touches the description.
+fn bot_update_call(bot: Id, description: Option<&str>) -> CommandCall {
     CommandCall::BotUpdate(neha::surface::BotUpdate {
         description: description.map(str::to_owned),
         clear_description: false,
@@ -3398,15 +3530,15 @@ fn bot_update_call(bot: Id, manage_bots: Option<bool>, description: Option<&str>
         reset_model: false,
         reset_thinking: false,
         response_mode: None,
-        manage_bots,
+        manage_bots: None,
         instructions: None,
         clear_instructions: false,
         computer: None,
     })
 }
 
-/// Signs in a second member, enables management on the Bot she owns, and
-/// returns her account, socket, and the Chat her Runs start from.
+/// Signs in a second member and returns her account, socket, and the Chat her
+/// Runs start from. Her first Bot is her Primary Bot, so it manages her Space.
 async fn managing_member(fixture: &Fixture, name: &str) -> (Id, Socket, Id) {
     let session = join(&fixture.running, "", name, "correct horse battery").await;
     let account: Id = serde_json::from_value(session["account"]["id"].clone()).unwrap();
@@ -3419,14 +3551,7 @@ async fn managing_member(fixture: &Fixture, name: &str) -> (Id, Socket, Id) {
         .iter()
         .find(|bot| bot["primary"] == json!(true))
         .expect("a member gets a primary Bot");
-    let bot: Id = serde_json::from_value(primary["id"].clone()).unwrap();
     let chat: Id = serde_json::from_value(primary["viewer_chat"].clone()).unwrap();
-    command(
-        &mut socket,
-        Id::new(),
-        bot_update_call(bot, Some(true), None),
-    )
-    .await;
     (account, socket, chat)
 }
 
@@ -3509,7 +3634,7 @@ async fn list_boards_hides_an_unusable_claimants_description() {
     command(
         &mut fixture.socket,
         Id::new(),
-        bot_update_call(fixture.bot, None, Some("Owns release checks")),
+        bot_update_call(fixture.bot, Some("Owns release checks")),
     )
     .await;
     let (eve, mut eve_socket, eve_chat) = managing_member(&fixture, "Eve").await;

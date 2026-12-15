@@ -2039,6 +2039,9 @@ async fn local_app_actions_require_the_computer_owner_at_approval_and_dispatch()
             local_viewing: false,
             local_control: false,
             apps: true,
+            supports_text_input: false,
+            supports_horizontal_wheel: false,
+            os: None,
             permissions: vec![neha_computer::channel::PlatformPermission {
                 kind: "atspi".into(),
                 state: "granted".into(),

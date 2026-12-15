@@ -55,7 +55,6 @@ function renderPanel(options: PanelOptions = {}) {
       onInstructions={async () => true}
       onPicture={async () => true}
       onPrimaryBot={async () => true}
-      onManageBots={async () => true}
       onAccess={() => {}}
       onResponseMode={async () => true}
       onManagePlugins={() => {}}

@@ -1951,7 +1951,8 @@ fn affects_event_matches_every_event_kind_exhaustively_and_non_wakeup_plans_skip
             | EventKind::ScreenControl
             | EventKind::NotificationMuted
             | EventKind::UserInFlightMode
-            | EventKind::UserPrimaryBotSet => (false, false),
+            | EventKind::UserPrimaryBotSet
+            | EventKind::SpaceReviewModel => (false, false),
         };
         assert_eq!(
             crate::state::wakeup::event_affects_wakeup(kind),

@@ -215,17 +215,15 @@ struct QuartzState {
 }
 
 impl QuartzState {
-    fn update(&mut self, event: ControlEvent) {
-        if let ControlEvent::Key {
-            keysym: sym @ 0xffe1..=0xffec,
-            pressed,
-        } = event
+    fn update(&mut self, event: &ControlEvent) {
+        if let ControlEvent::Key { keysym, pressed } = event
+            && (0xffe1..=0xffec).contains(keysym)
         {
-            let bit = 1 << (sym - 0xffe1);
-            if pressed {
-                self.modifiers |= bit
+            let bit: u16 = 1 << (*keysym - 0xffe1);
+            if *pressed {
+                self.modifiers |= bit;
             } else {
-                self.modifiers &= !bit
+                self.modifiers &= !bit;
             }
         }
     }
@@ -256,11 +254,11 @@ pub(in crate::screen_backend) fn inject(event: ControlEvent) -> Result<(), Strin
     let mut locked = STATE.lock().map_err(|_| UNAVAILABLE)?;
     let (current, receivers) = &mut *locked;
     let mut next = *current;
-    next.update(event);
-    let prepared = prepare(event, next, receivers.drag_button());
+    next.update(&event);
+    let prepared = prepare(&event, next, receivers.drag_button());
     let ready = prepared.as_ref().map_err(String::as_str);
     let release = matches!(
-        event,
+        &event,
         ControlEvent::Key { pressed: false, .. } | ControlEvent::Button { pressed: false, .. }
     );
     let result = receivers.deliver(
@@ -288,7 +286,7 @@ pub(in crate::screen_backend) fn inject(event: ControlEvent) -> Result<(), Strin
 }
 
 struct Prepared {
-    event: CGEvent,
+    events: Vec<CGEvent>,
     display: DisplayMap,
     point: Option<CGPoint>,
     warp: bool,
@@ -310,13 +308,72 @@ impl Prepared {
         {
             CGDisplay::warp_mouse_cursor_position(point).map_err(|_| UNAVAILABLE)?;
         }
-        self.event.post_to_pid(recipient.pid);
+        for event in &self.events {
+            event.post_to_pid(recipient.pid);
+        }
         Ok(())
     }
 }
 
+/// The most UTF-16 code units one keyboard event carries.
+///
+/// `CGEventKeyboardSetUnicodeString` is documented for short strings; twenty
+/// units per event keeps a long submission reliable.
+const TEXT_EVENT_UNITS: usize = 20;
+
+/// Builds the keyboard events that type one submitted text.
+///
+/// A run of ordinary characters travels as one keyboard event with keycode 0
+/// and the UTF-16 units attached, at most [`TEXT_EVENT_UNITS`] per event, and a
+/// matching key-up event without a string. A surrogate pair is never split
+/// across events even though it is two units. Newline and tab become real
+/// Return and Tab key downs and ups so forms submit and lines break as they do
+/// from a keyboard.
+fn text_events(source: &CGEventSource, text: &str) -> Result<Vec<CGEvent>, String> {
+    let mut events = Vec::new();
+    let mut units: Vec<u16> = Vec::with_capacity(TEXT_EVENT_UNITS);
+    let flush = |units: &mut Vec<u16>, events: &mut Vec<CGEvent>| -> Result<(), String> {
+        if units.is_empty() {
+            return Ok(());
+        }
+        let down =
+            CGEvent::new_keyboard_event(source.clone(), 0, true).map_err(|()| UNAVAILABLE)?;
+        down.set_string_from_utf16_unchecked(units);
+        let up = CGEvent::new_keyboard_event(source.clone(), 0, false).map_err(|()| UNAVAILABLE)?;
+        events.push(down);
+        events.push(up);
+        units.clear();
+        Ok(())
+    };
+    for character in text.chars() {
+        match character {
+            '\n' | '\t' => {
+                flush(&mut units, &mut events)?;
+                let symbol = if character == '\n' { 0xff0d } else { 0xff09 };
+                let (code, _) = keys::key(symbol)?;
+                for down in [true, false] {
+                    events.push(
+                        CGEvent::new_keyboard_event(source.clone(), code, down)
+                            .map_err(|()| UNAVAILABLE)?,
+                    );
+                }
+            }
+            _ => {
+                let mut encoded = [0u16; 2];
+                let encoded = character.encode_utf16(&mut encoded);
+                if units.len() + encoded.len() > TEXT_EVENT_UNITS {
+                    flush(&mut units, &mut events)?;
+                }
+                units.extend_from_slice(encoded);
+            }
+        }
+    }
+    flush(&mut units, &mut events)?;
+    Ok(events)
+}
+
 fn prepare(
-    input: ControlEvent,
+    input: &ControlEvent,
     state: QuartzState,
     drag_button: Option<u8>,
 ) -> Result<Prepared, String> {
@@ -333,20 +390,20 @@ fn prepare(
             .map(|e| e.location())
             .map_err(|()| UNAVAILABLE)
     };
-    let (event, point, warp) = match input {
+    let (events, point, warp) = match input {
         ControlEvent::Key { keysym, pressed } => {
-            let (code, ch) = keys::key(keysym)?;
+            let (code, ch) = keys::key(*keysym)?;
             let key =
-                CGEvent::new_keyboard_event(source, code, pressed).map_err(|()| UNAVAILABLE)?;
-            if (0xffe1..=0xffec).contains(&keysym) {
+                CGEvent::new_keyboard_event(source, code, *pressed).map_err(|()| UNAVAILABLE)?;
+            if (0xffe1..=0xffec).contains(keysym) {
                 key.set_type(CGEventType::FlagsChanged);
             } else if let Some(ch) = ch {
                 key.set_string_from_utf16_unchecked(ch.encode_utf16(&mut [0; 2]));
             }
-            (key, None, false)
+            (vec![key], None, false)
         }
         ControlEvent::Pointer { x, y } => {
-            let point = display.point(x, y)?;
+            let point = display.point(*x, *y)?;
             let (kind, button) = match drag_button {
                 Some(1) => (CGEventType::LeftMouseDragged, CGMouseButton::Left),
                 Some(2) => (CGEventType::OtherMouseDragged, CGMouseButton::Center),
@@ -355,40 +412,47 @@ fn prepare(
             };
             let motion =
                 CGEvent::new_mouse_event(source, kind, point, button).map_err(|()| UNAVAILABLE)?;
-            (motion, Some(point), true)
+            (vec![motion], Some(point), true)
         }
         ControlEvent::Button { button, pressed } => {
             use CGEventType::*;
-            let (button, down, up) = match button {
+            let (button, down, up) = match *button {
                 1 => (CGMouseButton::Left, LeftMouseDown, LeftMouseUp),
                 2 => (CGMouseButton::Center, OtherMouseDown, OtherMouseUp),
                 3 => (CGMouseButton::Right, RightMouseDown, RightMouseUp),
-                other => return Err(format!("unsupported mouse button {other}")),
+                other => return Err(format!("unsupported: mouse button {other}")),
             };
             let point = cursor()?;
             let click =
-                CGEvent::new_mouse_event(source, if pressed { down } else { up }, point, button)
+                CGEvent::new_mouse_event(source, if *pressed { down } else { up }, point, button)
                     .map_err(|()| UNAVAILABLE)?;
             click.set_integer_value_field(EventField::MOUSE_EVENT_CLICK_STATE, 1);
-            (click, Some(point), false)
+            (vec![click], Some(point), false)
         }
-        ControlEvent::Wheel { delta } => {
+        ControlEvent::Wheel { delta, dx } => {
             let scroll = CGEvent::new_scroll_event(
                 source,
                 ScrollEventUnit::LINE,
-                1,
-                -delta.clamp(-10, 10),
-                0,
+                2,
+                -(*delta).clamp(-10, 10),
+                -(*dx).clamp(-10, 10),
                 0,
             )
             .map_err(|()| UNAVAILABLE)?;
             let point = scroll.location();
-            (scroll, Some(point), false)
+            (vec![scroll], Some(point), false)
+        }
+        ControlEvent::Text { text } => {
+            let events = text_events(&source, text)?;
+            (events, None, false)
         }
     };
-    event.set_flags(state.flags());
+    let flags = state.flags();
+    for event in &events {
+        event.set_flags(flags);
+    }
     Ok(Prepared {
-        event,
+        events,
         display,
         point,
         warp,

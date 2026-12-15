@@ -9,7 +9,7 @@
 
 ## How to get to it (user POV)
 
-- **Workspace navigation** beside the account opens **Boards**, **All Tasks**, **Automations**, or **Plugins**. A Group or active Board can also be opened directly from its roster row.
+- **Space navigation** beside the account opens **Boards**, **All Tasks**, **Automations**, or **Plugins**. A Group or active Board can also be opened directly from its roster row.
 - Group rows open the Group conversation; Thread roots promote to Tasks shown on the Group's attached Board (`ui/src/pages/boards/ui/BoardsPage.tsx`).
 - CLI entry points:
   - `neha chat send --group <id> [--bot <name> | --all-bots] [--reply-to <msg>] "<text>"`

@@ -266,6 +266,7 @@ pub(crate) fn of(kind: EventKind) -> Kind {
         | EventKind::UserTransferred
         | EventKind::SpaceUpdated
         | EventKind::SpaceQuotasUpdated
+        | EventKind::SpaceReviewModel
         | EventKind::BotAccessChanged
         | EventKind::BotDeleted
         | EventKind::PluginRemoved => Kind::Everyone,

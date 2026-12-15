@@ -37,8 +37,8 @@ pub(crate) use neha_mcp::redact::{distinct_forms, percent_encoded, redaction_spa
 
 use neha::id::Id;
 use neha::vault::{
-    VaultBots, VaultKind, VaultSchema, VaultTemplate, VaultVariable, decode_secret_values,
-    entry_variables,
+    VaultBots, VaultFieldFormat, VaultFieldType, VaultKind, VaultSchema, VaultTemplate,
+    VaultVariable, decode_secret_values, entry_variables,
 };
 use serde_json::{Value, json};
 
@@ -511,10 +511,35 @@ pub(super) async fn read_selected_vault_value_bounded(
     owner: Id,
     bot: Id,
     run: Option<Id>,
-    mut selected: VaultValueRef,
+    selected: VaultValueRef,
     values: &mut HashMap<Id, StoredVaultValue>,
     attempts: usize,
 ) -> Result<VaultRead, String> {
+    read_vault_value_bounded(store, secrets, selected, values, attempts, |entry| {
+        current_vault_value(state, owner, bot, run, entry)
+            .map_err(|_| "the Space state is locked".to_owned())
+    })
+    .await
+}
+
+/// Opens the value one selection names while `current` keeps the projection
+/// check right.
+///
+/// Every attempt opens the projected row, then reads the entry's projection
+/// through `current`. A removed entry is unavailable, a stable missing or
+/// corrupt row is unreadable, and a changed generation refreshes only this
+/// entry before the bounded retry expires.
+async fn read_vault_value_bounded<F>(
+    store: &Store,
+    secrets: &Secrets,
+    mut selected: VaultValueRef,
+    values: &mut HashMap<Id, StoredVaultValue>,
+    attempts: usize,
+    current: F,
+) -> Result<VaultRead, String>
+where
+    F: Fn(Id) -> Result<Option<VaultValueRef>, String>,
+{
     // The last generation an attempt actually tried, not the one the
     // projection names after a final replacement: the old value is what the
     // Computer may already hold, and the caller must be able to keep failing
@@ -529,9 +554,7 @@ pub(super) async fn read_selected_vault_value_bounded(
             selected.sealed,
             values,
         );
-        let Some(current) = current_vault_value(state, owner, bot, run, selected.entry)
-            .map_err(|_| "the Space state is locked".to_owned())?
-        else {
+        let Some(current) = current(selected.entry)? else {
             return Ok(VaultRead::Unavailable);
         };
         if current.owner != selected.owner || current.sealed != selected.sealed {
@@ -735,6 +758,269 @@ pub(crate) async fn resolve_secret_field(
     })
 }
 
+/// One Vault field resolved for the authenticated owner's screen fill.
+///
+/// The plaintext value lives only long enough to reach the Computer's input
+/// channel and is redacted in [`std::fmt::Debug`].
+pub(crate) struct ResolvedVaultField {
+    /// The Vault entry the value came from.
+    pub(crate) entry: Id,
+    /// The resolved field key.
+    pub(crate) field: String,
+    /// The value to type into the screen.
+    pub(crate) value: String,
+}
+
+impl std::fmt::Debug for ResolvedVaultField {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ResolvedVaultField")
+            .field("entry", &self.entry)
+            .field("field", &self.field)
+            .field("value", &REDACTED)
+            .finish()
+    }
+}
+
+/// Where one requested Vault field's value comes from.
+enum FillableField {
+    /// A sealed field, resolved by unsealing the entry.
+    Secret(String),
+    /// A public field, resolved from the entry's `values` projection.
+    Public {
+        key: String,
+        field_type: VaultFieldType,
+    },
+}
+
+impl FillableField {
+    fn key(&self) -> &str {
+        match self {
+            Self::Secret(key) | Self::Public { key, .. } => key,
+        }
+    }
+}
+
+/// Resolves which field key one screen fill may type and where its value
+/// lives.
+///
+/// Only a single-line string, integer, or number field may be typed into a
+/// screen. A schema-less entry is its one sealed `value`; a multiline field
+/// (the file secret) and a boolean are refused.
+fn fillable_field(
+    entry_name: &str,
+    schema: Option<&VaultSchema>,
+    field: &str,
+) -> Result<FillableField, String> {
+    let Some(schema) = schema else {
+        if field == "value" {
+            return Ok(FillableField::Secret("value".to_owned()));
+        }
+        return Err(format!(
+            "the Vault entry \"{entry_name}\" has no field \"{field}\""
+        ));
+    };
+    let Some(spec) = schema.field(field) else {
+        return Err(format!(
+            "the Vault entry \"{entry_name}\" has no field \"{field}\""
+        ));
+    };
+    // A multiline secret is the file field: the Computer writes it to a file
+    // instead of typing it, and a screen fill has no file input.
+    if spec.format == Some(VaultFieldFormat::Multiline) || spec.is_file() {
+        return Err(format!(
+            "the multiline Vault field \"{field}\" on \"{entry_name}\" cannot be typed into a screen"
+        ));
+    }
+    if spec.field_type == VaultFieldType::Boolean {
+        return Err(format!(
+            "the Vault field \"{field}\" on \"{entry_name}\" is not a text or number field"
+        ));
+    }
+    if spec.secret {
+        Ok(FillableField::Secret(field.to_owned()))
+    } else {
+        Ok(FillableField::Public {
+            key: field.to_owned(),
+            field_type: spec.field_type,
+        })
+    }
+}
+
+/// Returns the text a public Vault field contributes to a screen fill.
+///
+/// The value is read from the entry's public projection, never from the
+/// sealed bytes, and only its declared string, integer, or number type is
+/// accepted.
+fn public_field_text(
+    entry_name: &str,
+    key: &str,
+    field_type: VaultFieldType,
+    value: &Value,
+) -> Result<String, String> {
+    let text = match (field_type, value) {
+        (VaultFieldType::String, Value::String(text)) => text.clone(),
+        (VaultFieldType::Integer | VaultFieldType::Number, Value::Number(number)) => {
+            number.to_string()
+        }
+        _ => {
+            return Err(format!(
+                "the Vault field \"{key}\" on \"{entry_name}\" is not a text or number field"
+            ));
+        }
+    };
+    check_fill_text(entry_name, key, text)
+}
+
+/// Checks one resolved value may be typed into a screen as one text event.
+///
+/// The value is one non-empty single line within the typing bound: a control
+/// character would be refused at the text input boundary, and a value over
+/// the bound cannot be sent as one event.
+fn check_fill_text(entry_name: &str, field: &str, value: String) -> Result<String, String> {
+    if value.is_empty() {
+        return Err(format!(
+            "the Vault entry \"{entry_name}\" has no value for field \"{field}\""
+        ));
+    }
+    if value.chars().any(char::is_control) {
+        return Err(format!(
+            "the Vault field \"{field}\" on \"{entry_name}\" is not a single-line value"
+        ));
+    }
+    if value.chars().count() > neha_loop::tools::MAX_TYPE_CHARS {
+        return Err(format!(
+            "the Vault field \"{field}\" on \"{entry_name}\" is too long to type into a screen"
+        ));
+    }
+    Ok(value)
+}
+
+/// The current projection of one owner's persistent entry, for a fill read.
+fn current_owner_vault_value(
+    state: crate::state::StateRef<'_>,
+    owner: Id,
+    entry_name: &str,
+    entry: Id,
+) -> Result<Option<VaultValueRef>, String> {
+    let state = state
+        .read()
+        .map_err(|_| "the Space state is locked".to_owned())?;
+    Ok(state
+        .vault_entry(entry)
+        .filter(|view| {
+            view.owner == owner && view.name == entry_name && view.ephemeral_run.is_none()
+        })
+        .map(|view| VaultValueRef {
+            entry: view.entry,
+            owner: view.owner,
+            sealed: view.sealed,
+            strict: None,
+        }))
+}
+
+/// Resolves one field of the owner's own Vault entry for a screen fill.
+///
+/// Only the signed-in owner's persistent entry named `entry_name` is
+/// considered, so no Bot permission is required and a one-off entry never
+/// serves a view. A public field resolves from the entry's `values` projection
+/// without opening its sealed bytes; a secret field is unsealed in memory,
+/// retrying a bounded number of generations when a replacement lands during
+/// the read. Every failure is value-free: it names the entry or field, never
+/// a value or ciphertext.
+pub(crate) async fn resolve_owner_vault_field(
+    store: &Store,
+    state: crate::state::StateRef<'_>,
+    secrets: &Secrets,
+    owner: Id,
+    entry_name: &str,
+    field: &str,
+) -> Result<ResolvedVaultField, String> {
+    let (view, field) = {
+        let guard = state
+            .read()
+            .map_err(|_| "the Space state is locked".to_owned())?;
+        let Some(view) = guard
+            .vault_entries_of(owner)
+            .into_iter()
+            .rev()
+            .find(|entry| entry.name == entry_name && entry.ephemeral_run.is_none())
+        else {
+            return Err(format!(
+                "no Vault entry named \"{entry_name}\" is available to you"
+            ));
+        };
+        let schema = view.entry_schema();
+        let field = fillable_field(entry_name, schema.as_ref(), field)?;
+        (view.clone(), field)
+    };
+    let field_key = field.key().to_owned();
+    let value = match field {
+        FillableField::Public { key, field_type } => {
+            let Some(value) = view.values.as_ref().and_then(|values| values.get(&key)) else {
+                return Err(format!(
+                    "the Vault entry \"{entry_name}\" has no value for field \"{key}\""
+                ));
+            };
+            public_field_text(entry_name, &key, field_type, value)?
+        }
+        FillableField::Secret(key) => {
+            let schema = view.entry_schema();
+            let selected = VaultValueRef {
+                entry: view.entry,
+                owner: view.owner,
+                sealed: view.sealed,
+                strict: None,
+            };
+            let mut values = store
+                .vault_values_for(&[selected.entry])
+                .await
+                .map_err(|_| {
+                    format!("the Vault entry \"{entry_name}\" cannot be read right now")
+                })?;
+            let plaintext = read_vault_value_bounded(
+                store,
+                secrets,
+                selected,
+                &mut values,
+                VAULT_DELIVERY_ATTEMPTS,
+                |entry| current_owner_vault_value(state, owner, entry_name, entry),
+            )
+            .await
+            .map_err(|_| format!("the Vault entry \"{entry_name}\" cannot be read right now"))?;
+            let plaintext = match plaintext {
+                VaultRead::Value(plaintext) => plaintext,
+                VaultRead::Unavailable => {
+                    return Err(format!(
+                        "no Vault entry named \"{entry_name}\" is available to you"
+                    ));
+                }
+                VaultRead::Unreadable(_) => {
+                    return Err(format!(
+                        "the Vault entry \"{entry_name}\" needs attention and cannot be typed"
+                    ));
+                }
+            };
+            let Some(mut decoded) = decode_secret_values(schema.as_ref(), &plaintext) else {
+                return Err(format!(
+                    "the Vault entry \"{entry_name}\" needs attention and cannot be typed"
+                ));
+            };
+            let Some(value) = decoded.remove(&key) else {
+                return Err(format!(
+                    "the Vault entry \"{entry_name}\" has no value for field \"{key}\""
+                ));
+            };
+            check_fill_text(entry_name, &key, value)?
+        }
+    };
+    Ok(ResolvedVaultField {
+        entry: view.entry,
+        field: field_key,
+        value,
+    })
+}
+
 /// Reads the Vault entries one Bot may use for one User into its actions' env.
 ///
 /// Only entries of kind `secret` have an exit in this build: a single-line
@@ -896,4 +1182,244 @@ fn vault_secret_entries(
             )
         })
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use neha::record::{Author, EventDraft, EventKind};
+    use neha::vault::{VaultFieldSpec, VaultTemplate};
+    use serde_json::json;
+
+    use super::*;
+    use crate::commands::fixtures::{TestSpace, account};
+    use crate::store::VaultValueWrite;
+
+    /// Opens a test Space with one signed-in owner.
+    async fn owner_space() -> (TestSpace, Id) {
+        let space = TestSpace::open().await;
+        let owner = account(true);
+        space
+            .record(
+                Id::new(),
+                "owner-vault-fill",
+                vec![EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(owner.id),
+                    json!({"display_name": "Ada", "is_admin": true}),
+                )],
+                json!({}),
+            )
+            .await;
+        (space, owner.id)
+    }
+
+    /// Records one owner's Vault entry with the exact sealed plaintext given.
+    #[allow(clippy::too_many_arguments)]
+    async fn recorded_entry(
+        space: &TestSpace,
+        owner: Id,
+        name: &str,
+        template: Option<VaultTemplate>,
+        schema: Option<&VaultSchema>,
+        values: Option<Value>,
+        plaintext: &str,
+    ) -> Id {
+        let entry = Id::new();
+        let sealed = Id::new();
+        let structured = template.is_some() || schema.is_some();
+        let ciphertext = space
+            .plane
+            .secrets
+            .seal_vault_value(entry, owner, sealed, plaintext)
+            .unwrap();
+        let mut data = json!({
+            "entry": entry,
+            "owner": owner,
+            "kind": "secret",
+            "name": name,
+            "label": name,
+            "hint": "Test entry",
+            "bots": "all",
+            "request": null,
+            "replaced": null,
+            "sealed": sealed,
+        });
+        if let Some(template) = template {
+            data["template"] = json!(template);
+        }
+        if let Some(schema) = schema {
+            data["schema"] = json!(schema);
+        }
+        if let Some(values) = values {
+            data["values"] = values;
+        }
+        space
+            .record_with_vault(
+                Id::new(),
+                "save-vault-entry",
+                vec![{
+                    let draft = EventDraft::new(EventKind::VaultSaved, Author::User(owner), data)
+                        .acting(owner);
+                    if structured {
+                        draft.at_version(2)
+                    } else {
+                        draft
+                    }
+                }],
+                json!({}),
+                vec![VaultValueWrite::Upsert {
+                    entry,
+                    owner,
+                    sealed,
+                    ciphertext,
+                }],
+            )
+            .await;
+        entry
+    }
+
+    async fn resolve(
+        space: &TestSpace,
+        owner: Id,
+        entry: &str,
+        field: &str,
+    ) -> Result<ResolvedVaultField, String> {
+        resolve_owner_vault_field(
+            &space.plane.store,
+            &space.plane.state,
+            &space.plane.secrets,
+            owner,
+            entry,
+            field,
+        )
+        .await
+    }
+
+    fn sealed_json(fields: &[(&str, &str)]) -> String {
+        serde_json::to_string(
+            &fields
+                .iter()
+                .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+                .collect::<BTreeMap<_, _>>(),
+        )
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn an_owner_fill_resolves_only_the_owners_own_eligible_fields() {
+        let (space, owner) = owner_space().await;
+        let secret = "Unit-Pass-321!";
+        let entry = recorded_entry(
+            &space,
+            owner,
+            "bank",
+            Some(VaultTemplate::Login),
+            None,
+            Some(json!({
+                "url": "https://bank.example.test",
+                "username": "ada@example.test",
+            })),
+            &sealed_json(&[("password", secret)]),
+        )
+        .await;
+
+        let resolved = resolve(&space, owner, "bank", "password").await.unwrap();
+        assert_eq!(resolved.entry, entry);
+        assert_eq!(resolved.field, "password");
+        assert_eq!(resolved.value, secret);
+        assert!(
+            !format!("{resolved:?}").contains(secret),
+            "the resolver result redacts its value: {resolved:?}"
+        );
+
+        // The public field comes from the projection.
+        let public = resolve(&space, owner, "bank", "username").await.unwrap();
+        assert_eq!(public.value, "ada@example.test");
+
+        // Another owner cannot reach the entry, and an unknown field is not
+        // resolved.
+        assert!(
+            resolve(&space, Id::new(), "bank", "password")
+                .await
+                .is_err()
+        );
+        assert!(resolve(&space, owner, "bank", "missing").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn an_empty_sealed_field_is_refused() {
+        let (space, owner) = owner_space().await;
+        let schema = VaultSchema::new(
+            vec![VaultFieldSpec::secret_text("password", "Password")],
+            vec!["password".to_owned()],
+        );
+        recorded_entry(
+            &space,
+            owner,
+            "empty",
+            Some(VaultTemplate::Custom),
+            Some(&schema),
+            Some(json!({})),
+            &sealed_json(&[("password", "")]),
+        )
+        .await;
+
+        let refused = resolve(&space, owner, "empty", "password").await;
+        assert!(refused.is_err(), "an empty sealed value is not typed");
+    }
+
+    #[tokio::test]
+    async fn number_fields_fill_as_text_and_a_boolean_is_refused() {
+        let (space, owner) = owner_space().await;
+        let schema = VaultSchema::new(
+            vec![
+                VaultFieldSpec::integer("port", "Port"),
+                VaultFieldSpec {
+                    field_type: VaultFieldType::Number,
+                    ..VaultFieldSpec::text("ratio", "Ratio")
+                },
+                VaultFieldSpec {
+                    field_type: VaultFieldType::Boolean,
+                    ..VaultFieldSpec::text("enabled", "Enabled")
+                },
+                VaultFieldSpec::secret_text("password", "Password"),
+            ],
+            vec!["password".to_owned()],
+        );
+        recorded_entry(
+            &space,
+            owner,
+            "shape",
+            Some(VaultTemplate::Custom),
+            Some(&schema),
+            Some(json!({"port": 22, "ratio": 1.5, "enabled": true})),
+            &sealed_json(&[("password", "Shape-Pass-654!")]),
+        )
+        .await;
+
+        assert_eq!(
+            resolve(&space, owner, "shape", "port").await.unwrap().value,
+            "22"
+        );
+        assert_eq!(
+            resolve(&space, owner, "shape", "ratio")
+                .await
+                .unwrap()
+                .value,
+            "1.5"
+        );
+        assert!(
+            resolve(&space, owner, "shape", "enabled").await.is_err(),
+            "a boolean is not typed into a screen"
+        );
+        assert_eq!(
+            resolve(&space, owner, "shape", "password")
+                .await
+                .unwrap()
+                .value,
+            "Shape-Pass-654!"
+        );
+    }
 }

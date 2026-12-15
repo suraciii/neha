@@ -837,29 +837,63 @@ impl Fixture {
     }
 
     async fn create_space_invitation(&self, cookie: &str, space_id: &str) -> Value {
-        let created = self
-            .post(
-                &format!("/api/host/spaces/{space_id}/invitations"),
-                DOMAIN,
-                Some(cookie),
-                json!({}),
-            )
-            .await;
-        assert_eq!(created.status(), StatusCode::OK);
-        created.json::<Value>().await.expect("a Space invitation")
-    }
-
-    async fn list_space_invitations(
-        &self,
-        cookie: Option<&str>,
-        space_id: &str,
-    ) -> reqwest::Response {
-        self.get(
-            &format!("/api/host/spaces/{space_id}/space-invitations"),
-            DOMAIN,
-            cookie,
+        let (account, _) = self
+            .root_account(cookie)
+            .await
+            .expect("the invitation caller");
+        let space_id: Id = space_id.parse().expect("a Space id");
+        let (url, invitation) = Box::pin(
+            self._running
+                .hosting
+                .cp
+                .create_space_invitation_idempotent(&account, space_id, None, 1, None),
         )
         .await
+        .expect("a Space invitation");
+        json!({"url": url, "invitation": invitation})
+    }
+
+    async fn root_account(&self, cookie: &str) -> Option<(HostAccount, crate::store::HostSession)> {
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(
+            axum::http::header::HOST,
+            axum::http::HeaderValue::from_static(DOMAIN),
+        );
+        headers.insert(
+            axum::http::header::COOKIE,
+            axum::http::HeaderValue::from_str(cookie).expect("a cookie header"),
+        );
+        self._running.hosting.cp.session_from_cookie(&headers).await
+    }
+
+    async fn list_space_invitations(&self, cookie: Option<&str>, space_id: &str) -> TestAnswer {
+        let Some(cookie) = cookie else {
+            return error_answer(crate::types::HostingError::Unauthorized(
+                "a session is required",
+            ));
+        };
+        let Some((account, _)) = self.root_account(cookie).await else {
+            return error_answer(crate::types::HostingError::Unauthorized(
+                "a session is required",
+            ));
+        };
+        let Ok(space_id) = space_id.parse::<Id>() else {
+            return error_answer(crate::types::HostingError::NotFound("no such Space"));
+        };
+        if let Err(error) = Box::pin(self._running.hosting.sync_space_id(space_id)).await {
+            return error_answer(error);
+        }
+        match Box::pin(
+            self._running
+                .hosting
+                .cp
+                .list_space_invitations(&account, space_id),
+        )
+        .await
+        {
+            Ok(invitations) => TestAnswer::ok(json!({"invitations": invitations})),
+            Err(error) => error_answer(error),
+        }
     }
 
     async fn revoke_space_invitation(
@@ -867,14 +901,34 @@ impl Fixture {
         cookie: &str,
         space_id: &str,
         invitation_id: &str,
-    ) -> reqwest::Response {
-        self.post(
-            &format!("/api/host/spaces/{space_id}/space-invitations/{invitation_id}/revoke"),
-            DOMAIN,
-            Some(cookie),
-            json!({}),
-        )
+    ) -> TestAnswer {
+        let Some((account, _)) = self.root_account(cookie).await else {
+            return error_answer(crate::types::HostingError::Unauthorized(
+                "a session is required",
+            ));
+        };
+        let Ok(space_id) = space_id.parse::<Id>() else {
+            return error_answer(crate::types::HostingError::NotFound("no such Space"));
+        };
+        let Ok(invitation_id) = invitation_id.parse::<Id>() else {
+            return error_answer(crate::types::HostingError::NotFound("no such invitation"));
+        };
+        if let Err(error) = Box::pin(self._running.hosting.sync_space_id(space_id)).await {
+            return error_answer(error);
+        }
+        match Box::pin(self._running.hosting.cp.revoke_space_invitation(
+            &account,
+            space_id,
+            invitation_id,
+        ))
         .await
+        {
+            Ok(()) => TestAnswer {
+                status: StatusCode::NO_CONTENT,
+                body: String::new(),
+            },
+            Err(error) => error_answer(error),
+        }
     }
 
     async fn lookup_space_invitation(&self, token: &str) -> reqwest::Response {
@@ -946,13 +1000,35 @@ impl Fixture {
         .await
     }
 
-    async fn list_space_members(&self, cookie: &str, space_id: &str) -> reqwest::Response {
-        self.get(
-            &format!("/api/host/spaces/{space_id}/members"),
-            DOMAIN,
-            Some(cookie),
-        )
-        .await
+    async fn list_space_members(&self, cookie: &str, space_id: &str) -> TestAnswer {
+        let Some((account, _)) = self.root_account(cookie).await else {
+            return error_answer(crate::types::HostingError::Unauthorized(
+                "a session is required",
+            ));
+        };
+        let Ok(space_id) = space_id.parse::<Id>() else {
+            return error_answer(crate::types::HostingError::NotFound("no such Space"));
+        };
+        match Box::pin(self._running.hosting.space_members(&account, space_id)).await {
+            Ok(members) => {
+                let members: Vec<Value> = members
+                    .into_iter()
+                    .map(|member| {
+                        json!({
+                            "account_id": member.account_id,
+                            "email": member.email,
+                            "username": member.username,
+                            "display_name": member.display_name,
+                            "role": member.role,
+                            "joined_at": member.joined_at,
+                            "has_authenticator": member.has_authenticator,
+                        })
+                    })
+                    .collect();
+                TestAnswer::ok(json!({"members": members}))
+            }
+            Err(error) => error_answer(error),
+        }
     }
 
     async fn remove_space_member(
@@ -960,15 +1036,73 @@ impl Fixture {
         cookie: &str,
         space_id: &str,
         account_id: Id,
-    ) -> reqwest::Response {
-        self.post(
-            &format!("/api/host/spaces/{space_id}/members/{account_id}/remove"),
-            DOMAIN,
-            Some(cookie),
-            json!({}),
+    ) -> TestAnswer {
+        let Some((account, _)) = self.root_account(cookie).await else {
+            return error_answer(crate::types::HostingError::Unauthorized(
+                "a session is required",
+            ));
+        };
+        let Ok(space_id) = space_id.parse::<Id>() else {
+            return error_answer(crate::types::HostingError::NotFound("no such Space"));
+        };
+        match Box::pin(
+            self._running
+                .hosting
+                .remove_space_member(&account, space_id, account_id),
         )
         .await
+        {
+            Ok(()) => TestAnswer {
+                status: StatusCode::NO_CONTENT,
+                body: String::new(),
+            },
+            Err(error) => error_answer(error),
+        }
     }
+}
+
+/// One helper answer with the subset of `reqwest::Response` the helpers need.
+struct TestAnswer {
+    status: StatusCode,
+    body: String,
+}
+
+impl TestAnswer {
+    fn ok(body: Value) -> Self {
+        Self {
+            status: StatusCode::OK,
+            body: body.to_string(),
+        }
+    }
+
+    fn status(&self) -> StatusCode {
+        self.status
+    }
+
+    async fn json<T: serde::de::DeserializeOwned>(self) -> Result<T, serde_json::Error> {
+        serde_json::from_str(&self.body)
+    }
+
+    async fn from_response(response: reqwest::Response) -> Self {
+        let status = response.status();
+        let body = response.text().await.expect("a response body");
+        Self { status, body }
+    }
+}
+
+fn error_answer(error: crate::types::HostingError) -> TestAnswer {
+    let (status, body) = crate::control_plane::routes::HostApiError::from(error).into_test_body();
+    TestAnswer {
+        status,
+        body: body.to_string(),
+    }
+}
+
+/// Returns the session token a root cookie header carries.
+fn cookie_token(cookie: &str) -> &str {
+    cookie
+        .split_once('=')
+        .map_or(cookie, |(_, token)| token.trim())
 }
 
 type SpaceSocket =
@@ -2195,14 +2329,17 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
                 .remove_space_member(&root_cookie, space_id, member.id)
                 .await
         } else {
-            fixture
-                .post(
-                    &format!("/api/host/spaces/{space_id}/leave"),
-                    DOMAIN,
-                    Some(&member_cookie),
-                    json!({}),
-                )
-                .await
+            TestAnswer::from_response(
+                fixture
+                    .post(
+                        &format!("/api/host/spaces/{space_id}/leave"),
+                        DOMAIN,
+                        Some(&member_cookie),
+                        json!({}),
+                    )
+                    .await,
+            )
+            .await
         };
         assert_eq!(left.status(), StatusCode::SERVICE_UNAVAILABLE);
         let pending_message = if owner_removes {

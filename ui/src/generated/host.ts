@@ -9,6 +9,19 @@ import type { ModelPricing, Usage, UsageKindFilter, UsagePeriod } from "./usage"
 export type AcceptInvitationResponse = { account: HostAccount, consumed: boolean, };
 
 /**
+ * The optional body of a received direct invitation's accept request.
+ *
+ * An absent body and `{}` both keep the Account's default Space display name,
+ * so a client that predates the field keeps its old behavior. Unknown fields
+ * are refused so a misspelled field never silently falls back to the default.
+ */
+export type AcceptReceivedSpaceInvitationRequest = {
+/**
+ * The local display name to use when the default one is taken.
+ */
+display_name?: string, };
+
+/**
  * One Account row in the Operator's account list.
  */
 export type AdminAccountView = { has_authenticator: boolean,
@@ -529,14 +542,6 @@ can_create: boolean, };
 export type CreatedInvitation = { url: string, invitation: HostInvitation, };
 
 /**
- * One Space invitation and its one-time link, when the answer creates it.
- *
- * A link invitation answers its shareable URL; a direct invitation has no URL
- * to reveal, just like an idempotent replay.
- */
-export type CreatedSpaceInvitation = { url: string | null, invitation: HostSpaceInvitation, };
-
-/**
  * The answer that creates one Space.
  */
 export type CreatedSpaceResponse = { space: HostSpace, };
@@ -576,7 +581,14 @@ groups_needing_successor: number, };
 /**
  * The Deployment's public configuration, and the signed-in Account when one exists.
  */
-export type DeploymentConfig = { initialized: boolean, ux_mode: UxMode, address_mode: AddressMode, require_email: boolean, email_delivery: boolean, email_otp_enabled: boolean, registration_mode: RegistrationMode, default_space_quota: number,
+export type DeploymentConfig = { initialized: boolean, ux_mode: UxMode, address_mode: AddressMode, require_email: boolean, email_delivery: boolean, email_otp_enabled: boolean,
+/**
+ * Whether this Deployment offers direct (named-recipient) Space
+ * invitations. Optional on the wire so an N-1 client still decodes; a
+ * server that predates the field sends none, which clients read as false
+ * and keep the shareable-link-only form.
+ */
+direct_invitations?: boolean, registration_mode: RegistrationMode, default_space_quota: number,
 /**
  * Whether the deployment grants a new Account an initial credit once it
  * verifies its email. Optional on the wire so an N-1 client still decodes.
@@ -654,7 +666,11 @@ export type EnterSpaceRequest = {
 /**
  * Where the handoff should land; absent means the Space's root.
  */
-destination: EnterDestination, };
+destination: EnterDestination,
+/**
+ * The local display name to use when the Account's default name is taken.
+ */
+display_name?: string, };
 
 /**
  * One external identity provider the deployment offers.
@@ -893,134 +909,6 @@ deleted_at: number | null, };
  * One immutable audit entry in `host_space_credit_grants`.
  */
 export type HostSpaceCreditGrant = { id: string, space_id: string, kind: string, amount_micro_usd: number, note: string | null, created_by: string | null, created_at: number, };
-
-/**
- * One invitation to join a Space, without its token.
- */
-export type HostSpaceInvitation = {
-/**
- * The invitation identifier.
- */
-id: string,
-/**
- * The Space it admits the Account to.
- */
-space_id: string,
-/**
- * The Space Owner who made it.
- */
-created_by: string,
-/**
- * When it was made.
- */
-created_at: number,
-/**
- * When it stops being valid.
- */
-expires_at: number,
-/**
- * When an Account consumed it.
- */
-used_at: number | null,
-/**
- * The Account that consumed it.
- */
-used_by: string | null,
-/**
- * When the Owner revoked it.
- */
-revoked_at: number | null,
-/**
- * The optional human-readable note carried beside the invitation.
- */
-label: string | null,
-/**
- * Maximum distinct Accounts this invitation may admit (`0` = unlimited).
- */
-max_uses: number,
-/**
- * How many Accounts have consumed this invitation so far.
- */
-use_count: number,
-/**
- * The normalized email or username a direct invitation addresses.
- */
-recipient?: string,
-/**
- * When the recipient declined it.
- */
-declined_at?: number,
-/**
- * Whether it is a reusable link or a direct invitation.
- */
-kind?: SpaceInvitationKind, };
-
-/**
- * The Owner-facing metadata of one Space invitation, without its token.
- */
-export type HostSpaceInvitationSummary = {
-/**
- * The invitation identifier.
- */
-id: string,
-/**
- * The Space Owner who made it.
- */
-created_by: string,
-/**
- * When it was made.
- */
-created_at: number,
-/**
- * When it stops being valid.
- */
-expires_at: number,
-/**
- * When an Account consumed it.
- */
-used_at: number | null,
-/**
- * When the Owner revoked it.
- */
-revoked_at: number | null,
-/**
- * The optional human-readable note carried beside the invitation.
- */
-label: string | null,
-/**
- * Maximum distinct Accounts this invitation may admit (`0` = unlimited).
- */
-max_uses: number,
-/**
- * How many Accounts have consumed this invitation so far.
- */
-use_count: number,
-/**
- * The invitation's current lifecycle.
- */
-status: SpaceInvitationStatus,
-/**
- * The normalized email or username a direct invitation addresses.
- */
-recipient?: string,
-/**
- * When the recipient declined it.
- */
-declined_at?: number,
-/**
- * Whether it is a reusable link or a direct invitation.
- */
-kind?: SpaceInvitationKind, };
-
-/**
- * One Space Member as the Space Owner's member listing reports it.
- */
-export type HostSpaceMemberView = { account_id: string, email: string | null, username: string | null, display_name: string, role: string, joined_at: number, has_authenticator: boolean, };
-
-/**
- * The Space Owner's member listing.
- */
-export type HostSpaceMembersResponse = { members: Array<HostSpaceMemberView>, };
 
 /**
  * The external identities linked to the signed-in Account.
@@ -1318,16 +1206,6 @@ role: string, };
  * Whether a Space invitation is a reusable link or addresses one recipient.
  */
 export type SpaceInvitationKind = "link" | "direct";
-
-/**
- * The lifecycle of one Space invitation.
- */
-export type SpaceInvitationStatus = "pending" | "used" | "expired" | "revoked" | "declined";
-
-/**
- * The Owner's Space invitation listing.
- */
-export type SpaceInvitationsResponse = { invitations: Array<HostSpaceInvitationSummary>, };
 
 /**
  * One Space in the signed-in Account's Space list.

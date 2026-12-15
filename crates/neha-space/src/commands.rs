@@ -133,6 +133,7 @@ mod providers;
 pub(crate) use providers::{effective_space_default_model_id, load_deployment_catalog};
 mod search;
 mod skill;
+pub(crate) mod space_info;
 mod takeover;
 mod vault;
 use crate::bot::automation::commands::{
@@ -448,6 +449,10 @@ pub struct CommandContext<'a> {
     pub oauth: &'a crate::oauth::OAuthClient,
     /// The origin the browser client uses to reach this Space.
     pub browser_origin: String,
+    /// The external HTTPS origin the deployment serves this Space on, when
+    /// one is configured. A Local Space may serve both its loopback origin
+    /// and this one, and a Computer pairs through this one.
+    pub external_origin: Option<String>,
     /// The Control Plane authority every Space uses.
     pub authority: &'a dyn crate::seam::SessionAuthority,
     /// This Space's Control Plane directory seam.
@@ -570,6 +575,10 @@ async fn execute_inner(
                 approval_mode,
             )
             .await
+        }
+        CommandCall::SpaceReviewModelSet { model } => {
+            preferences::space_review_model_set(context, account, command_id, fingerprint, model)
+                .await
         }
         CommandCall::UserPrimaryBotSet { bot } => {
             user_primary_bot_set(context, account, command_id, fingerprint, bot).await
@@ -1524,6 +1533,7 @@ async fn execute_inner(
             .await
         }
         CommandCall::SpaceSettings => space_settings(context).await,
+        CommandCall::SpaceInfo => space_info::space_info_command(context).await,
         CommandCall::SpaceUpdate {
             welcome_bot,
             standing_work_paused,

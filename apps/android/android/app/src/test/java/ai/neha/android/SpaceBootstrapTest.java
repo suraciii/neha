@@ -216,6 +216,192 @@ public class SpaceBootstrapTest {
     }
 
     @Test
+    public void consolePathMatchesConsoleAndLegacyRoutesWithStrictSegments() {
+        for (String path : new String[] {
+            "/console",
+            "/console/",
+            "/console//",
+            "/console/spaces",
+            "/console/spaces/",
+            "/console/admin/accounts",
+            "/console.html",
+            "/console.html/",
+            "/host.html",
+            "/host.html/",
+            "/admin",
+            "/admin/",
+            "/admin/accounts",
+            "/account",
+            "/account/",
+            "/your-spaces",
+            "/your-spaces/",
+        }) {
+            assertTrue(SpaceBootstrap.isConsolePath(path));
+        }
+        for (String path : new String[] {
+            "",
+            "/",
+            "/chat",
+            "/settings",
+            "/settings/general",
+            "/console-other",
+            "/administrator",
+            "/account-extra",
+            "/your-spaces-extra",
+            "/your-spaces/one",
+            "/console.html/extra",
+            "/space-invite",
+            "/invite",
+            "/device",
+            "/login",
+            "console",
+        }) {
+            assertFalse(SpaceBootstrap.isConsolePath(path));
+        }
+        assertFalse(SpaceBootstrap.isConsolePath(null));
+    }
+
+    @Test
+    public void spaceConsolePageRequiresASingleOriginSpaceOnItsOwnOrigin() {
+        SpaceBootstrap single = SpaceBootstrap.parse(
+            "https://solo.example.com",
+            "{\"address_mode\":\"single_origin\"}"
+        );
+        SpaceBootstrap subdomain = SpaceBootstrap.parse(
+            "https://acme.example.com",
+            "{\"address_mode\":\"subdomain\",\"root_origin\":\"https://example.com\"}"
+        );
+        assertNotNull(single);
+        assertNotNull(subdomain);
+
+        assertTrue(
+            SpaceBootstrap.isConsolePage(
+                "https://solo.example.com",
+                single,
+                "https://solo.example.com/console/admin"
+            )
+        );
+        assertTrue(
+            SpaceBootstrap.isConsolePage(
+                "https://solo.example.com",
+                single,
+                "https://solo.example.com/console/spaces/"
+            )
+        );
+        assertTrue(
+            SpaceBootstrap.isConsolePage(
+                "https://solo.example.com",
+                single,
+                "https://solo.example.com/console/account?tab=security#sessions"
+            )
+        );
+        assertTrue(
+            SpaceBootstrap.isConsolePage(
+                "https://solo.example.com",
+                single,
+                "https://solo.example.com/admin/accounts"
+            )
+        );
+        assertTrue(
+            SpaceBootstrap.isConsolePage(
+                "https://solo.example.com",
+                single,
+                "https://solo.example.com/account"
+            )
+        );
+        assertTrue(
+            SpaceBootstrap.isConsolePage(
+                "https://solo.example.com",
+                single,
+                "https://solo.example.com/your-spaces"
+            )
+        );
+        assertFalse(
+            SpaceBootstrap.isConsolePage(
+                "https://solo.example.com",
+                single,
+                "https://solo.example.com/console-other"
+            )
+        );
+        assertFalse(
+            SpaceBootstrap.isConsolePage(
+                "https://solo.example.com",
+                single,
+                "https://solo.example.com/"
+            )
+        );
+        assertFalse(
+            SpaceBootstrap.isConsolePage(
+                "https://solo.example.com",
+                single,
+                "https://evil.com/console/account"
+            )
+        );
+        assertFalse(
+            SpaceBootstrap.isConsolePage(
+                "https://solo.example.com",
+                single,
+                "https://solo.example.com:8443/console/account"
+            )
+        );
+        assertFalse(
+            SpaceBootstrap.isConsolePage(
+                "https://solo.example.com",
+                single,
+                "https://user:pass@solo.example.com/console/account"
+            )
+        );
+        assertFalse(
+            SpaceBootstrap.isConsolePage(
+                "https://acme.example.com",
+                subdomain,
+                "https://acme.example.com/console/account"
+            )
+        );
+        assertFalse(
+            SpaceBootstrap.isConsolePage(
+                "https://acme.example.com",
+                subdomain,
+                "https://example.com/console/account"
+            )
+        );
+        assertFalse(
+            SpaceBootstrap.isConsolePage(
+                null,
+                null,
+                "https://solo.example.com/console/account"
+            )
+        );
+        assertTrue(
+            SpaceBootstrap.isConsolePage(
+                "http://localhost:7612",
+                SpaceBootstrap.parse(
+                    "http://localhost:7612",
+                    "{\"address_mode\":\"single_origin\"}"
+                ),
+                "http://localhost:7612/console/account"
+            )
+        );
+
+        // An offline or pre-existing saved Space may not have its bootstrap
+        // yet; the Console may be what it is showing, so origin and path decide.
+        assertTrue(
+            SpaceBootstrap.isConsolePage(
+                "https://solo.example.com",
+                null,
+                "https://solo.example.com/console/account"
+            )
+        );
+        assertFalse(
+            SpaceBootstrap.isConsolePage(
+                "https://solo.example.com",
+                null,
+                "https://evil.com/console/account"
+            )
+        );
+    }
+
+    @Test
     public void parseSpaceHandoffValidatesDirectSubdomainPathSingleCodeAndSeparatesOrigin() {
         String root = "https://example.com";
         SpaceBootstrap.Handoff handoff = SpaceBootstrap.parseSpaceHandoff(

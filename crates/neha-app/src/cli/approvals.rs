@@ -87,8 +87,12 @@ pub(super) enum RuleCommand {
     /// List rules.
     List {
         /// Only the rules of this Bot.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "all")]
         bot: Option<Id>,
+        /// List the rules of every Bot you own, across Bots, MCP servers, and
+        /// Computers.
+        #[arg(long, conflicts_with = "bot")]
+        all: bool,
     },
     /// Add a rule that asks before, or allows, matching actions.
     ///
@@ -653,7 +657,8 @@ fn write_full_details(out: &mut impl Write, approval: &ApprovalCardFull) -> Resu
 pub(super) async fn rule(command: RuleCommand) -> Result<()> {
     let credential = Credential::load()?;
     match command {
-        RuleCommand::List { bot } => {
+        RuleCommand::List { bot, all } => {
+            let bot = if all { None } else { bot };
             let list: Vec<Rule> =
                 client::command_typed(&credential, CommandCall::RuleList { bot }).await?;
             for row in rule_rows(&list) {

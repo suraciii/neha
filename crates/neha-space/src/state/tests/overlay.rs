@@ -399,15 +399,15 @@ fn every_event_kind_has_the_same_direct_and_overlay_outcome() {
         "decode failures are not reducer coverage"
     );
     assert_eq!(
-        decode_successes, 1,
-        "only the empty invitation payload decodes"
+        decode_successes, 2,
+        "only the empty invitation and review Model payloads decode"
     );
     assert_eq!(reducer_oks, 1, "the decoded no-op succeeds");
     assert_eq!(
-        reducer_errs, 0,
-        "empty payloads do not reach reducer validation"
+        reducer_errs, 1,
+        "an empty review Model payload reaches the reducer and refuses an unknown User"
     );
-    assert_eq!(decode_errors, EventKind::ALL.len() - 1);
+    assert_eq!(decode_errors, EventKind::ALL.len() - 2);
 }
 
 #[test]

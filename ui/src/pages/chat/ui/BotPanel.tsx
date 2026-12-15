@@ -164,7 +164,6 @@ interface BotPanelProps {
   onInstructions: (text: string) => Promise<boolean>;
   onPicture: (picture: BotPicture) => Promise<boolean>;
   onPrimaryBot: (bot: string) => Promise<boolean>;
-  onManageBots: (on: boolean) => Promise<boolean>;
   // Changes who else may use the Bot. Only the owner's page offers it.
   onAccess: (access: BotAccess) => void | Promise<unknown>;
   onResponseMode: (mode: ResponseMode) => Promise<boolean>;
@@ -235,12 +234,11 @@ export default function BotPanel(props: BotPanelProps) {
   // Advanced settings start folded, so the home stays the short page the
   // everyday owner needs; opening another Bot folds them again.
   const [advanced, setAdvanced] = createSignal(false);
-  const [settingsError, setSettingsError] = createSignal<"primary" | "manage" | null>(null);
+  const [settingsError, setSettingsError] = createSignal<"primary" | null>(null);
   const [editingPicture, setEditingPicture] = createSignal(false);
   // The action stays disabled until the Space's projection answers, so a
   // refused write leaves the Bot's real Primary state unchanged.
   const [pendingPrimary, setPendingPrimary] = createSignal(false);
-  const [pendingManage, setPendingManage] = createSignal<boolean | null>(null);
   const [defaultThinking, setDefaultThinking] = createSignal<ThinkingLevel | null>(null);
   // Whether the WeChat channel posts to this Bot. A quiet read follows the
   // home, which is the only place the row shows.
@@ -342,7 +340,6 @@ export default function BotPanel(props: BotPanelProps) {
     setSettingsError(null);
     setEditingPicture(false);
     setPendingPrimary(false);
-    setPendingManage(null);
     setInstructionSaved(props.bot?.instructions ?? "");
     setInstructionUndo(null);
     setInstructionRedo(false);
@@ -523,15 +520,6 @@ export default function BotPanel(props: BotPanelProps) {
     const saved = await props.onPrimaryBot(known.id);
     setPendingPrimary(false);
     if (!saved) setSettingsError("primary");
-  }
-
-  async function setManageBots(on: boolean) {
-    if (props.busy) return;
-    setSettingsError(null);
-    setPendingManage(on);
-    const saved = await props.onManageBots(on);
-    setPendingManage(null);
-    if (!saved) setSettingsError("manage");
   }
 
   // Who may use this Bot, in the reader's words. A named User the Space no
@@ -1119,6 +1107,12 @@ export default function BotPanel(props: BotPanelProps) {
                     </p>
                   </Show>
 
+                  <Show when={props.bot?.primary === true}>
+                    <p class="panel__note" data-bot-primary-note>
+                      {t("bot.primary.note")}
+                    </p>
+                  </Show>
+
                   <div class="bot-settings__about">
                     <Show
                       when={isOwner()}
@@ -1434,30 +1428,6 @@ export default function BotPanel(props: BotPanelProps) {
                           <span class="bot-settings__row-label">{t("bot.tab.standing")}</span>
                           <Icon name="chevron-right" size="sm" class="bot-settings__chevron" />
                         </button>
-                      </Show>
-                      <Show when={isOwner()}>
-                        <div class="bot-settings__row bot-settings__row--switch bot-settings__row--manage">
-                          <Icon name="users" size="sm" />
-                          <span class="bot-settings__row-text">
-                            <label class="bot-settings__row-label" for="bot-manage">
-                              {t("bot.manage.label")}
-                            </label>
-                            <span class="bot-settings__row-note">{t("bot.manage.note")}</span>
-                          </span>
-                          <SwitchControl
-                            embedded
-                            id="bot-manage"
-                            name="bot_manage_bots"
-                            checked={pendingManage() ?? bot().manage_bots}
-                            disabled={props.busy}
-                            onChange={(checked) => void setManageBots(checked)}
-                          />
-                        </div>
-                        <Show when={settingsError() === "manage"}>
-                          <p class="field__error bot-settings__error" role="alert">
-                            {t("bot.manage.error")}
-                          </p>
-                        </Show>
                       </Show>
                     </div>
                   </Show>

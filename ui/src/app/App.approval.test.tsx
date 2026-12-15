@@ -126,6 +126,22 @@ function requested(approval: Approval) {
 useView();
 
 describe("App with approvals", () => {
+  it("opens Settings → Approvals from a waiting card without answering it", async () => {
+    waitingRun();
+    const view = await openChat();
+    await waitFor(() => expect(view.container.querySelector(".approval")).toBeTruthy());
+
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Manage approval settings" })));
+    await waitFor(() => expect(element(view, ".settings")).toBeTruthy());
+    expect(element(view, ".settings__pane").getAttribute("aria-label")).toBe("Approvals");
+    expect(space.decisions).toEqual([]);
+    expect(space.approvals).toHaveLength(1);
+
+    flush(() => fireEvent.click(element(view, ".settings .dialog__close")));
+    await waitFor(() => expect(view.baseElement.querySelector(".settings")).toBeNull());
+    expect(view.container.querySelector(".approval")).toBeTruthy();
+  });
+
   it("waits for the expired event when an Allow response races expiry", async () => {
     waitingRun();
     space.expiredCommands.push("approval_decide");
@@ -268,7 +284,7 @@ describe("App with approvals", () => {
     expect(cardLines(view, ".approval__reason", 3)).toEqual([
       "This action has a form no rule can judge.",
       "A rule you set asks before this action.",
-      "Scout runs directly on this computer, not in a sandbox: commands and file changes use the computer owner's account permissions. The owner can change this any time in Settings → Personal Computers.",
+      "Scout runs directly on this computer, not in a sandbox: commands and file changes use the computer owner's account permissions. The owner can change this any time in Settings → Approvals.",
     ]);
 
     // The card the test moved to stays the one on screen when the language

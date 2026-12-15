@@ -24,7 +24,7 @@ use std::collections::BTreeMap;
 use crate::vault::{VaultBots, VaultKind, VaultSchema, VaultTemplate};
 
 /// The protocol version this build speaks.
-pub const PROTOCOL_VERSION: u16 = 36;
+pub const PROTOCOL_VERSION: u16 = 37;
 
 /// The oldest protocol version this build still accepts.
 ///
@@ -37,7 +37,8 @@ pub const PROTOCOL_VERSION: u16 = 36;
 /// [`PROCESS_EVENTS_CAPABILITY`] reads as `subagent_delivery`; version 35 adds
 /// the background-process commands and {@link BACKGROUND_PROCESSES_CAPABILITY}
 /// change notification; version 36 adds the per-Computer execution policy
-/// command. This build serves `33..=36`.
+/// command; version 37 adds the Space review Model command and
+/// `neha.space.review_model`. This build serves `33..=37`.
 /// The window widens in a later release once the previous reader is proven to
 /// read the current payloads. An additive server-to-client field does not move
 /// it.
@@ -363,6 +364,12 @@ pub enum CommandCall {
     PreferenceApprovalModeSet {
         /// The mode the caller's Bots use unless a later change replaces it.
         approval_mode: ApprovalMode,
+    },
+    /// Chooses the Model Auto review calls for the Space, or clears it.
+    SpaceReviewModelSet {
+        /// The Space or Deployment Model to review with, or `None` to follow
+        /// the Space's default resolution.
+        model: Option<Id>,
     },
     /// Sets the Bot the caller opens first, or clears the choice.
     UserPrimaryBotSet {
@@ -1362,6 +1369,8 @@ pub enum CommandCall {
     UserList,
     /// Reads the Space's settings.
     SpaceSettings,
+    /// Reads the Space's name, authoritative origin, and Computer support.
+    SpaceInfo,
     /// Changes the Space's settings. Only the Space Owner or an Admin may.
     SpaceUpdate {
         /// Whether a User who joins receives their first Bot.
@@ -2931,10 +2940,11 @@ pub struct BotUpdate {
     /// The Group response mode; absent leaves it unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response_mode: Option<BotResponseMode>,
-    /// Whether the Bot may manage its owner's Bots and Groups.
+    /// The retired per-Bot management flag.
     ///
-    /// Only the owner changes this capability. A Bot's Space management tools
-    /// never carry it.
+    /// Space management belongs to the User's Primary Bot now; the Space
+    /// refuses an update that names this field. It stays on the wire so an old
+    /// client's request still deserializes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub manage_bots: Option<bool>,
     /// Its new instructions; absent leaves them unchanged.

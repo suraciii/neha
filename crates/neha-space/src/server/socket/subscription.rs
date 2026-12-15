@@ -907,6 +907,7 @@ mod tests {
             EventKind::InvitationChanged,
             EventKind::SpaceUpdated,
             EventKind::SpaceQuotasUpdated,
+            EventKind::SpaceReviewModel,
             EventKind::ProviderAdded,
             EventKind::ProviderModelsUpdated,
             EventKind::ProviderUpdated,

@@ -53,11 +53,13 @@ export interface ShellContext {
   ensureLocalSpace?: (options?: { fromRestart?: boolean }) => Promise<string>;
   evictBeyondCap?: () => any;
   fail?: (error: any) => any;
+  fetchHostConfig?: (origin: any) => Promise<any>;
   fetchSpaceBootstrap?: (origin: any) => Promise<any>;
   finishLocalComputerPairing?: (session: any, computer: any) => Promise<any>;
   forgetComputerController?: (key: any) => Promise<any>;
   forgetOwnedPairing?: (controller: any, key: any) => Promise<any>;
   hasLocalServices?: () => any;
+  healSavedModel?: (model: any) => any;
   hostedComputerWorkspace?: (key: any) => any;
   installDriver?: (controller: any) => any;
   installMenu?: () => any;

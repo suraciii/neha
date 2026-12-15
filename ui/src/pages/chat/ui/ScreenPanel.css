@@ -5,13 +5,19 @@
    and its draft underneath. */
 
   .screen {
+    position: relative;
     display: flex;
     flex-direction: column;
+    min-width: 0;
     min-height: 0;
     margin: 0 16px 12px;
-    border: 1px solid var(--line);
-    border-radius: 12px;
+    border-radius: 16px;
     background: var(--raised);
+    /* A hairline ring and one soft elevation, so the screen sits on the Chat
+       like a framed picture rather than a boxed-in panel. */
+    box-shadow:
+      0 0 0 1px var(--line),
+      var(--shadow-card);
     overflow: hidden;
   }
 
@@ -24,12 +30,22 @@
     z-index: var(--z-overlay);
     height: var(--viewport-height, 100%);
     margin: 0;
-    border: 0;
     border-radius: 0;
     background: var(--bg);
+    box-shadow: none;
     overscroll-behavior: contain;
     overflow: hidden;
     touch-action: none;
+  }
+
+  /* The room follows the visual viewport, not the layout viewport: when a
+   phone pans to keep a field visible, the room starts at that offset instead
+   of at the top of the page. */
+
+  .screen.screen--room {
+    top: var(--viewport-top, 0);
+    bottom: auto;
+    height: var(--viewport-height, 100%);
   }
 
   .screen__head {
@@ -38,10 +54,11 @@
     align-items: center;
     flex-wrap: wrap;
     gap: 8px;
+    min-width: 0;
     min-height: 44px;
     padding: 4px 10px;
-    background: var(--raised);
     border-bottom: 1px solid var(--line);
+    background: var(--raised);
   }
 
   .screen__title {
@@ -73,13 +90,49 @@
 
   .screen__viewport {
     position: relative;
-    flex: 1 1 auto;
-    min-height: 0;
-    height: min(60vh, 520px);
+    flex: 0 0 auto;
+    width: 100%;
+    max-width: 100%;
+    height: auto;
+    min-height: 260px;
+    max-height: min(60vh, 540px);
+    aspect-ratio: 16 / 10;
+    margin-inline: auto;
     overflow: hidden;
+    /* A restrained inset edge keeps the dark picture distinct from the card
+       in both palettes without boxing it in. */
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--screen-ink) 10%, transparent);
     background: var(--screen-ground);
     overscroll-behavior: contain;
     touch-action: none;
+  }
+
+  /* The reader holds the screen: a faint 1px ink boundary says so at a glance,
+   while a watched picture keeps its own pointer (grab once zoomed). */
+
+  .screen__viewport--active {
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--screen-ink) 30%, transparent);
+  }
+
+  .screen__viewport--grab {
+    cursor: grab;
+  }
+
+  .screen__viewport--grab:active {
+    cursor: grabbing;
+  }
+
+  /* The first frame fades in instead of flashing a hard black rectangle. */
+
+  .screen__view {
+    position: relative;
+    overflow: hidden;
+    opacity: 0;
+    transition: opacity 160ms var(--ease-soft);
+  }
+
+  .screen__viewport--live .screen__view {
+    opacity: 1;
   }
 
   .screen__stage {
@@ -90,14 +143,15 @@
     will-change: transform;
   }
 
-  /* noVNC creates its own canvas here, so the box owns the display's size. */
+  /* Only programmatic transforms settle with this transition; a gesture
+   removes the class before its own transform is applied. */
 
-  .screen__view {
-    position: relative;
-    overflow: hidden;
+  .screen__stage--animate {
+    transition: transform 200ms cubic-bezier(0.2, 0, 0, 1);
   }
 
-  .screen__viewport canvas,
+  /* noVNC creates its own canvas here, so the box owns the display's size. */
+
   .screen__view canvas {
     display: block;
     outline: none;
@@ -112,6 +166,33 @@
   .screen__view canvas:focus-visible {
     outline: 2px solid var(--screen-ink);
     outline-offset: -2px;
+  }
+
+  /* The input bridge is an invisible field at the viewport origin. It holds
+   the browser's real focus while the User controls the screen, so a physical
+   keyboard, an input method, and the system soft keyboard have an element to
+   type into. It stays in the render tree: display: none or visibility: hidden
+   would keep the soft keyboard closed. The 16px face keeps iOS from zooming
+   the room when the field takes focus. */
+
+  .screen__ime-bridge {
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    border: 0;
+    margin: 0;
+    background: transparent;
+    color: transparent;
+    caret-color: transparent;
+    font-size: 16px;
+    opacity: 0;
+    overflow: hidden;
+    pointer-events: none;
+    resize: none;
+    appearance: none;
   }
 
   .screen__viewport--failed {
@@ -159,6 +240,17 @@
     text-align: center;
   }
 
+  /* A restrained monochrome breath while the Space brings the screen up. */
+
+  .screen__pulse {
+    width: 8px;
+    height: 8px;
+    border-radius: 999px;
+    background: var(--screen-note);
+    opacity: 0.35;
+    animation: screen-pulse 1.4s ease-in-out infinite;
+  }
+
   .screen__retry {
     display: inline-flex;
     align-items: center;
@@ -184,6 +276,134 @@
 
   .screen__retry:active:not(:disabled) {
     transform: translateY(1px);
+  }
+
+  /* The phone's virtual pointer, the click ripple, and the long-press ring.
+   All live in the viewport above the picture, placed through the current
+   transform, and none of them takes a pointer event from the canvas. */
+
+  .screen__cursor {
+    position: absolute;
+    top: 0;
+    left: 0;
+    z-index: 3;
+    width: 22px;
+    height: 22px;
+    pointer-events: none;
+    filter: drop-shadow(0 1px 1px color-mix(in srgb, var(--screen-ground) 50%, transparent));
+  }
+
+  .screen__ripple {
+    position: absolute;
+    top: 0;
+    left: 0;
+    z-index: 3;
+    width: 0;
+    height: 0;
+    pointer-events: none;
+  }
+
+  .screen__ripple-ring {
+    position: absolute;
+    top: -22px;
+    left: -22px;
+    width: 44px;
+    height: 44px;
+    border: 2px solid var(--screen-ink);
+    border-radius: 999px;
+    outline: 1px solid color-mix(in srgb, var(--screen-ground) 45%, transparent);
+    animation: screen-ripple 600ms ease-out forwards;
+  }
+
+  .screen__ripple-ring--right {
+    border-style: dashed;
+  }
+
+  .screen__longpress {
+    position: absolute;
+    top: 0;
+    left: 0;
+    z-index: 3;
+    width: 0;
+    height: 0;
+    pointer-events: none;
+  }
+
+  .screen__longpress svg {
+    position: absolute;
+    top: -22px;
+    left: -22px;
+    width: 44px;
+    height: 44px;
+    overflow: visible;
+    transform: rotate(-90deg);
+    transform-origin: 22px 22px;
+  }
+
+  .screen__longpress-track {
+    fill: none;
+    stroke: color-mix(in srgb, var(--screen-ink) 40%, transparent);
+    stroke-width: 2;
+  }
+
+  .screen__longpress-bar {
+    fill: none;
+    stroke: var(--screen-ink);
+    stroke-width: 2.5;
+    stroke-linecap: round;
+  }
+
+  /* The takeover notice replaces the old permanent hint: centered, one line,
+   and out of the way after a moment. */
+
+  .screen__takeover {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    z-index: 3;
+    padding: 6px 12px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--screen-ground) 72%, transparent);
+    color: var(--screen-ink);
+    font-size: var(--text-sm);
+    white-space: nowrap;
+    pointer-events: none;
+    transform: translate(-50%, -50%);
+    animation: screen-takeover 2500ms var(--ease-soft) forwards;
+  }
+
+  /* The direct-touch right-edge strip turns vertical drags into remote wheel
+   turns; a faint 3px bar hints where it sits without adding copy. */
+
+  .screen__edge-scroll {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 2;
+    width: 24px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    touch-action: none;
+    cursor: ns-resize;
+  }
+
+  .screen__edge-scroll::after {
+    position: absolute;
+    top: 50%;
+    right: 4px;
+    width: 3px;
+    height: 48px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--screen-ink) 25%, transparent);
+    content: "";
+    transform: translateY(-50%);
+  }
+
+  .screen__edge-scroll:focus-visible {
+    outline: 2px solid var(--screen-ink);
+    outline-offset: -2px;
   }
 
   /* Who holds the screen, and the one action that changes it: Take control, or
@@ -219,29 +439,40 @@
   }
 
   /* The zoom controls sit under the picture: the reader's thumb reaches them,
-   and they name the fit instead of asking the reader to infer it. */
+   and the capsule names the fit instead of asking the reader to infer it. */
 
   .screen__foot {
-    display: flex;
     flex: none;
-    flex-direction: column;
-    gap: 2px;
-    padding: 6px 10px 8px;
+    padding: 6px 8px 8px;
     border-top: 1px solid var(--line);
     background: var(--raised);
-  }
-
-  .screen__hint {
-    margin: 0;
-    color: var(--ink-3);
-    font-size: var(--text-sm);
-    line-height: 1.35;
   }
 
   .screen__tools {
     display: flex;
     align-items: center;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  /* A phone's controls stay one scrollable row; the row never wraps into two
+   lines and keeps its 40px targets at the narrowest supported width. */
+
+  .screen__tools--touch {
     gap: 4px;
+    min-height: 40px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    overscroll-behavior: contain;
+    scrollbar-width: none;
+  }
+
+  .screen__tools--touch::-webkit-scrollbar {
+    display: none;
+  }
+
+  .screen__tools--center {
+    justify-content: center;
   }
 
   .screen__tool {
@@ -274,6 +505,86 @@
 
   .screen__tool:active:not(:disabled) {
     transform: translateY(1px);
+  }
+
+  .screen__tool:disabled {
+    color: var(--ink-4);
+    cursor: default;
+    opacity: 0.45;
+  }
+
+  /* Paste, the keyboard toggle, the desktop Keys popover, and the Vault picker
+   act on the screen instead of changing the view, so they carry a quiet fill
+   inside the same tool row. */
+
+  .screen__paste,
+  .screen__keyboard,
+  .screen__keys-btn,
+  .screen__vault-btn {
+    background: var(--sunken);
+    color: var(--ink-2);
+  }
+
+  .screen__paste:hover:not(:disabled),
+  .screen__keyboard:hover:not(:disabled),
+  .screen__keys-btn:hover:not(:disabled),
+  .screen__vault-btn:hover:not(:disabled) {
+    background: var(--ink-hover);
+    color: var(--ink);
+  }
+
+  /* The two touch modes read as one compact switch; whichever is on carries a
+   raised paper tone and ink icon. */
+
+  .screen__mode {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: 2px;
+    height: var(--h-ctl-sm);
+    min-inline-size: 0;
+    margin: 0;
+    padding: 2px;
+    border: 0;
+    border-radius: var(--r-sm);
+    background: var(--sunken);
+  }
+
+  .screen__mode-btn {
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: 30px;
+    height: 100%;
+    padding: 0;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--ink-3);
+    cursor: pointer;
+    transition:
+      background-color 140ms var(--ease-soft),
+      color 140ms var(--ease-soft);
+  }
+
+  .screen__mode-btn .icon {
+    width: 16px;
+    height: 16px;
+  }
+
+  .screen__mode-btn:hover {
+    color: var(--ink);
+  }
+
+  .screen__mode-btn--on {
+    background: var(--raised);
+    color: var(--ink);
+    box-shadow: 0 1px 2px color-mix(in srgb, var(--ink) 14%, transparent);
+  }
+
+  .screen__scroll--on {
+    background: var(--accent-soft);
+    color: var(--ink);
   }
 
   .screen__fit {
@@ -315,21 +626,233 @@
     background: var(--accent-soft);
   }
 
+  /* The phone's extended key row sits where the foot was while the system
+   keyboard is open. It is one horizontal scroll of 44px touch targets: the
+   keys a phone keyboard lacks, the sticky modifiers, paste, the Vault key,
+   and the way back to the picture. */
+
+  .screen__keys {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 6px;
+    height: 44px;
+    padding: 0 10px;
+    background: var(--raised);
+    box-shadow: inset 0 1px 0 var(--line);
+    overflow-x: auto;
+    overflow-y: hidden;
+    overscroll-behavior: contain;
+    touch-action: pan-x;
+    white-space: nowrap;
+  }
+
+  .screen__key {
+    position: relative;
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    min-width: 44px;
+    height: 44px;
+    padding: 0 10px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-sm);
+    background: var(--raised);
+    color: var(--ink-2);
+    font: inherit;
+    font-size: var(--text-sm);
+    line-height: 1;
+    white-space: nowrap;
+    cursor: pointer;
+    touch-action: manipulation;
+    transition:
+      background-color 140ms var(--ease-soft),
+      border-color 140ms var(--ease-soft),
+      color 140ms var(--ease-soft);
+  }
+
+  .screen__key .icon {
+    width: 16px;
+    height: 16px;
+  }
+
+  .screen__key:hover:not(:disabled) {
+    border-color: var(--line-strong);
+    background: var(--sunken);
+    color: var(--ink);
+  }
+
+  .screen__key:active:not(:disabled) {
+    background: var(--ink-hover);
+  }
+
+  .screen__key--on,
+  .screen__key--on:hover:not(:disabled) {
+    border-color: var(--line-strong);
+    background: var(--accent-soft);
+    color: var(--ink);
+    font-weight: 500;
+  }
+
+  .screen__vault-key {
+    gap: 6px;
+  }
+
+  /* A locked modifier keeps the pressed look after the finger lifts; the dot
+   marks the lock rather than a one-shot press. */
+
+  .screen__key--locked::after {
+    position: absolute;
+    top: 6px;
+    right: 6px;
+    width: 6px;
+    height: 6px;
+    border-radius: 999px;
+    background: var(--ink);
+    content: "";
+  }
+
+  /* The footer and its overlays share one positioned box so the Vault picker
+   and the desktop Keys popover open directly above the row that summoned
+   them, in the card, the room, and the landscape pill alike. */
+
+  .screen__chrome {
+    position: relative;
+    flex: none;
+  }
+
+  .screen__pop {
+    position: absolute;
+    right: 8px;
+    bottom: calc(100% + 8px);
+    left: 8px;
+    z-index: 5;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    max-width: 320px;
+    max-height: min(50vh, 320px);
+    margin-inline: auto;
+    padding: 10px;
+    border-radius: var(--r-lg);
+    background: var(--raised);
+    box-shadow: var(--shadow-pop);
+    overflow-x: hidden;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  .screen__pop-title {
+    margin: 0;
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    font-weight: 600;
+  }
+
+  .screen__vault-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .screen__vault-entry {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .screen__vault-entry + .screen__vault-entry {
+    padding-top: 8px;
+    border-top: 1px solid var(--line);
+  }
+
+  .screen__vault-label {
+    color: var(--ink);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    line-height: 1.35;
+    overflow-wrap: anywhere;
+  }
+
+  .screen__vault-fields {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .screen__vault-field {
+    display: inline-flex;
+    align-items: center;
+    max-width: 100%;
+    min-height: var(--h-ctl-sm);
+    padding: 0 10px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-sm);
+    background: var(--raised);
+    color: var(--ink-2);
+    font: inherit;
+    font-size: var(--text-sm);
+    line-height: 1.2;
+    text-align: left;
+    overflow-wrap: anywhere;
+    cursor: pointer;
+    transition:
+      background-color 140ms var(--ease-soft),
+      border-color 140ms var(--ease-soft),
+      color 140ms var(--ease-soft);
+  }
+
+  .screen__vault-field:hover {
+    border-color: var(--line-strong);
+    background: var(--sunken);
+    color: var(--ink);
+  }
+
+  .screen__vault-field:active {
+    transform: translateY(1px);
+  }
+
+  .screen__keypad {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .screen__keypad .screen__key {
+    min-width: 40px;
+    height: 36px;
+    padding: 0 8px;
+  }
+
   /* The room's head and foot carry the device's safe areas; the picture keeps
    the room between them. */
 
-  .screen--room .screen__head,
-  .screen--expanded .screen__head {
+  .screen--room .screen__head {
     flex-wrap: nowrap;
     min-height: 56px;
     padding: calc(6px + var(--safe-top)) calc(12px + var(--safe-right)) 6px
       calc(12px + var(--safe-left));
   }
 
-  .screen--room .screen__title,
-  .screen--expanded .screen__title {
+  .screen--expanded .screen__head {
+    flex-wrap: nowrap;
+    min-height: 44px;
+    padding: 4px 10px;
+  }
+
+  .screen--room .screen__title {
     flex: 0 1 auto;
     font-size: var(--text-lg);
+  }
+
+  .screen--expanded .screen__title {
+    flex: 0 1 auto;
+    font-size: var(--text-base);
   }
 
   .screen--room .screen__back {
@@ -352,28 +875,44 @@
     color: var(--ink);
   }
 
-  .screen--room .screen__control {
+  .screen--room .screen__control,
+  .screen--expanded .screen__control {
     display: none;
   }
 
   .screen--room .screen__viewport,
   .screen--expanded .screen__viewport {
     flex: 1 1 auto;
+    width: auto;
+    max-width: none;
     height: auto;
+    min-height: 0;
+    max-height: none;
+    aspect-ratio: auto;
+    margin: 0;
   }
 
-  .screen--room .screen__foot,
-  .screen--expanded .screen__foot {
-    padding: 8px calc(12px + var(--safe-right)) calc(8px + var(--safe-bottom))
+  .screen--room .screen__foot {
+    padding: 4px calc(12px + var(--safe-right)) calc(4px + var(--safe-bottom))
       calc(12px + var(--safe-left));
   }
 
-  /* A phone's zoom controls sit in the middle of the foot, where either thumb
-   reaches them; the hint above them shares that centre. */
-
-  .screen--room .screen__hint {
-    text-align: center;
+  .screen--room .screen__foot--touch {
+    min-height: 52px;
   }
+
+  .screen--expanded .screen__foot {
+    padding: 4px 8px;
+  }
+
+  .screen--room .screen__keys,
+  .screen--expanded .screen__keys {
+    padding-right: calc(10px + var(--safe-right));
+    padding-left: calc(10px + var(--safe-left));
+  }
+
+  /* A phone's single row of controls is centered on the thumb line; the
+   watching row is just zoom out, the Fit capsule, and zoom in. */
 
   .screen--room .screen__tools {
     justify-content: center;
@@ -389,8 +928,266 @@
   }
 
   .screen--room .screen__fit {
-    min-width: 72px;
+    min-width: 56px;
     height: 44px;
     font-size: var(--text-md);
+  }
+
+  .screen--room .screen__mode {
+    height: 44px;
+  }
+
+  .screen--room .screen__mode-btn {
+    width: 40px;
+  }
+
+  /* The expanded card is the desktop cinema bar: a 44px head and a 40px foot
+   of compact 32px controls, with the actions on the left and the view on the
+   right. */
+
+  .screen--expanded .screen__tool {
+    width: 32px;
+    height: 32px;
+  }
+
+  .screen--expanded .screen__fit {
+    min-width: 52px;
+    height: 32px;
+    font-size: var(--text-sm);
+  }
+
+  .screen--expanded .screen__tools--touch {
+    min-height: 32px;
+  }
+
+  .screen--expanded .screen__mode {
+    height: 32px;
+  }
+
+  .screen--expanded .screen__mode-btn {
+    width: 30px;
+  }
+
+  /* A short landscape phone gives the picture the whole room: the head and
+   chrome float as translucent pills over it, and collapse to one edge handle.
+   The query is the same one the panel's matchMedia reads for its collapse
+   state. */
+
+  @media (max-height: 500px) and (pointer: coarse) {
+    .screen.screen--room .screen__head,
+    .screen.screen--expanded .screen__head {
+      position: absolute;
+      top: calc(8px + var(--safe-top));
+      right: calc(8px + var(--safe-right));
+      left: calc(8px + var(--safe-left));
+      z-index: 4;
+      min-height: 44px;
+      padding: 0 6px 0 8px;
+      border-bottom: 0;
+      border-radius: var(--r-pill);
+      background: color-mix(in srgb, var(--raised) 78%, transparent);
+      backdrop-filter: blur(14px);
+      box-shadow: var(--shadow-pop);
+    }
+
+    .screen.screen--room .screen__title,
+    .screen.screen--expanded .screen__title {
+      font-size: var(--text-sm);
+    }
+
+    .screen.screen--room .screen__chrome,
+    .screen.screen--expanded .screen__chrome {
+      position: absolute;
+      right: 0;
+      bottom: calc(8px + var(--safe-bottom));
+      left: 0;
+      z-index: 4;
+      pointer-events: none;
+    }
+
+    .screen.screen--room .screen__chrome > .screen__foot,
+    .screen.screen--expanded .screen__chrome > .screen__foot,
+    .screen.screen--room .screen__chrome > .screen__keys,
+    .screen.screen--expanded .screen__chrome > .screen__keys {
+      width: fit-content;
+      max-width: calc(100% - 16px);
+      min-height: 0;
+      margin: 0 auto;
+      padding: 3px 6px;
+      border-top: 0;
+      border-radius: var(--r-pill);
+      background: color-mix(in srgb, var(--raised) 78%, transparent);
+      backdrop-filter: blur(14px);
+      box-shadow: var(--shadow-pop);
+      pointer-events: auto;
+    }
+
+    .screen.screen--room .screen__chrome > .screen__keys,
+    .screen.screen--expanded .screen__chrome > .screen__keys {
+      height: 44px;
+      padding-right: 8px;
+      padding-left: 8px;
+    }
+
+    .screen.screen--room .screen__chrome > .screen__foot .screen__tools--touch,
+    .screen.screen--expanded .screen__chrome > .screen__foot .screen__tools--touch {
+      min-height: 40px;
+    }
+
+    .screen.screen--room .screen__chrome .screen__pop {
+      bottom: calc(100% + 8px);
+    }
+  }
+
+  /* The collapsed landscape chrome leaves only a small monochrome handle at
+   the edge; tapping it brings the pills back. */
+
+  .screen--chrome-collapsed .screen__head,
+  .screen--chrome-collapsed .screen__chrome {
+    display: none;
+  }
+
+  .screen__handle {
+    position: absolute;
+    right: calc(8px + var(--safe-right));
+    bottom: calc(8px + var(--safe-bottom));
+    z-index: 5;
+    display: grid;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    border-radius: var(--r-pill);
+    background: color-mix(in srgb, var(--raised) 78%, transparent);
+    backdrop-filter: blur(12px);
+    box-shadow: var(--shadow-pop);
+    color: var(--ink);
+    cursor: pointer;
+  }
+
+  .screen__handle .icon {
+    width: 18px;
+    height: 18px;
+  }
+
+  .screen__chrome-toggle {
+    flex: none;
+    border-radius: var(--r-pill);
+  }
+
+  /* Tablet and phone cards round their corners down one step; the room itself
+   stays square to the screen edges. */
+
+  @media (max-width: 900px) {
+    .screen {
+      border-radius: 12px;
+    }
+
+    .screen__mode {
+      height: 40px;
+    }
+
+    .screen__mode-btn {
+      width: 40px;
+    }
+  }
+
+  /* At the narrowest supported phone the touch row tightens to 40px targets,
+   which still leaves every control in one row inside 320px. */
+
+  @media (max-width: 360px) {
+    .screen__foot,
+    .screen--room .screen__foot {
+      padding-right: calc(8px + var(--safe-right));
+      padding-left: calc(8px + var(--safe-left));
+    }
+
+    .screen__tools--touch,
+    .screen--room .screen__tools--touch {
+      gap: 2px;
+    }
+
+    .screen--room .screen__tool {
+      width: 40px;
+      height: 40px;
+    }
+
+    .screen--room .screen__fit {
+      min-width: 48px;
+      height: 40px;
+      font-size: var(--text-sm);
+    }
+
+    .screen--room .screen__mode-btn {
+      width: 40px;
+    }
+
+    .screen--room .screen__keys {
+      padding-right: calc(8px + var(--safe-right));
+      padding-left: calc(8px + var(--safe-left));
+    }
+  }
+
+  /* Reduced motion drops every transition and breathing animation; the
+   overlays stay legible and their local timers still clear them. */
+
+  @media (prefers-reduced-motion: reduce) {
+    .screen__stage--animate {
+      transition: none;
+    }
+
+    .screen__view {
+      transition: none;
+    }
+
+    .screen__pulse {
+      animation: none;
+    }
+
+    .screen__ripple-ring {
+      animation: none;
+    }
+
+    .screen__takeover {
+      animation: none;
+    }
+  }
+
+  @keyframes screen-pulse {
+    0%,
+    100% {
+      opacity: 0.3;
+    }
+
+    50% {
+      opacity: 0.85;
+    }
+  }
+
+  @keyframes screen-ripple {
+    from {
+      opacity: 0.9;
+      transform: scale(0.4);
+    }
+
+    to {
+      opacity: 0;
+      transform: scale(1.3);
+    }
+  }
+
+  @keyframes screen-takeover {
+    0% {
+      opacity: 0;
+    }
+
+    10%,
+    78% {
+      opacity: 1;
+    }
+
+    100% {
+      opacity: 0;
+    }
   }
 }

@@ -211,7 +211,9 @@ pub struct BotView {
     /// A reader that predates the field reads a Bot as its owner's alone.
     #[serde(default)]
     pub access: BotAccess,
-    /// Whether its owner lets it manage the owner's Bots and Groups.
+    /// The retired per-Bot management flag, kept for historical records.
+    ///
+    /// It never grants Space management: that follows the owner's Primary Bot.
     #[serde(default)]
     pub manage_bots: bool,
     /// Its name.

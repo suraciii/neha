@@ -1,6 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, createUniqueId, For, Show } from "solid-js";
-import type { ApprovalMode, InFlightMode } from "@/shared/api";
+import type { InFlightMode } from "@/shared/api";
 import {
   type Locale,
   type LocalePreference,
@@ -48,37 +48,6 @@ const THEME_CHOICES: {
   { value: "light", label: "settings.appearance.light", icon: "sun" },
   { value: "dark", label: "settings.appearance.dark", icon: "moon" },
 ];
-
-const APPROVAL_CHOICES: Record<
-  ApprovalMode,
-  {
-    label: MessageKey;
-    /** One line that answers "what happens now" while the choice is folded. */
-    summary: MessageKey;
-    hint: MessageKey;
-    icon: IconName;
-  }
-> = {
-  standard: {
-    label: "settings.approvals.standard",
-    summary: "settings.approvals.standard.summary",
-    hint: "settings.approvals.standard.hint",
-    icon: "shield",
-  },
-  never_ask: {
-    label: "settings.approvals.neverAsk",
-    summary: "settings.approvals.neverAsk.summary",
-    hint: "settings.approvals.neverAsk.hint",
-    icon: "pause",
-  },
-  auto: {
-    label: "settings.approvals.auto",
-    summary: "settings.approvals.auto.summary",
-    hint: "settings.approvals.auto.hint",
-    icon: "eye",
-  },
-};
-const APPROVAL_ORDER: ApprovalMode[] = ["standard", "never_ask", "auto"];
 
 // The language name in its own script, so a reader recognizes a system
 // language the interface does not currently show.
@@ -130,24 +99,16 @@ function Fold(props: {
 export default function PreferencesSection(props: {
   shown: boolean;
   inFlightMode: InFlightMode;
-  approvalMode: ApprovalMode;
-  autoReviewAvailable: boolean | null;
   busy: boolean;
   onInFlightMode: (mode: InFlightMode) => Promise<boolean>;
-  onApprovalMode: (mode: ApprovalMode) => Promise<boolean>;
   onNote: (key: MessageKey | null) => void;
 }) {
   const [error, setError] = createSignal<MessageKey | null>(null);
-  const [approvalError, setApprovalError] = createSignal<MessageKey | null>(null);
   const [sendingOpen, setSendingOpen] = createSignal(false);
-  const [approvalsOpen, setApprovalsOpen] = createSignal(false);
   createEffect(
     () => props.shown,
     (shown) => {
-      if (!shown) {
-        setSendingOpen(false);
-        setApprovalsOpen(false);
-      }
+      if (!shown) setSendingOpen(false);
     },
   );
 
@@ -157,38 +118,11 @@ export default function PreferencesSection(props: {
   const desktop = () =>
     typeof window !== "undefined" && typeof window.nehaDesktop?.getPreferences === "function";
 
-  let approvalGroup: HTMLDivElement | undefined;
-
   const sendingChoice = () => SENDING_CHOICES[props.inFlightMode];
-  const approvalChoice = () => APPROVAL_CHOICES[props.approvalMode];
-  // Auto review has no review model in this Space yet; the folded summary and
-  // the option itself say what runs instead, before the User can choose it.
-  const autoUnavailable = () =>
-    props.approvalMode === "auto" && props.autoReviewAvailable === false;
-  const approvalSummary = () =>
-    autoUnavailable() ? t("settings.approvals.unavailable") : t(approvalChoice().summary);
-  const hintOf = (mode: ApprovalMode) =>
-    mode === "auto" && props.autoReviewAvailable === false
-      ? t("settings.approvals.unavailable")
-      : t(APPROVAL_CHOICES[mode].hint);
 
   async function chooseInFlightMode(mode: InFlightMode) {
     const saved = await props.onInFlightMode(mode);
     setError(saved ? null : "settings.sending.error");
-  }
-
-  async function chooseApprovalMode(mode: ApprovalMode) {
-    const saved = await props.onApprovalMode(mode);
-    setApprovalError(saved ? null : "settings.approvals.error");
-    if (!saved && approvalGroup) {
-      // The browser already moved the native radio. Put the group back on the
-      // mode the server confirmed, so a refused write cannot look applied.
-      for (const input of approvalGroup.querySelectorAll<HTMLInputElement>(
-        'input[name="approval_mode"]',
-      )) {
-        input.checked = input.value === props.approvalMode;
-      }
-    }
   }
 
   function appearanceRow() {
@@ -291,43 +225,6 @@ export default function PreferencesSection(props: {
             </For>
           </div>
           <Show when={error()}>{(key) => <Banner tone="error">{t(key())}</Banner>}</Show>
-        </Fold>
-
-        <Fold
-          label={t("settings.approvals.choices")}
-          note={approvalsOpen() ? undefined : approvalSummary()}
-          value={t(approvalChoice().label)}
-          open={approvalsOpen()}
-          onToggle={() => setApprovalsOpen(!approvalsOpen())}
-        >
-          <div
-            ref={approvalGroup}
-            class="rows"
-            role="radiogroup"
-            aria-label={t("settings.approvals.choices")}
-          >
-            <For each={APPROVAL_ORDER}>
-              {(mode) => (
-                <Radio
-                  class="row settings-choice"
-                  name="approval_mode"
-                  value={mode}
-                  checked={props.approvalMode === mode}
-                  disabled={props.busy}
-                  onChange={() => void chooseApprovalMode(mode)}
-                >
-                  <span class="settings-choice__icon">
-                    <Icon name={APPROVAL_CHOICES[mode].icon} size="sm" />
-                  </span>
-                  <span class="row__text">
-                    <span class="row__name">{t(APPROVAL_CHOICES[mode].label)}</span>
-                    <span class="row__meta">{hintOf(mode)}</span>
-                  </span>
-                </Radio>
-              )}
-            </For>
-          </div>
-          <Show when={approvalError()}>{(key) => <Banner tone="error">{t(key())}</Banner>}</Show>
         </Fold>
       </div>
     );

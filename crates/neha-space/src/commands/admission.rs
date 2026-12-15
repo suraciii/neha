@@ -241,6 +241,8 @@ command_specs! {
         CommandCall::MemoryList { .. } => Spec::read(),
         CommandCall::VaultList { .. } => Spec::read(),
         CommandCall::SpaceSettings => Spec::read(),
+        // Reading the Space summary records nothing and needs no capability.
+        CommandCall::SpaceInfo => Spec::read(),
         CommandCall::UserList => Spec::read(),
         CommandCall::UsageSummary(_) => Spec::read(),
         CommandCall::QuotaStatus => Spec::read(),
@@ -250,6 +252,7 @@ command_specs! {
         CommandCall::NotificationMute { .. } => Spec::write_with(NOTIFICATION_MUTE_CAPABILITY),
         CommandCall::PreferenceSet { .. } => Spec::write(),
         CommandCall::PreferenceApprovalModeSet { .. } => Spec::write(),
+        CommandCall::SpaceReviewModelSet { .. } => Spec::write(),
         CommandCall::UserPrimaryBotSet { .. } => Spec::write(),
         CommandCall::PresenceReport { .. } => Spec::write_with(PRESENCE_CAPABILITY),
         CommandCall::StandingWorkUpdate(_) => Spec::write_with(STANDING_WORK_CAPABILITY),

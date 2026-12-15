@@ -54,6 +54,9 @@ interface ApprovalCardProps {
   allowAllOffered?: boolean;
   // A retained Chat whose Bot is no longer available shows details only.
   readOnly?: boolean;
+  // Opens Settings → Approvals without answering or disturbing the waiting
+  // Run. A card without a settings entrance keeps its older shape.
+  onOpenApprovalsSettings?: () => void;
   // The Computers the Chat knows, so the card names the machine the action
   // would run on and whether it is Local, Hosted, or SSH. A caller with only
   // names still labels the machine; with neither, the card keeps its older
@@ -525,6 +528,17 @@ export default function ApprovalCard(props: ApprovalCardProps) {
             </div>
           </Show>
         </Show>
+      </Show>
+      <Show when={!props.readOnly && props.onOpenApprovalsSettings}>
+        <footer class="approval__foot">
+          <button
+            class="link-btn approval__manage"
+            type="button"
+            onClick={() => props.onOpenApprovalsSettings?.()}
+          >
+            {t("approval.manageSettings")}
+          </button>
+        </footer>
       </Show>
     </article>
   );

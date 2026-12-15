@@ -12,9 +12,7 @@ use neha_space::server::{
 };
 use neha_space::space_backend::DepartureImpact;
 
-use super::{
-    ControlPlane, HostAccount, HostSpace, HostSpaceInvitationSummary, Hosting, HostingError,
-};
+use super::{HostAccount, HostSpace, HostSpaceInvitationSummary, Hosting, HostingError};
 
 /// Owns the Hosting handle behind a Space's scoped directory seam.
 pub(super) struct HostingDirectory(Arc<Hosting>);
@@ -240,7 +238,20 @@ impl Hosting {
             }
             return;
         };
-        let Ok(Some(local)) = self.directory_local_account(space_id, caller).await else {
+        // A recipient outside the Space has no local User to author the
+        // notice, so the Space Owner authors it on their behalf.
+        let local = match self.directory_local_account(space_id, caller).await {
+            Ok(Some(local)) => Some(local),
+            _ => match self.cp.store.space(space_id).await {
+                Ok(Some(space)) => self
+                    .directory_local_account(space_id, space.owner_account_id)
+                    .await
+                    .ok()
+                    .flatten(),
+                _ => None,
+            },
+        };
+        let Some(local) = local else {
             self.mark_invitation_refresh(space_id);
             return;
         };
@@ -390,32 +401,6 @@ impl SpaceDirectory for HostingDirectory {
         Box::pin(async move {
             let (space, caller) = self.directory_caller(space_id, caller_session).await?;
             Hosting::leave_space(&self.0, &caller, space.id)
-                .await
-                .map_err(directory_error)
-        })
-    }
-
-    fn reset_authenticator<'a>(
-        &'a self,
-        space_id: &'a str,
-        caller_session: Id,
-        local_user_id: Id,
-    ) -> BoxFuture<'a, Result<(), SpaceDirectoryError>> {
-        Box::pin(async move {
-            let (space, caller) = self.directory_caller(space_id, caller_session).await?;
-            let caller = self
-                .0
-                .cp
-                .require_fresh_operator(&caller, "only an Operator can reset an Authenticator")
-                .await
-                .map_err(directory_error)?;
-            let target = self.directory_target(space.id, local_user_id).await?;
-            if caller.id == target {
-                return Err(SpaceDirectoryError::invalid(
-                    "an Operator cannot reset their own Authenticator",
-                ));
-            }
-            ControlPlane::reset_authenticator(&self.0.cp, &caller, target)
                 .await
                 .map_err(directory_error)
         })
@@ -752,10 +737,22 @@ fn directory_error(error: impl Into<HostingError>) -> SpaceDirectoryError {
             "invitation_already_pending",
             "an invitation for that recipient is already pending",
         ),
-        HostingError::RecipientAlreadyMember => SpaceDirectoryError::new(
+        HostingError::Host(super::HostError::RecipientAlreadyMember)
+        | HostingError::RecipientAlreadyMember => SpaceDirectoryError::new(
             axum::http::StatusCode::CONFLICT,
             "already_member",
             "that Account is already a Member of this Space",
+        ),
+        HostingError::Host(super::HostError::InvitationLimitReached)
+        | HostingError::InvitationLimitReached => SpaceDirectoryError::new(
+            axum::http::StatusCode::CONFLICT,
+            "invitation_limit_reached",
+            "this Space already has the maximum number of pending direct invitations",
+        ),
+        HostingError::DirectInvitationsUnavailable => SpaceDirectoryError::new(
+            axum::http::StatusCode::BAD_REQUEST,
+            "direct_invitations_unavailable",
+            "direct invitations are not available on this deployment",
         ),
         HostingError::EmailUnverified => SpaceDirectoryError::new(
             axum::http::StatusCode::FORBIDDEN,

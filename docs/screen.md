@@ -30,13 +30,15 @@ Close the panel whenever you like. The Screen may stay up for up to a minute aft
 
 ## Take control
 
-Choose **Take control** in the panel. It says you have the Screen, and your keyboard and mouse reach the Screen: click, scroll, and type as if it were in front of you. On a worker-backed Hosted Computer, the Bot pauses before its next Computer Action. Other Bots have their own Screens.
+Choose **Take control** in the panel. It says you have the Screen, and your keyboard and mouse reach the Screen: click, scroll, and type as if it were in front of you. On a phone, switch the control bar between **Direct touch** (tap, drag, and hold for a right click, with a scroll mode or the right-edge strip for wheel input) and **Trackpad** (slide to move a visible cursor, tap to click, tap-and-drag to hold, two-finger tap for a right click, two-finger slide to scroll, and pinch to zoom). Tap the keyboard button to open the system keyboard; the row above it carries Esc, Tab, modifiers, the arrow keys, paste, and Vault. Use the **Fit / 100%** control to switch between fitting the picture and its actual pixel size; when zoomed, drag with the mouse or two fingers to pan. On a worker-backed Hosted Computer, the Bot pauses before its next Computer Action. Other Bots have their own Screens.
+
+Chinese and other input-method text reaches the Screen as composed text, and the **Paste** action sends text from your own clipboard to the Screen when you ask for it. The Screen’s clipboard is never synchronized automatically. While you hold control, the **Vault** button fills a saved login’s field without showing its value: pick a login entry and a field such as Username or Password, and the Space types it from its own sealed copy. The value never returns to your browser, is not written to the record or logs, and does not enter the Bot’s context. Only single-line text, integer, and number fields can be filled; a multiline secret or file field is refused. An older Computer that does not accept composed text reports that the fill is unavailable.
 
 Choose **I'm done**, or close the panel, to give the Screen back. The Bot takes a fresh screenshot or Local application snapshot before its next screen input and continues from what it sees, so anything you changed on the Screen is part of its work.
 
 Without the panel, `neha computer control release <bot>` gives the Screen back from a terminal. It releases the control your account holds, inside the two-minute reconnect grace as well.
 
-One User holds a Screen at a time. Another tab can watch it, and its clicks and keys change nothing; a claim on a Screen another tab holds says so in the panel. Control belongs to your account rather than to one tab: a client that reconnects, or reloads, inside two minutes keeps it. Control returns to the Bots after two minutes without a client, and they continue on their own.
+One account holds a Screen at a time. Another account can watch it, and its clicks and keys change nothing; a claim on a Screen another account holds says so in the panel. Control belongs to your account rather than to one tab: a client that reconnects, or reloads, inside two minutes keeps it, and another device you are signed in on can take control from the panel directly. The earlier panel switches to watching and releases any keys or buttons it still held. Control returns to the Bots after two minutes without a client, and they continue on their own.
 
 A Bot can send a Control request asking you to take control, for example to sign in. The Chat shows a Control request Card with the Bot's sentence about what it needs: **Take control** opens the Screen and claims it, and **Not now** lets the Bot continue another way. The Run resumes when you are done with the Screen. If the Screen does not open, the Card stays until you claim it; **Not now** then withdraws the Control request.
 
@@ -44,22 +46,22 @@ A terminal can answer that Card too: `neha chat send` prints the Bot's sentence 
 
 ## What is recorded
 
-A change of control is recorded as `neha.computer.control`; when a Bot moves to another Computer, its old Screen's control ends with the move and the record's action is `moved`. The Run that pauses for the User is recorded as `neha.run.waiting`, and its resume as `neha.run.resumed`. The panel does not record what you type or click: a password you enter stays on the Screen and out of the record. What the Bot sees is the next screenshot it takes, kept with its action like any other.
+A change of control is recorded as `neha.computer.control`; when a Bot moves to another Computer, its old Screen's control ends with the move and the record's action is `moved`. The Run that pauses for the User is recorded as `neha.run.waiting`, and its resume as `neha.run.resumed`. The panel does not record what you type or click: a password you enter stays on the Screen and out of the record, and a Vault fill is not recorded or logged at all. What the Bot sees is the next screenshot it takes, kept with its action like any other.
 
 ## What the Bot sees
 
 A Hosted Computer runs screen actions without asking. An Ask rule you add for a screen tool makes that tool wait for an answer in the Chat.
 
-The Bot then sees a JPEG of its Screen, kept with the action that took it. Its clicks, drags, scrolls, and typing are actions like any other: the record keeps each one, and reopening the Chat shows it with the action. Text is typed with the keyboard map, so a Screen receives Chinese as the characters a keyboard would send.
+The Bot then sees a JPEG of its Screen, kept with the action that took it. Its clicks, drags, scrolls, and typing are actions like any other: the record keeps each one, and reopening the Chat shows it with the action. Typed text is delivered as composed text, so a Screen receives Chinese and other scripts as written; a Local Linux Computer still limits typed text to the first two levels of its X11 keyboard map.
 
 ## What the panel does not do yet
 
-- Local input requires a verifiable application window. Neha’s own windows and helpers are protected. If an input refusal closes the viewer, move the protected window aside on the machine and reopen the panel.
+- Local input requires a verifiable application window. Neha’s own windows and helpers are protected. A protected target closes the viewer, so move that window aside on the machine and reopen the panel. Input the remote desktop cannot take, such as text its keyboard map cannot produce, reports a message in the panel without ending control.
 - On X11 an application can grab the pointer or keyboard. A grab activated by the current press is expected: held pointer motion and release stay with the original window and process, and the pointer target is still checked. If the receiving window disappears, Neha checks the X server's button state: an already released button clears the debt without a synthetic up, while a button still held asks you to release it on the machine. Release a menu or popup before retrying. X11 cannot identify a different client that takes the grab between the press and release; that routing limit remains.
 - Windows UIPI limits input into elevated applications. Locked sessions and secure desktop prompts cannot be controlled. On macOS, enable Accessibility as well as Screen Recording and reconnect the daemon. Windows and macOS input still await physical-machine acceptance.
 - A Screen shows one display; multiple displays are not specified.
-- Typing Chinese or another composed script into a controlled Screen is not available yet: the panel sends the keys a keyboard would send, and an input method's composed text does not reach the Screen. Ask the Bot to type such text with its own screen tool.
-- Nothing carries the clipboard between your machine and a Screen.
+- On a Local Linux Computer, typed text is limited to the first two levels of the machine’s current X11 keyboard map. A Hosted Computer types composed text through its own isolated X server, including characters its keyboard map lacks. An older daemon that does not accept text keeps physical-key typing only and reports where pasted or composed text is unavailable.
+- The clipboard is not synchronized. **Paste** or Ctrl/Cmd+Shift+V sends text from your clipboard to the Screen only when you trigger it, and nothing returns from the Screen to your clipboard.
 - The Computer is the security boundary. Bots on one Computer share its machine user, so a Bot's shell and another Bot on the same Computer can reach the Screen. The Screen Approval Card governs the screen actions the record shows, not the machine user's reach.
 
 ## What a Screen costs

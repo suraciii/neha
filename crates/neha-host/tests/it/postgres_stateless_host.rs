@@ -790,15 +790,10 @@ async fn two_hosting_replicas_share_auth_and_cross_pod_control_child() {
     );
 
     let space_invitation = first
-        .root_post(
-            &format!("/api/host/spaces/{space_id}/invitations"),
-            Some(&root_cookie),
-            json!({"label": "For Member"}),
-        )
+        .running
+        .create_space_invitation_for_test(&root_cookie, &space_id, Some("For Member"))
         .await
-        .json::<Value>()
-        .await
-        .unwrap();
+        .expect("the invitation");
     assert_eq!(space_invitation["invitation"]["label"], json!("For Member"));
     let accepted = second
         .root_post(
@@ -1184,14 +1179,10 @@ async fn cluster_single_origin_bootstraps_the_default_and_authenticates_owner_co
         owner.authority()
     );
     let invitation = host
-        .root_post(
-            &format!("/api/host/spaces/{space_id}/invitations"),
-            Some(&root_cookie),
-            json!({"label": "Cluster member"}),
-        )
-        .await;
-    assert_eq!(invitation.status(), HttpStatus::OK, "{invitation:?}");
-    let invitation = invitation.json::<Value>().await.unwrap();
+        .running
+        .create_space_invitation_for_test(&root_cookie, &space_id, Some("Cluster member"))
+        .await
+        .expect("the invitation");
     let registered = host
         .root_post(
             "/api/host/space-invitations/register",
@@ -1220,14 +1211,10 @@ async fn cluster_single_origin_bootstraps_the_default_and_authenticates_owner_co
     assert_eq!(member_me["display_name"], json!("Member"));
     let _member_socket = space_socket(&owner, DOMAIN, &member_cookie).await;
     let second_invitation = host
-        .root_post(
-            &format!("/api/host/spaces/{space_id}/invitations"),
-            Some(&root_cookie),
-            json!({"label": "Same Host name"}),
-        )
-        .await;
-    assert_eq!(second_invitation.status(), HttpStatus::OK);
-    let second_invitation = second_invitation.json::<Value>().await.unwrap();
+        .running
+        .create_space_invitation_for_test(&root_cookie, &space_id, Some("Same Host name"))
+        .await
+        .expect("the invitation");
     let second_member = host
         .root_post(
             "/api/host/space-invitations/register",
@@ -1257,14 +1244,10 @@ async fn cluster_single_origin_bootstraps_the_default_and_authenticates_owner_co
         json!("Other")
     );
     let conflict_invitation = host
-        .root_post(
-            &format!("/api/host/spaces/{space_id}/invitations"),
-            Some(&root_cookie),
-            json!({"label": "Name conflict"}),
-        )
-        .await;
-    assert_eq!(conflict_invitation.status(), HttpStatus::OK);
-    let conflict_invitation = conflict_invitation.json::<Value>().await.unwrap();
+        .running
+        .create_space_invitation_for_test(&root_cookie, &space_id, Some("Name conflict"))
+        .await
+        .expect("the invitation");
     let conflict_token = token(conflict_invitation["url"].as_str().unwrap());
     let conflict = host
         .root_post(
@@ -1340,14 +1323,10 @@ async fn cluster_single_origin_bootstraps_the_default_and_authenticates_owner_co
         .unwrap();
     assert_eq!(removed.status(), HttpStatus::NO_CONTENT, "{removed:?}");
     let reinvitation = host
-        .root_post(
-            &format!("/api/host/spaces/{space_id}/invitations"),
-            Some(&root_cookie),
-            json!({"label": "Reinvite former Admin"}),
-        )
-        .await;
-    assert_eq!(reinvitation.status(), HttpStatus::OK);
-    let reinvitation = reinvitation.json::<Value>().await.unwrap();
+        .running
+        .create_space_invitation_for_test(&root_cookie, &space_id, Some("Reinvite former Admin"))
+        .await
+        .expect("the invitation");
     let accepted = host
         .root_post(
             "/api/host/space-invitations/accept",
@@ -1426,14 +1405,10 @@ async fn cluster_single_origin_bootstraps_the_default_and_authenticates_owner_co
     assert_eq!(unsigned.status(), HttpStatus::FORBIDDEN);
 
     let before_refresh = server_test::store(&server).last_seq().await.unwrap();
-    let invitation = host
-        .root_post(
-            &format!("/api/host/spaces/{space_id}/invitations"),
-            Some(&root_cookie),
-            json!({"label": "Cluster SingleOrigin"}),
-        )
-        .await;
-    assert_eq!(invitation.status(), HttpStatus::OK, "{invitation:?}");
+    host.running
+        .create_space_invitation_for_test(&root_cookie, &space_id, Some("Cluster SingleOrigin"))
+        .await
+        .expect("the invitation");
     let after_refresh = server_test::store(&server).last_seq().await.unwrap();
     assert!(
         after_refresh > before_refresh,
@@ -1591,14 +1566,10 @@ async fn cluster_cold_invitation_entry_retries_with_the_requested_space_name() {
     });
     gateway.refresh().await.unwrap();
     let invitation = host
-        .root_post(
-            &format!("/api/host/spaces/{space_id}/invitations"),
-            Some(&root_cookie),
-            json!({"label": "Cold entry"}),
-        )
-        .await;
-    assert_eq!(invitation.status(), HttpStatus::OK);
-    let invitation = invitation.json::<Value>().await.unwrap();
+        .running
+        .create_space_invitation_for_test(&root_cookie, &space_id, Some("Cold entry"))
+        .await
+        .expect("the invitation");
     let invitation_token = token(invitation["url"].as_str().unwrap());
     let registered = host
         .root_post(
@@ -1679,14 +1650,10 @@ async fn cluster_cold_invitation_entry_waits_out_a_slow_owner_open() {
         .parse::<Id>()
         .unwrap();
     let invitation = host
-        .root_post(
-            &format!("/api/host/spaces/{space_id}/invitations"),
-            Some(&root_cookie),
-            json!({"label": "Slow cold entry"}),
-        )
-        .await;
-    assert_eq!(invitation.status(), HttpStatus::OK);
-    let invitation = invitation.json::<Value>().await.unwrap();
+        .running
+        .create_space_invitation_for_test(&root_cookie, &space_id, Some("Slow cold entry"))
+        .await
+        .expect("the invitation");
     let invitation_token = token(invitation["url"].as_str().unwrap());
 
     // Hold the Owner Pod's first runtime open until after the Gateway's wake
@@ -1910,14 +1877,10 @@ async fn cluster_member_provision_pending_survives_a_lease_release_race() {
         .unwrap();
     assert_eq!(opened.status(), HttpStatus::OK, "{opened:?}");
     let invitation = host
-        .root_post(
-            &format!("/api/host/spaces/{space_id}/invitations"),
-            Some(&root_cookie),
-            json!({"label": "Lease race"}),
-        )
-        .await;
-    assert_eq!(invitation.status(), HttpStatus::OK);
-    let invitation = invitation.json::<Value>().await.unwrap();
+        .running
+        .create_space_invitation_for_test(&root_cookie, &space_id, Some("Lease race"))
+        .await
+        .expect("the invitation");
     let invitation_token = token(invitation["url"].as_str().unwrap());
     let (reached, release) =
         neha_host::test_support::hosting::pause_member_provision_for_test(space_id);
@@ -2429,15 +2392,10 @@ async fn host_role_completes_lifecycle_through_space_pods_child() {
     assert_eq!(member.status(), HttpStatus::OK, "{member:?}");
     let member_cookie = cookie(&member, "__Host-neha_host");
     let space_invitation = host
-        .root_post(
-            &format!("/api/host/spaces/{space_id}/invitations"),
-            Some(&root_cookie),
-            json!({}),
-        )
+        .running
+        .create_space_invitation_for_test(&root_cookie, &space_id, None)
         .await
-        .json::<Value>()
-        .await
-        .unwrap();
+        .expect("the invitation");
     let space_invitation_token = token(space_invitation["url"].as_str().unwrap());
     let mut accepted = host
         .root_post(
@@ -2464,15 +2422,10 @@ async fn host_role_completes_lifecycle_through_space_pods_child() {
     let handoff = accepted.json::<Value>().await.unwrap();
 
     let registration_invitation = host
-        .root_post(
-            &format!("/api/host/spaces/{space_id}/invitations"),
-            Some(&root_cookie),
-            json!({}),
-        )
+        .running
+        .create_space_invitation_for_test(&root_cookie, &space_id, None)
         .await
-        .json::<Value>()
-        .await
-        .unwrap();
+        .expect("the invitation");
     let registration_token = token(registration_invitation["url"].as_str().unwrap());
     assert_eq!(
         host.root_post(

@@ -2,7 +2,9 @@ import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setLocale } from "@/shared/i18n";
+import { messageFor } from "@/shared/lib/errors";
 import { browserLocation } from "@/shared/lib/navigation";
+import { HostError } from "../model/hostApi";
 import type {
   ConsoleCapabilities,
   ConsoleInvitationsCapability,
@@ -29,7 +31,6 @@ function capabilities(
       sessions: true,
       devices: true,
     },
-    administration: null,
   };
 }
 
@@ -58,7 +59,9 @@ function renderView(
   options: {
     invitations?: Partial<ConsoleInvitationsCapability>;
     onJoin?: (url: string) => void;
+    onOpenAccount?: () => void;
     onPendingCount?: (count: number) => void;
+    onReload?: (reload: () => Promise<void>) => void;
   } = {},
 ) {
   return render(() => (
@@ -66,16 +69,18 @@ function renderView(
       capabilities={capabilities(options.invitations)}
       rootOrigin={window.location.origin}
       onJoin={options.onJoin ?? (() => {})}
+      onOpenAccount={options.onOpenAccount}
       onPendingCount={options.onPendingCount}
+      onReload={options.onReload}
     />
   ));
 }
 
-type Route = (method: string, path: string) => Response | Promise<Response>;
+type Route = (method: string, path: string, init?: RequestInit) => Response | Promise<Response>;
 
 function mockApi(route: Route) {
   return vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-    return await route(init?.method ?? "GET", String(input));
+    return await route(init?.method ?? "GET", String(input), init);
   });
 }
 
@@ -116,6 +121,11 @@ describe("InvitationsView received inbox", () => {
     expect(view.baseElement.textContent).toContain("From Ada · Member · Expires");
     expect(view.getByRole("button", { name: "Accept" })).toBeTruthy();
     expect(view.getByRole("button", { name: "Decline" })).toBeTruthy();
+    const row = view.baseElement.querySelector<HTMLElement>("li.host__invitation");
+    if (!row) throw new Error("the received invitation card is missing");
+    expect([...row.querySelectorAll("button")].map((button) => button.textContent?.trim())).toEqual(
+      ["Decline", "Accept"],
+    );
     await waitFor(() => expect(onPendingCount).toHaveBeenLastCalledWith(1));
   });
 
@@ -177,7 +187,82 @@ describe("InvitationsView received inbox", () => {
     expect(assign).not.toHaveBeenCalled();
   });
 
-  it("shows the server message when accepting fails and keeps the row", async () => {
+  it("asks for another display name after 409 name_taken and retries with it", async () => {
+    const assign = vi.spyOn(browserLocation, "assign").mockImplementation(() => {});
+    const onPendingCount = vi.fn();
+    let attempts = 0;
+    const acceptBodies: unknown[] = [];
+    mockApi((method, path, init) => {
+      if (method === "GET" && path === "/api/host/space-invitations/received") {
+        return jsonAnswer({ invitations: [invitation()] });
+      }
+      if (method === "POST" && path === "/api/host/space-invitations/received/inv-1/accept") {
+        attempts += 1;
+        acceptBodies.push(init?.body === undefined ? undefined : JSON.parse(String(init.body)));
+        if (attempts === 1) {
+          return jsonAnswer(
+            { code: "name_taken", message: "that display name is already used in this Space" },
+            409,
+          );
+        }
+        return jsonAnswer({
+          space: { id: "space-work", address: "work", name: "Work", role: "member" },
+          url: "https://work.example.test/__auth?code=handoff-code",
+        });
+      }
+      throw new Error(`unexpected ${method} ${path}`);
+    });
+    const view = renderView({ onPendingCount });
+    await waitFor(() => expect(view.getByText("Work")).toBeTruthy());
+
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Accept" })));
+
+    const nameInput = await waitFor(() => view.getByLabelText("Display name in this Space"));
+    expect(view.getByText("Choose another display name")).toBeTruthy();
+    expect(view.getByText(/already has a Member with that display name/)).toBeTruthy();
+    expect(view.queryByRole("button", { name: "Accept" })).toBeNull();
+    expect(assign).not.toHaveBeenCalled();
+    expect(acceptBodies[0]).toBeUndefined();
+
+    flush(() => fireEvent.input(nameInput, { target: { value: "Ada H" } }));
+    flush(() => fireEvent.submit(nameInput.closest("form") as HTMLFormElement));
+
+    await waitFor(() =>
+      expect(assign).toHaveBeenCalledWith("https://work.example.test/__auth?code=handoff-code"),
+    );
+    await waitFor(() => expect(view.queryByText("Work")).toBeNull());
+    expect(view.getByText(/No invitations yet/)).toBeTruthy();
+    expect(onPendingCount).toHaveBeenLastCalledWith(0);
+    expect(attempts).toBe(2);
+    expect(acceptBodies[1]).toEqual({ display_name: "Ada H" });
+  });
+
+  it("cancels the display-name retry and keeps the invitation pending", async () => {
+    const assign = vi.spyOn(browserLocation, "assign").mockImplementation(() => {});
+    mockApi((method, path) => {
+      if (method === "GET" && path === "/api/host/space-invitations/received") {
+        return jsonAnswer({ invitations: [invitation()] });
+      }
+      if (method === "POST" && path.endsWith("/accept")) {
+        return jsonAnswer({ code: "name_taken", message: "name taken" }, 409);
+      }
+      throw new Error(`unexpected ${method} ${path}`);
+    });
+    const view = renderView();
+    await waitFor(() => expect(view.getByText("Work")).toBeTruthy());
+
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Accept" })));
+    await waitFor(() => expect(view.getByLabelText("Display name in this Space")).toBeTruthy());
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Cancel" })));
+
+    await waitFor(() => expect(view.queryByLabelText("Display name in this Space")).toBeNull());
+    expect(view.getByRole("button", { name: "Accept" })).toBeTruthy();
+    expect(view.getByRole("button", { name: "Decline" })).toBeTruthy();
+    expect(view.getByText("Work")).toBeTruthy();
+    expect(assign).not.toHaveBeenCalled();
+  });
+
+  it("shows the shared refusal copy when accepting fails and keeps the row", async () => {
     const assign = vi.spyOn(browserLocation, "assign").mockImplementation(() => {});
     mockApi((method, path) => {
       if (method === "GET" && path === "/api/host/space-invitations/received") {
@@ -201,7 +286,12 @@ describe("InvitationsView received inbox", () => {
       expect(element).toBeTruthy();
       return element as HTMLElement;
     });
-    expect(alert.textContent).toContain("the invitation is no longer available");
+    expect(alert.textContent).toContain(
+      messageFor(
+        new HostError("the invitation is no longer available", 409, "invitation_not_pending"),
+      ),
+    );
+    expect(alert.textContent).not.toContain("the invitation is no longer available");
     expect(view.getByText("Work")).toBeTruthy();
     expect(assign).not.toHaveBeenCalled();
   });
@@ -223,9 +313,28 @@ describe("InvitationsView received inbox", () => {
     expect(prompt.textContent).toContain(
       "Verify your email address before accepting Space invitations.",
     );
-    const link = view.getByRole("link", { name: "Verify email in Account" });
+    const link = view.getByRole("link", { name: "Verify email in Account & security" });
     expect(link.getAttribute("href")).toBe("/console/account");
     expect(view.queryByText(/No invitations yet/)).toBeNull();
+  });
+
+  it("opens Account & security in the Console instead of loading a new page", async () => {
+    mockApi(() =>
+      jsonAnswer(
+        { code: "email_unverified", message: "verify your email before reading invitations" },
+        403,
+      ),
+    );
+    const onOpenAccount = vi.fn();
+    const view = renderView({ invitations: { pending_count: 0 }, onOpenAccount });
+
+    const link = await waitFor(() =>
+      view.getByRole("link", { name: "Verify email in Account & security" }),
+    );
+    const dispatched = fireEvent.click(link);
+
+    expect(onOpenAccount).toHaveBeenCalledTimes(1);
+    expect(dispatched).toBe(false);
   });
 
   it("shows the server message on a failed read and retries the inbox", async () => {
@@ -292,5 +401,53 @@ describe("InvitationsView received inbox", () => {
     expect(view.queryByRole("heading", { name: "Received invitations" })).toBeNull();
     expect(view.queryByText(/No invitations yet/)).toBeNull();
     expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("keeps the link form on one row and describes its field with the error", async () => {
+    mockApi(() => jsonAnswer({ invitations: [] }));
+    const view = renderView({
+      invitations: { received: true, can_join_by_link: true, pending_count: 0 },
+    });
+    await waitFor(() => expect(view.getByText(/No invitations yet/)).toBeTruthy());
+
+    const form = view.baseElement.querySelector<HTMLFormElement>("form.host__join-form");
+    if (!form) throw new Error("the join form is missing");
+    const field = form.querySelector<HTMLInputElement>("input");
+    if (!field) throw new Error("the invitation link field is missing");
+    expect(field.getAttribute("aria-describedby")).toBeNull();
+
+    flush(() => fireEvent.input(field, { target: { value: "not a link" } }));
+    flush(() => fireEvent.submit(form));
+
+    const alert = await waitFor(() => {
+      const element = form.querySelector<HTMLElement>('[role="alert"]');
+      expect(element).toBeTruthy();
+      return element as HTMLElement;
+    });
+    expect(field.getAttribute("aria-describedby")).toBe(alert.id);
+    expect(field.getAttribute("aria-invalid")).toBe("true");
+  });
+
+  it("reloads the inbox when the Console reports a verified email", async () => {
+    let reads = 0;
+    mockApi((method, path) => {
+      if (method === "GET" && path === "/api/host/space-invitations/received") {
+        reads += 1;
+        return jsonAnswer({ invitations: reads === 1 ? [] : [invitation()] });
+      }
+      throw new Error(`unexpected ${method} ${path}`);
+    });
+    let reload: (() => Promise<void>) | undefined;
+    const view = renderView({
+      onReload: (callback) => {
+        reload = callback;
+      },
+    });
+
+    await waitFor(() => expect(view.getByText(/No invitations yet/)).toBeTruthy());
+    expect(reload).toBeTruthy();
+    await reload?.();
+    await waitFor(() => expect(view.getByText("Work")).toBeTruthy());
+    expect(reads).toBe(2);
   });
 });

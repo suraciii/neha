@@ -136,6 +136,50 @@ export function isFitted(transform: ScreenTransform, display: ScreenSize, viewpo
   );
 }
 
+// Where in the usable band a revealed point lands: a little above the band's
+// middle, so the field the reader is typing into keeps context below it.
+const REVEAL_RATIO = 0.4;
+
+/**
+ * Moves the picture so a display point stays in the vertical band a soft
+ * keyboard leaves visible.
+ *
+ * `point` is in the display's own pixels, and `bounds` is the usable band in
+ * the frame's CSS pixels. A point already inside the band leaves the picture
+ * alone. A point above or below it moves the picture vertically until the
+ * point sits around two-fifths of the way down the band, keeping the scale and
+ * horizontal offset and clamping to the frame's cover and centering rules. A
+ * missing size or point returns the transform unchanged.
+ */
+export function revealPoint(
+  transform: ScreenTransform,
+  display: ScreenSize,
+  viewport: ScreenSize,
+  point: { x: number; y: number },
+  bounds: { top: number; bottom: number },
+): ScreenTransform {
+  if (!usable(display) || !usable(viewport)) return transform;
+  if (!Number.isFinite(transform.scale) || transform.scale <= 0) return transform;
+  if (!Number.isFinite(transform.x) || !Number.isFinite(transform.y)) return transform;
+  if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) return transform;
+  if (!Number.isFinite(bounds.top) || !Number.isFinite(bounds.bottom)) return transform;
+  const top = Math.min(Math.max(bounds.top, 0), viewport.height);
+  const bottom = Math.min(Math.max(bounds.bottom, 0), viewport.height);
+  if (bottom <= top) return transform;
+  const screenY = transform.y + point.y * transform.scale;
+  if (screenY >= top && screenY <= bottom) return transform;
+  const target = top + (bottom - top) * REVEAL_RATIO;
+  return clampTransform(
+    {
+      scale: transform.scale,
+      x: transform.x,
+      y: target - point.y * transform.scale,
+    },
+    display,
+    viewport,
+  );
+}
+
 /**
  * The zoom a button press asks for: one comfortable step up or down. A fitted
  * picture starts above the fit, so the first press is never a no-op.
@@ -155,4 +199,14 @@ export function steppedScale(
 /** The zoom a percentage names, one display pixel as one CSS pixel at 100. */
 export function zoomPercent(scale: number): number {
   return Math.round(scale * 100);
+}
+
+/**
+ * The zoom a Fit / 100% toggle asks for: one display pixel per CSS pixel, or
+ * the fitted scale when the whole display already fits larger than 1:1 and
+ * cannot be shown smaller without leaving the frame.
+ */
+export function actualSizeScale(fit: number): number {
+  if (!Number.isFinite(fit) || fit <= 0) return 1;
+  return clampScale(1, fit);
 }

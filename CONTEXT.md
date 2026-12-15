@@ -168,7 +168,7 @@ A one-time link an Operator makes on a multi-Space Deployment to admit one Accou
 _Avoid_: quota invitation, quota link, deployment invitation, invite, invite link, referral
 
 **Space invitation**:
-An invitation a Space Owner or Admin makes to admit one Account as a Member of that Space, held either by a link or by a specific Account identifier. A link admits one Account by default, or up to a configured use limit including unlimited until expiry or revocation, while a direct invitation admits only the Account it names and appears in that Account's received invitations; every Deployment offers both in the Space's Settings, and neither grants a Space quota or makes its recipient an Operator or Admin.
+An invitation a Space Owner or Admin makes to admit one Account as a Member of that Space, held either by a link or, on a Hosted Deployment with email delivery or external sign-in, by a specific Account identifier. A link admits one Account by default, or up to a configured use limit including unlimited until expiry or revocation; a Local Deployment and a Hosted Deployment without email delivery or external sign-in offer links only. A direct invitation admits only the Account it names and appears in that Account's received invitations, which require a verified email address. Neither kind grants a Space quota or makes its recipient an Operator or Admin.
 _Avoid_: invitation (unqualified), member invite, join link, invite, invite link, directed invitation, targeted invitation, referral
 
 **Local ticket**:
@@ -188,11 +188,11 @@ Neha's own agent: a persistent identity with memory and a Computer that takes wo
 _Avoid_: teammate (as a term), agent (when meaning Neha's own), assistant
 
 **Space management**:
-An owner-controlled Bot capability to inspect metadata and manage the owner's Bots, Groups, and Boards, including cross-Board overviews and routing notes or Tasks to a readable Board. It applies only while the Bot acts for its owner, and a Skill adds none of this authority.
+The capability of a User's single Primary Bot to inspect metadata and organize that User's Bots, Computers, Groups, and Boards, including cross-Board overviews and routing notes or Tasks to a readable Board. It is not a per-Bot setting: it follows the Primary Bot slot, so changing the Primary Bot moves it at once. Sharing a Bot never shares Space management, a Subagent never has it, and a Skill adds none of this authority.
 _Avoid_: admin Bot, chief Bot, autonomous Bot
 
 **Primary Bot**:
-The Bot a User opens first: the owned Bot they chose, or their first Bot when they chose none, readable only by its owner. Every User with a Bot has one. It pins first in the roster, opens its Chat, supplies `--bot` when omitted, and spans the owner's Boards under Space management.
+The Bot a User opens first: the owned Bot they chose, or their first Bot when they chose none, readable only by its owner. Every User with a Bot has one. It pins first in the roster, opens its Chat, supplies `--bot` when omitted, and carries the owner's Space management.
 _Avoid_: first bot (the Space setting is First Bot), main bot, default bot
 
 **Computer**:

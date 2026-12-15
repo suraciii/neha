@@ -93,19 +93,14 @@ pub fn is_space_api_path(path: &str) -> bool {
 ///
 /// The Console owns `/console*` and the legacy top-level pages it absorbed:
 /// `/admin*`, `/account`, and `/your-spaces`. Matching is strict about segment
-/// boundaries, so `/console-other` stays an ordinary Space path.
+/// boundaries, so `/console-other` stays an ordinary Space path. A trailing
+/// slash names the same page, including `/console.html/` and `/host.html/`.
 #[must_use]
 pub fn is_console_path(path: &str) -> bool {
+    let path = path.trim_end_matches('/');
     matches!(
         path,
-        "/console"
-            | "/console.html"
-            | "/host.html"
-            | "/admin"
-            | "/account"
-            | "/account/"
-            | "/your-spaces"
-            | "/your-spaces/"
+        "/console" | "/console.html" | "/host.html" | "/admin" | "/account" | "/your-spaces"
     ) || path.starts_with("/console/")
         || path.starts_with("/admin/")
 }
@@ -293,7 +288,9 @@ mod tests {
         assert!(!is_console_path("/account-extra"));
         assert!(!is_console_path("/your-spaces-extra"));
         assert!(is_console_path("/console.html"));
+        assert!(is_console_path("/console.html/"));
         assert!(is_console_path("/host.html"));
+        assert!(is_console_path("/host.html/"));
         assert!(!is_console_path("/settings"));
         assert!(!is_console_path("/settings/general"));
         assert!(!is_console_path(""));
@@ -344,7 +341,9 @@ mod tests {
             "/account",
             "/your-spaces",
             "/console.html",
+            "/console.html/",
             "/host.html",
+            "/host.html/",
             "/account/",
             "/your-spaces/",
         ] {

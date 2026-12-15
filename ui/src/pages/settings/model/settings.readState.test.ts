@@ -299,6 +299,7 @@ function harness(
       writeInFlightMode: vi.fn(async () => {}),
       readApprovalMode: vi.fn(async () => {}),
       writeApprovalMode: vi.fn(async () => {}),
+      writeReviewModel: vi.fn(async () => {}),
       open: () => route.open,
       section: () => route.section,
     } satisfies SettingsDeps);

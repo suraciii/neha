@@ -38,28 +38,7 @@ pub(crate) fn router(hosting: Arc<DeploymentRuntime>) -> Router {
         .route("/api/host/spaces/{id}/enter", post(enter))
         .route("/api/host/spaces/{id}/leave", post(leave))
         .route("/api/host/spaces/{id}/leave-impact", get(leave_impact))
-        .route("/api/host/spaces/{id}/members", get(list_space_members))
-        .route(
-            "/api/host/spaces/{id}/members/{account_id}/remove",
-            post(remove_space_member),
-        )
-        .route(
-            "/api/host/spaces/{id}/members/{account_id}/remove-impact",
-            get(remove_impact),
-        )
         .route("/api/host/spaces/{id}/delete", post(delete_space))
-        .route(
-            "/api/host/spaces/{id}/invitations",
-            post(create_space_invitation),
-        )
-        .route(
-            "/api/host/spaces/{id}/space-invitations",
-            get(list_space_invitations),
-        )
-        .route(
-            "/api/host/spaces/{id}/space-invitations/{invitation_id}/revoke",
-            post(revoke_space_invitation),
-        )
         .route("/api/host/admin/spaces/{id}", patch(set_space_disabled))
         .route("/api/host/admin/spaces/{id}/restore", post(restore_space))
         .route(
@@ -287,7 +266,7 @@ async fn enter(
             &authed.account,
             &authed.session,
             id,
-            None,
+            request.display_name.as_deref(),
             request.destination,
         )
         .await?;
@@ -308,23 +287,6 @@ async fn leave_impact(
     Ok(Json(impact))
 }
 
-async fn remove_impact(
-    State(hosting): State<Arc<DeploymentRuntime>>,
-    headers: HeaderMap,
-    authed: HostAuthed,
-    AxumPath((id, account_id)): AxumPath<(String, String)>,
-) -> Result<Json<neha_space::commands::plane::DepartureImpact>, HostApiError> {
-    require_origin(&headers, &hosting.cp)?;
-    let id: Id = id
-        .parse()
-        .map_err(|_| HostApiError::not_found("no such Space"))?;
-    let target: Id = account_id
-        .parse()
-        .map_err(|_| HostApiError::not_found("no such Member"))?;
-    let impact = hosting.remove_impact(&authed.account, id, target).await?;
-    Ok(Json(impact))
-}
-
 async fn leave(
     State(hosting): State<Arc<DeploymentRuntime>>,
     headers: HeaderMap,
@@ -336,49 +298,6 @@ async fn leave(
         .parse()
         .map_err(|_| HostApiError::not_found("no such Space"))?;
     hosting.leave_space(&authed.account, id).await?;
-    Ok(StatusCode::NO_CONTENT.into_response())
-}
-
-async fn list_space_members(
-    State(hosting): State<Arc<DeploymentRuntime>>,
-    authed: HostAuthed,
-    AxumPath(id): AxumPath<String>,
-) -> Result<Json<HostSpaceMembersResponse>, HostApiError> {
-    let id: Id = id
-        .parse()
-        .map_err(|_| HostApiError::not_found("no such Space"))?;
-    let members = hosting.space_members(&authed.account, id).await?;
-    let members = members
-        .into_iter()
-        .map(|member| HostSpaceMemberView {
-            account_id: member.account_id,
-            email: member.email,
-            username: member.username,
-            display_name: member.display_name,
-            role: member.role,
-            joined_at: member.joined_at,
-            has_authenticator: member.has_authenticator,
-        })
-        .collect();
-    Ok(Json(HostSpaceMembersResponse { members }))
-}
-
-async fn remove_space_member(
-    State(hosting): State<Arc<DeploymentRuntime>>,
-    headers: HeaderMap,
-    authed: HostAuthed,
-    AxumPath((id, account_id)): AxumPath<(String, String)>,
-) -> Result<Response, HostApiError> {
-    require_origin(&headers, &hosting.cp)?;
-    let id: Id = id
-        .parse()
-        .map_err(|_| HostApiError::not_found("no such Space"))?;
-    let account_id: Id = account_id
-        .parse()
-        .map_err(|_| HostApiError::not_found("no such Member"))?;
-    hosting
-        .remove_space_member(&authed.account, id, account_id)
-        .await?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
@@ -399,77 +318,6 @@ async fn delete_space(
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
-async fn create_space_invitation(
-    State(hosting): State<Arc<DeploymentRuntime>>,
-    headers: HeaderMap,
-    authed: HostAuthed,
-    AxumPath(id): AxumPath<String>,
-    body: axum::body::Bytes,
-) -> Result<Json<CreatedSpaceInvitation>, HostApiError> {
-    require_origin(&headers, &hosting.cp)?;
-    let id: Id = id
-        .parse()
-        .map_err(|_| HostApiError::not_found("no such Space"))?;
-    hosting.sync_space_id(id).await?;
-    let (label, max_uses) = if body.is_empty() {
-        (None, DEFAULT_SPACE_INVITATION_MAX_USES)
-    } else {
-        let parsed = serde_json::from_slice::<CreateSpaceInvitationRequest>(&body)
-            .map_err(|_| HostApiError::invalid("invalid JSON body"))?;
-        (
-            parsed.label,
-            parsed.max_uses.unwrap_or(DEFAULT_SPACE_INVITATION_MAX_USES),
-        )
-    };
-    let (url, invitation) = hosting
-        .cp
-        .create_space_invitation(&authed.account, id, label.as_deref(), max_uses)
-        .await?;
-    Ok(Json(CreatedSpaceInvitation {
-        url: Some(url),
-        invitation,
-    }))
-}
-
-async fn list_space_invitations(
-    State(hosting): State<Arc<DeploymentRuntime>>,
-    headers: HeaderMap,
-    authed: HostAuthed,
-    AxumPath(id): AxumPath<String>,
-) -> Result<Json<SpaceInvitationsResponse>, HostApiError> {
-    require_origin(&headers, &hosting.cp)?;
-    let id: Id = id
-        .parse()
-        .map_err(|_| HostApiError::not_found("no such Space"))?;
-    hosting.sync_space_id(id).await?;
-    let invitations = hosting
-        .cp
-        .list_space_invitations(&authed.account, id)
-        .await?;
-    Ok(Json(SpaceInvitationsResponse { invitations }))
-}
-
-async fn revoke_space_invitation(
-    State(hosting): State<Arc<DeploymentRuntime>>,
-    headers: HeaderMap,
-    authed: HostAuthed,
-    AxumPath((id, invitation_id)): AxumPath<(String, String)>,
-) -> Result<Response, HostApiError> {
-    require_origin(&headers, &hosting.cp)?;
-    let id: Id = id
-        .parse()
-        .map_err(|_| HostApiError::not_found("no such Space"))?;
-    let invitation_id: Id = invitation_id
-        .parse()
-        .map_err(|_| HostApiError::not_found("no such invitation"))?;
-    hosting.sync_space_id(id).await?;
-    hosting
-        .cp
-        .revoke_space_invitation(&authed.account, id, invitation_id)
-        .await?;
-    Ok(StatusCode::NO_CONTENT.into_response())
-}
-
 async fn static_file(
     State(hosting): State<Arc<DeploymentRuntime>>,
     headers: HeaderMap,
@@ -484,10 +332,10 @@ async fn static_file(
     let requested = uri.path().trim_start_matches('/');
     let single_origin = hosting.cp.single_origin();
     let hosted = hosting.cp.proxy.deployment() != neha_space::config::DeploymentMode::Local;
-    // The Console owns `/console*` and the top-level pages it absorbed. A
-    // trailing slash names the same page, so compare without it; the empty
-    // path a bare `/` leaves behind matches nothing.
-    let console_shell = hosted && neha::routing::is_console_path(uri.path().trim_end_matches('/'));
+    // The Console owns `/console*` and the top-level pages it absorbed. The
+    // shared router predicate accepts the trailing-slash spellings too, so
+    // both sides classify the same paths.
+    let console_shell = hosted && neha::routing::is_console_path(uri.path());
     let serve_host_shell = !single_origin || console_shell;
     let requested = if console_shell {
         PathBuf::from("console.html")
@@ -498,7 +346,7 @@ async fn static_file(
     } else if requested.is_empty()
         || matches!(
             requested,
-            "setup" | "login" | "invite" | "space-invite" | "admin" | "device" | "reset"
+            "setup" | "login" | "invite" | "space-invite" | "device" | "reset"
         )
     {
         PathBuf::from(if single_origin {
@@ -678,14 +526,6 @@ struct RenameSpaceRequest {
 #[derive(Deserialize)]
 struct ReleaseAddressRequest {
     address: String,
-}
-
-#[derive(Deserialize)]
-struct CreateSpaceInvitationRequest {
-    #[serde(default)]
-    label: Option<String>,
-    #[serde(default)]
-    max_uses: Option<u32>,
 }
 
 #[derive(Deserialize)]

@@ -113,8 +113,9 @@ fn key(keysym: u32) -> Result<Key, String> {
     Ok(Key::Vk(vk.0, vk.1))
 }
 
-fn key_inputs(keysym: u32, pressed: bool) -> Result<Vec<INPUT>, String> {
-    let packet = |vk, scan, flags| INPUT {
+/// Builds one keyboard packet; a release adds `KEYEVENTF_KEYUP`.
+fn keyboard_packet(vk: u16, scan: u16, flags: u32, pressed: bool) -> INPUT {
+    INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT {
@@ -124,20 +125,99 @@ fn key_inputs(keysym: u32, pressed: bool) -> Result<Vec<INPUT>, String> {
                 ..Default::default()
             },
         },
-    };
+    }
+}
+
+/// Builds one mouse packet with the absolute position already mapped.
+fn mouse_packet(dx: i32, dy: i32, flags: u32, data: u32) -> INPUT {
+    INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dx,
+                dy,
+                mouseData: data,
+                dwFlags: MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK | MOUSEEVENTF_MOVE | flags,
+                ..Default::default()
+            },
+        },
+    }
+}
+
+fn key_inputs(keysym: u32, pressed: bool) -> Result<Vec<INPUT>, String> {
     Ok(match key(keysym)? {
-        Key::Vk(vk, extended) => vec![packet(
+        Key::Vk(vk, extended) => vec![keyboard_packet(
             vk,
             0,
             if extended { KEYEVENTF_EXTENDEDKEY } else { 0 },
+            pressed,
         )],
-        Key::Unicode(c) => c
-            .encode_utf16(&mut [0; 2])
-            .iter()
-            .map(|&unit| packet(0, unit, KEYEVENTF_UNICODE))
-            .collect(),
+        Key::Unicode(c) => {
+            let mut units = [0; 2];
+            c.encode_utf16(&mut units)
+                .iter()
+                .map(|&unit| keyboard_packet(0, unit, KEYEVENTF_UNICODE, pressed))
+                .collect()
+        }
     })
 }
+
+/// The keyboard inputs one submitted text types.
+///
+/// Every UTF-16 code unit becomes a `KEYEVENTF_UNICODE` down and up pair, and
+/// newline and tab use the real Return and Tab keys. Each character's pair
+/// stays adjacent so a batch boundary never leaves a key down.
+fn text_inputs(text: &str) -> Vec<INPUT> {
+    let mut inputs = Vec::new();
+    for character in text.chars() {
+        match character {
+            '\n' => {
+                inputs.push(keyboard_packet(VK_RETURN, 0, 0, true));
+                inputs.push(keyboard_packet(VK_RETURN, 0, 0, false));
+            }
+            '\t' => {
+                inputs.push(keyboard_packet(VK_TAB, 0, 0, true));
+                inputs.push(keyboard_packet(VK_TAB, 0, 0, false));
+            }
+            _ => {
+                let mut units = [0; 2];
+                for &unit in character.encode_utf16(&mut units).iter() {
+                    inputs.push(keyboard_packet(0, unit, KEYEVENTF_UNICODE, true));
+                    inputs.push(keyboard_packet(0, unit, KEYEVENTF_UNICODE, false));
+                }
+            }
+        }
+    }
+    inputs
+}
+
+/// The mouse packets for one two-axis wheel event.
+///
+/// Each non-zero axis is its own packet: vertical turns use `MOUSEEVENTF_WHEEL`
+/// with the sign that makes positive `delta` scroll down, and horizontal turns
+/// use `MOUSEEVENTF_HWHEEL` with positive `dx` scrolling right. Both axes are
+/// capped at ten steps.
+fn wheel_inputs(delta: i32, dx: i32, position: (i32, i32)) -> Vec<INPUT> {
+    let (x, y) = position;
+    let mut inputs = Vec::new();
+    if delta != 0 {
+        let data = (-delta.clamp(-10, 10) * WHEEL_DELTA as i32) as u32;
+        inputs.push(mouse_packet(x, y, MOUSEEVENTF_WHEEL, data));
+    }
+    if dx != 0 {
+        let data = (dx.clamp(-10, 10) * WHEEL_DELTA as i32) as u32;
+        inputs.push(mouse_packet(x, y, MOUSEEVENTF_HWHEEL, data));
+    }
+    inputs
+}
+
+/// The most keyboard packets one `SendInput` call carries for text.
+///
+/// Even, and every character contributes an even number of packets, so a
+/// batch boundary falls between a down/up pair or between characters, never
+/// inside one key's pair. The route and desktop are checked again before every
+/// batch, and a refused batch stops the rest of the text.
+const TEXT_INPUT_BATCH: usize = 128;
 
 // The mouse may be captured by a dragging window. Wheel input can also be
 // routed to the focused app according to the user's scroll settings.
@@ -209,28 +289,37 @@ pub(in super::super) fn control_available() -> bool {
 
 pub(in super::super) fn inject(event: ControlEvent) -> Result<(), String> {
     let _dpi = physical_pixels().map_err(|e| e.to_string())?;
-    let (target, inputs) = match event {
-        ControlEvent::Key { keysym, pressed } => (Target::Key, key_inputs(keysym, pressed)?),
-        _ => {
+    let (target, inputs, batched) = match &event {
+        ControlEvent::Key { keysym, pressed } => {
+            (Target::Key, key_inputs(*keysym, *pressed)?, false)
+        }
+        ControlEvent::Text { text } => (Target::Key, text_inputs(text), true),
+        other => {
             let display = Display::current()?;
-            let point = if let ControlEvent::Pointer { x, y } = event {
-                let (x, y) = frame_point(x, y, display.width as u32, display.height as u32)?;
-                POINT {
-                    x: x as i32,
-                    y: y as i32,
+            let point = match other {
+                ControlEvent::Pointer { x, y } => {
+                    let (x, y) = frame_point(*x, *y, display.width as u32, display.height as u32)?;
+                    POINT {
+                        x: x as i32,
+                        y: y as i32,
+                    }
                 }
-            } else {
-                let mut point = POINT::default();
-                if unsafe { GetCursorPos(&mut point) } == 0 {
-                    return Err(UNKNOWN_TARGET.into());
+                ControlEvent::Button { .. } | ControlEvent::Wheel { .. } => {
+                    let mut point = POINT::default();
+                    if unsafe { GetCursorPos(&mut point) } == 0 {
+                        return Err(UNKNOWN_TARGET.into());
+                    }
+                    point
                 }
-                point
+                ControlEvent::Key { .. } | ControlEvent::Text { .. } => unreachable!(),
             };
-            let (dx, dy) = display.absolute(point)?;
-            let (flags, data) = match event {
-                ControlEvent::Pointer { .. } => (0, 0),
-                ControlEvent::Button { button, pressed } => (
-                    match (button, pressed) {
+            let position = display.absolute(point)?;
+            let (wheel, inputs) = match other {
+                ControlEvent::Pointer { .. } => {
+                    (false, vec![mouse_packet(position.0, position.1, 0, 0)])
+                }
+                ControlEvent::Button { button, pressed } => {
+                    let flags = match (*button, *pressed) {
                         (1, true) => MOUSEEVENTF_LEFTDOWN,
                         (1, false) => MOUSEEVENTF_LEFTUP,
                         (2, true) => MOUSEEVENTF_MIDDLEDOWN,
@@ -238,48 +327,45 @@ pub(in super::super) fn inject(event: ControlEvent) -> Result<(), String> {
                         (3, true) => MOUSEEVENTF_RIGHTDOWN,
                         (3, false) => MOUSEEVENTF_RIGHTUP,
                         _ => return Err(format!("unsupported: Windows pointer button {button}")),
-                    },
-                    0,
-                ),
-                ControlEvent::Wheel { delta } => (
-                    MOUSEEVENTF_WHEEL,
-                    (-delta.clamp(-10, 10) * WHEEL_DELTA as i32) as u32,
-                ),
-                ControlEvent::Key { .. } => unreachable!(),
-            };
-            let packet = INPUT {
-                r#type: INPUT_MOUSE,
-                Anonymous: INPUT_0 {
-                    mi: MOUSEINPUT {
-                        dx,
-                        dy,
-                        mouseData: data,
-                        dwFlags: MOUSEEVENTF_ABSOLUTE
-                            | MOUSEEVENTF_VIRTUALDESK
-                            | MOUSEEVENTF_MOVE
-                            | flags,
-                        ..Default::default()
-                    },
-                },
+                    };
+                    (false, vec![mouse_packet(position.0, position.1, flags, 0)])
+                }
+                ControlEvent::Wheel { delta, dx } => (true, wheel_inputs(*delta, *dx, position)),
+                ControlEvent::Key { .. } | ControlEvent::Text { .. } => unreachable!(),
             };
             (
                 Target::Pointer {
                     point,
                     display,
-                    wheel: flags == MOUSEEVENTF_WHEEL,
+                    wheel,
                 },
-                vec![packet],
+                inputs,
+                false,
             )
         }
     };
 
-    verify_route(
-        || {
-            check_desktop().map_err(|e| e.to_string())?;
-            target.pids()
-        },
-        verify_input_pid,
-    )?;
+    let check_route = || {
+        verify_route(
+            || {
+                check_desktop().map_err(|e| e.to_string())?;
+                target.pids()
+            },
+            verify_input_pid,
+        )
+    };
+    if batched {
+        return send_text(&inputs, check_route);
+    }
+    check_route()?;
+    send_inputs(&inputs)
+}
+
+/// Sends one batch of input events and refuses a partial acceptance.
+fn send_inputs(inputs: &[INPUT]) -> Result<(), String> {
+    if inputs.is_empty() {
+        return Ok(());
+    }
     let sent = unsafe {
         SendInput(
             inputs.len() as u32,
@@ -291,6 +377,31 @@ pub(in super::super) fn inject(event: ControlEvent) -> Result<(), String> {
         return Err(
             "refused: Windows did not accept the input (check desktop and integrity level)".into(),
         );
+    }
+    Ok(())
+}
+
+/// Sends submitted text in bounded batches so a long submission fits
+/// `SendInput`'s per-call budget.
+fn send_text(inputs: &[INPUT], verify: impl FnMut() -> Result<(), String>) -> Result<(), String> {
+    send_text_batches(inputs, verify, send_inputs)
+}
+
+/// Sends text batches, checking the desktop and route before each one.
+///
+/// A long submission is several `SendInput` calls; focus and the process tree
+/// can change between them. The first refusal stops every later batch.
+fn send_text_batches(
+    inputs: &[INPUT],
+    mut verify: impl FnMut() -> Result<(), String>,
+    mut send: impl FnMut(&[INPUT]) -> Result<(), String>,
+) -> Result<(), String> {
+    if inputs.is_empty() {
+        return verify();
+    }
+    for batch in inputs.chunks(TEXT_INPUT_BATCH) {
+        verify()?;
+        send(batch)?;
     }
     Ok(())
 }
@@ -360,6 +471,106 @@ mod tests {
         }
         assert!(key_inputs(0xff00, true).is_err());
         assert!(key_inputs(0x0100d800, false).is_err());
+    }
+
+    #[test]
+    fn submitted_text_pairs_unicode_units_and_names_return_and_tab() {
+        let inputs = text_inputs("a\n\t🙂");
+        let key = |index: usize| unsafe {
+            let ki = inputs[index].Anonymous.ki;
+            (ki.wVk, ki.wScan, ki.dwFlags)
+        };
+        assert_eq!(key(0), (0, u16::from(b'a'), KEYEVENTF_UNICODE));
+        assert_eq!(
+            key(1),
+            (0, u16::from(b'a'), KEYEVENTF_UNICODE | KEYEVENTF_KEYUP)
+        );
+        assert_eq!(key(2), (VK_RETURN, 0, 0));
+        assert_eq!(key(3), (VK_RETURN, 0, KEYEVENTF_KEYUP));
+        assert_eq!(key(4), (VK_TAB, 0, 0));
+        assert_eq!(key(5), (VK_TAB, 0, KEYEVENTF_KEYUP));
+        // A surrogate pair is two UTF-16 units, each with its own pair.
+        assert_eq!(key(6), (0, 0xd83d, KEYEVENTF_UNICODE));
+        assert_eq!(key(7), (0, 0xd83d, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP));
+        assert_eq!(key(8), (0, 0xde42, KEYEVENTF_UNICODE));
+        assert_eq!(key(9), (0, 0xde42, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP));
+    }
+
+    #[test]
+    fn wheel_axes_are_separate_capped_packets() {
+        let inputs = wheel_inputs(-12, 3, (10, 20));
+        assert_eq!(inputs.len(), 2);
+        let wheel = |index: usize| unsafe { inputs[index].Anonymous.mi };
+        let vertical = wheel(0);
+        assert_eq!((vertical.dx, vertical.dy), (10, 20));
+        assert_eq!(vertical.dwFlags & MOUSEEVENTF_WHEEL, MOUSEEVENTF_WHEEL);
+        assert_eq!(vertical.mouseData as i32, 10 * WHEEL_DELTA as i32);
+        let horizontal = wheel(1);
+        assert_eq!(horizontal.dwFlags & MOUSEEVENTF_HWHEEL, MOUSEEVENTF_HWHEEL);
+        assert_eq!(horizontal.mouseData as i32, 3 * WHEEL_DELTA as i32);
+        assert!(wheel_inputs(0, 0, (10, 20)).is_empty());
+    }
+
+    #[test]
+    fn every_text_batch_rechecks_the_route_and_stops_after_a_refusal() {
+        // 200 ASCII characters are 400 packets: three full batches and 16.
+        let inputs = text_inputs(&"a".repeat(200));
+        assert_eq!(inputs.len(), 400);
+
+        let mut verified = 0;
+        let mut sent = Vec::new();
+        let refused = send_text_batches(
+            &inputs,
+            || {
+                verified += 1;
+                if verified == 3 {
+                    Err("refused: the input target changed".to_owned())
+                } else {
+                    Ok(())
+                }
+            },
+            |batch| {
+                sent.push(batch.len());
+                Ok(())
+            },
+        );
+        assert!(refused.is_err());
+        assert_eq!(verified, 3, "each batch is checked before it is sent");
+        assert_eq!(
+            sent,
+            [TEXT_INPUT_BATCH, TEXT_INPUT_BATCH],
+            "batches after a refused check are not sent"
+        );
+
+        let mut verified = 0;
+        let mut sent = 0;
+        send_text_batches(
+            &inputs,
+            || {
+                verified += 1;
+                Ok(())
+            },
+            |batch| {
+                sent += batch.len();
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(verified, 4);
+        assert_eq!(sent, inputs.len());
+
+        // Empty text still checks the route once and sends nothing.
+        let mut verified = 0;
+        send_text_batches(
+            &[],
+            || {
+                verified += 1;
+                Ok(())
+            },
+            |_| panic!("empty text sends no batch"),
+        )
+        .unwrap();
+        assert_eq!(verified, 1);
     }
 
     #[test]

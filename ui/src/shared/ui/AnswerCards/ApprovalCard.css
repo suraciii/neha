@@ -230,6 +230,13 @@
     font-variant-numeric: tabular-nums;
   }
 
+  /* A quiet way from the card to the settings that decide how often it asks.
+     It never answers the card, so a waiting Run keeps waiting. */
+
+  .approval__foot {
+    margin-top: 8px;
+  }
+
   @media (max-width: 900px) {
     /* A waiting card's controls meet the touch floor on a phone. */
     .approval__stack .btn {

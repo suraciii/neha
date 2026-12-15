@@ -450,7 +450,9 @@ owner: string,
  */
 access: BotAccess,
 /**
- * Whether its owner lets it manage the owner's Bots and Groups.
+ * The retired per-Bot management flag, kept for historical records.
+ *
+ * It never grants Space management: that follows the owner's Primary Bot.
  */
 manage_bots: boolean,
 /**

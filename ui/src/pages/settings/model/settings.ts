@@ -57,12 +57,17 @@ import { createPreferencesSection } from "./sections/preferences";
 import { createSessionSection } from "./sections/session";
 import type { SettingsState } from "./store";
 
+// Space policy fields the Space-origin bootstrap may carry while an older
+// Control Plane config answer omits them.
+type DeploymentPolicy = { allow_private_endpoints?: boolean; direct_invitations?: boolean };
+
 // What the Settings dialog lists: the Providers, the Models, the Computers, the
 // Vault, the People, the Devices, the catalog, the reader's own account, or the
 // theme this browser draws. The dialog shows one list of sections, and the
 // chosen section beside it.
 export type SettingsSection =
   | "preferences"
+  | "approvals"
   | "usage"
   | "models"
   // A legacy phone history entry opened the old Personal Models pane. The
@@ -89,6 +94,7 @@ export function normalizeSettingsSection(value: unknown): SettingsSection | null
   if (value === "invitations") return "members";
   if (value === "devices") return "account";
   return value === "preferences" ||
+    value === "approvals" ||
     value === "usage" ||
     value === "models" ||
     value === "space-usage" ||
@@ -131,6 +137,7 @@ export interface SettingsDeps {
   writeInFlightMode: (mode: InFlightMode) => Promise<void>;
   readApprovalMode: () => Promise<void>;
   writeApprovalMode: (mode: ApprovalMode) => Promise<void>;
+  writeReviewModel: (model: string | null) => Promise<void>;
   onSpaceRenamed?: (name: string) => void;
   open: Accessor<boolean>;
   section: Accessor<SettingsSection | null>;
@@ -184,6 +191,7 @@ export function createSettings(deps: SettingsDeps) {
   let policiesRequest = 0;
   let invitationsRequest = 0;
   let invitationWriteRequest = 0;
+  let rulesRequest = 0;
   let myUsageRequest = 0;
   let spaceUsageRequest = 0;
   let spaceQuotaRequest = 0;
@@ -197,6 +205,7 @@ export function createSettings(deps: SettingsDeps) {
     policiesRequest += 1;
     invitationsRequest += 1;
     invitationWriteRequest += 1;
+    rulesRequest += 1;
     myUsageRequest += 1;
     spaceUsageRequest += 1;
     spaceQuotaRequest += 1;
@@ -277,7 +286,7 @@ export function createSettings(deps: SettingsDeps) {
 
   async function resolveDeployment(
     space: SpaceSettings,
-  ): Promise<DeploymentConfig & { allow_private_endpoints?: boolean }> {
+  ): Promise<DeploymentConfig & DeploymentPolicy> {
     let bootstrap: SpaceBootstrap | null = null;
     try {
       bootstrap = await api.spaceBootstrap();
@@ -290,16 +299,19 @@ export function createSettings(deps: SettingsDeps) {
       const derived = deploymentFromSpaceBootstrap(bootstrap, location.origin);
       return space.space_name ? { ...derived, space_name: space.space_name } : derived;
     }
+    const bootstrapPolicy = bootstrap as (SpaceBootstrap & DeploymentPolicy) | null;
     try {
       const config = await api.deploymentConfig();
-      // The SingleOrigin host answer predates the Space policy field; the
-      // bootstrap read above is the one that carries the effective value.
-      return bootstrap?.allow_private_endpoints === undefined
-        ? config
-        : {
-            ...config,
-            allow_private_endpoints: bootstrap.allow_private_endpoints,
-          };
+      // The SingleOrigin host answer predates these Space policy fields; the
+      // bootstrap read above is the one that carries their effective values.
+      const policy: DeploymentPolicy = {};
+      if (bootstrapPolicy?.allow_private_endpoints !== undefined) {
+        policy.allow_private_endpoints = bootstrapPolicy.allow_private_endpoints;
+      }
+      if (bootstrapPolicy?.direct_invitations !== undefined) {
+        policy.direct_invitations = bootstrapPolicy.direct_invitations;
+      }
+      return Object.keys(policy).length === 0 ? config : { ...config, ...policy };
     } catch (reason) {
       if (bootstrap === null && reason instanceof ApiError && reason.status === 404) {
         return deploymentFromSpaceSettings(space, location.origin);
@@ -360,6 +372,34 @@ export function createSettings(deps: SettingsDeps) {
       patch({ invitations, invitationsStatus: "ready" });
     } catch {
       if (request === invitationsRequest) patch({ invitationsStatus: "error" });
+    }
+  }
+
+  // The Approvals section lists every rule of the caller's Bots once. A
+  // removal asks the Space to delete one and reads the list again so the
+  // remaining rows are the authority.
+  async function refreshRules(): Promise<void> {
+    const request = ++rulesRequest;
+    patch({ rulesStatus: "loading" });
+    try {
+      const rules = await commands.command("rule_list", {});
+      if (request !== rulesRequest) return;
+      patch({ rules, rulesStatus: "ready" });
+    } catch {
+      if (request === rulesRequest) patch({ rulesStatus: "error" });
+    }
+  }
+
+  async function removeRule(rule: string): Promise<boolean> {
+    const fail = beginWrite();
+    try {
+      await commands.command("rule_remove", { rule });
+      await refreshRules();
+      patch({ managing: false });
+      return true;
+    } catch (reason) {
+      fail(reason);
+      return false;
     }
   }
 
@@ -496,6 +536,7 @@ export function createSettings(deps: SettingsDeps) {
     writeInFlightMode: (mode) => deps.writeInFlightMode(mode),
     readApprovalMode: () => deps.readApprovalMode(),
     writeApprovalMode: (mode) => deps.writeApprovalMode(mode),
+    writeReviewModel: (model) => deps.writeReviewModel(model),
   });
   const session = createSessionSection({
     commands,
@@ -1416,9 +1457,22 @@ export function createSettings(deps: SettingsDeps) {
   // The sending preference belongs to the signed-in User, so its section
   // reads it when it opens.
   createEffect(
-    () => deps.open() && (deps.section() === null || deps.section() === "preferences"),
+    () =>
+      deps.open() &&
+      (deps.section() === null ||
+        deps.section() === "preferences" ||
+        deps.section() === "approvals"),
     (shown) => {
       if (shown) void preferences.refreshPreferences();
+    },
+  );
+
+  // The saved rules also belong to the signed-in User and are read when the
+  // Approvals section opens, after a removal asks them to read again.
+  createEffect(
+    () => deps.open() && deps.section() === "approvals",
+    (shown) => {
+      if (shown) void refreshRules();
     },
   );
 
@@ -1571,6 +1625,9 @@ export function createSettings(deps: SettingsDeps) {
     refreshPreferences: preferences.refreshPreferences,
     setInFlightMode: preferences.setInFlightMode,
     setApprovalMode: preferences.setApprovalMode,
+    setReviewModel: preferences.setReviewModel,
+    refreshRules,
+    removeRule,
     startAuthenticator: session.startAuthenticator,
     confirmAuthenticator: session.confirmAuthenticator,
     removeAuthenticator: session.removeAuthenticator,

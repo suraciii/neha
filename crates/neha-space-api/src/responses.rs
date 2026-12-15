@@ -50,6 +50,7 @@ macro_rules! with_command_results {
             "preference_list" => $crate::responses::PreferenceListResult,
             "preference_set" => $crate::responses::PreferenceSetResult,
             "preference_approval_mode_set" => $crate::responses::PreferenceApprovalModeSetResult,
+            "space_review_model_set" => $crate::responses::SpaceReviewModelSetResult,
             "user_primary_bot_set" => $crate::responses::UserPrimaryBotSetResult,
             "presence_report" => $crate::responses::PresenceReportResult,
             "standing_work_list" => ::std::vec::Vec<$crate::state::StandingWorkView>,
@@ -218,6 +219,7 @@ macro_rules! with_command_results {
             "vault_replace" => $crate::responses::VaultEntryResult,
             "user_list" => ::std::vec::Vec<$crate::state::UserView>,
             "space_settings" => $crate::responses::SpaceSettings,
+            "space_info" => $crate::responses::SpaceInfoResult,
             "space_update" => $crate::responses::SpaceUpdateResult,
             "space_quotas_update" => $crate::responses::SpaceQuotasUpdateResult,
             "user_set_role" => $crate::responses::UserRoleResult,
@@ -362,8 +364,55 @@ pub struct PreferenceListResult {
     pub in_flight_mode: InFlightMode,
     /// How often the caller's Bots ask before acting.
     pub approval_mode: neha::record::ApprovalMode,
-    /// Whether Auto review has a provider key it can call.
+    /// Whether Auto review has an effective Model whose key or runtime it can call.
     pub auto_review_available: bool,
+    /// The Space's explicit review Model choice, when one was recorded.
+    ///
+    /// A choice whose Model no longer resolves is still reported here.
+    #[serde(default)]
+    pub review_model_configured: Option<Id>,
+    /// The Model Auto review selects and where that choice came from.
+    ///
+    /// It can be present while `auto_review_available` is false, when the
+    /// selected Model's Provider key or runtime is unavailable.
+    #[serde(default)]
+    pub review_model_effective: Option<EffectiveReviewModel>,
+}
+
+/// The Model Auto review uses and where that choice came from.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct EffectiveReviewModel {
+    /// The Model.
+    pub id: Id,
+    /// The Model's name.
+    pub name: String,
+    /// Where the choice came from.
+    pub source: ReviewModelSource,
+}
+
+/// Where Auto review's effective Model came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewModelSource {
+    /// The Space's explicit recorded choice.
+    Space,
+    /// The deployment's configured review Model.
+    Config,
+    /// The Space's or Deployment's default Model.
+    Default,
+    /// The acting User's own Personal Model.
+    Personal,
+}
+
+/// What a `space_review_model_set` chose.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct SpaceReviewModelSetResult {
+    /// The recorded choice, or null when the Space follows the automatic
+    /// resolution again.
+    pub model: Option<Id>,
 }
 
 /// The preference a `preference_set` changed.
@@ -3254,6 +3303,42 @@ pub struct SpaceSettings {
     pub space_id: Option<String>,
 }
 
+/// What a Space reports about itself and the Computers it supports.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct SpaceInfoResult {
+    /// The Space's name in the directory, when it has one.
+    pub name: Option<String>,
+    /// The authoritative origin a Computer pairs through, with no trailing slash.
+    pub origin: String,
+    /// Which kinds of Computer this Space supports.
+    pub computers: SpaceInfoComputers,
+}
+
+/// The Computer kinds one Space supports.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct SpaceInfoComputers {
+    /// Whether this Space can create Hosted Computers right now.
+    pub hosted: bool,
+    /// Whether a Local Computer can pair; pairing is always available.
+    pub local: bool,
+    /// Where SSH Computers stand under this deployment's policy.
+    pub ssh: SpaceInfoSsh,
+}
+
+/// Whether an SSH Computer may connect and why it may not.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct SpaceInfoSsh {
+    /// Whether this deployment can dial an SSH host.
+    pub available: bool,
+    /// Whether only public hosts are reachable.
+    pub public_hosts_only: bool,
+    /// Why an SSH dial is refused, when a deployment policy refuses it.
+    pub refusal_reason: Option<String>,
+}
+
 /// The Space settings an update changed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "commands.ts")]
@@ -3406,6 +3491,11 @@ mod tests {
                     result_type("preference_approval_mode_set")
                         .expect("the map answers preference_approval_mode_set");
                     "preference_approval_mode_set"
+                }
+                CommandCall::SpaceReviewModelSet { .. } => {
+                    result_type("space_review_model_set")
+                        .expect("the map answers space_review_model_set");
+                    "space_review_model_set"
                 }
                 CommandCall::UserPrimaryBotSet { .. } => {
                     result_type("user_primary_bot_set")
@@ -4094,6 +4184,10 @@ mod tests {
                     result_type("space_settings").expect("the map answers space_settings");
                     "space_settings"
                 }
+                CommandCall::SpaceInfo => {
+                    result_type("space_info").expect("the map answers space_info");
+                    "space_info"
+                }
                 CommandCall::SpaceUpdate { .. } => {
                     result_type("space_update").expect("the map answers space_update");
                     "space_update"
@@ -4140,6 +4234,7 @@ mod tests {
             (&CommandCall::PluginList, "plugin_list"),
             (&CommandCall::UserList, "user_list"),
             (&CommandCall::SpaceSettings, "space_settings"),
+            (&CommandCall::SpaceInfo, "space_info"),
         ];
         for (command, expected) in unit_results {
             assert_eq!(declared_result(command), expected);
@@ -4230,6 +4325,31 @@ mod tests {
                 "space_name": "Home",
             })
         );
+    }
+
+    #[test]
+    fn a_preference_list_answer_from_before_review_models_decodes_and_names_sources() {
+        let answer: PreferenceListResult = serde_json::from_value(json!({
+            "in_flight_mode": "steer",
+            "approval_mode": "standard",
+            "auto_review_available": false,
+        }))
+        .expect("an older answer decodes");
+        assert_eq!(answer.review_model_configured, None);
+        assert_eq!(answer.review_model_effective, None);
+
+        for (source, wire) in [
+            (ReviewModelSource::Space, "space"),
+            (ReviewModelSource::Config, "config"),
+            (ReviewModelSource::Default, "default"),
+            (ReviewModelSource::Personal, "personal"),
+        ] {
+            assert_eq!(serde_json::to_value(source).unwrap(), json!(wire));
+            assert_eq!(
+                serde_json::from_value::<ReviewModelSource>(json!(wire)).unwrap(),
+                source
+            );
+        }
     }
 
     #[test]

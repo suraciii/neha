@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   openScreen,
+  type ScreenCapabilities,
   type ScreenFrame,
   type ScreenOptions,
   type ScreenPhase,
@@ -66,6 +67,7 @@ function open(options: ScreenOptions = {}) {
   const controls: boolean[] = [];
   const errors: string[] = [];
   const phases: ScreenPhase[] = [];
+  const capabilities: ScreenCapabilities[] = [];
   let viewer: FakeViewer | null = null;
   let transport: FakeTransport | null = null;
   const screen = openScreen(
@@ -79,6 +81,7 @@ function open(options: ScreenOptions = {}) {
       onControl: (controlled) => controls.push(controlled),
       onError: (message) => errors.push(message),
       onPhase: (phase) => phases.push(phase),
+      onCapabilities: (next) => capabilities.push(next),
     },
     {
       ...options,
@@ -100,6 +103,7 @@ function open(options: ScreenOptions = {}) {
     controls,
     errors,
     phases,
+    capabilities,
     screen,
     viewer: () => viewer!,
     transport: () => transport!,
@@ -155,8 +159,21 @@ describe("one Bot's screen", () => {
     expect(viewer().viewOnly).toBe(true);
     screen.claim();
     screen.send({ kind: "pointer", x: 100, y: 50 });
+    screen.vaultFill("corp login", "password");
     screen.release();
     expect(transport().sent).toEqual([]);
+  });
+
+  it("asks the Space to fill a Vault field with the entry name verbatim", () => {
+    const { screen, transport } = open();
+    screen.vaultFill("corp login", "password");
+    expect(transport().sent).toEqual([
+      '{"type":"vault_fill","entry":"corp login","field":"password"}',
+    ]);
+    // A closed screen sends nothing, and a read-only one is covered above.
+    screen.close();
+    screen.vaultFill("corp login", "username");
+    expect(transport().sent).toHaveLength(1);
   });
 
   it("takes the Space's word for who holds the screen", () => {
@@ -169,6 +186,8 @@ describe("one Bot's screen", () => {
     // A text frame outside the control protocol is not the panel's.
     transport().receive("not json");
     transport().receive('{"type":"heartbeat"}');
+    // A viewer-side frame is never the Space's answer either.
+    transport().receive('{"type":"vault_fill","entry":"corp login","field":"password"}');
     expect(controls).toEqual([true, false]);
     expect(errors).toEqual(["another viewer is using this screen"]);
   });
@@ -197,6 +216,30 @@ describe("one Bot's screen", () => {
     viewer().emit("connect");
     expect(states.at(-1)).toBe("live");
     expect(phases).toEqual([]);
+  });
+
+  it("reports the Space's input capabilities and keeps defaults for an old Space", () => {
+    const { capabilities, controls, errors, phases, transport } = open();
+    transport().receive(
+      '{"type":"capabilities","text":true,"wheel_x":true,"vault_fill":false,"os":"linux"}',
+    );
+    // Unknown values and missing fields fall back to the conservative
+    // defaults; a capability frame is not a control answer or an error.
+    transport().receive('{"type":"capabilities","text":"yes","os":"plan9","extra":1}');
+    expect(capabilities).toEqual([
+      { text: true, wheel_x: true, vault_fill: false, os: "linux" },
+      { text: false, wheel_x: false, vault_fill: false, os: null },
+    ]);
+    expect(controls).toEqual([]);
+    expect(errors).toEqual([]);
+    expect(phases).toEqual([]);
+
+    // A Space that predates the frame sends none, and the panel keeps its
+    // defaults while control still works.
+    const old = open();
+    old.transport().receive('{"type":"control","controlled":false}');
+    expect(old.capabilities).toEqual([]);
+    expect(old.controls).toEqual([false]);
   });
 
   it("keeps the Space's stable error code beside its message", () => {

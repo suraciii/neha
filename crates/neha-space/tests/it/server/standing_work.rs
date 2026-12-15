@@ -3157,34 +3157,13 @@ async fn a_queued_run_that_stays_offline_for_a_day_is_cancelled_once() {
     fixture.shutdown().await;
 }
 
-async fn enable_management(local: &mut LocalBot) {
+/// Makes the local Bot the acting User's Primary Bot, which carries Space
+/// management.
+async fn make_primary(local: &mut LocalBot) {
     command(
         &mut local.socket,
         Id::new(),
-        CommandCall::BotUpdate(neha::surface::BotUpdate {
-            description: None,
-            clear_description: false,
-            picture: None,
-            bot: local.bot,
-            name: None,
-            full_access: None,
-            full_access_consent: None,
-            grants: None,
-            grant_add: None,
-            read_grants: None,
-            read_grant_add: None,
-            read_grant_remove: None,
-            grant_remove: None,
-            model: None,
-            thinking: None,
-            reset_model: false,
-            reset_thinking: false,
-            response_mode: None,
-            manage_bots: Some(true),
-            instructions: None,
-            clear_instructions: false,
-            computer: None,
-        }),
+        user_primary_bot_set(local.bot),
     )
     .await;
 }
@@ -3208,7 +3187,7 @@ async fn an_unattended_management_write_asks() {
         text("check done"),
     ])
     .await;
-    enable_management(&mut fixture.local).await;
+    make_primary(&mut fixture.local).await;
     command(
         &mut fixture.local.socket,
         Id::new(),
@@ -3376,7 +3355,7 @@ async fn a_model_or_thinking_change_is_never_covered_by_a_management_allow_rule(
         text("second check done"),
     ])
     .await;
-    enable_management(&mut fixture.local).await;
+    make_primary(&mut fixture.local).await;
     let (_created, work, _) = create_work(&mut fixture).await;
 
     // The first unattended update asks, and offers no lasting answer: a Run
@@ -3797,7 +3776,7 @@ async fn a_waiting_watcher_run_stays_tainted_without_its_check_row() {
         text("check done"),
     ])
     .await;
-    enable_management(&mut fixture.local).await;
+    make_primary(&mut fixture.local).await;
     let (_created, work, _) = create_work(&mut fixture).await;
     watch_twice(&mut fixture, work).await;
     let card = wait_management_card(&fixture, |_| true).await;

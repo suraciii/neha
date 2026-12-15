@@ -393,6 +393,17 @@ impl HostApiError {
     }
 }
 
+#[cfg(test)]
+impl HostApiError {
+    /// Returns the status and JSON body a test helper reproduces.
+    pub(crate) fn into_test_body(self) -> (StatusCode, Value) {
+        (
+            self.status,
+            serde_json::json!({"code": self.code, "message": self.message}),
+        )
+    }
+}
+
 impl From<HostingError> for HostApiError {
     fn from(error: HostingError) -> Self {
         match error {
@@ -450,15 +461,28 @@ impl From<HostingError> for HostApiError {
                 code: "invitation_already_pending",
                 message: super::HostError::InvitationAlreadyPending.to_string(),
             },
+            HostingError::Host(super::HostError::InvitationLimitReached)
+            | HostingError::InvitationLimitReached => Self {
+                status: StatusCode::CONFLICT,
+                code: "invitation_limit_reached",
+                message: "this Space already has the maximum number of pending direct invitations"
+                    .to_owned(),
+            },
             HostingError::EmailUnverified => Self {
                 status: StatusCode::FORBIDDEN,
                 code: "email_unverified",
                 message: "verify your email address before opening Space invitations".to_owned(),
             },
-            HostingError::RecipientAlreadyMember => Self {
+            HostingError::Host(super::HostError::RecipientAlreadyMember)
+            | HostingError::RecipientAlreadyMember => Self {
                 status: StatusCode::CONFLICT,
                 code: "already_member",
                 message: "that Account is already a Member of this Space".to_owned(),
+            },
+            HostingError::DirectInvitationsUnavailable => Self {
+                status: StatusCode::BAD_REQUEST,
+                code: "direct_invitations_unavailable",
+                message: "direct invitations are not available on this deployment".to_owned(),
             },
             HostingError::Host(super::HostError::SessionEnded) => {
                 Self::unauthorized("this session was removed")
@@ -1009,15 +1033,15 @@ async fn verify_invitation(
 }
 
 pub use neha_host_api::routes::{
-    AcceptInvitationResponse, AdminAccountView, AdminAccountsResponse, AdminCatalogResponse,
-    AdminModelUpdatedResponse, AdminModelsResponse, AdminPreviewModelsResponse,
-    AdminProviderCreatedResponse, AdminProvidersResponse, AdminSpaceView, AdminSpacesResponse,
-    AdminSystemView, AuthenticatorSetup, BillingConfigResponse, BrowserConnectPolled,
-    BrowserConnectStart, BrowserConnectStarted, ConnectPairResponse, ConnectPairState,
-    ConsoleAccountCapability, ConsoleAdminCapabilities, ConsoleCapabilities,
-    ConsoleInvitationsCapability, ConsoleSection, ConsoleSpacesCapability, CreatedInvitation,
-    CreatedSpaceInvitation, CreatedSpaceResponse, DeploymentConfig, DeviceApprovalResponse,
-    EmailChangeResponse, ExternalProviderView, HostMe, HostSpaceMemberView,
+    AcceptInvitationResponse, AcceptReceivedSpaceInvitationRequest, AdminAccountView,
+    AdminAccountsResponse, AdminCatalogResponse, AdminModelUpdatedResponse, AdminModelsResponse,
+    AdminPreviewModelsResponse, AdminProviderCreatedResponse, AdminProvidersResponse,
+    AdminSpaceView, AdminSpacesResponse, AdminSystemView, AuthenticatorSetup,
+    BillingConfigResponse, BrowserConnectPolled, BrowserConnectStart, BrowserConnectStarted,
+    ConnectPairResponse, ConnectPairState, ConsoleAccountCapability, ConsoleAdminCapabilities,
+    ConsoleCapabilities, ConsoleInvitationsCapability, ConsoleSection, ConsoleSpacesCapability,
+    CreatedInvitation, CreatedSpaceInvitation, CreatedSpaceResponse, DeploymentConfig,
+    DeviceApprovalResponse, EmailChangeResponse, ExternalProviderView, HostMe, HostSpaceMemberView,
     HostSpaceMembersResponse, IdentitiesResponse, InvitationsResponse, LinkedIdentityResponse,
     LinkedIdentityView, MailTestResponse, ReceivedSpaceInvitationAccepted,
     ReceivedSpaceInvitationsResponse, SessionView, SpaceInvitationComplete,
@@ -1154,13 +1178,14 @@ async fn config(
         .unwrap_or_else(|| hosting.domain().to_owned());
     let billing = hosting.store().deployment_config().await?;
     let single_origin = hosting.single_origin();
+    let direct_invitations = hosting.direct_space_invitations_enabled();
     // The invitation badge counts only for a signed-in Account whose received
     // endpoints are open; a gate refusal reads as zero.
-    let pending_invitations = match &account {
-        Some(account) => hosting.received_space_invitation_count(account).await,
-        None => 0,
+    let pending_invitations = match (&account, direct_invitations) {
+        (Some(account), true) => hosting.received_space_invitation_count(account).await,
+        _ => 0,
     };
-    // A Local deployment runs the Console inside the Space client, so it
+    // A Local deployment runs the Console inside the Space view, so it
     // advertises no Console of its own. Every hosted deployment tells the
     // client which sections it may open; administration exists only for an
     // Operator, so an ordinary Account never sees those pages offered.
@@ -1177,7 +1202,7 @@ async fn config(
                     can_create: !single_origin,
                 },
                 invitations: ConsoleInvitationsCapability {
-                    received: true,
+                    received: direct_invitations,
                     can_join_by_link: !single_origin,
                     pending_count: pending_invitations,
                 },
@@ -1210,6 +1235,7 @@ async fn config(
         require_email: hosting.policy.security.require_email,
         email_delivery,
         email_otp_enabled: hosting.policy.security.require_email && email_delivery,
+        direct_invitations: Some(direct_invitations),
         registration_mode: admission.registration_mode,
         default_space_quota: admission.default_space_quota,
         initial_credit_enabled: Some(
@@ -3204,13 +3230,27 @@ async fn accept_received_space_invitation(
     headers: HeaderMap,
     authed: HostAuthed,
     AxumPath(id): AxumPath<String>,
+    body: axum::body::Bytes,
 ) -> Result<Json<ReceivedSpaceInvitationAccepted>, HostApiError> {
     require_origin(&headers, &hosting)?;
     let id: Id = id
         .parse()
         .map_err(|_| HostApiError::not_found("the invitation is not valid or has expired"))?;
+    // An absent body and `{}` both keep the Account's default Space display
+    // name; a client that predates the field keeps its old behavior.
+    let request = if body.is_empty() {
+        AcceptReceivedSpaceInvitationRequest::default()
+    } else {
+        serde_json::from_slice::<AcceptReceivedSpaceInvitationRequest>(&body)
+            .map_err(|_| HostApiError::invalid("the accept request is not valid"))?
+    };
     let accepted = hosting
-        .accept_received_space_invitation(&authed.account, &authed.session, id)
+        .accept_received_space_invitation(
+            &authed.account,
+            &authed.session,
+            id,
+            request.display_name.as_deref(),
+        )
         .await?;
     Ok(Json(accepted))
 }

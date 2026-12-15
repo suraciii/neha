@@ -483,7 +483,9 @@ owner: string,
  */
 access: BotAccess,
 /**
- * Whether its owner lets it manage the owner's Bots and Groups.
+ * The retired per-Bot management flag, kept for historical records.
+ *
+ * It never grants Space management: that follows the owner's Primary Bot.
  */
 manage_bots: boolean,
 /**
@@ -638,7 +640,9 @@ owner: string,
  */
 access: BotAccess,
 /**
- * Whether its owner lets it manage the owner's Bots and Groups.
+ * The retired per-Bot management flag, kept for historical records.
+ *
+ * It never grants Space management: that follows the owner's Primary Bot.
  */
 manage_bots: boolean,
 /**
@@ -789,7 +793,9 @@ owner: string,
  */
 access: BotAccess,
 /**
- * Whether its owner lets it manage the owner's Bots and Groups.
+ * The retired per-Bot management flag, kept for historical records.
+ *
+ * It never grants Space management: that follows the owner's Primary Bot.
  */
 manage_bots: boolean,
 /**
@@ -1196,6 +1202,23 @@ message?: string,
  * The text a withdrawal wrote.
  */
 text?: string, };
+
+/**
+ * The Model Auto review uses and where that choice came from.
+ */
+export type EffectiveReviewModel = {
+/**
+ * The Model.
+ */
+id: string,
+/**
+ * The Model's name.
+ */
+name: string,
+/**
+ * Where the choice came from.
+ */
+source: ReviewModelSource, };
 
 /**
  * The subscription a `group_bot_subscribe` changed.
@@ -2350,9 +2373,22 @@ in_flight_mode: InFlightMode,
  */
 approval_mode: ApprovalMode,
 /**
- * Whether Auto review has a provider key it can call.
+ * Whether Auto review has an effective Model whose key or runtime it can call.
  */
-auto_review_available: boolean, };
+auto_review_available: boolean,
+/**
+ * The Space's explicit review Model choice, when one was recorded.
+ *
+ * A choice whose Model no longer resolves is still reported here.
+ */
+review_model_configured: string | null,
+/**
+ * The Model Auto review selects and where that choice came from.
+ *
+ * It can be present while `auto_review_available` is false, when the
+ * selected Model's Provider key or runtime is unavailable.
+ */
+review_model_effective: EffectiveReviewModel | null, };
 
 /**
  * The preference a `preference_set` changed.
@@ -2770,6 +2806,11 @@ field_sources?: ModelFieldSources | null,
  * Resolved per-million-token pricing in micro-USD.
  */
 pricing?: ModelPricing | null, };
+
+/**
+ * Where Auto review's effective Model came from.
+ */
+export type ReviewModelSource = "space" | "config" | "default" | "personal";
 
 /**
  * One lasting rule as `rule_list` answers it, with the names behind its ids.
@@ -3324,6 +3365,57 @@ scripts: Array<string>,
 user: string, };
 
 /**
+ * The Computer kinds one Space supports.
+ */
+export type SpaceInfoComputers = {
+/**
+ * Whether this Space can create Hosted Computers right now.
+ */
+hosted: boolean,
+/**
+ * Whether a Local Computer can pair; pairing is always available.
+ */
+local: boolean,
+/**
+ * Where SSH Computers stand under this deployment's policy.
+ */
+ssh: SpaceInfoSsh, };
+
+/**
+ * What a Space reports about itself and the Computers it supports.
+ */
+export type SpaceInfoResult = {
+/**
+ * The Space's name in the directory, when it has one.
+ */
+name: string | null,
+/**
+ * The authoritative origin a Computer pairs through, with no trailing slash.
+ */
+origin: string,
+/**
+ * Which kinds of Computer this Space supports.
+ */
+computers: SpaceInfoComputers, };
+
+/**
+ * Whether an SSH Computer may connect and why it may not.
+ */
+export type SpaceInfoSsh = {
+/**
+ * Whether this deployment can dial an SSH host.
+ */
+available: boolean,
+/**
+ * Whether only public hosts are reachable.
+ */
+public_hosts_only: boolean,
+/**
+ * Why an SSH dial is refused, when a deployment policy refuses it.
+ */
+refusal_reason: string | null, };
+
+/**
  * The Desktop quotas an update recorded.
  */
 export type SpaceQuotasUpdateResult = {
@@ -3339,6 +3431,16 @@ desktops_per_space: number,
  * The User who asked.
  */
 user: string, };
+
+/**
+ * What a `space_review_model_set` chose.
+ */
+export type SpaceReviewModelSetResult = {
+/**
+ * The recorded choice, or null when the Space follows the automatic
+ * resolution again.
+ */
+model: string | null, };
 
 /**
  * The Space settings a client may see.
@@ -4006,6 +4108,7 @@ export type CommandResultMap = {
   preference_list: PreferenceListResult;
   preference_set: PreferenceSetResult;
   preference_approval_mode_set: PreferenceApprovalModeSetResult;
+  space_review_model_set: SpaceReviewModelSetResult;
   user_primary_bot_set: UserPrimaryBotSetResult;
   presence_report: PresenceReportResult;
   standing_work_list: Array<StandingWorkView>;
@@ -4174,6 +4277,7 @@ export type CommandResultMap = {
   vault_replace: VaultEntryResult;
   user_list: Array<UserView>;
   space_settings: SpaceSettings;
+  space_info: SpaceInfoResult;
   space_update: SpaceUpdateResult;
   space_quotas_update: SpaceQuotasUpdateResult;
   user_set_role: UserRoleResult;

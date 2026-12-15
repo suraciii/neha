@@ -29,10 +29,38 @@ export function credentialFieldMessage(code: string): string | null {
   }
 }
 
-function providerFailureCode(reason: unknown): string | null {
+function failureCode(reason: unknown): string | null {
   if (reason === null || typeof reason !== "object" || !("code" in reason)) return null;
   const code = (reason as { code?: unknown }).code;
   return typeof code === "string" ? code : null;
+}
+
+/**
+ * Names a refusal the Control Plane or a Space reports with its own code.
+ * Console errors arrive wrapped in a page-local Error class, so the mapping
+ * reads the code structurally and covers every transport that carries one.
+ */
+function refusalMessage(code: string): string | null {
+  switch (code) {
+    case "already_member":
+      return t("error.alreadyMember");
+    case "invitation_already_pending":
+      return t("error.invitationAlreadyPending");
+    case "invitation_not_pending":
+      return t("error.invitationNotPending");
+    case "membership_cleanup_pending":
+      return t("error.membershipCleanupPending");
+    case "name_taken":
+      return t("error.nameTaken");
+    case "email_unverified":
+      return t("error.emailUnverified");
+    case "direct_invitations_unavailable":
+      return t("error.directInvitationsUnavailable");
+    case "invitation_limit_reached":
+      return t("error.invitationLimitReached");
+    default:
+      return null;
+  }
 }
 
 /**
@@ -41,7 +69,7 @@ function providerFailureCode(reason: unknown): string | null {
  * Settings use this sentence for the values their Provider forms hold.
  */
 export function providerWriteError(reason: unknown): unknown {
-  const code = providerFailureCode(reason);
+  const code = failureCode(reason);
   // A Provider write only fails for a field to fix or a temporary Space-side
   // read (catalog, discovery, hosted Models). Those sentences are written for
   // the reader; client network, session, and internal failures stay generic.
@@ -65,6 +93,8 @@ export function messageFor(reason: unknown): string {
   if (reason instanceof ProtocolError) {
     const field = credentialFieldMessage(reason.code);
     if (field !== null) return field;
+    const refusal = refusalMessage(reason.code);
+    if (refusal !== null) return refusal;
     if (reason.code === "unauthorized") return t("error.session");
     if (reason.code === "forbidden") return t("error.permission");
     if (reason.code === "not_found") return t("error.record");
@@ -83,6 +113,8 @@ export function messageFor(reason: unknown): string {
   if (reason instanceof ApiError) {
     const field = credentialFieldMessage(reason.code);
     if (field !== null) return field;
+    const refusal = refusalMessage(reason.code);
+    if (refusal !== null) return refusal;
     if (reason.code === "unauthorized") return t("error.session");
     if (reason.code === "forbidden") return t("error.permission");
     if (reason.code === "not_found") return t("error.record");
@@ -91,6 +123,22 @@ export function messageFor(reason: unknown): string {
     if (reason.code === "invalid_argument") return t("error.invalid");
     if (reason.code === "password_login_disabled") return t("error.passwordLoginDisabled");
     return t("error.generic");
+  }
+  // Carrier errors such as the Console's HostError keep their own code and
+  // status. A known refusal maps to shared copy; any other server sentence is
+  // already written for the reader and stays as it is.
+  if (reason instanceof Error) {
+    const code = failureCode(reason);
+    if (code !== null) {
+      const field = credentialFieldMessage(code);
+      if (field !== null) return field;
+      const refusal = refusalMessage(code);
+      if (refusal !== null) return refusal;
+      if ("status" in reason && typeof (reason as { status?: unknown }).status === "number") {
+        const message = reason.message.trim();
+        if (message !== "") return message;
+      }
+    }
   }
   if (reason instanceof TypeError) return t("error.unreachable");
   if (typeof reason === "string") return reason;

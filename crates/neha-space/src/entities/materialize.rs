@@ -46,6 +46,7 @@ impl EntityMaterializer {
         let payload = EntityPayload::SpaceSettings(SpaceSettingsDto {
             singleton: (),
             default_thinking: state.default_thinking,
+            review_model: state.review_model,
             welcome_bot_setting: state.welcome_bot_setting,
             standing_work_paused: state.standing_work_paused,
             allow_personal_providers_setting: state.allow_personal_providers_setting,
@@ -197,6 +198,9 @@ fn collect_settings(
     if let Some(touch) = &delta.default_thinking.value {
         seq = Some(seq.map_or(touch.seq, |current: Seq| current.max(touch.seq)));
     }
+    if let Some(touch) = &delta.review_model.value {
+        seq = Some(seq.map_or(touch.seq, |current: Seq| current.max(touch.seq)));
+    }
     if let Some(touch) = &delta.welcome_bot_setting.value {
         seq = Some(seq.map_or(touch.seq, |current: Seq| current.max(touch.seq)));
     }
@@ -221,6 +225,7 @@ fn collect_settings(
         &EntityPayload::SpaceSettings(SpaceSettingsDto {
             singleton: (),
             default_thinking: delta.default_thinking.get(&state.default_thinking),
+            review_model: delta.review_model.get(&state.review_model),
             welcome_bot_setting: delta.welcome_bot_setting.get(&state.welcome_bot_setting),
             standing_work_paused: delta.standing_work_paused.get(&state.standing_work_paused),
             allow_personal_providers_setting: delta

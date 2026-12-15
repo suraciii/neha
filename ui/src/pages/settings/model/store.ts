@@ -7,8 +7,10 @@ import type {
   CatalogVendor,
   ComputerCapability,
   DeploymentConfig,
+  EffectiveReviewModel,
   InFlightMode,
   QuotaStatusResult,
+  Rule,
   Session,
   SpaceInvitation,
   SpaceMember,
@@ -91,6 +93,15 @@ export interface SettingsState {
   // Whether the Space has a usable review model; null when an older Space did
   // not report it, so the dialog never shows a misleading warning.
   autoReviewAvailable: boolean | null;
+  // The Space's explicit review Model choice, when one was recorded. A choice
+  // whose Model no longer resolves is still reported here.
+  reviewModelConfigured: string | null;
+  // The Model Auto review actually uses and where the choice came from; null
+  // when none is usable or an older Space did not report it.
+  reviewModelEffective: EffectiveReviewModel | null;
+  // The caller's saved rules across their Bots, MCP servers, and Computers.
+  rules: Rule[];
+  rulesStatus: SettingsReadStatus;
   // Whether this Space runs managed Desktops and how many the caller may hold.
   computersCapability: DesktopCapability;
   // Every Hosted Computer, for the Space Owner or an Admin.
@@ -142,6 +153,10 @@ export function emptySettingsState(): SettingsState {
     inFlightMode: "steer",
     approvalMode: "standard",
     autoReviewAvailable: null,
+    reviewModelConfigured: null,
+    reviewModelEffective: null,
+    rules: [],
+    rulesStatus: "idle",
     computersCapability: {
       desktops: false,
       limit: 0,
