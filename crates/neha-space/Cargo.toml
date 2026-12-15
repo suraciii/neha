@@ -15,13 +15,14 @@ layer = "app"
 test-support = [
     "neha-channel/test-support",
     "neha-mcp/test-support",
+    "neha-net/test-support",
     "neha-space-api/test-support",
+    "neha-telemetry/test-support",
 ]
 # PostgreSQL is opt-in so Local desktop builds keep zero PostgreSQL dependencies.
 postgres = ["sqlx/postgres", "sqlx/uuid", "dep:uuid"]
 
 [dependencies]
-aes-gcm = "0.11"
 axum = { workspace = true, features = ["http1", "json", "tokio", "ws"] }
 base64.workspace = true
 bytes.workspace = true
@@ -33,9 +34,12 @@ libc.workspace = true
 neha = { path = "../neha", features = ["cluster"] }
 neha-computer = { path = "../neha-computer" }
 neha-channel = { path = "../neha-channel" }
+neha-crypto = { path = "../neha-crypto" }
 neha-loop = { path = "../neha-loop" }
 neha-mcp = { path = "../neha-mcp" }
+neha-net = { path = "../neha-net", features = ["cluster"] }
 neha-space-api = { path = "../neha-space-api" }
+neha-telemetry = { path = "../neha-telemetry" }
 opendal = { version = "0.59", default-features = false, features = ["services-fs", "services-s3", "executors-tokio", "http-transport-reqwest"] }
 rand.workspace = true
 reqwest = { workspace = true, features = ["form", "json", "query", "rustls", "stream"] }
@@ -53,20 +57,21 @@ tokio = { workspace = true, features = ["fs", "io-util", "net", "process", "rt",
 tower = { workspace = true, features = ["util"] }
 toml = "1.2"
 tracing.workspace = true
-opentelemetry.workspace = true
-opentelemetry_sdk.workspace = true
-opentelemetry-prometheus = "0.33"
-prometheus = "0.14"
-tracing-opentelemetry.workspace = true
 sad-web-push = { version = "0.12", default-features = false }
 p256 = { version = "0.14", features = ["ecdh", "ecdsa"] }
 
 [dev-dependencies]
+aes-gcm.workspace = true
 hkdf = "0.13"
+opentelemetry.workspace = true
+opentelemetry_sdk.workspace = true
 proptest.workspace = true
+tracing-opentelemetry.workspace = true
 socket2 = "0.6"
 neha-mcp = { path = "../neha-mcp", features = ["test-support"] }
+neha-net = { path = "../neha-net", features = ["test-support"] }
 neha-space-api = { path = "../neha-space-api", features = ["test-support"] }
+neha-telemetry = { path = "../neha-telemetry", features = ["test-support"] }
 tar.workspace = true
 tower = { workspace = true, features = ["util"] }
 tracing-subscriber.workspace = true

@@ -85,11 +85,11 @@ pub mod mcp {
 pub mod migration;
 pub mod model;
 pub use model::catalog;
-#[doc(hidden)]
-pub use neha_mcp::net;
 pub use neha_mcp::oauth;
 pub use neha_mcp::package_index;
 pub use neha_mcp::plugins;
+#[doc(hidden)]
+pub use neha_net::net;
 pub mod remote;
 pub mod screens;
 pub(crate) mod ssh;

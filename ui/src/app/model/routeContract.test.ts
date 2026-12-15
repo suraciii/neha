@@ -275,6 +275,18 @@ describe("the Android Console back contract", () => {
     expect(history.state?.surface).toBe("console");
     expect(consoleSaysCanBack({ state: history.state, length: history.length })).toBe(false);
   });
+
+  it("treats a request dialog over the Chats root as an in-app step", () => {
+    history.replaceState(
+      {
+        nehaDialog: true,
+        nehaBoardInbox: true,
+        nehaBoardInboxSession: "test",
+      },
+      "",
+    );
+    expect(androidSaysRoot()).toBe(false);
+  });
 });
 
 describe("the host shell's root handoff to the Console", () => {

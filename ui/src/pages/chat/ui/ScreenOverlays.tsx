@@ -1,0 +1,149 @@
+import { Show } from "solid-js";
+import type { ScreenIntent } from "@/shared/api";
+import { t } from "@/shared/i18n";
+import Icon from "@/shared/ui/Icon";
+import type { TouchMode } from "../model/trackpad";
+import {
+  CURSOR_HOTSPOT_X,
+  CURSOR_HOTSPOT_Y,
+  intentLabel,
+  LONG_PRESS_CIRCUMFERENCE,
+  LONG_PRESS_RADIUS,
+} from "./screenSupport";
+
+// The transient marks drawn over the picture: the virtual pointer, click
+// ripples, the long-press ring, the Bot's gesture caption and point ring, the
+// takeover notice, the direct-touch edge strip, and the collapsed landscape
+// handle. Each follows the picture's transform through `overlayPoint`.
+export default function ScreenOverlays(props: {
+  overlayActive: boolean;
+  touchMode: TouchMode;
+  cursor: { x: number; y: number } | null;
+  ripple: { kind: "left" | "right"; x: number; y: number; token: number } | null;
+  longPress: { progress: number; x: number; y: number } | null;
+  edgeScrollVisible: boolean;
+  intent: ScreenIntent | null;
+  intentRing: { x: number; y: number; token: number } | null;
+  takeoverNotice: boolean;
+  mobileTakeover: boolean;
+  landscapeCollapsed: boolean;
+  overlayPoint: (point: { x: number; y: number }) => string;
+  onEdgeScrollDown: (event: PointerEvent) => void;
+  onEdgeScrollMove: (event: PointerEvent) => void;
+  onEdgeScrollEnd: (event: PointerEvent) => void;
+  onEdgeScrollKeyDown: (event: KeyboardEvent) => void;
+  onExpandChrome: () => void;
+}) {
+  return (
+    <>
+      <Show when={props.overlayActive}>
+        <Show when={props.touchMode === "trackpad" ? props.cursor : null}>
+          {(point) => (
+            <svg
+              class="screen__cursor"
+              viewBox="0 0 24 24"
+              aria-hidden="true"
+              style={{
+                transform: `${props.overlayPoint(point())} translate(-${CURSOR_HOTSPOT_X}px, -${CURSOR_HOTSPOT_Y}px)`,
+              }}
+            >
+              <path
+                d="M5.8 3.8 19 12.6l-5.9 1.1-3 5.9Z"
+                fill="#ffffff"
+                stroke="#000000"
+                stroke-width="1.5"
+                stroke-linejoin="round"
+              />
+            </svg>
+          )}
+        </Show>
+        <Show when={props.ripple} keyed>
+          {(spot) => (
+            <span
+              class="screen__ripple"
+              aria-hidden="true"
+              style={{ transform: props.overlayPoint(spot) }}
+            >
+              <span
+                class={
+                  spot.kind === "right"
+                    ? "screen__ripple-ring screen__ripple-ring--right"
+                    : "screen__ripple-ring"
+                }
+              />
+            </span>
+          )}
+        </Show>
+        <Show when={props.longPress}>
+          {(press) => (
+            <span
+              class="screen__longpress"
+              aria-hidden="true"
+              style={{ transform: props.overlayPoint(press()) }}
+            >
+              <svg viewBox="0 0 44 44" aria-hidden="true">
+                <circle class="screen__longpress-track" cx="22" cy="22" r={LONG_PRESS_RADIUS} />
+                <circle
+                  class="screen__longpress-bar"
+                  cx="22"
+                  cy="22"
+                  r={LONG_PRESS_RADIUS}
+                  stroke-dasharray={`${LONG_PRESS_CIRCUMFERENCE}`}
+                  stroke-dashoffset={`${LONG_PRESS_CIRCUMFERENCE * (1 - Math.min(Math.max(press().progress, 0), 1))}`}
+                />
+              </svg>
+            </span>
+          )}
+        </Show>
+      </Show>
+      <Show when={props.edgeScrollVisible}>
+        <button
+          class="screen__edge-scroll"
+          type="button"
+          aria-label={t("screen.edgeScroll")}
+          title={t("screen.edgeScroll")}
+          onPointerDown={props.onEdgeScrollDown}
+          onPointerMove={props.onEdgeScrollMove}
+          onPointerUp={props.onEdgeScrollEnd}
+          onPointerCancel={props.onEdgeScrollEnd}
+          onKeyDown={props.onEdgeScrollKeyDown}
+        />
+      </Show>
+      <Show when={props.intent}>
+        {(intent) => (
+          <div class="screen__intent" role="status">
+            {intentLabel(intent().kind)}
+          </div>
+        )}
+      </Show>
+      <Show when={props.intentRing} keyed>
+        {(spot) => (
+          <span
+            class="screen__intent-spot"
+            aria-hidden="true"
+            style={{ transform: props.overlayPoint(spot) }}
+          >
+            <span class="screen__intent-ring" />
+          </span>
+        )}
+      </Show>
+      <Show when={props.takeoverNotice}>
+        <div class="screen__takeover" role="status">
+          {props.mobileTakeover ? t("screen.takeoverNoticeMobile") : t("screen.takeoverNotice")}
+        </div>
+      </Show>
+      <Show when={props.landscapeCollapsed}>
+        <button
+          class="screen__handle"
+          type="button"
+          aria-label={t("screen.chrome.show")}
+          title={t("screen.chrome.show")}
+          aria-expanded="false"
+          onClick={props.onExpandChrome}
+        >
+          <Icon name="chevron-left" size="sm" />
+        </button>
+      </Show>
+    </>
+  );
+}

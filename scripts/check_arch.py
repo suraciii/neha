@@ -87,31 +87,17 @@ HEAVY_IO_CRATES = frozenset({
 # Shrinking ratchet of legacy workspace crate edges violating the 3-layer
 # contract. Never add new entries here; delete each entry in the PR that
 # removes the edge (stale entries fail).
-WORKSPACE_LAYER_ALLOWLIST: frozenset[tuple[str, str]] = frozenset({
-    ("neha-loop", "neha-computer"),
-    ("neha-mcp", "neha-computer"),
-    ("neha-mcp", "neha-space-api"),
-})
+WORKSPACE_LAYER_ALLOWLIST: frozenset[tuple[str, str]] = frozenset()
+
+# Crates that may not depend on ANY sibling workspace member crate. Checked
+# dynamically against the current manifest set so new crates are covered
+# automatically; renamed and inherited `workspace = true` dependencies resolve
+# through `_manifest_deps` and `_workspace_dep_renames`.
+FORBIDDEN_SIBLING_CRATE_DEPS: dict[str, str] = {
+    "neha": "keep `neha` pure domain/record/wire types with zero sibling crate dependencies",
+}
 
 FORBIDDEN_CRATE_DEPS: dict[str, tuple[set[str], str]] = {
-    "neha": (
-        {
-            "neha-space-api",
-            "neha-host-api",
-            "neha-loop",
-            "neha-channel",
-            "neha-mcp",
-            "neha-space",
-            "neha-host",
-            "neha-gateway",
-            "neha-supervisor-docker",
-            "neha-supervisor-k8s",
-            "neha-computer",
-            "neha-app",
-            "neha-wire",
-        },
-        "keep `neha` pure domain/record/wire types with zero sibling crate dependencies",
-    ),
     "neha-space": (
         {
             "neha-host",
@@ -738,6 +724,22 @@ def parse_arch_metadata(
                 f"{rel}: `[package.metadata.arch].base = true` is only valid on `layer = \"infra\"`"
             )
 
+        # Hard rule: an `-api` crate name and the `layer = "app"` +
+        # `api = true` contract are equivalent. Either side without the other
+        # is rejected.
+        is_api_name = name.endswith("-api")
+        is_api_contract = layer == "app" and api_raw
+        if is_api_name and not is_api_contract:
+            problems.append(
+                f"{rel}: crate `{name}` ends with `-api`, so "
+                f"`[package.metadata.arch]` must declare `layer = \"app\"` and `api = true`"
+            )
+        elif is_api_contract and not is_api_name:
+            problems.append(
+                f"{rel}: `[package.metadata.arch]` declares `layer = \"app\"` and `api = true`, "
+                f"so crate `{name}` must have an `-api` name suffix (for example `{name}-api`)"
+            )
+
         arch[name] = (layer, api_raw, base_raw)
 
     return arch, problems
@@ -999,6 +1001,15 @@ def check_crate_deps(
         rel, data = entry
         deps = _manifest_deps(data, workspace_renames)
         for bad in sorted(deps & forbidden):
+            problems.append(f"{rel}: forbidden dependency `{bad}` ({guidance})")
+    for crate_name, guidance in FORBIDDEN_SIBLING_CRATE_DEPS.items():
+        entry = manifests.get(crate_name)
+        if entry is None:
+            continue
+        rel, data = entry
+        sibling_crates = set(manifests) - {crate_name}
+        deps = _manifest_deps(data, workspace_renames)
+        for bad in sorted(deps & sibling_crates):
             problems.append(f"{rel}: forbidden dependency `{bad}` ({guidance})")
     return problems
 

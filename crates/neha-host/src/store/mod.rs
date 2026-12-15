@@ -345,9 +345,9 @@ pub enum HostError {
 }
 
 pub use neha_host_api::store::{
-    HostAccount, HostDeploymentConfig, HostIdentity, HostInvitation, HostSpace,
-    HostSpaceCreditGrant, HostSpaceInvitation, HostSpaceInvitationSummary, SpaceInvitationKind,
-    SpaceInvitationStatus,
+    DEFAULT_COMPUTE_POOL, HostAccount, HostDeploymentConfig, HostIdentity, HostInvitation,
+    HostSpace, HostSpaceCreditGrant, HostSpaceInvitation, HostSpaceInvitationSummary,
+    SpaceInvitationKind, SpaceInvitationStatus, valid_compute_pool,
 };
 
 pub(crate) trait HostDeploymentConfigExt: Sized {
@@ -792,6 +792,7 @@ pub(crate) enum HostSpaceTransferLock {
 /// The atomic result of syncing one Space's directory and checking/committing
 /// a Membership departure under the per-Space directory lock.
 #[derive(Clone, Debug)]
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum DepartLockedOutcome {
     /// The departure committed (or observed an idempotent self-leave).
     Departed(SpaceLeave),

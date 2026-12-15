@@ -1,0 +1,7 @@
+# Removes the public Ingress: the Pool Gateway is reached only through its L4 endpoint and Edge source NetworkPolicy.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: neha-gateway
+  namespace: neha-system
+$patch: delete

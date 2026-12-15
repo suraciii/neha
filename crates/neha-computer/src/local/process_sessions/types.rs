@@ -5,7 +5,11 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use crate::channel::{ProcessReadView, ProcessSignal, WatchReason};
+use crate::channel::WatchReason;
+
+pub use neha::computer::{
+    Chunk, ProcessCall, ProcessReadView, ProcessReply, ProcessScreen, ProcessSignal,
+};
 
 /// How many sessions one Bot may keep on one Computer.
 pub const MAX_SESSIONS_PER_BOT: usize = 8;
@@ -241,28 +245,6 @@ impl WatchUpdate {
     }
 }
 
-/// One terminal screen as a read renders it.
-///
-/// The content is the screen's text as logical lines: soft-wrapped rows are
-/// joined, trailing blanks are trimmed per hard line, and the whole answer is
-/// bounded like a stream read. `hash` covers only that text, so a cursor blink
-/// or a window title cannot make an idle terminal look busy.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ProcessScreen {
-    /// The screen's width in cells.
-    pub columns: u16,
-    /// The screen's height in rows.
-    pub rows: u16,
-    /// The zero-based row the cursor sits on.
-    pub cursor_row: u16,
-    /// The zero-based column the cursor sits on.
-    pub cursor_col: u16,
-    /// The rendered logical lines, at most [`MAX_READ_BYTES`].
-    pub content: String,
-    /// A hash of `content` alone.
-    pub hash: u64,
-}
-
 /// What one session start asks the Computer for.
 #[derive(Clone, Copy, Debug)]
 pub struct StartRequest<'a> {
@@ -380,62 +362,6 @@ pub struct Cursors {
     pub stderr: u64,
 }
 
-/// One stream's increment for one read.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Chunk {
-    /// The first byte this chunk answers from.
-    pub cursor: u64,
-    /// The first byte a later read resumes from.
-    pub next_cursor: u64,
-    /// The bytes themselves, as text.
-    pub text: String,
-    /// How many bytes between `cursor` and the retained output were lost.
-    pub lost_bytes: u64,
-    /// Whether this answer reaches the stream's end: its write side is closed
-    /// and no byte beyond `next_cursor` is still held for a later read.
-    ///
-    /// A process that ended can still have pages of unread output, so this is
-    /// the only signal a reader may treat as "no more output can arrive". A
-    /// withheld tail is only safe to answer once it is true.
-    #[serde(default)]
-    pub at_end: bool,
-}
-
-/// What one session start, read, write, or stop answers.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ProcessReply {
-    /// The session this answer is about.
-    pub session: String,
-    /// The stdout increment, when this answer has one.
-    pub stdout: Chunk,
-    /// The stderr increment, when this answer has one.
-    pub stderr: Chunk,
-    /// Whether the session's process has ended.
-    pub exited: bool,
-    /// The exit code, when the process exited normally.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub exit_code: Option<i32>,
-    /// The signal that ended the process, on a platform that reports one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub signal: Option<i32>,
-    /// Whether the session really runs on a terminal.
-    pub pty: bool,
-    /// The rendered terminal screen, when this answer is a screen read.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub screen: Option<ProcessScreen>,
-    /// How many bytes a write delivered.
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub written: usize,
-    /// A platform note the tool result reads, such as a pipe fallback.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub note: Option<String>,
-    /// The generation of the silence watch this answer armed, when it armed
-    /// one. The Space records it, so a late fired frame for an older watch
-    /// cannot disarm a newer one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub watch_id: Option<u64>,
-}
-
 /// One session as a listing describes it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProcessInfo {
@@ -473,72 +399,4 @@ pub struct ProcessInfo {
 pub struct ProcessListReply {
     /// The sessions this Run owns on this Computer.
     pub sessions: Vec<ProcessInfo>,
-}
-
-/// One managed process tool call, as the loop parses it.
-///
-/// A Space turns this into the matching [`HostFrame`](crate::HostFrame); a
-/// Computer under the Space's own process serves it directly.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ProcessCall {
-    /// Starts a session.
-    Start {
-        /// The command line to run.
-        command: String,
-        /// Optional working directory, resolved within authorized roots.
-        cwd: Option<String>,
-        /// Whether the session gets a terminal.
-        pty: bool,
-        /// How long the answer waits for the first output, in milliseconds.
-        wait_ms: u64,
-        /// Whether this session outlives its Run.
-        background: bool,
-        /// The display label a background session carries.
-        label: Option<String>,
-        /// Whether the Space is woken when this background session exits.
-        notify_on_exit: bool,
-        /// Arm a one-shot silence watch for this many seconds; zero is none.
-        watch_idle_secs: Option<u32>,
-        /// The longest that watch may stay armed, in seconds.
-        watch_max_secs: Option<u32>,
-    },
-    /// Reads a session's output by cursor.
-    Read {
-        /// The session to read.
-        session: String,
-        /// The first stdout byte the caller has not seen.
-        stdout_cursor: u64,
-        /// The first stderr byte the caller has not seen.
-        stderr_cursor: u64,
-        /// How long the answer may wait for output or exit, in milliseconds.
-        wait_ms: u64,
-        /// Whether to wait until the process exits (or `wait_ms` expires).
-        wait_for_exit: bool,
-        /// Whether to answer the raw streams or the rendered screen.
-        view: ProcessReadView,
-        /// Rearm or spend a one-shot silence watch; zero disarms it.
-        watch_idle_secs: Option<u32>,
-    },
-    /// Writes text, or one signal, into a session.
-    Write {
-        /// The session to write to.
-        session: String,
-        /// The text to deliver, when this write delivers text.
-        input: Option<String>,
-        /// The signal to deliver, when this write delivers one.
-        signal: Option<ProcessSignal>,
-        /// Rearm or spend a one-shot silence watch; zero disarms it.
-        watch_idle_secs: Option<u32>,
-    },
-    /// Stops one session.
-    Stop {
-        /// The session to stop.
-        session: String,
-    },
-    /// Lists this Run's sessions.
-    List,
-}
-
-fn is_zero(value: &usize) -> bool {
-    *value == 0
 }

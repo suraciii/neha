@@ -1241,7 +1241,7 @@ pub fn version_label(minimum: Option<i64>) -> String {
 }
 
 /// Validates the target Space schema row and additive v37/v38/v40/v42/v44/v45
-/// tables.
+/// tables and v46 Cluster placement column.
 pub async fn verify_target_space_version(
     connection: &mut PgConnection,
 ) -> Result<(i64, Option<i64>, bool), MigrationError> {
@@ -1259,8 +1259,8 @@ pub async fn verify_target_space_version(
     Ok((space_version, space_minimum, space_supported))
 }
 
-/// Validates that target Space schema has v37, v38, v40, v42, v44, and v45
-/// objects present.
+/// Validates that target Space schema has v37, v38, v40, v42, v44, v45, and
+/// v46 objects present.
 pub async fn verify_target_space_objects(
     connection: &mut PgConnection,
     space_version: i64,
@@ -1272,9 +1272,10 @@ pub async fn verify_target_space_objects(
         || !postgres::v42_tables_present(connection).await?
         || !postgres::v44_tables_present(connection).await?
         || !postgres::v45_tables_present(connection).await?
+        || !postgres::v46_schema_present(connection).await?
     {
         return Err(invalid(format!(
-            "unsupported PostgreSQL target schema: Space {space_version}/{space_minimum} has no schema 37, 38, 40, 42, 44, or 45 objects; run migrate-schema --expand before migration"
+            "unsupported PostgreSQL target schema: Space {space_version}/{space_minimum} has no schema 37, 38, 40, 42, 44, 45, or 46 objects; run migrate-schema --expand before migration"
         )));
     }
     Ok(())

@@ -45,6 +45,19 @@ spec:
               value: neha_runtime
             - name: NEHA_PG_GATEWAY_ROLE
               value: neha_gateway
+            # Compute pool this Space Deployment serves. The base default is
+            # `default`; a single cluster with several pools adds one Space
+            # Deployment per pool, each with its own selector labels and
+            # NEHA_COMPUTE_POOL (for example `pool-a`), sets
+            # NEHA_COMPUTE_POOLS to its pool, and sets NEHA_LOCAL_COMPUTE_POOLS
+            # to every local pool (for example `pool-a,pool-b`). See
+            # docs/cluster.md#run-more-than-one-compute-pool.
+            # - name: NEHA_COMPUTE_POOL
+            #   value: pool-a
+            # - name: NEHA_COMPUTE_POOLS
+            #   value: pool-a
+            # - name: NEHA_LOCAL_COMPUTE_POOLS
+            #   value: pool-a,pool-b
             - name: POD_IP
               valueFrom:
                 fieldRef:

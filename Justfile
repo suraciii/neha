@@ -294,7 +294,10 @@ test-pg:
     export NEHA_TEST_REQUIRE_POSTGRES=1
     # Run the whole library suite: a PostgreSQL-only case does not always have
     # "postgres" in its test name, and a name filter silently misses it.
-    RUST_MIN_STACK=8388608 cargo test --locked -p neha-space --all-features --lib -- --test-threads=8
+    # Host and Space futures grew with the compute-pool routing and archive
+    # tests; keep the debug test threads off the default 2 MiB stack.
+    export RUST_MIN_STACK=8388608
+    cargo test --locked -p neha-space --all-features --lib -- --test-threads=8
     cargo test --locked -p neha-space --all-features --test it -- --test-threads=8 postgres
     cargo test --locked -p neha-host --all-features --lib -- --test-threads=8
     cargo test --locked -p neha-host --all-features --test it -- --test-threads=8 postgres
@@ -317,6 +320,7 @@ bench-replay:
 [group('test')]
 test-bwrap:
     RUST_MIN_STACK=8388608 cargo test --locked -p neha-computer --all-features
+    RUST_MIN_STACK=8388608 cargo test --locked -p neha-sandbox --all-features
 
 # Build the Android APK; a release APK is signed when NEHA_ANDROID_* names a keystore.
 [group('test')]

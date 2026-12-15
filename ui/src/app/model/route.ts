@@ -40,6 +40,9 @@ import { watchViewportHeight } from "@/shared/lib/viewport";
 // here and update that script in the same change;
 // `routeContract.test.ts` executes the Android script against the history this
 // route actually writes, so either drift fails the client's own suite.
+// Dialog overlays add `nehaDialog: true` to their step (see
+// shared/lib/navigation/historyDialog.ts); the Android script reads it so a
+// dialog over the Chats root still has an in-app step to return to.
 export interface Screen {
   chat: string | null;
   view: ShellView;
@@ -269,9 +272,13 @@ export function createRoute(deps: RouteDeps) {
 
   // Opens a Task's Thread inside the Board as its own phone history step, so
   // the system Back returns to the Board rather than to the roster.
-  function openBoardTask(task: string) {
+  function openBoardTask(task: string, options: { replace?: boolean } = {}) {
     setBoardTask(task);
-    if (isMobile()) history.pushState({ ...screen(), boardTask: task }, "");
+    if (isMobile()) {
+      const next = { ...screen(), boardTask: task };
+      if (options.replace === true) history.replaceState(next, "");
+      else history.pushState(next, "");
+    }
   }
 
   function closeBoardTask() {

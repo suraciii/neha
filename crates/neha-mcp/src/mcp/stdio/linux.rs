@@ -10,7 +10,7 @@ use std::process::Stdio;
 
 use tokio::process::{Child, Command};
 
-use neha_computer::sandbox::{RESOLVER_CONF, resolver_mount_args_for};
+use neha_sandbox::sandbox::{RESOLVER_CONF, resolver_mount_args_for};
 
 use super::{
     StdioError, StdioSpec, bwrap_environment, canonical_or_original, is_executable, prepare_launch,

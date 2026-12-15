@@ -7,6 +7,9 @@
 //! numbers, timestamps, stable error codes, event classification, and
 //! the bounds a File must fit.
 
+pub mod compute_pool;
+pub mod computer;
+pub mod config;
 pub mod deployment;
 pub mod diagnostics;
 pub mod error;
@@ -16,6 +19,7 @@ pub mod folder;
 pub mod guides;
 pub mod id;
 pub mod memory;
+pub mod plugin;
 pub mod record;
 pub mod role;
 pub mod routing;

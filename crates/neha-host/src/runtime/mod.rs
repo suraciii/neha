@@ -21,6 +21,7 @@ use std::time::Duration;
 
 use axum::Router;
 use axum::http::StatusCode;
+use neha::cluster::GATEWAY_SIGNATURE_HEADER;
 use neha::id::Id;
 use neha::time::Timestamp;
 use neha_space::blobs::Blobs;
@@ -107,6 +108,15 @@ pub struct DeploymentRuntime {
     pub(crate) containerized: bool,
     pub(crate) database_plan: neha_space::DatabasePlan,
     pub(crate) unfreeze_timeout: Duration,
+    /// This process's compute pool (`NEHA_COMPUTE_POOL`).
+    pub(crate) compute_pool: String,
+    /// The compute pools new Spaces may be assigned to (`NEHA_COMPUTE_POOLS`).
+    pub(crate) compute_pools: Vec<String>,
+    /// The compute pools this cluster's Pod IPs can reach directly
+    /// (`NEHA_LOCAL_COMPUTE_POOLS`).
+    pub(crate) local_compute_pools: Vec<String>,
+    /// How long one control request through the Gateway may take.
+    pub(crate) gateway_control_timeout: Duration,
     #[cfg_attr(not(feature = "postgres"), allow(dead_code))]
     pub(crate) passivation_idle: Duration,
     pub(crate) gateway_url: std::sync::OnceLock<String>,
@@ -548,6 +558,18 @@ pub(in crate::runtime) const SOCKET_CLOSE_GRACE: Duration = Duration::from_secs(
 /// Each wake request carries a 2-second HTTP timeout, so this caps the batch.
 const HANDOFF_WAKE_GRACE: Duration = Duration::from_secs(3);
 
+/// How long one control request relayed through the Gateway may take.
+///
+/// A cross-cluster control request traverses the Edge Gateway and the target
+/// pool's Gateway before it reaches the Owner Pod, so it gets more time than a
+/// direct same-cluster request.
+pub(in crate::runtime) const GATEWAY_CONTROL_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How long one same-cluster control request through the local Gateway may
+/// take. The shorter budget keeps the cold-Space wake retry loop responsive.
+#[cfg_attr(not(feature = "postgres"), allow(dead_code))]
+const LOCAL_GATEWAY_CONTROL_TIMEOUT: Duration = Duration::from_secs(2);
+
 /// Records the last steps of a handoff so tests can assert their order.
 #[cfg(test)]
 static DRAIN_STEPS: std::sync::Mutex<Vec<(Id, &'static str)>> = std::sync::Mutex::new(Vec::new());
@@ -711,6 +733,95 @@ pub(crate) fn public_authority(value: &str) -> Option<String> {
         Some(port) => format!("{host}:{port}"),
         None => host.to_owned(),
     })
+}
+
+/// One signed internal request target built from a Pod or Gateway base URL.
+pub(crate) struct InternalTarget {
+    /// The full request URL: the Gateway origin plus `/internal/spaces/...`.
+    pub(crate) url: reqwest::Url,
+    /// The `Host` header the signature covers.
+    pub(crate) host: String,
+    /// The request target (`path[?query]`) the signature covers.
+    pub(crate) uri: axum::http::Uri,
+}
+
+impl DeploymentRuntime {
+    /// Builds one internal request target beneath `base` for `path` and `query`.
+    ///
+    /// `base` must be an `http://` or `https://` origin (an empty path or `/`)
+    /// naming a Pod or the Gateway. Internal control routes start at
+    /// `/internal`, so a path prefix is refused rather than silently dropped:
+    /// the returned `Host` header and signed target then describe exactly the
+    /// request the Gateway verifies and routes.
+    pub(super) fn internal_target(
+        base: &str,
+        path: &str,
+        query: Option<&str>,
+    ) -> Result<InternalTarget, HostingError> {
+        let mut url = reqwest::Url::parse(base)
+            .map_err(|error| HostingError::Message(format!("the internal base URL: {error}")))?;
+        if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
+            return Err(HostingError::Message(
+                "the internal base URL must be an http or https URL with a host".to_owned(),
+            ));
+        }
+        if !url.username().is_empty() || url.password().is_some() {
+            return Err(HostingError::Message(
+                "the internal base URL must not carry credentials".to_owned(),
+            ));
+        }
+        if !url.path().is_empty() && url.path() != "/" {
+            return Err(HostingError::Message(
+                "use the gateway origin; internal control routes start at /internal".to_owned(),
+            ));
+        }
+        if url.query().is_some() || url.fragment().is_some() {
+            return Err(HostingError::Message(
+                "the internal base URL must be one http or https origin".to_owned(),
+            ));
+        }
+        url.set_path(path);
+        url.set_query(query);
+        let host = match (url.host_str(), url.port()) {
+            (Some(host), Some(port)) => format!("{host}:{port}"),
+            (Some(host), None) => host.to_owned(),
+            (None, _) => {
+                return Err(HostingError::Message(
+                    "the internal base URL has no host".to_owned(),
+                ));
+            }
+        };
+        let target = match url.query() {
+            Some(query) => format!("{}?{query}", url.path()),
+            None => url.path().to_owned(),
+        };
+        let uri = target.parse::<axum::http::Uri>().map_err(|error| {
+            HostingError::Message(format!("the internal control path: {error}"))
+        })?;
+        Ok(InternalTarget { url, host, uri })
+    }
+
+    /// Starts one signed internal POST to `target` with `timeout`.
+    pub(super) fn signed_internal_post(
+        &self,
+        target: &InternalTarget,
+        timeout: Duration,
+    ) -> Result<reqwest::RequestBuilder, HostingError> {
+        let signature = self
+            .cp
+            .proxy
+            .sign_internal(&axum::http::Method::POST, &target.uri, &target.host)
+            .ok_or_else(|| {
+                HostingError::Message("the Gateway secret is not configured".to_owned())
+            })?;
+        Ok(self
+            .cp
+            .mail_http
+            .post(target.url.clone())
+            .header("host", target.host.clone())
+            .header(GATEWAY_SIGNATURE_HEADER, signature)
+            .timeout(timeout))
+    }
 }
 
 /// Returns the stable loopback hostname a Local deployment derives from its
@@ -1084,9 +1195,56 @@ impl std::fmt::Debug for RunningHosting {
 }
 
 impl DeploymentRuntime {
+    /// Returns whether this cluster's Pod IPs can reach `pool` directly.
+    ///
+    /// A process that hosts Spaces (Space Pod, `Role::All`, in-process)
+    /// always reaches its own pool, so a Space Pod only needs
+    /// `NEHA_COMPUTE_POOL`. A stateless `Role::Host` only has a management
+    /// label in `NEHA_COMPUTE_POOL`; it reaches a pool only when that pool is
+    /// listed in `NEHA_LOCAL_COMPUTE_POOLS`.
+    pub(super) fn compute_pool_is_local(&self, pool: &str) -> bool {
+        self.local_compute_pools.iter().any(|local| local == pool)
+            || (self.placement.hosts_spaces() && pool == self.compute_pool)
+    }
+
+    /// Returns one Space's compute pool, or `None` when its Host row is gone.
+    pub(super) async fn space_compute_pool(
+        &self,
+        space_id: Id,
+    ) -> Result<Option<String>, HostingError> {
+        Ok(self
+            .cp
+            .store
+            .space(space_id)
+            .await?
+            .map(|space| space.compute_pool))
+    }
+
+    /// Returns one Space's compute pool, failing closed when it cannot be known.
+    ///
+    /// A missing Host row or a malformed stored value must never be treated as
+    /// this process's pool: guessing could dial a remote pool's Pod address.
+    pub(super) async fn required_space_compute_pool(
+        &self,
+        space_id: Id,
+    ) -> Result<String, HostingError> {
+        let pool = self.space_compute_pool(space_id).await?.ok_or_else(|| {
+            HostingError::Unavailable(
+                "the Space compute pool is unavailable; the Space row is gone".to_owned(),
+            )
+        })?;
+        if !crate::valid_compute_pool(&pool) {
+            return Err(HostingError::Unavailable(
+                "the Space compute pool is invalid".to_owned(),
+            ));
+        }
+        Ok(pool)
+    }
+
     /// Builds hosting state without a listener for backend-boundary tests.
     #[cfg(test)]
     pub(crate) fn for_test(config: Config, store: HostStore) -> Arc<Self> {
+        let pool_config = ComputePoolConfig::default();
         let workers =
             neha_space::config::WorkerPlan::from_parts(config.worker_config.clone(), false);
         let policy = DeploymentPolicy::resolve(
@@ -1177,6 +1335,10 @@ impl DeploymentRuntime {
             containerized: false,
             database_plan: neha_space::DatabasePlan::Sqlite,
             unfreeze_timeout: Duration::from_secs(10),
+            compute_pool: pool_config.compute_pool,
+            compute_pools: pool_config.compute_pools,
+            local_compute_pools: pool_config.local_compute_pools,
+            gateway_control_timeout: GATEWAY_CONTROL_TIMEOUT,
             passivation_idle: neha_space::config::DEFAULT_PASSIVATION_IDLE,
             gateway_url: std::sync::OnceLock::new(),
             #[cfg(all(feature = "postgres", any(test, feature = "test-support")))]
@@ -1437,6 +1599,14 @@ impl DeploymentRuntime {
         let env_default_space_quota = neha_space::config::default_space_quota_from_env()
             .map_err(|error| HostingError::Message(error.to_string()))?
             .unwrap_or(if config.multi_space { 1 } else { 0 });
+        let pool_config = ComputePoolConfig::from_env()?;
+        let single_origin = matches!(
+            plan.policy.address_mode,
+            neha_space::config::AddressMode::SingleOrigin { .. }
+        );
+        pool_config
+            .validate_for_role(role, single_origin)
+            .map_err(HostingError::Message)?;
         let neha_space::DeploymentPlan {
             deployment,
             policy,
@@ -1449,6 +1619,12 @@ impl DeploymentRuntime {
             passivation_idle,
             gateway_url: plan_gateway_url,
         } = plan;
+        // Internal control routes start at `/internal`, so a prefix would
+        // disagree with the Gateway's route and HMAC raw target. Refuse it
+        // instead of stripping it silently.
+        let plan_gateway_url = plan_gateway_url
+            .map(|url| crate::types::gateway_origin(&url).map_err(HostingError::Message))
+            .transpose()?;
         // A Local deployment never offers external sign-in, and a Hosted one
         // reads its providers once at start, so a malformed entry fails here
         // rather than on the first sign-in attempt.
@@ -1501,6 +1677,7 @@ impl DeploymentRuntime {
                         neha_space::postgres::cluster::ClusterNode::start(
                             (*pools.control).clone(),
                             addr.to_string(),
+                            &pool_config.compute_pool,
                         )
                         .await
                         .map_err(|error| HostingError::Message(error.to_string()))?,
@@ -1623,6 +1800,10 @@ impl DeploymentRuntime {
             containerized,
             database_plan,
             unfreeze_timeout: Duration::from_secs(10),
+            compute_pool: pool_config.compute_pool,
+            compute_pools: pool_config.compute_pools,
+            local_compute_pools: pool_config.local_compute_pools,
+            gateway_control_timeout: GATEWAY_CONTROL_TIMEOUT,
             passivation_idle,
             gateway_url,
             #[cfg(all(feature = "postgres", any(test, feature = "test-support")))]
@@ -1831,6 +2012,7 @@ impl DeploymentRuntime {
         trusted_proxies: &str,
         kek: Option<Arc<dyn neha_space::kek::KekProvider>>,
     ) -> Result<RunningHosting, HostingError> {
+        let pool_config = ComputePoolConfig::default();
         let workers =
             neha_space::config::WorkerPlan::from_parts(config.worker_config.clone(), false);
         let policy = DeploymentPolicy::resolve(
@@ -1862,6 +2044,7 @@ impl DeploymentRuntime {
                 neha_space::postgres::cluster::ClusterNode::start(
                     control.clone(),
                     addr.to_string(),
+                    &pool_config.compute_pool,
                 )
                 .await?,
             )
@@ -1948,6 +2131,10 @@ impl DeploymentRuntime {
             containerized: false,
             database_plan: neha_space::DatabasePlan::Sqlite,
             unfreeze_timeout: Duration::from_secs(2),
+            compute_pool: pool_config.compute_pool,
+            compute_pools: pool_config.compute_pools,
+            local_compute_pools: pool_config.local_compute_pools,
+            gateway_control_timeout: GATEWAY_CONTROL_TIMEOUT,
             passivation_idle: neha_space::config::DEFAULT_PASSIVATION_IDLE,
             gateway_url: std::sync::OnceLock::new(),
             #[cfg(all(feature = "postgres", any(test, feature = "test-support")))]
@@ -2070,5 +2257,7 @@ pub(crate) async fn publish_direct_space_invitations_capability(
         .await
 }
 
+#[cfg(test)]
+mod pool_tests;
 #[cfg(test)]
 mod tests;

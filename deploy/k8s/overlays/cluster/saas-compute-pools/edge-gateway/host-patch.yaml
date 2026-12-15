@@ -1,0 +1,17 @@
+# The Edge Host may place new Spaces in this cluster's local pool or in the
+# remote compute pool. It keeps NEHA_LOCAL_COMPUTE_POOLS to this cluster's
+# pools, so a remote-pool Space is reached through the local Gateway instead
+# of a cross-cluster Pod dial.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: neha-host
+  namespace: neha-system
+spec:
+  template:
+    spec:
+      containers:
+        - name: host
+          env:
+            - name: NEHA_COMPUTE_POOLS
+              value: default,pool-b

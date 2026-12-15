@@ -11,8 +11,6 @@
 //! its server accepts no input at all, so every key and click a Bot makes is
 //! one it asked for through an action, recorded and approved like any other.
 
-use serde::{Deserialize, Serialize};
-
 use crate::channel::ControlEvent;
 use crate::picture::Picture;
 #[cfg(target_os = "linux")]
@@ -22,217 +20,7 @@ use std::time::Duration;
 #[cfg(target_os = "linux")]
 use std::time::Instant;
 
-/// One pointer action a Bot asked for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum Pointer {
-    /// Moves the pointer to a coordinate in the picture.
-    Move {
-        /// The picture's x coordinate.
-        x: u32,
-        /// The picture's y coordinate.
-        y: u32,
-    },
-    /// Clicks a button once at a coordinate in the picture.
-    Click {
-        /// The picture's x coordinate.
-        x: u32,
-        /// The picture's y coordinate.
-        y: u32,
-        /// Which button: 1 is the left one, 3 the right one.
-        button: u8,
-        /// How many clicks.
-        count: u8,
-    },
-    /// Drags from one coordinate in the picture to another.
-    Drag {
-        /// Where the drag starts, as `[x, y]` in the picture.
-        from: (u32, u32),
-        /// Where it ends, as `[x, y]` in the picture.
-        to: (u32, u32),
-    },
-    /// Presses a button at a coordinate in the picture and keeps it down.
-    Press {
-        /// The picture's x coordinate.
-        x: u32,
-        /// The picture's y coordinate.
-        y: u32,
-        /// Which button: 1 is the left one, 3 the right one.
-        button: u8,
-    },
-    /// Releases a button held down.
-    Release {
-        /// Which button: 1 is the left one, 3 the right one.
-        button: u8,
-    },
-    /// Scrolls at a coordinate in the picture.
-    Scroll {
-        /// The picture's x coordinate.
-        x: u32,
-        /// The picture's y coordinate.
-        y: u32,
-        /// How far up (negative) or down (positive).
-        delta: i32,
-    },
-}
-
-/// One action on a Bot's screen.
-///
-/// A Bot reads a picture, then names a coordinate in it; the Computer maps that
-/// coordinate to the display. Nothing here reaches the desktop without an
-/// action, which is what keeps every click recorded and approved.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum ScreenCommand {
-    /// Lists targetable application windows on the Local Computer.
-    AppWindows,
-    /// Reads the accessibility tree of one window from the inventory.
-    AppSnapshot { window: String },
-    /// Invokes one control from the Bot's latest window snapshot.
-    AppClick { target: String },
-    /// Types into one control from the Bot's latest snapshot.
-    AppType { target: String, text: String },
-    /// Types a Vault secret into one control from the Bot's latest snapshot
-    /// without echoing its text or length.
-    AppTypeSecret { target: String, text: String },
-    /// Replaces the value of a target control.
-    AppSetValue { target: String, value: String },
-    /// Scrolls a target control in its own window.
-    AppScroll {
-        target: String,
-        direction: ScrollDirection,
-        amount: u8,
-    },
-    /// Reads the screen as the JPEG a Model reads.
-    Screenshot,
-    /// Moves the pointer, clicks it, drags it, or scrolls.
-    Pointer {
-        /// What the pointer does.
-        pointer: Pointer,
-    },
-    /// Types text.
-    Type {
-        /// The text to type.
-        text: String,
-    },
-    /// Types a Vault secret without echoing its text or length.
-    TypeSecret {
-        /// The unsealed text to type.
-        text: String,
-    },
-    /// Presses a key chord, such as `ctrl+l` or `Enter`.
-    Key {
-        /// The chord: names joined by `+`, the last one tapped.
-        keys: String,
-    },
-    /// Reports where the pointer is, in display coordinates.
-    CursorPosition,
-    /// Waits before the next action.
-    Wait {
-        /// How long to wait.
-        ms: u64,
-    },
-}
-
-impl std::fmt::Debug for ScreenCommand {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::AppWindows => f.write_str("AppWindows"),
-            Self::AppSnapshot { window } => f
-                .debug_struct("AppSnapshot")
-                .field("window", window)
-                .finish(),
-            Self::AppClick { target } => {
-                f.debug_struct("AppClick").field("target", target).finish()
-            }
-            Self::AppType { target, text } => f
-                .debug_struct("AppType")
-                .field("target", target)
-                .field("text", text)
-                .finish(),
-            Self::AppTypeSecret { target, .. } => f
-                .debug_struct("AppTypeSecret")
-                .field("target", target)
-                .field("text", &"[redacted]")
-                .finish(),
-            Self::AppSetValue { target, value } => f
-                .debug_struct("AppSetValue")
-                .field("target", target)
-                .field("value", value)
-                .finish(),
-            Self::AppScroll {
-                target,
-                direction,
-                amount,
-            } => f
-                .debug_struct("AppScroll")
-                .field("target", target)
-                .field("direction", direction)
-                .field("amount", amount)
-                .finish(),
-            Self::Screenshot => f.write_str("Screenshot"),
-            Self::Pointer { pointer } => {
-                f.debug_struct("Pointer").field("pointer", pointer).finish()
-            }
-            Self::Type { text } => f.debug_struct("Type").field("text", text).finish(),
-            Self::TypeSecret { .. } => f
-                .debug_struct("TypeSecret")
-                .field("text", &"[redacted]")
-                .finish(),
-            Self::Key { keys } => f.debug_struct("Key").field("keys", keys).finish(),
-            Self::CursorPosition => f.write_str("CursorPosition"),
-            Self::Wait { ms } => f.debug_struct("Wait").field("ms", ms).finish(),
-        }
-    }
-}
-
-/// The accessibility scroll direction.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ScrollDirection {
-    Up,
-    Down,
-    Left,
-    Right,
-}
-
-impl ScreenCommand {
-    /// Whether this operation uses Local application targeting.
-    #[must_use]
-    pub fn is_app(&self) -> bool {
-        matches!(
-            self,
-            Self::AppWindows
-                | Self::AppSnapshot { .. }
-                | Self::AppClick { .. }
-                | Self::AppType { .. }
-                | Self::AppTypeSecret { .. }
-                | Self::AppSetValue { .. }
-                | Self::AppScroll { .. }
-        )
-    }
-    /// Whether this action changes the screen's keyboard or mouse.
-    ///
-    /// Only such an action depends on the picture the Model decided from, so
-    /// only it is refused when the screen changed hands since that decision.
-    /// A screenshot, a pointer reading, and a wait change nothing and stay
-    /// available to a run that must look again.
-    #[must_use]
-    pub fn is_input(&self) -> bool {
-        matches!(
-            self,
-            Self::Pointer { .. }
-                | Self::Type { .. }
-                | Self::TypeSecret { .. }
-                | Self::Key { .. }
-                | Self::AppClick { .. }
-                | Self::AppType { .. }
-                | Self::AppTypeSecret { .. }
-                | Self::AppSetValue { .. }
-                | Self::AppScroll { .. }
-        )
-    }
-}
+pub use neha::computer::{Pointer, ScreenCommand, ScrollDirection};
 
 /// Why a screen action did not run.
 #[derive(Debug, thiserror::Error)]
@@ -702,6 +490,31 @@ impl Drop for ServerGrab<'_> {
     }
 }
 
+/// One batch's restore wait, covering a slow client under load.
+#[cfg(target_os = "linux")]
+const REMAP_SETTLE: Duration = Duration::from_millis(500);
+
+/// The settle used after a call's total settle budget is spent.
+#[cfg(target_os = "linux")]
+const REMAP_SETTLE_FALLBACK: Duration = Duration::from_millis(100);
+
+/// A per-text settle budget: schema-valid long inputs must still finish
+/// inside the remote action timeout.
+#[cfg(target_os = "linux")]
+const REMAP_SETTLE_BUDGET: Duration = Duration::from_secs(8);
+
+/// Takes the next batch's settle from a text's total budget.
+#[cfg(target_os = "linux")]
+fn take_remap_settle(budget: &mut Duration) -> Duration {
+    let settle = if *budget >= REMAP_SETTLE {
+        REMAP_SETTLE
+    } else {
+        REMAP_SETTLE_FALLBACK
+    };
+    *budget = budget.saturating_sub(settle);
+    settle
+}
+
 #[cfg(target_os = "linux")]
 impl ScreenDriver {
     /// Opens a desktop's display.
@@ -1158,20 +971,26 @@ impl ScreenDriver {
         if self.spare_keycodes.is_empty() {
             let keyboard = self.keyboard_for(&keysyms)?;
             let typed = keyboard.keycodes.len();
-            self.type_keycodes(&keyboard)?;
+            let mut settle_budget = REMAP_SETTLE_BUDGET;
+            self.type_keycodes(&keyboard, &mut settle_budget)?;
             return Ok(typed);
         }
         let mut typed = 0;
+        let mut settle_budget = REMAP_SETTLE_BUDGET;
         for batch in text_batches(&keysyms, &self.by_keysym, self.spare_keycodes.len()) {
             let keyboard = self.keyboard_for(batch)?;
             typed += keyboard.keycodes.len();
-            self.type_keycodes(&keyboard)?;
+            self.type_keycodes(&keyboard, &mut settle_budget)?;
         }
         Ok(typed)
     }
 
     /// Sends one resolved keyboard's key events and restores what it borrowed.
-    fn type_keycodes(&self, keyboard: &Keyboard) -> Result<(), DriverError> {
+    fn type_keycodes(
+        &self,
+        keyboard: &Keyboard,
+        settle_budget: &mut Duration,
+    ) -> Result<(), DriverError> {
         for keycode in &keyboard.keycodes {
             if let Err(error) = self.tap_keycode(*keycode) {
                 let _ = self.release_remap(&keyboard.borrowed);
@@ -1182,9 +1001,18 @@ impl ScreenDriver {
         // keyboard map, and learns about a change through MappingNotify
         // asynchronously. Keep the borrowed keysyms until the events just sent
         // have been translated; restoring at once can clear a keysym before a
-        // slow client reads it, and that character is lost.
+        // slow client reads it, and that character is lost. A client that is
+        // still processing the previous batch when the next one is installed
+        // reads it against the wrong map and drops or repeats characters, so
+        // the wait covers a slow client under the test suite's load (measured:
+        // a 220-key text lost and repeated mid-text characters on the `main`
+        // Tests job, where the browser trailed the driver by about half a
+        // second). This is a bounded mitigation; the deterministic fix needs
+        // client-acknowledged input and is tracked separately. The per-call
+        // budget keeps a schema-valid long text under the remote action
+        // timeout by falling back to the previous settle once it is spent.
         if !keyboard.borrowed.is_empty() {
-            std::thread::sleep(std::time::Duration::from_millis(100));
+            std::thread::sleep(take_remap_settle(settle_budget));
         }
         self.release_remap(&keyboard.borrowed)
     }
@@ -1531,7 +1359,7 @@ pub async fn picture_when_ready(display: &str, limit: Duration) -> Result<Pictur
     loop {
         let driver = ScreenDriver::open(display)?;
         let picture = driver.picture()?;
-        if !picture.is_blank() {
+        if !crate::picture::is_blank(&picture) {
             return Ok(picture);
         }
         if Instant::now() >= deadline {
@@ -2119,5 +1947,21 @@ mod tests {
         assert_eq!(layout.spare_keycodes, vec![42]);
         assert_eq!(layout.by_keysym.get(&0x61), Some(&38));
         assert!(!layout.by_keysym.contains_key(&0x41));
+    }
+
+    #[test]
+    fn remap_settles_have_a_total_budget() {
+        let mut budget = super::REMAP_SETTLE_BUDGET;
+        let mut full_settles = 0;
+        while budget >= super::REMAP_SETTLE {
+            assert_eq!(super::take_remap_settle(&mut budget), super::REMAP_SETTLE);
+            full_settles += 1;
+        }
+        assert!(full_settles > 0);
+        assert_eq!(
+            super::take_remap_settle(&mut budget),
+            super::REMAP_SETTLE_FALLBACK,
+            "a spent budget falls back to the previous bounded settle"
+        );
     }
 }

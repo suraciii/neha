@@ -160,7 +160,11 @@ impl Manager {
             .all_spaces()
             .await?
             .into_iter()
-            .filter(|space| space.status == STATUS_ACTIVE && space.deleted_at.is_none())
+            .filter(|space| {
+                space.status == STATUS_ACTIVE
+                    && space.deleted_at.is_none()
+                    && space.compute_pool == hosting.compute_pool
+            })
             .collect::<Vec<_>>();
         let live = spaces.iter().map(|space| space.id).collect::<HashSet<_>>();
         self.offline.retain(|space, _| live.contains(space));
@@ -1164,10 +1168,12 @@ pub(crate) async fn cluster_pods(hosting: &Arc<DeploymentRuntime>) -> (Vec<Strin
     };
     let pods = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT pod_id::text FROM cluster_nodes \
-          WHERE last_heartbeat >= now() - interval '{CLUSTER_LEASE_TTL_SECS} seconds' \
+          WHERE compute_pool = $1 \
+            AND last_heartbeat >= now() - interval '{CLUSTER_LEASE_TTL_SECS} seconds' \
             AND NOT draining AND pod_addr <> '' \
           ORDER BY pod_id"
     )))
+    .bind(hosting.compute_pool.as_str())
     .fetch_all(&pool)
     .await
     .unwrap_or_default();
@@ -1258,13 +1264,20 @@ impl DeploymentRuntime {
         if !self.placement.hosts_spaces() {
             return Err(HostingError::OwnerMoved);
         }
+        // Never route a message without a known local Space pool: another
+        // pool's Pod IPs are not reachable from this cluster, and a missing
+        // Host row must not fall back to this Pod's own address map.
+        let pool = self.required_space_compute_pool(space).await?;
+        if !self.compute_pool_is_local(&pool) {
+            return Err(HostingError::OwnerMoved);
+        }
         #[cfg(feature = "postgres")]
         if self.cp.cluster_pool.is_some() {
             return match self.owner(space).await? {
                 Owner::Local { .. } | Owner::Cold { .. } => {
                     self.deliver_channel_inbound_local(space, inbound).await
                 }
-                Owner::Remote { address } => {
+                Owner::Remote { address, .. } => {
                     Box::pin(self.forward_channel_inbound(&address, space, &inbound)).await
                 }
                 Owner::Unavailable => Err(HostingError::Unavailable(
@@ -1397,7 +1410,9 @@ impl DeploymentRuntime {
                     #[cfg(feature = "postgres")]
                     {
                         if self.cp.cluster_pool.is_some()
-                            && let Owner::Remote { address } = self.owner(space).await?
+                            && let Ok(pool) = self.required_space_compute_pool(space).await
+                            && self.compute_pool_is_local(&pool)
+                            && let Owner::Remote { address, .. } = self.owner(space).await?
                         {
                             return Box::pin(
                                 self.forward_channel_inbound(&address, space, &inbound),
@@ -1438,7 +1453,7 @@ impl DeploymentRuntime {
                     retried = true;
                     #[cfg(feature = "postgres")]
                     match self.owner(space).await? {
-                        Owner::Remote { address: next } => {
+                        Owner::Remote { address: next, .. } => {
                             address = next;
                             continue;
                         }
@@ -1570,7 +1585,7 @@ impl DeploymentRuntime {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
+    use std::collections::{HashMap, HashSet};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
@@ -1650,6 +1665,88 @@ mod tests {
         assert!(
             finished.load(Ordering::SeqCst),
             "the poll task finished inside its grace instead of being aborted"
+        );
+    }
+
+    /// A Host polls only the channel connections of Spaces in its own compute
+    /// pool: another pool's Spaces keep their homes and connections untouched.
+    #[tokio::test]
+    async fn channel_reconcile_only_polls_spaces_in_this_hosts_compute_pool() {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let store = HostStore::open(directory.path())
+            .await
+            .expect("the Host store");
+        let mut hosting = Hosting::for_test(
+            Config {
+                root: directory.path().to_path_buf(),
+                storage: Storage::Local,
+                domain: "neha.example.com".to_owned(),
+                origin: "https://neha.example.com".to_owned(),
+                external_origin: None,
+                ui: None,
+                multi_space: true,
+                worker_config: None,
+                mailer: None,
+            },
+            store,
+        );
+        let owner = hosting
+            .cp
+            .store
+            .create_account("channel-owner@example.com", "Owner", "unused", true, 10)
+            .await
+            .expect("the Owner Account");
+        crate::runtime::with_runtime_mut(&mut hosting, |runtime| {
+            runtime.compute_pool = "pool-a".to_owned();
+            runtime.compute_pools = vec!["pool-a".to_owned()];
+        });
+        let space_a = hosting
+            .create_space(&owner, "Pool A", None)
+            .await
+            .expect("a pool-a Space");
+        // Release the open runtime and make the Space non-active so the next
+        // create does not try to sync this fixture's empty offline backend.
+        hosting.stop_space_runtime(space_a.id).await;
+        hosting
+            .cp
+            .store
+            .set_space_status(space_a.id, "disabled")
+            .await
+            .expect("the pool-a Space is disabled for the fixture");
+        crate::runtime::with_runtime_mut(&mut hosting, |runtime| {
+            runtime.compute_pool = "pool-b".to_owned();
+            runtime.compute_pools = vec!["pool-b".to_owned()];
+        });
+        let space_b = hosting
+            .create_space(&owner, "Pool B", None)
+            .await
+            .expect("a pool-b Space");
+        assert_eq!(space_a.compute_pool, "pool-a");
+        assert_eq!(space_b.compute_pool, "pool-b");
+        hosting.stop_space_runtime(space_b.id).await;
+        hosting
+            .cp
+            .store
+            .set_space_status(space_a.id, "active")
+            .await
+            .expect("the pool-a Space is active again");
+        crate::runtime::with_runtime_mut(&mut hosting, |runtime| {
+            runtime.compute_pool = "pool-a".to_owned();
+        });
+        let mut manager = Manager {
+            hosting: Arc::downgrade(&hosting),
+            tasks: HashMap::new(),
+            offline: HashMap::new(),
+        };
+        manager
+            .reconcile(&hosting)
+            .await
+            .expect("the reconcile succeeds");
+        let tracked = manager.offline.keys().copied().collect::<HashSet<_>>();
+        assert_eq!(
+            tracked,
+            HashSet::from([space_a.id]),
+            "only pool-a Spaces are polled from this Host"
         );
     }
 }

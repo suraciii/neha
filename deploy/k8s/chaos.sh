@@ -1780,6 +1780,15 @@ space_env = {
 assert space_env["NEHA_WORKER_IMAGE"] == expected_worker
 assert space_env["NEHA_ALLOW_PRIVATE_ENDPOINTS"] == "1"
 assert space_env["NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS"] == "0"
+assert space_env["NEHA_COMPUTE_POOL"] == "default"
+assert space_env["NEHA_COMPUTE_POOLS"] == "default"
+gateway_env = {
+    entry["name"]: entry.get("value", "")
+    for entry in deployments["neha-gateway"]["spec"]["template"]["spec"]["containers"][0]["env"]
+}
+assert gateway_env["NEHA_LOCAL_COMPUTE_POOLS"] == "default"
+assert gateway_env["NEHA_COMPUTE_POOL_GATEWAYS"] == ""
+assert gateway_env["NEHA_GATEWAY_POOL_ONLY"] == "0"
 system_store = next(
     document
     for document in documents
@@ -1830,6 +1839,9 @@ host_env = {
     for entry in deployments["neha-host"]["spec"]["template"]["spec"]["containers"][0]["env"]
 }
 assert host_env["NEHA_DEFAULT_SPACE_QUOTA"] == "5"
+assert host_env["NEHA_COMPUTE_POOL"] == "default"
+assert host_env["NEHA_COMPUTE_POOLS"] == "default"
+assert host_env["NEHA_LOCAL_COMPUTE_POOLS"] == "default"
 for path in Path(jobs_dir).glob("*.yaml"):
     for document in yaml.safe_load_all(path.read_text()):
         if not document:

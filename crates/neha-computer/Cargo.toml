@@ -19,8 +19,8 @@ test-support = []
 
 # The channel to a Space, the Worker daemon, the internal archive transfer
 # commands, and the `neha-worker` multicall binary. It stays off by default so
-# `neha-loop` and `neha-space` never link the WebSocket/TLS client stack a
-# daemon needs.
+# `neha-space` never links the WebSocket/TLS client stack a daemon needs.
+# The loop crate depends only on the `neha::computer` vocabulary.
 daemon = [
     "dep:anyhow",
     "dep:flate2",
@@ -45,6 +45,7 @@ flate2 = { workspace = true, optional = true }
 futures-util = { workspace = true, optional = true }
 json-subscriber = { workspace = true, features = ["tracing-opentelemetry-0-34"], optional = true }
 neha = { path = "../neha" }
+neha-sandbox = { path = "../neha-sandbox" }
 opentelemetry = { workspace = true, optional = true }
 opentelemetry_sdk = { workspace = true, optional = true }
 rand = { workspace = true, optional = true }
@@ -85,7 +86,7 @@ screencapturekit = { version = "12.0.1", features = ["macos_14_0"] }
 
 [target.'cfg(windows)'.dependencies]
 scopeguard = "1"
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_Pipes", "Win32_System_RemoteDesktop", "Win32_System_StationsAndDesktops", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_Pipes", "Win32_System_RemoteDesktop", "Win32_System_StationsAndDesktops", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
 base64.workspace = true
@@ -109,7 +110,8 @@ required-features = ["test-support"]
 # directory file descriptors so no symlink or hard link is followed, creating
 # the anonymous file that holds a skill script's verified bytes, and keeping
 # the verified Bot folder descriptor open across the sandbox exec so bubblewrap
-# binds that object instead of a path it can no longer trust. Windows also calls
-# Win32 here to put a suspended shell and its descendants in a Job Object.
+# binds that object instead of a path it can no longer trust. Windows calls
+# Win32 here for its filesystem, screen, and process queries; the Job Object
+# wrapper lives in `neha-sandbox`.
 [lints.rust]
 unsafe_code = "allow"

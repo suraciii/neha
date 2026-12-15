@@ -258,6 +258,7 @@ pub trait SpaceBackend: Send + Sync {
         _space_id: Id,
         _subject: &str,
         _display_name: &str,
+        _compute_pool: &str,
     ) -> BoxFuture<'static, Result<(), SpaceBackendError>> {
         Box::pin(async { Err(SpaceBackendError::DirectoryUnavailable) })
     }

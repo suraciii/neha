@@ -10,7 +10,7 @@ use thiserror::Error;
 use crate::search::normalize_search_character;
 
 /// The schema version this build writes.
-pub const SCHEMA_VERSION: i64 = 45;
+pub const SCHEMA_VERSION: i64 = 46;
 
 /// The dead Space-local identity tables retired by schema 39.
 ///
@@ -832,6 +832,15 @@ const VERSION_FORTY_FIVE_STATEMENTS: [&str; 1] =
          bytes INTEGER, \
          updated_at INTEGER NOT NULL, \
          PRIMARY KEY(computer_id))"];
+
+/// Version 46 records the Cluster Pod compute pool placement on PostgreSQL.
+///
+/// `cluster_nodes` is a PostgreSQL-only membership table: a single-Space
+/// SQLite Home has no Pod membership to place, so the SQLite schema advances
+/// only its version and reader gate. PostgreSQL adds
+/// `cluster_nodes.compute_pool` and its index in `postgres::schema`.
+const VERSION_FORTY_SIX_STATEMENTS: [&str; 0] = [];
+
 /// The statements for each schema version, in upgrade order.
 ///
 /// The array's length is the supported schema version, so adding a version
@@ -885,6 +894,7 @@ const MIGRATIONS: [&[&str]; SCHEMA_VERSION as usize] = [
     &VERSION_FORTY_THREE_STATEMENTS,
     &VERSION_FORTY_FOUR_STATEMENTS,
     &VERSION_FORTY_FIVE_STATEMENTS,
+    &VERSION_FORTY_SIX_STATEMENTS,
 ];
 /// Creates or upgrades the Space database.
 pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaError> {

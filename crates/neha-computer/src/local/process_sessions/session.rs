@@ -181,11 +181,11 @@ pub(super) struct Session {
     /// runs. Their `Drop` removes them when the session ends.
     pub(super) _guards: Mutex<Option<crate::local::shell::SessionGuards>>,
     #[cfg(windows)]
-    pub(super) job: Mutex<Option<crate::win32::JobObject>>,
+    pub(super) job: Mutex<Option<neha_sandbox::win32::JobObject>>,
     /// The processes observed below the session's leader on a platform
     /// without a subreaper. The exit kills whatever the group signal missed.
     #[cfg(target_os = "macos")]
-    pub(super) tree: Mutex<Option<crate::local::darwin_process::Tree>>,
+    pub(super) tree: Mutex<Option<neha_sandbox::darwin_process::Tree>>,
     pub(super) _pumps: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     /// How many pumps the readers started, recorded once they exist.
     ///
@@ -981,7 +981,7 @@ impl Session {
     /// platform that cannot answer says so instead of guessing: the caller
     /// then sends no signal and keeps the session armed.
     pub(super) fn leader(&self) -> Identity<()> {
-        use crate::local::process::Identity;
+        use neha_sandbox::Identity;
         if !self.kill_armed.load(Ordering::SeqCst) || self.exited() {
             return Identity::Gone;
         }
@@ -1005,7 +1005,7 @@ impl Session {
             let Some(birth) = self.birth else {
                 return Identity::Unknown;
             };
-            crate::local::darwin_process::presence(self.pid, birth)
+            neha_sandbox::darwin_process::presence(self.pid, birth)
         }
         #[cfg(windows)]
         {
@@ -1609,7 +1609,7 @@ pub(super) async fn finish(
 pub(super) async fn end_group_before_reap(
     session: &Arc<Session>,
     mut child: tokio::process::Child,
-    mut tree: Option<&mut crate::local::darwin_process::Tree>,
+    mut tree: Option<&mut neha_sandbox::darwin_process::Tree>,
 ) -> std::io::Result<std::process::ExitStatus> {
     let Some(pid) = child.id() else {
         return child.wait().await;
@@ -1621,7 +1621,7 @@ pub(super) async fn end_group_before_reap(
     tick.tick().await;
     let mut since_sample = Duration::ZERO;
     let mut retry_at: Option<tokio::time::Instant> = None;
-    while !crate::local::darwin_process::exited_unreaped(pid) {
+    while !neha_sandbox::darwin_process::exited_unreaped(pid) {
         // A leader whose identity the platform would not name was already
         // signalled while it was still this session's; the plain wait below
         // is what ends it, so an unreadable identity cannot hold this forever.

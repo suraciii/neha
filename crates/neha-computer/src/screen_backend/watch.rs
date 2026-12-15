@@ -17,7 +17,7 @@ use crate::Picture;
 use crate::picture::{MAX_EDGE, MAX_PICTURE_BYTES, MEDIA_TYPE};
 
 pub(super) fn visible_picture(picture: Picture) -> io::Result<Picture> {
-    if picture.is_black() {
+    if crate::picture::is_black(&picture) {
         return Err(io::Error::other("the screen is locked or unavailable"));
     }
     Ok(picture)

@@ -466,13 +466,23 @@ export function vaultFillFields(entry: VaultEntry): VaultFillField[] {
         field.type === "number" ||
         field.type === "integer",
     )
-    .map((field) => ({ key: field.key, title: field.title }));
+    .map((field) => ({ key: field.key, title: field.title }))
+    .sort((left, right) => fillFieldOrder(left) - fillFieldOrder(right));
+}
+
+// The order a picker offers the common sign-in fields: the username first, the
+// password next, then any other single-line field, with the address last.
+function fillFieldOrder(field: VaultFillField): number {
+  if (field.key === "username") return 0;
+  if (field.key === "password") return 1;
+  if (field.key === "url") return 3;
+  return 2;
 }
 
 /** The saved login entries that have at least one field a screen can fill. */
 export function vaultFillEntries(entries: readonly VaultEntry[] | undefined): VaultEntry[] {
   if (!entries || entries.length === 0) return [];
-  return entries.filter((entry) => vaultFillFields(entry).length > 0);
+  return entries.filter((entry) => entry.readable !== false && vaultFillFields(entry).length > 0);
 }
 
 /** One readable field as a row shows it. */

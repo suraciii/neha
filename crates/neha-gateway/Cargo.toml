@@ -22,9 +22,11 @@ futures-util.workspace = true
 http-body = "1"
 http-body-util.workspace = true
 hyper = { version = "1", default-features = false, features = ["client", "http1"] }
+hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "native-tokio", "aws-lc-rs", "tls12", "logging"] }
 hyper-util = { version = "0.1", default-features = false, features = ["client-legacy", "tokio"] }
 ipnet = "2"
 neha = { path = "../neha", features = ["cluster"] }
+rustls = { workspace = true, features = ["aws-lc-rs", "std", "tls12"] }
 sha1.workspace = true
 sqlx = { workspace = true, features = ["runtime-tokio", "postgres", "uuid"], optional = true }
 thiserror.workspace = true
@@ -38,6 +40,7 @@ socket2 = "0.6"
 tempfile.workspace = true
 tokio = { workspace = true, features = ["process"] }
 tokio-tungstenite.workspace = true
+tokio-rustls = "0.26"
 
 [[test]]
 name = "it"

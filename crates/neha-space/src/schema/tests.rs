@@ -1668,8 +1668,8 @@ async fn upgrades_a_version_forty_three_database_with_the_background_processes_t
     assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
     assert_eq!(
         min_reader_version(&mut connection).await,
-        SCHEMA_VERSION,
-        "crossing the v43 boundary advances the reader gate"
+        43,
+        "a v43 database is now N-3: it upgrades, but keeps its older reader gate"
     );
     for table in V44_TABLES {
         assert!(table_exists(&mut connection, table).await, "no {table}");
@@ -1928,6 +1928,45 @@ async fn upgrades_a_version_forty_four_database_with_the_workspace_archive_table
         .await
         .unwrap();
     assert_eq!(rows, 1, "a repeated migration keeps archive rows");
+}
+
+#[tokio::test]
+async fn upgrades_a_version_forty_five_database_to_the_current_schema() {
+    let mut connection = connection().await;
+    migrate(&mut connection).await.unwrap();
+    sqlx::query(
+        "INSERT INTO computer_workspace_archives \
+         (computer_id, state, last_awake_at, updated_at) \
+         VALUES ('computer', 'archived', 100, 200)",
+    )
+    .execute(&mut connection)
+    .await
+    .unwrap();
+    for statement in [
+        "PRAGMA user_version = 45",
+        "UPDATE meta SET value = '45' WHERE key = 'min_reader_version'",
+    ] {
+        sqlx::query(statement)
+            .execute(&mut connection)
+            .await
+            .unwrap();
+    }
+
+    migrate(&mut connection).await.unwrap();
+
+    assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
+    assert_eq!(
+        min_reader_version(&mut connection).await,
+        SCHEMA_VERSION,
+        "crossing the v45 boundary advances the reader gate"
+    );
+    let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM computer_workspace_archives")
+        .fetch_one(&mut connection)
+        .await
+        .unwrap();
+    assert_eq!(rows, 1, "the schema 46 upgrade keeps archive rows");
+    migrate(&mut connection).await.unwrap();
+    assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
 }
 
 #[tokio::test]

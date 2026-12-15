@@ -20,8 +20,8 @@ them.
 
 | Role | Responsibility | Durable state |
 | --- | --- | --- |
-| Gateway | Stream HTTP, WebSocket, Computer, and Screen traffic to the Space Owner | None; PostgreSQL routing reads only |
-| Host | Serve the root domain, Accounts, Space membership, and cross-Pod control | PostgreSQL Host tables |
+| Gateway | Stream HTTP, WebSocket, Computer, and Screen traffic to the Space Owner, locally or through a remote Pool Gateway | None; PostgreSQL routing reads only |
+| Host | Serve the root domain, Accounts, Space membership, and cross-Pod control; place new Spaces in a compute pool | PostgreSQL Host tables |
 | Space | Own one Space at a time, commit Events, run Bots, and serve clients | PostgreSQL and S3 |
 | Supervisor | Create, reset, stop, purge, archive, and restore Worker Pods, Jobs, and PVCs | Kubernetes resources and epoch tombstones |
 | Worker | Run one Hosted Computer's tools and screen | Its Workspace PVC, or its archived Workspace in the object store |
@@ -590,37 +590,38 @@ residual PVC and fails closed while the Supervisor cannot confirm it gone. A
 Space Purge deletes `<prefix>/spaces/<space-id>/`, which includes every
 Workspace archive under `workspaces/<computer-id>/`.
 
-### Schema 44 to 45 rollout
+### Schema 45 to 46 rollout
 
-The archive ledger is Space schema 45, `computer_workspace_archives`. Host
-schema stays at 14. Run the release's expand Job before starting schema 45
-Space Pods. `neha migrate-schema --expand` installs the schema 45 table and any
-missing schema 37, 38, 40, 42, or 44 objects without changing the physical Space
-version or the minimum reader version, so schema 44 N-1 Space Pods keep
-serving. A schema 45 Space Pod refuses admission until the expand installs the
-schema 45 objects.
+The archive ledger is Space schema 45, `computer_workspace_archives`. Space
+schema 46 adds the compute-pool column on `cluster_nodes`, and Host schema 15
+adds `host_spaces.compute_pool`. Run the release's expand Job before starting
+schema 46 Space Pods. `neha migrate-schema --expand` installs the schema 45 and
+46 objects and any missing schema 37, 38, 40, 42, or 44 objects without
+changing the physical Space version or the minimum reader version, so schema 45
+N-1 Space Pods keep serving. A schema 46 Space Pod refuses admission until the
+expand installs the schema 45 and 46 objects.
 
-During the expanded window, a schema 45 Space Pod skips archive scheduling and
-archive writes until the minimum reader version reaches 45. After every N-1
+During the expanded window, a schema 46 Space Pod skips archive scheduling and
+archive writes until the minimum reader version reaches 46. After every N-1
 Space and Host Pod has exited, run `neha migrate-schema --contract`; it verifies
-the expanded objects and active N-1 Pod count, advances Space to 45/45 and
-Host to 14/14, and aligns each Space's `meta.min_reader_version`. Archiving
-becomes active after that contract. A schema 44 Pod refuses the 45/45 database
-as too new, so roll back only to a build that understands schema 45 or restore
+the expanded objects and active N-1 Pod count, advances Space to 46/46 and
+Host to 15/15, and aligns each Space's `meta.min_reader_version`. Archiving
+becomes active after that contract. A schema 45 Pod refuses the 46/46 database
+as too new, so roll back only to a build that understands schema 46 or restore
 the pre-expand backup.
 
-`neha migrate-db` accepts a stopped SQLite Space source at schema 44 or 45. Its
-PostgreSQL target must be a schema 45/45 baseline or an expanded schema 44/44
-baseline with the schema 45 objects present. The migration copies
+`neha migrate-db` accepts a stopped SQLite Space source at schema 45 or 46. Its
+PostgreSQL target must be a schema 46/46 baseline or an expanded schema 45/45
+baseline with the schema 46 objects present. The migration copies
 `computer_workspace_archives` with the other rows and verifies its sorted
-SHA-256 checksum. It refuses an expanded schema 44/44 target and asks for
+SHA-256 checksum. It refuses an expanded schema 45/45 target and asks for
 `migrate-schema --contract` first when Workspace archiving is enabled
 (`NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS` greater than 0 and
 `NEHA_WORKER_ALWAYS_ON` not set to 1) or when the source ledger contains an
-`active`, `archiving`, or `restoring` row, because an N-1 schema 44 Pod would
+`active`, `archiving`, or `restoring` row, because an N-1 schema 45 Pod would
 overwrite the archive deadline. Only when archiving is disabled and the source
-ledger is empty or contains only `archived` rows is the expanded 44/44 target
-accepted; `archived` rows schedule no wakeup and wait for demand. The 45/45
+ledger is empty or contains only `archived` rows is the expanded 45/45 target
+accepted; `archived` rows schedule no wakeup and wait for demand. The 46/46
 target writes active archive deadlines only while archiving is enabled and
 keeps in-flight `archiving`/`restoring` resume deadlines even when it is off.
 The migration rebuilds `space_next_wakeups` from Automations, queued Automation
@@ -864,7 +865,248 @@ NEHA_CHAOS_DRY_RUN=1 NEHA_CHAOS_SINGLE_SPACE=1 deploy/k8s/chaos.sh
 The PostgreSQL/S3 process suite from `just test-chaos` separately proves that
 the real N-1 binary opens the database after expand.
 
-## PostgreSQL schema 45 and Host schema 14
+## Run more than one compute pool
+
+A compute pool is an internal placement bucket for Spaces. Every deployment
+starts with one pool called `default`. An operator can run several pools in one
+Kubernetes cluster, or put a pool in another Kubernetes cluster that has its
+own Space, Supervisor, Worker, and pool Gateway while keeping one PostgreSQL
+database and one public origin. A Space stays in the pool it was created in.
+
+### The client sees no pool
+
+`compute_pool` is routing state, not product vocabulary. It is stored in
+`host_spaces.compute_pool` for the Host and `cluster_nodes.compute_pool` for a
+Space Pod. It never enters a public domain (a Space keeps
+`<address>.<domain>`), an HTTP or WebSocket response, `SpaceView`,
+`neha-wire`, the Web, Desktop, or Android source, the ordinary CLI, or the user
+glossary in `CONTEXT.md`. Pool names match `[a-z0-9][a-z0-9-]{0,31}` and
+default to `default`.
+
+A client request never chooses a pool. The Host resolves a Space's pool from
+PostgreSQL. The Gateway dials the local Owner Pod directly when the pool is in
+`NEHA_LOCAL_COMPUTE_POOLS`; otherwise it forwards to the Pool Gateway entry in
+`NEHA_COMPUTE_POOL_GATEWAYS`. A non-local pool without a mapping fails closed
+with `503` instead of dialing a local Pod address.
+
+### Configuration
+
+| Variable | Process | Default | Meaning |
+| --- | --- | --- | --- |
+| `NEHA_COMPUTE_POOL` | Space, Host, Role::All | `default` | The compute pool this process or Space Pod belongs to. A SingleOrigin process fixes its only Space to `default`, so its pool must be `default`; a MultiSpace Role::All process may use one non-default pool while its list stays self-consistent. |
+| `NEHA_COMPUTE_POOLS` | Host; Role::All equality check | `default` | Comma-separated pools new Spaces may be placed in. A Role::All process requires exactly `[NEHA_COMPUTE_POOL]`; a SingleOrigin process's default Space is always `default`. Removing a pool stops new placement; existing Spaces keep serving. |
+| `NEHA_LOCAL_COMPUTE_POOLS` | Host, Gateway | `default` | Comma-separated pools whose Space Pod IPs this process dials directly. |
+| `NEHA_COMPUTE_POOL_GATEWAYS` | Edge Gateway only | empty | Comma-separated `<pool>=<http(s)://url>` entries for remote pools. Repeating a pool rotates its URLs per request; a repeat of the same URL, a URL with a path, query, fragment, or userinfo, or a pool also listed as local refuses startup. |
+| `NEHA_GATEWAY_POOL_ONLY` | Pool Gateway only | off | `1` or `true` enables a remote pure compute cluster Gateway: `NEHA_GATEWAY_ROOT_UPSTREAMS` may be empty, `NEHA_GATEWAY_SINGLE_SPACE_ADDRESS` must stay unset, and HostPlane and SingleOriginMetrics requests answer `404`. |
+
+An unset variable uses the default, and the bundled manifests set the defaults
+explicitly; do not put an empty value in a Deployment manifest. The Host
+rejects an explicitly empty `NEHA_COMPUTE_POOL`, `NEHA_COMPUTE_POOLS`, or
+`NEHA_LOCAL_COMPUTE_POOLS` value, a malformed pool name, or an empty list
+item. A standalone Space treats an explicitly empty or blank
+`NEHA_COMPUTE_POOL` as `default`; an invalid name still fails. The Gateway
+treats a blank value as unset and ignores empty comma items, but refuses a
+malformed pool name, a duplicate pool in
+`NEHA_LOCAL_COMPUTE_POOLS`, a duplicate URL for one remote pool, or a pool
+listed as both local and remote. Only the Edge Gateway holds
+`NEHA_COMPUTE_POOL_GATEWAYS`: Host Pods receive no cross-cluster egress setting
+and send remote-pool control through the local `NEHA_GATEWAY_URL`.
+
+A SingleOrigin deployment fixes its only Space address to `default`, so it must
+keep `NEHA_COMPUTE_POOL=default`; a MultiSpace Role::All process may use one
+non-default pool as long as `NEHA_COMPUTE_POOLS` contains exactly that pool.
+
+### One cluster, several pools
+
+Several local pools need no cross-cluster route. They share the PostgreSQL
+schema, the Host, the Gateway, and the Supervisor, while each pool runs its own
+Space Deployment so its Spaces stay on its own Pods:
+
+- Set the Host `NEHA_COMPUTE_POOLS` and `NEHA_LOCAL_COMPUTE_POOLS` to every
+  local pool, for example `pool-a,pool-b`. The Host assigns new Spaces across
+  those pools.
+- Set the Gateway `NEHA_LOCAL_COMPUTE_POOLS` to the same list. Leave
+  `NEHA_COMPUTE_POOL_GATEWAYS` empty and `NEHA_GATEWAY_POOL_ONLY` off.
+- Run one Space Deployment per pool. Each sets `NEHA_COMPUTE_POOL=<pool>`,
+  `NEHA_COMPUTE_POOLS=<pool>`, and `NEHA_LOCAL_COMPUTE_POOLS` to this cluster's
+  local pools (the same list as the Host and Gateway), has its own Deployment
+  name, and uses its own `app.kubernetes.io/name` selector label, for example
+  `neha-space-pool-a` and `neha-space-pool-b`. The bundled Cluster overlay has
+  one `neha-space` Deployment; a deployment-owned overlay adds the second one.
+- Extend the `neha-system` Service selectors and the NetworkPolicies that
+  currently name `app.kubernetes.io/name: neha-space` so they cover every
+  pool's Space label. The `neha-workers`, Host, Gateway, and Supervisor
+  selectors stay shared.
+
+Each Space Deployment records its own Pods in `cluster_nodes.compute_pool`.
+Maintenance, wake scanning, and channel polling filter by that pool, so a Pod
+never opens, purges, or wakes another pool's Space. A Space Pod answers a
+request for another pool with a bare `421`, and an owner address is returned
+only for the same pool. Removing a pool from `NEHA_COMPUTE_POOLS` stops placing
+new Spaces there; existing Spaces in that pool keep working.
+
+Roll the release that understands compute pools to the Gateway before adding a
+second local pool's Space Deployment. An N-1 Gateway reads every
+`cluster_nodes` row without a compute-pool filter, so a cold Space's wake could
+select a Pod from another pool. Since all pools are in this cluster the Pod is
+reachable, but waking the wrong pool still answers `421`. Complete the Space
+schema 46 contract before the Host starts assigning new Spaces to a
+non-default pool. The Host itself refuses non-default-pool creation with `503`
+while any active old `cluster_nodes` entry (a previous release's Cluster/Space
+Pod) remains, or while Space/Host are not contracted to Space 46/46 (minimum
+reader 46) and Host 15/15 (minimum reader 15). The user sees a generic
+unavailable message and the Host logs the detailed reason; finish the contract
+after the old Pods exit and before adding the pool.
+
+### Several Kubernetes clusters
+
+A remote compute pool runs in a second Kubernetes cluster with its own
+`neha-space`, `neha-supervisor-k8s`, `neha-workers`, egress NAT, and pool-local
+`neha-gateway`. The clusters share PostgreSQL and the same `NEHA_DOMAIN` and
+`neha-gateway-secret`. They do not need a flat Pod network: Pod CIDRs may
+overlap, because each Gateway loads `cluster_nodes` only for its
+`NEHA_LOCAL_COMPUTE_POOLS` and reaches a remote pool through the URL map rather
+than through a remote Pod IP.
+
+| Setting | Edge cluster | Remote pool cluster |
+| --- | --- | --- |
+| Roles | Host, Edge Gateway, local Space Pods, Supervisor | Space Pods for one pool, Supervisor, Pool Gateway; no Host |
+| Space `NEHA_COMPUTE_POOL` | `default` | `pool-b` |
+| Host `NEHA_COMPUTE_POOLS` | `default,pool-b` | none |
+| Host `NEHA_LOCAL_COMPUTE_POOLS` | `default` | none |
+| Gateway `NEHA_LOCAL_COMPUTE_POOLS` | `default` | `pool-b` |
+| Gateway `NEHA_COMPUTE_POOL_GATEWAYS` | `pool-b=https://pool-b.example.net` | empty; do not set it |
+| Gateway `NEHA_GATEWAY_POOL_ONLY` | off | `1` |
+| Gateway `NEHA_GATEWAY_ROOT_UPSTREAMS` | Host upstream | empty |
+| Gateway `NEHA_GATEWAY_SINGLE_SPACE_ADDRESS` | as needed | unset |
+| Gateway `NEHA_GATEWAY_TRUSTED_PROXIES` | this cluster's Pod CIDR and ingress range | must include the Edge source network and this pool cluster's Pod CIDR |
+| NetworkPolicy | egress to the remote L4 endpoint on TCP 443 | ingress from the Edge source network on TCP 7337 |
+
+The remote `https://` URL is the L4 endpoint, not a ClusterIP URL: terminate
+TLS at that endpoint on port 443 and forward decrypted HTTP to the Gateway
+Service on port 7337. The Gateway listens on plain HTTP 7337 and does not
+terminate TLS.
+
+The optional components in
+[`deploy/k8s/overlays/cluster/saas-compute-pools/`](../deploy/k8s/overlays/cluster/saas-compute-pools/README.md)
+show the exact patches for both sides. They are not part of the default
+Cluster or cluster-single render.
+
+1. Prepare the shared database with the release's expand Job before starting
+   schema 46 Pods or a new Pool Gateway. A Gateway that reads the compute-pool
+   columns before the expand fails closed instead of serving routes. See
+   [PostgreSQL schema 46 and Host schema 15](#postgresql-schema-46-and-host-schema-15).
+2. Give the remote pool cluster its PostgreSQL credentials, its own object
+   store, Worker settings, and the same `neha-gateway-secret`. The Pool Gateway
+   still needs `NEHA_DOMAIN`, `NEHA_DATABASE_URL`, the Gateway PostgreSQL role,
+   and `NEHA_LOCAL_COMPUTE_POOLS=pool-b`.
+3. Put the Pool Gateway behind an L4 TCP endpoint such as an NLB, PrivateLink,
+   or a VPC private address that passes any `<space>.<domain>` `Host` header
+   unchanged. Terminate TLS at the L4 endpoint (an NLB or PrivateLink TLS
+   listener, or an L4 proxy) on port 443 and forward decrypted HTTP to the Pool
+   Gateway Service on port 7337: the Gateway listens on plain HTTP 7337 and
+   does not terminate TLS. Do not point an `https://` URL directly at a
+   ClusterIP or Pod on port 7337. Do not use an L7 ingress that requires
+   `SNI == Host` or rewrites the Host header. The Edge Gateway verifies the
+   endpoint certificate against its OS trust store and never disables
+   verification. Use `http://` only inside a private network you trust.
+4. On the pool cluster, set `NEHA_GATEWAY_POOL_ONLY=1`, leave
+   `NEHA_GATEWAY_ROOT_UPSTREAMS` empty, keep
+   `NEHA_GATEWAY_SINGLE_SPACE_ADDRESS` unset, do not set
+   `NEHA_COMPUTE_POOL_GATEWAYS`, and set the Space Pods to the remote pool.
+   Remove the Host Deployment, Service, and PDB, the public Ingress and
+   Certificate, and the ingress-controller allowance. Admit only the Edge
+   source network to the Pool Gateway on TCP 7337; keep the in-cluster rules
+   for local Space Pods, Supervisors, Workers, DNS, PostgreSQL, and the
+   Supervisor's cluster API egress.
+5. On the Edge cluster, set the Host `NEHA_COMPUTE_POOLS` to the local and
+   remote pools, keep the Host and Gateway local pools to the local pool, map
+   the remote pool in `NEHA_COMPUTE_POOL_GATEWAYS`, and allow Gateway egress
+   only to the remote L4 endpoint on TCP 443.
+6. Set the Pool Gateway `NEHA_GATEWAY_TRUSTED_PROXIES` to include both the
+   source network that reaches it from the Edge Gateway and this pool
+   cluster's Pod CIDR. Local Space Pods call `/internal/*` through the local
+   Pool Gateway for wake, handoff, and control, so their Pod CIDR must stay
+   trusted; the Edge source network is what makes forwarded
+   `X-Forwarded-For`/`X-Forwarded-Proto` and `/internal/*` trustworthy. Use the
+   Edge CIDR in the Pool Gateway ingress NetworkPolicy too. Add no public or
+   unrelated range. When the L4 endpoint re-originates TCP, list the source
+   CIDR the Pool Gateway Pod actually sees for the Edge path.
+7. Roll out in this order: expand, Pool Gateway, Edge Gateway, remote pool
+   Space Pods, contract, then the Host that adds the non-default pool to
+   `NEHA_COMPUTE_POOLS`. The expand gives the new Gateways and Pods the
+   compute-pool columns. The Pool Gateway must be ready before the Edge
+   Gateway forwards to it. The Edge Gateway must be upgraded before any
+   remote-pool Space Pod registers in `cluster_nodes`: an N-1 Gateway reads
+   every `cluster_nodes` row without a compute-pool filter, so a cold Space's
+   wake could select a remote Pod with an unreachable cross-cluster address,
+   or with overlapping Pod CIDRs could dial a different pool's Pod at the same
+   IP. The contract job refuses while any N-1 Cluster or Space Pod still
+   registers in `cluster_nodes`; the operator must also make sure every N-1
+   Host Pod has exited before running it. The contract advances Space to 46/46
+   and Host to 15/15. After the old Pods exit, finish the contract and only
+   then add the non-default pool to the new Host's `NEHA_COMPUTE_POOLS`. The
+   Host enforces this before creating any non-default-pool Space: it refuses
+   with `503` while any active old `cluster_nodes` entry (a previous
+   release's Cluster/Space Pod) remains, or while Space/Host are not
+   contracted to Space 46/46 (minimum reader 46) and Host 15/15 (minimum
+   reader 15). The caller sees a generic unavailable message and the Host
+   logs the detailed reason. Finishing the contract after the old Pods exit
+   and before adding the pool keeps the rollout safe in both directions. A
+   Space assigned to a remote pool without a reachable Pool Gateway also
+   answers `503`; it does not fall back to a local Pod.
+
+The common [Roll out a release](#roll-out-a-release) order is for a
+single-pool release. A cross-cluster compute-pool deployment uses the order
+above instead, because the Gateway must gain pool filtering before any remote
+Pod registers, and the Host refuses non-default-pool creation while any old
+Cluster/Space Pod remains or Space/Host have not completed the contract; finish
+the contract after those Pods exit and before adding the pool.
+
+Each Gateway trusts its own cluster's Pod CIDR so local Host and Space Pods can
+call `/internal/*` and send forwarded headers. On the remote Pool Gateway the
+trusted list holds both this pool cluster's Pod CIDR and the Edge source range;
+its ingress NetworkPolicy still admits only the Edge source range on TCP 7337,
+because local Pods are already admitted by the Cluster overlay's in-cluster
+rules. Do not add public or unrelated ranges. Do not trust a remote cluster's
+Pod CIDR on the Edge Gateway: the clusters' Pod CIDRs may overlap, and Edge
+forwards to the Pool Gateway by URL rather than by a remote Pod address.
+
+Cross-pool control keeps the client contract:
+
+- Fenced Owner control (`freeze` and `delete`) through `post_control` targets
+  the exact owner Pod with `?target_pod=<pod_id>`, covered by the existing HMAC
+  signature. If that Pod is gone, the target returns `503`; the Host falls
+  back to a cold cleanup instead of treating the request as done.
+- Wake, unfreeze, and cold `stop-workers` do not carry `?target_pod`: the
+  Gateway routes them to the Space's current Owner, or for a cold
+  `stop-workers` to a healthy Space Pod in the Space's own pool by rendezvous.
+  A cold `stop-workers` answers `503` when that pool has none.
+- A cold `member-provision` answers `503`. Other cold `freeze` and `delete`
+  requests keep their `204` answer.
+- The Gateway strips an external `X-Neha-Pool-Forwarded` header. It trusts the
+  loop marker only from a trusted peer whose Gateway signature verifies, and
+  answers `502` when a trusted forward would loop. A forged public header is
+  ignored and stripped.
+- A Space Pod answers a request for another pool with a bare `421`, and the
+  owner address header is returned only when the node belongs to the Space's
+  pool. Maintenance, wake scans, and Channel polling stay inside their pool.
+
+### Troubleshoot compute pools
+
+| Symptom | Check |
+| --- | --- |
+| A remote-pool Space answers `503` | Is the pool in `NEHA_COMPUTE_POOL_GATEWAYS`, is the Pool Gateway reachable, does the pool have a healthy Space Pod, and do the Edge egress and Pool Gateway ingress policies admit the endpoint and Edge source? |
+| Pool Gateway answers `403` on `/internal/*` or forwarded headers look wrong | `NEHA_GATEWAY_TRUSTED_PROXIES` must include both the Edge source network and this pool cluster's Pod CIDR, or local Space wake/handoff calls are refused; the Edge CIDR also has to match the ingress policy. |
+| WebSocket, Screen, or streaming works locally but drops across clusters | The endpoint is an L7 ingress requiring `SNI == Host` or rewriting the Host header, or it does not pass upgraded connections; use an L4 TCP endpoint. |
+| A remote-pool request fails TLS or times out before reaching the Pool Gateway | The L4 endpoint must terminate TLS on 443 and forward decrypted HTTP to the Gateway Service on 7337. The Gateway itself listens on plain HTTP 7337 and does not terminate TLS; never point the `https://` URL directly at a ClusterIP or Pod on 7337. |
+| A new Space lands in an unexpected pool | Read the Host `NEHA_COMPUTE_POOLS`. Removing a pool stops new placement; existing Spaces do not move. |
+| Creating a Space in a non-default pool answers `503` | Check for active old `cluster_nodes` entries (previous release's Cluster/Space Pods) and whether Space/Host are contracted to Space 46/46 (minimum reader 46) and Host 15/15 (minimum reader 15). The caller gets a generic unavailable message; read the Host log for the detailed reason. |
+| A Space answers `421` to every caller | The Space Pod's `NEHA_COMPUTE_POOL` does not match the Space row's `compute_pool`; only a Pod in the Space's pool may serve it. |
+| Pool Gateway answers `404` at the root domain | Expected when `NEHA_GATEWAY_POOL_ONLY=1`: HostPlane and SingleOriginMetrics paths are unavailable there, while `/healthz`, `/readyz`, Space subdomains, and `/internal/*` remain. |
+| A new Pod refuses the schema | Run the expand Job first; the new Gateways and Pods require the compute-pool columns from Space schema 46 and Host schema 15. |
+
+## PostgreSQL schema 46 and Host schema 15
 
 Space schema 39 retires and drops the 7 unused Space-local identity tables
 (`tokens`, `sessions`, `device_logins`, `invitations`, `invitation_notices`,
@@ -885,10 +1127,13 @@ databases. Space schema 42 adds the external channel tables
 outlives its Run. Space schema 45 adds the archive ledger
 `computer_workspace_archives` with one row per Computer, its archive state,
 generation, object key, SHA-256, and size. These tables are auxiliary: they
-never enter the record, and no projection certifies them.
+never enter the record, and no projection certifies them. Space schema 46 adds
+`cluster_nodes.compute_pool` with the `cluster_nodes_compute_pool` index for
+compute-pool placement; the SQLite Space schema bump records only the version
+because `cluster_nodes` is PostgreSQL-only.
 
-The schema 45 expand Job installs any missing schema 37, schema 38, schema 40,
-schema 42, schema 44, and schema 45 objects:
+The schema 46 expand Job installs any missing schema 37, schema 38, schema 40,
+schema 42, schema 44, schema 45, and schema 46 objects:
 `space_entities`, the 13 core projection tables (`proj_messages`,
 `proj_threads`, `proj_files`, `proj_runs`, `proj_run_actions`, `proj_approvals`,
 `proj_questions`, `proj_pages`, `proj_page_versions`, `proj_compactions`,
@@ -898,7 +1143,9 @@ auxiliary/billing tables (`run_reasoning`, `run_metadata`, `usage_records`,
 `proj_file_scopes` and `proj_message_cursors`, and the schema 40
 `compute_usage_records` ledger, the schema 42 external channel tables, the
 schema 44 `background_processes` table, and the schema 45
-`computer_workspace_archives` ledger.
+`computer_workspace_archives` ledger, plus the schema 46
+`cluster_nodes.compute_pool` column and its index. The schema 46 expand adds no
+new tables.
 
 The Job enables forced row-level security and restores the configured runtime
 grants on every live Space table as well as any pre-contract retired Space
@@ -908,24 +1155,24 @@ It installs the owner-owned `neha_purge_space_events` guard and keeps the
 runtime role's direct `UPDATE` and `DELETE` on `events` so a live N-1 binary
 can still purge an expired Space by direct `DELETE`.
 
-After the expand Job, roll out the schema 45 Pods, wait for every N-1 Space Pod
+After the expand Job, roll out the schema 46 Pods, wait for every N-1 Space Pod
 to exit, and run the contract Job to drop the 7 retired Space-local identity
 tables (and any lingering `space_snapshots` table) and advance the physical and
-minimum reader versions to Space 45 / Host 14.
+minimum reader versions to Space 46 / Host 15.
 
 | Space state before expand | Space `version` after expand | Space `min_reader_version` after expand |
 | --- | --- | --- |
-| Schema 43 | 43 | 43 |
 | Schema 44 | 44 | 44 |
 | Schema 45 | 45 | 45 |
-| Fresh database | 45 | 45 |
+| Schema 46 | 46 | 46 |
+| Fresh database | 46 | 46 |
 
-A cluster already expanded on an N-2 baseline uses the 43/43 row. Run the
-schema 45 expand Job before you start schema 45 Pods. A Pod that starts without
-the owner URL refuses admission when required schema 37, 38, 40, 42, 44, or 45
-objects are missing and names `migrate-schema --expand` as the repair.
+A cluster already expanded on an N-2 baseline uses the 44/44 row. Run the
+schema 46 expand Job before you start schema 46 Pods. A Pod that starts without
+the owner URL refuses admission when required schema 37, 38, 40, 42, 44, 45, or
+46 objects are missing and names `migrate-schema --expand` as the repair.
 
-The same expand Job prepares Host schema 14 without advancing an existing Host
+The same expand Job prepares Host schema 15 without advancing an existing Host
 baseline. Host schema 12 added `host_passkeys`, `host_authenticators`, and
 `host_device_logins`, plus the Hosted Compute billing columns on
 `host_deployment_config` and `host_space_credits` and the
@@ -936,45 +1183,61 @@ Host schema 14 adds `space_invitations.recipient_identifier` and
 one Account as well as carry a reusable link; `neha migrate-db` copies those
 three identity tables, the compute ledger, the identity links, and both new
 invitation columns from the SQLite Host database to their PostgreSQL targets.
+Host schema 15 adds `host_spaces.compute_pool`; `neha migrate-db` copies the
+column when present and defaults it to `default` when an older SQLite source
+lacks it.
 
 | Host state after expand | Host `version` | Host `min_reader_version` |
 | --- | --- | --- |
-| Fresh baseline | 14 | 14 |
-| Existing Host schema 13 baseline | 13 | 13 |
-| Existing Host schema 12 baseline with schema 13 and 14 objects | 12 | 12 |
+| Fresh baseline | 15 | 15 |
+| Existing Host schema 14 baseline | 14 | 14 |
+| Existing Host schema 13 baseline with schema 14 and 15 objects | 13 | 13 |
 
-Expand accepts Space versions 43 through 45 and Host versions 12 through 14. It
-changes no physical version, global minimum reader version, or per-Space
-`meta.min_reader_version`.
+Expand accepts Space versions 44 through 46 and Host versions 13 through 15. An
+existing Host schema 13 baseline must already carry the Host schema 14 objects;
+a schema 13 baseline missing them is refused and must first pass through a Host
+14 release. Expand changes no physical version, global minimum reader version,
+or per-Space `meta.min_reader_version`.
 
-A schema 45 Pod accepts only Space versions 43 through 45 with schema 37,
-schema 38, schema 40, schema 42, schema 44, and schema 45 objects present.
-Missing objects cause a refusal that names `migrate-schema --expand`. Older
-baselines are refused without an implicit rebaseline to 45.
+A schema 46 Pod accepts only Space versions 44 through 46 with schema 37,
+schema 38, schema 40, schema 42, schema 44, schema 45, and schema 46 objects
+present. Missing objects cause a refusal that names `migrate-schema --expand`.
+Older baselines are refused without an implicit rebaseline to 46.
 
-A schema 44 Pod can restart on 43/43 or 44/44 after expand. It refuses 45/45 as
+A schema 45 Pod can restart on 44/44 or 45/45 after expand. It refuses 46/46 as
 too new.
 
 Run the contract Job only after every N-1 Space and Host Pod has exited.
 `neha migrate-schema --contract` verifies all expanded objects are present and
 no active N-1 Space Pod heartbeats, drops the 7 retired Space-local identity
 tables and any lingering `space_snapshots` table, and advances `neha_schema` to
-45/45, `host_schema` to 14/14, and every Space's `meta.min_reader_version` to
-45. It also revokes the runtime role's direct `UPDATE` and `DELETE` on `events`;
+46/46, `host_schema` to 15/15, and every Space's `meta.min_reader_version` to
+46. It also revokes the runtime role's direct `UPDATE` and `DELETE` on `events`;
 from then on the guard is the only event-deletion path. Both Jobs need
 `NEHA_PG_RUNTIME_ROLE` set to the runtime role whose grants they adjust; the
 contract Job refuses to run without it instead of reporting a finalized rollout
 whose runtime role can still mutate `events`.
 
-An N Pod also refuses an unexpanded Host schema 13 database and a Host schema
-12 database without its schema 13 and 14 objects. After expand, the Host
-13/min13 or Host 12/min12 rows stay unchanged through repeated N Pod startups
-until the contract Job advances them to 14/14.
+An N Pod also refuses an unexpanded Host schema 14 database and a Host schema
+13 database without its schema 14 and 15 objects. After expand, the Host
+14/min14 or Host 13/min13 rows stay unchanged through repeated N Pod startups
+until the contract Job advances them to 15/15.
+
+The Host refuses to create a Space in a non-default compute pool while any
+active old `cluster_nodes` entry (a previous release's Cluster/Space Pod)
+remains, or while the database is not contracted to Space 46/46 (minimum
+reader 46) and Host 15/15 (minimum reader 15). An older Space binary has no
+compute-pool guard and could otherwise serve a Space from another pool; the
+contract gate ensures the schema matches the new binaries. The Host fails
+closed with `503` instead of silently placing the Space in `default`; the
+caller sees a generic unavailable message and the detailed reason is in the
+Host log. After the old Pods exit, complete the contract (Space 46/46 and
+Host 15/15) and then add the non-default pool to `NEHA_COMPUTE_POOLS`.
 
 Authenticator enrollment stays fenced during that expanded window. Start and
 confirm return `schema_upgrade_required` until the physical Host baseline is
-14/14, so an older Host binary cannot bypass a seed created by the new build.
-A fresh Host 14 deployment, or a deployment whose contract has completed,
+15/15, so an older Host binary cannot bypass a seed created by the new build.
+A fresh Host 15 deployment, or a deployment whose contract has completed,
 permits enrollment.
 
 PostgreSQL has no `proj_messages_fts` table. Schema 37 does not install
@@ -1044,10 +1307,18 @@ start the new image before the expand Job commits.
    scale it to zero before applying the overlay as described in
    [Upgrading from a Supervisor without Leader Election](#upgrading-from-a-supervisor-without-leader-election).
 
+   A cross-cluster compute-pool deployment overrides this single-pool
+   pause-and-resume order. Use the order in
+   [Several Kubernetes clusters](#several-kubernetes-clusters): expand → Pool
+   Gateway → Edge Gateway → remote pool Space Pods → contract → Host. The Edge
+   Gateway must be upgraded before any remote-pool Space Pod registers,
+   because an N-1 Gateway has no compute-pool filter and could wake a cold
+   Space onto a remote or wrong-pool Pod.
+
 5. Once every N-1 Space and Host Pod has exited, run the contract Job to drop
    the retired Space tables (the 7 Space-local identity tables and any
    lingering `space_snapshots` table) and advance the physical and minimum
-   reader versions. The schema 45 contract also enables workspace archiving;
+   reader versions. The schema 46 contract also enables workspace archiving;
    see [Archive silent Workspaces](#archive-silent-workspaces). Then clean up
    the completed migration Jobs:
 
@@ -1057,6 +1328,16 @@ start the new image before the expand Job commits.
    kubectl -n neha-system wait --for=condition=complete job/neha-schema-contract --timeout=300s
    kubectl -n neha-system delete job neha-schema-expand neha-schema-contract --ignore-not-found
    ```
+
+   Add a non-default pool to the Host `NEHA_COMPUTE_POOLS` only after this
+   contract completes. The Host refuses to create a non-default-pool Space
+   with `503 Unavailable` while any active old `cluster_nodes` entry (a
+   previous release's Cluster/Space Pod) remains, because an older Space
+   binary has no compute-pool guard, or while Space/Host have not reached the
+   contracted Space 46/46 (minimum reader 46) and Host 15/15 (minimum reader
+   15). The user sees a generic unavailable message and the Host logs the
+   detailed reason; finish the contract after the old Pods exit and before
+   adding the pool.
 
 Let N be the new Space schema version and H be the new Host schema version. See
 [Cluster](../specs/space/cluster.md) for expand-and-contract rollout principles
@@ -1089,7 +1370,7 @@ After the checks pass, the contract Job drops the 7 retired Space-local
 identity tables and any lingering `space_snapshots` table, advances each
 expanded dimension to its target, and raises both minimum reader versions. It
 also aligns each Space's `meta.min_reader_version` with the global Space
-minimum. Schema 45 expand drops no old column or table.
+minimum. Schema 46 expand drops no old column or table.
 
 A paused process can outlive its heartbeat. PostgreSQL fencing rejects its
 writes after another Owner takes over. Confirm no old Pod remains scheduled
@@ -1390,40 +1671,41 @@ PostgreSQL. It is an offline logical migration, not the Cluster rolling-upgrade
 command. Stop the source Space first and keep the source backup until the
 target passes verification.
 
-The target must be a fresh/current Space 45/min45 baseline with Host 14/min14,
-or an expanded Space 44/min44 baseline that already has the schema 37, schema
-38, schema 40, schema 42, schema 44, and schema 45 objects. An expanded Host
-13/min13 baseline, or an expanded Host 12/min12 baseline that already has the
-Host schema 12, 13, and 14 objects, is also accepted. Other version matrices are
-refused before any row moves. The per-Space `meta.min_reader_version` follows
-the target Space matrix. An expanded 44/44 target is refused until
-`migrate-schema --contract` advances it to 45/45 when Workspace archiving is
-enabled or when the source archive ledger contains an `active`, `archiving`, or
-`restoring` row, even with archiving disabled. Only when archiving is disabled
-(`NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS=0` or `NEHA_WORKER_ALWAYS_ON=1`) and the
-source ledger is empty or holds only `archived` rows is the expanded 44/44
-target accepted. A schema 45/45 target writes active archive deadlines only
-while archiving is enabled and keeps in-flight `archiving`/`restoring` resume
-deadlines even when it is off; the first Space open refreshes the deadline from
-the ledger.
+The target must be a fresh/current Space 46/min46 baseline with Host 15/min15,
+or an expanded Space 45/min45 baseline that already has the schema 37, schema
+38, schema 40, schema 42, schema 44, schema 45, and schema 46 objects. An
+expanded Host 14/min14 baseline, or an expanded Host 13/min13 baseline that
+already has the Host schema 12, 13, 14, and 15 objects, is also accepted. Other
+version matrices are refused before any row moves. The per-Space
+`meta.min_reader_version` follows the target Space matrix. An expanded 45/45
+target is refused until `migrate-schema --contract` advances it to 46/46 when
+Workspace archiving is enabled or when the source archive ledger contains an
+`active`, `archiving`, or `restoring` row, even with archiving disabled. Only
+when archiving is disabled (`NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS=0` or
+`NEHA_WORKER_ALWAYS_ON=1`) and the source ledger is empty or holds only
+`archived` rows is the expanded 45/45 target accepted. A schema 46/46 target
+writes active archive deadlines only while archiving is enabled and keeps
+in-flight `archiving`/`restoring` resume deadlines even when it is off; the
+first Space open refreshes the deadline from the ledger.
 
-A source Host with a confirmed Authenticator requires a fresh Host 14/14
-target. Dry-run, migration, and resume refuse expanded Host 12/12 or 13/13
+A source Host with a confirmed Authenticator requires a fresh Host 15/15
+target. Dry-run, migration, and resume refuse expanded Host 13/13 or 14/14
 before any target write; otherwise an older Host binary could serve the copied
 seed with password-only sign-in.
 
-`neha migrate-db` accepts a Space source at schema 44 or 45 and refuses schema
-43 or older. It skips transitional `space_snapshots`, ephemeral `space_leases`,
+`neha migrate-db` accepts a Space source at schema 45 or 46 and refuses schema
+44 or older. It skips transitional `space_snapshots`, ephemeral `space_leases`,
 and the 7 retired Space-local identity tables (`tokens`, `sessions`,
 `device_logins`, `invitations`, `invitation_notices`, `authenticators`,
-`passkeys`). A certified schema 44 or 45 source copies its rows and verifies
+`passkeys`). A certified schema 45 or 46 source copies its rows and verifies
 sorted SHA-256 checksums for `space_entities`, every projection table
 (including `proj_file_scopes` and `proj_message_cursors`), the schema 38
 auxiliary/billing tables, the schema 40 Hosted Compute ledger, the schema 42
 external channel tables, the schema 44 `background_processes` table, and the
-schema 45 `computer_workspace_archives` table. A schema 44 source without the
-schema 45 table is accepted; the target creates no archive rows for it. FTS
-tables are skipped.
+schema 45 `computer_workspace_archives` table. A Host schema 13, 14, or 15
+source copies `host_spaces.compute_pool` values after validation; a source
+without the column defaults each Space to `default`. Schema 46 adds no SQLite
+table. FTS tables are skipped.
 
 ## Worker epoch tombstones
 

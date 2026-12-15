@@ -55,6 +55,27 @@ forwarded headers only from `NEHA_GATEWAY_TRUSTED_PROXIES`; replace the example
 `10.42.0.0/16` with the cluster's Pod CIDR. The Space and Host use the same CIDR
 for Gateway and direct Owner traffic.
 
+The overlay defaults to the single `default` compute pool. The Host and Gateway
+set `NEHA_COMPUTE_POOLS` and `NEHA_LOCAL_COMPUTE_POOLS` to `default`, the Space
+Deployment sets `NEHA_COMPUTE_POOL` and `NEHA_COMPUTE_POOLS` to `default`, and
+the Gateway sets an empty `NEHA_COMPUTE_POOL_GATEWAYS` with
+`NEHA_GATEWAY_POOL_ONLY=0`. A single cluster with several pools lists every
+pool in the Host and Gateway local lists and adds one Space Deployment per
+pool; a remote pool uses the optional
+[`saas-compute-pools/`](saas-compute-pools/README.md) Edge Gateway and Pool
+Gateway components. See
+[Run more than one compute pool](../../../../docs/cluster.md#run-more-than-one-compute-pool).
+For a cross-cluster pool, roll expand → Pool Gateway → Edge Gateway → remote
+pool Space Pods → contract → Host. The Edge Gateway must be upgraded before a
+remote-pool Space Pod registers in `cluster_nodes`, because an N-1 Gateway has
+no compute-pool filter. The Host refuses non-default-pool creation while any
+active old `cluster_nodes` entry remains or Space/Host are not contracted to
+Space 46/46 and Host 15/15; finish the contract after the old Pods exit and
+before adding the pool. The Pool Gateway's
+`NEHA_GATEWAY_TRUSTED_PROXIES` includes both its own Pod CIDR and the Edge
+source network; its ingress policy still admits only the Edge source network
+on TCP 7337.
+
 Workspace archiving stays off until a deployment sets
 `NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS` to `7` or `14` on the `neha-space`
 Deployment; the base default is `0`. The Supervisor RBAC already covers the
@@ -65,7 +86,7 @@ private, CGNAT, link-local, metadata, loopback, unspecified, IPv4-mapped, and
 NAT64 ranges. The Supervisor-created transfer Jobs match neither `allow-space`
 nor the `neha-system` `allow-workers` ingress selector. See
 [Archive silent Workspaces](../../../../docs/cluster.md#archive-silent-workspaces)
-for the transfer Job contract, failure semantics, and the schema 44 to 45
+for the transfer Job contract, failure semantics, and the schema 45 and 46
 rollout gates.
 
 The expand and contract Jobs live in separate `jobs/expand/` and
@@ -114,6 +135,10 @@ It is not a resource of this overlay; apply it separately with
 `kubectl apply -k deploy/k8s/overlays/cluster/saas-addons`, or compose it in a
 deployment-owned kustomization. See
 [Cold-start add-ons](../../../../docs/cluster.md#cold-start-add-ons-optional).
+`saas-compute-pools/` holds the optional Edge Gateway and remote Pool Gateway
+components for cross-cluster compute pools. It is also not a resource of this
+overlay; see
+[Cross-cluster compute pools](saas-compute-pools/README.md).
 
 On upgrade, apply the release's `network.yaml` before the expand Job so an
 existing `default-deny` policy admits the Job labels. Applying the full overlay

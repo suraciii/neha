@@ -3010,6 +3010,7 @@ dependencies = [
  "json-subscriber",
  "libc",
  "neha",
+ "neha-sandbox",
  "opentelemetry",
  "opentelemetry_sdk",
  "rand 0.10.4",
@@ -3035,6 +3036,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "neha-crypto"
+version = "2026.12.1"
+dependencies = [
+ "aes-gcm",
+ "base64 0.23.1",
+ "libc",
+ "rand 0.10.4",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "neha-gateway"
 version = "2026.12.1"
 dependencies = [
@@ -3044,16 +3057,19 @@ dependencies = [
  "http-body",
  "http-body-util",
  "hyper",
+ "hyper-rustls",
  "hyper-util",
  "ipnet",
  "neha",
  "reqwest",
+ "rustls",
  "sha1 0.11.0",
  "socket2",
  "sqlx",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-rustls",
  "tokio-tungstenite 0.30.0",
  "tracing",
  "uuid",
@@ -3115,7 +3131,6 @@ name = "neha-loop"
 version = "2026.12.1"
 dependencies = [
  "neha",
- "neha-computer",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -3133,8 +3148,8 @@ dependencies = [
  "futures-util",
  "libc",
  "neha",
- "neha-computer",
- "neha-space-api",
+ "neha-net",
+ "neha-sandbox",
  "proptest",
  "rand 0.10.4",
  "reqwest",
@@ -3149,6 +3164,28 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "neha-net"
+version = "2026.12.1"
+dependencies = [
+ "http",
+ "neha",
+ "proptest",
+ "reqwest",
+ "tokio",
+]
+
+[[package]]
+name = "neha-sandbox"
+version = "2026.12.1"
+dependencies = [
+ "libc",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3167,15 +3204,16 @@ dependencies = [
  "neha",
  "neha-channel",
  "neha-computer",
+ "neha-crypto",
  "neha-loop",
  "neha-mcp",
+ "neha-net",
  "neha-space-api",
+ "neha-telemetry",
  "opendal",
  "opentelemetry",
- "opentelemetry-prometheus",
  "opentelemetry_sdk",
  "p256",
- "prometheus",
  "proptest",
  "rand 0.10.4",
  "reqwest",
@@ -3260,6 +3298,23 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "uuid",
+]
+
+[[package]]
+name = "neha-telemetry"
+version = "2026.12.1"
+dependencies = [
+ "http",
+ "neha",
+ "neha-loop",
+ "opentelemetry",
+ "opentelemetry-prometheus",
+ "opentelemetry_sdk",
+ "prometheus",
+ "rand 0.10.4",
+ "serde_json",
+ "tracing",
+ "tracing-opentelemetry",
 ]
 
 [[package]]

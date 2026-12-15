@@ -22,6 +22,8 @@ pub struct ClusterNode {
     pub addr: SocketAddr,
     /// Whether the Pod stopped accepting new Spaces.
     pub draining: bool,
+    /// The compute pool whose Pod network can reach this Pod.
+    pub compute_pool: String,
 }
 
 /// One Space and its current known owner.
@@ -33,6 +35,8 @@ pub struct SpacePlacement {
     pub owner: Option<SocketAddr>,
     /// Whether the Space is active and publicly routable.
     pub active: bool,
+    /// The compute pool that owns and runs this Space.
+    pub compute_pool: String,
 }
 
 /// A complete routing directory fixture.
@@ -63,10 +67,12 @@ impl ClusterSnapshot {
         self.by_id.get(&id)
     }
 
-    /// Returns one active Pod by its address.
+    /// Returns one active Pod by its compute pool and address.
     #[must_use]
-    pub fn node(&self, addr: SocketAddr) -> Option<&ClusterNode> {
-        self.nodes.iter().find(|node| node.addr == addr)
+    pub fn node(&self, compute_pool: &str, addr: SocketAddr) -> Option<&ClusterNode> {
+        self.nodes
+            .iter()
+            .find(|node| node.addr == addr && node.compute_pool == compute_pool)
     }
 }
 
@@ -75,7 +81,8 @@ pub trait ClusterDirectory: Send + Sync {
     /// Reads the live Cluster membership snapshot.
     ///
     /// This is the small `cluster_nodes` table, refreshed periodically by the
-    /// Gateway, and backs the `/readyz` freshness gate.
+    /// Gateway, and backs the `/readyz` freshness gate. Implementations load
+    /// only Pods whose compute pool is one of the Gateway's local pools.
     fn nodes_snapshot(&self) -> BoxFuture<'_, Result<Vec<ClusterNode>, DirectoryError>>;
 
     /// Looks up one publicly routable Space by its subdomain address.

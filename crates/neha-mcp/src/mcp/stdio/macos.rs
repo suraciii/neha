@@ -30,7 +30,7 @@ use std::sync::{Arc, Mutex};
 use tokio::process::{Child, Command};
 use tokio::task::JoinHandle;
 
-use neha_computer::darwin;
+use neha_sandbox::darwin_process;
 
 use super::{
     MOUNT_UNREADABLE, StdioError, StdioSpec, WORKING_DIRECTORY_ESCAPES,
@@ -90,7 +90,7 @@ pub(super) struct Process {
     /// Records descendants that leave the launcher's process group.
     sampler: Option<JoinHandle<()>>,
     /// The recorded tree, shared with the sampler.
-    tree: Arc<Mutex<darwin::Tree>>,
+    tree: Arc<Mutex<darwin_process::Tree>>,
     /// The launch's private temporary directory, dropped with the process.
     _temp: Option<tempfile::TempDir>,
 }
@@ -115,7 +115,7 @@ impl Process {
         let pid = child
             .id()
             .ok_or_else(|| unreachable_error(SERVER_UNSTARTED))?;
-        let tree = Arc::new(Mutex::new(darwin::Tree::new(pid)));
+        let tree = Arc::new(Mutex::new(darwin_process::Tree::new(pid)));
         let sampler = spawn_sampler(Arc::clone(&tree));
 
         Ok(Self {
@@ -156,11 +156,11 @@ impl Process {
         if let Ok(mut tree) = self.tree.lock() {
             tree.sample();
             if let Some(pid) = pid {
-                darwin::kill_group(pid);
+                darwin_process::kill_group(pid);
             }
             tree.finish();
         } else if let Some(pid) = pid {
-            darwin::kill_group(pid);
+            darwin_process::kill_group(pid);
         }
     }
 }
@@ -184,7 +184,7 @@ impl Drop for Process {
 /// kills with one signal. A descendant that calls `setsid` or `setpgid` leaves
 /// the group and is reachable only through the tree recorded here, while its
 /// parent link still exists.
-fn spawn_sampler(tree: Arc<Mutex<darwin::Tree>>) -> JoinHandle<()> {
+fn spawn_sampler(tree: Arc<Mutex<darwin_process::Tree>>) -> JoinHandle<()> {
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(SAMPLE_INTERVAL).await;

@@ -174,6 +174,7 @@ interface RosterProps {
   onPlugins: () => void;
   onBoards?: () => void;
   onBoard?: (board: BoardView) => void;
+  onBoardRequests?: (board?: BoardView) => void;
   onAllTasks?: () => void;
   onAutomations?: () => void;
   onSettings: () => void;
@@ -1329,8 +1330,10 @@ export default function Roster(props: RosterProps) {
               archivedBoards={props.archivedBoards}
               boardSummaries={props.boardSummaries}
               activeBoardId={props.activeBoardId}
+              account={props.account}
               attention={props.attention}
               onBoard={props.onBoard}
+              onBoardRequests={props.onBoardRequests}
               showArchived={showArchivedBoards()}
               onShowArchived={setShowArchivedBoards}
             />

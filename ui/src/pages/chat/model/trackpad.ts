@@ -52,6 +52,10 @@ const ACCELERATION_REFERENCE = 50;
 // A fast flick is capped so one browser event cannot throw the pointer
 // across several screens.
 const MAX_ACCELERATION = 8;
+// The frame interval the acceleration curve is calibrated for. A 120Hz screen
+// delivers half as much movement per frame, so the curve reads the distance
+// per 60Hz frame and the caller still moves by this event's own delta.
+export const POINTER_FRAME_MS = 1000 / 60;
 
 /**
  * Speeds up a relative pointer delta for trackpad mode.
@@ -62,12 +66,24 @@ const MAX_ACCELERATION = 8;
  * grows with the distance squared, reaching 2x at 50 display pixels and the
  * 8x ceiling around 140, so one fast flick crosses most of a 1280-wide
  * desktop. The direction is preserved and the magnitude is monotonic.
+ *
+ * `dtMs` is the time since the previous pointer frame, defaulting to one 60Hz
+ * frame. The gain is computed from the movement one 60Hz frame would have
+ * carried, so a 120Hz screen moves the same distance per second as a 60Hz one
+ * instead of feeling half as fast.
  */
-export function acceleratePointer(dx: number, dy: number): { x: number; y: number } {
+export function acceleratePointer(
+  dx: number,
+  dy: number,
+  dtMs: number = POINTER_FRAME_MS,
+): { x: number; y: number } {
   if (!Number.isFinite(dx) || !Number.isFinite(dy)) return { x: 0, y: 0 };
   const distance = Math.hypot(dx, dy);
   if (distance === 0) return { x: 0, y: 0 };
-  const gain = Math.min(MAX_ACCELERATION, 1 + (distance / ACCELERATION_REFERENCE) ** 2);
+  const elapsed = Number.isFinite(dtMs) && dtMs > 0 ? dtMs : POINTER_FRAME_MS;
+  const frames = elapsed / POINTER_FRAME_MS;
+  const perFrame = distance / frames;
+  const gain = Math.min(MAX_ACCELERATION, 1 + (perFrame / ACCELERATION_REFERENCE) ** 2);
   const x = dx * gain;
   const y = dy * gain;
   if (!Number.isFinite(x) || !Number.isFinite(y)) return { x: 0, y: 0 };

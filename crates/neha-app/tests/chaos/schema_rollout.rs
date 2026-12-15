@@ -1,7 +1,7 @@
 use anyhow::{Context as _, Result};
 use neha::id::Id;
 use neha_host::test_support::postgres::{HOST_SCHEMA_VERSION, RETIRED_V39_TABLES, V37_TABLES};
-use neha_space::schema::{SCHEMA_VERSION, V45_TABLES};
+use neha_space::schema::SCHEMA_VERSION;
 use reqwest::Client;
 use serde_json::json;
 use sqlx::Connection as _;
@@ -99,9 +99,9 @@ impl Rollout {
         sqlx::raw_sql(sqlx::AssertSqlSafe(setup_sql))
             .execute(&admin)
             .await?;
-        // The old binary is the schema N-1 (Host 13) build. A 38/38
-        // fixture is its fresh baseline; 37/37 with preserved v37/v38 objects
-        // is the baseline left by the previous release's expand Job.
+        // The old binary is the schema N-1 (Host 14) build. Its fresh baseline
+        // is Space/Host N-1; an N-2 fixture with preserved v37/v38 objects is
+        // the baseline left by the previous release's expand Job.
         sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
             .bind(space_version)
             .execute(&admin)
@@ -110,15 +110,18 @@ impl Rollout {
             .bind(OLD_HOST_SCHEMA_VERSION)
             .execute(&admin)
             .await?;
-        // The N-1 baseline predates the schema 45 archive ledger; only the
-        // expand step may add it while the old binary keeps serving.
-        for table in V45_TABLES {
-            sqlx::query(sqlx::AssertSqlSafe(format!(
-                "DROP TABLE IF EXISTS {table} CASCADE"
-            )))
+        // The N-1 baseline predates the schema 46 Cluster node compute pool
+        // column/index and the Host 15 Space compute pool column; only the
+        // expand step may add them while the old binary keeps serving.
+        sqlx::query("DROP INDEX IF EXISTS cluster_nodes_compute_pool")
             .execute(&admin)
             .await?;
-        }
+        sqlx::query("ALTER TABLE cluster_nodes DROP COLUMN IF EXISTS compute_pool")
+            .execute(&admin)
+            .await?;
+        sqlx::query("ALTER TABLE host_spaces DROP COLUMN IF EXISTS compute_pool")
+            .execute(&admin)
+            .await?;
 
         Ok(Self {
             _root: root,
@@ -311,6 +314,31 @@ impl Rollout {
         Ok((space.0, space.1, host.0, host.1))
     }
 
+    async fn host_compute_pool_present(&self) -> Result<bool> {
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM information_schema.columns \
+             WHERE table_schema = current_schema() AND table_name = 'host_spaces' \
+               AND column_name = 'compute_pool')",
+        )
+        .fetch_one(&self.admin)
+        .await?)
+    }
+
+    async fn cluster_compute_pool_present(&self) -> Result<bool> {
+        let column: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM information_schema.columns \
+             WHERE table_schema = current_schema() AND table_name = 'cluster_nodes' \
+               AND column_name = 'compute_pool')",
+        )
+        .fetch_one(&self.admin)
+        .await?;
+        let index: bool =
+            sqlx::query_scalar("SELECT to_regclass('cluster_nodes_compute_pool') IS NOT NULL")
+                .fetch_one(&self.admin)
+                .await?;
+        Ok(column && index)
+    }
+
     async fn cleanup(self) -> Result<()> {
         self.runtime.close().await;
         self.admin.close().await;
@@ -334,13 +362,14 @@ impl Rollout {
 #[ignore = "real PostgreSQL N/N-1 rollout; run with just test-chaos"]
 async fn expand_keeps_physical_n_minus_one_and_real_old_binary_starts() -> Result<()> {
     let rollout = Rollout::start().await?;
-    for table in V45_TABLES {
-        let present: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
-            .bind(table)
-            .fetch_one(&rollout.admin)
-            .await?;
-        assert!(!present, "the N-1 fixture must predate {table}");
-    }
+    assert!(
+        !rollout.cluster_compute_pool_present().await?,
+        "the N-1 fixture must predate the schema 46 Cluster compute pool column and index"
+    );
+    assert!(
+        !rollout.host_compute_pool_present().await?,
+        "the N-1 fixture must predate the Host 15 Space compute pool column"
+    );
     let output = cli_stdout(&rollout.migrate("--expand").await?)?;
     assert!(
         output.contains(&format!(
@@ -366,16 +395,14 @@ async fn expand_keeps_physical_n_minus_one_and_real_old_binary_starts() -> Resul
             .await?;
         assert!(present, "expand must keep retired {table} until contract");
     }
-    for table in V45_TABLES {
-        let present: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
-            .bind(table)
-            .fetch_one(&rollout.admin)
-            .await?;
-        assert!(
-            present,
-            "expand must create {table} while keeping N-1 compatible"
-        );
-    }
+    assert!(
+        rollout.cluster_compute_pool_present().await?,
+        "expand must add the schema 46 Cluster compute pool column and index"
+    );
+    assert!(
+        rollout.host_compute_pool_present().await?,
+        "expand must add the Host 15 Space compute pool column"
+    );
     let mut old = rollout
         .start_space(&rollout.old_binary, "old-after-expand")
         .await?;

@@ -1,0 +1,7 @@
+# Removes the Host PodDisruptionBudget: a pure compute cluster has no Host Pods.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: neha-host
+  namespace: neha-system
+$patch: delete

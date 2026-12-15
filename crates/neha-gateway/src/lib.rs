@@ -13,7 +13,7 @@ pub mod rendezvous;
 #[cfg(feature = "postgres")]
 mod postgres;
 
-pub use config::{Config, ConfigError, GatewayDatabaseConfig};
+pub use config::{Config, ConfigError, GatewayDatabaseConfig, PoolGatewayUrl};
 #[cfg(feature = "test-support")]
 pub use directory::MemoryDirectory;
 pub use directory::{
@@ -22,7 +22,7 @@ pub use directory::{
 #[cfg(not(feature = "test-support"))]
 pub use proxy::{RunningGateway, serve};
 #[cfg(feature = "test-support")]
-pub use proxy::{RunningGateway, serve, serve_with_directory};
+pub use proxy::{RunningGateway, serve, serve_with_directory, serve_with_directory_and_tls};
 
 #[cfg(feature = "postgres")]
 pub use postgres::PostgresDirectory;

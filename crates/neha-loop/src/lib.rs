@@ -1,7 +1,7 @@
 //! The built-in Bot loop.
 //!
 //! The loop speaks one provider-neutral Model vocabulary, runs every
-//! requested action through a [`neha_computer::ComputerRuntime`] once the
+//! requested action through a [`neha::computer::ComputerRuntime`] once the
 //! Space approves it, and writes its replies, steps and actions through a
 //! [`run::Recorder`]. A run that waits for an approval ends and resumes from
 //! the record. The Space supplies the Model adapter, the approvals, and the

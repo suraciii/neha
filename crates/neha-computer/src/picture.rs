@@ -1,9 +1,12 @@
 //! The picture a Bot sees and the coordinates it touches.
 //!
-//! A Bot works from a JPEG of its screen, so the coordinates it answers with
-//! are in that picture and not in the display. One place converts between the
-//! two ([`Picture::to_screen`]), and one place turns pixels into the JPEG
-//! ([`encode_picture`]), so a picture's scale and its clicks can never disagree.
+//! The picture type and its coordinate mapping live in [`neha::computer`]; this
+//! module owns the bounded JPEG encoding and decoding around them, which needs
+//! the `image` crate. One place turns pixels into the JPEG
+//! ([`encode_picture`]), and the decode helpers below validate the bytes a wire
+//! or record carries, so a picture's scale and its clicks can never disagree.
+
+pub use neha::computer::{Picture, map_to_display};
 
 /// The media type every picture has.
 pub const MEDIA_TYPE: &str = "image/jpeg";
@@ -42,151 +45,92 @@ pub enum PictureError {
     },
 }
 
-/// One picture of a screen, ready to be read by a Model.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Picture {
-    /// The media type, always `image/jpeg`.
-    pub media_type: &'static str,
-    /// The JPEG bytes.
-    pub bytes: Vec<u8>,
-    /// The picture's width.
-    pub width: u32,
-    /// The picture's height.
-    pub height: u32,
-    /// The display width this picture was scaled from.
-    pub display_width: u32,
-    /// The display height this picture was scaled from.
-    pub display_height: u32,
-}
-
-impl Picture {
-    /// Returns the picture one Computer described on the wire, when its media
-    /// type is one this build makes and its bytes are a JPEG this build reads.
-    ///
-    /// A sender copies the fields from a picture it made; a media type this
-    /// build does not make, a declared size outside the picture bounds, or
-    /// bytes that do not decode as a bounded JPEG are not pictures the loop can
-    /// read, so they yield `None`.
-    #[must_use]
-    pub fn from_encoded(
-        media_type: &str,
-        bytes: Vec<u8>,
-        width: u32,
-        height: u32,
-        display_width: u32,
-        display_height: u32,
-    ) -> Option<Self> {
-        if media_type != MEDIA_TYPE
-            || width == 0
-            || height == 0
-            || width > MAX_EDGE
-            || height > MAX_EDGE
-            || decoded_jpeg_size(&bytes).is_none()
-        {
-            return None;
-        }
-
-        Some(Self {
-            media_type: MEDIA_TYPE,
-            bytes,
-            width,
-            height,
-            display_width,
-            display_height,
-        })
-    }
-
-    /// Returns the picture a record's JPEG bytes hold, when they decode.
-    ///
-    /// A record names a picture by its digest and keeps no declared size, so
-    /// the decoded size is the picture's size. The decode is bounded like the
-    /// wire's: bytes a Computer could not have sent are not a picture.
-    #[must_use]
-    pub fn from_jpeg(bytes: Vec<u8>) -> Option<Self> {
-        let (width, height) = decoded_jpeg_size(&bytes)?;
-
-        Some(Self {
-            media_type: MEDIA_TYPE,
-            bytes,
-            width,
-            height,
-            display_width: width,
-            display_height: height,
-        })
-    }
-
-    /// Whether every pixel in the picture is black.
-    ///
-    /// A desktop that has not painted its first browser frame yet can answer
-    /// with an all-black picture; a caller uses this to wait for pixels that
-    /// carry the screen.
-    #[must_use]
-    pub fn is_black(&self) -> bool {
-        let Ok(picture) =
-            image::load_from_memory_with_format(&self.bytes, image::ImageFormat::Jpeg)
-        else {
-            return true;
-        };
-        picture.to_rgb8().pixels().all(|pixel| pixel.0 == [0, 0, 0])
-    }
-
-    /// Whether every pixel is the same color.
-    ///
-    /// A browser can map its window before it paints anything; the first frame
-    /// is then a blank white (or black) rectangle. A caller waits for a frame
-    /// with content rather than handing that placeholder to a Model.
-    #[must_use]
-    pub fn is_blank(&self) -> bool {
-        let Ok(picture) =
-            image::load_from_memory_with_format(&self.bytes, image::ImageFormat::Jpeg)
-        else {
-            return true;
-        };
-        let pixels = picture.to_rgb8();
-        let mut pixels = pixels.pixels();
-        let Some(first) = pixels.next() else {
-            return true;
-        };
-        pixels.all(|pixel| pixel.0 == first.0)
-    }
-
-    /// How many display pixels one picture pixel covers.
-    #[must_use]
-    pub fn scale(&self) -> f64 {
-        f64::from(self.display_width) / f64::from(self.width.max(1))
-    }
-
-    /// Returns the display coordinate a picture coordinate names.
-    #[must_use]
-    pub fn to_screen(&self, x: u32, y: u32) -> (u16, u16) {
-        map_to_display(
-            (x, y),
-            (self.width, self.height),
-            (self.display_width, self.display_height),
-        )
-    }
-}
-
-/// Maps a picture coordinate to the display the picture was scaled from.
+/// Returns the picture one Computer described on the wire, when its media
+/// type is one this build makes and its bytes are a JPEG this build reads.
 ///
-/// Each axis scales on its own, rounds to the nearest pixel, and is clamped
-/// to the display's last pixel, so a Model that answers just past an edge
-/// asks for the edge instead of nothing. Each picture dimension uses a
-/// minimum divisor of one; a zero display dimension maps that axis to zero.
+/// A sender copies the fields from a picture it made; a media type this
+/// build does not make, a declared size outside the picture bounds, or
+/// bytes that do not decode as a bounded JPEG are not pictures the loop can
+/// read, so they yield `None`.
 #[must_use]
-pub(crate) fn map_to_display(
-    point: (u32, u32),
-    picture: (u32, u32),
-    display: (u32, u32),
-) -> (u16, u16) {
-    let scale_x = f64::from(display.0) / f64::from(picture.0.max(1));
-    let scale_y = f64::from(display.1) / f64::from(picture.1.max(1));
-    let x = (f64::from(point.0) * scale_x).round() as u32;
-    let y = (f64::from(point.1) * scale_y).round() as u32;
-    (
-        x.min(display.0.saturating_sub(1)) as u16,
-        y.min(display.1.saturating_sub(1)) as u16,
-    )
+pub fn from_encoded(
+    media_type: &str,
+    bytes: Vec<u8>,
+    width: u32,
+    height: u32,
+    display_width: u32,
+    display_height: u32,
+) -> Option<Picture> {
+    if media_type != MEDIA_TYPE
+        || width == 0
+        || height == 0
+        || width > MAX_EDGE
+        || height > MAX_EDGE
+        || decoded_jpeg_size(&bytes).is_none()
+    {
+        return None;
+    }
+
+    Some(Picture {
+        media_type: MEDIA_TYPE,
+        bytes,
+        width,
+        height,
+        display_width,
+        display_height,
+    })
+}
+
+/// Returns the picture a record's JPEG bytes hold, when they decode.
+///
+/// A record names a picture by its digest and keeps no declared size, so
+/// the decoded size is the picture's size. The decode is bounded like the
+/// wire's: bytes a Computer could not have sent are not a picture.
+#[must_use]
+pub fn from_jpeg(bytes: Vec<u8>) -> Option<Picture> {
+    let (width, height) = decoded_jpeg_size(&bytes)?;
+
+    Some(Picture {
+        media_type: MEDIA_TYPE,
+        bytes,
+        width,
+        height,
+        display_width: width,
+        display_height: height,
+    })
+}
+
+/// Whether every pixel in the picture is black.
+///
+/// A desktop that has not painted its first browser frame yet can answer
+/// with an all-black picture; a caller uses this to wait for pixels that
+/// carry the screen.
+#[must_use]
+pub fn is_black(picture: &Picture) -> bool {
+    let Ok(decoded) = image::load_from_memory_with_format(&picture.bytes, image::ImageFormat::Jpeg)
+    else {
+        return true;
+    };
+    decoded.to_rgb8().pixels().all(|pixel| pixel.0 == [0, 0, 0])
+}
+
+/// Whether every pixel is the same color.
+///
+/// A browser can map its window before it paints anything; the first frame
+/// is then a blank white (or black) rectangle. A caller waits for a frame
+/// with content rather than handing that placeholder to a Model.
+#[must_use]
+pub fn is_blank(picture: &Picture) -> bool {
+    let Ok(decoded) = image::load_from_memory_with_format(&picture.bytes, image::ImageFormat::Jpeg)
+    else {
+        return true;
+    };
+    let pixels = decoded.to_rgb8();
+    let mut pixels = pixels.pixels();
+    let Some(first) = pixels.next() else {
+        return true;
+    };
+    pixels.all(|pixel| pixel.0 == first.0)
 }
 
 /// Returns the size of the bounded JPEG these bytes hold, when they decode.
@@ -318,7 +262,10 @@ pub fn fit(width: u32, height: u32) -> (u32, u32) {
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_EDGE, MAX_PICTURE_BYTES, Picture, encode_picture, fit};
+    use super::{
+        MAX_EDGE, MAX_PICTURE_BYTES, Picture, encode_picture, fit, from_encoded, from_jpeg,
+        is_black, is_blank,
+    };
 
     /// A display's pixels with one red pixel at `(x, y)` and black elsewhere.
     fn with_red_pixel(width: u32, height: u32, x: u32, y: u32) -> Vec<u8> {
@@ -403,22 +350,22 @@ mod tests {
     #[test]
     fn an_all_black_frame_is_recognized() {
         let black = encode_picture(&[0; 12], 2, 2).expect("a black frame");
-        assert!(black.is_black());
-        assert!(black.is_blank());
+        assert!(is_black(&black));
+        assert!(is_blank(&black));
 
         let white = encode_picture(&[255; 12], 2, 2).expect("a white frame");
-        assert!(!white.is_black());
-        assert!(white.is_blank());
+        assert!(!is_black(&white));
+        assert!(is_blank(&white));
 
         let painted = encode_picture(&with_red_pixel(2, 2, 1, 1), 2, 2).expect("a painted frame");
-        assert!(!painted.is_black());
-        assert!(!painted.is_blank());
+        assert!(!is_black(&painted));
+        assert!(!is_blank(&painted));
     }
 
     #[test]
     fn only_a_bounded_decodable_jpeg_is_a_picture() {
         let picture = encode_picture(&with_red_pixel(2, 2, 1, 1), 2, 2).expect("a picture");
-        let accepted = Picture::from_encoded(
+        let accepted = from_encoded(
             "image/jpeg",
             picture.bytes.clone(),
             picture.width,
@@ -431,22 +378,21 @@ mod tests {
 
         // A media type this build does not make is not a picture.
         assert!(
-            Picture::from_encoded("image/png", picture.bytes.clone(), 2, 2, 2, 2).is_none(),
+            from_encoded("image/png", picture.bytes.clone(), 2, 2, 2, 2).is_none(),
             "the media type must name a JPEG"
         );
         // The JPEG start of image is not a picture: the bytes must decode.
         assert!(
-            Picture::from_encoded("image/jpeg", vec![0xff, 0xd8, 0xff, 0xd9], 2, 2, 2, 2).is_none(),
+            from_encoded("image/jpeg", vec![0xff, 0xd8, 0xff, 0xd9], 2, 2, 2, 2).is_none(),
             "a prefix that does not decode is no picture"
         );
         // A declared size outside the bounds is refused before any decode.
         assert!(
-            Picture::from_encoded("image/jpeg", picture.bytes.clone(), MAX_EDGE + 1, 2, 2, 2)
-                .is_none(),
+            from_encoded("image/jpeg", picture.bytes.clone(), MAX_EDGE + 1, 2, 2, 2).is_none(),
             "an oversized picture is refused"
         );
         assert!(
-            Picture::from_encoded("image/jpeg", picture.bytes, 0, 0, 2, 2).is_none(),
+            from_encoded("image/jpeg", picture.bytes, 0, 0, 2, 2).is_none(),
             "a picture with no pixels is refused"
         );
     }
@@ -457,7 +403,7 @@ mod tests {
         let picture = encode_picture(&with_red_pixel(width, height, 10, 10), width, height)
             .expect("a picture");
         assert!(
-            Picture::from_encoded(
+            from_encoded(
                 "image/jpeg",
                 picture.bytes,
                 picture.width,
@@ -473,12 +419,11 @@ mod tests {
     #[test]
     fn a_recorded_picture_decodes_to_its_own_size() {
         let picture = encode_picture(&with_red_pixel(3, 2, 1, 1), 3, 2).expect("a picture");
-        let recorded =
-            Picture::from_jpeg(picture.bytes.clone()).expect("the record's JPEG decodes");
+        let recorded = from_jpeg(picture.bytes.clone()).expect("the record's JPEG decodes");
         assert_eq!((recorded.width, recorded.height), (3, 2));
         assert_eq!(recorded.bytes, picture.bytes);
         assert!(
-            Picture::from_jpeg(vec![0xff, 0xd8, 0xff, 0xd9]).is_none(),
+            from_jpeg(vec![0xff, 0xd8, 0xff, 0xd9]).is_none(),
             "recorded bytes that do not decode are no picture"
         );
     }

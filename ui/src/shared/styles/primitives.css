@@ -895,6 +895,18 @@
     flex: 1;
   }
 
+  .page__title-row {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+    min-width: 0;
+  }
+
+  .page__title-row > h1,
+  .page__title-row > h2 {
+    min-width: 0;
+  }
+
   .page__titles h1,
   .page__titles h2 {
     margin: 0;

@@ -1,0 +1,27 @@
+# Only the Edge Gateway source network may reach this Pool Gateway from
+# outside the cluster. In-cluster Space, Supervisor, and Worker rules from the
+# Cluster overlay stay in place. Replace the documentation CIDR with the Edge
+# Gateway egress source network as it arrives here (NAT gateway, VPC peering,
+# or the NLB/PrivateLink source when the endpoint re-originates TCP). Keep the
+# same CIDR in NEHA_GATEWAY_TRUSTED_PROXIES in gateway-patch.yaml.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-pool-gateway-from-edge
+  namespace: neha-system
+  labels:
+    neha.example.com/part-of: neha
+  annotations:
+    neha.example.com/pool-gateway-edge-source: replace 198.51.100.0/24 with the Edge Gateway egress source network; it must match NEHA_GATEWAY_TRUSTED_PROXIES
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: neha-gateway
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - ipBlock:
+            cidr: 198.51.100.0/24
+      ports:
+        - protocol: TCP
+          port: 7337

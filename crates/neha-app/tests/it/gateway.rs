@@ -91,16 +91,19 @@ async fn the_real_gateway_process_routes_retries_and_rejects_forged_owners() {
             pod_id: old_pod,
             addr: old_addr,
             draining: false,
+            compute_pool: "default".to_owned(),
         },
         neha_gateway::ClusterNode {
             pod_id: new_pod,
             addr: new_addr,
             draining: false,
+            compute_pool: "default".to_owned(),
         },
         neha_gateway::ClusterNode {
             pod_id: draining_pod,
             addr: draining_addr,
             draining: true,
+            compute_pool: "default".to_owned(),
         },
     ];
     let mut cold_space = Id::new();
@@ -295,6 +298,172 @@ async fn the_real_gateway_process_routes_retries_and_rejects_forged_owners() {
     }
     sqlx::query("DELETE FROM cluster_nodes WHERE pod_id=ANY($1)")
         .bind([old_pod, new_pod, draining_pod])
+        .execute(&admin)
+        .await
+        .unwrap();
+    drop(pool);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_gateway_directory_loads_only_local_compute_pool_nodes() {
+    let Some(database_url) = neha_space::test_support::postgres::test_database_url() else {
+        eprintln!(
+            "skipping compute-pool Gateway directory test: NEHA_TEST_DATABASE_URL is not set"
+        );
+        return;
+    };
+    ensure_gateway_role(&database_url).await;
+    let (pool, schema) = pg_test::test_pool(&database_url).await.unwrap();
+    let admin = pg_test::test_admin_pool(&database_url, &schema)
+        .await
+        .unwrap();
+    let gateway_url = role_url(&database_url, &schema, "neha_gateway", "neha_gateway");
+
+    let pod_a = Uuid::new_v4();
+    let pod_b = Uuid::new_v4();
+    for (pod, compute_pool) in [(pod_a, "pool-a"), (pod_b, "pool-b")] {
+        sqlx::query(
+            "INSERT INTO cluster_nodes(pod_id,pod_addr,last_heartbeat,draining,compute_pool) \
+             VALUES ($1,'10.42.0.7:7337',now(),false,$2)",
+        )
+        .bind(pod)
+        .bind(compute_pool)
+        .execute(&admin)
+        .await
+        .unwrap();
+    }
+    let space_a = Id::new();
+    let space_b = Id::new();
+    for (space, address, compute_pool, pod) in [
+        (space_a, "poolalpha", "pool-a", pod_a),
+        (space_b, "poolbeta", "pool-b", pod_b),
+    ] {
+        sqlx::query(
+            "INSERT INTO host_spaces \
+             (id,address,name,owner_account_id,status,created_at,deleted_at,compute_pool) \
+             VALUES ($1,$2,'Gateway pool probe','owner','active',0,NULL,$3)",
+        )
+        .bind(space.to_string())
+        .bind(address)
+        .bind(compute_pool)
+        .execute(&admin)
+        .await
+        .unwrap();
+        let mut transaction = admin.begin().await.unwrap();
+        sqlx::query("SELECT set_config('neha.space_id', $1, true)")
+            .bind(space.to_string())
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO space_leases(space_id,owner_pod_id,fencing_token,heartbeat_at,draining) \
+             VALUES ($1,$2,1,now(),false)",
+        )
+        .bind(space.as_uuid())
+        .bind(pod)
+        .execute(&mut *transaction)
+        .await
+        .unwrap();
+        transaction.commit().await.unwrap();
+    }
+
+    let config = neha_gateway::GatewayDatabaseConfig::new(gateway_url.clone());
+    let directory = neha_gateway::PostgresDirectory::connect_with_config_and_compute_pools(
+        &config,
+        &["pool-a".to_owned()],
+    )
+    .await
+    .unwrap();
+    let nodes = neha_gateway::ClusterDirectory::nodes_snapshot(&directory)
+        .await
+        .unwrap();
+    assert_eq!(nodes.len(), 1, "only local compute-pool nodes are loaded");
+    assert_eq!(nodes[0].pod_id, pod_a);
+    assert_eq!(nodes[0].compute_pool, "pool-a");
+    assert_eq!(
+        nodes[0].addr,
+        "10.42.0.7:7337".parse::<SocketAddr>().unwrap()
+    );
+
+    let alpha = neha_gateway::ClusterDirectory::lookup_space_by_address(&directory, "poolalpha")
+        .await
+        .unwrap()
+        .expect("pool-a Space is publicly routable");
+    assert_eq!(alpha.compute_pool, "pool-a");
+    assert_eq!(alpha.owner, Some(nodes[0].addr));
+    let beta = neha_gateway::ClusterDirectory::lookup_space_by_address(&directory, "poolbeta")
+        .await
+        .unwrap()
+        .expect("pool-b Space is found with its own pool");
+    assert_eq!(beta.compute_pool, "pool-b");
+    assert_eq!(
+        beta.owner, None,
+        "a pool-b owner never leaks into a pool-a Gateway snapshot"
+    );
+    let beta_by_id = neha_gateway::ClusterDirectory::lookup_space_by_id(&directory, space_b)
+        .await
+        .unwrap()
+        .expect("internal control still finds the remote Space placement");
+    assert_eq!(beta_by_id.compute_pool, "pool-b");
+    assert_eq!(beta_by_id.owner, None);
+
+    // Pre-expand schemas keep routing every legacy row as the default pool.
+    sqlx::query("DROP INDEX IF EXISTS cluster_nodes_compute_pool")
+        .execute(&admin)
+        .await
+        .unwrap();
+    sqlx::query("ALTER TABLE cluster_nodes DROP COLUMN compute_pool")
+        .execute(&admin)
+        .await
+        .unwrap();
+    sqlx::query("ALTER TABLE host_spaces DROP COLUMN compute_pool")
+        .execute(&admin)
+        .await
+        .unwrap();
+    let legacy = neha_gateway::PostgresDirectory::connect_with_config_and_compute_pools(
+        &config,
+        &["default".to_owned()],
+    )
+    .await
+    .unwrap();
+    let legacy_nodes = neha_gateway::ClusterDirectory::nodes_snapshot(&legacy)
+        .await
+        .unwrap();
+    assert_eq!(legacy_nodes.len(), 2);
+    assert!(
+        legacy_nodes
+            .iter()
+            .all(|node| node.compute_pool == "default")
+    );
+    let legacy_alpha =
+        neha_gateway::ClusterDirectory::lookup_space_by_address(&legacy, "poolalpha")
+            .await
+            .unwrap()
+            .expect("legacy Space remains routable");
+    assert_eq!(legacy_alpha.compute_pool, "default");
+    assert_eq!(legacy_alpha.owner, Some(nodes[0].addr));
+
+    for (space, _) in [(space_a, "poolalpha"), (space_b, "poolbeta")] {
+        let mut transaction = admin.begin().await.unwrap();
+        sqlx::query("SELECT set_config('neha.space_id', $1, true)")
+            .bind(space.to_string())
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM space_leases WHERE space_id=$1")
+            .bind(space.as_uuid())
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        transaction.commit().await.unwrap();
+        sqlx::query("DELETE FROM host_spaces WHERE id=$1")
+            .bind(space.to_string())
+            .execute(&admin)
+            .await
+            .unwrap();
+    }
+    sqlx::query("DELETE FROM cluster_nodes WHERE pod_id=ANY($1)")
+        .bind([pod_a, pod_b])
         .execute(&admin)
         .await
         .unwrap();

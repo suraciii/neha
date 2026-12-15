@@ -24,9 +24,9 @@ use std::os::fd::AsRawFd as _;
 use tokio::process::Command;
 
 use crate::action::ActionResult;
-use crate::sandbox::resolver_mount_args;
+use neha_sandbox::sandbox::resolver_mount_args;
 #[cfg(windows)]
-use crate::win32::JobObject;
+use neha_sandbox::win32::JobObject;
 
 #[cfg(unix)]
 use super::FILE_MODE;
@@ -37,7 +37,7 @@ use super::process::{InFlight, kill_tree};
 use super::{LocalRuntime, MAX_WRITE_BYTES, Mode, RuntimeError};
 
 /// The largest shell command a tool accepts.
-pub const MAX_COMMAND_BYTES: usize = 64 * 1024;
+pub use neha::computer::MAX_COMMAND_BYTES;
 /// The longest file name a skill script may be written under.
 pub(super) const MAX_SCRIPT_NAME_BYTES: usize = 255;
 /// How many arguments one skill script may take.
@@ -1277,7 +1277,7 @@ impl LocalRuntime {
             stderr,
             guards,
             #[cfg(target_os = "macos")]
-            tree: Some(crate::local::darwin_process::Tree::new(pid)),
+            tree: Some(neha_sandbox::darwin_process::Tree::new(pid)),
         })
     }
 }
@@ -1432,7 +1432,7 @@ pub(super) struct SessionChild {
     pub(super) stdin: Option<tokio::process::ChildStdin>,
     /// The Windows job that owns the session's whole process tree.
     #[cfg(windows)]
-    pub(super) job: Option<crate::win32::JobObject>,
+    pub(super) job: Option<neha_sandbox::win32::JobObject>,
     /// The private files this session's command needs while it runs.
     pub(super) guards: SessionGuards,
     /// The processes observed below the session's leader while it runs.
@@ -1441,7 +1441,7 @@ pub(super) struct SessionChild {
     /// reparented to launchd and would escape the group kill unless the tree
     /// was tracked while the session lived.
     #[cfg(target_os = "macos")]
-    pub(super) tree: Option<crate::local::darwin_process::Tree>,
+    pub(super) tree: Option<neha_sandbox::darwin_process::Tree>,
 }
 
 /// What reports one session's exit.

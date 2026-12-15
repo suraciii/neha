@@ -3,11 +3,11 @@ use std::future::Future;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use neha::id::Id;
-use neha::usage::Usage;
-use neha_computer::{
+use neha::computer::{
     Action, ActionResult, ActionStatus, ByteError, ComputerRuntime, Picture, ToolOutput,
 };
+use neha::id::Id;
+use neha::usage::Usage;
 use serde_json::{Value, json};
 
 use super::{
@@ -474,7 +474,7 @@ impl ComputerRuntime for FakeRuntime {
         let fail_screenshot = matches!(
             action,
             Action::Screen {
-                command: neha_computer::screen_driver::ScreenCommand::Screenshot,
+                command: neha::computer::ScreenCommand::Screenshot,
             }
         ) && {
             let mut left = self.fail_screenshots.lock().unwrap();
@@ -565,7 +565,7 @@ impl Runtime for FakeRuntime {
             }
             if batch.observe {
                 actions.push(Action::Screen {
-                    command: neha_computer::screen_driver::ScreenCommand::Screenshot,
+                    command: neha::computer::ScreenCommand::Screenshot,
                 });
             }
         }
@@ -3670,10 +3670,10 @@ async fn a_handoff_resume_refuses_a_read_only_batch_until_a_screenshot_runs() {
         *runtime.actions.lock().unwrap(),
         [
             Action::Screen {
-                command: neha_computer::screen_driver::ScreenCommand::Screenshot
+                command: neha::computer::ScreenCommand::Screenshot
             },
             Action::Screen {
-                command: neha_computer::screen_driver::ScreenCommand::Type {
+                command: neha::computer::ScreenCommand::Type {
                     text: "hi".to_owned()
                 }
             },
@@ -3834,8 +3834,8 @@ async fn a_replayed_screenshot_after_the_handoff_counts_as_the_observation() {
     assert_eq!(
         *runtime.actions.lock().unwrap(),
         [Action::Screen {
-            command: neha_computer::screen_driver::ScreenCommand::Pointer {
-                pointer: neha_computer::screen_driver::Pointer::Click {
+            command: neha::computer::ScreenCommand::Pointer {
+                pointer: neha::computer::Pointer::Click {
                     x: 10,
                     y: 20,
                     button: 1,
@@ -3923,7 +3923,7 @@ async fn a_screenshot_taken_before_the_handoff_is_no_observation() {
     assert_eq!(
         *runtime.actions.lock().unwrap(),
         [Action::Screen {
-            command: neha_computer::screen_driver::ScreenCommand::Screenshot
+            command: neha::computer::ScreenCommand::Screenshot
         }],
         "the click on the old picture never runs; only the fresh screenshot does"
     );
@@ -4023,7 +4023,7 @@ async fn a_control_wait_resume_does_not_count_an_older_screenshot() {
     assert_eq!(
         *runtime.actions.lock().unwrap(),
         [Action::Screen {
-            command: neha_computer::screen_driver::ScreenCommand::Screenshot
+            command: neha::computer::ScreenCommand::Screenshot
         }],
         "the click on the old picture never runs; only the fresh screenshot does"
     );
@@ -4166,7 +4166,7 @@ async fn a_handoff_resume_refuses_input_before_the_screen_was_observed() {
     assert_eq!(
         *runtime.actions.lock().unwrap(),
         [Action::Screen {
-            command: neha_computer::screen_driver::ScreenCommand::Screenshot
+            command: neha::computer::ScreenCommand::Screenshot
         }],
         "the screen is observed before anything acts on it"
     );
@@ -4272,15 +4272,15 @@ async fn a_post_handoff_reply_acts_only_after_the_model_decides_again() {
     assert_eq!(
         actions[0],
         Action::Screen {
-            command: neha_computer::screen_driver::ScreenCommand::Screenshot
+            command: neha::computer::ScreenCommand::Screenshot
         }
     );
     assert!(
         matches!(
             &actions[1],
             Action::Screen {
-                command: neha_computer::screen_driver::ScreenCommand::Pointer {
-                    pointer: neha_computer::screen_driver::Pointer::Click { x: 10, y: 20, .. }
+                command: neha::computer::ScreenCommand::Pointer {
+                    pointer: neha::computer::Pointer::Click { x: 10, y: 20, .. }
                 }
             }
         ),
@@ -4344,7 +4344,7 @@ async fn a_failed_screenshot_does_not_clear_the_handoff_guard() {
     assert_eq!(
         *runtime.actions.lock().unwrap(),
         [Action::Screen {
-            command: neha_computer::screen_driver::ScreenCommand::Screenshot
+            command: neha::computer::ScreenCommand::Screenshot
         }],
         "the click after a failed screenshot is refused"
     );
