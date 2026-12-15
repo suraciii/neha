@@ -91,6 +91,9 @@ function flowLevelFor(quality: number, current: number): number {
 // stand in a fake, so the states it shows are checked without a browser.
 export interface ScreenViewer {
   viewOnly: boolean;
+  // noVNC takes focus on a picture click by default, even while view-only.
+  // The screen turns it off so its own hidden text field keeps the keyboard.
+  focusOnClick: boolean;
   // noVNC's Tight-encoding knobs (0-9). Optional so a test fake may omit them;
   // the panel sets them only when the viewer has them.
   qualityLevel?: number;
@@ -142,6 +145,12 @@ export type ScreenViewerFactory = (target: HTMLElement, channel: unknown) => Scr
 export interface ScreenCallbacks {
   // The picture's connection state.
   onState: (state: ScreenState, detail: string | null) => void;
+  // A new viewer connected and placed its picture in the target. Fired once
+  // for each connection, right after that viewer's `connect` event and before
+  // `onState("live")`, including each internal `flow: reconnect` replacement.
+  // A replaced viewer's late `connect` and a closed screen never call it, so
+  // the panel can look for a replacement canvas and reattach to it.
+  onViewerReady?: () => void;
   // The Space's answer to a claim or release: who holds the screen now. The
   // Space states it, so a reload or a reconnect learns the control it kept.
   // A stalled teardown tells the panel the local control is no longer known
@@ -463,6 +472,9 @@ export function openScreen(
       // through its own adapter while the Space says the User holds the
       // screen.
       viewer.viewOnly = true;
+      // noVNC would otherwise focus its canvas on every click or touch, which
+      // steals focus from the hidden text field and closes the soft keyboard.
+      viewer.focusOnClick = false;
       applyFlowLevel(viewer);
       active = { viewer, transport };
       let live = false;
@@ -471,6 +483,7 @@ export function openScreen(
         live = true;
         reconnecting = false;
         awaitingClose = false;
+        callbacks.onViewerReady?.();
         report("live");
       });
       viewer.addEventListener("disconnect", (event) => {

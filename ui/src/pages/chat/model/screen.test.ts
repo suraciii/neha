@@ -1,3 +1,4 @@
+import RFB from "@novnc/novnc";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -16,6 +17,7 @@ import {
 // checked without a browser or a Space.
 class FakeViewer implements ScreenViewer {
   viewOnly = false;
+  focusOnClick = true;
   disconnected = false;
   qualityLevel = 6;
   compressionLevel = 2;
@@ -70,6 +72,7 @@ function open(options: ScreenOptions = {}) {
   const errors: string[] = [];
   const phases: ScreenPhase[] = [];
   const capabilities: ScreenCapabilities[] = [];
+  const ready: number[] = [];
   let viewer: FakeViewer | null = null;
   let transport: FakeTransport | null = null;
   const viewers: FakeViewer[] = [];
@@ -86,6 +89,7 @@ function open(options: ScreenOptions = {}) {
       onError: (message) => errors.push(message),
       onPhase: (phase) => phases.push(phase),
       onCapabilities: (next) => capabilities.push(next),
+      onViewerReady: () => ready.push(1),
     },
     {
       ...options,
@@ -110,6 +114,7 @@ function open(options: ScreenOptions = {}) {
     errors,
     phases,
     capabilities,
+    ready,
     screen,
     viewers,
     transports,
@@ -120,14 +125,19 @@ function open(options: ScreenOptions = {}) {
 
 describe("one Bot's screen", () => {
   it("starts, goes live, and closes without a retry", () => {
-    const { states, details, viewer } = open();
+    const { states, details, viewer, ready } = open();
     expect(states).toEqual(["starting"]);
     // The wrapper is what makes the picture watch-only: the panel sends input
     // through its own adapter, never through the frame buffer's input path.
     expect(viewer().viewOnly).toBe(true);
+    // noVNC must not take focus on a picture click; the hidden text field
+    // keeps the keyboard for the whole takeover.
+    expect(viewer().focusOnClick).toBe(false);
 
+    expect(ready).toEqual([]);
     viewer().emit("connect");
     expect(states.at(-1)).toBe("live");
+    expect(ready).toEqual([1]);
 
     viewer().emit("disconnect", { clean: true });
     expect(states.at(-1)).toBe("closed");
@@ -312,7 +322,8 @@ describe("one Bot's screen", () => {
   it("reconnects internally on a flow reconnect with a bounded quality step", () => {
     vi.useFakeTimers();
     try {
-      const { screen, viewer, transport, viewers, transports, states, details, errors } = open();
+      const { screen, viewer, transport, viewers, transports, states, details, errors, ready } =
+        open();
       viewer().emit("connect");
       expect(states).toEqual(["starting", "live"]);
 
@@ -338,14 +349,21 @@ describe("one Bot's screen", () => {
       expect(viewers).toHaveLength(2);
       expect(transports).toHaveLength(2);
       expect(viewer().viewOnly).toBe(true);
+      expect(viewer().focusOnClick).toBe(false);
       expect(viewer().qualityLevel).toBe(4);
       expect(viewer().compressionLevel).toBe(3);
+      // The replacement viewer announces itself only when it connects.
+      expect(ready).toEqual([1]);
       // A late event from the replaced viewer is ignored.
       viewers[0]?.emit("disconnect", { clean: false });
       viewers[0]?.emit("connect");
       expect(states).toEqual(["starting", "live"]);
+      expect(ready).toEqual([1]);
+      // The replacement viewer announces itself so the panel can reattach to
+      // the new canvas.
       viewer().emit("connect");
       expect(states.at(-1)).toBe("live");
+      expect(ready).toEqual([1, 1]);
       // Control and input now travel on the replacement connection.
       screen.claim();
       screen.send({ kind: "pointer", x: 1, y: 2 });
@@ -368,6 +386,7 @@ describe("one Bot's screen", () => {
       expect(viewer().compressionLevel).toBe(4);
       viewer().emit("connect");
       expect(states.at(-1)).toBe("live");
+      expect(ready).toEqual([1, 1, 1]);
       expect(errors).toEqual([]);
       expect(details).toEqual(states.map(() => null));
 
@@ -572,6 +591,54 @@ describe("one Bot's screen", () => {
     }
   });
 
+  it("announces each connected viewer before the live state and never after close", () => {
+    vi.useFakeTimers();
+    try {
+      const events: string[] = [];
+      const viewers: FakeViewer[] = [];
+      const transports: FakeTransport[] = [];
+      const screen = openScreen(
+        document.createElement("div"),
+        "bot-1",
+        {
+          onState: (state) => events.push(`state:${state}`),
+          onControl: () => {},
+          onError: () => {},
+          onViewerReady: () => events.push("ready"),
+        },
+        {
+          create: () => {
+            const next = new FakeViewer();
+            viewers.push(next);
+            return next;
+          },
+          connect: (_url, onText) => {
+            const next = new FakeTransport(onText);
+            transports.push(next);
+            return next;
+          },
+        },
+      );
+      const currentViewer = viewers[0];
+      const currentTransport = transports[0];
+      if (!currentViewer || !currentTransport) throw new Error("the screen did not open");
+      currentViewer.emit("connect");
+      expect(events).toEqual(["state:starting", "ready", "state:live"]);
+
+      // A closed screen never announces a replacement, even if the old
+      // viewer or transport reports a late event.
+      screen.close();
+      currentViewer.emit("connect");
+      currentTransport.receive('{"type":"flow","action":"reconnect","code":"lagging"}');
+      currentViewer.emit("disconnect", { clean: true });
+      vi.advanceTimersByTime(5000);
+      expect(viewers).toHaveLength(1);
+      expect(events).toEqual(["state:starting", "ready", "state:live"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("closing the panel disconnects and reports nothing more", () => {
     const { states, screen, viewer, transport } = open();
     screen.close();
@@ -635,5 +702,132 @@ describe("one Bot's screen", () => {
       },
     );
     expect(urls).toEqual(["ws://localhost:3000/api/screens/bot-7"]);
+  });
+});
+
+// A raw WebSocket-shaped channel for noVNC's Websock.attach. It stays
+// connecting, so the real RFB never performs a handshake or opens a socket.
+function rawChannel() {
+  return {
+    readyState: 0,
+    protocol: "",
+    binaryType: "arraybuffer",
+    onopen: null as ((event: Event) => void) | null,
+    onclose: null as ((event: CloseEvent) => void) | null,
+    onerror: null as ((event: Event) => void) | null,
+    onmessage: null as ((event: MessageEvent) => void) | null,
+    send: () => {},
+    close: () => {},
+  };
+}
+
+class RealViewerTransport implements ScreenTransport {
+  readonly channel = rawChannel();
+  readonly sent: string[] = [];
+  closed = false;
+
+  send(frame: ScreenFrame) {
+    this.sent.push(JSON.stringify(frame));
+  }
+
+  close() {
+    this.closed = true;
+  }
+}
+
+// The real RFB needs a ResizeObserver and a 2D canvas context that jsdom does
+// not provide. Neither is exercised by the focus wiring under test.
+function withNoVncDom(run: () => void) {
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  const getContext = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+  const secure = Object.getOwnPropertyDescriptor(window, "isSecureContext");
+  Object.defineProperty(window, "isSecureContext", { configurable: true, value: true });
+  try {
+    run();
+  } finally {
+    getContext.mockRestore();
+    vi.unstubAllGlobals();
+    if (secure) Object.defineProperty(window, "isSecureContext", secure);
+    else Reflect.deleteProperty(window, "isSecureContext");
+  }
+}
+
+describe("the real noVNC viewer", () => {
+  it("turns off focusOnClick on the actual RFB instance openScreen creates", () => {
+    withNoVncDom(() => {
+      const target = document.createElement("div");
+      document.body.appendChild(target);
+      const opened: ScreenViewer[] = [];
+      openScreen(
+        target,
+        "bot-1",
+        { onState: () => {}, onControl: () => {}, onError: () => {} },
+        {
+          create: (viewerTarget, channel) => {
+            const viewer = new RFB(viewerTarget, channel as object, { shared: true });
+            const screenViewer = viewer as unknown as ScreenViewer;
+            opened.push(screenViewer);
+            return screenViewer;
+          },
+          connect: () => new RealViewerTransport(),
+        },
+      );
+      try {
+        const viewer = opened[0];
+        if (!viewer) throw new Error("openScreen did not create a viewer");
+        expect(viewer.focusOnClick).toBe(false);
+        expect(viewer.viewOnly).toBe(true);
+        // The panel's first flow step is still applied to the real viewer.
+        expect(viewer.qualityLevel).toBe(6);
+        expect(viewer.compressionLevel).toBe(2);
+        const canvas = target.querySelector("canvas");
+        expect(canvas).not.toBeNull();
+        if (!canvas) return;
+
+        // A real mousedown on the real noVNC canvas must not steal focus.
+        const textarea = document.createElement("textarea");
+        document.body.appendChild(textarea);
+        textarea.focus();
+        expect(document.activeElement).toBe(textarea);
+        canvas.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+        expect(document.activeElement).toBe(textarea);
+        textarea.remove();
+      } finally {
+        target.remove();
+      }
+    });
+  });
+
+  it("shows the default RFB focus steal that turning focusOnClick off prevents", () => {
+    withNoVncDom(() => {
+      const target = document.createElement("div");
+      const textarea = document.createElement("textarea");
+      document.body.append(target, textarea);
+      try {
+        const viewer = new RFB(target, rawChannel(), { shared: true });
+        const canvas = target.querySelector("canvas");
+        expect(canvas).not.toBeNull();
+        if (!canvas) return;
+        expect(viewer.focusOnClick).toBe(true);
+        textarea.focus();
+        canvas.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+        expect(document.activeElement).toBe(canvas);
+
+        viewer.focusOnClick = false;
+        textarea.focus();
+        canvas.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+        expect(document.activeElement).toBe(textarea);
+      } finally {
+        target.remove();
+        textarea.remove();
+      }
+    });
   });
 });

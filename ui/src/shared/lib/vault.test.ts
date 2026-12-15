@@ -4,6 +4,8 @@ import {
   hasStrongReuseMatch,
   isOneTimeCodeField,
   vaultEntryPreview,
+  vaultFillEntries,
+  vaultFillFields,
   vaultReuseCandidates,
 } from "./vault";
 
@@ -169,5 +171,36 @@ describe("vault UI helpers", () => {
         "x-secret": true,
       }),
     ).toBe(false);
+  });
+});
+
+describe("the fields a screen can blind fill", () => {
+  it("offers usernames first, passwords next, and the address last", () => {
+    // The built-in login schema declares url, username, password; the picker
+    // puts the fields a sign-in reaches for first.
+    expect(vaultFillFields(entry()).map((field) => field.key)).toEqual([
+      "username",
+      "password",
+      "url",
+    ]);
+    expect(vaultFillFields(entry()).map((field) => field.title)).toEqual([
+      "Username",
+      "Password",
+      "Site",
+    ]);
+    // Only login entries are screen-fillable.
+    expect(vaultFillFields(entry({ template: "contact", values: {} }))).toEqual([]);
+  });
+
+  it("lists only readable login entries with a fillable field", () => {
+    const entries = [
+      entry({ entry: "e-login" }),
+      entry({ entry: "e-broken", readable: false }),
+      entry({ entry: "e-contact", template: "contact", values: {} }),
+      entry({ entry: "e-ssh", template: "ssh", values: { host: "example.com" } }),
+    ];
+    expect(vaultFillEntries(entries).map((item) => item.entry)).toEqual(["e-login"]);
+    expect(vaultFillEntries(undefined)).toEqual([]);
+    expect(vaultFillEntries([])).toEqual([]);
   });
 });
