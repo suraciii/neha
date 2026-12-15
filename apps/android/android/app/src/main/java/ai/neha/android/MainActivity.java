@@ -71,6 +71,7 @@ public class MainActivity extends BridgeActivity {
     private static final String ROOT_STATE_JS =
         "(function(){try{var s=history.state||null;" +
         "return s===null||(s.chat==null&&s.bot==null&&s.section==null&&!s.settings&&!s.search" +
+        "&&!s.nehaDialog" +
         "&&(s.view==null||s.view==='chats'));}catch(e){return true;}})()";
 
     private static final String CHOOSER_BACK_JS =

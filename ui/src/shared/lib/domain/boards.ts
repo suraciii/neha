@@ -6,6 +6,9 @@ export interface BoardFocus {
   message?: string | null;
   file?: string | null;
   task?: string | null;
+  // Open the Board's personal-request queue, optionally focusing one request.
+  requests?: boolean;
+  requestId?: string | null;
   tab?: "tasks" | "canvas" | "library";
 }
 

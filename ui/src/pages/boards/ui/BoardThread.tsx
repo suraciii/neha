@@ -82,6 +82,8 @@ interface BoardThreadProps {
   events: () => number;
   pageEvents: number;
   onClose: () => void;
+  // Opens the Board's next personal request, when another one is waiting.
+  onNextRequest?: () => void;
   // The Task's own state changed while the Thread was open.
   onTaskChanged: () => void;
 }
@@ -937,6 +939,16 @@ export default function BoardThread(props: BoardThreadProps) {
                 )}
               </Show>
             </section>
+          </Show>
+
+          <Show when={props.onNextRequest && !waitingCards()}>
+            <button
+              class="btn btn--quiet board-thread__next-request"
+              type="button"
+              onClick={() => props.onNextRequest?.()}
+            >
+              {t("boards.requests.next")}
+            </button>
           </Show>
 
           <Show when={hasDependencies()}>

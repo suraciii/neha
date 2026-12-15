@@ -148,6 +148,14 @@
 }
 
 @layer pages {
+  .board-thread__next-request {
+    justify-self: start;
+    width: auto;
+    margin-bottom: var(--sp-2);
+  }
+}
+
+@layer pages {
   /* The Thread's own bar: the Task state and the few changes its owner or a
      Board manager may make. */
   .board-thread__actions {
