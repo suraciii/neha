@@ -1553,13 +1553,6 @@ impl ComputerRuntime for RemoteRuntime {
         let path = path.to_owned();
         async move {
             let id = self.next_id();
-            let absolute = is_absolute_delivery_path(&path, link.path_style());
-            let working_dir = if absolute {
-                None
-            } else {
-                self.working_dir.as_deref()
-            };
-            let working_dir_fallback = working_dir.is_some() && self.working_dir_fallback;
             // A channel that closed before the frame left moves the delivery to
             // the replacement channel; a frame that may have run is never
             // replayed, so the delivery gets at most one such retry.
@@ -1569,6 +1562,15 @@ impl ComputerRuntime for RemoteRuntime {
                     Ok(link) => link,
                     Err(reason) => return Err(ByteError::Failed(reason)),
                 };
+                // The replacement channel may speak another path style, so
+                // decide whether the path is absolute from its binding.
+                let absolute = is_absolute_delivery_path(&path, link.path_style());
+                let working_dir = if absolute {
+                    None
+                } else {
+                    self.working_dir.as_deref()
+                };
+                let working_dir_fallback = working_dir.is_some() && self.working_dir_fallback;
                 // Re-check the channel version inside the loop: a replacement
                 // channel may speak a version that would ignore the working
                 // directory the frame carries.
