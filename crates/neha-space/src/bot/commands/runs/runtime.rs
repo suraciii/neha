@@ -4480,6 +4480,7 @@ mod tests {
             target,
             generation,
             Duration::from_secs(10),
+            neha_computer::picture::encode_image,
         ))
     }
 

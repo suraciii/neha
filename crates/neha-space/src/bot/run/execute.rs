@@ -1782,7 +1782,13 @@ pub(crate) async fn ssh_runtime(
         config,
         workspace,
     };
-    let runtime = SshRuntime::new(pool, target, generation, timeout);
+    let runtime = SshRuntime::new(
+        pool,
+        target,
+        generation,
+        timeout,
+        neha_computer::picture::encode_image,
+    );
     let runtime = match cwd {
         Some(cwd) => runtime.with_working_dir(cwd),
         None => runtime,
@@ -3152,6 +3158,7 @@ mod tests {
             },
             pool.generation(computer),
             Duration::from_secs(1),
+            neha_computer::picture::encode_image,
         ));
         assert!(
             ssh.stale_reason().is_none(),

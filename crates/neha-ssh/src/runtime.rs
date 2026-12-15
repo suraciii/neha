@@ -9,14 +9,12 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use neha::computer::{
+    Action, ActionResult, ActionStatus, ByteError, ComputerRuntime, FileContent, HEAD_BYTES,
+    MAX_READ_BYTES, MAX_WRITE_BYTES, Picture, PictureEncoder, TAIL_BYTES, ToolOutput, render_file,
+    truncate,
+};
 use neha::folder::{PathStyle, action_path_for};
-use neha_computer::local::MAX_WRITE_BYTES;
-use neha_computer::output::{
-    FileContent, HEAD_BYTES, MAX_READ_BYTES, TAIL_BYTES, render_file, truncate,
-};
-use neha_computer::{
-    Action, ActionResult, ActionStatus, ByteError, ComputerRuntime, Picture, ToolOutput,
-};
 use russh::client::Msg;
 use russh_sftp::client::error::Error as SftpError;
 use russh_sftp::client::{Config as SftpConfig, RawSftpSession, SftpSession};
@@ -37,12 +35,14 @@ pub(super) const MAX_LIST_ENTRIES: usize = 1000;
 pub(super) const MAX_SFTP_WRITE: usize = 32 * 1024;
 
 /// A runtime whose work runs on an SSH Computer.
-pub(crate) struct SshRuntime {
+pub struct SshRuntime {
     pool: Arc<SshPool>,
     target: SshTarget,
     /// The Computer generation this runtime's settings snapshot belongs to.
     generation: u64,
     timeout: Duration,
+    /// The encoder that turns a recognized image file into a picture.
+    encoder: PictureEncoder,
     /// The directory the run works in; the workspace is the default.
     working_dir: Option<String>,
     /// The picture the last action returned, until the loop takes it.
@@ -53,20 +53,24 @@ impl SshRuntime {
     /// Builds a runtime over one Computer's connection pool.
     ///
     /// `generation` must come from the same consistent snapshot as `target`
-    /// (see [`SshPool::consistent`]): taking it here on its own would let a
-    /// change land between the settings and the generation and produce a
-    /// snapshot of the old settings that claims to be current.
-    pub(crate) fn new(
+    /// (see [`SshPool::consistent`](SshPool::consistent)): taking it here on its
+    /// own would let a change land between the settings and the generation and
+    /// produce a snapshot of the old settings that claims to be current.
+    /// `encoder` decodes an image file a read recognizes into the picture the
+    /// loop receives; the adapter supplies it so this crate links no codec.
+    pub fn new(
         pool: Arc<SshPool>,
         target: SshTarget,
         generation: u64,
         timeout: Duration,
+        encoder: PictureEncoder,
     ) -> Self {
         Self {
             pool,
             target,
             generation,
             timeout,
+            encoder,
             working_dir: None,
             picture: Mutex::new(None),
         }
@@ -79,7 +83,7 @@ impl SshRuntime {
     /// owner edits the Computer or replaces its credential, the settings this
     /// Run started with describe a host the owner has left, so nothing more
     /// runs there under them.
-    pub(crate) fn is_stale(&self) -> bool {
+    pub fn is_stale(&self) -> bool {
         self.pool.generation(self.target.computer) != self.generation
     }
 
@@ -88,7 +92,7 @@ impl SshRuntime {
     /// An approval card records the digest of each SSH Computer it was
     /// written for. Dispatch compares the card with the runtime it bound, so
     /// an answer can only read or write on the machine the User saw.
-    pub(crate) fn settings_digest(&self) -> String {
+    pub fn settings_digest(&self) -> String {
         super::settings_digest(&self.target.config, &self.target.workspace)
     }
 
@@ -97,20 +101,20 @@ impl SshRuntime {
     /// Dispatch asks the approval policy again with this snapshot when a rule
     /// allowed an action without a card, so the answer is judged against the
     /// machine the action would really reach.
-    pub(crate) fn target(&self) -> &SshTarget {
+    pub fn target(&self) -> &SshTarget {
         &self.target
     }
 
     /// Sets the directory this run's actions work in.
     #[must_use]
-    pub(crate) fn with_working_dir(mut self, directory: impl Into<String>) -> Self {
+    pub fn with_working_dir(mut self, directory: impl Into<String>) -> Self {
         self.working_dir = Some(directory.into());
         self
     }
 
     /// The remote base directory: the run's directory, then the configured
     /// workspace, then none.
-    pub(crate) fn base(&self) -> &str {
+    pub fn base(&self) -> &str {
         self.working_dir
             .as_deref()
             .unwrap_or(self.target.workspace.as_str())
@@ -336,7 +340,7 @@ impl SshRuntime {
             (head, Some(tail))
         };
         let _ = file.close().await;
-        match render_file(&bytes, tail.as_deref(), length, &path) {
+        match render_file(&bytes, tail.as_deref(), length, &path, self.encoder) {
             Ok(FileContent::Picture { picture, text }) => {
                 self.keep_picture(picture);
                 ActionResult::succeeded(ToolOutput::full(text))

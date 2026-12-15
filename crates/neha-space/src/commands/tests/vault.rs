@@ -6930,12 +6930,7 @@ async fn an_ssh_vault_entry_yields_only_its_public_endpoint_and_auth_material() 
     assert!(error.contains("\"port\""), "{error}");
 
     // A private key is used when both it and a password are stored.
-    let key = russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519)
-        .expect("a test key");
-    let pem = key
-        .to_openssh(russh::keys::ssh_key::LineEnding::LF)
-        .expect("an OpenSSH private key")
-        .to_string();
+    let pem = crate::ssh::mock::test_support::private_key_pem();
     let key_entry = answered_entry(
         &super::super::vault_set(
             &context,
@@ -7514,7 +7509,7 @@ async fn ssh_create_preflight_refuses_restricted_egress_before_any_card() {
     let private_refused = {
         let context = space.context();
         let ssh = crate::ssh::SshPool::new(
-            std::sync::Arc::clone(&space.plane.secrets),
+            space.plane.secrets.clone(),
             crate::ssh::SshEgress::of(&context.config.policy.security),
         );
         crate::bot::management::preflight_ssh_create(&ssh, &context.config.policy.security, &target)
@@ -7530,7 +7525,7 @@ async fn ssh_create_preflight_refuses_restricted_egress_before_any_card() {
     let proxy_refused = {
         let context = space.context();
         let ssh = crate::ssh::SshPool::new(
-            std::sync::Arc::clone(&space.plane.secrets),
+            space.plane.secrets.clone(),
             crate::ssh::SshEgress {
                 allow_private: false,
                 allowlist: std::sync::Arc::from([]),

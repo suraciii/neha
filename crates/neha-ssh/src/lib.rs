@@ -6,12 +6,12 @@
 //! The host key is pinned to the fingerprint the owner confirmed, so a
 //! connection to any other key is refused before a credential is sent.
 //!
-//! A credential lives sealed in [`Secrets`](crate::secrets::Secrets) under
+//! A credential lives sealed in the Space's credential store under
 //! `ssh:<computer>` and is opened only while a connection is being made. It is
 //! never in the Record, a command result, a log line, or a remote environment.
-//! The outbound policy in [`crate::net`] decides which addresses may be dialed,
-//! so a Space that reaches public hosts only cannot be pointed at a private
-//! network.
+//! The outbound policy in [`neha_net::net`] decides which addresses may be
+//! dialed, so a Space that reaches public hosts only cannot be pointed at a
+//! private network.
 //!
 //! A read-only SSH Computer refuses to run or write here as well as in the
 //! approval gate; [`read_only_refusal`] is the one rule both call.
@@ -23,21 +23,26 @@ mod runtime;
 
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
-pub(crate) mod mock;
+pub mod mock;
 
 #[cfg(test)]
 mod tests;
 
 use std::fmt;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
 
 use neha::id::Id;
 use neha::record::SshComputerConfig;
 use neha::surface::SshAuthInput;
+use neha_net::net::{OutboundAllowEntry, SecurityPolicy, validate_outbound_host};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-pub(crate) use neha_space_api::state::SshStatus;
-pub(crate) use pool::SshPool;
-pub(crate) use runtime::SshRuntime;
+pub use neha::ssh::SshStatus;
+pub use pool::SshPool;
+pub use runtime::SshRuntime;
 
 /// The Deployment's egress policy as this Space's SSH client applies it.
 ///
@@ -46,31 +51,34 @@ pub(crate) use runtime::SshRuntime;
 /// Deployment delegates tenant egress to an HTTP proxy an SSH connection
 /// cannot use.
 #[derive(Clone)]
-pub(crate) struct SshEgress {
+pub struct SshEgress {
     /// Whether a private or loopback address may be reached at all.
-    pub(crate) allow_private: bool,
+    pub allow_private: bool,
     /// The private addresses the Operator named as reachable.
-    pub(crate) allowlist: std::sync::Arc<[crate::net::OutboundAllowEntry]>,
+    pub allowlist: Arc<[OutboundAllowEntry]>,
     /// Whether tenant egress is delegated to an HTTP proxy.
-    pub(crate) proxy_delegated: bool,
+    pub proxy_delegated: bool,
 }
 
 impl SshEgress {
     /// The policy a test fixture gives a Space that reaches loopback peers.
-    #[cfg(test)]
-    pub(crate) fn private_for_test() -> Self {
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    #[must_use]
+    pub fn private_for_test() -> Self {
         Self {
             allow_private: true,
-            allowlist: std::sync::Arc::from([]),
+            allowlist: Arc::from([]),
             proxy_delegated: false,
         }
     }
 
     /// Reads the policy one Space runs under.
-    pub(crate) fn of(security: &crate::net::SecurityPolicy) -> Self {
+    #[must_use]
+    pub fn of(security: &SecurityPolicy) -> Self {
         Self {
             allow_private: security.allow_private_endpoints,
-            allowlist: std::sync::Arc::clone(&security.outbound_allowlist),
+            allowlist: Arc::clone(&security.outbound_allowlist),
             proxy_delegated: security.outbound_proxy.is_some(),
         }
     }
@@ -82,7 +90,7 @@ impl SshEgress {
 /// The pool owns the sentence and the generation that decides it. The Run
 /// engine reads the same text here so a stale dispatch is refused with the
 /// words every other layer already uses.
-pub(crate) const CHANGED_AFTER_START: &str = pool::CHANGED_AFTER_START;
+pub const CHANGED_AFTER_START: &str = pool::CHANGED_AFTER_START;
 
 /// Why an approved action is refused when its SSH Computer changed while its
 /// approval waited.
@@ -92,9 +100,51 @@ pub(crate) const CHANGED_AFTER_START: &str = pool::CHANGED_AFTER_START;
 /// directory, endpoint, pinned fingerprint, credential kind, or read-only
 /// setting means the User answered for a machine the action no longer reaches
 /// as it was shown.
-pub(crate) const APPROVAL_SETTINGS_CHANGED: &str = "the SSH Computer changed while its approval waited, so the approved action was not run; ask again";
+pub const APPROVAL_SETTINGS_CHANGED: &str = "the SSH Computer changed while its approval waited, so the approved action was not run; ask again";
 
-use crate::secrets::SshSecret;
+/// The credential an SSH Computer signs in with. Its Debug form names no secret.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SshSecret {
+    /// A private key, with the passphrase that decrypts it when it is encrypted.
+    PrivateKey {
+        /// The private key in OpenSSH or PEM form.
+        private_key: String,
+        /// The passphrase that decrypts the key, when it is encrypted.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        passphrase: Option<String>,
+    },
+    /// A password.
+    Password {
+        /// The password that signs in.
+        password: String,
+    },
+}
+
+impl std::fmt::Debug for SshSecret {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::PrivateKey { .. } => formatter.write_str("PrivateKey(<redacted>)"),
+            Self::Password { .. } => formatter.write_str("Password(<redacted>)"),
+        }
+    }
+}
+
+/// Reads the sealed SSH credential of one Computer.
+///
+/// The connection pool opens a credential only while a connection is being
+/// made. The Space's credential store implements this narrow seam, so the
+/// pool never depends on how credentials are sealed or stored.
+pub trait SshCredentialStore: Send + Sync {
+    /// Opens one SSH Computer's stored credential.
+    ///
+    /// An absent row means the Computer has no stored credential. The value is
+    /// decoded only when a connection is made and is dropped right after.
+    fn ssh_credential<'a>(
+        &'a self,
+        computer: Id,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<SshSecret>, String>> + Send + 'a>>;
+}
 
 /// The largest private key a create or update accepts.
 const MAX_PRIVATE_KEY_BYTES: usize = 64 * 1024;
@@ -104,27 +154,27 @@ const MAX_PASSWORD_BYTES: usize = 1024;
 /// One SSH Computer as the Space reaches it: its id and everything the record
 /// says about it.
 #[derive(Clone)]
-pub(crate) struct SshTarget {
+pub struct SshTarget {
     /// The Computer.
-    pub(crate) computer: Id,
+    pub computer: Id,
     /// The recorded connection settings.
-    pub(crate) config: SshComputerConfig,
+    pub config: SshComputerConfig,
     /// The default remote directory; empty uses the login directory.
-    pub(crate) workspace: String,
+    pub workspace: String,
 }
 
 /// The credential-side input of a probe.
-pub(crate) struct SshProbeInput<'a> {
+pub struct SshProbeInput<'a> {
     /// The host to dial.
-    pub(crate) host: &'a str,
+    pub host: &'a str,
     /// The TCP port to dial.
-    pub(crate) port: u16,
+    pub port: u16,
     /// The account that signs in.
-    pub(crate) username: &'a str,
+    pub username: &'a str,
     /// The credential to test; absent stops after the host key.
-    pub(crate) auth: Option<&'a SshSecret>,
+    pub auth: Option<&'a SshSecret>,
     /// The fingerprint the caller confirmed; absent stops before credentials.
-    pub(crate) host_key_fingerprint: Option<&'a str>,
+    pub host_key_fingerprint: Option<&'a str>,
 }
 
 /// How an SSH attempt failed.
@@ -132,7 +182,7 @@ pub(crate) struct SshProbeInput<'a> {
 /// The runtime maps a refusal to a failed action, a timeout to a timed-out
 /// action, and a lost connection to an unknown one.
 #[derive(Debug)]
-pub(super) enum SshError {
+pub(crate) enum SshError {
     /// The attempt was refused before or during setup: a policy, a host key,
     /// a credential, or an address that never answered.
     Refused(String),
@@ -147,7 +197,7 @@ pub(super) enum SshError {
 
 impl SshError {
     /// The sentence a person reads.
-    pub(super) fn message(&self) -> &str {
+    pub(crate) fn message(&self) -> &str {
         match self {
             Self::Refused(message) | Self::TimedOut(message) | Self::Lost(message) => message,
         }
@@ -165,7 +215,7 @@ impl fmt::Display for SshError {
 /// # Errors
 ///
 /// Returns the sentence naming the first invalid setting.
-pub(crate) fn validate_settings(
+pub fn validate_settings(
     host: &str,
     port: u16,
     username: &str,
@@ -176,8 +226,9 @@ pub(crate) fn validate_settings(
 }
 
 /// Validates the parts of a probe that need no host key.
-pub(super) fn validate_probe_settings(host: &str, port: u16, username: &str) -> Result<(), String> {
-    crate::net::validate_outbound_host(host).map_err(|error| error.to_string())?;
+#[doc(hidden)]
+pub fn validate_probe_settings(host: &str, port: u16, username: &str) -> Result<(), String> {
+    validate_outbound_host(host).map_err(|error| error.to_string())?;
     if port == 0 {
         return Err("the port must be between 1 and 65535".to_owned());
     }
@@ -225,7 +276,7 @@ fn validate_fingerprint(fingerprint: &str) -> Result<(), String> {
 /// lists can produce the same bytes from different values, and no map or field
 /// order can change the result. The digest names the credential *kind*, never
 /// the credential.
-pub(crate) fn settings_digest(config: &SshComputerConfig, workspace: &str) -> String {
+pub fn settings_digest(config: &SshComputerConfig, workspace: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(b"neha/ssh/approval-settings/v1\0");
     hash_setting(&mut hasher, &config.host);
@@ -253,25 +304,25 @@ pub(crate) fn settings_digest(config: &SshComputerConfig, workspace: &str) -> St
 /// The entry identifier binds the card to the exact Vault entry it planned
 /// from, so a one-off entry that vanished and let a same-named persistent entry
 /// shadow it cannot satisfy the approval.
-pub(crate) struct PlannedSshSettings<'a> {
+pub struct PlannedSshSettings<'a> {
     /// The Vault entry the credential will be read from.
-    pub(crate) entry: Id,
+    pub entry: Id,
     /// The sealed generation of the Vault value the plan names.
-    pub(crate) sealed: Option<Id>,
+    pub sealed: Option<Id>,
     /// The resolved host.
-    pub(crate) host: &'a str,
+    pub host: &'a str,
     /// The resolved TCP port.
-    pub(crate) port: u16,
+    pub port: u16,
     /// The resolved sign-in account.
-    pub(crate) username: &'a str,
+    pub username: &'a str,
     /// The host key fingerprint the preflight probe observed.
-    pub(crate) host_key_fingerprint: &'a str,
+    pub host_key_fingerprint: &'a str,
     /// The normalized default remote directory.
-    pub(crate) workspace: &'a str,
+    pub workspace: &'a str,
     /// Who may use the Computer.
-    pub(crate) sharing: neha::record::ComputerSharing,
+    pub sharing: neha::record::ComputerSharing,
     /// Whether the Space refuses every action that runs or writes there.
-    pub(crate) read_only: bool,
+    pub read_only: bool,
 }
 
 /// Returns the stable digest of one planned SSH Computer create.
@@ -280,7 +331,7 @@ pub(crate) struct PlannedSshSettings<'a> {
 /// recomputes it from the live Vault entry and endpoint before dialing, so a
 /// credential, endpoint, workspace, sharing, or read-only change while the card
 /// waited refuses the create instead of reaching another machine.
-pub(crate) fn planned_settings_digest(settings: &PlannedSshSettings<'_>) -> String {
+pub fn planned_settings_digest(settings: &PlannedSshSettings<'_>) -> String {
     let mut hasher = Sha256::new();
     hasher.update(b"neha/ssh/planned-create-settings/v1\0");
     hash_setting(&mut hasher, &settings.entry.to_string());
@@ -318,7 +369,7 @@ fn hash_setting(hasher: &mut Sha256, value: &str) {
 /// # Errors
 ///
 /// Returns a sentence naming the problem; it never repeats the credential.
-pub(crate) fn secret_from_input(auth: &SshAuthInput) -> Result<crate::secrets::SshSecret, String> {
+pub fn secret_from_input(auth: &SshAuthInput) -> Result<SshSecret, String> {
     match auth {
         SshAuthInput::PrivateKey {
             private_key,
@@ -362,7 +413,7 @@ pub(crate) fn secret_from_input(auth: &SshAuthInput) -> Result<crate::secrets::S
 ///
 /// `shell`, `write_file`, and `run_skill_script` run or write on the host, so
 /// the approval gate and the runtime both ask this function.
-pub(crate) fn read_only_refusal(tool: &str) -> Option<&'static str> {
+pub fn read_only_refusal(tool: &str) -> Option<&'static str> {
     match tool {
         "shell" => Some("this SSH Computer is read-only, so shell is refused"),
         "write_file" => Some("this SSH Computer is read-only, so write_file is refused"),

@@ -18,6 +18,7 @@ use neha::record::{
     TaskState,
 };
 use neha::seq::Seq;
+pub use neha::ssh::SshProbeResult;
 use neha::surface::{
     BotPicture, BotResponseMode, ModelOverrides, ModelSource, ProviderDiscoveryMode,
     ProviderProtocol, Thinking, ThinkingLevel,
@@ -2270,37 +2271,6 @@ pub struct ComputerDeleteResult {
     pub computer: Id,
     /// Its owner.
     pub owner: Id,
-}
-
-/// What an SSH probe learned about a host.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export_to = "commands.ts")]
-pub struct SshProbeResult {
-    /// Whether the host answered.
-    pub reachable: bool,
-    /// The host key fingerprint in OpenSSH form, when the host answered.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub host_key_fingerprint: Option<String>,
-    /// The host key algorithm, such as `ssh-ed25519`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub key_type: Option<String>,
-    /// The sign-in methods the server offers, such as `publickey` and
-    /// `password`.
-    pub methods: Vec<String>,
-    /// Whether the credential signed in.
-    pub auth_ok: bool,
-    /// Whether the SFTP subsystem opened.
-    pub sftp_ok: bool,
-    /// The default directory the SFTP session reports.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub default_cwd: Option<String>,
-    /// Why the probe stopped, in a sentence that names no credential.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub error: Option<String>,
 }
 
 /// One Computer Grant and the Computer it now covers.

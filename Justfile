@@ -265,6 +265,7 @@ chaos-baseline:
 # Run the Space and Control Plane tests with the S3 tests switched on; the environment comes from docs/storage.md.
 [group('test')]
 test-s3:
+    cargo test --locked -p neha-blob --all-features
     cargo test --locked -p neha-space --all-features
     cargo test --locked -p neha-host --all-features
 

@@ -225,7 +225,20 @@ pub fn encode_picture(rgb: &[u8], width: u32, height: u32) -> Result<Picture, Pi
 /// The source bytes are already limited by the file tool. The decode has its
 /// own allocation bound so a small compressed image cannot expand without
 /// limit; the returned picture keeps the screenshot's edge and byte limits.
-pub(crate) fn encode_image(bytes: &[u8], format: image::ImageFormat) -> Result<Picture, String> {
+/// This is the one adapter from the domain's recognized [`PictureFormat`] to
+/// the image codec; callers that render a file pass it in as their encoder.
+///
+/// [`PictureFormat`]: neha::computer::PictureFormat
+pub fn encode_image(
+    bytes: &[u8],
+    format: neha::computer::PictureFormat,
+) -> Result<Picture, String> {
+    let format = match format {
+        neha::computer::PictureFormat::Png => image::ImageFormat::Png,
+        neha::computer::PictureFormat::Jpeg => image::ImageFormat::Jpeg,
+        neha::computer::PictureFormat::WebP => image::ImageFormat::WebP,
+        neha::computer::PictureFormat::Gif => image::ImageFormat::Gif,
+    };
     let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(16_384);

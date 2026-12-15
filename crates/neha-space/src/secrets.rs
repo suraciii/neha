@@ -8,10 +8,12 @@
 //! imported once and removed after a successful import.
 
 use std::fs;
+use std::future::Future;
 use std::io::Write;
 #[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -60,31 +62,18 @@ pub struct Secrets {
 type McpRefreshGates =
     std::sync::Mutex<std::collections::BTreeMap<(Id, Option<Id>), Arc<tokio::sync::Mutex<()>>>>;
 
-/// The credential an SSH Computer signs in with. Its Debug form names no secret.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum SshSecret {
-    /// A private key, with the passphrase that decrypts it when it is encrypted.
-    PrivateKey {
-        /// The private key in OpenSSH or PEM form.
-        private_key: String,
-        /// The passphrase that decrypts the key, when it is encrypted.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        passphrase: Option<String>,
-    },
-    /// A password.
-    Password {
-        /// The password that signs in.
-        password: String,
-    },
-}
+pub(crate) use neha_ssh::SshSecret;
 
-impl std::fmt::Debug for SshSecret {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::PrivateKey { .. } => formatter.write_str("PrivateKey(<redacted>)"),
-            Self::Password { .. } => formatter.write_str("Password(<redacted>)"),
-        }
+impl neha_ssh::SshCredentialStore for Secrets {
+    fn ssh_credential<'a>(
+        &'a self,
+        computer: Id,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<SshSecret>, String>> + Send + 'a>> {
+        Box::pin(async move {
+            Secrets::ssh_credential(self, computer)
+                .await
+                .map_err(|error| error.to_string())
+        })
     }
 }
 
