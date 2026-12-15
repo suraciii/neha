@@ -1443,6 +1443,45 @@ async fn a_workspace_under_neha_home_denies_everything_outside_its_bot_folder() 
     assert!(!read.output.text.contains("session-secret-must-not-leak"));
 }
 
+/// A Workspace that is itself a denied root gains no exemption: the Bot
+/// folder carve-out only applies when the folder sits strictly below the denied
+/// root, never when the folder is the denied root.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_workspace_that_is_the_denied_root_stays_denied() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("neha-home");
+    std::fs::create_dir(&root).unwrap();
+    let root = std::fs::canonicalize(&root).unwrap();
+    std::fs::write(root.join("credential.json"), "session-secret").unwrap();
+    let runtime = file_runtime_without_hidden(&root).with_denied(vec![root.clone()]);
+
+    let write = runtime
+        .execute(Action::WriteFile {
+            path: "notes.txt".to_owned(),
+            content: "no".to_owned(),
+        })
+        .await;
+    assert_eq!(write.status, ActionStatus::Failed, "{write:?}");
+    assert!(
+        write
+            .output
+            .text
+            .contains("the path is hidden from this Computer"),
+        "{}",
+        write.output.text
+    );
+    assert!(!root.join("notes.txt").exists());
+
+    let read = runtime
+        .execute(Action::ReadFile {
+            path: "credential.json".to_owned(),
+        })
+        .await;
+    assert_eq!(read.status, ActionStatus::Failed, "{read:?}");
+    assert!(!read.output.text.contains("session-secret"));
+}
+
 /// A file created inside the Computer's configuration after the runtime is
 /// built is still refused by the file tools, and the Bot's folder stays
 /// writable.

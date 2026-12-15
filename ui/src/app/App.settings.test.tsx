@@ -149,6 +149,65 @@ describe("the Settings dialog", () => {
     await waitFor(() => expect(panelText(view, "Approvals")).not.toContain("git"));
   });
 
+  it("follows another client's rule change while Approvals is open", async () => {
+    space.rules = [
+      {
+        rule: "rule1",
+        bot: space.bot.id,
+        user: space.account.id,
+        seq: "1",
+        effect: "allow",
+        tool: "shell",
+        command_prefix: "git",
+        path_prefix: null,
+        screen: false,
+      },
+    ];
+    const view = renderApp();
+    await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
+    await openSettingsSection(view, "Approvals", "approvals");
+    await waitFor(() => expect(element(view, ".settings").getAttribute("aria-busy")).toBe("false"));
+    await waitFor(() => expect(panelText(view, "Approvals")).toContain("git"));
+
+    space.rules = [
+      ...space.rules,
+      {
+        rule: "rule2",
+        bot: space.bot.id,
+        user: space.account.id,
+        seq: "2",
+        effect: "ask",
+        tool: "shell",
+        command_prefix: "docker",
+        path_prefix: null,
+        screen: false,
+      },
+    ];
+    record("neha.rule.added", { rule: "rule2", bot: space.bot.id });
+    await waitFor(() => expect(panelText(view, "Approvals")).toContain("docker"));
+  });
+
+  it("follows another client's review Model change while Approvals is open", async () => {
+    const base = space.models[0];
+    if (!base) throw new Error("no default Model");
+    space.models = [
+      base,
+      { ...base, id: "m2", name: "mini", display_name: "Mini", is_default: false },
+    ];
+    const view = renderApp();
+    await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
+    await openSettingsSection(view, "Approvals", "approvals");
+    await waitFor(() => expect(element(view, ".settings").getAttribute("aria-busy")).toBe("false"));
+    await waitFor(() => expect(panelText(view, "Approvals")).toContain("No usable review model"));
+
+    space.reviewModelConfigured = "m2";
+    space.reviewModelEffective = { id: "m2", name: "mini", source: "space" };
+    record("neha.space.review_model", { model: "m2" });
+    await waitFor(() =>
+      expect(panelText(view, "Approvals")).toContain("Current review model: Mini · Space model"),
+    );
+  });
+
   it("follows another client's switch to Auto review while Approvals is open", async () => {
     const view = renderApp();
     await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());

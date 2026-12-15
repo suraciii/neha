@@ -189,6 +189,11 @@ where
         return Err("a decided approval must name its run".to_owned());
     }
     let chat = approval.chat;
+    let computer = approval.computer;
+    let local_target = state
+        .computer(&computer)
+        .is_some_and(|view| view.kind == "local");
+    let computer_owner = state.computer(&computer).map(|view| view.owner);
     let answered = if approval.reason == ApprovalReason::SpaceManagement {
         state.may_answer_space_management(approval.bot, approval.acting, data.user)
     } else if state.is_threaded_container(chat) {
@@ -199,6 +204,7 @@ where
         approval.acting == data.user
     };
     if !answered
+        || (local_target && computer_owner != Some(data.user))
         || event.acting != Some(data.user)
         || !matches!(event.author, Author::User(author) if author == data.user)
     {
@@ -257,7 +263,6 @@ where
     // acting User: an answer covers that User's Bots, never the answerer's.
     let group = state.is_threaded_container(chat);
     let solo = crate::state::StateAccess::is_solo_owner_container(state, chat, data.user);
-    let computer_owner = state.computer(&computer).map(|view| view.owner);
     let run = required(
         state.run_mut(&data.run),
         "a decided approval must belong to a started run",
@@ -288,11 +293,13 @@ where
                 state.insert_local_run(data.run);
             }
         }
-        if reason == ApprovalReason::FirstUseLocal && data.lasting && computer_owner == Some(acting)
+        if reason == ApprovalReason::FirstUseLocal
+            && data.lasting
+            && computer_owner == Some(data.user)
         {
             // The owner chose "all my Bots" on this machine. The approval
             // itself carries the decision, so no new event or rule is written.
-            state.insert_owner_computer_allowed((acting, computer));
+            state.insert_owner_computer_allowed((data.user, computer));
             // The machine's execution policy is the other half of the same
             // answer: a reader of the projection must see what the machine
             // now lets its Bots do. An explicit later choice keeps its value,
@@ -450,6 +457,9 @@ pub(crate) enum ApprovalRefusal {
     /// Refused: the Approval is in a Chat and the account is not its acting
     /// User.
     NotActing,
+    /// Refused: the Approval targets a Local Computer and the account is not
+    /// the machine's owner.
+    NotComputerOwner,
     /// Refused: the Approval is in a Group and the account lacks `Post`.
     NotWriter,
     /// Refused: a Space management Approval belongs to the acting User or the
@@ -478,11 +488,20 @@ pub(crate) struct GroupApprovalFacts {
     pub(crate) bot_in_group: bool,
     /// Whether the reader owns the Bot.
     pub(crate) owns_bot: bool,
+    /// The owner of the Local Computer the Approval targets, when it targets
+    /// one. Only that owner answers a Local Computer Approval.
+    pub(crate) local_computer_owner: Option<Id>,
 }
 
 impl GroupApprovalFacts {
     /// Returns why one account may not answer the Group Approval, if it may not.
     pub(crate) fn refusal(self, account: Id) -> Option<ApprovalRefusal> {
+        if self
+            .local_computer_owner
+            .is_some_and(|owner| owner != account)
+        {
+            return Some(ApprovalRefusal::NotComputerOwner);
+        }
         if self.management {
             // A management Approval skips the Post rule; the acting User or the
             // Bot's owner answers it, and the Bot's grant is not the permission.
@@ -553,6 +572,10 @@ impl State {
         account: Id,
     ) -> Option<ApprovalRefusal> {
         let management = view.reason == ApprovalReason::SpaceManagement;
+        let local_computer_owner = self
+            .computer(&view.computer)
+            .filter(|computer| computer.kind == "local")
+            .map(|computer| computer.owner);
         // The same Post and Bot Grants protect both kinds of Thread.
         if self.is_threaded_container(view.chat) {
             return GroupApprovalFacts {
@@ -565,11 +588,15 @@ impl State {
                     && !self.container_archived(view.chat),
                 bot_in_group: self.bot_container_role(view.chat, view.bot).is_some(),
                 owns_bot: self.bot(&view.bot).is_some_and(|bot| bot.owner == account),
+                local_computer_owner,
             }
             .refusal(account);
         }
         if view.acting != account {
             return Some(ApprovalRefusal::NotActing);
+        }
+        if local_computer_owner.is_some_and(|owner| owner != account) {
+            return Some(ApprovalRefusal::NotComputerOwner);
         }
         if management {
             if !self.may_answer_space_management(view.bot, view.acting, account) {
@@ -579,6 +606,36 @@ impl State {
             return Some(ApprovalRefusal::Unreachable);
         }
         None
+    }
+
+    /// Returns whether a Local Computer's owner can answer a card for one
+    /// conversation and Run. A private Chat only admits its acting User, so a
+    /// card for another User's Run there cannot be answered; a shared
+    /// Group/Board admits its Post members while the Bot still belongs to it.
+    pub(crate) fn local_computer_owner_can_answer(
+        &self,
+        chat: Id,
+        acting: Id,
+        bot: Id,
+        owner: Id,
+    ) -> bool {
+        if !self.is_threaded_container(chat) {
+            return acting == owner;
+        }
+        GroupApprovalFacts {
+            management: false,
+            acting,
+            bot,
+            member_post: self
+                .container_role(chat, owner)
+                .is_some_and(|role| role.includes(GroupRole::Post))
+                && !self.container_archived(chat),
+            bot_in_group: self.bot_container_role(chat, bot).is_some(),
+            owns_bot: self.bot(&bot).is_some_and(|view| view.owner == owner),
+            local_computer_owner: Some(owner),
+        }
+        .refusal(owner)
+        .is_none()
     }
 
     /// Returns whether a run's User already allowed a screen action in it.
@@ -672,7 +729,16 @@ impl State {
             review_reason: view.review_reason.clone(),
             cautions: view.cautions.clone(),
             lasting_scope: view.lasting_scope.clone(),
-            cwd: view.cwd.clone(),
+            // Another User's Local Computer directory belongs to its owner:
+            // a card reader who is not that owner sees no host path.
+            cwd: if self
+                .computer(&view.computer)
+                .is_some_and(|computer| computer.kind == "local" && computer.owner != account)
+            {
+                None
+            } else {
+                view.cwd.clone()
+            },
             waiting_on: view.acting,
             decided: view.decided,
             expires_at: view.expires_at,

@@ -124,7 +124,7 @@ export interface SpacesBridge {
 
 // The trusted page's half of the shell: start a Space here, or connect one by
 // address. `connectRemote` opens the Space it adds. `chooseLocal` starts the
-// Local Space with this computer's fenced Local Computer enabled by default.
+// Local Space and pairs this machine as its Local Computer.
 export interface LauncherBridge {
   chooseLocal(): Promise<BridgeResult>;
   connectRemote(url: string): Promise<BridgeResult>;

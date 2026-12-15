@@ -24,6 +24,7 @@ DOMAINS = (
     "android",
     "deploy",
     "platform",
+    "platform_runtime",
 )
 
 ZERO_SHA = "0" * 40
@@ -83,10 +84,21 @@ ARCH_SCRIPTS = {
     "scripts/test_check_arch.py",
 }
 
-RUST_ROOT_FILES = {
-    "Cargo.lock",
-    "deny.toml",
-}
+# Paths that change the `neha` binary or its platform runtime behaviour: the
+# crates it is built from (including the domain library's Computer runtime
+# seam), the build and toolchain configuration, and the headless probe itself.
+# The macOS and Windows jobs run their workspace compile and platform tests for
+# every Rust change, but only build the binary and probe headless capture when
+# `platform_runtime` is true. Pure service crates (neha-space, neha-host,
+# neha-gateway, and the like) stay false; unknown paths and full runs fail
+# closed to true.
+PLATFORM_RUNTIME_CRATE_PREFIXES = (
+    "crates/neha/",
+    "crates/neha-computer/",
+    "crates/neha-sandbox/",
+    "crates/neha-mcp/",
+    "crates/neha-app/",
+)
 
 # Paths under crates/ that govern PostgreSQL multi-process failover,
 # schema expand/contract rollout, hosting lifecycle, or the Cluster Gateway.
@@ -177,6 +189,7 @@ def classify_paths(paths: list[str]) -> dict[str, bool]:
         if path == "Cargo.toml":
             domains["rust"] = True
             domains["platform"] = True
+            domains["platform_runtime"] = True
             domains["desktop"] = True
             domains["android"] = True
             domains["deploy"] = True
@@ -186,9 +199,19 @@ def classify_paths(paths: list[str]) -> dict[str, bool]:
             domains["rust"] = True
             domains["chaos"] = True
             domains["platform"] = True
+            domains["platform_runtime"] = True
             continue
 
-        if path in RUST_ROOT_FILES or path.startswith((".cargo/", ".config/")):
+        # Cargo.lock changes the binary's dependency graph; `.cargo/` carries
+        # build and deployment settings (for example the macOS deployment
+        # target). `.config/` only configures local test runners.
+        if path == "Cargo.lock" or path.startswith(".cargo/"):
+            domains["rust"] = True
+            domains["platform"] = True
+            domains["platform_runtime"] = True
+            continue
+
+        if path == "deny.toml" or path.startswith(".config/"):
             domains["rust"] = True
             domains["platform"] = True
             continue
@@ -196,6 +219,8 @@ def classify_paths(paths: list[str]) -> dict[str, bool]:
         if path.startswith("crates/"):
             domains["rust"] = True
             domains["platform"] = True
+            if path.startswith(PLATFORM_RUNTIME_CRATE_PREFIXES):
+                domains["platform_runtime"] = True
             if path in CHAOS_CRATE_FILES or path.startswith(CHAOS_CRATE_PREFIXES):
                 domains["chaos"] = True
             continue
@@ -241,12 +266,14 @@ def classify_paths(paths: list[str]) -> dict[str, bool]:
 
         if path == "eng/test_headless_watch.py":
             domains["platform"] = True
+            domains["platform_runtime"] = True
             continue
 
         if path.startswith("eng/agent-desktop/"):
             domains["rust"] = True
             domains["desktop"] = True
             domains["platform"] = True
+            domains["platform_runtime"] = True
             continue
 
         if path in ARCH_SCRIPTS:
@@ -330,6 +357,14 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Force the chaos domain on (for example via a pull request label)",
     )
+    parser.add_argument(
+        "--force-platform-runtime",
+        action="store_true",
+        help=(
+            "Force the platform runtime probe on (main pushes run the full probe "
+            "instead of trusting a diff against an older green commit)"
+        ),
+    )
     parser.add_argument("--all", action="store_true", help="Enable every domain unconditionally")
     parser.add_argument("--paths", nargs="*", help="Explicit paths to classify instead of running git")
     parser.add_argument("--github-output", type=Path, help="Append key=value lines for GitHub Actions")
@@ -361,6 +396,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.force_chaos:
         domains["chaos"] = True
+    if args.force_platform_runtime:
+        domains["platform_runtime"] = True
 
     if args.github_output is not None:
         write_github_output(args.github_output, domains)

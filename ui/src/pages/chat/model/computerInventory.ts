@@ -14,11 +14,16 @@ export interface ComputerDeps {
   invalidateBotReads(): void;
   reloadPageBot(bot: string): Promise<void>;
   computerChangeGeneration(): number;
+  // Whether the Local Space's first-run onboarding dialog is waiting on this
+  // computer's notice.
+  localOnboardingOpen?: () => boolean;
 }
 
 export function createComputerInventory(deps: ComputerDeps) {
   let computersRefreshGeneration = 0;
   let computerViewGeneration = 0;
+  // A burst of ephemeral Computer notices asks for one list read.
+  let computerRefreshTimer: number | null = null;
   // The actions this page saw run on an SSH Computer: their status is read
   // again when they settle, because the connection changes in the pool.
   const sshActions = new Set<string>();
@@ -86,8 +91,24 @@ export function createComputerInventory(deps: ComputerDeps) {
       deps.chat.activeComputer?.id === computer || deps.chat.activeBot?.computer === computer;
     const page =
       deps.chat.pageComputer?.id === computer || deps.chat.pageBot?.computer === computer;
-    if (!active && !page && !deps.chat.computers.some((known) => known.id === computer)) return;
+    if (!active && !page && !deps.chat.computers.some((known) => known.id === computer)) {
+      // The first pairing can land before the list does, and the Local Space's
+      // onboarding waits on a Computer the list has not caught up with. Do not
+      // drop the notice: read the list once the burst settles.
+      if (deps.chat.computers.length === 0 || deps.localOnboardingOpen?.() === true) {
+        queueComputerRefresh();
+      }
+      return;
+    }
     await refreshOpenComputers();
+  }
+
+  function queueComputerRefresh(): void {
+    if (computerRefreshTimer !== null) return;
+    computerRefreshTimer = window.setTimeout(() => {
+      computerRefreshTimer = null;
+      void refreshComputers();
+    }, 50);
   }
 
   function showsSshComputer(): boolean {
@@ -114,6 +135,10 @@ export function createComputerInventory(deps: ComputerDeps) {
     dispose: () => {
       computersRefreshGeneration += 1;
       computerViewGeneration += 1;
+      if (computerRefreshTimer !== null) {
+        window.clearTimeout(computerRefreshTimer);
+        computerRefreshTimer = null;
+      }
     },
   };
 }

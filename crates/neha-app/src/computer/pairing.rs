@@ -1003,7 +1003,7 @@ mod session_name_tests {
 
 #[cfg(test)]
 mod private_root_tests {
-    use super::{denied_paths_for, private_roots_for, resolved_path};
+    use super::{denied_paths_for, private_roots_for, resolved_path, with_neha_home_root};
 
     /// `neha serve` hands this list to the Space's `stdio` sandbox, so the
     /// Computer configuration directory must be one of its roots.
@@ -1049,6 +1049,34 @@ mod private_root_tests {
             roots.roots(),
             &[std::fs::canonicalize(&computer).unwrap()],
             "a resolvable Computer directory is not lost when the standard directories are missing"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_neha_home_with_a_symlinked_prefix_resolves_even_when_missing() {
+        let root = tempfile::tempdir().unwrap();
+        let real = root.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        let link = root.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let home = link.join("space").join("data");
+
+        let roots = with_neha_home_root(private_roots_for(None, None, None), Some(home));
+        let expected = std::fs::canonicalize(&real)
+            .unwrap()
+            .join("space")
+            .join("data");
+        assert!(
+            roots.roots().contains(&expected),
+            "the existing prefix resolves through the symlink: {roots:?}"
+        );
+        assert!(
+            !roots
+                .roots()
+                .iter()
+                .any(|path| path == &link.join("space").join("data")),
+            "the symlink spelling is not kept beside its target: {roots:?}"
         );
     }
 
@@ -1695,9 +1723,20 @@ pub(super) fn private_roots_without_creating() -> neha_space::config::PrivateRoo
         standard_config_from_env(),
         credential_path().ok().as_deref(),
     );
+    with_neha_home_root(roots, neha_home_root())
+}
+
+/// Adds a Space's `NEHA_HOME` to resolved private roots without creating it.
+fn with_neha_home_root(
+    roots: neha_space::config::PrivateRoots,
+    neha_home: Option<PathBuf>,
+) -> neha_space::config::PrivateRoots {
     let mut all = roots.roots().to_vec();
-    if let Some(home) = neha_home_root() {
-        let home = std::fs::canonicalize(&home).unwrap_or(home);
+    if let Some(home) = neha_home {
+        // `resolved_path` resolves the existing prefix through symlinks and
+        // keeps a missing tail, while `canonicalize` would fail as soon as the
+        // directory has not been created yet.
+        let home = resolved_path(&home);
         if !all.contains(&home) {
             all.push(home);
         }
@@ -1893,7 +1932,62 @@ pub(super) fn denied_paths_from(
 pub(super) fn refuse_workspace(config_directory: &Path, workspace: &Path) -> Result<()> {
     let directory = resolved_path(config_directory);
     let workspace = resolved_path(workspace);
-    if workspace.starts_with(&directory) {
+    refuse_workspace_paths(&directory, &workspace, host_path_style())
+}
+
+/// Returns the path style this machine's resolved paths are compared in.
+fn host_path_style() -> neha::folder::PathStyle {
+    if cfg!(windows) {
+        neha::folder::PathStyle::Windows
+    } else {
+        neha::folder::PathStyle::Posix
+    }
+}
+
+/// Folds a resolved path into the spelling a Windows comparison uses.
+fn windows_comparison_text(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    let text = text
+        .strip_prefix("\\\\?\\UNC\\")
+        .map(|rest| format!("\\\\{rest}"))
+        .or_else(|| text.strip_prefix("\\\\?\\").map(ToOwned::to_owned))
+        .unwrap_or_else(|| text.into_owned());
+    neha::folder::lexical_for(&text, neha::folder::PathStyle::Windows)
+}
+
+/// Refuses two resolved paths that are the same directory or nest each other.
+///
+/// Windows names the same directory whatever the letter case, so its
+/// comparison folds ASCII case and the verbatim `\\?\` prefix canonical paths
+/// carry; a POSIX comparison stays exact.
+fn refuse_workspace_paths(
+    directory: &Path,
+    workspace: &Path,
+    style: neha::folder::PathStyle,
+) -> Result<()> {
+    let (inside, contains) = match style {
+        neha::folder::PathStyle::Posix => (
+            workspace.starts_with(directory),
+            directory.starts_with(workspace),
+        ),
+        neha::folder::PathStyle::Windows => {
+            let directory = windows_comparison_text(directory);
+            let workspace = windows_comparison_text(workspace);
+            (
+                neha::folder::path_is_within(
+                    &workspace,
+                    &directory,
+                    neha::folder::PathStyle::Windows,
+                ),
+                neha::folder::path_is_within(
+                    &directory,
+                    &workspace,
+                    neha::folder::PathStyle::Windows,
+                ),
+            )
+        }
+    };
+    if inside {
         bail!(
             "the workspace {} is inside the Computer's configuration directory {}; \
              choose a workspace outside it",
@@ -1901,7 +1995,7 @@ pub(super) fn refuse_workspace(config_directory: &Path, workspace: &Path) -> Res
             directory.display()
         );
     }
-    if directory.starts_with(&workspace) {
+    if contains {
         bail!(
             "the Computer's configuration directory {} is inside the workspace {}; \
              choose a workspace that does not contain it",
@@ -1936,20 +2030,48 @@ fn refuse_workspace_among(
 fn refuse_workspace_pair(left: &Path, right: &Path) -> Result<()> {
     let left = resolved_path(left);
     let right = resolved_path(right);
-    if left == right {
+    let (same, left_inside, right_inside) = match host_path_style() {
+        neha::folder::PathStyle::Posix => (
+            left == right,
+            left.starts_with(&right),
+            right.starts_with(&left),
+        ),
+        neha::folder::PathStyle::Windows => {
+            let left_text = windows_comparison_text(&left);
+            let right_text = windows_comparison_text(&right);
+            (
+                neha::folder::paths_equal(
+                    &left_text,
+                    &right_text,
+                    neha::folder::PathStyle::Windows,
+                ),
+                neha::folder::path_is_within(
+                    &left_text,
+                    &right_text,
+                    neha::folder::PathStyle::Windows,
+                ),
+                neha::folder::path_is_within(
+                    &right_text,
+                    &left_text,
+                    neha::folder::PathStyle::Windows,
+                ),
+            )
+        }
+    };
+    if same {
         bail!(
             "the workspace {} is used by more than one Space; give each Space its own --workspace",
             left.display()
         );
     }
-    if left.starts_with(&right) {
+    if left_inside {
         bail!(
             "the workspace {} is inside another Space's workspace {}; give each Space its own --workspace",
             left.display(),
             right.display()
         );
     }
-    if right.starts_with(&left) {
+    if right_inside {
         bail!(
             "the workspace {} contains another Space's workspace {}; give each Space its own --workspace",
             left.display(),
@@ -2541,6 +2663,38 @@ mod pairings_tests {
             refuse_workspace_among(&configuration, std::slice::from_ref(&first), &workspace)
                 .unwrap();
         }
+    }
+
+    #[test]
+    fn a_windows_workspace_comparison_ignores_case_and_verbatim_prefixes() {
+        use neha::folder::PathStyle;
+
+        let config = Path::new(r"\\?\C:\Users\Ada\.config\neha");
+        for workspace in [
+            Path::new(r"c:\users\ada\.config\neha\workspace"),
+            Path::new(r"C:\Users\ADA\.config\neha"),
+        ] {
+            let error = super::refuse_workspace_paths(config, workspace, PathStyle::Windows)
+                .expect_err("a case-variant workspace inside the configuration is refused");
+            assert!(
+                error.to_string().contains("configuration directory"),
+                "{error}"
+            );
+        }
+        assert!(
+            super::refuse_workspace_paths(
+                config,
+                Path::new(r"c:\users\ada\.config\neha-other"),
+                PathStyle::Windows,
+            )
+            .is_ok(),
+            "a sibling whose name starts with the configuration is outside it"
+        );
+        assert!(
+            super::refuse_workspace_paths(config, Path::new(r"c:\users\ada"), PathStyle::Windows,)
+                .is_err(),
+            "a workspace containing the configuration directory is refused"
+        );
     }
 
     #[test]

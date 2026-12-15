@@ -1805,8 +1805,9 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
             working_dir_fallback,
             access,
         } => {
-            let (working_dir, _) = crate::resident::working_directory_with_fallback(
-                working_dir.as_deref(),
+            let requested_working_dir = working_dir;
+            let (working_dir, precheck_note) = crate::resident::working_directory_with_fallback(
+                requested_working_dir.as_deref(),
                 working_dir_fallback,
                 worker,
             );
@@ -1822,16 +1823,30 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
                 working_dir_fallback,
                 worker,
             ) {
-                Ok(runtime) => match decode_bytes(&bytes) {
-                    Ok(bytes) => match deliver_file(&runtime, &path, bytes).await {
-                        Ok(length) => write_receipt(id, &path, length),
+                Ok(runtime) => {
+                    let fallback_note = precheck_note.or_else(|| {
+                        runtime.cwd_fallback().then(|| {
+                            crate::resident::configured_folder_fallback_note(
+                                requested_working_dir.as_deref().unwrap_or_default(),
+                            )
+                        })
+                    });
+                    match decode_bytes(&bytes) {
+                        Ok(bytes) => match deliver_file(&runtime, &path, bytes).await {
+                            Ok(length) => {
+                                write_receipt_with_note(id, &path, length, fallback_note.as_deref())
+                            }
+                            Err(error) => DeviceFrame::Failed {
+                                id,
+                                message: error.to_string(),
+                            },
+                        },
                         Err(error) => DeviceFrame::Failed {
                             id,
                             message: error.to_string(),
                         },
-                    },
-                    Err(message) => DeviceFrame::Failed { id, message },
-                },
+                    }
+                }
                 Err(message) => DeviceFrame::Failed { id, message },
             }
         }
@@ -1890,10 +1905,26 @@ fn make_local_apps(worker: bool) -> Arc<LocalApps> {
 
 /// Answers a Write that succeeded: the protocol has no dedicated receipt frame.
 pub(super) fn write_receipt(id: u64, path: &str, bytes: usize) -> DeviceFrame {
+    write_receipt_with_note(id, path, bytes, None)
+}
+
+/// Answers a Write that succeeded, leading the receipt with a fallback note
+/// when a configured working folder was missing and the Bot's folder served it.
+fn write_receipt_with_note(
+    id: u64,
+    path: &str,
+    bytes: usize,
+    fallback_note: Option<&str>,
+) -> DeviceFrame {
+    let receipt = format!("wrote {bytes} bytes to {path}");
+    let text = match fallback_note {
+        Some(note) => format!("{note}\n{receipt}"),
+        None => receipt,
+    };
     DeviceFrame::Result {
         id,
         status: ActionStatus::Succeeded,
-        output: ToolOutput::full(format!("wrote {bytes} bytes to {path}")),
+        output: ToolOutput::full(text),
         picture: None,
     }
 }
@@ -3619,15 +3650,22 @@ mod working_dir_tests {
             write_frame(&bot, Some(missing.clone()), true, "written.txt", "hello"),
         )
         .await;
+        let DeviceFrame::Result { status, output, .. } = &answer else {
+            panic!("a configured missing folder falls back to the Bot's folder: {answer:?}");
+        };
+        assert_eq!(*status, ActionStatus::Succeeded);
+        let expected_note = format!(
+            "note: configured working folder \"{missing}\" was not found; using Bot workspace\n"
+        );
         assert!(
-            matches!(
-                answer,
-                DeviceFrame::Result {
-                    status: ActionStatus::Succeeded,
-                    ..
-                }
-            ),
-            "a configured missing folder falls back to the Bot's folder: {answer:?}"
+            output.text.starts_with(&expected_note),
+            "the receipt carries the fallback note: {:?}",
+            output.text
+        );
+        assert!(
+            output.text.contains("wrote 5 bytes to written.txt"),
+            "the receipt keeps the written path: {:?}",
+            output.text
         );
         assert_eq!(
             std::fs::read_to_string(workspace.join(&bot).join("written.txt")).unwrap(),
@@ -3786,6 +3824,7 @@ mod working_dir_tests {
             b"bot-marker"
         );
 
+        let write_project = vanished("write-project");
         let write = execute_frame(
             &config,
             &[],
@@ -3794,22 +3833,23 @@ mod working_dir_tests {
             &current,
             write_frame(
                 &bot,
-                Some(vanished("write-project")),
+                Some(write_project.clone()),
                 true,
                 "written.txt",
                 "hello",
             ),
         )
         .await;
+        let DeviceFrame::Result { status, output, .. } = &write else {
+            panic!("a disappeared configured folder falls back for a write: {write:?}");
+        };
+        assert_eq!(*status, ActionStatus::Succeeded);
         assert!(
-            matches!(
-                write,
-                DeviceFrame::Result {
-                    status: ActionStatus::Succeeded,
-                    ..
-                }
-            ),
-            "a disappeared configured folder falls back for a write: {write:?}"
+            output.text.starts_with(&format!(
+                "note: configured working folder \"{write_project}\" was not found; using Bot workspace\n"
+            )),
+            "the receipt carries the fallback note: {:?}",
+            output.text
         );
         assert_eq!(
             std::fs::read_to_string(workspace.join(&bot).join("written.txt")).unwrap(),

@@ -16,7 +16,7 @@ Thank you for contributing. This guide covers the contribution process. Build re
 
 - `just ci` is the required gate; the [Justfile](Justfile) lists the recipes it runs.
 
-Pull-request CI runs only the Linux checks and tests. The macOS check, the Windows check, the MSRV check, and the real-desktop tests run on `main` after a merge. Merge-queue groups run the Linux checks.
+Pull-request CI runs the affected Linux checks and tests, and the affected macOS, Windows, and MSRV checks in `cross-platform.yml`. `Platform checks` is the required aggregate gate for those platform jobs; merge-queue groups run the affected Linux and platform jobs. The real-desktop tests run in the Linux `Tests` job on pull requests and `main`.
 
 The workflow is ready for a merge queue, but GitHub only offers merge queue for public repositories owned by an organization. This repository is user-owned, so the queue cannot be enabled until ownership moves.
 

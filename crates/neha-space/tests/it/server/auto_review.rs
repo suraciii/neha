@@ -2255,6 +2255,12 @@ async fn never_ask_keeps_a_tainted_local_write_in_a_shared_group() {
                 "write_file",
                 json!({"path": "notes.txt", "content": "from outside"}),
             ),
+            // The first Local write asks the machine owner's first use; the
+            // second reaches the tainted-write boundary.
+            tool(
+                "write_file",
+                json!({"path": "again.txt", "content": "from outside"}),
+            ),
             text("done"),
         ],
     )
@@ -2306,6 +2312,23 @@ async fn never_ask_keeps_a_tainted_local_write_in_a_shared_group() {
         )
         .await,
     );
+    wait_status(&mut local.socket, run, "waiting").await;
+    let first = approval_for_run(&mut local.socket, run).await;
+    assert_eq!(
+        first["reason"], "first_use_local",
+        "a shared Group's first Local write asks its owner first"
+    );
+    assert!(
+        review_requests(&recorded).is_empty(),
+        "the first-use hard line never reaches a reviewer"
+    );
+    decide_approval(&mut local.socket, id_of(&first["approval"]), true, true).await;
+    let action = answer_next_action(&mut local.device, "wrote").await;
+    assert!(
+        matches!(action, WireAction::WriteFile { .. }),
+        "the owner's first-use answer runs the first write: {action:?}"
+    );
+
     wait_status(&mut local.socket, run, "waiting").await;
     let approval = approval_for_run(&mut local.socket, run).await;
     assert_eq!(
@@ -2362,6 +2385,15 @@ async fn never_ask_reviews_a_tainted_local_write_in_a_solo_chat() {
         Id::new(),
         CommandCall::PreferenceApprovalModeSet {
             approval_mode: ApprovalMode::NeverAsk,
+        },
+    )
+    .await;
+    command(
+        &mut local.socket,
+        Id::new(),
+        CommandCall::ComputerExecutionPolicySet {
+            computer: local.computer,
+            policy: neha::record::LocalExecutionPolicy::Allow,
         },
     )
     .await;
@@ -2426,6 +2458,15 @@ async fn never_ask_falls_back_to_a_human_card_without_a_review_model() {
         Id::new(),
         CommandCall::PreferenceApprovalModeSet {
             approval_mode: ApprovalMode::NeverAsk,
+        },
+    )
+    .await;
+    command(
+        &mut local.socket,
+        Id::new(),
+        CommandCall::ComputerExecutionPolicySet {
+            computer: local.computer,
+            policy: neha::record::LocalExecutionPolicy::Allow,
         },
     )
     .await;

@@ -13,7 +13,12 @@ import type {
 import { t } from "@/shared/i18n";
 import { isWaitingApproval } from "@/shared/lib/approvals";
 import { orderBots } from "@/shared/lib/domain";
-import { messageFor } from "@/shared/lib/errors";
+import {
+  invalidArgumentReason,
+  isInvalidArgument,
+  messageFor,
+  type WriteOutcome,
+} from "@/shared/lib/errors";
 import type { ChatRouteScreen, ChatView } from "./runtime";
 import type { RuntimeEpochs } from "./runtimeEpochs";
 import type { ChatState } from "./store";
@@ -42,6 +47,10 @@ export interface BotActionsDeps {
   searchOpen(): boolean;
   pageBotId(): string | null;
   updateBot(patch: Record<string, unknown>, options?: { surfaceError?: boolean }): Promise<boolean>;
+  updateBotOutcome(
+    patch: Record<string, unknown>,
+    options?: { surfaceError?: boolean },
+  ): Promise<WriteOutcome>;
   reloadPageBot(bot: string): Promise<void>;
   refreshGroups(): Promise<void>;
   setPageEvents(update: (count: number) => number): void;
@@ -85,13 +94,19 @@ export function createBotActions(deps: BotActionsDeps) {
       });
     } catch (reason) {
       // The Space never confirmed the Bot, so the form may ask again.
+      // A refused value names what to fix: the Space's own sentence, or the
+      // working folder's hint when the refused value was that folder. The
+      // generic name-and-picture sentence would send the reader to the wrong
+      // field.
+      const detail = invalidArgumentReason(reason);
+      const invalid = detail !== null || isInvalidArgument(reason);
       const said =
-        reason !== null &&
-        typeof reason === "object" &&
-        "code" in reason &&
-        (reason as { code?: unknown }).code === "invalid_argument"
-          ? t("bots.new.invalid")
-          : messageFor(reason);
+        detail ??
+        (invalid
+          ? workingDir !== undefined && workingDir.trim() !== ""
+            ? t("bot.workingDir.error")
+            : t("error.invalid")
+          : messageFor(reason));
       deps.updateShell({ busy: false, error: said });
       return said;
     }
@@ -339,10 +354,13 @@ export function createBotActions(deps: BotActionsDeps) {
   }
 
   // A working folder is one path on the Bot's Local Computer; an empty value
-  // goes back to the Computer's default folder (or the Bot's own folder).
-  async function saveBotWorkingDir(folder: string | null): Promise<boolean> {
+  // goes back to the Computer's default folder (or the Bot's own folder). The
+  // refusal travels back so the field can say why the path was not accepted.
+  async function saveBotWorkingDir(folder: string | null): Promise<WriteOutcome> {
     const trimmed = folder?.trim() ?? "";
-    return deps.updateBot(trimmed === "" ? { clear_working_dir: true } : { working_dir: trimmed });
+    return deps.updateBotOutcome(
+      trimmed === "" ? { clear_working_dir: true } : { working_dir: trimmed },
+    );
   }
 
   async function saveBotModel(model: string | null, thinking: ThinkingLevel | null) {

@@ -1282,8 +1282,6 @@ impl LocalRuntime {
             terminal,
             stdin,
             #[cfg(windows)]
-            stdin_pipe: None,
-            #[cfg(windows)]
             job: Some(job),
             stdout,
             stderr,
@@ -1442,10 +1440,6 @@ pub(super) struct SessionChild {
     pub(super) terminal: Option<std::os::fd::OwnedFd>,
     /// The command's standard input, when it is a pipe session.
     pub(super) stdin: Option<tokio::process::ChildStdin>,
-    /// The Windows sandbox's standard-input pipe, which is not a tokio child
-    /// stream because the sandbox creates it itself.
-    #[cfg(windows)]
-    pub(super) stdin_pipe: Option<std::fs::File>,
     /// The Windows job that owns the session's whole process tree.
     #[cfg(windows)]
     pub(super) job: Option<neha_sandbox::win32::JobObject>,
@@ -1464,9 +1458,6 @@ pub(super) struct SessionChild {
 pub(super) enum SessionWait {
     /// A tokio child the session owns.
     Child(tokio::process::Child),
-    /// A wait future the Windows sandbox already built.
-    #[cfg(windows)]
-    Boxed(super::process::BoxedWait),
 }
 
 impl SessionWait {

@@ -198,6 +198,34 @@ impl AccessCapabilities {
         // Unknown access is shown as `None`, not as this placeholder.
         sandboxed: true,
     };
+
+    /// What a Local Computer can serve before its first handshake, with the
+    /// path language its recorded Workspace spelling reveals.
+    ///
+    /// A Space restart forgets what the machine declared, but a Windows
+    /// Workspace still names a Windows path: folder validation must accept its
+    /// drive-letter paths while the daemon reconnects.
+    #[must_use]
+    pub fn unsupported_for_workspace(workspace: &str) -> Self {
+        Self {
+            path_style: workspace_path_style(workspace),
+            ..Self::UNSUPPORTED
+        }
+    }
+}
+
+/// Returns the path language a Local Computer's Workspace spelling names.
+///
+/// A drive-letter path or a backslash is Windows. The prompt reads a Local
+/// Computer's shell family from the same shape, so an offline Computer's folder
+/// validation agrees with the shell it will run once connected.
+#[must_use]
+pub fn workspace_path_style(workspace: &str) -> neha::folder::PathStyle {
+    if workspace.as_bytes().get(1) == Some(&b':') || workspace.contains('\\') {
+        neha::folder::PathStyle::Windows
+    } else {
+        neha::folder::PathStyle::Posix
+    }
 }
 
 /// What a request waits for.
@@ -249,6 +277,8 @@ pub struct ComputerLink {
     /// A run uses it to refuse an action that needs a credential the
     /// Computer's protocol cannot deliver, before the Vault use is recorded.
     version: u32,
+    /// The path language this Computer declared in its Hello.
+    path_style: neha::folder::PathStyle,
     /// The connection generation this channel was greeted under, when its
     /// daemon named one.
     ///
@@ -352,6 +382,7 @@ impl ComputerLink {
     fn new(
         computer: Id,
         version: u32,
+        path_style: neha::folder::PathStyle,
         connection: Option<String>,
         frames: mpsc::Sender<HostFrame>,
         mut screen: ScreenDeclaration,
@@ -363,6 +394,7 @@ impl ComputerLink {
         Self {
             computer,
             version,
+            path_style,
             connection,
             screen: Mutex::new(screen),
             local_viewers: AtomicU32::new(0),
@@ -383,6 +415,12 @@ impl ComputerLink {
     #[must_use]
     pub fn channel_version(&self) -> u32 {
         self.version
+    }
+
+    /// Returns the path language this Computer declared in its Hello.
+    #[must_use]
+    pub fn path_style(&self) -> neha::folder::PathStyle {
+        self.path_style
     }
 
     /// Returns the connection generation this channel was greeted under, when
@@ -1478,7 +1516,12 @@ impl ComputerLinks {
             }
         }
         let link = Arc::new(ComputerLink::new(
-            computer, version, connection, frames, screen,
+            computer,
+            version,
+            access.path_style,
+            connection,
+            frames,
+            screen,
         ));
         let replaced = self
             .links
@@ -1620,8 +1663,8 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use super::{
-        Answer, ComputerLink, ComputerLinks, FRAME_QUEUE, OFFLINE, RequestAttempt,
-        ScreenDeclaration, answer,
+        AccessCapabilities, Answer, ComputerLink, ComputerLinks, FRAME_QUEUE, OFFLINE,
+        RequestAttempt, ScreenDeclaration, answer, workspace_path_style,
     };
 
     fn connected() -> (
@@ -1636,6 +1679,53 @@ mod tests {
         let link = links.connect(computer, frames, super::AccessCapabilities::SUPPORTED);
 
         (links, computer, link, outgoing)
+    }
+
+    #[test]
+    fn an_offline_local_computer_reads_its_path_style_from_the_workspace() {
+        assert_eq!(
+            workspace_path_style(r"D:\work\ticketing"),
+            neha::folder::PathStyle::Windows
+        );
+        assert_eq!(
+            workspace_path_style("D:/work/ticketing"),
+            neha::folder::PathStyle::Windows
+        );
+        assert_eq!(
+            workspace_path_style(r"\\server\share"),
+            neha::folder::PathStyle::Windows
+        );
+        assert_eq!(
+            workspace_path_style("/home/ada/neha"),
+            neha::folder::PathStyle::Posix
+        );
+        assert_eq!(workspace_path_style(""), neha::folder::PathStyle::Posix);
+
+        let windows = AccessCapabilities::unsupported_for_workspace(r"D:\work\ticketing");
+        assert_eq!(windows.path_style, neha::folder::PathStyle::Windows);
+        assert!(!windows.grants, "unknown access stays unsupported");
+        assert!(!windows.supports_cwd);
+        let posix = AccessCapabilities::unsupported_for_workspace("/home/ada");
+        assert_eq!(posix, AccessCapabilities::UNSUPPORTED);
+    }
+
+    #[test]
+    fn a_link_records_the_path_style_its_handshake_declared() {
+        let (_links, _computer, link, _outgoing) = connected();
+        assert_eq!(link.path_style(), neha::folder::PathStyle::Posix);
+
+        let links = ComputerLinks::new();
+        let computer = Id::new();
+        let (frames, _outgoing) = mpsc::channel(FRAME_QUEUE);
+        let windows = links.connect(
+            computer,
+            frames,
+            AccessCapabilities {
+                path_style: neha::folder::PathStyle::Windows,
+                ..AccessCapabilities::SUPPORTED
+            },
+        );
+        assert_eq!(windows.path_style(), neha::folder::PathStyle::Windows);
     }
 
     #[test]

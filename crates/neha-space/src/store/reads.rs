@@ -537,7 +537,7 @@ pub(crate) async fn read_routing(
         let run_ids = id_strings(chunk);
         let mut q = exec.sql();
         q.push(
-            "SELECT run_id, chat_id, acting_id, message_id, subagent_title, thread_id \
+            "SELECT run_id, chat_id, acting_id, message_id, subagent_title, thread_id, computer_id \
              FROM proj_runs WHERE ",
         )
         .where_space()
@@ -551,6 +551,7 @@ pub(crate) async fn read_routing(
                 RunRouting {
                     chat: required_id(row.get_str("chat_id")?)?,
                     acting: required_id(row.get_str("acting_id")?)?,
+                    computer: parse_id(row.get_opt_str("computer_id")?)?,
                     message: required_id(row.get_str("message_id")?)?,
                     subagent_title: row.get_opt_str("subagent_title")?,
                     thread_id: thread_id

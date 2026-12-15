@@ -1968,6 +1968,20 @@ async fn an_expired_previous_step_keeps_its_skip_when_the_next_question_resumes_
     let computer = fixture.local.computer;
     let (_group, target, run) =
         start_handoff_on(&mut fixture, computer, true, Some("expired-action")).await;
+    // The later step is allowed by the stored rule: an unattended handoff no
+    // longer passes on a machine policy alone.
+    command(
+        &mut fixture.local.socket,
+        Id::new(),
+        add_rule(
+            target,
+            neha::record::RuleEffect::Allow,
+            "shell",
+            Some("run-once"),
+            None,
+        ),
+    )
+    .await;
     let expired_event =
         next_event(&mut fixture.events, EventKind::ApprovalRequested, Some(run)).await;
     assert_eq!(

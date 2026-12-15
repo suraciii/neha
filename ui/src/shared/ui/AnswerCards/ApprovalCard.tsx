@@ -191,6 +191,12 @@ export default function ApprovalCard(props: ApprovalCardProps) {
   // The Cross-Computer Pivot guard: a Run that read outside its local machine
   // now asks to act on it. The card says so plainly and takes one answer.
   const pivot = () => props.approval.reason === "cross_computer_pivot";
+  // The reviewer's sentence exists only when Auto review actually raised the
+  // card. An empty value is a boundary card that never reached the reviewer.
+  const reviewReason = () => {
+    const said = props.approval.review_reason;
+    return typeof said === "string" && said.trim() !== "" ? said : null;
+  };
 
   // The question the card asks. It names the Bot and what it wants to do.
   const headline = () => t(headlineOf(props.approval), { name: props.botName, tool: tool() });
@@ -242,7 +248,9 @@ export default function ApprovalCard(props: ApprovalCardProps) {
                     : approval.reason === "review"
                       ? isVaultFillApproval(approval)
                         ? t("chat.approval.reason.vaultFill")
-                        : t("chat.approval.reason.reviewHeading")
+                        : reviewReason() !== null
+                          ? t("chat.approval.reason.reviewHeading")
+                          : t("chat.approval.reason.reviewBoundary")
                       : approval.ambiguous
                         ? t("chat.approval.reason.ambiguous")
                         : t("chat.approval.reason.rule");
@@ -432,7 +440,7 @@ export default function ApprovalCard(props: ApprovalCardProps) {
 
       <p class="approval__reason">{reason()}</p>
 
-      <Show when={props.approval.review_reason}>
+      <Show when={reviewReason()}>
         {(reviewed) => (
           <p class="approval__reason">
             {t("chat.approval.reason.review", { reason: escapeControls(reviewed()) })}

@@ -8,7 +8,11 @@ const vm = require("node:vm");
 
 const { CHANNELS } = require("../src/ipc-channels");
 const { emptyModel, withLocal, withRemoteAccess } = require("../src/selection");
-const { loadMain: loadMainHarness } = require("./support/main-harness");
+const { fakePid, loadMain: loadMainHarness } = require("./support/main-harness");
+
+// Synthetic Space pids used by the fake children below. The harness keeps a
+// kill aimed at these numbers from reaching a real process on the runner.
+for (const pid of [1, 2]) fakePid(pid);
 
 function loadMain(t, options) {
   const main = loadMainHarness(t, options);

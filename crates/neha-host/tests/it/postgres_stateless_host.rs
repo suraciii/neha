@@ -1955,22 +1955,26 @@ async fn cluster_member_provision_pending_survives_a_lease_release_race() {
     // deadline so a real regression still fails the test.
     let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
     let retried = loop {
-        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-        let attempt = tokio::time::timeout(
-            remaining,
-            host.root_post(
-                "/api/host/space-invitations/accept",
-                Some(&member_cookie),
-                json!({"token": invitation_token, "display_name": "Chosen"}),
-            ),
-        )
+        // The deadline bounds the whole attempt: a response whose status
+        // arrives in time but whose body stalls must not outlive the retry
+        // bound either.
+        let (status, body) = tokio::time::timeout_at(deadline, async {
+            let response = host
+                .root_post(
+                    "/api/host/space-invitations/accept",
+                    Some(&member_cookie),
+                    json!({"token": invitation_token, "display_name": "Chosen"}),
+                )
+                .await;
+            let status = response.status();
+            let body = response.text().await.unwrap_or_default();
+            (status, body)
+        })
         .await
         .expect("the accept retry answers within the retry bound");
-        if attempt.status() == HttpStatus::OK {
-            break attempt;
+        if status == HttpStatus::OK {
+            break (status, body);
         }
-        let status = attempt.status();
-        let body = attempt.text().await.unwrap_or_default();
         let code = serde_json::from_str::<Value>(&body)
             .ok()
             .and_then(|body| body["code"].as_str().map(str::to_owned));
@@ -1988,7 +1992,7 @@ async fn cluster_member_provision_pending_survives_a_lease_release_race() {
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
     };
-    assert_eq!(retried.status(), HttpStatus::OK, "{retried:?}");
+    assert_eq!(retried.0, HttpStatus::OK, "{retried:?}");
     let me = owner
         .client
         .get(format!("{}/api/me", owner.base))

@@ -178,6 +178,45 @@ function isSpaceMainFrameSender(event) {
   return ctx.keyOf(event.sender) !== null && isMainFrameSender(event);
 }
 
+/**
+ * Whether the event's own frame is alive and still shows the origin belonging
+ * to `key`.
+ *
+ * The frame is read from the event rather than from any cached page URL: a
+ * page that navigated while a native dialog was open is no longer the page
+ * that asked for it.
+ */
+function senderFrameBelongsToSpace(event, key) {
+  const frame = event.senderFrame;
+  if (!frame) return false;
+  if (typeof frame.isDestroyed === "function" && frame.isDestroyed()) return false;
+  if (typeof frame.url !== "string" || frame.url === "") return false;
+  const origin = ctx.spaceOriginFor(key);
+  if (typeof origin !== "string" || origin === "") return false;
+  return selection.originKey(frame.url) === origin;
+}
+
+/**
+ * Whether a Space page may open the native folder picker now: its own main
+ * frame is on the Space's origin, the window shows that Space, and this
+ * machine can pick a folder for it at all.
+ */
+function mayOpenFolderPickerNow(event, key) {
+  if (!isSpaceMainFrameSender(event)) return false;
+  const frame = event.senderFrame;
+  if (!frame || (typeof frame.isDestroyed === "function" && frame.isDestroyed())) return false;
+  if (ctx.activeKey !== key || ctx.rootActive) return false;
+  if (!senderFrameBelongsToSpace(event, key)) return false;
+  return mayPickLocalFolder(key);
+}
+
+/** Whether the event comes from the Local Space page's own live main frame. */
+function isLocalSpacePageSender(event) {
+  if (ctx.keyOf(event.sender) !== selection.LOCAL_KEY) return false;
+  if (!isSpaceMainFrameSender(event)) return false;
+  return senderFrameBelongsToSpace(event, selection.LOCAL_KEY);
+}
+
 /** The one check every preference handler applies before reading or writing. */
 function isPreferenceSender(event) {
   return isTrustedUiSender(event) || isSpaceMainFrameSender(event);
@@ -240,7 +279,7 @@ function registerIpc() {
     if (!ctx.isTrustedPage(event.sender)) return { ok: false };
     try {
       // This machine is the Local Space's execution environment: opening the
-      // Space always starts its fenced Local Computer.
+      // Space always starts its Local Computer.
       await ctx.openLocalSpace();
       return { ok: true };
     } catch (error) {
@@ -527,34 +566,42 @@ function registerIpc() {
   // A Space page's native folder picker. Only the Local Space and a Space
   // paired to this machine open the dialog; every other page gets `null`
   // without one appearing. The page never names a starting folder.
+  let folderPickerOpen = false;
   ipcMain.handle(CHANNELS.pickLocalFolder, async (event) => {
     const key = ctx.keyOf(event.sender);
-    if (key === null || !mayPickLocalFolder(key)) return null;
+    if (key === null || !mayOpenFolderPickerNow(event, key)) return null;
+    // One native dialog at a time: a second request while the first is open
+    // answers null instead of stacking dialogs over the same window.
+    if (folderPickerOpen) return null;
+    folderPickerOpen = true;
     try {
       const options = { properties: ["openDirectory"] };
       const result = ctx.mainWindow
         ? await dialog.showOpenDialog(ctx.mainWindow, options)
         : await dialog.showOpenDialog(options);
       if (result.canceled) return null;
-      // The Space may be removed or unpaired while the native dialog is open.
-      // Return a path only when the same sender still holds its authorization.
-      if (ctx.keyOf(event.sender) !== key || !mayPickLocalFolder(key)) return null;
+      // The window may switch Spaces, the page may navigate to another origin,
+      // and the Native dialog itself takes time: return a path only when the
+      // same sender still holds its authorization.
+      if (!mayOpenFolderPickerNow(event, key)) return null;
       return result.filePaths?.[0] ?? null;
     } catch (error) {
       ctx.log("the folder picker could not open:", error?.message || String(error));
       return null;
+    } finally {
+      folderPickerOpen = false;
     }
   });
 
   // The Local Space's first-run onboarding state belongs to this desktop
   // profile and that page alone. No other Space or trusted page learns it.
   ipcMain.handle(CHANNELS.localOnboardingPending, (event) => {
-    if (ctx.keyOf(event.sender) !== selection.LOCAL_KEY) return false;
+    if (!isLocalSpacePageSender(event)) return false;
     return localOnboardingPending();
   });
 
   ipcMain.handle(CHANNELS.localOnboardingComplete, (event) => {
-    if (ctx.keyOf(event.sender) !== selection.LOCAL_KEY) return { ok: false };
+    if (!isLocalSpacePageSender(event)) return { ok: false };
     try {
       completeLocalOnboarding();
       return { ok: true };

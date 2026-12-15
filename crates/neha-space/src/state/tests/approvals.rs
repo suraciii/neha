@@ -1247,6 +1247,186 @@ fn a_shared_group_answer_keeps_its_consent_inside_the_run() {
 }
 
 #[test]
+fn a_lasting_first_use_replay_sets_allow_and_a_later_ask_first_forgets_it() {
+    let (mut state, owner, bot, chat) = bot_state(1);
+    let computer = state.bots[&bot].computer;
+    state
+        .computers
+        .get_mut(&computer)
+        .expect("the Bot's Computer")
+        .kind = "local".to_owned();
+    let run = Id::new();
+    let mut seq = start_run(&mut state, bot, owner, chat, run, 10);
+    let approval = Id::new();
+    let mut asked = approval_requested(chat, bot, computer, owner, run, approval);
+    asked["reason"] = serde_json::json!("first_use_local");
+    asked["tool"] = serde_json::json!("shell");
+    asked["lasting_scope"] = serde_json::json!({"local_computer": {"computer": computer}});
+    asked["lasting_scope_display"] = serde_json::json!({"local_computer": {"computer": computer}});
+    state
+        .apply(&acted_event(
+            EventKind::ApprovalRequested,
+            Author::Bot(bot),
+            owner,
+            asked,
+            seq,
+        ))
+        .unwrap();
+    seq += 1;
+    let mut decided = approval_decided(run, approval, true, owner);
+    decided["lasting"] = serde_json::json!(true);
+    state
+        .apply(&acted_event(
+            EventKind::ApprovalDecided,
+            Author::User(owner),
+            owner,
+            decided,
+            seq,
+        ))
+        .unwrap();
+    seq += 1;
+
+    // An old record carries the owner's "all my Bots" answer as the consent
+    // set alone: replay still reads the machine as Allow.
+    let view = state.computers.get(&computer).expect("the Computer");
+    assert_eq!(
+        view.execution_policy,
+        Some(neha::record::LocalExecutionPolicy::Allow)
+    );
+    assert!(state.owner_computer_allowed.contains(&(owner, computer)));
+    assert!(
+        state.first_use_allowed.contains(&(bot, owner, computer)),
+        "the owner's private Chat keeps the per-Bot first use"
+    );
+
+    // A later explicit "Ask once" wins on replay and asks the next action:
+    // both the all-my-Bots consent and the retired first use are gone.
+    state
+        .apply(&event(
+            EventKind::LocalExecutionPolicySet,
+            Author::User(owner),
+            serde_json::json!({"computer": computer, "policy": "ask_first"}),
+            seq,
+        ))
+        .unwrap();
+    let view = state.computers.get(&computer).expect("the Computer");
+    assert_eq!(
+        view.execution_policy,
+        Some(neha::record::LocalExecutionPolicy::AskFirst)
+    );
+    assert!(state.owner_computer_allowed.is_empty());
+    assert!(state.first_use_allowed.is_empty());
+}
+
+#[test]
+fn a_local_computers_approval_is_answered_by_its_owner() {
+    let (mut state, owner, bot, _chat) = bot_state(1);
+    let computer = state.bots[&bot].computer;
+    state
+        .computers
+        .get_mut(&computer)
+        .expect("the Bot's Computer")
+        .kind = "local".to_owned();
+    a_user(&mut state, owner, 18);
+    let member = Id::new();
+    a_user(&mut state, member, 19);
+    let group = Id::new();
+    state
+        .apply(&event(
+            EventKind::GroupCreated,
+            Author::User(owner),
+            serde_json::json!({"group": group, "owner": owner, "name": "Team"}),
+            20,
+        ))
+        .unwrap();
+    for (member_ref, seq) in [
+        (serde_json::json!({"kind": "bot", "id": bot}), 21),
+        (serde_json::json!({"kind": "user", "id": member}), 22),
+    ] {
+        state
+            .apply(&event(
+                EventKind::GroupMemberAdded,
+                Author::User(owner),
+                serde_json::json!({
+                    "group": group,
+                    "member": member_ref,
+                    "added_by": owner,
+                }),
+                seq,
+            ))
+            .unwrap();
+    }
+    let run = Id::new();
+    let mut seq = start_run(&mut state, bot, member, group, run, 23);
+    let approval = Id::new();
+    let mut asked = approval_requested(group, bot, computer, member, run, approval);
+    asked["reason"] = serde_json::json!("first_use_local");
+    asked["tool"] = serde_json::json!("shell");
+    asked["cwd"] = serde_json::json!("/home/ada/private");
+    state
+        .apply(&acted_event(
+            EventKind::ApprovalRequested,
+            Author::Bot(bot),
+            member,
+            asked,
+            seq,
+        ))
+        .unwrap();
+    seq += 1;
+
+    let view = state.approval(approval).expect("the card").clone();
+    assert_eq!(
+        state.approval_refusal(&view, member),
+        Some(crate::state::ApprovalRefusal::NotComputerOwner),
+        "the acting User is not the machine owner"
+    );
+    assert_eq!(
+        state.approval_refusal(&view, owner),
+        None,
+        "the machine owner may answer the Group card"
+    );
+    let member_view = state
+        .approval_audience(&view, member)
+        .expect("the actor reads the card");
+    assert!(!member_view.can_answer);
+    assert_eq!(
+        member_view.cwd, None,
+        "a non-owner never sees the host directory"
+    );
+    let owner_view = state
+        .approval_audience(&view, owner)
+        .expect("the owner reads the card");
+    assert!(owner_view.can_answer);
+    assert_eq!(owner_view.cwd.as_deref(), Some("/home/ada/private"));
+
+    // The acting User's answer is refused even though they wrote the Message,
+    // and the owner's one-time answer runs the action without a lasting rule.
+    let refused = state
+        .apply(&acted_event(
+            EventKind::ApprovalDecided,
+            Author::User(member),
+            member,
+            approval_decided(run, approval, true, member),
+            seq,
+        ))
+        .unwrap_err();
+    assert!(refused.contains("answered by its acting User"), "{refused}");
+    seq += 1;
+    state
+        .apply(&acted_event(
+            EventKind::ApprovalDecided,
+            Author::User(owner),
+            owner,
+            approval_decided(run, approval, true, owner),
+            seq,
+        ))
+        .unwrap();
+    assert!(state.local_run_allowed(run));
+    assert!(state.first_use_allowed.is_empty());
+    assert!(state.owner_computer_allowed.is_empty());
+}
+
+#[test]
 fn an_old_denied_record_replays_to_its_failed_end() {
     let (mut state, owner, bot, chat) = bot_state(1);
     let computer = state.bots[&bot].computer;

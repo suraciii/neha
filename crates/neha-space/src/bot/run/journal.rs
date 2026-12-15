@@ -2168,7 +2168,19 @@ impl Recorder for RunRecorder<'_> {
         // it, and Minimal prompts keeps its own reviewer path; Standard leaves
         // the card to the User.
         let mut review_reason = None;
-        if let ApprovalPlan::Wait(card) = &plan
+        // Another User's Local action is answered by the machine's owner and
+        // never handed to a reviewer Model, even if a card claimed otherwise.
+        let local_owner_only = matches!(
+            &plan,
+            ApprovalPlan::Wait(card)
+                if self.log.state().read().is_ok_and(|state| {
+                    state.computers.get(&card.computer).is_some_and(|view| {
+                        view.kind == "local" && view.owner != self.log.acting
+                    })
+                })
+        );
+        if !local_owner_only
+            && let ApprovalPlan::Wait(card) = &plan
             && card.auto_review
         {
             let mode = self
@@ -2239,18 +2251,31 @@ impl Recorder for RunRecorder<'_> {
                                 && state.effective_local_execution_policy(view)
                                     == neha::record::LocalExecutionPolicy::Disabled
                         });
+                        // Another User's Local Computer action is the owner's
+                        // answer alone: a reviewer Model never allows it.
+                        let local_owner_holds = !computer.is_some_and(|view| {
+                            view.kind == "local" && view.owner != self.log.acting
+                        });
                         let mode_holds = mode == Some(state.approval_mode(self.log.acting));
-                        let ask_rule_holds = !explicit_ask_rule(
-                            &state.rules_of(self.log.bot),
-                            self.log.acting,
-                            &call.tool,
-                        );
+                        let ask_rule_holds = state
+                            .runs
+                            .get(&self.log.run)
+                            .zip(state.bots.get(&self.log.bot))
+                            .is_some_and(|(run, bot)| {
+                                !approval::explicit_ask_rule_matches(
+                                    &state, &self.log, run, bot, call,
+                                )
+                            });
                         let minimal_holds = mode != Some(neha::record::ApprovalMode::NeverAsk)
                             || state
                                 .runs
                                 .get(&self.log.run)
                                 .is_some_and(|run| approval::minimal_prompts_may_skip(&state, run));
-                        policy_holds && mode_holds && ask_rule_holds && minimal_holds
+                        policy_holds
+                            && local_owner_holds
+                            && mode_holds
+                            && ask_rule_holds
+                            && minimal_holds
                     });
                     if still_allowed {
                         return Ok(neha_loop::Authorization::Allow(card.dispatched.clone()));
@@ -2404,6 +2429,21 @@ impl Recorder for RunRecorder<'_> {
         if !space_management
             && approval.server.is_none()
             && let Some(computer) = state.computers.get(&approval.computer)
+            && computer.kind == "local"
+            && state.effective_local_execution_policy(computer)
+                == neha::record::LocalExecutionPolicy::Disabled
+        {
+            return Ok(neha_loop::Authorization::Refuse(format!(
+                "execution on {} is paused, so nothing runs there now",
+                computer.name
+            )));
+        }
+        // A paused source Local Computer cannot read either, so a copy
+        // approved before the pause must not leave it.
+        if !space_management
+            && approval.server.is_none()
+            && let Some(source) = approval.transfer_from
+            && let Some(computer) = state.computers.get(&source)
             && computer.kind == "local"
             && state.effective_local_execution_policy(computer)
                 == neha::record::LocalExecutionPolicy::Disabled
@@ -4783,20 +4823,6 @@ pub(crate) fn subagent_id(parent: Id, step: u32, call: &str) -> Id {
             call.as_bytes(),
         ],
     )
-}
-
-/// Whether a stored explicit Ask rule covers one call of this tool.
-///
-/// A managed start is a shell command under the planner's fence, so the rule
-/// a User adds for `shell` also covers `process_start`.
-fn explicit_ask_rule(rules: &[&RuleView], user: Id, tool: &str) -> bool {
-    let tool = neha_loop::tools::approval_tool(tool);
-    rules.iter().any(|rule| {
-        rule.user == user
-            && rule.server.is_none()
-            && rule.tool == tool
-            && rule.effect == RuleEffect::Ask
-    })
 }
 
 #[cfg(test)]

@@ -49,9 +49,6 @@ pub(super) struct SessionState {
 pub(super) enum SessionInput {
     /// A pipe session's standard input.
     Pipe(tokio::process::ChildStdin),
-    /// A Windows sandbox's standard-input pipe.
-    #[cfg(windows)]
-    WindowsPipe(tokio::fs::File),
     /// A terminal session's master.
     #[cfg(unix)]
     Terminal(Arc<tokio::io::unix::AsyncFd<std::os::fd::OwnedFd>>),
@@ -958,10 +955,6 @@ impl Session {
             SessionInput::Pipe(stdin) => {
                 stdin.write_all(text.as_bytes()).await.map(|()| text.len())
             }
-            #[cfg(windows)]
-            SessionInput::WindowsPipe(file) => {
-                file.write_all(text.as_bytes()).await.map(|()| text.len())
-            }
             #[cfg(unix)]
             SessionInput::Terminal(terminal) => write_terminal(terminal, text.as_bytes()).await,
         };
@@ -1419,8 +1412,6 @@ pub(super) async fn finish(
                     child.wait().await
                 }
             }
-            #[cfg(windows)]
-            crate::local::shell::SessionWait::Boxed(wait) => wait.await,
         }
     };
     tokio::pin!(waiting);

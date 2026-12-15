@@ -377,14 +377,14 @@ impl LocalRuntime {
         let workspace = workspace.as_ref();
         #[cfg(windows)]
         let workspace =
-            windows_fs::create_verified_directory(workspace).map_err(RuntimeError::Io)?;
+            windows_fs::create_workspace_directory(workspace).map_err(RuntimeError::Io)?;
         #[cfg(not(windows))]
         let workspace = workspace.to_path_buf();
         #[cfg(not(windows))]
         std::fs::create_dir_all(&workspace)?;
         #[cfg(windows)]
         {
-            windows_fs::open_directory_for_write(&workspace).map_err(RuntimeError::Io)
+            windows_fs::open_workspace_for_write(&workspace).map_err(RuntimeError::Io)
         }
         #[cfg(not(windows))]
         {
@@ -751,6 +751,8 @@ impl LocalRuntime {
     /// reaches it, so a host working directory would name nothing there.
     pub fn with_working_dir(mut self, directory: &str) -> Result<Self, RuntimeError> {
         let path = std::fs::canonicalize(directory.trim()).map_err(RuntimeError::Io)?;
+        #[cfg(windows)]
+        let path = windows_fs::normalize_dos_path(&path);
         let metadata = std::fs::metadata(&path).map_err(RuntimeError::Io)?;
         if !metadata.is_dir() {
             return Err(RuntimeError::Access(format!(

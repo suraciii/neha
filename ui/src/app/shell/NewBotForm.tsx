@@ -81,8 +81,12 @@ export default function NewBotForm(props: {
     return { ...base, colour: botColour(trimmedName()) };
   };
   // A new Bot's Home may be any Computer its owner operates: Local or SSH.
+  // The Space's default Computer is already the empty choice above them, so
+  // it is not listed a second time.
   const machines = () =>
-    props.computers.filter((known) => computerIsOwnMachine(known) && isCurrentComputer(known));
+    props.computers.filter(
+      (known) => !known.space && computerIsOwnMachine(known) && isCurrentComputer(known),
+    );
   const unavailable = () =>
     computer() !== "" && !machines().some((known) => known.id === computer() && known.online);
   // The Computer a select choice names: the Space's own default Computer for

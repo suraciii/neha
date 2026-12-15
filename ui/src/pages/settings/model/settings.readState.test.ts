@@ -294,6 +294,7 @@ function harness(
       peopleEvents: () => 0,
       providerEvents: () => 0,
       computerEvents,
+      ruleEvents: () => 0,
       loadMutes: vi.fn(async () => {}),
       readInFlightMode: vi.fn(async () => {}),
       writeInFlightMode: vi.fn(async () => {}),

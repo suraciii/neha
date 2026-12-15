@@ -68,9 +68,25 @@ pub(super) struct ApprovalCard {
 /// human member is the acting User. A shared container, another User's Run,
 /// and an unattended Run keep their cards.
 pub(super) fn minimal_prompts_may_skip(state: &State, run: &crate::state::RunView) -> bool {
+    // A Local Computer belongs to its owner. Another User's Run there never
+    // takes the low-friction shortcut, whatever conversation it runs in.
+    if let Some(bot) = state.bots.get(&run.bot) {
+        let home = crate::bot::computer_access::home_computer(run, bot);
+        if state
+            .computers
+            .get(&home)
+            .is_some_and(|computer| computer.kind == "local" && computer.owner != run.acting)
+        {
+            return false;
+        }
+    }
     state.attended_for_management(run)
         && crate::state::StateAccess::is_solo_owner_container(state, run.chat, run.acting)
 }
+
+/// Why a Local action another User cannot have answered is refused outright.
+const LOCAL_OWNER_ONLY_REFUSAL: &str = "This Bot runs on its owner's Local Computer; only the \
+     machine's owner can approve Local actions here. Move the Bot to a Hosted Computer to share it.";
 
 /// What one ordinary Computer action's approval check decided.
 pub(super) enum ApprovalPlan {
@@ -349,6 +365,17 @@ fn plan_approval_bound_with_taint(
         computer_view.ssh = Some(config.clone());
         computer_view.workspace = workspace.to_owned();
     }
+    // A Local Computer's actions are answered by its owner. When the Run acts
+    // for another User, a private Chat the owner cannot reach or a shared
+    // Group/Board the owner cannot write in would leave a card nobody may
+    // answer; refuse it outright and say what to change instead.
+    if computer_view.kind == "local"
+        && run.acting != computer_view.owner
+        && call.tool != neha_loop::tools::PROCESS_STOP
+        && !state.local_computer_owner_can_answer(run.chat, run.acting, bot.id, computer_view.owner)
+    {
+        return Ok(ApprovalPlan::Refuse(LOCAL_OWNER_ONLY_REFUSAL.to_owned()));
+    }
     // A Local Computer that is offline answers before a card: an answer could
     // not run, and the Model must say so instead of asking the User to approve
     // a command the machine will never see. Home and granted Local share this
@@ -454,6 +481,17 @@ fn plan_approval_bound_with_taint(
     let first_use = local
         && !state.first_use_allowed(bot.id, log.acting, computer)
         && !state.local_run_allowed(log.run);
+    // Stopping a session is cleanup, not new execution. A paused Local
+    // Computer and a shared non-owner Bot still need to end background work
+    // the machine already started; the daemon only stops a session whose
+    // Space-derived owner key matches the Run's, so no approval is needed.
+    if local && call.tool == neha_loop::tools::PROCESS_STOP {
+        return Ok(ApprovalPlan::Allow(Dispatched {
+            script: None,
+            mcp: None,
+            computer: (computer != home).then_some(computer),
+        }));
+    }
     // A paused Local Computer refuses every new action before any policy,
     // stored rule, or same-Run consent can allow it: this is the owner's
     // kill switch, so it runs before every early Allow below.
@@ -540,6 +578,43 @@ fn plan_approval_bound_with_taint(
                     .get("signal")
                     .and_then(Value::as_str)
                     .is_some_and(|signal| !signal.is_empty()));
+        let process_card =
+            |reason: ApprovalReason, lasting: Option<ApprovalScope>, auto_review: bool| {
+                let lasting_scope_display = lasting.as_ref().map(display_scope);
+                ApprovalPlan::Wait(Box::new(ApprovalCard {
+                    bot: bot.id,
+                    computer,
+                    path_style: style,
+                    chat: run.chat,
+                    reason,
+                    ambiguous: false,
+                    rule: None,
+                    lasting_scope: lasting,
+                    lasting_scope_display,
+                    grant_folder: None,
+                    read_grant_folder: None,
+                    transfer_from: None,
+                    cwd: None,
+                    ssh_settings: None,
+                    transfer_from_settings: None,
+                    auto_review,
+                    dispatched: Dispatched {
+                        script: None,
+                        mcp: None,
+                        computer: (computer != home).then_some(computer),
+                    },
+                }))
+            };
+        // Another User's Local action waits for the machine's owner every
+        // time: the consent sets belong to the owner's own conversations, and
+        // no lifecycle call except the cleanup stop above is an exception.
+        if local && run.acting != computer_view.owner {
+            return Ok(if first_use {
+                process_card(ApprovalReason::FirstUseLocal, None, false)
+            } else {
+                process_card(ApprovalReason::Review, None, false)
+            });
+        }
         // A write into a background process another Run started reaches the
         // same Local Computer without any first use of this Run's own. A
         // Group's first-use answer is deliberately Run-scoped, so the later
@@ -547,29 +622,7 @@ fn plan_approval_bound_with_taint(
         // typed into the machine. The human's own decision outranks the
         // reviewer model's.
         if writes && cross_run_background && first_use {
-            return Ok(ApprovalPlan::Wait(Box::new(ApprovalCard {
-                bot: bot.id,
-                computer,
-                path_style: style,
-                chat: run.chat,
-                reason: neha::record::ApprovalReason::FirstUseLocal,
-                ambiguous: false,
-                rule: None,
-                lasting_scope: None,
-                lasting_scope_display: None,
-                grant_folder: None,
-                read_grant_folder: None,
-                transfer_from: None,
-                cwd: None,
-                ssh_settings: None,
-                transfer_from_settings: None,
-                auto_review: false,
-                dispatched: Dispatched {
-                    script: None,
-                    mcp: None,
-                    computer: (computer != home).then_some(computer),
-                },
-            })));
+            return Ok(process_card(ApprovalReason::FirstUseLocal, None, false));
         }
         // A process wake reads a terminal snapshot or output a program wrote,
         // and that text is exactly how a prompt injection reaches a Model. A
@@ -579,62 +632,66 @@ fn plan_approval_bound_with_taint(
         if call.tool == neha_loop::tools::PROCESS_WRITE
             && run.origin == neha::record::RunOrigin::ProcessEvent
         {
-            return Ok(ApprovalPlan::Wait(Box::new(ApprovalCard {
-                bot: bot.id,
-                computer,
-                path_style: style,
-                chat: run.chat,
-                reason: neha::record::ApprovalReason::Review,
-                ambiguous: false,
-                rule: None,
-                lasting_scope: None,
-                lasting_scope_display: None,
-                grant_folder: None,
-                read_grant_folder: None,
-                transfer_from: None,
-                cwd: None,
-                ssh_settings: None,
-                transfer_from_settings: None,
-                // A process wake writes on the strength of text a program
-                // printed, which is exactly a prompt-injection path: the
-                // human answers this one, never a reviewer Model.
-                auto_review: false,
-                dispatched: Dispatched {
-                    script: None,
-                    mcp: None,
-                    computer: (computer != home).then_some(computer),
-                },
-            })));
+            // A process wake writes on the strength of text a program printed,
+            // which is exactly a prompt-injection path: the human answers this
+            // one, never a reviewer Model.
+            return Ok(process_card(ApprovalReason::Review, None, false));
         }
-        // Words a Run read outside this machine must not be typed into a
-        // terminal on it: the write asks once, and no lasting answer covers it.
-        if local && writes && tainted {
-            return Ok(ApprovalPlan::Wait(Box::new(ApprovalCard {
-                bot: bot.id,
-                computer,
-                path_style: style,
-                chat: run.chat,
-                reason: neha::record::ApprovalReason::Review,
-                ambiguous: false,
-                rule: None,
-                lasting_scope: None,
-                lasting_scope_display: None,
-                grant_folder: None,
-                read_grant_folder: None,
-                transfer_from: None,
-                cwd: None,
-                ssh_settings: None,
-                transfer_from_settings: None,
-                // Words this Run read outside the machine are a
-                // prompt-injection path, so a reviewer Model may judge the
-                // write but never waive the card.
-                auto_review: true,
-                dispatched: Dispatched {
-                    script: None,
-                    mcp: None,
-                    computer: (computer != home).then_some(computer),
-                },
-            })));
+        // A background write on a Local Computer keeps every gate its process
+        // start had: another User's one-time confirmation, the owner's
+        // per-machine policy, a shared container, and an unattended Run.
+        if local && writes {
+            let policy = state.effective_local_execution_policy(&computer_view);
+            let solo =
+                crate::state::StateAccess::is_solo_owner_container(state, run.chat, run.acting);
+            let attended = state.attended_for_management(&run);
+            if first_use && (!solo || !attended || policy == LocalExecutionPolicy::AskFirst) {
+                return Ok(process_card(
+                    ApprovalReason::FirstUseLocal,
+                    attended.then_some(ApprovalScope::LocalComputer { computer }),
+                    false,
+                ));
+            }
+            // Words a Run read outside this machine must not be typed into a
+            // terminal on it: the write asks once, and no lasting answer
+            // covers it. A reviewer Model may judge the write but never waive
+            // the card.
+            if tainted {
+                return Ok(process_card(ApprovalReason::Review, None, true));
+            }
+            if !solo {
+                return Ok(process_card(ApprovalReason::Review, None, true));
+            }
+            if !attended {
+                return Ok(if run.origin != neha::record::RunOrigin::User {
+                    process_card(ApprovalReason::Review, None, true)
+                } else {
+                    process_card(ApprovalReason::Rule, None, true)
+                });
+            }
+            match policy {
+                LocalExecutionPolicy::Allow | LocalExecutionPolicy::AskFirst => {
+                    return Ok(ApprovalPlan::Allow(Dispatched {
+                        script: None,
+                        mcp: None,
+                        computer: (computer != home).then_some(computer),
+                    }));
+                }
+                LocalExecutionPolicy::AskEvery => {
+                    let never_ask = state.approval_mode(log.acting)
+                        == neha::record::ApprovalMode::NeverAsk
+                        && minimal_prompts_may_skip(state, &run);
+                    if never_ask {
+                        return Ok(ApprovalPlan::Allow(Dispatched {
+                            script: None,
+                            mcp: None,
+                            computer: (computer != home).then_some(computer),
+                        }));
+                    }
+                    return Ok(process_card(ApprovalReason::Rule, None, true));
+                }
+                LocalExecutionPolicy::Disabled => unreachable!("refused above"),
+            }
         }
         let cross_boundary = writes
             && crate::bot::computer_access::requires_cross_boundary_card(
@@ -645,32 +702,14 @@ fn plan_approval_bound_with_taint(
                 tainted,
             );
         if cross_boundary {
-            return Ok(ApprovalPlan::Wait(Box::new(ApprovalCard {
-                bot: bot.id,
-                computer,
-                path_style: style,
-                chat: run.chat,
-                reason: neha::record::ApprovalReason::CrossComputerPivot,
-                ambiguous: false,
-                rule: None,
-                lasting_scope: None,
-                lasting_scope_display: None,
-                grant_folder: None,
-                read_grant_folder: None,
-                // A managed session's card names no source, no directory, and no
-                // SSH settings: the session holds the environment its start
-                // already approved, and these tools never run on an SSH host.
-                transfer_from: None,
-                cwd: None,
-                ssh_settings: None,
-                transfer_from_settings: None,
-                auto_review: false,
-                dispatched: Dispatched {
-                    script: None,
-                    mcp: None,
-                    computer: (computer != home).then_some(computer),
-                },
-            })));
+            // A managed session's card names no source, no directory, and no
+            // SSH settings: the session holds the environment its start
+            // already approved, and these tools never run on an SSH host.
+            return Ok(process_card(
+                ApprovalReason::CrossComputerPivot,
+                None,
+                false,
+            ));
         }
         return Ok(ApprovalPlan::Allow(Dispatched {
             script: None,
@@ -973,17 +1012,56 @@ fn plan_approval_bound_with_taint(
             // existing one-time pivot card.
             return Ok(local_card(ApprovalReason::CrossComputerPivot, None, false));
         }
+        // Another User's Local action waits for the machine's owner every
+        // time: the consent sets belong to the owner's own conversations, and
+        // another User's answer never lets it run or makes it reviewable.
+        if run.acting != computer_view.owner {
+            if first_use {
+                return Ok(local_card(ApprovalReason::FirstUseLocal, None, false));
+            }
+            return Ok(local_card(ApprovalReason::Review, None, false));
+        }
         // A read changes nothing: it follows the stored rules and the
         // machine's first-use question, never a mutation boundary.
         if !changes_machine {
-            let first_use_read = first_use
-                && (run.acting != computer_view.owner || policy == LocalExecutionPolicy::AskFirst);
+            let first_use_read = first_use && policy == LocalExecutionPolicy::AskFirst;
             if first_use_read {
-                let lasting = (run.acting == computer_view.owner)
-                    .then_some(ApprovalScope::LocalComputer { computer });
-                return Ok(local_card(ApprovalReason::FirstUseLocal, lasting, false));
+                return Ok(local_card(
+                    ApprovalReason::FirstUseLocal,
+                    Some(ApprovalScope::LocalComputer { computer }),
+                    false,
+                ));
             }
             return Ok(ApprovalPlan::Allow(local_dispatched()));
+        }
+        // A first use the owner must answer is a hard human boundary: external
+        // taint can only tighten an approval, never turn this card into an
+        // auto-reviewed one.
+        let first_use_card =
+            first_use && (!solo || !attended || policy == LocalExecutionPolicy::AskFirst);
+        if first_use_card {
+            return Ok(local_card(
+                ApprovalReason::FirstUseLocal,
+                Some(ApprovalScope::LocalComputer { computer }),
+                false,
+            ));
+        }
+        // A script's first run is a hard human boundary too. Only the cautious
+        // AskEvery policy in the owner's watched, solo conversation reaches
+        // it; a shared or unattended Run keeps its own boundary card below.
+        if script_first
+            && !explicit_ask
+            && attended
+            && solo
+            && policy == LocalExecutionPolicy::AskEvery
+            && rule_decision.is_none()
+            && !never_ask
+        {
+            return Ok(local_card(
+                ApprovalReason::FirstScriptRun,
+                lasting_scope_at(judged, judged_cwd, style),
+                false,
+            ));
         }
         // (e) A Run that read external content may keep reading, but it may
         // not change the machine on the strength of the Allow policy. A
@@ -991,15 +1069,10 @@ fn plan_approval_bound_with_taint(
         if tainted && tainted_mutation {
             return Ok(local_card(ApprovalReason::Review, None, true));
         }
-        // (c) A shared container and a non-owner never inherit the owner's
-        // Allow shortcut: an execution or write there needs the first-use
-        // answer or a one-time confirmation, and never makes a lasting rule.
-        if run.acting != computer_view.owner || !solo {
-            if first_use {
-                let lasting = (run.acting == computer_view.owner)
-                    .then_some(ApprovalScope::LocalComputer { computer });
-                return Ok(local_card(ApprovalReason::FirstUseLocal, lasting, false));
-            }
+        // (c) A shared container never inherits the owner's Allow shortcut:
+        // an execution or write there needs the first-use answer or a
+        // one-time confirmation, and never makes a lasting rule.
+        if !solo {
             return Ok(local_card(ApprovalReason::Review, None, true));
         }
         // (d) An unattended Run never takes the machine's Allow policy or a
@@ -1007,16 +1080,6 @@ fn plan_approval_bound_with_taint(
         // solo conversation. Its stored Allow rules still decide; otherwise
         // the mutation asks, and a configured reviewer may judge it.
         if !attended {
-            // A Run nobody is watching never takes the Allow policy, and a
-            // rule or review card it raises carries no lasting range, so a
-            // wake cannot mint trust for the next one. The first-use card is
-            // different: it asks whether this Bot may run on the machine at
-            // all, and the owner's own answer records that consent.
-            if first_use {
-                let lasting = (run.acting == computer_view.owner)
-                    .then_some(ApprovalScope::LocalComputer { computer });
-                return Ok(local_card(ApprovalReason::FirstUseLocal, lasting, false));
-            }
             // A read-only pipeline is not a mutation: a Watcher's fixed `cat`
             // check keeps running without a card.
             if !tainted_mutation {
@@ -1030,14 +1093,10 @@ fn plan_approval_bound_with_taint(
             if run.origin != neha::record::RunOrigin::User {
                 return Ok(local_card(ApprovalReason::Review, None, true));
             }
-            // A handoff the owner already admitted with Ask first runs under
-            // that answer; the Allow policy itself never passes silently here,
-            // and a stored Allow rule still decides first.
+            // A handoff needs its stored rule: neither machine policy passes
+            // silently here.
             return match rule_decision {
                 Some(Decision::Allow) => Ok(ApprovalPlan::Allow(local_dispatched())),
-                _ if policy == LocalExecutionPolicy::AskFirst => {
-                    Ok(ApprovalPlan::Allow(local_dispatched()))
-                }
                 _ => Ok(local_card(ApprovalReason::Rule, None, true)),
             };
         }
@@ -1046,13 +1105,8 @@ fn plan_approval_bound_with_taint(
         return match policy {
             LocalExecutionPolicy::Allow => Ok(ApprovalPlan::Allow(local_dispatched())),
             LocalExecutionPolicy::AskFirst => {
-                if first_use {
-                    return Ok(local_card(
-                        ApprovalReason::FirstUseLocal,
-                        Some(ApprovalScope::LocalComputer { computer }),
-                        false,
-                    ));
-                }
+                // The first-use card was raised above; a later mutation runs
+                // under the owner's consent.
                 Ok(ApprovalPlan::Allow(local_dispatched()))
             }
             LocalExecutionPolicy::AskEvery => {
@@ -1069,16 +1123,9 @@ fn plan_approval_bound_with_taint(
                         if never_ask {
                             return Ok(ApprovalPlan::Allow(local_dispatched()));
                         }
-                        // A first script run keeps its own derived scope; an
-                        // ordinary mutation offers the command or path scope a
-                        // later stored Allow rule would cover.
-                        if script_first && !explicit_ask {
-                            return Ok(local_card(
-                                ApprovalReason::FirstScriptRun,
-                                lasting_scope_at(judged, judged_cwd, style),
-                                false,
-                            ));
-                        }
+                        // A first script run keeps its own derived scope
+                        // above; an ordinary mutation offers the command or
+                        // path scope a later stored Allow rule would cover.
                         Ok(local_card(
                             ApprovalReason::Rule,
                             lasting_scope_at(judged, judged_cwd, style),
@@ -1438,6 +1485,62 @@ fn approval_card_cwd(
     base_cwd.map(str::to_owned)
 }
 
+/// Returns whether one call of its approval tool matches a stored Ask rule.
+///
+/// A rule names a Computer and a command or path prefix, so only a rule that
+/// covers this exact call holds its review. Reused by the Auto review answer
+/// check, where an Ask rule added while the reviewer thought must win.
+pub(super) fn explicit_ask_rule_matches(
+    state: &State,
+    log: &RunLog<'_>,
+    run: &crate::state::RunView,
+    bot: &crate::state::BotView,
+    call: &LoopCall,
+) -> bool {
+    let home = crate::bot::computer_access::home_computer(run, bot);
+    let Ok(computer) =
+        crate::bot::computer_access::resolve_tool_target(state, run, bot, &call.arguments)
+    else {
+        return false;
+    };
+    let Some(computer_view) = state.computers.get(&computer) else {
+        return false;
+    };
+    let ssh = computer_view.kind == "ssh";
+    let style = log.links().path_style(computer);
+    let base_cwd: Option<String> = if ssh {
+        let workspace = style
+            .is_absolute(&computer_view.workspace)
+            .then(|| computer_view.workspace.clone());
+        if computer == home {
+            log.cwd.clone().or(workspace)
+        } else {
+            workspace
+        }
+    } else {
+        log.cwd.clone()
+    };
+    let judged_ssh =
+        ssh.then(|| crate::bot::approval::ssh_resolved_call(call, base_cwd.as_deref(), style));
+    let (judged, _) = match judged_ssh.as_ref() {
+        Some(judged) => (&judged.call, judged.path_unnamed),
+        None => (call, false),
+    };
+    let judged_cwd = if ssh { None } else { base_cwd.as_deref() };
+    let script = script_call(state, bot.id, call).ok().flatten();
+    let approval_tool = neha_loop::tools::approval_tool(&call.tool);
+    state.rules_of(bot.id).into_iter().any(|rule| {
+        rule.user == log.acting
+            && rule.tool == approval_tool
+            && rule.effect == RuleEffect::Ask
+            && match rule.computer.or(rule.app_computer) {
+                Some(covered) => covered == computer,
+                None => !ssh && computer == home,
+            }
+            && rule_matches_at_for_target(rule, judged, judged_cwd, script.as_ref(), style, ssh)
+    })
+}
+
 /// Resolves the source of a `transfer_file` and refuses one whose two ends the
 /// Run may not touch now.
 ///
@@ -1472,6 +1575,18 @@ fn transfer_precheck(
     let source = crate::bot::computer_access::resolve_named_computer(state, run, bot, named)?;
     if source == destination {
         return Err("transfer_file needs two different Computers".to_owned());
+    }
+    // A paused Local Computer refuses to read as well as to write: the copy
+    // cannot leave a machine whose owner stopped execution, so the precheck
+    // refuses before a card can promise the source bytes.
+    if let Some(view) = state.computers.get(&source)
+        && view.kind == "local"
+        && state.effective_local_execution_policy(view) == LocalExecutionPolicy::Disabled
+    {
+        return Err(format!(
+            "execution on {} is paused, so nothing runs there now",
+            view.name
+        ));
     }
     // A read-only SSH Computer cannot receive a file: no answer could make the
     // host write it, so the check runs before the User is asked.
@@ -3094,6 +3209,8 @@ mod tests {
             ("read_file", json!({"path": "notes.txt"})),
             ("write_file", json!({"path": "notes.txt", "content": "x"})),
             ("shell", json!({"command": "pwd"})),
+            ("process_read", json!({"session_id": "bg-1"})),
+            ("process_list", json!({})),
         ] {
             match panel.plan(tool, arguments) {
                 ApprovalPlan::Refuse(reason) => {
@@ -3102,6 +3219,11 @@ mod tests {
                 _ => panic!("a Disabled machine refuses {tool}"),
             }
         }
+        // Ending a running session is cleanup, not new execution.
+        assert!(matches!(
+            panel.plan("process_stop", json!({"session_id": "bg-1"})),
+            ApprovalPlan::Allow(_)
+        ));
     }
 
     #[tokio::test]
@@ -3167,9 +3289,22 @@ mod tests {
         let card = wait_card(panel.plan("shell", json!({"command": "cargo test"})));
         assert_eq!(card.reason, ApprovalReason::FirstUseLocal);
         assert_eq!(card.lasting_scope, None);
+        assert!(!card.auto_review);
+        for (tool, arguments) in [
+            (
+                neha_loop::tools::PROCESS_READ,
+                json!({"session_id": "bg-1"}),
+            ),
+            (neha_loop::tools::PROCESS_LIST, json!({})),
+        ] {
+            let card = wait_card(panel.plan(tool, arguments));
+            assert_eq!(card.reason, ApprovalReason::FirstUseLocal);
+            assert!(!card.auto_review);
+            assert_eq!(card.lasting_scope, None);
+        }
 
-        // After the one-time answer, a later mutation still asks: the Allow
-        // policy belongs to the machine owner's own solo conversations.
+        // A legacy consent set never turns the non-owner's action into an
+        // auto-reviewed card, and even a read asks the machine owner.
         panel
             .space
             .state
@@ -3178,13 +3313,330 @@ mod tests {
             .insert_first_use_allowed((panel.bot.id, second, panel.computer));
         let card = wait_card(panel.plan("shell", json!({"command": "cargo test"})));
         assert_eq!(card.reason, ApprovalReason::Review);
+        assert!(!card.auto_review);
         assert_eq!(card.lasting_scope, None);
+        let card = wait_card(panel.plan("read_file", json!({"path": "notes.txt"})));
+        assert_eq!(card.reason, ApprovalReason::Review);
+        assert!(!card.auto_review);
+        for (tool, arguments) in [
+            (
+                neha_loop::tools::PROCESS_READ,
+                json!({"session_id": "bg-1"}),
+            ),
+            (neha_loop::tools::PROCESS_LIST, json!({})),
+        ] {
+            let card = wait_card(panel.plan(tool, arguments));
+            assert_eq!(card.reason, ApprovalReason::Review);
+            assert!(!card.auto_review);
+            assert_eq!(card.lasting_scope, None);
+        }
 
-        // A read stays ordinary work and runs without a card.
+        // After the owner's one-time answer for this Run, every later action
+        // still waits for the owner: the consent sets belong to the owner's
+        // own conversations.
+        panel
+            .space
+            .state
+            .write()
+            .expect("the Space state")
+            .insert_local_run(panel.run.id);
+        let card = wait_card(panel.plan("list_files", json!({"path": "."})));
+        assert_eq!(card.reason, ApprovalReason::Review);
+        assert!(!card.auto_review);
+        assert_eq!(card.lasting_scope, None);
+        for (tool, arguments) in [
+            (
+                neha_loop::tools::PROCESS_READ,
+                json!({"session_id": "bg-1"}),
+            ),
+            (neha_loop::tools::PROCESS_LIST, json!({})),
+        ] {
+            let card = wait_card(panel.plan(tool, arguments));
+            assert_eq!(card.reason, ApprovalReason::Review);
+            assert!(!card.auto_review);
+            assert_eq!(card.lasting_scope, None);
+        }
+
+        // Minimal prompts is no shortcut for another User's Local action.
+        set_mode(&panel, neha::record::ApprovalMode::NeverAsk);
+        let card = wait_card(panel.plan("shell", json!({"command": "cargo test"})));
+        assert_eq!(card.reason, ApprovalReason::Review);
+        assert!(!card.auto_review);
+    }
+
+    #[tokio::test]
+    async fn a_non_owners_local_action_refuses_an_unanswerable_container() {
+        use neha::record::ApprovalMode;
+
+        // The shared Bot runs in another User's private Chat, which the
+        // machine's owner cannot read or answer.
+        let mut panel = panel_with("local", false, None).await;
+        panel.set_policy(LocalExecutionPolicy::Allow);
+        panel.set_acting(Id::new());
+        for (tool, arguments) in [
+            ("read_file", json!({"path": "notes.txt"})),
+            ("shell", json!({"command": "cargo test"})),
+        ] {
+            match panel.plan(tool, arguments) {
+                ApprovalPlan::Refuse(reason) => {
+                    assert_eq!(reason, super::LOCAL_OWNER_ONLY_REFUSAL);
+                }
+                _ => panic!("a non-owner private Chat must refuse {tool}"),
+            }
+        }
+        // Stopping a session is cleanup the daemon owner-key check alone
+        // governs, so it reaches the Computer even in an unanswerable Chat and
+        // on a paused machine.
+        panel.set_policy(LocalExecutionPolicy::Disabled);
         assert!(matches!(
-            panel.plan("read_file", json!({"path": "notes.txt"})),
+            panel.plan("process_stop", json!({"session_id": "bg-1"})),
             ApprovalPlan::Allow(_)
         ));
+
+        // A shared Group owned by someone else keeps the machine's owner out,
+        // so its card could never be answered either.
+        let mut panel = panel_with("local", false, None).await;
+        let second = Id::new();
+        panel.move_to_group(second, None, false);
+        panel.set_acting(second);
+        match panel.plan("shell", json!({"command": "cargo test"})) {
+            ApprovalPlan::Refuse(reason) => {
+                assert_eq!(reason, super::LOCAL_OWNER_ONLY_REFUSAL);
+            }
+            _ => panic!("a Group the owner cannot write in must refuse the action"),
+        }
+
+        // The same refusal holds in every approval mode.
+        set_mode(&panel, ApprovalMode::Auto);
+        match panel.plan("read_file", json!({"path": "notes.txt"})) {
+            ApprovalPlan::Refuse(reason) => {
+                assert_eq!(reason, super::LOCAL_OWNER_ONLY_REFUSAL);
+            }
+            _ => panic!("Auto review never makes an unanswerable card runnable"),
+        }
+    }
+
+    #[tokio::test]
+    async fn external_taint_never_downgrades_an_ask_first_first_use() {
+        use neha::record::ApprovalMode;
+
+        let panel = panel_with("local", false, None).await;
+        record_action(&panel, "mcp__srv__fetch", Some(Id::new()));
+
+        for mode in [ApprovalMode::Auto, ApprovalMode::NeverAsk] {
+            set_mode(&panel, mode);
+            for (tool, arguments) in [
+                ("shell", json!({"command": "cargo test"})),
+                (
+                    "write_file",
+                    json!({"path": "notes.txt", "content": "from outside"}),
+                ),
+            ] {
+                let card = wait_card(panel.plan(tool, arguments));
+                assert_eq!(
+                    card.reason,
+                    ApprovalReason::FirstUseLocal,
+                    "{mode:?} must keep the first-use card for a tainted {tool}"
+                );
+                assert!(
+                    !card.auto_review,
+                    "a reviewer Model never waives the machine's first use"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unattended_handoff_with_ask_first_still_asks() {
+        let panel = panel_with("local", false, None).await;
+        // The machine's AskFirst policy is in effect and the Bot's first use
+        // was already answered. A handoff Run has no User Message.
+        panel.allow_first_use();
+        {
+            let mut state = panel.space.state.write().expect("the Space state");
+            state.attended_runs.remove(&panel.run.id);
+        }
+
+        let card = wait_card(panel.plan(
+            "write_file",
+            json!({"path": "notes.txt", "content": "done"}),
+        ));
+        assert_eq!(card.reason, ApprovalReason::Rule);
+        assert!(card.auto_review);
+        assert_eq!(card.lasting_scope, None);
+    }
+
+    #[tokio::test]
+    async fn a_paused_local_source_refuses_a_transfer_before_its_card() {
+        let panel = panel_with("local", false, None).await;
+        let destination = panel.grant_ssh("Build Box", "/srv");
+        panel.set_policy(LocalExecutionPolicy::Disabled);
+
+        match panel.plan(
+            neha_loop::tools::TRANSFER_FILE,
+            json!({
+                "computer": destination.to_string(),
+                "from_path": "/home/ada/source.txt",
+                "to_path": "/srv/source.txt",
+            }),
+        ) {
+            ApprovalPlan::Refuse(reason) => {
+                assert!(reason.contains("paused"), "{reason}");
+            }
+            _ => panic!("a paused Local source must refuse the transfer"),
+        }
+    }
+
+    #[tokio::test]
+    async fn an_explicit_ask_rule_matches_only_the_call_it_covers() {
+        let panel = panel_with("local", false, None).await;
+        write_shell_rule_for(&panel, panel.computer, RuleEffect::Ask, "rm");
+        let state = panel.space.state.read().expect("the Space state");
+        let run = state.runs.get(&panel.run.id).expect("the Run");
+        let bot = state.bots.get(&panel.bot.id).expect("the Bot");
+        let log = panel.log();
+
+        assert!(super::explicit_ask_rule_matches(
+            &state,
+            &log,
+            run,
+            bot,
+            &call("shell", json!({"command": "rm -rf target"})),
+        ));
+        assert!(
+            !super::explicit_ask_rule_matches(
+                &state,
+                &log,
+                run,
+                bot,
+                &call("shell", json!({"command": "cargo test"})),
+            ),
+            "a narrow Ask rule does not block every Auto review shell call"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_process_write_keeps_the_local_gates_of_process_start() {
+        use neha::record::ApprovalMode;
+
+        let write = || {
+            (
+                neha_loop::tools::PROCESS_WRITE,
+                json!({"session": "bg-1", "input": "make install\n"}),
+            )
+        };
+
+        // AskEvery asks for a background write too, and Minimal prompts skips
+        // only the routine card of the owner's watched solo conversation.
+        let panel = panel_with("local", false, None).await;
+        panel.set_policy(LocalExecutionPolicy::AskEvery);
+        panel.allow_first_use();
+        let (tool, arguments) = write();
+        let card = wait_card(panel.plan(tool, arguments.clone()));
+        assert_eq!(card.reason, ApprovalReason::Rule);
+        assert!(card.auto_review);
+        assert_eq!(card.lasting_scope, None);
+        set_mode(&panel, ApprovalMode::NeverAsk);
+        assert!(matches!(
+            panel.plan(tool, arguments),
+            ApprovalPlan::Allow(_)
+        ));
+
+        // A shared Group asks the owner.
+        let panel = panel_with("local", false, None).await;
+        panel.set_policy(LocalExecutionPolicy::Allow);
+        panel.allow_first_use();
+        let second = Id::new();
+        panel.move_to_group(panel.bot.owner, Some(second), false);
+        let (tool, arguments) = write();
+        let card = wait_card(panel.plan(tool, arguments));
+        assert_eq!(card.reason, ApprovalReason::Review);
+        assert!(card.auto_review);
+        assert_eq!(card.lasting_scope, None);
+
+        // Another User's background write waits for the machine's owner every
+        // time and never becomes reviewable.
+        let mut panel = panel_with("local", false, None).await;
+        panel.set_policy(LocalExecutionPolicy::Allow);
+        let second = Id::new();
+        panel.move_to_group(panel.bot.owner, Some(second), false);
+        panel.set_acting(second);
+        let (tool, arguments) = write();
+        let card = wait_card(panel.plan(tool, arguments.clone()));
+        assert_eq!(card.reason, ApprovalReason::FirstUseLocal);
+        assert!(!card.auto_review);
+        assert_eq!(card.lasting_scope, None);
+        panel
+            .space
+            .state
+            .write()
+            .expect("the Space state")
+            .insert_local_run(panel.run.id);
+        let card = wait_card(panel.plan(tool, arguments));
+        assert_eq!(card.reason, ApprovalReason::Review);
+        assert!(!card.auto_review);
+        assert_eq!(card.lasting_scope, None);
+
+        // An unattended handoff asks a card instead of writing silently.
+        let panel = panel_with("local", false, None).await;
+        panel.allow_first_use();
+        {
+            let mut state = panel.space.state.write().expect("the Space state");
+            state.attended_runs.remove(&panel.run.id);
+        }
+        let (tool, arguments) = write();
+        let card = wait_card(panel.plan(tool, arguments));
+        assert_eq!(card.reason, ApprovalReason::Rule);
+        assert!(card.auto_review);
+        assert_eq!(card.lasting_scope, None);
+
+        // An unattended first use offers no lasting machine consent.
+        let panel = panel_with("local", false, None).await;
+        {
+            let mut state = panel.space.state.write().expect("the Space state");
+            state.attended_runs.remove(&panel.run.id);
+        }
+        let (tool, arguments) = write();
+        let card = wait_card(panel.plan(tool, arguments));
+        assert_eq!(card.reason, ApprovalReason::FirstUseLocal);
+        assert!(!card.auto_review);
+        assert_eq!(
+            card.lasting_scope, None,
+            "an unattended first use must not offer lasting machine consent"
+        );
+    }
+
+    #[tokio::test]
+    async fn minimal_prompts_never_skip_another_users_local_action() {
+        let panel = panel_with("local", false, None).await;
+        let second = Id::new();
+        let owner_run = {
+            let state = panel.space.state.read().expect("the Space state");
+            state.runs.get(&panel.run.id).expect("the Run").clone()
+        };
+        assert!(super::minimal_prompts_may_skip(
+            &panel.space.state.read().expect("the Space state"),
+            &owner_run
+        ));
+
+        let second_run = {
+            let mut state = panel.space.state.write().expect("the Space state");
+            state
+                .chats
+                .get_mut(&panel.bot.chat)
+                .expect("the Chat")
+                .owner = second;
+            let run = state.runs.get_mut(&panel.run.id).expect("the Run");
+            run.acting = second;
+            run.clone()
+        };
+        assert!(
+            !super::minimal_prompts_may_skip(
+                &panel.space.state.read().expect("the Space state"),
+                &second_run
+            ),
+            "another User's Run on the owner's Local Computer keeps its card"
+        );
     }
 
     #[tokio::test]

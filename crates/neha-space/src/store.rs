@@ -665,6 +665,8 @@ pub struct RunRouting {
     pub chat: Id,
     /// The User the Bot acts for.
     pub acting: Id,
+    /// The Run's recorded Home Computer, when it named one.
+    pub computer: Option<Id>,
     /// The Message that anchors the Run.
     pub message: Id,
     /// The title of the Subagent, when the Run is one.

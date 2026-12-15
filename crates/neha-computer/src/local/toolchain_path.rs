@@ -10,6 +10,10 @@
 
 use std::path::{Path, PathBuf};
 
+use neha::folder::{PathStyle, parent_for, path_is_within};
+
+use super::fs::normalize_dos_path;
+
 /// The machine user's home directory, from the environment the daemon runs in.
 pub fn machine_home() -> Option<PathBuf> {
     #[cfg(windows)]
@@ -116,6 +120,11 @@ fn collect_bin_dirs(directory: &Path, depth: usize, max: usize, found: &mut Vec<
 /// Collects the directories one allowed `bin` directory's file symlinks point
 /// into, staying inside `home`.
 fn collect_symlinked_bin_dirs(home: &Path, directory: &Path, found: &mut Vec<PathBuf>) {
+    let style = if cfg!(windows) {
+        PathStyle::Windows
+    } else {
+        PathStyle::Posix
+    };
     let Ok(entries) = std::fs::read_dir(directory) else {
         return;
     };
@@ -130,22 +139,134 @@ fn collect_symlinked_bin_dirs(home: &Path, directory: &Path, found: &mut Vec<Pat
         let Ok(target) = std::fs::canonicalize(&link) else {
             continue;
         };
-        if !std::fs::metadata(&target).is_ok_and(|metadata| metadata.is_file())
-            || !target.starts_with(home)
-        {
+        if !std::fs::metadata(&target).is_ok_and(|metadata| metadata.is_file()) {
             continue;
         }
-        if let Some(parent) = target.parent()
+        if let Some(parent) = symlinked_bin_parent(home, &target, style)
             && parent.is_dir()
         {
-            found.push(parent.to_path_buf());
+            found.push(parent);
         }
     }
 }
 
+/// Returns the parent directory of a resolved file symlink target that stays
+/// inside the machine home, in the spelling `PATH` should carry.
+///
+/// Windows `canonicalize` returns a verbatim `\\?\C:\...` spelling while the
+/// home from `USERPROFILE` is an ordinary `C:\...` path. Both sides fold to the
+/// DOS spelling and compare without ASCII case, so a symlinked toolchain under
+/// the home is found whatever letter case `USERPROFILE` uses, and the parent
+/// written to `PATH` carries no verbatim prefix. POSIX paths keep their exact
+/// spelling and case-sensitive comparison.
+fn symlinked_bin_parent(home: &Path, target: &Path, style: PathStyle) -> Option<PathBuf> {
+    match style {
+        PathStyle::Windows => {
+            let home = windows_dos_path(home);
+            let target = windows_dos_path(target);
+            if !path_is_within(&target, &home, PathStyle::Windows) {
+                return None;
+            }
+            Some(PathBuf::from(parent_for(&target, PathStyle::Windows)))
+        }
+        PathStyle::Posix => {
+            let home = normalize_dos_path(home);
+            let target = normalize_dos_path(target);
+            if !target.starts_with(&home) {
+                return None;
+            }
+            target.parent().map(Path::to_path_buf)
+        }
+    }
+}
+
+/// Returns the lexical DOS spelling of a Windows path after folding a verbatim
+/// prefix and its separators.
+fn windows_dos_path(path: &Path) -> String {
+    let normalized = normalize_dos_path(path);
+    neha::folder::lexical_for(&normalized.to_string_lossy(), PathStyle::Windows)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::toolchain_bin_dirs;
+    use std::path::{Path, PathBuf};
+
+    use neha::folder::PathStyle;
+
+    use super::{symlinked_bin_parent, toolchain_bin_dirs};
+
+    #[test]
+    fn windows_symlink_targets_match_the_home_after_folding_verbatim_prefix_and_case() {
+        let parent = symlinked_bin_parent(
+            Path::new(r"C:\Users\Ada"),
+            Path::new(r"\\?\C:\Users\ADA\.cargo\bin\cargo.exe"),
+            PathStyle::Windows,
+        )
+        .expect("a symlinked toolchain below the home is found");
+        assert_eq!(parent, PathBuf::from(r"C:\Users\ADA\.cargo\bin"));
+        assert!(
+            !parent.to_string_lossy().contains(r"\\?\"),
+            "the PATH entry keeps the standard DOS spelling: {parent:?}"
+        );
+
+        assert!(
+            symlinked_bin_parent(
+                Path::new(r"\\?\C:\Users\Ada"),
+                Path::new(r"C:\Users\Ada\.local\share\uv\tools\bin\uv"),
+                PathStyle::Windows,
+            )
+            .is_some(),
+            "a verbatim home spelling still matches a DOS target"
+        );
+        assert!(
+            symlinked_bin_parent(
+                Path::new(r"C:\Users\Ada"),
+                Path::new(r"\\?\C:\Users\ADA\.local\bin"),
+                PathStyle::Windows,
+            )
+            .is_some(),
+            "case-mixed home and target spellings match on Windows"
+        );
+        assert!(
+            symlinked_bin_parent(
+                Path::new(r"C:\Users\Ada"),
+                Path::new(r"\\?\C:\Users\Adaline\.cargo\bin\cargo.exe"),
+                PathStyle::Windows,
+            )
+            .is_none(),
+            "a sibling sharing the prefix is outside the home"
+        );
+        assert!(
+            symlinked_bin_parent(
+                Path::new(r"C:\Users\Ada"),
+                Path::new(r"C:\Windows\System32\cargo.exe"),
+                PathStyle::Windows,
+            )
+            .is_none(),
+            "a target outside the home is dropped"
+        );
+    }
+
+    #[test]
+    fn posix_symlink_targets_keep_case_sensitive_membership() {
+        assert_eq!(
+            symlinked_bin_parent(
+                Path::new("/home/Ada"),
+                Path::new("/home/Ada/.local/bin/tool"),
+                PathStyle::Posix,
+            ),
+            Some(PathBuf::from("/home/Ada/.local/bin"))
+        );
+        assert!(
+            symlinked_bin_parent(
+                Path::new("/home/Ada"),
+                Path::new("/home/ada/.local/bin/tool"),
+                PathStyle::Posix,
+            )
+            .is_none(),
+            "POSIX paths stay case-sensitive"
+        );
+    }
 
     #[test]
     fn installed_toolchain_bins_are_discovered_below_the_home() {

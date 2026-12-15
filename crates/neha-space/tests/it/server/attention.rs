@@ -283,20 +283,26 @@ async fn attention_list_joins_every_wait_and_keeps_credentials_with_their_acting
     );
     assert_eq!(listed[4]["wait"]["reason"], "takeover");
 
-    // The other member with Post may answer the Group Approval and Question,
-    // but reads neither the acting User's Chat Question, takeover, nor
-    // credential request.
+    // The other member with Post may answer the Group Question, but the
+    // Local Computer's Approval belongs to the machine's owner, and they read
+    // neither the acting User's Chat Question, takeover, nor credential
+    // request.
     let member_items = attention(&mut reader).await;
-    assert_eq!(ids(&member_items), vec![approval, group_question]);
+    assert_eq!(ids(&member_items), vec![group_question]);
     assert_eq!(member_items[0]["conversation"], json!(group));
     assert_eq!(member_items[0]["conversation_kind"], "group");
-    assert_eq!(member_items[0]["approval"]["can_answer"], true);
+    let group_cards = command(
+        &mut reader,
+        Id::new(),
+        CommandCall::ApprovalList { chat: Some(group) },
+    )
+    .await;
+    let group_cards = group_cards.as_array().expect("an Approval list");
+    assert_eq!(group_cards.len(), 1);
     assert_eq!(
-        member_items[0]["approval"]["conversation"],
-        json!(group),
-        "another member reads the bounded Approval projection"
+        group_cards[0]["can_answer"], false,
+        "a non-owner sees the bounded card but cannot answer the Local Computer"
     );
-    assert_eq!(member_items[1]["conversation"], json!(group));
     // A Read-only member reads the record but answers neither wait.
     assert!(
         attention(&mut bystander).await.is_empty(),

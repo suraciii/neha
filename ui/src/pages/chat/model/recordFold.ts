@@ -64,6 +64,13 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     }
     return;
   }
+  // The Space's review Model belongs to the Space's Approvals settings: a
+  // change another client made reads the preferences again so the open
+  // Approvals section names the Model that will really review.
+  if (event.kind === "neha.space.review_model") {
+    host.refreshApprovalPreferences();
+    return;
+  }
   // A key an older record wrote on a kind whose current payload no longer
   // names it; the guard keeps every read typed.
   function retiredField<T>(key: string, guard: (value: unknown) => value is T): T | null {
@@ -289,6 +296,9 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     return;
   }
   if (event.kind === "neha.rule.added" || event.kind === "neha.rule.removed") {
+    // The open Bot page reads its own rules, and the Settings dialog's
+    // Approvals section reads the User's saved rules.
+    host.setRuleEvents((count) => count + 1);
     void host.botPage.refreshRules();
     return;
   }

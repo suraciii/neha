@@ -37,6 +37,7 @@ import type {
 } from "@/shared/api";
 import { api } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
+import type { WriteOutcome } from "@/shared/lib/errors";
 import { modelSourceLabel } from "@/shared/lib/modelPresentation";
 import { openShortcutLayer } from "@/shared/lib/shortcuts";
 import ActionMenu, { type ActionMenuItem } from "@/shared/ui/ActionMenu";
@@ -182,7 +183,7 @@ interface BotPanelProps {
   onReadGrantAdd: (path: string) => void | Promise<void>;
   onReadGrantRemove: (path: string) => void | Promise<void>;
   // Saves the Bot's own working folder on a Local Computer; null clears it.
-  onWorkingDir: (folder: string | null) => Promise<boolean>;
+  onWorkingDir: (folder: string | null) => Promise<WriteOutcome>;
   // Opens Settings → Approvals from the Bot's Computer page.
   onOpenApprovals?: () => void;
   onFullAccess: (on: boolean) => void | Promise<void>;
