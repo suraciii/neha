@@ -6,6 +6,10 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[package.metadata.arch]
+layer = "app"
+api = true
+
 [dependencies]
 neha = { path = "../neha" }
 serde = { workspace = true, features = ["derive"] }
