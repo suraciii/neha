@@ -215,6 +215,12 @@ struct UserStop {
     marked: Instant,
     pending: usize,
     succeeded: bool,
+    /// Whether a terminal wake that carried this user-stop cause was appended.
+    ///
+    /// A generic reconciled wake can exist before the stop mark is inserted;
+    /// a later empty exit notice uses this flag to know whether the Bot has
+    /// already been told the user stopped the process.
+    reported: bool,
 }
 
 /// What one tracked Run holds in the session registry.
@@ -766,6 +772,7 @@ impl ProcessSessions {
                 marked: now,
                 pending: 1,
                 succeeded: false,
+                reported: false,
             },
         );
     }
@@ -803,6 +810,36 @@ impl ProcessSessions {
         let now = Instant::now();
         stopped.retain(|_, entry| now.saturating_duration_since(entry.marked) < USER_STOPPED_TTL);
         stopped.contains_key(&(computer, session.to_owned()))
+    }
+
+    /// Marks that a terminal wake carrying this user-stop cause was recorded.
+    ///
+    /// Only an existing live mark is updated; a mark already consumed or
+    /// expired stays absent.
+    pub(crate) fn note_user_stop_reported(&self, computer: Id, session: &str) {
+        let mut stopped = self
+            .user_stopped
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let now = Instant::now();
+        stopped.retain(|_, entry| now.saturating_duration_since(entry.marked) < USER_STOPPED_TTL);
+        if let Some(entry) = stopped.get_mut(&(computer, session.to_owned())) {
+            entry.reported = true;
+        }
+    }
+
+    /// Whether a live user-stop mark has already had its cause reported in a
+    /// terminal wake. An absent or expired mark is false.
+    pub(crate) fn user_stop_reported(&self, computer: Id, session: &str) -> bool {
+        let mut stopped = self
+            .user_stopped
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let now = Instant::now();
+        stopped.retain(|_, entry| now.saturating_duration_since(entry.marked) < USER_STOPPED_TTL);
+        stopped
+            .get(&(computer, session.to_owned()))
+            .is_some_and(|entry| entry.reported)
     }
 
     /// Serializes one session's terminal transition, cause capture, and
@@ -2122,6 +2159,42 @@ mod tests {
             "only one old mark was evicted for the fresh one"
         );
         assert!(sessions.take_user_stopped(computer, "bg-fresh"));
+    }
+
+    /// The reported flag belongs to one live mark: a new mark starts false, a
+    /// successful note marks it, and a rolled-back or consumed mark forgets it.
+    #[test]
+    fn user_stop_report_flag_follows_the_live_mark() {
+        let sessions = ProcessSessions::default();
+        let computer = Id::new();
+        sessions.note_user_stop_reported(computer, "bg-1");
+        assert!(
+            !sessions.user_stop_reported(computer, "bg-1"),
+            "noting an absent mark creates nothing"
+        );
+        sessions.mark_user_stopped(computer, "bg-1");
+        assert!(
+            !sessions.user_stop_reported(computer, "bg-1"),
+            "a fresh mark has not reported its cause"
+        );
+        sessions.note_user_stop_reported(computer, "bg-1");
+        assert!(sessions.user_stop_reported(computer, "bg-1"));
+        sessions.finish_user_stop(computer, "bg-1", false);
+        assert!(
+            !sessions.user_stop_reported(computer, "bg-1"),
+            "a failed-only attempt removes the mark with its report flag"
+        );
+        sessions.mark_user_stopped(computer, "bg-1");
+        assert!(
+            !sessions.user_stop_reported(computer, "bg-1"),
+            "a new mark after rollback starts unreported"
+        );
+        sessions.note_user_stop_reported(computer, "bg-1");
+        assert!(sessions.take_user_stopped(computer, "bg-1"));
+        assert!(
+            !sessions.user_stop_reported(computer, "bg-1"),
+            "consuming the mark drops its report flag"
+        );
     }
 
     /// One session as a Computer lists it.

@@ -493,6 +493,65 @@ async fn a_second_failed_stop_does_not_roll_back_the_first_stops_mark() {
     );
 }
 
+/// A stop shares the per-session terminal gate with the reconciling end, so
+/// it cannot insert its mark into an exit that was already being recorded.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_waits_for_the_terminal_gate_before_marking_the_row() {
+    let fixture = Fixture::open().await;
+    let context = fixture.space.context();
+    let author = fixture.account(fixture.owner, false);
+    let (frames, _outgoing) = tokio::sync::mpsc::channel(8);
+    let _link = fixture.space.plane.links.connect_with_version(
+        fixture.computer,
+        frames,
+        AccessCapabilities::UNSUPPORTED,
+        None,
+        None,
+        ScreenDeclaration::default(),
+        neha_computer::PROCESS_BACKGROUND_VERSION,
+        None,
+    );
+    let sessions = fixture.space.plane.process_sessions();
+    let gate = sessions.terminal_gate(fixture.computer, "a-1").await;
+    let caller = session();
+    let stop = || {
+        execute(
+            &context,
+            &author,
+            &caller,
+            Id::new(),
+            CommandCall::ProcessSessionStop(ProcessSessionStop {
+                computer: fixture.computer,
+                session_id: "a-1".to_owned(),
+            }),
+        )
+    };
+    let blocked = tokio::time::timeout(std::time::Duration::from_millis(50), stop()).await;
+    assert!(
+        blocked.is_err(),
+        "the stop waits while another path holds the terminal gate"
+    );
+    assert!(
+        !sessions.peek_user_stopped(fixture.computer, "a-1"),
+        "no stop mark is inserted before the gate opens"
+    );
+    let row = fixture
+        .space
+        .plane
+        .store
+        .background_process(fixture.computer, "a-1".to_owned())
+        .await
+        .unwrap()
+        .expect("the fixture row stays");
+    assert_eq!(row.status, BackgroundProcessStatus::Running);
+    drop(gate);
+    stop().await.unwrap();
+    assert!(
+        sessions.peek_user_stopped(fixture.computer, "a-1"),
+        "the stop inserts its mark once it holds the gate"
+    );
+}
+
 /// Stopping a running process through the client command makes its exit wake
 /// report the user stop honestly and keep the ended row readable.
 #[tokio::test(flavor = "multi_thread")]

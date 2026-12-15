@@ -31,7 +31,7 @@ use tokio::sync::mpsc::Receiver;
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use crate::bot::process_sessions::{EventPlane, LaunchSecrets, ProcessSessions};
-use crate::bot::run::process_wake::{EndStage, has_final_output};
+use crate::bot::run::process_wake::{EndStage, WakeOutcome, has_final_output};
 use crate::computer_link::ComputerLinks;
 use crate::secrets::Secrets;
 use crate::store::Store;
@@ -464,12 +464,29 @@ async fn on_ended(deps: &crate::bot::run::RunDeps, computer: Id, ended: SessionE
     // once a terminal wake is actually recorded: its exit code was backfilled
     // above and a second wake would repeat the end notice. If no terminal
     // wake was ever appended (for example the earlier append failed
-    // transiently), record the confirmed wake now instead of consuming the
-    // stop mark with nothing reported.
+    // transiently), or a recorded generic wake never reported a user-stop
+    // mark that arrived after it, record the confirmed wake now instead of
+    // consuming the stop mark with nothing reporting the cause.
     let settled = if already_exited && !has_final_output(ended.snapshot.as_deref()) {
         match crate::bot::run::process_wake::terminal_wake_recorded(plane, computer, &session).await
         {
-            Ok(true) => true,
+            Ok(true) => {
+                if user_stopped && !sessions.user_stop_reported(computer, &session) {
+                    wake_ended(
+                        deps,
+                        computer,
+                        &session,
+                        ended.exit_code,
+                        ended.signal.as_deref(),
+                        stop_reason,
+                        ended.snapshot.as_deref(),
+                        EndStage::Confirmed,
+                    )
+                    .await
+                } else {
+                    true
+                }
+            }
             Ok(false) => {
                 wake_ended(
                     deps,
@@ -711,6 +728,11 @@ async fn wake_ended(
     .await;
     if let Some(bot) = outcome.queued_bot() {
         wake_bot(deps, bot);
+    }
+    if stop_reason == Some(USER_STOPPED_REASON) && matches!(outcome, WakeOutcome::Queued(_)) {
+        plane
+            .process_sessions()
+            .note_user_stop_reported(computer, session);
     }
     outcome.settled()
 }
@@ -3205,6 +3227,17 @@ mod tests {
             .exited_at
             .expect("the reconciled end records its instant");
         assert_eq!(fixture.wake_inputs("bg-1").len(), 1);
+        let recorded = fixture.wake_input("bg-1").expect("the reconciled wake");
+        assert!(
+            recorded.contains("End: stopped directly by a user."),
+            "{recorded}"
+        );
+        assert!(
+            plane
+                .process_sessions()
+                .user_stop_reported(fixture.computer, "bg-1"),
+            "the reconciled wake that reported the user stop is remembered"
+        );
         let mut changes = plane.links.background_changes();
         super::on_ended(
             fixture.space.deps(),
@@ -3248,6 +3281,124 @@ mod tests {
                 .peek_user_stopped(fixture.computer, "bg-1"),
             "the suppressed late notice still consumes the stop mark"
         );
+    }
+
+    /// A generic reconciled wake recorded before a stop mark was inserted is
+    /// remembered as not reporting the user stop. The empty exit notice then
+    /// adds one confirmed user-stop wake instead of suppressing the cause.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_generic_reconciled_wake_is_followed_by_a_user_stop_wake_for_a_late_mark() {
+        let fixture = WakeFixture::open(true).await;
+        let plane = Arc::clone(&fixture.space.plane);
+        plane.process_sessions().opened_background(
+            fixture.computer,
+            fixture.bot,
+            &fixture.owner_key,
+            "bg-1",
+            Some(Arc::new(LaunchSecrets::default())),
+        );
+        plane
+            .process_sessions()
+            .background_ended(fixture.computer, "bg-1");
+        let token = plane
+            .process_sessions()
+            .begin_reconcile(fixture.computer, "bg-1");
+        super::finish_reconciled_end(
+            fixture.space.deps(),
+            fixture.computer,
+            "bg-1".to_owned(),
+            "the Computer no longer holds this process",
+            token,
+        )
+        .await;
+        let generic = fixture
+            .wake_input("bg-1")
+            .expect("the generic reconciled wake");
+        assert!(
+            generic
+                .contains("End: ended by the Computer (the Computer no longer holds this process)"),
+            "{generic}"
+        );
+        assert!(!generic.contains("stopped directly by a user"), "{generic}");
+        // Simulate a stop mark inserted after the generic reconciled wake was
+        // built (the race the terminal gate now also prevents).
+        plane
+            .process_sessions()
+            .mark_user_stopped(fixture.computer, "bg-1");
+        assert!(
+            !plane
+                .process_sessions()
+                .user_stop_reported(fixture.computer, "bg-1"),
+            "the generic wake did not report the new stop mark"
+        );
+        super::on_ended(
+            fixture.space.deps(),
+            fixture.computer,
+            neha_computer::SessionEnded {
+                bot: fixture.bot.to_string(),
+                run: Id::new().to_string(),
+                session: "bg-1".to_owned(),
+                owner_key: Some(fixture.owner_key.clone()),
+                exit_code: Some(137),
+                signal: Some("SIGKILL".to_owned()),
+                stop_reason: None,
+                snapshot: None,
+            },
+        )
+        .await;
+        let inputs = fixture.wake_inputs("bg-1");
+        assert_eq!(
+            inputs.len(),
+            2,
+            "the generic wake and the user-stop supplement both exist: {inputs:?}"
+        );
+        assert!(
+            inputs[0].contains("the Computer no longer holds this process"),
+            "the generic reconciled wake stays first: {inputs:?}"
+        );
+        assert!(
+            inputs[1].contains("End: stopped directly by a user."),
+            "the confirmed supplement reports the user stop: {inputs:?}"
+        );
+        assert!(!inputs[1].contains("SIGKILL"), "{:?}", inputs[1]);
+        assert!(
+            !inputs[1].contains("the Computer no longer holds this process"),
+            "{:?}",
+            inputs[1]
+        );
+        assert!(
+            inputs[1].contains("A background process you started has ended."),
+            "the supplement is an ordinary confirmed end wake: {:?}",
+            inputs[1]
+        );
+        assert!(
+            !inputs[1].contains("final output is below"),
+            "an empty snapshot promises no output below: {:?}",
+            inputs[1]
+        );
+        assert!(
+            !inputs[1].contains("Last output"),
+            "an empty snapshot appends no output block: {:?}",
+            inputs[1]
+        );
+        assert!(
+            !inputs[1].contains("Its output is kept"),
+            "a user-stop wake never promises output stays readable: {:?}",
+            inputs[1]
+        );
+        assert!(
+            !plane
+                .process_sessions()
+                .peek_user_stopped(fixture.computer, "bg-1"),
+            "the supplement consumes the stop mark"
+        );
+        let row = plane
+            .store
+            .background_process(fixture.computer, "bg-1".to_owned())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.exit_code, Some(137));
     }
 
     /// A transient wake-append failure keeps the user-stop mark so a later
