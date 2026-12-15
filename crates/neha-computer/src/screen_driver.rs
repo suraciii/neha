@@ -490,6 +490,31 @@ impl Drop for ServerGrab<'_> {
     }
 }
 
+/// One batch's restore wait, covering a slow client under load.
+#[cfg(target_os = "linux")]
+const REMAP_SETTLE: Duration = Duration::from_millis(500);
+
+/// The settle used after a call's total settle budget is spent.
+#[cfg(target_os = "linux")]
+const REMAP_SETTLE_FALLBACK: Duration = Duration::from_millis(100);
+
+/// A per-text settle budget: schema-valid long inputs must still finish
+/// inside the remote action timeout.
+#[cfg(target_os = "linux")]
+const REMAP_SETTLE_BUDGET: Duration = Duration::from_secs(8);
+
+/// Takes the next batch's settle from a text's total budget.
+#[cfg(target_os = "linux")]
+fn take_remap_settle(budget: &mut Duration) -> Duration {
+    let settle = if *budget >= REMAP_SETTLE {
+        REMAP_SETTLE
+    } else {
+        REMAP_SETTLE_FALLBACK
+    };
+    *budget = budget.saturating_sub(settle);
+    settle
+}
+
 #[cfg(target_os = "linux")]
 impl ScreenDriver {
     /// Opens a desktop's display.
@@ -946,20 +971,26 @@ impl ScreenDriver {
         if self.spare_keycodes.is_empty() {
             let keyboard = self.keyboard_for(&keysyms)?;
             let typed = keyboard.keycodes.len();
-            self.type_keycodes(&keyboard)?;
+            let mut settle_budget = REMAP_SETTLE_BUDGET;
+            self.type_keycodes(&keyboard, &mut settle_budget)?;
             return Ok(typed);
         }
         let mut typed = 0;
+        let mut settle_budget = REMAP_SETTLE_BUDGET;
         for batch in text_batches(&keysyms, &self.by_keysym, self.spare_keycodes.len()) {
             let keyboard = self.keyboard_for(batch)?;
             typed += keyboard.keycodes.len();
-            self.type_keycodes(&keyboard)?;
+            self.type_keycodes(&keyboard, &mut settle_budget)?;
         }
         Ok(typed)
     }
 
     /// Sends one resolved keyboard's key events and restores what it borrowed.
-    fn type_keycodes(&self, keyboard: &Keyboard) -> Result<(), DriverError> {
+    fn type_keycodes(
+        &self,
+        keyboard: &Keyboard,
+        settle_budget: &mut Duration,
+    ) -> Result<(), DriverError> {
         for keycode in &keyboard.keycodes {
             if let Err(error) = self.tap_keycode(*keycode) {
                 let _ = self.release_remap(&keyboard.borrowed);
@@ -970,9 +1001,18 @@ impl ScreenDriver {
         // keyboard map, and learns about a change through MappingNotify
         // asynchronously. Keep the borrowed keysyms until the events just sent
         // have been translated; restoring at once can clear a keysym before a
-        // slow client reads it, and that character is lost.
+        // slow client reads it, and that character is lost. A client that is
+        // still processing the previous batch when the next one is installed
+        // reads it against the wrong map and drops or repeats characters, so
+        // the wait covers a slow client under the test suite's load (measured:
+        // a 220-key text lost and repeated mid-text characters on the `main`
+        // Tests job, where the browser trailed the driver by about half a
+        // second). This is a bounded mitigation; the deterministic fix needs
+        // client-acknowledged input and is tracked separately. The per-call
+        // budget keeps a schema-valid long text under the remote action
+        // timeout by falling back to the previous settle once it is spent.
         if !keyboard.borrowed.is_empty() {
-            std::thread::sleep(std::time::Duration::from_millis(100));
+            std::thread::sleep(take_remap_settle(settle_budget));
         }
         self.release_remap(&keyboard.borrowed)
     }
@@ -1907,5 +1947,21 @@ mod tests {
         assert_eq!(layout.spare_keycodes, vec![42]);
         assert_eq!(layout.by_keysym.get(&0x61), Some(&38));
         assert!(!layout.by_keysym.contains_key(&0x41));
+    }
+
+    #[test]
+    fn remap_settles_have_a_total_budget() {
+        let mut budget = super::REMAP_SETTLE_BUDGET;
+        let mut full_settles = 0;
+        while budget >= super::REMAP_SETTLE {
+            assert_eq!(super::take_remap_settle(&mut budget), super::REMAP_SETTLE);
+            full_settles += 1;
+        }
+        assert!(full_settles > 0);
+        assert_eq!(
+            super::take_remap_settle(&mut budget),
+            super::REMAP_SETTLE_FALLBACK,
+            "a spent budget falls back to the previous bounded settle"
+        );
     }
 }

@@ -585,7 +585,8 @@ async fn a_recorded_directory_that_ends_in_a_space_keeps_its_identity() {
     // so a loaded machine can answer the action before the Run is visible
     // here. Wait for the projection instead of indexing it immediately.
     let mut seen = false;
-    for _ in 0..300 {
+    // A loaded suite can take longer than three seconds to apply the delta.
+    for _ in 0..3_000 {
         {
             let state = running.test_fields().state.read().unwrap();
             if let Some(run) = state.runs.get(&folder) {
