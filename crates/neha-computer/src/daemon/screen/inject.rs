@@ -1503,7 +1503,7 @@ mod tests {
         proceed: Mutex<tokio::sync::mpsc::UnboundedReceiver<()>>,
         outcome: Mutex<Result<InjectOutcome, InjectError>>,
         close_calls: AtomicUsize,
-        released: Mutex<Vec<Vec<ControlEvent>>>,
+        released: Arc<Mutex<Vec<Vec<ControlEvent>>>>,
     }
 
     impl ScreenInput for BlockingInput {
@@ -1549,7 +1549,7 @@ mod tests {
             proceed: Mutex::new(proceed_rx),
             outcome: Mutex::new(Err(InjectError::Protected("late refusal".to_owned()))),
             close_calls: AtomicUsize::new(0),
-            released: Mutex::new(Vec::new()),
+            released: Arc::new(Mutex::new(Vec::new())),
         });
         let weak = Arc::downgrade(&input);
         let backend: Arc<dyn ScreenInput> = input.clone();
@@ -1639,8 +1639,11 @@ mod tests {
             proceed: Mutex::new(proceed_rx),
             outcome: Mutex::new(Ok(InjectOutcome::Applied)),
             close_calls: AtomicUsize::new(0),
-            released: Mutex::new(Vec::new()),
+            released: Arc::new(Mutex::new(Vec::new())),
         });
+        // Keep the release log after the worker drops the backend so a fast
+        // worker exit cannot race the test's observation of the late release.
+        let released_log = Arc::clone(&input.released);
         let weak = Arc::downgrade(&input);
         let backend: Arc<dyn ScreenInput> = input.clone();
         drop(input);
@@ -1700,15 +1703,15 @@ mod tests {
         proceed_tx.send(()).expect("the blocked backend wakes");
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         let released = loop {
-            let released = weak
-                .upgrade()
-                .map(|input| input.released.lock().unwrap().clone());
-            if let Some(released) = released
-                && !released.is_empty()
-            {
+            let released = released_log.lock().unwrap().clone();
+            if !released.is_empty() {
                 break released;
             }
             if weak.upgrade().is_none() {
+                let released = released_log.lock().unwrap().clone();
+                if !released.is_empty() {
+                    break released;
+                }
                 panic!("the late worker exited before releasing the applied press");
             }
             assert!(
