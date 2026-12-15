@@ -847,12 +847,21 @@ impl DeploymentRuntime {
                 if !self.cp.store.set_space_status(id, "active").await? {
                     return Err(HostingError::NotFound("no such Space"));
                 }
-                if self.placement.is_stateless_host() {
+                if self.placement.is_stateless_host()
+                    || (self.placement.is_cluster() && space.compute_pool != self.compute_pool)
+                {
                     if let Err(error) = self.unfreeze_space_through_gateway(id).await {
+                        tracing::warn!(
+                            target: "neha::hosting",
+                            event = "hosting.space.unfreeze_incomplete",
+                            space = %id,
+                            error = %error,
+                            "the disabled Space could not be unfrozen through its compute pool"
+                        );
                         self.compensate_failed_unfreeze(id).await;
-                        return Err(HostingError::UnfreezeIncomplete(format!(
-                            "the Space could not be unfrozen: {error}"
-                        )));
+                        return Err(HostingError::UnfreezeIncomplete(
+                            crate::control_plane::routes::UNFREEZE_INCOMPLETE_MESSAGE.to_owned(),
+                        ));
                     }
                     space.status = "active".to_owned();
                     return Ok(space);

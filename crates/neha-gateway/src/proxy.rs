@@ -56,6 +56,16 @@ const MAX_SPACE_CACHE_ENTRIES: usize = 65_536;
 /// How many oldest cached placements are evicted together when the cache is
 /// full, so a steady stream of new keys does not scan for one victim per key.
 const SPACE_CACHE_EVICT_BATCH: usize = 64;
+const MAX_REMEMBERED_OWNERS: usize = 65_536;
+/// How many oldest remembered owners are evicted together when the table is
+/// full, matching [`SpaceCache`]'s batch eviction.
+const REMEMBERED_OWNERS_EVICT_BATCH: usize = 64;
+/// Maximum number of confirmed-absent Space entries remembered across the
+/// selector/address aliases of each Space.
+const MAX_ABSENT_SPACES: usize = 1_024;
+/// Minimum time a confirmed-absent Space is excluded from stale fallbacks;
+/// extended to the configured owner-refresh cooldown when that is longer.
+const ABSENT_SPACE_TTL: Duration = Duration::from_secs(30);
 /// The least interval between membership refreshes forced by an unresolved
 /// Space owner, such as a cold Space on a newly registered Pod.
 const OWNER_REFRESH_COOLDOWN: Duration = Duration::from_millis(250);
@@ -522,14 +532,16 @@ impl SpaceCache {
         );
     }
 
-    fn set_owner(&mut self, id: Id, owner: SocketAddr) {
+    fn set_owner(&mut self, id: Id, owner: SocketAddr, owner_pod: Option<Uuid>) {
         if let Some(entry) = self.by_id.get_mut(&id) {
             entry.placement.owner = Some(owner);
+            entry.placement.owner_pod = owner_pod;
         }
         if let Some(address) = self.addresses.get(&id).cloned()
             && let Some(entry) = self.by_address.get_mut(&address)
         {
             entry.placement.owner = Some(owner);
+            entry.placement.owner_pod = owner_pod;
         }
     }
 
@@ -673,6 +685,13 @@ struct FailedMisdirectedRefresh {
     message: String,
 }
 
+/// A Space an authoritative directory read confirmed absent.
+struct AbsentSpace {
+    expires_at: Instant,
+    /// The Space id behind an address-keyed absence, when known.
+    space_id: Option<Id>,
+}
+
 /// Single-flight state for membership refreshes forced by an unresolved owner.
 ///
 /// `last_completed` is recorded after the attempt finishes (success or
@@ -680,10 +699,140 @@ struct FailedMisdirectedRefresh {
 /// queued or subsequent requests query again. Requests that were already
 /// waiting for `refresh_lock` reuse a completion that happened after they
 /// arrived.
+///
+/// Absence records are keyed per Space (handler selector plus the placement
+/// id when known) so one Space's authoritative refresh never forgets another
+/// Space's confirmed deletion.
 #[derive(Default)]
 struct OwnerRefreshState {
     last_completed: Option<Instant>,
     last_failure: Option<String>,
+    absent: HashMap<OwnedSpaceSelector, AbsentSpace>,
+}
+
+impl OwnerRefreshState {
+    fn prune_absent(&mut self, now: Instant) {
+        self.absent.retain(|_, entry| entry.expires_at > now);
+    }
+
+    fn insert_absent(
+        &mut self,
+        key: OwnedSpaceSelector,
+        space_id: Option<Id>,
+        expires_at: Instant,
+        now: Instant,
+    ) {
+        if !self.absent.contains_key(&key) && self.absent.len() >= MAX_ABSENT_SPACES {
+            self.prune_absent(now);
+            if self.absent.len() >= MAX_ABSENT_SPACES
+                && let Some(oldest) = self
+                    .absent
+                    .iter()
+                    .min_by_key(|(_, entry)| entry.expires_at)
+                    .map(|(key, _)| key.clone())
+            {
+                self.absent.remove(&oldest);
+            }
+        }
+        self.absent.insert(
+            key,
+            AbsentSpace {
+                expires_at,
+                space_id,
+            },
+        );
+    }
+
+    /// Remembers an authoritatively absent Space under its handler selector
+    /// and, when available, its placement id.
+    fn record_absent(
+        &mut self,
+        selector: SpaceSelector<'_>,
+        fallback: Option<&SpacePlacement>,
+        now: Instant,
+        ttl: Duration,
+    ) {
+        self.prune_absent(now);
+        let expires_at = now + ttl;
+        let space_id = match selector {
+            SpaceSelector::Id(id) => Some(id),
+            SpaceSelector::Address(_) => fallback.map(|placement| placement.id),
+        };
+        self.insert_absent(
+            OwnedSpaceSelector::from(selector),
+            space_id,
+            expires_at,
+            now,
+        );
+        if let Some(placement) = fallback {
+            self.insert_absent(
+                OwnedSpaceSelector::Id(placement.id),
+                Some(placement.id),
+                expires_at,
+                now,
+            );
+        }
+    }
+
+    /// Clears only the absence records matching the Space a refresh found
+    /// alive: the current selector, its placement id, and any alias carrying
+    /// that id.
+    fn clear_absent(
+        &mut self,
+        selector: SpaceSelector<'_>,
+        placement: &SpacePlacement,
+        now: Instant,
+    ) {
+        self.prune_absent(now);
+        let selector_key = OwnedSpaceSelector::from(selector);
+        let id_key = OwnedSpaceSelector::Id(placement.id);
+        self.absent.retain(|key, entry| {
+            *key != selector_key && *key != id_key && entry.space_id != Some(placement.id)
+        });
+    }
+
+    /// Returns whether the current selector or its fallback placement names a
+    /// recently confirmed-absent Space.
+    fn is_absent(
+        &mut self,
+        selector: SpaceSelector<'_>,
+        fallback: Option<&SpacePlacement>,
+        now: Instant,
+    ) -> bool {
+        self.prune_absent(now);
+        if self
+            .absent
+            .contains_key(&OwnedSpaceSelector::from(selector))
+        {
+            return true;
+        }
+        let selector_id = match selector {
+            SpaceSelector::Id(id) => Some(id),
+            SpaceSelector::Address(_) => fallback.map(|placement| placement.id),
+        };
+        for id in [selector_id, fallback.map(|placement| placement.id)]
+            .into_iter()
+            .flatten()
+        {
+            if self.absent.contains_key(&OwnedSpaceSelector::Id(id))
+                || self.absent.values().any(|entry| entry.space_id == Some(id))
+            {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+/// How a `421`-triggered placement refresh resolved.
+enum MisdirectedRefresh {
+    /// The directory (or a fresher cached read) names the current placement.
+    Found(SpacePlacement),
+    /// An authoritative directory read confirmed the Space is gone.
+    NotFound,
+    /// A shared cooldown suppressed the read and the placement cache was empty;
+    /// the already-known placement must still be used to retry.
+    CooldownCacheMiss,
 }
 
 impl MisdirectedCooldown {
@@ -936,6 +1085,7 @@ impl State {
             .lock()
             .expect("Gateway space cache")
             .invalidate(space_id, selector);
+        self.forget_owner(space_id);
     }
 
     /// Reads the directory after a `421` without letting an unrelated Space,
@@ -948,7 +1098,11 @@ impl State {
     /// Space's single cache key is evicted, membership is refreshed, and its
     /// placement is read again. A failed read is shared globally for the
     /// cooldown so a failing database is never hammered, while successful
-    /// reads are rate-limited per `(space_id, answered)`.
+    /// reads are rate-limited per `(space_id, answered)`. An authoritative
+    /// `Ok(None)` is returned as [`MisdirectedRefresh::NotFound`], while a
+    /// cooldown that suppresses the read with an empty cache returns
+    /// [`MisdirectedRefresh::CooldownCacheMiss`] so a live Space is never
+    /// misreported as missing.
     #[allow(clippy::too_many_arguments)]
     async fn refresh_after_misdirected(
         &self,
@@ -958,12 +1112,19 @@ impl State {
         before_snapshot: Instant,
         misdirected_at: Instant,
         reported_owner: Option<SocketAddr>,
-    ) -> Result<Option<SpacePlacement>, DirectoryError> {
+    ) -> Result<MisdirectedRefresh, DirectoryError> {
         #[cfg(feature = "test-support")]
         if self.refresh_paused.load(Ordering::SeqCst) {
-            return Ok(self.cached_space(selector, Instant::now()));
+            return Ok(self.cached_space(selector, Instant::now()).map_or(
+                MisdirectedRefresh::CooldownCacheMiss,
+                MisdirectedRefresh::Found,
+            ));
         }
+        #[cfg(feature = "test-support")]
+        self.refresh_waiters.fetch_add(1, Ordering::SeqCst);
         let _refresh = self.refresh_lock.lock().await;
+        #[cfg(feature = "test-support")]
+        self.refresh_waiters.fetch_sub(1, Ordering::SeqCst);
         let now = Instant::now();
         let cooldown = Duration::from_millis(self.misdirected_cooldown_ms.load(Ordering::SeqCst));
         let key = (space_id, answered);
@@ -985,12 +1146,15 @@ impl State {
                 .is_some_and(|&last_success| now.saturating_duration_since(last_success) < cooldown)
         };
         if in_cooldown {
-            return Ok(self.cached_space(selector, now));
+            return Ok(self.cached_space(selector, now).map_or(
+                MisdirectedRefresh::CooldownCacheMiss,
+                MisdirectedRefresh::Found,
+            ));
         }
 
         if let Some(entry) = self.peek_cached(selector, now) {
             if entry.started_at > misdirected_at {
-                return Ok(Some(entry.placement));
+                return Ok(MisdirectedRefresh::Found(entry.placement));
             }
             if entry.fetched_at > before_snapshot {
                 let snapshot = Arc::clone(
@@ -1006,7 +1170,7 @@ impl State {
                     answered,
                     reported_owner,
                 ) {
-                    return Ok(Some(entry.placement));
+                    return Ok(MisdirectedRefresh::Found(entry.placement));
                 }
             }
         }
@@ -1023,9 +1187,13 @@ impl State {
             .lock()
             .expect("Gateway misdirected cooldown");
         match result {
-            Ok(placement) => {
+            Ok(Some(placement)) => {
                 state.record_success(key, finished_at, cooldown);
-                Ok(placement)
+                Ok(MisdirectedRefresh::Found(placement))
+            }
+            Ok(None) => {
+                state.record_success(key, finished_at, cooldown);
+                Ok(MisdirectedRefresh::NotFound)
             }
             Err(error) => {
                 state.last_failure = Some(FailedMisdirectedRefresh {
@@ -1045,9 +1213,16 @@ impl State {
     /// the end of the attempt (success or failure), so a slow directory read
     /// cannot let queued or subsequent requests query again. Requests arriving
     /// inside the cooldown reuse the cached result without a directory read.
+    /// When another Space triggered the cooldown and this Space's cached
+    /// placement was invalidated or evicted in the meantime, the caller's
+    /// already-resolved placement is reused instead of reporting the live
+    /// Space as missing. A Space whose latest authoritative read returned
+    /// `Ok(None)` is still reported absent so a stale fallback can never
+    /// resurrect it.
     async fn resolve_unresolved_owner(
         &self,
         selector: SpaceSelector<'_>,
+        fallback_placement: Option<&SpacePlacement>,
     ) -> Result<(Arc<NodeSnapshot>, Option<SpacePlacement>), DirectoryError> {
         let expired_snapshot = || DirectoryError("the routing snapshot expired".to_owned());
         #[cfg(feature = "test-support")]
@@ -1063,13 +1238,14 @@ impl State {
         self.refresh_waiters.fetch_sub(1, Ordering::SeqCst);
         let now = Instant::now();
         let cooldown = Duration::from_millis(self.owner_refresh_cooldown_ms.load(Ordering::SeqCst));
+        let absent_ttl = self.absent_space_ttl();
         enum Decision {
             Refresh,
-            Reuse,
+            Reuse { absent: bool },
             Fail(String),
         }
         let decision = {
-            let state = self
+            let mut state = self
                 .owner_refresh
                 .lock()
                 .expect("Gateway owner refresh state");
@@ -1077,9 +1253,11 @@ impl State {
                 completed >= requested_at || now.saturating_duration_since(completed) < cooldown
             });
             if reusable {
-                match state.last_failure.as_ref() {
-                    Some(message) => Decision::Fail(message.clone()),
-                    None => Decision::Reuse,
+                match state.last_failure.clone() {
+                    Some(message) => Decision::Fail(message),
+                    None => Decision::Reuse {
+                        absent: state.is_absent(selector, fallback_placement, now),
+                    },
                 }
             } else {
                 Decision::Refresh
@@ -1087,9 +1265,16 @@ impl State {
         };
         match decision {
             Decision::Fail(message) => Err(DirectoryError(message)),
-            Decision::Reuse => {
+            Decision::Reuse { absent } => {
                 let snapshot = self.snapshot().map_err(|_| expired_snapshot())?;
-                Ok((snapshot, self.cached_space(selector, now)))
+                let placement = if let Some(placement) = self.cached_space(selector, now) {
+                    Some(placement)
+                } else if absent {
+                    None
+                } else {
+                    fallback_placement.cloned()
+                };
+                Ok((snapshot, placement))
             }
             Decision::Refresh => {
                 let result: Result<(Arc<NodeSnapshot>, Option<SpacePlacement>), DirectoryError> =
@@ -1110,14 +1295,48 @@ impl State {
                     Ok(_) => None,
                     Err(error) => Some(error.0.clone()),
                 };
+                match &result {
+                    Ok((_, None)) => {
+                        state.record_absent(selector, fallback_placement, completed_at, absent_ttl);
+                    }
+                    Ok((_, Some(placement))) => {
+                        state.clear_absent(selector, placement, completed_at);
+                    }
+                    Err(_) => {}
+                }
                 drop(state);
                 result
             }
         }
     }
 
-    /// Drops one Space's cached owner so the next route reads its placement.
+    /// How long a confirmed-absent Space stays excluded from stale fallbacks.
+    ///
+    /// The window always covers the configured owner-refresh cooldown and at
+    /// least as long as a cached placement could still be stale.
+    fn absent_space_ttl(&self) -> Duration {
+        let cooldown = Duration::from_millis(self.owner_refresh_cooldown_ms.load(Ordering::SeqCst));
+        cooldown.max(ABSENT_SPACE_TTL)
+    }
+
+    /// Drops one Space's cached owner and placement so the next route reads it.
     fn forget_owner(&self, space: Id) {
+        self.owners
+            .lock()
+            .expect("Gateway owner cache")
+            .remove(&space);
+        self.space_cache
+            .lock()
+            .expect("Gateway space cache")
+            .forget_id(space);
+    }
+
+    /// Drops only the remembered owner for one Space.
+    ///
+    /// The connection-retry path has just replaced the cached placement from
+    /// the directory, so only the separately remembered owner address must be
+    /// forgotten while the fresh placement stays cached.
+    fn forget_remembered_owner(&self, space: Id) {
         self.owners
             .lock()
             .expect("Gateway owner cache")
@@ -1147,9 +1366,7 @@ impl State {
         {
             return Some(cached.addr);
         }
-        placement
-            .owner
-            .filter(|addr| snapshot.node(&placement.compute_pool, *addr).is_some())
+        resolve_placement_owner(placement, snapshot)
     }
 
     fn remember_owner(
@@ -1158,15 +1375,22 @@ impl State {
         snapshot: &NodeSnapshot,
         addr: SocketAddr,
     ) {
-        if snapshot.node(&placement.compute_pool, addr).is_none() {
+        let Some(node) = snapshot.node(&placement.compute_pool, addr) else {
             return;
-        }
-        self.owners.lock().expect("Gateway owner cache").insert(
+        };
+        let pod_id = node.pod_id;
+        self.space_cache
+            .lock()
+            .expect("Gateway space cache")
+            .set_owner(placement.id, addr, Some(pod_id));
+        let now = Instant::now();
+        let expires_at = now + self.config.refresh_interval * 2;
+        remember_cached_owner(
+            &mut self.owners.lock().expect("Gateway owner cache"),
             placement.id,
-            CachedOwner {
-                addr,
-                expires_at: Instant::now() + self.config.refresh_interval * 2,
-            },
+            addr,
+            expires_at,
+            now,
         );
     }
 
@@ -1292,17 +1516,35 @@ fn placement_resolves_misdirected(
     if !placement.active {
         return true;
     }
-    match placement.owner {
-        Some(owner)
-            if owner != answered && snapshot.node(&placement.compute_pool, owner).is_some() =>
-        {
-            true
-        }
+    match resolve_placement_owner(placement, snapshot) {
+        Some(owner) if owner != answered => true,
+        Some(_) => false,
         None => snapshot
             .node(&placement.compute_pool, answered)
             .is_none_or(|node| node.draining),
-        _ => false,
     }
+}
+
+/// Resolves a Space's Owner Pod from the live membership snapshot.
+///
+/// The lease-provided `owner` address wins when it names a live Pod in the
+/// Space's compute pool. Otherwise the lease's `owner_pod` identity is
+/// resolved strictly within that same pool, so a newly registered replacement
+/// Pod is reached directly instead of falling through to a misdirected wake.
+fn resolve_placement_owner(
+    placement: &SpacePlacement,
+    snapshot: &NodeSnapshot,
+) -> Option<SocketAddr> {
+    if let Some(owner) = placement.owner
+        && snapshot.node(&placement.compute_pool, owner).is_some()
+    {
+        return Some(owner);
+    }
+    placement.owner_pod.and_then(|pod| {
+        snapshot
+            .node_by_pod(&placement.compute_pool, pod)
+            .map(|node| node.addr)
+    })
 }
 
 /// Returns whether resolving a Space owner needs a membership refresh.
@@ -1312,15 +1554,48 @@ fn placement_resolves_misdirected(
 /// registration. A cold Space with usable Pods already in the snapshot keeps
 /// its existing wake path without an extra directory read.
 fn owner_needs_node_refresh(placement: &SpacePlacement, snapshot: &NodeSnapshot) -> bool {
-    match placement.owner {
-        Some(owner) => snapshot.node(&placement.compute_pool, owner).is_none(),
-        None => rendezvous::select(
-            &placement.id.to_string(),
-            &placement.compute_pool,
-            &snapshot.nodes,
-        )
-        .is_none(),
+    if let Some(owner) = placement.owner {
+        return snapshot.node(&placement.compute_pool, owner).is_none();
     }
+    if let Some(pod) = placement.owner_pod {
+        return snapshot.node_by_pod(&placement.compute_pool, pod).is_none();
+    }
+    rendezvous::select(
+        &placement.id.to_string(),
+        &placement.compute_pool,
+        &snapshot.nodes,
+    )
+    .is_none()
+}
+
+/// Inserts one remembered owner, keeping `State.owners` bounded.
+///
+/// At the capacity limit it first drops expired entries and then evicts the
+/// oldest batch by expiry time, matching [`SpaceCache`]'s policy.
+fn remember_cached_owner(
+    owners: &mut HashMap<Id, CachedOwner>,
+    id: Id,
+    addr: SocketAddr,
+    expires_at: Instant,
+    now: Instant,
+) {
+    if !owners.contains_key(&id) && owners.len() >= MAX_REMEMBERED_OWNERS {
+        owners.retain(|_, owner| owner.expires_at > now);
+        if owners.len() >= MAX_REMEMBERED_OWNERS {
+            let mut candidates: Vec<(Instant, Id)> = owners
+                .iter()
+                .map(|(id, owner)| (owner.expires_at, *id))
+                .collect();
+            let evict = REMEMBERED_OWNERS_EVICT_BATCH.min(candidates.len());
+            if evict < candidates.len() {
+                candidates.select_nth_unstable_by_key(evict, |entry| entry.0);
+            }
+            for (_, id) in candidates.into_iter().take(evict) {
+                owners.remove(&id);
+            }
+        }
+    }
+    owners.insert(id, CachedOwner { addr, expires_at });
 }
 
 fn duration_millis(duration: Duration) -> u64 {
@@ -1543,6 +1818,22 @@ enum SpaceSelector<'a> {
     Id(Id),
 }
 
+/// An owned Space lookup key remembered across requests.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum OwnedSpaceSelector {
+    Address(String),
+    Id(Id),
+}
+
+impl From<SpaceSelector<'_>> for OwnedSpaceSelector {
+    fn from(selector: SpaceSelector<'_>) -> Self {
+        match selector {
+            SpaceSelector::Address(address) => Self::Address(address.to_owned()),
+            SpaceSelector::Id(id) => Self::Id(id),
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RouteKind {
     Public,
@@ -1576,7 +1867,7 @@ impl State {
                 return true;
             }
         }
-        match self.resolve_unresolved_owner(selector).await {
+        match self.resolve_unresolved_owner(selector, None).await {
             Ok((snapshot, Some(placement))) => {
                 !self.is_local_pool(&placement.compute_pool)
                     || self.owner(&placement, &snapshot).is_some()
@@ -1711,10 +2002,29 @@ impl State {
             return self.forward_remote_or_loop(request, peer, &placement).await;
         }
         if let Some(target_pod) = target_pod {
-            let Some(node) = snapshot.node_by_pod(&placement.compute_pool, target_pod) else {
+            let mut node_addr = snapshot
+                .node_by_pod(&placement.compute_pool, target_pod)
+                .map(|node| node.addr);
+            if node_addr.is_none() {
+                // A newly registered Pod can be in `cluster_nodes` before the
+                // periodic membership refresh observes it. Refresh once,
+                // sharing the work across concurrent callers through
+                // `refresh_lock`, before reporting the exact target missing.
+                if self.refresh_nodes().await.is_err() {
+                    return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                }
+                snapshot = match self.snapshot() {
+                    Ok(snapshot) => snapshot,
+                    Err(status) => return status.into_response(),
+                };
+                node_addr = snapshot
+                    .node_by_pod(&placement.compute_pool, target_pod)
+                    .map(|node| node.addr);
+            }
+            let Some(node_addr) = node_addr else {
                 return StatusCode::SERVICE_UNAVAILABLE.into_response();
             };
-            return self.forward_exact_node(request, peer, node.addr).await;
+            return self.forward_exact_node(request, peer, node_addr).await;
         }
         let mut owner = self.owner(&placement, &snapshot);
         if owner.is_none()
@@ -1754,11 +2064,13 @@ impl State {
             )
             && owner_needs_node_refresh(&placement, &snapshot)
         {
-            let (next_snapshot, next_placement) =
-                match self.resolve_unresolved_owner(selector).await {
-                    Ok(resolved) => resolved,
-                    Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
-                };
+            let resolved = self
+                .resolve_unresolved_owner(selector, Some(&placement))
+                .await;
+            let (next_snapshot, next_placement) = match resolved {
+                Ok(resolved) => resolved,
+                Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+            };
             snapshot = next_snapshot;
             let Some(current) = next_placement else {
                 return if route == RouteKind::PublicSingle {
@@ -1883,18 +2195,20 @@ impl State {
                 )
                 .await
             {
-                Ok(placement) => placement,
+                Ok(refreshed) => refreshed,
                 Err(_) => return WakeOutcome::Failed(StatusCode::BAD_GATEWAY),
             };
             let Ok(snapshot) = self.snapshot() else {
                 return WakeOutcome::Failed(StatusCode::SERVICE_UNAVAILABLE);
             };
             let space_id_text = space_id.to_string();
-            if let Some(owner) = refreshed
-                .and_then(|placement| placement.owner)
-                .filter(|owner| {
-                    snapshot.node(compute_pool, *owner).is_some() && !tried.contains(owner)
-                })
+            if let Some(owner) = match refreshed {
+                MisdirectedRefresh::Found(placement) => {
+                    resolve_placement_owner(&placement, &snapshot)
+                }
+                MisdirectedRefresh::NotFound | MisdirectedRefresh::CooldownCacheMiss => None,
+            }
+            .filter(|owner| !tried.contains(owner))
             {
                 return WakeOutcome::Owner(owner);
             }
@@ -2155,18 +2469,16 @@ impl State {
             // spent on a handover.
             Some(owner) => {
                 self.remember_owner(placement, &current, owner);
-                self.space_cache
-                    .lock()
-                    .expect("Gateway space cache")
-                    .set_owner(placement.id, owner);
                 Ok(owner)
             }
             None => {
                 // Headerless, self-referential, or unknown owner: this Pod was
-                // handed the Space away. Drop the cached owner and reroute from
-                // one fresh, cooldown-limited directory read. A forged address
-                // is never contacted.
-                self.forget_owner(placement.id);
+                // handed the Space away. Drop only the remembered owner: a
+                // concurrent request may already have cached a fresh placement
+                // with the new owner, which the single-flight refresh reuses
+                // instead of spending another directory read or waking it. A
+                // forged address is never contacted.
+                self.forget_remembered_owner(placement.id);
                 let host = match single_host(&head.headers) {
                     Ok(host) => host,
                     Err(status) => return status.into_response(),
@@ -2246,20 +2558,16 @@ impl State {
         {
             return Err(StatusCode::NOT_FOUND);
         }
-        let owner = current_placement.owner.filter(|addr| {
-            current
-                .node(&current_placement.compute_pool, *addr)
-                .is_some()
-        });
+        let owner = resolve_placement_owner(&current_placement, &current);
         if let Some(owner) = owner {
             if owner == failed_addr {
-                self.forget_owner(placement.id);
+                self.forget_remembered_owner(placement.id);
                 return Err(StatusCode::BAD_GATEWAY);
             }
             self.remember_owner(&current_placement, &current, owner);
             return Ok(owner);
         }
-        self.forget_owner(placement.id);
+        self.forget_remembered_owner(placement.id);
         self.fallback_target(
             selector,
             &current_placement,
@@ -2303,21 +2611,24 @@ impl State {
             .map_err(|_| StatusCode::BAD_GATEWAY)?;
         let current = self.snapshot().map_err(|_| StatusCode::BAD_GATEWAY)?;
         let current_placement = match refreshed {
-            Some(placement) => placement,
-            None if matches!(route, RouteKind::Public | RouteKind::PublicSingle) => {
-                return Err(StatusCode::NOT_FOUND);
+            MisdirectedRefresh::Found(placement) => placement,
+            MisdirectedRefresh::NotFound => {
+                return Err(
+                    if matches!(route, RouteKind::Public | RouteKind::PublicSingle) {
+                        StatusCode::NOT_FOUND
+                    } else {
+                        StatusCode::BAD_GATEWAY
+                    },
+                );
             }
-            None => return Err(StatusCode::BAD_GATEWAY),
+            MisdirectedRefresh::CooldownCacheMiss => placement.clone(),
         };
         if !current_placement.active && matches!(route, RouteKind::Public | RouteKind::PublicSingle)
         {
             return Err(StatusCode::NOT_FOUND);
         }
-        if let Some(owner) = current_placement.owner.filter(|addr| {
-            current
-                .node(&current_placement.compute_pool, *addr)
-                .is_some()
-        }) && owner != answered
+        if let Some(owner) = resolve_placement_owner(&current_placement, &current)
+            && owner != answered
         {
             self.remember_owner(&current_placement, &current, owner);
             return Ok(owner);
@@ -3510,10 +3821,12 @@ where
 #[cfg(test)]
 mod tests {
     use super::{
-        Config, CopyOutcome, FrameProgress, MAX_SPACE_CACHE_ENTRIES, MAX_UNKNOWN_KEYS,
-        NEGATIVE_CACHE_TTL, NegativeCache, Replay, ReplayBody, SNAPSHOT_GRACE,
-        SPACE_CACHE_EVICT_BATCH, SPACE_CACHE_TTL, SpaceCache, SpaceSelector, State, UnknownLimiter,
-        copy_to_client, snapshot_expired,
+        ABSENT_SPACE_TTL, CachedOwner, Config, CopyOutcome, FrameProgress, MAX_ABSENT_SPACES,
+        MAX_REMEMBERED_OWNERS, MAX_SPACE_CACHE_ENTRIES, MAX_UNKNOWN_KEYS, NEGATIVE_CACHE_TTL,
+        NegativeCache, OwnerRefreshState, REMEMBERED_OWNERS_EVICT_BATCH, Replay, ReplayBody,
+        SNAPSHOT_GRACE, SPACE_CACHE_EVICT_BATCH, SPACE_CACHE_TTL, SpaceCache, SpaceSelector, State,
+        UnknownLimiter, copy_to_client, remember_cached_owner, resolve_placement_owner,
+        snapshot_expired,
     };
     use crate::directory::{ClusterDirectory, ClusterNode, DirectoryError, SpacePlacement};
     use axum::body::Body;
@@ -3522,12 +3835,14 @@ mod tests {
     use neha::id::Id;
     use std::collections::HashMap;
     use std::future::poll_fn;
+    use std::net::SocketAddr;
     use std::sync::Arc;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::task::Poll;
     use std::time::Duration;
     use tokio::time::Instant;
+    use uuid::Uuid;
 
     struct CountingDirectory {
         nodes: Mutex<Vec<ClusterNode>>,
@@ -3553,6 +3868,58 @@ mod tests {
             _id: Id,
         ) -> BoxFuture<'_, Result<Option<SpacePlacement>, DirectoryError>> {
             Box::pin(async { Ok(None) })
+        }
+    }
+
+    /// A directory whose Space placements can be updated by a test.
+    struct PlacementDirectory {
+        nodes: Mutex<Vec<ClusterNode>>,
+        placements: Mutex<HashMap<String, SpacePlacement>>,
+        reads: AtomicUsize,
+    }
+
+    impl ClusterDirectory for PlacementDirectory {
+        fn nodes_snapshot(&self) -> BoxFuture<'_, Result<Vec<ClusterNode>, DirectoryError>> {
+            self.reads.fetch_add(1, Ordering::SeqCst);
+            let nodes = self.nodes.lock().expect("directory lock").clone();
+            Box::pin(async move { Ok(nodes) })
+        }
+
+        fn lookup_space_by_address<'a>(
+            &'a self,
+            address: &'a str,
+        ) -> BoxFuture<'a, Result<Option<SpacePlacement>, DirectoryError>> {
+            let placement = self
+                .placements
+                .lock()
+                .expect("directory lock")
+                .get(address)
+                .cloned();
+            Box::pin(async move { Ok(placement) })
+        }
+
+        fn lookup_space_by_id(
+            &self,
+            id: Id,
+        ) -> BoxFuture<'_, Result<Option<SpacePlacement>, DirectoryError>> {
+            let placement = self
+                .placements
+                .lock()
+                .expect("directory lock")
+                .values()
+                .find(|placement| placement.id == id)
+                .cloned();
+            Box::pin(async move { Ok(placement) })
+        }
+    }
+
+    fn placement(id: Id, owner_pod: Option<Uuid>) -> SpacePlacement {
+        SpacePlacement {
+            id,
+            owner: None,
+            owner_pod,
+            active: true,
+            compute_pool: "default".to_owned(),
         }
     }
 
@@ -3644,6 +4011,7 @@ mod tests {
                 SpacePlacement {
                     id: Id::from_deterministic(index as u64, &[]),
                     owner: None,
+                    owner_pod: None,
                     active: true,
                     compute_pool: "default".to_owned(),
                 },
@@ -3663,6 +4031,7 @@ mod tests {
             SpacePlacement {
                 id: Id::from_deterministic(MAX_SPACE_CACHE_ENTRIES as u64 + 1, &[]),
                 owner: None,
+                owner_pod: None,
                 active: true,
                 compute_pool: "default".to_owned(),
             },
@@ -3696,6 +4065,7 @@ mod tests {
                 SpacePlacement {
                     id: Id::from_deterministic(1_000_000 + index as u64, &[]),
                     owner: None,
+                    owner_pod: None,
                     active: true,
                     compute_pool: "default".to_owned(),
                 },
@@ -3710,6 +4080,7 @@ mod tests {
             SpacePlacement {
                 id: newest,
                 owner: None,
+                owner_pod: None,
                 active: true,
                 compute_pool: "default".to_owned(),
             },
@@ -3736,6 +4107,7 @@ mod tests {
                 SpacePlacement {
                     id: Id::from_deterministic(4_000_000 + index as u64, &[]),
                     owner: None,
+                    owner_pod: None,
                     active: true,
                     compute_pool: "default".to_owned(),
                 },
@@ -3749,6 +4121,7 @@ mod tests {
             SpacePlacement {
                 id: Id::from_deterministic(5_000_000, &[]),
                 owner: None,
+                owner_pod: None,
                 active: true,
                 compute_pool: "default".to_owned(),
             },
@@ -3767,6 +4140,7 @@ mod tests {
             SpacePlacement {
                 id: first,
                 owner: None,
+                owner_pod: None,
                 active: true,
                 compute_pool: "default".to_owned(),
             },
@@ -3779,6 +4153,7 @@ mod tests {
             SpacePlacement {
                 id: second,
                 owner: None,
+                owner_pod: None,
                 active: true,
                 compute_pool: "default".to_owned(),
             },
@@ -3790,6 +4165,7 @@ mod tests {
             SpacePlacement {
                 id: first,
                 owner: None,
+                owner_pod: None,
                 active: true,
                 compute_pool: "default".to_owned(),
             },
@@ -3801,6 +4177,516 @@ mod tests {
         assert!(single.peek_by_address("first", base).is_none());
         assert!(single.peek_by_id(first, base).is_none());
         assert!(single.peek_by_address("second", base).is_some());
+    }
+
+    #[test]
+    fn resolve_placement_owner_prefers_a_live_owner_then_the_same_pool_owner_pod() {
+        let owner_addr: SocketAddr = "127.0.0.1:7001".parse().unwrap();
+        let pod_addr: SocketAddr = "127.0.0.1:7002".parse().unwrap();
+        let foreign_addr: SocketAddr = "127.0.0.1:7003".parse().unwrap();
+        let pod_id = Uuid::new_v4();
+        let snapshot = super::NodeSnapshot {
+            nodes: vec![
+                ClusterNode {
+                    pod_id: Uuid::new_v4(),
+                    addr: owner_addr,
+                    draining: false,
+                    compute_pool: "default".to_owned(),
+                },
+                ClusterNode {
+                    pod_id,
+                    addr: pod_addr,
+                    draining: false,
+                    compute_pool: "default".to_owned(),
+                },
+            ],
+        };
+        let with_owner = |owner, owner_pod| SpacePlacement {
+            id: Id::from_deterministic(1, &[]),
+            owner,
+            owner_pod,
+            active: true,
+            compute_pool: "default".to_owned(),
+        };
+        assert_eq!(
+            resolve_placement_owner(&with_owner(Some(owner_addr), None), &snapshot),
+            Some(owner_addr)
+        );
+        assert_eq!(
+            resolve_placement_owner(&with_owner(None, Some(pod_id)), &snapshot),
+            Some(pod_addr)
+        );
+        assert_eq!(
+            resolve_placement_owner(
+                &with_owner(Some("127.0.0.1:9".parse().unwrap()), Some(pod_id)),
+                &snapshot
+            ),
+            Some(pod_addr),
+            "a stale lease address falls back to the recorded owner_pod"
+        );
+
+        let foreign_only = super::NodeSnapshot {
+            nodes: vec![ClusterNode {
+                pod_id,
+                addr: foreign_addr,
+                draining: false,
+                compute_pool: "other".to_owned(),
+            }],
+        };
+        assert_eq!(
+            resolve_placement_owner(&with_owner(None, Some(pod_id)), &foreign_only),
+            None,
+            "owner_pod is resolved strictly within the Space compute pool"
+        );
+        assert_eq!(
+            resolve_placement_owner(&with_owner(Some(foreign_addr), Some(pod_id)), &foreign_only),
+            None
+        );
+    }
+
+    #[test]
+    fn remembered_owners_trim_expired_entries_then_evict_the_oldest_batch() {
+        let base = Instant::now() + Duration::from_secs(10);
+        let addr: SocketAddr = "127.0.0.1:7001".parse().unwrap();
+        let mut expired = HashMap::new();
+        for index in 0..MAX_REMEMBERED_OWNERS {
+            expired.insert(
+                Id::from_deterministic(index as u64, &[]),
+                CachedOwner {
+                    addr,
+                    expires_at: base,
+                },
+            );
+        }
+        let fresh = Id::from_deterministic(MAX_REMEMBERED_OWNERS as u64 + 1, &[]);
+        remember_cached_owner(
+            &mut expired,
+            fresh,
+            addr,
+            base + Duration::from_secs(30),
+            base,
+        );
+        assert_eq!(
+            expired.len(),
+            1,
+            "expired owners are trimmed before any eviction"
+        );
+        assert!(expired.contains_key(&fresh));
+
+        let mut full = HashMap::new();
+        for index in 0..MAX_REMEMBERED_OWNERS {
+            full.insert(
+                Id::from_deterministic(index as u64, &[]),
+                CachedOwner {
+                    addr,
+                    expires_at: base + Duration::from_nanos(index as u64 + 1),
+                },
+            );
+        }
+        let newest = Id::from_deterministic(MAX_REMEMBERED_OWNERS as u64 + 1, &[]);
+        remember_cached_owner(
+            &mut full,
+            newest,
+            addr,
+            base + Duration::from_secs(30),
+            base,
+        );
+        assert_eq!(
+            full.len(),
+            MAX_REMEMBERED_OWNERS - REMEMBERED_OWNERS_EVICT_BATCH + 1
+        );
+        for index in 0..REMEMBERED_OWNERS_EVICT_BATCH {
+            assert!(
+                !full.contains_key(&Id::from_deterministic(index as u64, &[])),
+                "owner {index} was among the oldest evicted batch"
+            );
+        }
+        assert!(full.contains_key(&Id::from_deterministic(
+            REMEMBERED_OWNERS_EVICT_BATCH as u64,
+            &[]
+        )));
+        assert!(full.contains_key(&newest));
+    }
+
+    #[tokio::test]
+    async fn remember_owner_updates_both_caches_and_error_paths_clear_owner_pod() {
+        let addr: SocketAddr = "127.0.0.1:7001".parse().unwrap();
+        let node = ClusterNode {
+            pod_id: Uuid::new_v4(),
+            addr,
+            draining: false,
+            compute_pool: "default".to_owned(),
+        };
+        let directory = Arc::new(PlacementDirectory {
+            nodes: Mutex::new(vec![node.clone()]),
+            placements: Mutex::new(HashMap::new()),
+            reads: AtomicUsize::new(0),
+        });
+        let state = Arc::new(State::new(config(), directory, None).await.unwrap());
+        let space = placement(Id::from_deterministic(7, &[]), None);
+        let snapshot = state.snapshot().unwrap();
+        let now = Instant::now();
+        state.space_cache.lock().unwrap().insert_address(
+            "space",
+            space.clone(),
+            now,
+            now,
+            SPACE_CACHE_TTL,
+        );
+        state.remember_owner(&space, &snapshot, addr);
+        {
+            let owners = state.owners.lock().unwrap();
+            let cached = owners.get(&space.id).expect("owner is remembered");
+            assert_eq!(cached.addr, addr);
+        }
+        let cached = state
+            .cached_space(SpaceSelector::Address("space"), Instant::now())
+            .expect("cached placement");
+        assert_eq!(cached.owner, Some(addr));
+        assert_eq!(
+            cached.owner_pod,
+            Some(node.pod_id),
+            "remember_owner writes the authoritative Pod id through the single update entry"
+        );
+
+        state.invalidate_cached_space(SpaceSelector::Address("space"), space.id);
+        assert!(!state.owners.lock().unwrap().contains_key(&space.id));
+        assert!(
+            state
+                .cached_space(SpaceSelector::Address("space"), Instant::now())
+                .is_none()
+        );
+
+        state.space_cache.lock().unwrap().insert_address(
+            "space",
+            space.clone(),
+            now,
+            now,
+            SPACE_CACHE_TTL,
+        );
+        state.remember_owner(&space, &snapshot, addr);
+        state.forget_owner(space.id);
+        assert!(!state.owners.lock().unwrap().contains_key(&space.id));
+        assert!(
+            state
+                .cached_space(SpaceSelector::Address("space"), Instant::now())
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn resolve_unresolved_owner_reuses_fallback_placement_but_never_revives_an_absent_space()
+    {
+        let live = placement(Id::from_deterministic(10, &[]), None);
+        let directory = Arc::new(PlacementDirectory {
+            nodes: Mutex::new(Vec::new()),
+            placements: Mutex::new(HashMap::from([("live".to_owned(), live.clone())])),
+            reads: AtomicUsize::new(0),
+        });
+        let state = Arc::new(State::new(config(), directory.clone(), None).await.unwrap());
+        state
+            .owner_refresh_cooldown_ms
+            .store(300_000, Ordering::SeqCst);
+        let (_, resolved) = state
+            .resolve_unresolved_owner(SpaceSelector::Address("live"), Some(&live))
+            .await
+            .unwrap();
+        assert_eq!(resolved, Some(live.clone()));
+        let reads = directory.reads.load(Ordering::SeqCst);
+        assert_eq!(reads, 2, "startup plus one owner refresh");
+
+        state.space_cache.lock().unwrap().clear();
+        let (_, reused) = state
+            .resolve_unresolved_owner(SpaceSelector::Address("live"), Some(&live))
+            .await
+            .unwrap();
+        assert_eq!(
+            reused,
+            Some(live),
+            "a live Space whose cache was invalidated inside another Space's cooldown \
+             keeps its already-resolved placement"
+        );
+        assert_eq!(
+            directory.reads.load(Ordering::SeqCst),
+            reads,
+            "the cooldown still suppresses another directory read"
+        );
+
+        let absent_directory = Arc::new(PlacementDirectory {
+            nodes: Mutex::new(Vec::new()),
+            placements: Mutex::new(HashMap::new()),
+            reads: AtomicUsize::new(0),
+        });
+        let absent_state = Arc::new(
+            State::new(config(), absent_directory.clone(), None)
+                .await
+                .unwrap(),
+        );
+        absent_state
+            .owner_refresh_cooldown_ms
+            .store(300_000, Ordering::SeqCst);
+        let gone = placement(Id::from_deterministic(11, &[]), None);
+        let (_, resolved) = absent_state
+            .resolve_unresolved_owner(SpaceSelector::Address("gone"), Some(&gone))
+            .await
+            .unwrap();
+        assert!(
+            resolved.is_none(),
+            "the directory authoritatively says gone"
+        );
+        let reads = absent_directory.reads.load(Ordering::SeqCst);
+        let (_, reused) = absent_state
+            .resolve_unresolved_owner(SpaceSelector::Address("gone"), Some(&gone))
+            .await
+            .unwrap();
+        assert!(
+            reused.is_none(),
+            "an authoritatively absent Space is never resurrected from the fallback placement"
+        );
+        assert_eq!(absent_directory.reads.load(Ordering::SeqCst), reads);
+
+        absent_directory
+            .placements
+            .lock()
+            .unwrap()
+            .insert("gone".to_owned(), gone.clone());
+        absent_state
+            .owner_refresh_cooldown_ms
+            .store(0, Ordering::SeqCst);
+        absent_state.owner_refresh.lock().unwrap().last_completed =
+            Some(Instant::now() - Duration::from_secs(1));
+        let (_, resolved) = absent_state
+            .resolve_unresolved_owner(SpaceSelector::Address("gone"), Some(&gone))
+            .await
+            .unwrap();
+        assert_eq!(
+            resolved,
+            Some(gone.clone()),
+            "a non-absent answer clears the remembered absence"
+        );
+        absent_state
+            .owner_refresh_cooldown_ms
+            .store(300_000, Ordering::SeqCst);
+        absent_state.space_cache.lock().unwrap().clear();
+        let (_, reused) = absent_state
+            .resolve_unresolved_owner(SpaceSelector::Address("gone"), Some(&gone))
+            .await
+            .unwrap();
+        assert_eq!(reused, Some(gone));
+    }
+
+    #[test]
+    fn absent_space_records_are_bounded_expire_and_clear_only_the_matching_space() {
+        let base = Instant::now();
+        let mut state = OwnerRefreshState::default();
+        let placement_a = placement(Id::from_deterministic(100, &[]), None);
+        let placement_b = placement(Id::from_deterministic(101, &[]), None);
+
+        state.record_absent(
+            SpaceSelector::Address("alpha"),
+            Some(&placement_a),
+            base,
+            Duration::from_secs(30),
+        );
+        assert!(
+            state.is_absent(SpaceSelector::Id(placement_a.id), None, base),
+            "an address-keyed absence also records the placement id alias"
+        );
+        state.record_absent(
+            SpaceSelector::Id(placement_b.id),
+            Some(&placement_b),
+            base,
+            Duration::from_secs(30),
+        );
+        assert!(
+            state.is_absent(SpaceSelector::Address("beta"), Some(&placement_b), base),
+            "an id-keyed absence is detected through the fallback placement address"
+        );
+
+        state.clear_absent(SpaceSelector::Address("alpha"), &placement_a, base);
+        assert!(!state.is_absent(SpaceSelector::Address("alpha"), Some(&placement_a), base));
+        assert!(!state.is_absent(SpaceSelector::Id(placement_a.id), None, base));
+        assert!(state.is_absent(SpaceSelector::Id(placement_b.id), Some(&placement_b), base));
+        assert!(state.is_absent(SpaceSelector::Address("beta"), Some(&placement_b), base));
+
+        let placement_c = placement(Id::from_deterministic(102, &[]), None);
+        state.record_absent(
+            SpaceSelector::Address("gamma"),
+            Some(&placement_c),
+            base,
+            Duration::from_secs(30),
+        );
+        state.clear_absent(SpaceSelector::Id(placement_c.id), &placement_c, base);
+        assert!(
+            !state.is_absent(SpaceSelector::Address("gamma"), Some(&placement_c), base),
+            "a refresh by id clears the address alias of the same Space"
+        );
+
+        let later = base + Duration::from_secs(31);
+        assert!(!state.is_absent(SpaceSelector::Id(placement_b.id), Some(&placement_b), later));
+        assert!(
+            state.absent.is_empty(),
+            "expired records are pruned on query"
+        );
+
+        let mut bounded = OwnerRefreshState::default();
+        for index in 0..MAX_ABSENT_SPACES {
+            bounded.record_absent(
+                SpaceSelector::Address(&format!("space-{index}")),
+                None,
+                base + Duration::from_nanos(index as u64),
+                ABSENT_SPACE_TTL,
+            );
+        }
+        assert_eq!(bounded.absent.len(), MAX_ABSENT_SPACES);
+        bounded.record_absent(
+            SpaceSelector::Address("space-new"),
+            None,
+            base + Duration::from_secs(1),
+            ABSENT_SPACE_TTL,
+        );
+        assert!(bounded.absent.len() <= MAX_ABSENT_SPACES);
+        assert!(!bounded.is_absent(
+            SpaceSelector::Address("space-0"),
+            None,
+            base + Duration::from_secs(1)
+        ));
+        assert!(bounded.is_absent(
+            SpaceSelector::Address("space-new"),
+            None,
+            base + Duration::from_secs(1)
+        ));
+
+        let mut expired = OwnerRefreshState::default();
+        for index in 0..MAX_ABSENT_SPACES {
+            expired.record_absent(
+                SpaceSelector::Address(&format!("old-{index}")),
+                None,
+                base + Duration::from_nanos(index as u64),
+                Duration::from_secs(1),
+            );
+        }
+        let fresh_at = base + Duration::from_secs(2);
+        expired.record_absent(
+            SpaceSelector::Address("fresh"),
+            None,
+            fresh_at,
+            ABSENT_SPACE_TTL,
+        );
+        assert_eq!(expired.absent.len(), 1);
+        assert!(expired.is_absent(SpaceSelector::Address("fresh"), None, fresh_at));
+    }
+
+    #[tokio::test]
+    async fn an_unrelated_refresh_does_not_clear_a_deleted_spaces_absence() {
+        let gone = placement(Id::from_deterministic(20, &[]), None);
+        let live = placement(Id::from_deterministic(21, &[]), None);
+        let directory = Arc::new(PlacementDirectory {
+            nodes: Mutex::new(Vec::new()),
+            placements: Mutex::new(HashMap::from([("live".to_owned(), live.clone())])),
+            reads: AtomicUsize::new(0),
+        });
+        let state = Arc::new(State::new(config(), directory.clone(), None).await.unwrap());
+        state.owner_refresh_cooldown_ms.store(0, Ordering::SeqCst);
+
+        let (_, resolved) = state
+            .resolve_unresolved_owner(SpaceSelector::Address("gone"), Some(&gone))
+            .await
+            .unwrap();
+        assert!(resolved.is_none());
+        assert_eq!(directory.reads.load(Ordering::SeqCst), 2);
+
+        let guard = state.refresh_lock.lock().await;
+        let live_state = Arc::clone(&state);
+        let live_for_task = live.clone();
+        let live_task = tokio::spawn(async move {
+            live_state
+                .resolve_unresolved_owner(SpaceSelector::Address("live"), Some(&live_for_task))
+                .await
+        });
+        tokio::task::yield_now().await;
+        let gone_state = Arc::clone(&state);
+        let gone_for_task = gone.clone();
+        let gone_task = tokio::spawn(async move {
+            gone_state
+                .resolve_unresolved_owner(SpaceSelector::Address("gone"), Some(&gone_for_task))
+                .await
+        });
+        tokio::task::yield_now().await;
+        drop(guard);
+
+        let (_, live_placement) = live_task.await.unwrap().unwrap();
+        assert_eq!(live_placement, Some(live));
+        let (_, stale) = gone_task.await.unwrap().unwrap();
+        assert!(
+            stale.is_none(),
+            "an unrelated Ok(Some) refresh must not clear the deleted Space's absence"
+        );
+        assert_eq!(
+            directory.reads.load(Ordering::SeqCst),
+            3,
+            "the delayed reuse requested before the refresh completed raises no new read"
+        );
+
+        state
+            .owner_refresh_cooldown_ms
+            .store(300_000, Ordering::SeqCst);
+        let (_, by_id) = state
+            .resolve_unresolved_owner(SpaceSelector::Id(gone.id), Some(&gone))
+            .await
+            .unwrap();
+        assert!(by_id.is_none());
+        assert_eq!(directory.reads.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn absence_confirmed_by_id_blocks_an_address_reuse_and_vice_versa() {
+        let gone = placement(Id::from_deterministic(30, &[]), None);
+        let directory = Arc::new(PlacementDirectory {
+            nodes: Mutex::new(Vec::new()),
+            placements: Mutex::new(HashMap::new()),
+            reads: AtomicUsize::new(0),
+        });
+        let state = Arc::new(State::new(config(), directory.clone(), None).await.unwrap());
+        state
+            .owner_refresh_cooldown_ms
+            .store(300_000, Ordering::SeqCst);
+        let (_, missing) = state
+            .resolve_unresolved_owner(SpaceSelector::Id(gone.id), Some(&gone))
+            .await
+            .unwrap();
+        assert!(missing.is_none());
+        let (_, by_address) = state
+            .resolve_unresolved_owner(SpaceSelector::Address("gone"), Some(&gone))
+            .await
+            .unwrap();
+        assert!(
+            by_address.is_none(),
+            "an absence confirmed by id must block an address reuse of the same Space"
+        );
+
+        let directory = Arc::new(PlacementDirectory {
+            nodes: Mutex::new(Vec::new()),
+            placements: Mutex::new(HashMap::new()),
+            reads: AtomicUsize::new(0),
+        });
+        let state = Arc::new(State::new(config(), directory, None).await.unwrap());
+        state
+            .owner_refresh_cooldown_ms
+            .store(300_000, Ordering::SeqCst);
+        let (_, missing) = state
+            .resolve_unresolved_owner(SpaceSelector::Address("gone"), Some(&gone))
+            .await
+            .unwrap();
+        assert!(missing.is_none());
+        let (_, by_id) = state
+            .resolve_unresolved_owner(SpaceSelector::Id(gone.id), Some(&gone))
+            .await
+            .unwrap();
+        assert!(
+            by_id.is_none(),
+            "an absence confirmed by address must block an id reuse of the same Space"
+        );
     }
 
     #[tokio::test]

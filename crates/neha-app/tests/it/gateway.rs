@@ -391,6 +391,7 @@ async fn the_gateway_directory_loads_only_local_compute_pool_nodes() {
         .expect("pool-a Space is publicly routable");
     assert_eq!(alpha.compute_pool, "pool-a");
     assert_eq!(alpha.owner, Some(nodes[0].addr));
+    assert_eq!(alpha.owner_pod, Some(pod_a));
     let beta = neha_gateway::ClusterDirectory::lookup_space_by_address(&directory, "poolbeta")
         .await
         .unwrap()
@@ -400,12 +401,18 @@ async fn the_gateway_directory_loads_only_local_compute_pool_nodes() {
         beta.owner, None,
         "a pool-b owner never leaks into a pool-a Gateway snapshot"
     );
+    assert_eq!(
+        beta.owner_pod,
+        Some(pod_b),
+        "the placement keeps the lease owner_pod when local membership has not seen that Pod"
+    );
     let beta_by_id = neha_gateway::ClusterDirectory::lookup_space_by_id(&directory, space_b)
         .await
         .unwrap()
         .expect("internal control still finds the remote Space placement");
     assert_eq!(beta_by_id.compute_pool, "pool-b");
     assert_eq!(beta_by_id.owner, None);
+    assert_eq!(beta_by_id.owner_pod, Some(pod_b));
 
     // Pre-expand schemas keep routing every legacy row as the default pool.
     sqlx::query("DROP INDEX IF EXISTS cluster_nodes_compute_pool")

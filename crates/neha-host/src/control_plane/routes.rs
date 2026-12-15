@@ -31,6 +31,12 @@ use super::{
     SpaceInvitationRegistration,
 };
 
+/// The public 503 message when an Account freeze left Space Runs unstopped.
+pub(crate) const FREEZE_INCOMPLETE_MESSAGE: &str = "the Account is disabled, but its Spaces could not cancel their Runs; retry the disable request";
+
+/// The public 503 message when a disabled Space could not be unfrozen.
+pub(crate) const UNFREEZE_INCOMPLETE_MESSAGE: &str = "the Space could not be unfrozen; retry later";
+
 pub(crate) fn router(hosting: Arc<ControlPlane>) -> Router {
     let router = Router::new()
         .route("/healthz", get(health))
@@ -578,15 +584,15 @@ impl From<HostingError> for HostApiError {
                 message: "Authenticator enrollment requires the completed Host schema upgrade"
                     .to_owned(),
             },
-            HostingError::FreezeIncomplete(message) => Self {
+            HostingError::FreezeIncomplete(_) => Self {
                 status: StatusCode::SERVICE_UNAVAILABLE,
                 code: "freeze_incomplete",
-                message,
+                message: FREEZE_INCOMPLETE_MESSAGE.to_owned(),
             },
-            HostingError::UnfreezeIncomplete(message) => Self {
+            HostingError::UnfreezeIncomplete(_) => Self {
                 status: StatusCode::SERVICE_UNAVAILABLE,
                 code: "unfreeze_incomplete",
-                message,
+                message: UNFREEZE_INCOMPLETE_MESSAGE.to_owned(),
             },
             HostingError::Unavailable(_) => Self::internal("the Space could not be opened"),
             HostingError::ComputePoolUnavailable(_) => Self {

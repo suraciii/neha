@@ -188,9 +188,27 @@ pub fn placement(id: Id, owner: Option<SocketAddr>) -> SpacePlacement {
 }
 
 pub fn placement_in_pool(compute_pool: &str, id: Id, owner: Option<SocketAddr>) -> SpacePlacement {
+    placement_in_pool_with_pod(compute_pool, id, owner, None)
+}
+
+pub fn placement_with_pod(
+    id: Id,
+    owner: Option<SocketAddr>,
+    owner_pod: Option<Uuid>,
+) -> SpacePlacement {
+    placement_in_pool_with_pod("default", id, owner, owner_pod)
+}
+
+pub fn placement_in_pool_with_pod(
+    compute_pool: &str,
+    id: Id,
+    owner: Option<SocketAddr>,
+    owner_pod: Option<Uuid>,
+) -> SpacePlacement {
     SpacePlacement {
         id,
         owner,
+        owner_pod,
         active: true,
         compute_pool: compute_pool.to_owned(),
     }

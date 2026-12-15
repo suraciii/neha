@@ -536,10 +536,11 @@ archive switch: even when `NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS=0` or
 and is never abandoned; an `active` row produces no deadline while archiving is
 off. Each wake recomputes the deadline from the wake time, so repeated wakes do
 not form a hot loop. An `archived` row adds no wakeup and waits for a real wake
-or operation. When the store opens with archiving enabled, the Space refreshes the ledger
-deadline, restoring an active deadline that a pre-contract migration or a
-disabled period left unwritten; in-flight resume deadlines are maintained by
-every ledger mutation, passivation and rebuild even while archiving is off.
+or operation. When the store opens with archiving enabled, the Space refreshes
+the ledger deadline, restoring an active deadline that a migration into a target
+older than schema 45 or a disabled period left unwritten; in-flight resume
+deadlines are maintained by every ledger mutation, passivation and rebuild even
+while archiving is off.
 
 Waking an archived Computer creates a fresh PVC with
 `volumeBindingMode: WaitForFirstConsumer`, so it can bind in any healthy
@@ -601,29 +602,31 @@ changing the physical Space version or the minimum reader version, so schema 45
 N-1 Space Pods keep serving. A schema 46 Space Pod refuses admission until the
 expand installs the schema 45 and 46 objects.
 
-During the expanded window, a schema 46 Space Pod skips archive scheduling and
-archive writes until the minimum reader version reaches 46. After every N-1
-Space and Host Pod has exited, run `neha migrate-schema --contract`; it verifies
-the expanded objects and active N-1 Pod count, advances Space to 46/46 and
-Host to 15/15, and aligns each Space's `meta.min_reader_version`. Archiving
-becomes active after that contract. A schema 45 Pod refuses the 46/46 database
-as too new, so roll back only to a build that understands schema 46 or restore
-the pre-expand backup.
+The archive wakeup gate is fixed at Space schema 45, not at the build's write
+version: during the expanded v45 to v46 window (Space 45/45 or 46/46), a
+`min_reader_version` of 45 or newer enables archive scheduling and archive
+writes, and a schema 45 reader already preserves archive wakeups. After every
+N-1 Space and Host Pod has exited, run `neha migrate-schema --contract`; it
+verifies the expanded objects and active N-1 Pod count, advances Space to 46/46
+and Host to 15/15, and aligns each Space's `meta.min_reader_version`. Only a
+historical target older than schema 45 needs `--contract` first. A schema 45
+Pod refuses the 46/46 database as too new, so roll back only to a build that
+understands schema 46 or restore the pre-expand backup.
 
 `neha migrate-db` accepts a stopped SQLite Space source at schema 45 or 46. Its
 PostgreSQL target must be a schema 46/46 baseline or an expanded schema 45/45
 baseline with the schema 46 objects present. The migration copies
 `computer_workspace_archives` with the other rows and verifies its sorted
-SHA-256 checksum. It refuses an expanded schema 45/45 target and asks for
-`migrate-schema --contract` first when Workspace archiving is enabled
-(`NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS` greater than 0 and
-`NEHA_WORKER_ALWAYS_ON` not set to 1) or when the source ledger contains an
-`active`, `archiving`, or `restoring` row, because an N-1 schema 45 Pod would
-overwrite the archive deadline. Only when archiving is disabled and the source
-ledger is empty or contains only `archived` rows is the expanded 45/45 target
-accepted; `archived` rows schedule no wakeup and wait for demand. The 46/46
-target writes active archive deadlines only while archiving is enabled and
-keeps in-flight `archiving`/`restoring` resume deadlines even when it is off.
+SHA-256 checksum. The archive wakeup gate is fixed at Space schema 45, so both
+the 46/46 and expanded 45/45 targets accept Workspace archiving enabled
+(`NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS` greater than 0 and `NEHA_WORKER_ALWAYS_ON`
+not set to 1) and a source ledger containing `active`, `archiving`, or
+`restoring` rows: a schema 45 reader already preserves archive wakeups during
+the v45 to v46 rolling upgrade. Both targets write active archive deadlines
+only while archiving is enabled and keep in-flight `archiving`/`restoring`
+resume deadlines even when it is off; a source ledger containing only
+`archived` rows schedules no wakeup and waits for demand. Only a historical
+target older than schema 45 is refused with `migrate-schema --contract` first.
 The migration rebuilds `space_next_wakeups` from Automations, queued Automation
 Runs, pending expiries, and the archive ledger; the first Space open refreshes
 that deadline from the ledger.
@@ -952,11 +955,13 @@ select a Pod from another pool. Since all pools are in this cluster the Pod is
 reachable, but waking the wrong pool still answers `421`. Complete the Space
 schema 46 contract before the Host starts assigning new Spaces to a
 non-default pool. The Host itself refuses non-default-pool creation with `503`
-while any active old `cluster_nodes` entry (a previous release's Cluster/Space
-Pod) remains, or while Space/Host are not contracted to Space 46/46 (minimum
-reader 46) and Host 15/15 (minimum reader 15). The user sees a generic
-unavailable message and the Host logs the detailed reason; finish the contract
-after the old Pods exit and before adding the pool.
+while Space is below the fixed Space 46/46 baseline (minimum reader 46), Host
+is below the fixed Host 15/15 baseline (minimum reader 15), or any active
+`cluster_nodes` row reports a missing, unparseable, or schema-below-46
+`app_version`. Same-schema patch Pods and later Space/Host schema rollouts
+whose active nodes report schema 46 or newer are allowed. The user sees a
+generic unavailable message and the Host logs the detailed reason; finish the
+contract after the old Pods exit and before adding the pool.
 
 ### Several Kubernetes clusters
 
@@ -1046,22 +1051,25 @@ Cluster or cluster-single render.
    Host Pod has exited before running it. The contract advances Space to 46/46
    and Host to 15/15. After the old Pods exit, finish the contract and only
    then add the non-default pool to the new Host's `NEHA_COMPUTE_POOLS`. The
-   Host enforces this before creating any non-default-pool Space: it refuses
-   with `503` while any active old `cluster_nodes` entry (a previous
-   release's Cluster/Space Pod) remains, or while Space/Host are not
-   contracted to Space 46/46 (minimum reader 46) and Host 15/15 (minimum
-   reader 15). The caller sees a generic unavailable message and the Host
-   logs the detailed reason. Finishing the contract after the old Pods exit
-   and before adding the pool keeps the rollout safe in both directions. A
+   Host enforces the fixed compute-pool baselines before creating any
+   non-default-pool Space: it refuses with `503` while any active
+   `cluster_nodes` row reports a missing, unparseable, or schema-below-46
+   `app_version`, or while Space/Host are below Space 46/46 (minimum reader
+   46) and Host 15/15 (minimum reader 15). Same-schema patch Pods and later
+   schema rollouts whose active nodes report schema 46 or newer are allowed.
+   The caller sees a generic unavailable message and the Host logs the detailed
+   reason. Finishing the contract after the old Pods exit and before adding the
+   pool keeps the rollout safe in both directions. A
    Space assigned to a remote pool without a reachable Pool Gateway also
    answers `503`; it does not fall back to a local Pod.
 
 The common [Roll out a release](#roll-out-a-release) order is for a
 single-pool release. A cross-cluster compute-pool deployment uses the order
 above instead, because the Gateway must gain pool filtering before any remote
-Pod registers, and the Host refuses non-default-pool creation while any old
-Cluster/Space Pod remains or Space/Host have not completed the contract; finish
-the contract after those Pods exit and before adding the pool.
+Pod registers, and the Host refuses non-default-pool creation while any active
+Cluster Pod cannot prove schema 46 or Space/Host remain below the fixed 46/46
+and 15/15 baselines; finish the contract after those Pods exit and before
+adding the pool.
 
 Each Gateway trusts its own cluster's Pod CIDR so local Host and Space Pods can
 call `/internal/*` and send forwarded headers. On the remote Pool Gateway the
@@ -1101,7 +1109,7 @@ Cross-pool control keeps the client contract:
 | WebSocket, Screen, or streaming works locally but drops across clusters | The endpoint is an L7 ingress requiring `SNI == Host` or rewriting the Host header, or it does not pass upgraded connections; use an L4 TCP endpoint. |
 | A remote-pool request fails TLS or times out before reaching the Pool Gateway | The L4 endpoint must terminate TLS on 443 and forward decrypted HTTP to the Gateway Service on 7337. The Gateway itself listens on plain HTTP 7337 and does not terminate TLS; never point the `https://` URL directly at a ClusterIP or Pod on 7337. |
 | A new Space lands in an unexpected pool | Read the Host `NEHA_COMPUTE_POOLS`. Removing a pool stops new placement; existing Spaces do not move. |
-| Creating a Space in a non-default pool answers `503` | Check for active old `cluster_nodes` entries (previous release's Cluster/Space Pods) and whether Space/Host are contracted to Space 46/46 (minimum reader 46) and Host 15/15 (minimum reader 15). The caller gets a generic unavailable message; read the Host log for the detailed reason. |
+| Creating a Space in a non-default pool answers `503` | Check whether any active `cluster_nodes` row has a missing, unparseable, or schema-below-46 `app_version`, and whether Space is below 46/46 (minimum reader 46) or Host is below 15/15 (minimum reader 15). Same-schema patch Pods and later schema rollouts whose active nodes report schema 46 or newer are allowed. The caller gets a generic unavailable message; read the Host log for the detailed reason. |
 | A Space answers `421` to every caller | The Space Pod's `NEHA_COMPUTE_POOL` does not match the Space row's `compute_pool`; only a Pod in the Space's pool may serve it. |
 | Pool Gateway answers `404` at the root domain | Expected when `NEHA_GATEWAY_POOL_ONLY=1`: HostPlane and SingleOriginMetrics paths are unavailable there, while `/healthz`, `/readyz`, Space subdomains, and `/internal/*` remain. |
 | A new Pod refuses the schema | Run the expand Job first; the new Gateways and Pods require the compute-pool columns from Space schema 46 and Host schema 15. |
@@ -1223,16 +1231,21 @@ An N Pod also refuses an unexpanded Host schema 14 database and a Host schema
 14/min14 or Host 13/min13 rows stay unchanged through repeated N Pod startups
 until the contract Job advances them to 15/15.
 
-The Host refuses to create a Space in a non-default compute pool while any
-active old `cluster_nodes` entry (a previous release's Cluster/Space Pod)
-remains, or while the database is not contracted to Space 46/46 (minimum
-reader 46) and Host 15/15 (minimum reader 15). An older Space binary has no
-compute-pool guard and could otherwise serve a Space from another pool; the
-contract gate ensures the schema matches the new binaries. The Host fails
-closed with `503` instead of silently placing the Space in `default`; the
-caller sees a generic unavailable message and the detailed reason is in the
-Host log. After the old Pods exit, complete the contract (Space 46/46 and
-Host 15/15) and then add the non-default pool to `NEHA_COMPUTE_POOLS`.
+The Host refuses to create a Space in a non-default compute pool while the
+database is below the fixed compute-pool baselines — Space 46/46 (minimum
+reader 46) or Host 15/15 (minimum reader 15) — or while any active
+`cluster_nodes` row reports a missing, unparseable, or schema-below-46
+`app_version`. The gate compares against those fixed lower bounds, not the
+current release: same-schema patch Pods and a later Space/Host schema rollout
+(for example Space 47/46 with a Host at 16/15) still allocate while their
+active nodes report schema 46 or newer. A schema 45 or older Space binary has
+no compute-pool guard and could otherwise serve a Space from another pool; the
+Space 46 minimum reader baseline keeps it out. The Host fails closed with `503`
+instead of silently placing the Space in `default`; the caller sees a generic
+unavailable message and the detailed reason is in the Host log. After the old
+Pods exit, complete the contract (Space 46/46 and Host 15/15 — a Space
+46/Host 14 target stays blocked) and then add the non-default pool to
+`NEHA_COMPUTE_POOLS`.
 
 Authenticator enrollment stays fenced during that expanded window. Start and
 confirm return `schema_upgrade_required` until the physical Host baseline is
@@ -1318,9 +1331,10 @@ start the new image before the expand Job commits.
 5. Once every N-1 Space and Host Pod has exited, run the contract Job to drop
    the retired Space tables (the 7 Space-local identity tables and any
    lingering `space_snapshots` table) and advance the physical and minimum
-   reader versions. The schema 46 contract also enables workspace archiving;
-   see [Archive silent Workspaces](#archive-silent-workspaces). Then clean up
-   the completed migration Jobs:
+   reader versions. Workspace archiving is gated on the fixed Space schema 45
+   baseline, not on the 46/46 contract; see
+   [Archive silent Workspaces](#archive-silent-workspaces). Then clean up the
+   completed migration Jobs:
 
    ```bash
    kubectl -n neha-system delete job neha-schema-contract --ignore-not-found
@@ -1331,13 +1345,15 @@ start the new image before the expand Job commits.
 
    Add a non-default pool to the Host `NEHA_COMPUTE_POOLS` only after this
    contract completes. The Host refuses to create a non-default-pool Space
-   with `503 Unavailable` while any active old `cluster_nodes` entry (a
-   previous release's Cluster/Space Pod) remains, because an older Space
-   binary has no compute-pool guard, or while Space/Host have not reached the
-   contracted Space 46/46 (minimum reader 46) and Host 15/15 (minimum reader
-   15). The user sees a generic unavailable message and the Host logs the
-   detailed reason; finish the contract after the old Pods exit and before
-   adding the pool.
+   with `503 Unavailable` while any active `cluster_nodes` row reports a
+   missing, unparseable, or schema-below-46 `app_version`, because an older
+   Space binary has no compute-pool guard, or while Space/Host are below the
+   fixed Space 46/46 (minimum reader 46) and Host 15/15 (minimum reader 15)
+   baselines. Same-schema patch Pods and later schema rollouts whose active
+   nodes report schema 46 or newer are allowed; a Space 46/Host 14 target stays
+   blocked until the Host contract advances it to 15/15. The user sees a
+   generic unavailable message and the Host logs the detailed reason; finish
+   the contract after the old Pods exit and before adding the pool.
 
 Let N be the new Space schema version and H be the new Host schema version. See
 [Cluster](../specs/space/cluster.md) for expand-and-contract rollout principles
@@ -1678,15 +1694,15 @@ expanded Host 14/min14 baseline, or an expanded Host 13/min13 baseline that
 already has the Host schema 12, 13, 14, and 15 objects, is also accepted. Other
 version matrices are refused before any row moves. The per-Space
 `meta.min_reader_version` follows the target Space matrix. An expanded 45/45
-target is refused until `migrate-schema --contract` advances it to 46/46 when
-Workspace archiving is enabled or when the source archive ledger contains an
-`active`, `archiving`, or `restoring` row, even with archiving disabled. Only
-when archiving is disabled (`NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS=0` or
-`NEHA_WORKER_ALWAYS_ON=1`) and the source ledger is empty or holds only
-`archived` rows is the expanded 45/45 target accepted. A schema 46/46 target
-writes active archive deadlines only while archiving is enabled and keeps
-in-flight `archiving`/`restoring` resume deadlines even when it is off; the
-first Space open refreshes the deadline from the ledger.
+target accepts Workspace archiving enabled and source ledger rows in `active`,
+`archiving`, or `restoring` state; a schema 45 reader already preserves archive
+wakeups during the v45 to v46 rolling upgrade. Both the 46/46 and expanded 45/45
+targets write active archive deadlines only while archiving is enabled and keep
+in-flight `archiving`/`restoring` resume deadlines even when it is off; a
+source ledger holding only `archived` rows schedules no wakeup. Only a
+historical target older than schema 45 is refused with
+`migrate-schema --contract` first. The first Space open refreshes the deadline
+from the ledger.
 
 A source Host with a confirmed Authenticator requires a fresh Host 15/15
 target. Dry-run, migration, and resume refuse expanded Host 13/13 or 14/14
