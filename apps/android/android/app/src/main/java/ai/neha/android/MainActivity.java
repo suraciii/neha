@@ -78,15 +78,23 @@ public class MainActivity extends BridgeActivity {
         "&&window.nehaChooserBack()===true;}catch(e){return false;}})()";
 
     // Whether the Console page in the Space WebView has an entry behind it.
-    // The Navigation API sees same-document pushState entries exactly; older
-    // WebViews fall back to the session history length. The shell evaluates
-    // this before stepping the Console's own history, so a deep link with no
-    // entry behind it returns to the Space root instead of leaving for the
-    // chooser.
+    // The Navigation API sees cross-document and same-document entries
+    // exactly. Older WebViews have no Navigation API, so they read the
+    // monotonic step the Console writes into history.state
+    // ({surface:'console', step, entry}) instead of history.length: the
+    // length includes the forward stack and would keep answering true after
+    // the user stepped back to the deepest entry, trapping Back in the
+    // Console (a deep link to /console/account, then /console/spaces). The
+    // shell evaluates this before stepping the Console's own history, so no
+    // entry behind the Console falls back to the WebView's cross-document
+    // stack and then to the Space root. Change the state shape together with
+    // ui/src/pages/console's history writes.
     private static final String CONSOLE_BACK_JS =
         "(function(){try{var n=window.navigation;" +
         "if(n&&typeof n.canGoBack==='boolean')return n.canGoBack;" +
-        "return history.length>1;}catch(e){return false;}})()";
+        "var s=history.state||null;" +
+        "return !!(s&&s.surface==='console'&&typeof s.step==='number'&&s.step>0);" +
+        "}catch(e){return false;}})()";
 
     private WebView local;
     private WebView space;
@@ -936,7 +944,9 @@ public class MainActivity extends BridgeActivity {
                             // (often null) and its sections as same-document
                             // entries, so the Space's root-state contract does not
                             // describe it. Step the Console's own history first;
-                            // with no entry behind it, return to the Space root
+                            // with no Console entry behind it, step the WebView's
+                            // own stack for a cross-document page (Space root ->
+                            // Console), and only then return to the Space root
                             // rather than leaving for the chooser.
                             String consoleUrl = shown;
                             space.evaluateJavascript(
@@ -945,6 +955,8 @@ public class MainActivity extends BridgeActivity {
                                     if (space == null || !consoleUrl.equals(space.getUrl())) return;
                                     if ("true".equals(value)) {
                                         space.evaluateJavascript("history.back()", null);
+                                    } else if (space.canGoBack()) {
+                                        space.goBack();
                                     } else if (activeOrigin != null) {
                                         space.loadUrl(activeOrigin + "/");
                                     } else {

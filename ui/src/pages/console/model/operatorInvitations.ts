@@ -28,10 +28,26 @@ export function createOperatorInvitations(deps: OperatorInvitationsDeps) {
     resetOnFail: false,
     fallbackElement: () => deps.refs.inviteUrl,
   });
+  // A sign-out may land while the invitation list is in flight; only the latest
+  // read may publish.
+  let invitationsGeneration = 0;
 
   async function loadInvitations() {
-    const value = await call<InvitationsResponse>("GET", "/api/host/invitations");
-    setInvitations(value.invitations);
+    const generation = ++invitationsGeneration;
+    try {
+      const value = await call<InvitationsResponse>("GET", "/api/host/invitations");
+      if (generation === invitationsGeneration) setInvitations(value.invitations);
+    } catch (reason) {
+      if (generation === invitationsGeneration) throw reason;
+    }
+  }
+
+  function resetInvitations() {
+    invitationsGeneration += 1;
+    setInvitations([]);
+    setGenerated(null);
+    copyFeedback.reset();
+    setArmedRevoke(null);
   }
 
   function generateInvitation(event: SubmitEvent) {
@@ -99,6 +115,7 @@ export function createOperatorInvitations(deps: OperatorInvitationsDeps) {
     armedRevoke,
     setArmedRevoke,
     loadInvitations,
+    resetInvitations,
     generateInvitation,
     generatedLink,
     copyInvitation,

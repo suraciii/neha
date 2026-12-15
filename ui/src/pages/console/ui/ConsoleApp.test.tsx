@@ -371,10 +371,14 @@ describe("the Deployment root", () => {
 
   it("resumes Account invitation acceptance after shared sign-in", async () => {
     history.replaceState({}, "", "/invite#account-secret");
+    let signedIn: HostAccount | null = null;
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const path = String(input);
-      if (path === "/api/host/config") return answer({ ...config, account: null });
-      if (path === "/api/host/login") return answer(account);
+      if (path === "/api/host/config") return answer({ ...config, account: signedIn });
+      if (path === "/api/host/login") {
+        signedIn = account;
+        return answer(account);
+      }
       if (path === "/api/host/invitations/lookup") return answer({ quota: 2 });
       if (path === "/api/host/invitations/accept") {
         return answer({ account, consumed: true });

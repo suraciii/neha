@@ -401,9 +401,6 @@ const console: Record<ConsoleKey, string> = {
     "你已用完 {used} / {total} 个 Space 配额。删除一个 Space，或向部署管理员申请更多。",
   "console.spaces.quotaZero":
     "你当前没有创建 Space 的配额。前往“邀请”页面接受他人 Space 的邀请，或向部署管理员申请更多配额。",
-  "console.spaces.rename": "重命名",
-  "console.spaces.rename_action": "保存",
-  "console.spaces.rename_input": "为 {name} 输入新名称",
   "console.spaces.settings": "Space 设置",
   "console.spaces.title": "你的 Space",
   "console.verify.done": "邮箱已验证。",

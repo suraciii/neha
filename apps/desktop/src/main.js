@@ -780,9 +780,9 @@ async function showAfterDrop() {
 /**
  * Reads a Space's public addressing metadata from `/api/space/bootstrap`.
  *
- * Returns `{ addressMode, rootOrigin }` only after validating the claim
- * against `origin`, or `null` when the Space is older (404), unreachable, or
- * sends an invalid or spoofed claim.
+ * Returns `{ addressMode, rootOrigin, deploymentMode? }` only after validating
+ * the claim against `origin`, or `null` when the Space is older (404),
+ * unreachable, or sends an invalid or spoofed claim.
  */
 async function fetchSpaceBootstrap(origin) {
   const key = selection.originKey(origin);

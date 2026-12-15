@@ -24,8 +24,8 @@ import type { createInvitationsSectionState } from "./sectionState";
 import "./MembersSection.css";
 
 // The Control Plane states whether the Deployment can deliver direct
-// invitations. An N-1 server omits the field; the Space then keeps the
-// both-mode form it already offered.
+// invitations. An N-1 server omits the field; the Space fails closed and keeps
+// only the link mode it can still guarantee.
 type InvitationDeployment = DeploymentConfig & { direct_invitations?: boolean };
 
 // A pending link has no recipient: the note is the reader's own reminder. An

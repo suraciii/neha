@@ -9,10 +9,7 @@ use crate::RegistrationMode;
 use crate::providers::{
     AdminCatalogVendor, AdminModelView, AdminPreviewModelView, AdminProviderView,
 };
-use crate::store::{
-    HostAccount, HostDeploymentConfig, HostInvitation, HostSpace, HostSpaceInvitation,
-    HostSpaceInvitationSummary,
-};
+use crate::store::{HostAccount, HostDeploymentConfig, HostInvitation, HostSpace};
 
 /// The Deployment's public configuration, and the signed-in Account when one exists.
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
@@ -280,26 +277,6 @@ pub struct AdminAccountView {
     pub has_authenticator: bool,
 }
 
-/// One Space Member as the Space Owner's member listing reports it.
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
-#[ts(export_to = "host.ts")]
-pub struct HostSpaceMemberView {
-    pub account_id: Id,
-    pub email: Option<String>,
-    pub username: Option<String>,
-    pub display_name: String,
-    pub role: String,
-    pub joined_at: i64,
-    pub has_authenticator: bool,
-}
-
-/// The Space Owner's member listing.
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
-#[ts(export_to = "host.ts")]
-pub struct HostSpaceMembersResponse {
-    pub members: Vec<HostSpaceMemberView>,
-}
-
 /// The Operator's account listing.
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
 #[ts(export_to = "host.ts")]
@@ -377,24 +354,6 @@ pub struct CreatedInvitation {
 #[ts(export_to = "host.ts")]
 pub struct InvitationsResponse {
     pub invitations: Vec<HostInvitation>,
-}
-
-/// One Space invitation and its one-time link, when the answer creates it.
-///
-/// A link invitation answers its shareable URL; a direct invitation has no URL
-/// to reveal, just like an idempotent replay.
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
-#[ts(export_to = "host.ts")]
-pub struct CreatedSpaceInvitation {
-    pub url: Option<String>,
-    pub invitation: HostSpaceInvitation,
-}
-
-/// The Owner's Space invitation listing.
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
-#[ts(export_to = "host.ts")]
-pub struct SpaceInvitationsResponse {
-    pub invitations: Vec<HostSpaceInvitationSummary>,
 }
 
 /// One Space invitation as its named recipient's inbox reports it.

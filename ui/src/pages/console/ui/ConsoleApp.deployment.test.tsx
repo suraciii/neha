@@ -345,7 +345,9 @@ function mockHostApi(options: {
       return answer({ verification_required: options.emailVerification ?? false });
     }
     if (path === "/api/host/invitations/redeem") {
-      return answer(options.redeemAccount ?? options.loginAccount ?? account);
+      const redeemed = options.redeemAccount ?? options.loginAccount ?? account;
+      if (redeemed) account = redeemed;
+      return answer(redeemed);
     }
     if (path === "/api/host/password/request") {
       if (options.passwordRequestStatus === 503) {
@@ -365,12 +367,11 @@ function mockHostApi(options: {
     }
     if (path === "/api/host/invitations/accept") {
       const accepted = options.loginAccount ?? account;
-      return answer({
-        account: accepted
-          ? { ...accepted, space_quota: Math.max(accepted.space_quota, options.quota) }
-          : null,
-        consumed: options.consumed ?? true,
-      });
+      const updated = accepted
+        ? { ...accepted, space_quota: Math.max(accepted.space_quota, options.quota) }
+        : null;
+      if (updated) account = updated;
+      return answer({ account: updated, consumed: options.consumed ?? true });
     }
     if (path === "/api/host/spaces" && method === "POST") {
       const body = JSON.parse(String(init?.body)) as { name: string; address?: string };
@@ -1822,6 +1823,46 @@ describe("ConsoleApp Space return", () => {
     expect(
       fetchSpy.mock.calls.some(([url]) => String(url) === "/api/host/spaces/space-1/enter"),
     ).toBe(false);
+  });
+
+  it("enters the Space after signing in from a failed root return", async () => {
+    window.history.replaceState(null, "", "/?space=space-1&failed=1");
+    const assign = mockLocationAssign();
+    const fetchSpy = mockHostApi({
+      account: null,
+      loginAccount: account,
+      quota: 1,
+      spaces: [space],
+      spaceEnterUrl: handoffUrl,
+    });
+    const view = render(() => <ConsoleApp />);
+
+    await waitFor(() =>
+      expect(
+        inputBySelector(view.baseElement, 'input[autocomplete="current-password"]'),
+      ).toBeTruthy(),
+    );
+    expect(window.location.pathname).toBe("/");
+    expect(window.location.search).toBe("?space=space-1&failed=1");
+
+    const form = formWithInput(view.baseElement, 'input[autocomplete="current-password"]');
+    flush(() =>
+      fireEvent.input(inputBySelector(form, 'input[autocomplete="email"]'), {
+        target: { value: account.email },
+      }),
+    );
+    flush(() =>
+      fireEvent.input(inputBySelector(form, 'input[autocomplete="current-password"]'), {
+        target: { value: "correct horse battery" },
+      }),
+    );
+    flush(() => fireEvent.submit(form));
+
+    await waitFor(() => expect(assign).toHaveBeenCalledWith(handoffUrl));
+    expect(view.queryByRole("alert")).toBeNull();
+    expect(fetchSpy.mock.calls.filter(([url]) => String(url) === "/api/host/config")).toHaveLength(
+      2,
+    );
   });
 });
 

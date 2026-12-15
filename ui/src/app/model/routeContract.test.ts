@@ -6,8 +6,11 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fireEvent, waitFor } from "@solidjs/testing-library";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { pushConsoleHistory, seedConsoleHistory } from "@/pages/console/model/consoleRoute";
+import { clearFragment, clearOAuthError, clearOAuthPending } from "@/shared/authentication";
+import { browserLocation } from "@/shared/lib/navigation";
 import { space } from "@/test/fakeSpace";
 import { element, mobile, openSettingsSurface, renderApp, rosterRow, useView } from "@/test/view";
 
@@ -39,6 +42,34 @@ function androidSaysRoot(): boolean {
   // The script is an IIFE expression; `new Function` needs the return to hand
   // its value back.
   return Boolean(new Function(`return ${rootStateScript()}`)());
+}
+
+// The Console's own script as the Java source spells it.
+function consoleBackScript(): string {
+  const source = readFileSync(MAIN_ACTIVITY, "utf8");
+  const field = source.match(/CONSOLE_BACK_JS =\s*([\s\S]*?);\n/);
+  const body = field?.[1];
+  if (!body) throw new Error("MainActivity.java no longer declares CONSOLE_BACK_JS");
+  const literals = [...body.matchAll(/"((?:[^"\\]|\\.)*)"/g)].map(
+    (match) => JSON.parse(`"${match[1]}"`) as string,
+  );
+  return literals.join("");
+}
+
+// The script reads the browser's `window` and `history` globals. Function
+// parameters shadow them only for this call, so the jsdom environment is never
+// modified.
+function consoleSaysCanBack(options: {
+  navigation?: { canGoBack?: unknown };
+  state: unknown;
+  length?: number;
+}): boolean {
+  const windowObject = options.navigation === undefined ? {} : { navigation: options.navigation };
+  const historyObject = { state: options.state, length: options.length ?? 1 };
+  return new Function("window", "history", `return ${consoleBackScript()}`)(
+    windowObject,
+    historyObject,
+  ) as boolean;
 }
 
 describe("the Android root-state contract", () => {
@@ -179,5 +210,217 @@ describe("the Android root-state contract", () => {
     // the Space root instead of a page that never shows there.
     await waitFor(() => expect(location.pathname).toBe("/"));
     await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
+  });
+});
+
+describe("the Android Console back contract", () => {
+  afterEach(() => history.replaceState(null, "", "/"));
+
+  it("prefers the Navigation API when the WebView has it", () => {
+    expect(consoleSaysCanBack({ navigation: { canGoBack: true }, state: null })).toBe(true);
+    expect(
+      consoleSaysCanBack({
+        navigation: { canGoBack: false },
+        state: { surface: "console", step: 3, entry: true },
+        length: 3,
+      }),
+    ).toBe(false);
+  });
+
+  it("uses the Console step, never the history length, on an old WebView", () => {
+    expect(
+      consoleSaysCanBack({ state: { surface: "console", step: 1, entry: false }, length: 2 }),
+    ).toBe(true);
+    expect(
+      consoleSaysCanBack({ state: { surface: "console", step: 0, entry: false }, length: 2 }),
+    ).toBe(false);
+    // The length includes the forward stack; after stepping back to the first
+    // entry it stays above 1, so only the step can stop the loop.
+    expect(
+      consoleSaysCanBack({ state: { surface: "console", step: 0, entry: false }, length: 3 }),
+    ).toBe(false);
+  });
+
+  it("answers false for a missing or non-Console state", () => {
+    expect(consoleSaysCanBack({ state: null, length: 2 })).toBe(false);
+    expect(consoleSaysCanBack({ state: { chat: "c1" }, length: 2 })).toBe(false);
+  });
+
+  it("steps out of a pushed Console entry without looping at the first one", () => {
+    const first = { surface: "console", step: 0, entry: false };
+    let state = first;
+    let length = 1;
+    expect(consoleSaysCanBack({ state, length })).toBe(false);
+
+    // pushState writes step 1 and grows the history.
+    state = { surface: "console", step: 1, entry: false };
+    length = 2;
+    expect(consoleSaysCanBack({ state, length })).toBe(true);
+
+    // Back returns to the first entry; the forward stack keeps length at 2.
+    state = first;
+    expect(consoleSaysCanBack({ state, length })).toBe(false);
+  });
+
+  it("follows the history state the Console UI writes through a real back", async () => {
+    history.replaceState(null, "", "/console/account");
+    seedConsoleHistory();
+    expect(consoleSaysCanBack({ state: history.state, length: history.length })).toBe(false);
+
+    pushConsoleHistory("/console/spaces");
+    expect(consoleSaysCanBack({ state: history.state, length: history.length })).toBe(true);
+
+    history.back();
+    await waitFor(() => expect(history.state?.step).toBe(0));
+    expect(history.state?.surface).toBe("console");
+    expect(consoleSaysCanBack({ state: history.state, length: history.length })).toBe(false);
+  });
+});
+
+describe("the host shell's root handoff to the Console", () => {
+  useView();
+
+  it("keeps `?space=` on the root for the Console instead of replacing it", async () => {
+    history.replaceState({}, "", "/?space=space-1");
+    const assign = vi.spyOn(browserLocation, "assign").mockImplementation(() => {});
+    const handoff = "https://work.example.test/__auth?code=handoff-code";
+    const account = {
+      id: "a1",
+      email: "ada@example.test",
+      username: null,
+      email_verified: true,
+      display_name: "Ada",
+      is_operator: false,
+      space_quota: 1,
+      status: "active",
+      created_at: 0,
+    };
+    const hostConfig = {
+      initialized: true,
+      ux_mode: "multi",
+      address_mode: "single_origin",
+      deployment_mode: "standalone",
+      require_email: true,
+      email_delivery: false,
+      email_otp_enabled: false,
+      registration_mode: "invite_only",
+      default_space_quota: 0,
+      passkey_enabled: false,
+      default_space_id: null,
+      root_origin: window.location.origin,
+      domain: "neha.test",
+      password_login: true,
+      external_providers: [],
+      account,
+      console: {
+        default_section: "spaces",
+        spaces: { visible: true, can_create: true },
+        invitations: { received: false, can_join_by_link: false, pending_count: 0 },
+        account: {
+          credentials: true,
+          email: true,
+          external_identities: false,
+          sessions: true,
+          devices: true,
+        },
+      },
+    };
+    const json = (body: unknown): Response =>
+      new Response(JSON.stringify(body), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const path = String(input);
+      if (path === "/api/host/config") return json(hostConfig);
+      if (path === "/api/host/spaces") {
+        return json({
+          spaces: [
+            {
+              id: "space-1",
+              owner_account_id: account.id,
+              address: "work",
+              name: "Work",
+              owner_email: account.email,
+              status: "active",
+              role: "owner",
+            },
+          ],
+        });
+      }
+      if (path === "/api/host/spaces/space-1/enter") return json({ url: handoff });
+      throw new Error(`unexpected request ${path}`);
+    });
+
+    renderApp({
+      deployment: {
+        ux_mode: "multi",
+        address_mode: "subdomain",
+        deployment_mode: "standalone",
+        default_space_id: null,
+        root_origin: window.location.origin,
+        account,
+      },
+    });
+
+    await waitFor(() => expect(assign).toHaveBeenCalledWith(handoff));
+  });
+});
+
+describe("shared auth address cleanup with Console history state", () => {
+  afterEach(() => history.replaceState(null, "", "/"));
+
+  it("keeps the Console's history state while clearing oauth params and the fragment", () => {
+    history.replaceState(
+      { surface: "console", step: 2, entry: false },
+      "",
+      "/console/account?oauth_pending=wait-1&oauth_error=cancelled&keep=1#fragment",
+    );
+
+    clearOAuthError();
+    expect(history.state).toEqual({ surface: "console", step: 2, entry: false });
+    expect(new URLSearchParams(location.search).has("oauth_error")).toBe(false);
+    expect(new URLSearchParams(location.search).get("oauth_pending")).toBe("wait-1");
+    expect(new URLSearchParams(location.search).get("keep")).toBe("1");
+
+    clearOAuthPending();
+    expect(history.state).toEqual({ surface: "console", step: 2, entry: false });
+    expect(new URLSearchParams(location.search).has("oauth_pending")).toBe(false);
+    expect(location.hash).toBe("#fragment");
+
+    clearFragment();
+    expect(history.state).toEqual({ surface: "console", step: 2, entry: false });
+    expect(location.hash).toBe("");
+    expect(location.pathname).toBe("/console/account");
+    expect(new URLSearchParams(location.search).get("keep")).toBe("1");
+  });
+
+  it("continues from the kept step and steps back from it after cleanup", async () => {
+    history.replaceState({ surface: "console", step: 0, entry: false }, "", "/console/spaces");
+    pushConsoleHistory("/console/admin");
+    pushConsoleHistory("/console/account?oauth_error=cancelled#fragment");
+    expect(history.state).toEqual({ surface: "console", step: 2, entry: false });
+
+    clearOAuthError();
+    clearFragment();
+    expect(history.state).toEqual({ surface: "console", step: 2, entry: false });
+
+    pushConsoleHistory("/console/invitations");
+    expect(history.state).toEqual({ surface: "console", step: 3, entry: false });
+    expect(consoleSaysCanBack({ state: history.state, length: history.length })).toBe(true);
+
+    history.back();
+    await waitFor(() => expect(history.state?.step).toBe(2));
+    expect(history.state).toEqual({ surface: "console", step: 2, entry: false });
+    expect(location.pathname).toBe("/console/account");
+    expect(consoleSaysCanBack({ state: history.state, length: history.length })).toBe(true);
+
+    history.back();
+    await waitFor(() => expect(history.state?.step).toBe(1));
+    expect(consoleSaysCanBack({ state: history.state, length: history.length })).toBe(true);
+
+    history.back();
+    await waitFor(() => expect(history.state?.step).toBe(0));
+    expect(consoleSaysCanBack({ state: history.state, length: history.length })).toBe(false);
   });
 });

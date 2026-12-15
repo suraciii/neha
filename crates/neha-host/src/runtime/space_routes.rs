@@ -329,7 +329,10 @@ async fn static_file(
     let Ok(root) = tokio::fs::canonicalize(configured).await else {
         return HostApiError::not_found("the browser client is missing").into_response();
     };
-    let requested = uri.path().trim_start_matches('/');
+    // A trailing slash names the same page, so `/console.html/` and
+    // `/host.html/` resolve like their unslashed spellings on every
+    // deployment.
+    let requested = uri.path().trim_start_matches('/').trim_end_matches('/');
     let single_origin = hosting.cp.single_origin();
     let hosted = hosting.cp.proxy.deployment() != neha_space::config::DeploymentMode::Local;
     // The Console owns `/console*` and the top-level pages it absorbed. The

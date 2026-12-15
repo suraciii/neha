@@ -1040,12 +1040,11 @@ pub use neha_host_api::routes::{
     BillingConfigResponse, BrowserConnectPolled, BrowserConnectStart, BrowserConnectStarted,
     ConnectPairResponse, ConnectPairState, ConsoleAccountCapability, ConsoleAdminCapabilities,
     ConsoleCapabilities, ConsoleInvitationsCapability, ConsoleSection, ConsoleSpacesCapability,
-    CreatedInvitation, CreatedSpaceInvitation, CreatedSpaceResponse, DeploymentConfig,
-    DeviceApprovalResponse, EmailChangeResponse, ExternalProviderView, HostMe, HostSpaceMemberView,
-    HostSpaceMembersResponse, IdentitiesResponse, InvitationsResponse, LinkedIdentityResponse,
-    LinkedIdentityView, MailTestResponse, ReceivedSpaceInvitationAccepted,
-    ReceivedSpaceInvitationsResponse, SessionView, SpaceInvitationComplete,
-    SpaceInvitationsResponse, SpaceView, SpacesResponse, UrlResponse,
+    CreatedInvitation, CreatedSpaceResponse, DeploymentConfig, DeviceApprovalResponse,
+    EmailChangeResponse, ExternalProviderView, HostMe, IdentitiesResponse, InvitationsResponse,
+    LinkedIdentityResponse, LinkedIdentityView, MailTestResponse, ReceivedSpaceInvitationAccepted,
+    ReceivedSpaceInvitationsResponse, SessionView, SpaceInvitationComplete, SpaceView,
+    SpacesResponse, UrlResponse,
 };
 
 pub(crate) fn account_json(account: &HostAccount) -> Value {
@@ -1178,7 +1177,7 @@ async fn config(
         .unwrap_or_else(|| hosting.domain().to_owned());
     let billing = hosting.store().deployment_config().await?;
     let single_origin = hosting.single_origin();
-    let direct_invitations = hosting.direct_space_invitations_enabled();
+    let direct_invitations = hosting.direct_space_invitations_enabled().await;
     // The invitation badge counts only for a signed-in Account whose received
     // endpoints are open; a gate refusal reads as zero.
     let pending_invitations = match (&account, direct_invitations) {

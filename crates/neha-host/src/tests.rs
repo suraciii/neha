@@ -455,6 +455,18 @@ impl Fixture {
         Self::start_with_options_and_multi(None, None, Storage::Local, true).await
     }
 
+    async fn start_multi_with_auth(auth: neha_space::config::AuthConfig) -> Self {
+        Self::start_with_options_and_multi_for_deployment_and_auth(
+            None,
+            None,
+            Storage::Local,
+            true,
+            neha_space::config::DeploymentMode::Standalone,
+            Some(auth),
+        )
+        .await
+    }
+
     async fn start_with_options_and_multi(
         worker_config: Option<neha_space::workers::WorkerConfig>,
         mailer: Option<Mailer>,
@@ -477,6 +489,25 @@ impl Fixture {
         storage: Storage,
         multi_space: bool,
         deployment: neha_space::config::DeploymentMode,
+    ) -> Self {
+        Self::start_with_options_and_multi_for_deployment_and_auth(
+            worker_config,
+            mailer,
+            storage,
+            multi_space,
+            deployment,
+            None,
+        )
+        .await
+    }
+
+    async fn start_with_options_and_multi_for_deployment_and_auth(
+        worker_config: Option<neha_space::workers::WorkerConfig>,
+        mailer: Option<Mailer>,
+        storage: Storage,
+        multi_space: bool,
+        deployment: neha_space::config::DeploymentMode,
+        auth: Option<neha_space::config::AuthConfig>,
     ) -> Self {
         let directory = tempfile::tempdir().expect("a temporary directory");
         let ui = directory.path().join("ui");
@@ -510,9 +541,14 @@ impl Fixture {
             worker_config,
             mailer,
         };
-        let running = Hosting::start_for_test(config, listener, deployment)
-            .await
-            .expect("the deployment starts");
+        let running = match auth {
+            Some(auth) => Hosting::start_for_test_with_auth(config, listener, deployment, auth)
+                .await
+                .expect("the deployment starts"),
+            None => Hosting::start_for_test(config, listener, deployment)
+                .await
+                .expect("the deployment starts"),
+        };
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .build()
