@@ -2,7 +2,7 @@
 //!
 //! The Record owns the Space's events, the projected state views, the commit
 //! plan, and the backend-neutral persistence contracts. SQL implementations
-//! live in `neha-record-sql` (and temporarily in the Space shell).
+//! live in `neha-record-sql`; Space keeps only the composition facade.
 
 pub mod approval_text;
 pub mod audience;

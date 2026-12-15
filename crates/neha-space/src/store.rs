@@ -2,11 +2,10 @@
 //!
 //! The backend traits and their request/result types live in `neha-record`.
 //! The SQLite and PostgreSQL implementations and the storage-migration seam
-//! remain in the Space shell.
+//! live in `neha-record-sql`; this facade composes them with Space-owned home
+//! paths, test hooks, and app-level behavior.
 
 #![allow(hidden_glob_reexports)]
-// The facade intentionally keeps SQL modules beside the domain glob; phase 3
-// moves them into `neha-record-sql`.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

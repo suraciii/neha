@@ -55,7 +55,7 @@ async fn invalidate_restored_credentials_inner(
             ));
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(StoreError::Database(error.to_string())),
+        Err(error) => return Err(StoreError::from_io(error)),
     }
 
     let store = Arc::new(Store::open_with_space(&home, space_id).await?);
@@ -82,8 +82,7 @@ async fn invalidate_restored_credentials_inner(
         // A pre-secret Home has no master key to preserve. Create one so its
         // plaintext Worker tokens and push state can follow the normal
         // import path; a Home with ciphertext takes the failure path below.
-        std::fs::create_dir_all(home.root().join("secrets"))
-            .map_err(|error| StoreError::Database(error.to_string()))?;
+        std::fs::create_dir_all(home.root().join("secrets")).map_err(StoreError::from_io)?;
     }
     let secrets = if key_missing {
         Err(StoreError::Corrupt(
@@ -139,7 +138,7 @@ fn ensure_database_present(home: &Home) -> Result<(), StoreError> {
                 ));
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(StoreError::Database(error.to_string())),
+            Err(error) => return Err(StoreError::from_io(error)),
         }
     }
     Err(StoreError::Corrupt(
@@ -154,6 +153,6 @@ pub(crate) fn ensure_real_directory(path: &Path) -> Result<(), StoreError> {
             "a restored Space directory is not a real directory".to_owned(),
         )),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(StoreError::Database(error.to_string())),
+        Err(error) => Err(StoreError::from_io(error)),
     }
 }

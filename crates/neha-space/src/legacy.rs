@@ -358,7 +358,7 @@ fn read_entry(entry: &fs::DirEntry) -> Result<Vec<u8>, StoreError> {
 }
 
 fn io_error(error: std::io::Error) -> StoreError {
-    StoreError::Database(error.to_string())
+    StoreError::from_io(error)
 }
 
 /// Returns whether a legacy sealed Provider, MCP, or VAPID value is present.

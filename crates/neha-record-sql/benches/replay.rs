@@ -1,6 +1,6 @@
 //! Measures how a Space start's replay grows with the record.
 //!
-//! `cargo bench -p neha-space --bench replay` seeds synthetic records of 10^5,
+//! `cargo bench -p neha-record-sql --bench replay` seeds synthetic records of 10^5,
 //! 10^6, and 10^7 events in temporary homes, replays each into the real
 //! projection, and prints a markdown table of wall-clock time and resident
 //! memory. The benchmark is not part of `just ci`: the largest record needs

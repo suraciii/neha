@@ -58,6 +58,15 @@ pub enum StoreError {
 }
 
 impl StoreError {
+    /// Wraps a filesystem I/O failure with the error text the former
+    /// `sqlx::Error::Io` source produced, so callers and tests keep the same
+    /// observable `database error: error communicating with database: ...`
+    /// message.
+    #[must_use]
+    pub fn from_io(error: impl std::fmt::Display) -> Self {
+        Self::Database(format!("error communicating with database: {error}"))
+    }
+
     /// Whether callers must not compensate external effects for this failure.
     #[must_use]
     pub const fn is_fatal(&self) -> bool {
@@ -65,5 +74,19 @@ impl StoreError {
             self,
             Self::FatalProjection(_) | Self::CommitUnknown(_) | Self::Closed
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn io_failures_keep_the_database_error_prefix() {
+        let error = StoreError::from_io(std::io::Error::other("disk full"));
+        assert_eq!(
+            error.to_string(),
+            "database error: error communicating with database: disk full"
+        );
     }
 }

@@ -33,9 +33,6 @@ use crate::store::Store;
 use crate::store::read::StandingBaselineRequest;
 use crate::store::{AppendRequest, AppendResult, ProjectedStore, StoreError};
 
-#[cfg(test)]
-pub(crate) use crate::state::taint::watcher_trigger_command;
-
 /// The record seam Standing Operations use in production and focused tests.
 pub(crate) trait StandingAppend: Send + Sync {
     /// Appends and reports whether the store already applied and published it.
@@ -1401,7 +1398,7 @@ impl<'a> StandingOps<'a> {
                     current.exit_code,
                     false,
                 ),
-                command_for_check(check),
+                crate::state::taint::watcher_trigger_command(work_id, scheduled_at),
             )?,
             fingerprint,
             self.fired_draft(
@@ -1660,10 +1657,6 @@ fn fire_command(work: Id, at: Timestamp) -> Id {
 
 fn check_command(work: Id, at: Timestamp) -> Id {
     standing_command_id(b"standing-check", work, at)
-}
-
-fn command_for_check(check: Id) -> Id {
-    Id::from_deterministic(0, &[b"standing-check-work", check.as_uuid().as_bytes()])
 }
 
 fn standing_run_id(work: Id, at: Timestamp, message: bool) -> Id {
