@@ -1168,7 +1168,7 @@ async fn confirm_host_key(
 /// An empty value means the login directory. A non-empty value is a POSIX
 /// absolute path with no control characters, `..`, unsafe component, or
 /// unbounded length; the normalized spelling is what the record keeps.
-fn normalize_ssh_workspace(workspace: &str) -> Result<String, ApiError> {
+pub(crate) fn normalize_ssh_workspace(workspace: &str) -> Result<String, ApiError> {
     if workspace.len() > 4096 {
         return Err(ApiError::invalid_argument(
             "the default remote directory must be at most 4096 bytes",
@@ -1194,6 +1194,60 @@ pub(crate) async fn computer_ssh_create(
     command_id: Id,
     fingerprint: String,
     arguments: ComputerSshCreate,
+) -> Result<Outcome, ApiError> {
+    computer_ssh_create_inner(
+        context,
+        account,
+        command_id,
+        fingerprint,
+        arguments,
+        None,
+        true,
+    )
+    .await
+}
+
+/// Creates an SSH Computer after the caller already probed and confirmed the
+/// pinned host key.
+///
+/// The management tool performs its policy, address, and credential probes
+/// before taking the global locks; this entry point keeps only the local
+/// validation and the atomic append under them. When `drop_credential` names
+/// a one-off Vault entry, the Computer and the `VaultRemoved` event commit
+/// together with the sealed SSH credential and the deletion of the Vault value
+/// row: a failed append leaves neither a Computer nor a deleted one-off entry
+/// behind, and a success leaves no ephemeral credential or sealed row for the
+/// Run to clean up.
+pub(crate) async fn computer_ssh_create_after_probe(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    arguments: ComputerSshCreate,
+    drop_credential: Option<Id>,
+) -> Result<Outcome, ApiError> {
+    computer_ssh_create_inner(
+        context,
+        account,
+        command_id,
+        fingerprint,
+        arguments,
+        drop_credential,
+        false,
+    )
+    .await
+}
+
+/// Creates an SSH Computer, optionally removing the one-off Vault entry it
+/// imported from in the same transaction.
+async fn computer_ssh_create_inner(
+    context: &CommandContext<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    arguments: ComputerSshCreate,
+    drop_credential: Option<Id>,
+    verify_network: bool,
 ) -> Result<Outcome, ApiError> {
     if let Some(outcome) =
         replay_owned_computer(context.store, command_id, &fingerprint, account).await?
@@ -1256,18 +1310,22 @@ pub(crate) async fn computer_ssh_create(
     if let Some(refusal) = context.ssh.dial_refusal() {
         return Err(ApiError::invalid_argument(refusal));
     }
-    let security = &context.config.policy.security;
-    crate::net::resolve_outbound_tcp(
-        &host,
-        port,
-        security.allow_private_endpoints,
-        &security.outbound_allowlist,
-    )
-    .await
-    .map_err(|error| ApiError::invalid_argument(error.to_string()))?;
-    // The record may only name a host that presents the confirmed key, so the
-    // handshake is checked before anything is written. It sends no credential.
-    confirm_host_key(context, &host, port, &username, &host_key_fingerprint).await?;
+    if verify_network {
+        let security = &context.config.policy.security;
+        crate::net::resolve_outbound_tcp(
+            &host,
+            port,
+            security.allow_private_endpoints,
+            &security.outbound_allowlist,
+        )
+        .await
+        .map_err(|error| ApiError::invalid_argument(error.to_string()))?;
+        // The record may only name a host that presents the confirmed key, so
+        // the handshake is checked before anything is written. It sends no
+        // credential. The management path already did this probe outside its
+        // global locks and passes `verify_network = false`.
+        confirm_host_key(context, &host, port, &username, &host_key_fingerprint).await?;
+    }
     let secret = crate::ssh::secret_from_input(&auth).map_err(ApiError::invalid_argument)?;
     let config = SshComputerConfig {
         host,
@@ -1319,15 +1377,24 @@ pub(crate) async fn computer_ssh_create(
         .secrets
         .seal_ssh_credential_write(computer, &secret)
         .map_err(|_| ApiError::internal("cannot seal the SSH credential"))?;
-    let appended = append_with_secrets(
-        context.store,
-        command_id,
-        fingerprint.clone(),
-        vec![draft],
-        Some(result.clone()),
-        vec![secret_write],
-    )
-    .await?;
+    let mut drafts = vec![draft];
+    let mut vault_writes = Vec::new();
+    if let Some(entry) = drop_credential {
+        drafts.push(
+            EventDraft::new(
+                EventKind::VaultRemoved,
+                Author::User(account.id),
+                json!({"entry": entry}),
+            )
+            .acting(account.id),
+        );
+        vault_writes.push(crate::store::VaultValueWrite::Delete { entry });
+    }
+    let request = crate::store::AppendRequest::new(command_id, fingerprint.clone(), drafts)
+        .with_result(result.clone())
+        .with_secret_writes(vec![secret_write])
+        .with_vault_writes(vault_writes);
+    let appended = crate::commands::append_request(context.store, request).await?;
     if appended.existing {
         return replay_owned_computer(context.store, command_id, &fingerprint, account)
             .await?
@@ -1743,9 +1810,9 @@ pub(crate) async fn computer_rename(
         if view.owner != account.id {
             return Err(ApiError::not_found("no such Computer"));
         }
-        if view.kind != "hosted" {
+        if !matches!(view.kind.as_str(), "hosted" | "local") {
             return Err(ApiError::invalid_argument(
-                "only a Hosted Computer can be renamed",
+                "only a Hosted or Local Computer can be renamed",
             ));
         }
         if view.space {

@@ -17,7 +17,13 @@ export function fragmentToken(): string {
 
 export function clearFragment(): void {
   if (window.location.hash === "") return;
-  window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}`);
+  // Keep the history entry's state so a fragment cleanup never erases the
+  // Console's route step.
+  window.history.replaceState(
+    window.history.state,
+    "",
+    `${window.location.pathname}${window.location.search}`,
+  );
 }
 
 export function returnToFromLocation(): string {

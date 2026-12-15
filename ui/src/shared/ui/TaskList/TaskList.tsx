@@ -2,7 +2,13 @@ import { createMemo, createSignal, For, Show } from "solid-js";
 import type { Bot, TaskView, User } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
 import { botDisplayName } from "@/shared/lib/computerIdentity";
-import { TASK_STATES, taskTitle } from "@/shared/lib/domain";
+import {
+  TASK_STATES,
+  taskFilterAssignees,
+  taskFilterTags,
+  taskMatchesFilter,
+  taskTitle,
+} from "@/shared/lib/domain";
 import { Select } from "@/shared/ui/Field";
 import FilterChip from "@/shared/ui/FilterChip";
 import "./TaskList.css";
@@ -23,27 +29,16 @@ export default function TaskList(props: TaskListProps) {
   const [selectedTags, setSelectedTags] = createSignal<string[]>([]);
   const [assignee, setAssignee] = createSignal<string | null>(null);
   const titles = () => props.titles ?? {};
-  const tags = createMemo(() =>
-    [...new Set(props.tasks.flatMap((task) => task.tags))].sort((a, b) => a.localeCompare(b)),
-  );
-  const assignees = createMemo(() => {
-    const ids = new Set(props.tasks.flatMap((task) => (task.assignee ? [task.assignee] : [])));
-    return [...ids];
-  });
+  const tags = createMemo(() => taskFilterTags(props.tasks));
+  const assignees = createMemo(() => taskFilterAssignees(props.tasks));
   const assigneeValue = () => {
     const chosen = assignee();
     return chosen === null ? "any" : chosen === "" ? "none" : chosen;
   };
   const filtered = createMemo(() =>
-    props.tasks.filter((task) => {
-      const chosen = selectedTags();
-      const chosenAssignee = assignee();
-      return (
-        (chosen.length === 0 || chosen.some((tag) => task.tags.includes(tag))) &&
-        (chosenAssignee === null ||
-          (chosenAssignee === "" ? task.assignee === null : task.assignee === chosenAssignee))
-      );
-    }),
+    props.tasks.filter((task) =>
+      taskMatchesFilter(task, { tags: selectedTags(), assignee: assignee() }),
+    ),
   );
   const grouped = createMemo(() =>
     TASK_STATES.map((state) => ({

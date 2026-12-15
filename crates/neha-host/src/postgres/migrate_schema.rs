@@ -200,9 +200,12 @@ async fn apply(
                 && !host_v13_schema_present(connection).await?
             {
                 return Err(PostgresError::Config(format!(
-                    "the PostgreSQL Host schema {} baseline has no schema {} objects; run migrate-schema --expand before startup",
+                    "the PostgreSQL Host schema {} baseline has no schema {} objects; upgrade through Host {} (with its schema {} objects) before expanding to Host {}",
                     HOST_SCHEMA_VERSION - 2,
-                    HOST_SCHEMA_VERSION - 1
+                    HOST_SCHEMA_VERSION - 1,
+                    HOST_SCHEMA_VERSION - 1,
+                    HOST_SCHEMA_VERSION - 1,
+                    HOST_SCHEMA_VERSION
                 )));
             }
             let space_minimum = space_min.ok_or_else(|| {

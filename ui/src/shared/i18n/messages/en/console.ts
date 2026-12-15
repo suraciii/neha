@@ -429,9 +429,6 @@ const console = {
     "You have used all {used} of your {total} Spaces. Delete a Space, or ask your Operator for more.",
   "console.spaces.quotaZero":
     "You have no Space quota right now. Open Invitations to accept an invitation to another person's Space, or ask your Operator for more.",
-  "console.spaces.rename": "Rename",
-  "console.spaces.rename_action": "Save",
-  "console.spaces.rename_input": "New name for {name}",
   "console.spaces.settings": "Space settings",
   "console.spaces.title": "Your Spaces",
   "console.verify.done": "Your email is verified.",

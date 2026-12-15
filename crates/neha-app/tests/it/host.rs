@@ -4154,6 +4154,10 @@ async fn a_direct_invitation_sends_its_recipient_and_prints_no_link() {
 fn space_invitation_refusal_router(host: SpaceInvitationRefusalHost) -> Router {
     Router::new()
         .route("/api/space/invitations", post(space_invitation_refusal))
+        .route(
+            "/api/space/invitations/{id}/revoke",
+            post(space_invitation_refusal),
+        )
         .with_state(host)
 }
 
@@ -4259,6 +4263,35 @@ async fn direct_invitation_refusals_map_each_backend_code() {
             vec![json!({"label": null, "max_uses": 1, "recipient": "ghost"})]
         );
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn revoking_an_invitation_refusal_maps_the_backend_code() {
+    let (server, requests) = space_invitation_refusal_server(
+        StatusCode::CONFLICT,
+        "invitation_not_pending",
+        "the invitation is no longer pending",
+    )
+    .await;
+    let directory = tempfile::tempdir().expect("a temporary directory");
+    let credential = directory.path().join("credential.json");
+    saved_deployment_with_token(&credential, &server, "host-token", true);
+
+    let invitation_id = Id::new().to_string();
+    let refused = cli(&credential, &["invitation", "revoke", &invitation_id], None);
+    assert!(!refused.status.success(), "{refused:?}");
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    for expected in [
+        "invitation_not_pending",
+        "the invitation is no longer pending; run `neha invitation received`",
+    ] {
+        assert!(stderr.contains(expected), "{stderr}");
+    }
+    assert!(refused.stdout.is_empty(), "{refused:?}");
+    assert_eq!(
+        take_space_invitation_requests(&requests).await,
+        vec![json!({})]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

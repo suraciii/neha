@@ -1380,6 +1380,18 @@
   }
 
   .console__back {
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: min(34vw, 320px);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .console__back-label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
     white-space: nowrap;
   }
 

@@ -811,6 +811,7 @@ mod tests {
             path_style: None,
             ssh_settings: None,
             transfer_from_settings: None,
+            ssh_host_key_fingerprint: None,
             cautions: Vec::new(),
             decided: Some(false),
             expires_at: None,

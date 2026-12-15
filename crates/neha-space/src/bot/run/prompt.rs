@@ -242,8 +242,11 @@ fn memory_tool_prompt(group: bool, owner_chat: bool) -> String {
 /// Vault and secure-form guidance for main Runs.
 const VAULT_PROMPT: &str = "\n\n         Vault & secure forms: before asking for a login, key, or contact, call `list_credentials` to check what you may already use. Never ask the User to send passwords, tokens, or verification codes as plain Chat messages—always call `request_credential`, pre-filling any known non-secret fields (such as site URL or email) in `defaults`. For one-time inputs like SMS or email verification codes (OTP) or single-step confirmations that must not be saved, set `ephemeral_only: true` and mark OTP fields with `\"format\": \"one_time_code\"` and `\"x-secret\": true`. To fill a secret field into a browser or screen input without seeing it, use `screen_act` with `{\"kind\": \"type_secret\", \"entry\": \"<name>\", \"field\": \"<key>\"}` (or `app_type_secret` on a Local Computer) rather than reading or printing it, and never reveal password inputs before a screenshot. Reserve `request_takeover` for CAPTCHAs, passkeys, QR sign-ins, or visual steps a secure form cannot complete.";
 
-/// The management guidance added only when this Run offers the Space tools.
-const SPACE_MANAGEMENT_PROMPT: &str = "\n\n         Space management: the `space_*` tools inspect the acting User's Bots, Groups, and Boards and route work. Read the `neha:doc` reference `primary-bot` before you use them; it holds the routing rules and the approval boundary.";
+/// The management guidance added only when this Run may manage the Space.
+///
+/// The Primary Bot loads the Space tools through `load_tools` on demand; the
+/// guide remains the one authority for the routing rules and approval boundary.
+const SPACE_MANAGEMENT_PROMPT: &str = "\n\n         Space management: call `load_tools` to load the `neha` group's `space_*` tools for the acting User's Bots, Computers, Groups, and Boards before using them. Read the `neha:doc` reference `primary-bot` first; it holds the routing rules and the approval boundary.";
 
 /// The sentence that keeps the run token out of the Model's reach. It ends
 /// the prompt as the last tool instruction.
@@ -1677,10 +1680,9 @@ pub(crate) fn run_tools_and_skills(
         .read()
         .map(|state| guides_for(guide_scene(&state, bot, acting, run, chat)))
         .unwrap_or_default();
+    // The Space-management tools are not offered statically: a Primary Bot
+    // loads them on demand through `load_tools` (see `discover_tools`).
     let mut tools = neha_loop::tools::specs();
-    if manages_space {
-        tools.extend(neha_loop::tools::space_management_specs());
-    }
     match screens {
         super::ScreenOffer::Hosted { takeover } => {
             tools.extend(neha_loop::tools::screen_specs());
@@ -1787,6 +1789,10 @@ mod tests {
         );
         let guide = neha::guides::get_reference(&neha::guides::DOC, "primary-bot")
             .expect("the primary-bot reference");
+        assert!(
+            SPACE_MANAGEMENT_PROMPT.contains("load_tools"),
+            "the anchor tells the Primary Bot to load the Space tools"
+        );
         // Markdown wraps at prose width, so compare across line breaks.
         let guide = guide.body.split_whitespace().collect::<Vec<_>>().join(" ");
         for phrase in [
@@ -1993,6 +1999,98 @@ mod tests {
             !text.contains("# neha:doc"),
             "only the index line enters the prompt; the body loads on demand"
         );
+    }
+
+    #[test]
+    fn a_primary_bot_is_not_statically_offered_the_space_tools() {
+        let mut fixture = fixture(true, false);
+        fixture
+            .state
+            .primary_bots
+            .insert(fixture.owner, fixture.bot);
+        let state = crate::state::SharedState::from_state(fixture.state.clone());
+        let (tools, _text) = run_tools_and_skills(
+            &state,
+            fixture.bot,
+            fixture.owner,
+            false,
+            crate::bot::run::ScreenOffer::None,
+            Some(fixture.run),
+            Some(fixture.chat),
+        );
+        for name in neha_loop::tools::SPACE_MANAGEMENT_NAMES {
+            assert!(
+                !tools.iter().any(|tool| tool.name == name),
+                "the Primary Bot loads {name} on demand: {:?}",
+                tools.iter().map(|tool| &tool.name).collect::<Vec<_>>()
+            );
+        }
+        assert!(
+            !tools
+                .iter()
+                .any(|tool| tool.name == neha_loop::tools::LOAD_TOOLS),
+            "the static offer leaves the loader to discover_tools"
+        );
+    }
+
+    #[test]
+    fn a_primary_bot_prompt_shows_the_neha_group_as_one_summary_line() {
+        let mut fixture = fixture(false, false);
+        fixture
+            .state
+            .primary_bots
+            .insert(fixture.owner, fixture.bot);
+        let state = crate::state::SharedState::from_state(fixture.state.clone());
+        let catalog = crate::bot::run::journal::McpCatalog::default().with_neha_group();
+        let prompt = prompt_for_with_previews(
+            &state,
+            "Neha",
+            fixture.bot,
+            fixture.chat,
+            fixture.run,
+            fixture.owner,
+            &format!("Skills you have:\n{}", SPACE_MANAGEMENT_PROMPT),
+            &catalog.prompt_catalog(),
+            &[],
+        );
+        assert!(
+            prompt.contains("call `load_tools`"),
+            "the opening names the loader: {prompt}"
+        );
+        let group_line = format!(
+            "- neha ({} tools): Primary Bot tools for Space info, Bots, Computers, Groups, and Boards",
+            neha_loop::tools::SPACE_MANAGEMENT_NAMES.len()
+        );
+        assert_eq!(
+            prompt.matches(&group_line).count(),
+            1,
+            "the group is one summary line: {prompt}"
+        );
+        for name in neha_loop::tools::SPACE_MANAGEMENT_NAMES {
+            assert!(
+                !prompt.contains(&format!("- {name}")),
+                "the opening dumps no {name} line: {prompt}"
+            );
+        }
+        // A non-Primary Bot has no group and pays no catalog tokens.
+        let mut plain = fixture;
+        plain.state.primary_bots.clear();
+        let plain_state = crate::state::SharedState::from_state(plain.state.clone());
+        let plain_catalog = crate::bot::run::journal::McpCatalog::default();
+        assert_eq!(plain_catalog.prompt_catalog(), "");
+        let plain_prompt = prompt_for_with_previews(
+            &plain_state,
+            "Bot",
+            plain.bot,
+            plain.chat,
+            plain.run,
+            plain.owner,
+            "",
+            &plain_catalog.prompt_catalog(),
+            &[],
+        );
+        assert!(!plain_prompt.contains("load_tools"), "{plain_prompt}");
+        assert!(!plain_prompt.contains("- neha ("), "{plain_prompt}");
     }
 
     #[test]
@@ -2935,7 +3033,7 @@ mod tests {
 
     #[test]
     fn an_mcp_catalog_follows_the_static_instructions_on_a_blank_line() {
-        let catalog = "MCP tools (on-demand): call `load_mcp_tools` with exact names from below before using them.";
+        let catalog = "MCP tools (on-demand): call `load_tools` with exact names from below before using them.";
         let catalog_starts_a_paragraph = |prompt: &str| {
             prompt
                 .find("MCP tools (on-demand)")

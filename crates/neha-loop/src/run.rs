@@ -443,9 +443,9 @@ pub enum QuestionAnswer {
     Wait,
 }
 
-/// What one `load_mcp_tools` call added to the run.
+/// What one `load_tools` call added to the run.
 #[derive(Clone, Debug)]
-pub struct LoadedMcpTools {
+pub struct LoadedTools {
     /// The text the Model reads as the tool result.
     pub text: String,
     /// The schemas the loop appends to the run's tools.
@@ -653,19 +653,19 @@ pub trait Recorder {
         call: &RecordedCall,
     ) -> impl Future<Output = Result<QuestionAnswer, LoopError>> + Send;
 
-    /// Loads the schemas of MCP tools the Model named, or searches the catalog.
+    /// Loads the schemas of the tools the Model named, or searches the catalog.
     ///
     /// A load is a record operation: it asks no approval, starts no action,
     /// and never reaches the Computer. The answer is kept with the record so a
     /// replay appends the same schemas instead of running the call again.
-    fn load_mcp_tools(
+    fn load_tools(
         &mut self,
         _step: u32,
         _call: &RecordedCall,
-        _request: &tools::LoadMcpToolsCall,
-    ) -> impl Future<Output = Result<LoadedMcpTools, LoopError>> + Send {
+        _request: &tools::LoadToolsCall,
+    ) -> impl Future<Output = Result<LoadedTools, LoopError>> + Send {
         std::future::ready(Err(LoopError::Resume(
-            "this run cannot load MCP tools".to_owned(),
+            "this run cannot load tools".to_owned(),
         )))
     }
 
@@ -1158,20 +1158,19 @@ where
                         }
                     }
                 }
-                // Loading MCP schemas is a record operation like a memory
+                // Loading tool schemas is a record operation like a memory
                 // write: it asks no approval and starts no action. The
                 // loaded schemas append to the run's tools, never reorder
                 // them, and the same call answers from the record on replay.
-                // A call whose arguments failed to parse falls through and is
-                // recorded as the failed action it is.
+                // The legacy loader name still reaches here for a recorded
+                // call, and a call whose arguments failed to parse falls
+                // through and is recorded as the failed action it is.
                 if call.recorded.server.is_none()
-                    && tools::is_load_mcp_tools(&call.recorded.tool)
-                    && let Ok(tools::Call::Space(tools::SpaceCall::LoadMcpTools(request))) =
+                    && tools::is_load_tools(&call.recorded.tool)
+                    && let Ok(tools::Call::Space(tools::SpaceCall::LoadTools(request))) =
                         &call.parsed
                 {
-                    let loaded = recorder
-                        .load_mcp_tools(step, &call.recorded, request)
-                        .await?;
+                    let loaded = recorder.load_tools(step, &call.recorded, request).await?;
                     messages.push(Message::tool_result(call.recorded.call, loaded.text));
                     for tool in loaded.tools {
                         if !tools.iter().any(|offered| offered.name == tool.name) {

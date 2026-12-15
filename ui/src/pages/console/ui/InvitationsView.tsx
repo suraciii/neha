@@ -53,6 +53,7 @@ export default function InvitationsView(props: InvitationsViewProps) {
   const [nameDraft, setNameDraft] = createSignal("");
   const linkErrorId = createUniqueId();
   const nameHintId = createUniqueId();
+  const actionErrorId = createUniqueId();
   let field: HTMLInputElement | undefined;
   let nameField: HTMLInputElement | undefined;
 
@@ -76,6 +77,9 @@ export default function InvitationsView(props: InvitationsViewProps) {
     setLoading(true);
     setLoadError(null);
     setUnverified(false);
+    setNameTakenFor(null);
+    setNameDraft("");
+    setActionError(null);
     try {
       const answer = await call<ReceivedSpaceInvitationsResponse>(
         "GET",
@@ -151,6 +155,8 @@ export default function InvitationsView(props: InvitationsViewProps) {
         askForName = true;
         if (displayName !== undefined) setActionError(messageOf(reason));
       } else {
+        setNameTakenFor(null);
+        setNameDraft("");
         setActionError(messageOf(reason));
       }
     } finally {
@@ -168,9 +174,11 @@ export default function InvitationsView(props: InvitationsViewProps) {
     if (acting() !== null) return;
     const name = nameDraft().trim();
     if (name === "") {
+      setActionError(t("error.displayName"));
       queueMicrotask(() => nameField?.focus());
       return;
     }
+    setActionError(null);
     void act(invitation, "accept", name);
   }
 
@@ -327,7 +335,12 @@ export default function InvitationsView(props: InvitationsViewProps) {
                               autocomplete="nickname"
                               maxlength={64}
                               required
-                              aria-describedby={nameHintId}
+                              aria-invalid={actionError() === null ? undefined : "true"}
+                              aria-describedby={
+                                actionError() === null
+                                  ? nameHintId
+                                  : `${nameHintId} ${actionErrorId}`
+                              }
                               value={nameDraft()}
                               onInput={(event) => {
                                 setNameDraft(event.currentTarget.value);
@@ -365,7 +378,7 @@ export default function InvitationsView(props: InvitationsViewProps) {
             </Show>
             <Show when={actionError()}>
               {(message) => (
-                <p class="host__error" role="alert">
+                <p id={actionErrorId} class="host__error" role="alert">
                   {message()}
                 </p>
               )}

@@ -1116,6 +1116,9 @@ pub(crate) async fn offered_tools(
 /// govern the Bot.
 pub(crate) fn offer_subagent_tools(offered: &mut OfferedTools, subagent: Option<Id>) {
     if subagent.is_some() {
+        // A Subagent never reaches the built-in `neha` group: its loader,
+        // when it keeps one for an on-demand MCP catalog, reaches only MCP.
+        offered.mcp.remove_neha_group();
         offered.tools.retain(|tool| match tool.name.as_str() {
             neha_loop::tools::ASK_USER
             | neha_loop::tools::HANDOFF_TO_BOT
@@ -1291,11 +1294,11 @@ mod tests {
     fn a_subagent_keeps_the_mcp_loader_and_the_bots_static_tools() {
         // An on-demand offer holds the loader instead of the server schemas.
         // A schema some parent Run loaded never reaches this offer: a load
-        // appends to that Run's request alone, and `restore_loaded_mcp_tools`
+        // appends to that Run's request alone, and `restore_loaded_tools`
         // reads one Run's recorded answers (`bot::run::execute` tests cover
         // that isolation).
         let mut tools = offered();
-        tools.tools.push(neha_loop::tools::load_mcp_tools_spec());
+        tools.tools.push(neha_loop::tools::load_tools_spec());
         // A direct catalog's schema is part of the Bot's static offer, so a
         // Subagent keeps it like every other work tool.
         tools.tools.push(neha_loop::ToolSpec {
@@ -1307,12 +1310,33 @@ mod tests {
 
         let names = names(&tools);
         assert!(
-            names.contains(&neha_loop::tools::LOAD_MCP_TOOLS),
+            names.contains(&neha_loop::tools::LOAD_TOOLS),
             "a Subagent loads its own server schemas: {names:?}"
         );
         assert!(
             names.contains(&"mcp__docs__search"),
             "a Subagent keeps the Bot's static schema: {names:?}"
+        );
+    }
+
+    #[test]
+    fn a_subagent_never_reaches_the_neha_group() {
+        let mut tools = offered();
+        tools.mcp = McpCatalog::default().with_neha_group();
+        tools.tools.push(neha_loop::tools::load_tools_spec());
+        offer_subagent_tools(&mut tools, Some(Id::new()));
+
+        assert!(
+            !tools.mcp.has_builtin(),
+            "the Subagent's catalog carries no neha group"
+        );
+        assert!(
+            tools.mcp.resolve(neha_loop::tools::SPACE_INFO).is_none(),
+            "a space_* name is not found for a Subagent"
+        );
+        assert!(
+            names(&tools).contains(&neha_loop::tools::LOAD_TOOLS),
+            "a Subagent keeps the loader it was offered"
         );
     }
 

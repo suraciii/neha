@@ -94,7 +94,10 @@ function clearOAuthParam(name: string): void {
   const url = new URL(window.location.href);
   if (!url.searchParams.has(name)) return;
   url.searchParams.delete(name);
-  window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
+  // Keep the current history entry's state: the Console (and the Space view)
+  // reads its route state from it, and clearing one callback value must not
+  // erase a step the shell tracks.
+  window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}${url.hash}`);
 }
 
 /** Drops the consumed `oauth_error` so a reload does not explain it again. */

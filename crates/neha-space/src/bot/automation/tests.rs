@@ -1838,6 +1838,7 @@ fn the_durable_wakeup_includes_a_waiting_requests_expiry() {
         path_style: None,
         ssh_settings: None,
         transfer_from_settings: None,
+        ssh_host_key_fingerprint: None,
         cautions: Vec::new(),
         decided: None,
         expires_at: Some(due),

@@ -72,10 +72,16 @@ pub(super) fn resumed_calls(
                 Some(refusal) => Err(refusal.clone()),
                 // A tool the run offers no longer cannot run, whatever the
                 // record of the reply says: the Space's decision now wins.
-                None if !offered.iter().any(|tool| tool.name == recorded.tool) => Err(format!(
-                    "the tool {:?} is not offered to this run",
-                    recorded.tool
-                )),
+                // A recorded legacy `load_mcp_tools` call still resumes under
+                // the renamed `load_tools` loader the run offers now.
+                None if !offered.iter().any(|tool| tool.name == recorded.tool)
+                    && !legacy_loader_offered(&recorded.tool, offered) =>
+                {
+                    Err(format!(
+                        "the tool {:?} is not offered to this run",
+                        recorded.tool
+                    ))
+                }
                 None => tools::parse(&recorded.tool, &recorded.arguments.to_string()),
             };
             StepCall { parsed, recorded }
@@ -83,6 +89,17 @@ pub(super) fn resumed_calls(
         .collect();
     distinct_ids(&calls)?;
     Ok(calls)
+}
+
+/// Whether a recorded legacy loader call still has the renamed loader offered.
+///
+/// Only the loader's historical name gets this bridge: a fresh call must
+/// still name the exact tool the run offers.
+fn legacy_loader_offered(tool: &str, offered: &[ToolSpec]) -> bool {
+    tool == tools::LEGACY_LOAD_MCP_TOOLS
+        && offered
+            .iter()
+            .any(|offered| tools::is_load_tools(&offered.name))
 }
 
 /// Two calls of one step must not answer under one identifier, or nobody
@@ -166,5 +183,68 @@ fn recorded_arguments(parsed: &Result<tools::Call, String>, raw: &str) -> Value 
         serde_json::json!({"truncated": true, "bytes": raw.len()})
     } else {
         serde_json::from_str(raw).unwrap_or_else(|_| Value::String(raw.to_owned()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::RecordedCall;
+    use super::resumed_calls;
+    use crate::model::ToolSpec;
+    use crate::tools::{self, SpaceCall};
+
+    fn loader(name: &str) -> ToolSpec {
+        ToolSpec {
+            name: name.to_owned(),
+            description: String::new(),
+            parameters: serde_json::json!({"type": "object"}),
+        }
+    }
+
+    fn recorded(tool: &str) -> RecordedCall {
+        RecordedCall {
+            call: "call-0".to_owned(),
+            tool: tool.to_owned(),
+            server: None,
+            tool_name: None,
+            arguments: serde_json::json!({"tools": ["space_info"]}),
+            refused: None,
+        }
+    }
+
+    #[test]
+    fn a_recorded_legacy_loader_resumes_when_the_renamed_loader_is_offered() {
+        let resumed = resumed_calls(
+            vec![recorded(tools::LEGACY_LOAD_MCP_TOOLS)],
+            &[loader(tools::LOAD_TOOLS)],
+        )
+        .expect("the legacy call resumes");
+        assert!(
+            matches!(
+                resumed[0].parsed,
+                Ok(tools::Call::Space(SpaceCall::LoadTools(_)))
+            ),
+            "the legacy name parses to the current loader call"
+        );
+
+        // A fresh call still has to name the offered tool exactly.
+        let fresh = super::step_calls(
+            0,
+            &[crate::model::ToolCall {
+                id: "call-0".to_owned(),
+                name: tools::LEGACY_LOAD_MCP_TOOLS.to_owned(),
+                arguments: r#"{"tools":["space_info"]}"#.to_owned(),
+            }],
+            &[loader(tools::LOAD_TOOLS)],
+        )
+        .expect("a step parses");
+        assert!(
+            fresh[0].parsed.is_err(),
+            "a fresh legacy-named call is not offered"
+        );
+
+        // Neither name resumes when the run offers no loader at all.
+        let absent = resumed_calls(vec![recorded(tools::LOAD_TOOLS)], &[]).expect("a step parses");
+        assert!(absent[0].parsed.is_err(), "no loader is offered");
     }
 }

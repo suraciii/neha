@@ -3,6 +3,7 @@
 import { createSignal } from "solid-js";
 import type { UsagePeriod } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import { messageFor } from "@/shared/lib/errors";
 import type { UsageKind } from "@/shared/lib/usage";
 import { call } from "./hostApi";
 import type {
@@ -63,12 +64,17 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
   // A sign-out may land while a usage read is still in flight. Only the latest
   // request may publish, so the next Operator never inherits that response.
   let usageGeneration = 0;
+  let modelsGeneration = 0;
+  let billingConfigGeneration = 0;
+  let creditsGeneration = 0;
+  let creditDetailGeneration = 0;
   const [armedGlobalPause, setArmedGlobalPause] = createSignal(false);
   const [armedComputePause, setArmedComputePause] = createSignal(false);
   const [armedRemoveProvider, setArmedRemoveProvider] = createSignal<string | null>(null);
   const [armedSuspendCredit, setArmedSuspendCredit] = createSignal<string | null>(null);
 
   async function loadAdminModels() {
+    const generation = ++modelsGeneration;
     setLoadingModels(true);
     try {
       const [providersAnswer, modelsAnswer, catalogAnswer] = await Promise.all([
@@ -78,48 +84,54 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
           vendors: [] as AdminCatalogVendor[],
         })),
       ]);
+      if (generation !== modelsGeneration) return;
       setDeploymentConfig(modelsAnswer.config ?? providersAnswer.config);
       setAdminProviders(providersAnswer.providers);
       setAdminModels(modelsAnswer.models);
       setCatalogVendors(catalogAnswer.vendors);
     } catch (reason) {
-      deps.setError(reason instanceof Error ? reason.message : t("console.error.generic"));
+      if (generation === modelsGeneration) deps.setError(messageFor(reason));
     } finally {
-      setLoadingModels(false);
+      if (generation === modelsGeneration) setLoadingModels(false);
     }
   }
 
   async function loadBillingConfig() {
+    const generation = ++billingConfigGeneration;
     try {
       const answer = await call<BillingConfigResponse>("GET", "/api/host/admin/billing/config");
-      setDeploymentConfig(answer.config);
+      if (generation === billingConfigGeneration) setDeploymentConfig(answer.config);
     } catch (reason) {
-      deps.setError(reason instanceof Error ? reason.message : t("console.error.generic"));
+      if (generation === billingConfigGeneration) deps.setError(messageFor(reason));
     }
   }
 
   async function loadAdminCredits() {
+    const generation = ++creditsGeneration;
     setLoadingCredits(true);
     try {
       const overview = await call<AdminCreditsOverview>("GET", "/api/host/admin/credits");
+      if (generation !== creditsGeneration) return;
       setCreditsOverview(overview);
       setDeploymentConfig(overview.config);
     } catch (reason) {
-      deps.setError(reason instanceof Error ? reason.message : t("console.error.generic"));
+      if (generation === creditsGeneration) deps.setError(messageFor(reason));
     } finally {
-      setLoadingCredits(false);
+      if (generation === creditsGeneration) setLoadingCredits(false);
     }
   }
 
   async function loadCreditDetail(spaceId: string) {
+    const generation = ++creditDetailGeneration;
     try {
       const detail = await call<AdminSpaceCreditDetail>(
         "GET",
         `/api/host/admin/credits/${encodeURIComponent(spaceId)}`,
       );
+      if (generation !== creditDetailGeneration) return;
       setCreditDetails((current) => ({ ...current, [spaceId]: detail }));
     } catch (reason) {
-      deps.setError(reason instanceof Error ? reason.message : t("console.error.generic"));
+      if (generation === creditDetailGeneration) deps.setError(messageFor(reason));
     }
   }
 
@@ -145,7 +157,7 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
       if (generation === usageGeneration) setAdminUsage(usage);
     } catch (reason) {
       if (generation === usageGeneration) {
-        deps.setError(reason instanceof Error ? reason.message : t("console.error.generic"));
+        deps.setError(messageFor(reason));
       }
     } finally {
       if (generation === usageGeneration) setLoadingUsage(false);
@@ -352,9 +364,15 @@ export function createAdminBillingActions(deps: AdminBillingDeps) {
     // The next Operator on this tab sees the default period and family rather
     // than the previous session's last read.
     usageGeneration += 1;
+    modelsGeneration += 1;
+    billingConfigGeneration += 1;
+    creditsGeneration += 1;
+    creditDetailGeneration += 1;
     setAdminUsage(null);
     setUsagePeriod("month");
     setUsageKind("all");
+    setLoadingModels(false);
+    setLoadingCredits(false);
     setLoadingUsage(false);
     disarmBilling();
   }

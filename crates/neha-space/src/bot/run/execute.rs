@@ -42,7 +42,7 @@ use neha::diagnostics::scrub_error;
 use super::RunQueue;
 use super::journal::{
     CallIndex, Compactor, ExposedMcpTool, InstructionState, McpCatalog, ReasoningRedactor, RunLog,
-    RunRecorder, TrustedMcp,
+    RunRecorder, ToolCatalog, TrustedMcp,
 };
 use super::lifecycle::{ContinuePlan, PendingRun, RecoveryPlan, known_usage, run_is_active};
 use super::prompt::{
@@ -1243,7 +1243,7 @@ pub(crate) fn screens_offered(
 pub(crate) struct OfferedTools {
     pub(crate) tools: Vec<neha_loop::ToolSpec>,
     pub(crate) skills: String,
-    pub(crate) mcp: McpCatalog,
+    pub(crate) mcp: ToolCatalog,
     /// Enabled servers whose tools discovery could not read.
     ///
     /// The Model reads their names and fixed reasons so a revoked mailbox
@@ -1495,6 +1495,10 @@ pub(crate) async fn discover_tools(
 ) -> OfferedTools {
     let (mut tools, skills) =
         run_tools_and_skills(state, bot, acting, instructions_only, screens, run, chat);
+    // A Primary Bot loads the Space-management tools from the built-in
+    // `neha` group; a Subagent never gets that group, even under a Primary
+    // Bot parent. Both the authority and the Run's lane decide.
+    let manages_space = run_may_manage_space(state, bot, acting, run);
     let servers: Vec<crate::state::McpServerView> = match state.read() {
         Ok(state) => state.mcps_of(bot, acting).into_iter().cloned().collect(),
         Err(_) => Vec::new(),
@@ -1545,14 +1549,24 @@ pub(crate) async fn discover_tools(
             });
         }
     }
-    let mcp = McpCatalog::build(found);
-    // A large catalog is loaded on demand: the Run gets the loader and a
-    // compact prompt catalog instead of every schema up front.
-    if mcp.is_on_demand() {
-        tools.push(neha_loop::tools::load_mcp_tools_spec());
-    } else {
-        tools.extend(mcp.specs());
+    let mut catalog = McpCatalog::build(found);
+    if manages_space {
+        catalog = catalog.with_neha_group();
     }
+    // A large MCP catalog is loaded on demand: the Run gets the loader and a
+    // compact prompt catalog instead of every schema up front. A direct MCP
+    // catalog stays in the offer; a built-in `neha` group always loads on
+    // demand, so the Run gets the loader beside the direct schemas.
+    if catalog.is_on_demand() {
+        tools.push(neha_loop::tools::load_tools_spec());
+    } else {
+        tools.extend(catalog.specs());
+        if catalog.needs_loader() {
+            tools.push(neha_loop::tools::load_tools_spec());
+        }
+    }
+    append_recorded_space_management(state, run, manages_space, &mut tools);
+    let mcp = catalog;
 
     OfferedTools {
         tools,
@@ -1562,14 +1576,87 @@ pub(crate) async fn discover_tools(
     }
 }
 
-/// Appends the MCP tools a Run loaded before a wait or a restart.
+/// Whether one Run may load the built-in `neha` Space-management group.
 ///
-/// Each `load_mcp_tools` answer records the model-facing names it loaded, so a
-/// resumed Run rebuilds those schemas from the catalog before it continues.
-/// Answers replay in the order the Model asked for them, a tool the catalog
-/// no longer offers is skipped instead of failing the Run, and the tool list
-/// grows only at its end.
-pub(crate) fn restore_loaded_mcp_tools(
+/// Only the acting User's Primary Bot may manage the Space, and a Subagent
+/// never gets the group even when its parent Bot is the Primary Bot.
+fn run_may_manage_space(
+    state: crate::state::StateRef<'_>,
+    bot: Id,
+    acting: Id,
+    run: Option<Id>,
+) -> bool {
+    state
+        .read()
+        .map(|state| {
+            state.manages_space(bot, acting)
+                && run
+                    .and_then(|run| state.runs.get(&run))
+                    .is_none_or(|view| view.subagent.is_none())
+        })
+        .unwrap_or(false)
+}
+
+/// Offers the Space-management schemas a legacy resumed Run still names.
+///
+/// Upgrading a Space can leave an in-flight Run with a reply or pending
+/// Approval for a `space_*` call recorded before `load_tools` existed. Such a
+/// Run has no `load_tools` history, so `restore_loaded_tools` cannot restore
+/// those schemas. It gets exactly the recorded Space tools its record names,
+/// once, at the end of its offer, and only while it may manage the Space and
+/// is not a Subagent. A Run with `load_tools` history is a current Run:
+/// `restore_loaded_tools` alone rebuilds the subset it loaded, in load order.
+fn append_recorded_space_management(
+    state: crate::state::StateRef<'_>,
+    run: Option<Id>,
+    manages_space: bool,
+    tools: &mut Vec<neha_loop::ToolSpec>,
+) {
+    if !manages_space {
+        return;
+    }
+    let Some(run) = run else {
+        return;
+    };
+    let Ok(state) = state.read() else {
+        return;
+    };
+    let mut loader_history = false;
+    let mut recorded: Vec<String> = Vec::new();
+    for reply in state.run_replies(run) {
+        for call in &reply.calls {
+            if call.server.is_some() {
+                continue;
+            }
+            if call.tool == neha_loop::tools::LOAD_TOOLS {
+                loader_history = true;
+            }
+            if neha_loop::tools::is_space_management(&call.tool) {
+                recorded.push(call.tool.clone());
+            }
+        }
+    }
+    if loader_history || recorded.is_empty() {
+        return;
+    }
+    let specs = neha_loop::tools::space_management_specs();
+    for name in recorded {
+        if let Some(spec) = specs.iter().find(|spec| spec.name == name)
+            && !tools.iter().any(|known| known.name == spec.name)
+        {
+            tools.push(spec.clone());
+        }
+    }
+}
+
+/// Appends the tools a Run loaded before a wait or a restart.
+///
+/// Each `load_tools` answer records the model-facing or built-in names it
+/// loaded, so a resumed Run rebuilds those schemas from the unified catalog
+/// before it continues. Answers replay in the order the Model asked for them,
+/// a tool the catalog no longer offers is skipped instead of failing the Run,
+/// and the tool list grows only at its end.
+pub(crate) fn restore_loaded_tools(
     state: crate::state::StateRef<'_>,
     run: Id,
     mcp: &McpCatalog,
@@ -1591,7 +1678,7 @@ pub(crate) fn restore_loaded_mcp_tools(
             order
                 .entry((reply.step, call.call.as_str()))
                 .or_insert((reply_index, call_index));
-            if call.server.is_none() && neha_loop::tools::is_load_mcp_tools(&call.tool) {
+            if call.server.is_none() && neha_loop::tools::is_load_tools(&call.tool) {
                 loaded_calls.insert((reply.step, call.call.as_str()));
             }
         }
@@ -1621,14 +1708,11 @@ pub(crate) fn restore_loaded_mcp_tools(
             let Some(tool) = mcp.resolve(name) else {
                 continue;
             };
-            if tools.iter().any(|known| known.name == tool.model_name) {
+            let spec = tool.spec();
+            if tools.iter().any(|known| known.name == spec.name) {
                 continue;
             }
-            tools.push(neha_loop::ToolSpec {
-                name: tool.model_name.clone(),
-                description: tool.description.clone(),
-                parameters: tool.input_schema.clone(),
-            });
+            tools.push(spec);
         }
     }
 }
@@ -2280,7 +2364,7 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
         // so it re-adds the schemas the Run already loaded. Appending them in
         // recorded order keeps the tool prefix stable across the restart.
         let mut request_tools = tools.clone();
-        restore_loaded_mcp_tools(state, pending.run, mcp, &mut request_tools);
+        restore_loaded_tools(state, pending.run, mcp, &mut request_tools);
         // The instruction was frozen when the Run started; the steps of one
         // Run share it byte for byte until a compaction replaces it.
         let mut request = RunRequest::new(
@@ -2585,7 +2669,171 @@ mod tests {
     }
 
     #[test]
-    fn restored_mcp_tools_read_only_the_runs_own_load_answers() {
+    fn a_resumed_run_with_a_recorded_space_call_gets_the_space_schemas() {
+        use neha::record::{RecordedCall, RunReply};
+
+        let run = Id::new();
+        let reply = |tool: &str, server: Option<Id>| RunReply {
+            run,
+            step: 1,
+            consumed_steers: Vec::new(),
+            content: None,
+            calls: vec![RecordedCall {
+                call: "call-0".to_owned(),
+                tool: tool.to_owned(),
+                server,
+                model_name: None,
+                arguments: json!({}),
+                refused: None,
+            }],
+            usage: None,
+            decision: None,
+            consumed_deliveries: Vec::new(),
+        };
+        let mut state = State::default();
+        state
+            .replies
+            .insert(run, vec![reply(neha_loop::tools::SPACE_INFO, None)]);
+        let shared = SharedState::from_state(state);
+
+        let mut tools = Vec::new();
+        super::append_recorded_space_management(&shared, Some(run), true, &mut tools);
+        assert_eq!(
+            tools
+                .iter()
+                .map(|tool| tool.name.as_str())
+                .collect::<Vec<_>>(),
+            [neha_loop::tools::SPACE_INFO],
+            "a legacy recorded Space call brings only its schema back once"
+        );
+        // A second pass appends nothing.
+        super::append_recorded_space_management(&shared, Some(run), true, &mut tools);
+        assert_eq!(tools.len(), 1);
+
+        // Authority and the Subagent lane still decide.
+        let mut unauthorized = Vec::new();
+        super::append_recorded_space_management(&shared, Some(run), false, &mut unauthorized);
+        assert!(unauthorized.is_empty());
+        let mut subagent = Vec::new();
+        super::append_recorded_space_management(&shared, Some(run), false, &mut subagent);
+        assert!(subagent.is_empty());
+
+        // A server's tool with a built-in name is not the Space's own call.
+        let mut other = State::default();
+        other.replies.insert(
+            run,
+            vec![reply(neha_loop::tools::SPACE_INFO, Some(Id::new()))],
+        );
+        let other = SharedState::from_state(other);
+        let mut tools = Vec::new();
+        super::append_recorded_space_management(&other, Some(run), true, &mut tools);
+        assert!(tools.is_empty());
+    }
+
+    #[test]
+    fn a_resumed_run_with_load_tools_history_keeps_its_loaded_subset() {
+        use neha::record::{RecordedCall, RunReply};
+
+        use crate::bot::run::journal::McpCatalog;
+
+        let run = Id::new();
+        let reply = |step: u32, call: &str, tool: &str| RunReply {
+            run,
+            step,
+            consumed_steers: Vec::new(),
+            content: None,
+            calls: vec![RecordedCall {
+                call: call.to_owned(),
+                tool: tool.to_owned(),
+                server: None,
+                model_name: None,
+                arguments: json!({}),
+                refused: None,
+            }],
+            usage: None,
+            decision: None,
+            consumed_deliveries: Vec::new(),
+        };
+        let mut state = State::default();
+        state.replies.insert(
+            run,
+            vec![
+                reply(1, "load-0", neha_loop::tools::LOAD_TOOLS),
+                reply(2, "call-0", neha_loop::tools::SPACE_INFO),
+            ],
+        );
+        state.memory_answers.insert(
+            (run, 1, "load-0".to_owned()),
+            json!({"loaded": [neha_loop::tools::SPACE_MOVE_BOT, neha_loop::tools::SPACE_INFO]})
+                .to_string(),
+        );
+        let shared = SharedState::from_state(state);
+        let mut tools = Vec::new();
+        super::append_recorded_space_management(&shared, Some(run), true, &mut tools);
+        assert!(
+            tools.is_empty(),
+            "a current Run does not get the legacy direct offer beside its loader"
+        );
+        let catalog = McpCatalog::default().with_neha_group();
+        super::restore_loaded_tools(&shared, run, &catalog, &mut tools);
+        assert_eq!(
+            tools
+                .iter()
+                .map(|tool| tool.name.as_str())
+                .collect::<Vec<_>>(),
+            [
+                neha_loop::tools::SPACE_MOVE_BOT,
+                neha_loop::tools::SPACE_INFO
+            ],
+            "only the loaded Space tools are restored, in the order they were loaded"
+        );
+    }
+
+    #[test]
+    fn a_subagent_never_receives_the_neha_group() {
+        let owner = Id::new();
+        let bot = Id::new();
+        let run = Id::new();
+        let mut state = State::default();
+        let view: crate::state::BotView = serde_json::from_value(json!({
+            "id": bot,
+            "owner": owner,
+            "name": "Neha",
+            "computer": Id::new(),
+            "chat": Id::new(),
+        }))
+        .unwrap();
+        state.bots.insert(bot, view);
+        state.primary_bots.insert(owner, bot);
+        let mut parent = run_view(run);
+        parent.bot = bot;
+        parent.acting = owner;
+        state.runs.insert(run, parent);
+
+        let shared = SharedState::from_state(state.clone());
+        assert!(
+            super::run_may_manage_space(&shared, bot, owner, Some(run)),
+            "the Primary Bot's parent Run manages the Space"
+        );
+        assert!(
+            super::run_may_manage_space(&shared, bot, owner, None),
+            "a Bot-level check with no Run reads only the authority"
+        );
+        assert!(
+            !super::run_may_manage_space(&shared, bot, Id::new(), Some(run)),
+            "another acting User never manages this Space"
+        );
+
+        state.runs.get_mut(&run).unwrap().subagent = Some(Id::new());
+        let subagent = SharedState::from_state(state);
+        assert!(
+            !super::run_may_manage_space(&subagent, bot, owner, Some(run)),
+            "a Subagent never gets the group under a Primary Bot parent"
+        );
+    }
+
+    #[test]
+    fn restored_loaded_tools_read_only_the_runs_own_load_answers() {
         use neha::record::{RecordedCall, RunReply};
 
         use crate::bot::run::journal::{ExposedMcpTool, McpCatalog};
@@ -2617,13 +2865,19 @@ mod tests {
                 parent,
                 1,
                 "load-parent",
-                neha_loop::tools::LOAD_MCP_TOOLS,
+                neha_loop::tools::LOAD_TOOLS,
             )],
         );
         state.replies.insert(
             child,
             vec![
-                reply(child, 1, "load-child", neha_loop::tools::LOAD_MCP_TOOLS),
+                // A recorded legacy loader call restores the same schemas.
+                reply(
+                    child,
+                    1,
+                    "load-child",
+                    neha_loop::tools::LEGACY_LOAD_MCP_TOOLS,
+                ),
                 // A Memory call answers with text of its own, not a load.
                 reply(child, 2, "remember-child", neha_loop::tools::REMEMBER),
             ],
@@ -2631,7 +2885,7 @@ mod tests {
         let loaded = |names: &[&str]| json!({"loaded": names}).to_string();
         state.memory_answers.insert(
             (parent, 1, "load-parent".to_owned()),
-            loaded(&["docs/parent"]),
+            loaded(&["docs/parent", neha_loop::tools::SPACE_INFO, "docs/stale"]),
         );
         state
             .memory_answers
@@ -2655,29 +2909,30 @@ mod tests {
                     destructive_hint: false,
                 })
                 .collect(),
-        );
+        )
+        .with_neha_group();
         let shared = SharedState::from_state(state);
 
         let mut parent_tools = Vec::new();
-        super::restore_loaded_mcp_tools(&shared, parent, &catalog, &mut parent_tools);
+        super::restore_loaded_tools(&shared, parent, &catalog, &mut parent_tools);
         assert_eq!(
             parent_tools
                 .iter()
                 .map(|tool| tool.name.as_str())
                 .collect::<Vec<_>>(),
-            ["mcp__docs__parent"],
-            "a parent Run rebuilds only its own loaded schemas"
+            ["mcp__docs__parent", neha_loop::tools::SPACE_INFO],
+            "a parent Run rebuilds only its own loaded schemas, built-ins included, and skips a stale name"
         );
 
         let mut child_tools = Vec::new();
-        super::restore_loaded_mcp_tools(&shared, child, &catalog, &mut child_tools);
+        super::restore_loaded_tools(&shared, child, &catalog, &mut child_tools);
         assert_eq!(
             child_tools
                 .iter()
                 .map(|tool| tool.name.as_str())
                 .collect::<Vec<_>>(),
             ["mcp__docs__child"],
-            "a child Run rebuilds its loader answer and not a Memory answer"
+            "a legacy loader answer rebuilds its child schemas and not a Memory answer"
         );
     }
 

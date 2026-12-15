@@ -151,7 +151,7 @@ To pair this Computer, sign in to https://neha.example.com and enter code 7K3M-9
 Waiting for approval...
 ```
 
-Sign in to the Space on any client. In **Settings → Personal → Personal Computers**, choose **Add a computer** and the pairing option. That view holds the copyable pairing command and the code field. You can also enter the code with `neha computer add <code>`. The machine polls the Space and saves the pairing when a signed-in User approves it, then prints the new Computer:
+Sign in to the Space on any client. In **Settings → Personal → Personal Computers**, choose **Add a computer** and the pairing option. That view holds the copyable pairing command and the code field. You can also enter the code with `neha computer add <code>`, or paste it to your Primary Bot in Chat: the Bot asks on a one-time Approval card to claim the code, with an optional name for the Computer, and claims it after you allow. The machine polls the Space and saves the pairing when a signed-in User approves it, then prints the new Computer:
 
 ```text
 Paired Computer <computer-id> with https://neha.example.com.
@@ -284,11 +284,13 @@ An SSH Computer is a host you hold an account on. The Space signs in to it over 
 
 An SSH Computer has no Screen, no working folder, and no Local execution policy. It can be a Bot's Home Computer or a Computer Grant's target, and a writable one asks before every action that executes or writes there. A read-only one refuses every action that runs or writes, and still reads and lists files.
 
-An SSH Computer is not a Vault entry. A Vault `ssh` entry stores a credential a Bot's shell or skill script uses, while an SSH Computer is a machine the Space reaches on its own. [Vault](vault.md#templates) covers the entry.
+An SSH Computer is not a Vault entry. A Vault `ssh` entry stores a credential a Bot's shell or skill script uses, while an SSH Computer is a machine the Space reaches on its own. [Vault](vault.md#templates) covers the entry. The Space can also import an SSH Computer's credential from a Vault `ssh` entry: a one-off entry you fill in a secure form for the current Run, or a saved entry you share with the Bot. The credential stays sealed in the Space's SSH storage. A one-off entry is destroyed after the Computer is created or when the Run ends, while a saved entry stays in your Vault.
 
 The host must be reachable from the Space. Where the Deployment refuses private endpoints, name a public address or one the Operator allowlisted; a private host needs a Local Computer on its network instead.
 
 A Deployment that delegates tenant egress to an HTTP proxy refuses SSH Computers, because an SSH connection cannot use that proxy.
+
+Your Primary Bot can add an SSH Computer from Chat. It opens a one-off secure form for the credential, then shows an Approval card naming the target host and the real host-key fingerprint it probed without the credential. After you approve, the Bot signs in with the sealed credential and creates the Computer. A deployment that refuses private endpoints or routes egress through a proxy refuses before any card appears. The Bot never asks you to paste a private key or password in Chat.
 
 In **Settings → Personal → Personal Computers**, choose **Add a computer**, then the SSH option:
 

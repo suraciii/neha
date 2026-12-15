@@ -27,7 +27,7 @@ impl SessionAuthority for DeploymentRuntime {
         &'a self,
         _space_id: &'a str,
     ) -> neha_space::server::BoxFuture<'a, Result<bool, String>> {
-        Box::pin(async move { Ok(self.cp.direct_space_invitations_enabled()) })
+        Box::pin(async move { Ok(self.cp.direct_space_invitations_enabled().await) })
     }
 
     fn resolve_token<'a>(

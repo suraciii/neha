@@ -15,6 +15,7 @@ import { dateTimeLabel } from "@/shared/lib/format";
 import EmptyState from "@/shared/ui/EmptyState";
 import FileCard from "@/shared/ui/FileCard";
 import FilterChip from "@/shared/ui/FilterChip";
+import Icon from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import PageViewer from "@/shared/ui/PageViewer";
 import { boardCommandError } from "../model/errors";
@@ -394,11 +395,22 @@ export default function BoardLibrary(props: BoardLibraryProps) {
                           aria-label={t("boards.library.page", { name: page.title })}
                           onClick={(event) => pageOverlay.open(page.id, event.currentTarget)}
                         >
-                          <span class="board-library__row-name">{page.title}</span>
-                          <span class="board-library__row-meta">
-                            {t("page.version", { version: page.current_version })}
-                            <span aria-hidden="true"> · </span>
-                            {t("boards.library.updated", { when: dateTimeLabel(page.updated) })}
+                          <span class="board-library__row-icon" aria-hidden="true">
+                            <Icon name="presentation" size="sm" />
+                          </span>
+                          <span class="board-library__row-text">
+                            <span class="board-library__row-name">{page.title}</span>
+                            <span class="board-library__row-meta">
+                              {t("page.version", { version: page.current_version })}
+                              <span aria-hidden="true"> · </span>
+                              {t("boards.library.updated", { when: dateTimeLabel(page.updated) })}
+                            </span>
+                          </span>
+                          <span class="board-library__row-open" aria-hidden="true">
+                            <span class="board-library__row-open-label">
+                              {t("boards.library.open")}
+                            </span>
+                            <Icon name="chevron-right" size="sm" />
                           </span>
                         </button>
                       </li>
@@ -415,11 +427,13 @@ export default function BoardLibrary(props: BoardLibraryProps) {
                   <For each={library().files}>
                     {(file: FileSummary) => (
                       <div
-                        class={`board-library__file${props.focusFile === file.id ? " is-focused" : ""}`}
+                        class={`board-library__file${props.focusFile === file.id ? " is-focused" : ""}${
+                          armedFile() === file.id ? " is-arming" : ""
+                        }`}
                         data-file={file.id}
                       >
                         <div class="board-library__file-main">
-                          <FileCard id={file.id} file={file} />
+                          <FileCard id={file.id} file={file} variant="row" />
                         </div>
                         <Show when={canDeleteBoardFile(props.board, props.account, file)}>
                           <div class="board-library__file-actions">

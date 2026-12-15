@@ -26,8 +26,21 @@ export {
 } from "./modelMetadata";
 export {
   assignableBots,
+  BOARD_TASK_LANES,
+  type BoardTaskLane,
+  boardTaskLane,
+  noTaskFilter,
+  openNeeds,
   TASK_STATES,
+  type TaskFilter,
+  taskExecutor,
+  taskFilterActive,
+  taskFilterAssignees,
+  taskFilterTags,
+  taskMatchesFilter,
   taskResultId,
+  tasksById,
   taskTags,
   taskTitle,
+  unknownNeeds,
 } from "./tasks";

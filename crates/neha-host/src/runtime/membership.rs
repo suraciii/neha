@@ -10,9 +10,11 @@ use neha::id::Id;
 use neha::time::Timestamp;
 use neha_host_api::routes::EnterDestination;
 
+#[cfg(test)]
+use super::HostSpaceMember;
 use super::{
-    HANDOFF_TTL, HostAccount, HostError, HostSession, HostSpaceMember, Hosting, HostingError,
-    MemberCleanupLock, SpaceRuntime, control, store,
+    HANDOFF_TTL, HostAccount, HostError, HostSession, Hosting, HostingError, MemberCleanupLock,
+    SpaceRuntime, control, store,
 };
 
 /// How long a Cluster invitation entry waits for a cold Owner Pod to finish
@@ -252,6 +254,7 @@ impl Hosting {
     }
 
     /// Returns the active Members of a Space, but only to its Owner or Admin.
+    #[cfg(test)]
     pub async fn space_members(
         &self,
         owner: &HostAccount,

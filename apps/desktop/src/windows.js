@@ -112,7 +112,9 @@ function pathnameOf(value) {
  * The deployment config names both the address mode and the deployment mode;
  * when that endpoint is unavailable, a validated `/api/space/bootstrap` that
  * claims single-origin is the same proof the Space's own load uses. Anything
- * else stays unproven so the caller fails closed.
+ * else stays unproven so the caller fails closed. A Local deployment is never
+ * a Hosted SingleOrigin, even when its bootstrap claims single-origin; only an
+ * older bootstrap without a deployment mode keeps the previous Hosted proof.
  */
 async function probeHostedSingleOrigin(origin) {
   let config = null;
@@ -127,7 +129,7 @@ async function probeHostedSingleOrigin(origin) {
   try {
     const bootstrap =
       typeof ctx.fetchSpaceBootstrap === "function" ? await ctx.fetchSpaceBootstrap(origin) : null;
-    return bootstrap?.addressMode === "single_origin";
+    return bootstrap?.addressMode === "single_origin" && bootstrap?.deploymentMode !== "local";
   } catch (error) {
     ctx.log("the Space bootstrap could not be read:", error.message);
     return false;
@@ -726,7 +728,10 @@ async function showSpace(key, handoffUrl = null, fromRoot = false, options = {})
       const savedEntry = ctx.model.remotes.find(
         (remote) => selection.originKey(remote.url) === key,
       );
-      if (savedEntry && !savedEntry.addressMode) {
+      // Re-verify a saved SingleOrigin tag as well: earlier builds could save
+      // a Local deployment as Hosted SingleOrigin, and only the bootstrap can
+      // both confirm Hosted metadata and clear that stale label.
+      if (savedEntry && savedEntry.addressMode !== "subdomain") {
         const bootstrap = await ctx.fetchSpaceBootstrap(key);
         if (selection.addressOf(ctx.model, key) === null) {
           throw new Error("that Space is not in the saved list");

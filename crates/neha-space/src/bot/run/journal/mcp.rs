@@ -1,10 +1,15 @@
-//! The MCP tools one run offers and the identities their calls keep.
+//! The tools one run offers on demand and the identities their calls keep.
+//!
+//! The catalog holds each on-demand MCP server's tools as its own group, and
+//! the built-in `neha` group of Primary Bot Space-management tools when the
+//! Run may manage the Space. MCP entries keep their server identity; a
+//! built-in entry is a plain schema with no server.
 
 use std::collections::{HashMap, HashSet};
 
 use neha::id::Id;
 use neha_loop::RecordedCall as LoopCall;
-use neha_loop::tools::LoadMcpToolsCall;
+use neha_loop::tools::LoadToolsCall;
 use serde_json::Value;
 
 use super::MAX_TOOL_NAME_BYTES;
@@ -22,10 +27,17 @@ const PROMPT_CATALOG_MAX_BYTES: usize = 8 * 1024;
 /// The longest one tool summary, in characters.
 const DESCRIPTION_SUMMARY_MAX_CHARS: usize = 80;
 
-/// The most tools one `load_mcp_tools` call loads.
+/// The name of the built-in Primary Bot tool group.
+pub(crate) const NEHA_GROUP: &str = "neha";
+
+/// The single summary line that stands for the built-in `neha` group.
+const NEHA_GROUP_SUMMARY: &str =
+    "Primary Bot tools for Space info, Bots, Computers, Groups, and Boards";
+
+/// The most tools one `load_tools` call loads.
 pub(crate) const LOAD_MAX_PER_CALL: usize = 16;
 
-/// The most search hits one `load_mcp_tools` call returns.
+/// The most search hits one `load_tools` call returns.
 const SEARCH_MAX_HITS: usize = 15;
 
 /// The longest catalog name a Model may pass back.
@@ -54,22 +66,62 @@ pub(crate) struct ExposedMcpTool {
     pub(crate) destructive_hint: bool,
 }
 
-/// The MCP tools one run offers, by the name the Model sees.
+/// The tools one run offers on demand: MCP groups and the built-in `neha` group.
+///
+/// The MCP half keeps its server identities. The built-in half is a separate
+/// list, so an MCP identity lookup never mistakes a built-in for a server's
+/// tool and a built-in schema carries no server.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct McpCatalog {
     pub(crate) by_name: HashMap<String, ExposedMcpTool>,
     by_identity: HashMap<(Id, String), String>,
-    /// The catalog name a Model may pass to `load_mcp_tools`, by model name.
+    /// The catalog name a Model may pass to `load_tools`, by model name.
     catalog_of: HashMap<String, String>,
+    /// The built-in `neha` group's schemas, empty unless offered.
+    builtin: Vec<neha_loop::ToolSpec>,
 }
 
-/// What one `load_mcp_tools` call added to a run.
-pub(crate) struct LoadedMcp {
+/// The unified tool catalog a Run offers through `load_tools`.
+pub(crate) type ToolCatalog = McpCatalog;
+
+/// One tool the unified catalog resolves.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum CatalogTool<'a> {
+    /// A tool an MCP server gives the Bot.
+    Mcp(&'a ExposedMcpTool),
+    /// A built-in `neha` tool.
+    Builtin(&'a neha_loop::ToolSpec),
+}
+
+impl CatalogTool<'_> {
+    /// The name the Model sees once the tool is loaded.
+    pub(crate) fn model_name(&self) -> &str {
+        match self {
+            Self::Mcp(tool) => &tool.model_name,
+            Self::Builtin(spec) => &spec.name,
+        }
+    }
+
+    /// The schema the loop appends to the run's tools.
+    pub(crate) fn spec(&self) -> neha_loop::ToolSpec {
+        match self {
+            Self::Mcp(tool) => neha_loop::ToolSpec {
+                name: tool.model_name.clone(),
+                description: tool.description.clone(),
+                parameters: tool.input_schema.clone(),
+            },
+            Self::Builtin(spec) => (*spec).clone(),
+        }
+    }
+}
+
+/// What one `load_tools` call added to a run.
+pub(crate) struct LoadedTools {
     /// The deterministic JSON answer the Model reads.
     pub(crate) text: String,
     /// The schemas the loop appends to the run's tools.
     pub(crate) specs: Vec<neha_loop::ToolSpec>,
-    /// The loaded model-facing names, in request order.
+    /// The loaded model-facing or canonical names, in request order.
     pub(crate) model_names: Vec<String>,
 }
 
@@ -157,20 +209,57 @@ impl McpCatalog {
             by_name,
             by_identity,
             catalog_of,
+            builtin: Vec::new(),
         }
     }
 
+    /// Adds the built-in `neha` Space-management group to the catalog.
+    ///
+    /// The caller decides whether the Run may manage the Space: a Subagent
+    /// never gets this group, even when its parent Bot is the Primary Bot.
+    pub(crate) fn with_neha_group(mut self) -> Self {
+        self.builtin = neha_loop::tools::space_management_specs();
+        self
+    }
+
+    /// Removes the built-in `neha` group from the catalog.
+    ///
+    /// A Subagent never reaches the Space-management tools, even when its
+    /// parent Bot is the Primary Bot.
+    pub(crate) fn remove_neha_group(&mut self) {
+        self.builtin.clear();
+    }
+
+    /// Whether the catalog carries the built-in `neha` group.
+    pub(crate) fn has_builtin(&self) -> bool {
+        !self.builtin.is_empty()
+    }
+
+    /// Whether the Run needs the `load_tools` loader for this catalog.
+    pub(crate) fn needs_loader(&self) -> bool {
+        self.is_on_demand() || self.has_builtin()
+    }
+
     /// The number of tools the catalog offers.
+    #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
-        self.by_name.len()
+        self.by_name.len() + self.builtin.len()
     }
 
-    /// Whether the catalog is large enough to load on demand.
+    /// Whether the MCP catalog is large enough to load on demand.
     pub(crate) fn is_on_demand(&self) -> bool {
-        self.len() > DIRECT_MCP_TOOL_LIMIT
+        self.by_name.len() > DIRECT_MCP_TOOL_LIMIT
     }
 
-    /// The stable catalog name a Model passes to `load_mcp_tools`.
+    /// Returns the MCP tool offering one model-facing name.
+    ///
+    /// Only a server's tool has a server identity; a built-in is never found
+    /// here, so an identity check can never catch one.
+    pub(crate) fn mcp_tool(&self, model_name: &str) -> Option<&ExposedMcpTool> {
+        self.by_name.get(model_name)
+    }
+
+    /// The stable catalog name a Model passes to `load_tools`.
     pub(crate) fn catalog_name(&self, tool: &ExposedMcpTool) -> String {
         self.catalog_of
             .get(&tool.model_name)
@@ -178,18 +267,27 @@ impl McpCatalog {
             .unwrap_or_else(|| catalog_base_name(tool))
     }
 
-    /// Returns the tool a catalog name or a model-facing name names.
-    pub(crate) fn resolve(&self, name: &str) -> Option<&ExposedMcpTool> {
+    /// Returns the tool a catalog name, model-facing name, or built-in
+    /// canonical name names.
+    pub(crate) fn resolve(&self, name: &str) -> Option<CatalogTool<'_>> {
         if let Some(tool) = self.by_name.get(name) {
-            return Some(tool);
+            return Some(CatalogTool::Mcp(tool));
         }
-        self.catalog_of
+        if let Some(tool) = self
+            .catalog_of
             .iter()
             .find_map(|(model_name, catalog_name)| {
                 (catalog_name == name)
                     .then(|| self.by_name.get(model_name))
                     .flatten()
             })
+        {
+            return Some(CatalogTool::Mcp(tool));
+        }
+        self.builtin
+            .iter()
+            .find(|spec| spec.name == name)
+            .map(CatalogTool::Builtin)
     }
 
     /// Returns the model-readable summary of one tool.
@@ -197,16 +295,12 @@ impl McpCatalog {
         description_summary(&tool.description)
     }
 
-    /// Returns at most [`SEARCH_MAX_HITS`] tools matching every query term.
+    /// Returns the MCP tools matching every query term, ranked and sorted.
     ///
     /// A name match ranks before a match split across names and descriptions,
     /// which ranks before a description-only match, and equal ranks sort by
     /// catalog name, so the same query always answers the same list.
-    pub(crate) fn search(&self, query: &str) -> Vec<&ExposedMcpTool> {
-        let terms: Vec<String> = query
-            .split_whitespace()
-            .map(|term| term.to_lowercase())
-            .collect();
+    fn ranked_hits(&self, terms: &[String]) -> Vec<(u8, String, &ExposedMcpTool)> {
         if terms.is_empty() {
             return Vec::new();
         }
@@ -222,39 +316,95 @@ impl McpCatalog {
             let description = tool.description.to_lowercase();
             // A term may match a name or a description, so `github issues`
             // finds a server named github whose tool describes issues.
-            let any_hit = terms
-                .iter()
-                .all(|term| names.contains(term) || description.contains(term));
-            if !any_hit {
+            let Some(rank) = match_rank(terms, &names, &description) else {
                 continue;
-            }
-            let name_hit = terms.iter().all(|term| names.contains(term));
-            let description_hit = terms.iter().all(|term| description.contains(term));
-            let rank = if name_hit {
-                0
-            } else if description_hit {
-                2
-            } else {
-                // Every term matched some name or description, but not all of
-                // them a name: a joint match outranks a description-only one.
-                1
             };
             hits.push((rank, catalog_name, tool));
         }
         hits.sort_by(|left, right| (left.0, &left.1).cmp(&(right.0, &right.1)));
+        hits
+    }
 
-        hits.into_iter()
+    /// Returns at most [`SEARCH_MAX_HITS`] MCP tools matching every query term.
+    #[cfg(test)]
+    pub(crate) fn search(&self, query: &str) -> Vec<&ExposedMcpTool> {
+        let terms = query_terms(query);
+        self.ranked_hits(&terms)
+            .into_iter()
             .take(SEARCH_MAX_HITS)
             .map(|(_, _, tool)| tool)
             .collect()
     }
 
-    /// Returns the compact MCP catalog paragraph for the system prompt.
+    /// Returns the search hits across every group, as `(name, summary)`.
     ///
-    /// A direct catalog renders no paragraph. An on-demand catalog lists one
-    /// summary line per tool while it fits the detail bounds, and falls back
-    /// to per-server counts above either bound.
+    /// A built-in tool matches the `neha` group name, its canonical tool
+    /// name, and its description, with the same ranking and tie order an MCP
+    /// tool's search uses.
+    pub(crate) fn search_hits(&self, query: &str) -> Vec<(String, String)> {
+        let terms = query_terms(query);
+        if terms.is_empty() {
+            return Vec::new();
+        }
+        let mut hits: Vec<(u8, String, String)> = Vec::new();
+        for (rank, name, tool) in self.ranked_hits(&terms) {
+            hits.push((rank, name, self.summary(tool)));
+        }
+        for spec in &self.builtin {
+            let names = format!("{NEHA_GROUP} {}", spec.name).to_lowercase();
+            let description = spec.description.to_lowercase();
+            if let Some(rank) = match_rank(&terms, &names, &description) {
+                hits.push((
+                    rank,
+                    spec.name.clone(),
+                    description_summary(&spec.description),
+                ));
+            }
+        }
+        hits.sort_by(|left, right| (left.0, &left.1).cmp(&(right.0, &right.1)));
+        hits.truncate(SEARCH_MAX_HITS);
+        hits.into_iter()
+            .map(|(_, name, summary)| (name, summary))
+            .collect()
+    }
+
+    /// Returns the compact catalog paragraph for the system prompt.
+    ///
+    /// A direct MCP catalog renders no paragraph of its own, and a catalog
+    /// with no built-in group adds no tokens. The built-in `neha` group is
+    /// one summary line and never its tool lines. An on-demand MCP catalog
+    /// lists one summary line per tool while it fits the detail bounds, and
+    /// falls back to per-server counts above either bound.
     pub(crate) fn prompt_catalog(&self) -> String {
+        let neha = self.neha_group_line();
+        if self.is_on_demand() {
+            let mut text = self.mcp_prompt_catalog();
+            if let Some(line) = neha {
+                text.push('\n');
+                text.push_str(&line);
+            }
+            return text;
+        }
+        match neha {
+            Some(line) => format!(
+                "Tools (on-demand): call `load_tools` with `query` to search, or exact names, before using them.\n{line}"
+            ),
+            None => String::new(),
+        }
+    }
+
+    /// The one summary line that stands for the built-in `neha` group.
+    fn neha_group_line(&self) -> Option<String> {
+        self.has_builtin().then(|| {
+            format!(
+                "- {NEHA_GROUP} ({} tools): {NEHA_GROUP_SUMMARY}",
+                self.builtin.len()
+            )
+        })
+    }
+
+    /// Returns the compact MCP catalog paragraph, ignoring the built-in group.
+    fn mcp_prompt_catalog(&self) -> String {
         if !self.is_on_demand() {
             return String::new();
         }
@@ -283,7 +433,7 @@ impl McpCatalog {
     /// Renders one summary line per tool, grouped by server.
     fn detailed_catalog(&self, tools: &[&ExposedMcpTool]) -> String {
         let mut text = String::from(
-            "MCP tools (on-demand): call `load_mcp_tools` with exact names from below before using them.",
+            "MCP tools (on-demand): call `load_tools` with exact names from below before using them.",
         );
         let mut server: Option<&str> = None;
         for tool in tools {
@@ -315,7 +465,7 @@ impl McpCatalog {
             }
         }
         let mut text = format!(
-            "MCP tools (on-demand, {} tools across {} servers): call `load_mcp_tools` with `query` to search, then with `tools` to load.",
+            "MCP tools (on-demand, {} tools across {} servers): call `load_tools` with `query` to search, then with `tools` to load.",
             tools.len(),
             servers.len()
         );
@@ -326,10 +476,10 @@ impl McpCatalog {
         text
     }
 
-    /// Loads the tools one `load_mcp_tools` call names, or searches the
-    /// catalog. A search never loads a tool.
-    pub(crate) fn load(&self, request: &LoadMcpToolsCall) -> LoadedMcp {
-        let mut loaded = LoadedMcp {
+    /// Loads the tools one `load_tools` call names, or searches the catalog.
+    /// A search never loads a tool.
+    pub(crate) fn load(&self, request: &LoadToolsCall) -> LoadedTools {
+        let mut loaded = LoadedTools {
             text: String::new(),
             specs: Vec::new(),
             model_names: Vec::new(),
@@ -340,12 +490,13 @@ impl McpCatalog {
                 not_found.push(name.clone());
                 continue;
             };
-            if loaded.model_names.contains(&tool.model_name)
+            let model_name = tool.model_name().to_owned();
+            if loaded.model_names.contains(&model_name)
                 || loaded.model_names.len() >= LOAD_MAX_PER_CALL
             {
                 continue;
             }
-            loaded.model_names.push(tool.model_name.clone());
+            loaded.model_names.push(model_name);
         }
         loaded.specs = loaded
             .model_names
@@ -363,18 +514,15 @@ impl McpCatalog {
         loaded
     }
 
-    /// Returns the model-facing schema of one tool, when the catalog has it.
-    pub(crate) fn spec(&self, model_name: &str) -> Option<neha_loop::ToolSpec> {
-        self.by_name
-            .get(model_name)
-            .map(|tool| neha_loop::ToolSpec {
-                name: tool.model_name.clone(),
-                description: tool.description.clone(),
-                parameters: tool.input_schema.clone(),
-            })
+    /// Returns the schema of one loaded tool, by MCP model name or built-in name.
+    pub(crate) fn spec(&self, name: &str) -> Option<neha_loop::ToolSpec> {
+        if let Some(tool) = self.by_name.get(name) {
+            return Some(CatalogTool::Mcp(tool).spec());
+        }
+        self.builtin.iter().find(|spec| spec.name == name).cloned()
     }
 
-    /// Renders the JSON answer one `load_mcp_tools` call returns.
+    /// Renders the JSON answer one `load_tools` call returns.
     fn load_text(
         &self,
         model_names: &[String],
@@ -403,15 +551,15 @@ impl McpCatalog {
         Value::Object(answer).to_string()
     }
 
-    /// Renders the search hits of one `load_mcp_tools` query.
+    /// Renders the search hits of one `load_tools` query.
     fn matches_json(&self, query: &str) -> Value {
         let matches: Vec<Value> = self
-            .search(query)
+            .search_hits(query)
             .into_iter()
-            .map(|tool| {
+            .map(|(name, summary)| {
                 serde_json::json!({
-                    "name": self.catalog_name(tool),
-                    "summary": self.summary(tool),
+                    "name": name,
+                    "summary": summary,
                 })
             })
             .collect();
@@ -422,6 +570,7 @@ impl McpCatalog {
     /// Returns a hint that names a few catalog names to search for.
     fn search_hint(&self) -> String {
         let mut names: Vec<String> = self.catalog_of.values().cloned().collect();
+        names.extend(self.builtin.iter().map(|spec| spec.name.clone()));
         names.sort();
         let examples = names
             .into_iter()
@@ -438,12 +587,12 @@ impl McpCatalog {
         }
     }
 
-    /// Returns the tool the Model named.
+    /// Returns the MCP tool the Model named.
     pub(crate) fn get(&self, model_name: &str) -> Option<&ExposedMcpTool> {
         self.by_name.get(model_name)
     }
 
-    /// The tool specifications this catalog adds, by name.
+    /// The MCP tool specifications this catalog adds directly, by name.
     pub(crate) fn specs(&self) -> Vec<neha_loop::ToolSpec> {
         let mut tools: Vec<&ExposedMcpTool> = self.by_name.values().collect();
         tools.sort_by(|left, right| left.model_name.cmp(&right.model_name));
@@ -504,6 +653,38 @@ fn description_summary(description: &str) -> String {
     summary.truncate(summary.trim_end().len());
 
     summary
+}
+
+/// Splits one search query into the lowercase terms every hit must contain.
+fn query_terms(query: &str) -> Vec<String> {
+    query
+        .split_whitespace()
+        .map(|term| term.to_lowercase())
+        .collect()
+}
+
+/// Ranks one tool against the query terms, or returns `None` when a term hits.
+///
+/// A name match ranks before a match split across names and descriptions,
+/// which ranks before a description-only match.
+fn match_rank(terms: &[String], names: &str, description: &str) -> Option<u8> {
+    if !terms
+        .iter()
+        .all(|term| names.contains(term) || description.contains(term))
+    {
+        return None;
+    }
+    let name_hit = terms.iter().all(|term| names.contains(term));
+    let description_hit = terms.iter().all(|term| description.contains(term));
+    Some(if name_hit {
+        0
+    } else if description_hit {
+        2
+    } else {
+        // Every term matched some name or description, but not all of them a
+        // name: a joint match outranks a description-only one.
+        1
+    })
 }
 
 impl RecordedToolNames for McpCatalog {
@@ -582,11 +763,11 @@ pub(crate) fn mcp_call_identity_matches(call: &LoopCall, tool: &ExposedMcpTool) 
 #[cfg(test)]
 mod tests {
     use neha::id::Id;
-    use neha_loop::tools::LoadMcpToolsCall;
+    use neha_loop::tools::LoadToolsCall;
     use serde_json::json;
 
     use super::{
-        DESCRIPTION_SUMMARY_MAX_CHARS, ExposedMcpTool, LOAD_MAX_PER_CALL, McpCatalog,
+        CatalogTool, DESCRIPTION_SUMMARY_MAX_CHARS, ExposedMcpTool, LOAD_MAX_PER_CALL, McpCatalog,
         SEARCH_MAX_HITS, description_summary,
     };
 
@@ -749,7 +930,7 @@ mod tests {
         let prompt = catalog.prompt_catalog();
         assert!(
             prompt.starts_with(
-                "MCP tools (on-demand): call `load_mcp_tools` with exact names from below before using them."
+                "MCP tools (on-demand): call `load_tools` with exact names from below before using them."
             ),
             "{prompt}"
         );
@@ -778,7 +959,7 @@ mod tests {
         let prompt = catalog.prompt_catalog();
         assert!(
             prompt.starts_with(
-                "MCP tools (on-demand, 121 tools across 2 servers): call `load_mcp_tools` with `query` to search, then with `tools` to load."
+                "MCP tools (on-demand, 121 tools across 2 servers): call `load_tools` with `query` to search, then with `tools` to load."
             ),
             "{prompt}"
         );
@@ -816,17 +997,23 @@ mod tests {
         );
     }
 
+    /// The MCP tool one resolved name stands for.
+    fn resolved<'a>(catalog: &'a McpCatalog, name: &str) -> Option<&'a ExposedMcpTool> {
+        match catalog.resolve(name) {
+            Some(CatalogTool::Mcp(tool)) => Some(tool),
+            Some(CatalogTool::Builtin(_)) => None,
+            None => None,
+        }
+    }
+
     #[test]
     fn resolve_accepts_a_catalog_name_and_a_model_name() {
         let catalog = catalog("docs", 21);
-        let named = catalog
-            .resolve("docs/tool_3")
-            .expect("the catalog name resolves");
+        let named = resolved(&catalog, "docs/tool_3").expect("the catalog name resolves");
         assert_eq!(named.tool, "tool_3");
         assert_eq!(named.model_name, "mcp__docs__tool_3");
         assert_eq!(
-            catalog
-                .resolve("mcp__docs__tool_3")
+            resolved(&catalog, "mcp__docs__tool_3")
                 .expect("the model name resolves")
                 .tool,
             "tool_3"
@@ -852,12 +1039,12 @@ mod tests {
         assert_ne!(names[0], names[1], "one catalog name per tool");
         for (name, tool) in names.iter().zip(&tools) {
             assert_eq!(
-                catalog.resolve(name).map(|found| &found.tool),
+                resolved(&catalog, name).map(|found| &found.tool),
                 Some(&tool.tool),
                 "{name} names one tool"
             );
             assert_eq!(
-                catalog.resolve(&tool.model_name).map(|found| &found.tool),
+                resolved(&catalog, &tool.model_name).map(|found| &found.tool),
                 Some(&tool.tool),
                 "the model name names the same tool"
             );
@@ -904,7 +1091,7 @@ mod tests {
     #[test]
     fn load_names_tools_and_reports_the_ones_it_cannot_find() {
         let catalog = catalog("docs", 21);
-        let loaded = catalog.load(&LoadMcpToolsCall {
+        let loaded = catalog.load(&LoadToolsCall {
             tools: vec![
                 "docs/tool_2".to_owned(),
                 "docs/missing".to_owned(),
@@ -925,7 +1112,7 @@ mod tests {
 
         // Loading the same tool again answers the same names; the loop
         // deduplicates the schema it appends.
-        let again = catalog.load(&LoadMcpToolsCall {
+        let again = catalog.load(&LoadToolsCall {
             tools: vec!["mcp__docs__tool_2".to_owned()],
             query: None,
         });
@@ -937,7 +1124,7 @@ mod tests {
     #[test]
     fn load_answers_a_query_without_loading_anything() {
         let catalog = catalog("docs", 21);
-        let loaded = catalog.load(&LoadMcpToolsCall {
+        let loaded = catalog.load(&LoadToolsCall {
             tools: Vec::new(),
             query: Some("tool_7".to_owned()),
         });
@@ -956,7 +1143,7 @@ mod tests {
     #[test]
     fn load_of_unknown_names_offers_a_search_hint() {
         let catalog = catalog("docs", 21);
-        let loaded = catalog.load(&LoadMcpToolsCall {
+        let loaded = catalog.load(&LoadToolsCall {
             tools: vec!["docs/missing".to_owned()],
             query: None,
         });
@@ -974,7 +1161,7 @@ mod tests {
     #[test]
     fn load_with_names_and_a_query_returns_both() {
         let catalog = catalog("docs", 21);
-        let loaded = catalog.load(&LoadMcpToolsCall {
+        let loaded = catalog.load(&LoadToolsCall {
             tools: vec!["docs/tool_1".to_owned()],
             query: Some("tool_2".to_owned()),
         });
@@ -994,11 +1181,232 @@ mod tests {
         let names: Vec<String> = (0..(LOAD_MAX_PER_CALL + 4))
             .map(|index| format!("docs/tool_{index}"))
             .collect();
-        let loaded = catalog.load(&LoadMcpToolsCall {
+        let loaded = catalog.load(&LoadToolsCall {
             tools: names,
             query: None,
         });
         assert_eq!(loaded.model_names.len(), LOAD_MAX_PER_CALL);
         assert_eq!(loaded.specs.len(), LOAD_MAX_PER_CALL);
+    }
+    /// A catalog of one built-in group and no MCP servers.
+    fn neha_only() -> McpCatalog {
+        McpCatalog::default().with_neha_group()
+    }
+
+    /// The exact one-line summary of the built-in group.
+    fn neha_line() -> String {
+        format!(
+            "- neha ({} tools): Primary Bot tools for Space info, Bots, Computers, Groups, and Boards",
+            neha_loop::tools::SPACE_MANAGEMENT_NAMES.len()
+        )
+    }
+
+    #[test]
+    fn only_the_neha_group_renders_one_summary_line_and_no_tool_lines() {
+        let catalog = neha_only();
+        assert!(catalog.needs_loader());
+        assert!(!catalog.is_on_demand(), "no MCP server is on demand");
+        assert_eq!(
+            catalog.len(),
+            neha_loop::tools::SPACE_MANAGEMENT_NAMES.len()
+        );
+        assert!(catalog.specs().is_empty(), "no MCP schema is direct");
+        let prompt = catalog.prompt_catalog();
+        let lines: Vec<&str> = prompt.lines().collect();
+        assert_eq!(
+            lines.len(),
+            2,
+            "the opening is a short header and one group line: {prompt}"
+        );
+        assert!(lines[0].contains("load_tools"), "{prompt}");
+        assert_eq!(lines[1], neha_line(), "{prompt}");
+        assert!(
+            !prompt.contains("space_info"),
+            "no individual Space tool line enters the prompt: {prompt}"
+        );
+    }
+
+    #[test]
+    fn a_direct_mcp_catalog_with_the_neha_group_lists_only_the_group_line() {
+        let catalog = catalog("docs", 20).with_neha_group();
+        assert!(!catalog.is_on_demand());
+        let prompt = catalog.prompt_catalog();
+        let lines: Vec<&str> = prompt.lines().collect();
+        assert_eq!(lines.len(), 2, "{prompt}");
+        assert!(lines[0].contains("load_tools"), "{prompt}");
+        assert_eq!(lines[1], neha_line(), "{prompt}");
+        assert!(
+            !prompt.contains("docs/tool_0"),
+            "a direct MCP schema is offered, not listed in the prompt: {prompt}"
+        );
+    }
+
+    #[test]
+    fn an_on_demand_mcp_catalog_keeps_its_groups_and_adds_the_neha_line() {
+        let catalog = catalog("docs", 21).with_neha_group();
+        let prompt = catalog.prompt_catalog();
+        assert!(
+            prompt.starts_with(
+                "MCP tools (on-demand): call `load_tools` with exact names from below before using them."
+            ),
+            "{prompt}"
+        );
+        assert!(
+            prompt.contains("\n- docs/tool_0: Tool 0 description."),
+            "{prompt}"
+        );
+        assert!(prompt.ends_with(&format!("\n{}", neha_line())), "{prompt}");
+        assert!(
+            !prompt.contains("\n- space_info"),
+            "the built-in group never lists its tools: {prompt}"
+        );
+    }
+
+    #[test]
+    fn search_and_load_reach_the_neha_group_by_name_or_query() {
+        let catalog =
+            McpCatalog::build(vec![tool(Id::new(), "docs", "search", "Search the docs.")])
+                .with_neha_group();
+        let loaded = catalog.load(&LoadToolsCall {
+            tools: vec![
+                "space_info".to_owned(),
+                "space_info".to_owned(),
+                "mcp__docs__search".to_owned(),
+                "neha/missing".to_owned(),
+            ],
+            query: None,
+        });
+        let answer: serde_json::Value = serde_json::from_str(&loaded.text).expect("JSON answer");
+        assert_eq!(
+            answer["loaded"],
+            json!(["space_info", "mcp__docs__search"]),
+            "built-ins keep their canonical name and a duplicate loads once"
+        );
+        assert_eq!(answer["not_found"], json!(["neha/missing"]));
+        assert_eq!(
+            loaded
+                .specs
+                .iter()
+                .map(|spec| spec.name.as_str())
+                .collect::<Vec<_>>(),
+            ["space_info", "mcp__docs__search"],
+            "the returned schemas are the real specs"
+        );
+        assert_eq!(
+            loaded.specs[0],
+            neha_loop::tools::space_management_specs()
+                .into_iter()
+                .find(|spec| spec.name == neha_loop::tools::SPACE_INFO)
+                .unwrap(),
+            "the built-in schema is the Space-management schema"
+        );
+
+        let searched = catalog.load(&LoadToolsCall {
+            tools: Vec::new(),
+            query: Some("space".to_owned()),
+        });
+        let answer: serde_json::Value = serde_json::from_str(&searched.text).expect("JSON answer");
+        assert_eq!(answer["loaded"], json!([]), "a query loads nothing");
+        assert!(searched.specs.is_empty());
+        let matches = answer["matches"].as_array().unwrap();
+        assert!(
+            matches
+                .iter()
+                .any(|hit| hit["name"] == neha_loop::tools::SPACE_INFO),
+            "the query finds space_info: {answer}"
+        );
+        assert!(
+            matches.iter().all(|hit| hit["summary"].as_str().is_some()),
+            "each match carries its summary: {answer}"
+        );
+
+        let by_group = catalog.load(&LoadToolsCall {
+            tools: Vec::new(),
+            query: Some("neha".to_owned()),
+        });
+        let answer: serde_json::Value = serde_json::from_str(&by_group.text).unwrap();
+        let matches = answer["matches"].as_array().unwrap();
+        assert_eq!(matches.len(), SEARCH_MAX_HITS);
+        assert!(
+            matches.iter().all(|hit| {
+                hit["name"]
+                    .as_str()
+                    .is_some_and(|name| neha_loop::tools::SPACE_MANAGEMENT_NAMES.contains(&name))
+            }),
+            "the group name matches only built-in tools: {answer}"
+        );
+        assert_eq!(
+            catalog.search_hits("neha"),
+            catalog.search_hits("neha"),
+            "the same query always answers the same list"
+        );
+    }
+
+    #[test]
+    fn a_catalog_without_the_neha_group_never_resolves_a_space_tool() {
+        let absent = McpCatalog::default();
+        assert!(!absent.needs_loader());
+        assert!(!absent.has_builtin());
+        assert_eq!(absent.prompt_catalog(), "");
+        assert!(absent.resolve("space_info").is_none());
+
+        let on_demand = catalog("docs", 21);
+        let loaded = on_demand.load(&LoadToolsCall {
+            tools: vec!["space_info".to_owned()],
+            query: None,
+        });
+        let answer: serde_json::Value = serde_json::from_str(&loaded.text).unwrap();
+        assert_eq!(answer["loaded"], json!([]));
+        assert_eq!(answer["not_found"], json!(["space_info"]));
+        assert!(loaded.specs.is_empty());
+    }
+
+    #[test]
+    fn load_caps_mcp_and_builtin_tools_together() {
+        let catalog = catalog("docs", 21).with_neha_group();
+        let mut names: Vec<String> = (0..12).map(|index| format!("docs/tool_{index}")).collect();
+        names.extend(
+            neha_loop::tools::SPACE_MANAGEMENT_NAMES
+                .iter()
+                .take(8)
+                .map(|name| (*name).to_owned()),
+        );
+        let loaded = catalog.load(&LoadToolsCall {
+            tools: names,
+            query: None,
+        });
+        assert_eq!(loaded.model_names.len(), LOAD_MAX_PER_CALL);
+        assert_eq!(loaded.specs.len(), LOAD_MAX_PER_CALL);
+        assert_eq!(
+            loaded.model_names[..12],
+            (0..12)
+                .map(|index| format!("mcp__docs__tool_{index}"))
+                .collect::<Vec<_>>()[..],
+            "MCP tools keep their model-facing names"
+        );
+        assert_eq!(
+            loaded.model_names[12..],
+            neha_loop::tools::SPACE_MANAGEMENT_NAMES[..4],
+            "built-ins keep canonical names up to the shared bound"
+        );
+    }
+
+    #[test]
+    fn spec_restores_both_mcp_and_builtin_names_for_an_old_answer() {
+        let catalog = catalog("docs", 21).with_neha_group();
+        assert_eq!(
+            catalog.spec("mcp__docs__tool_2").map(|spec| spec.name),
+            Some("mcp__docs__tool_2".to_owned()),
+            "an old answer's MCP model name restores"
+        );
+        assert_eq!(
+            catalog
+                .spec(neha_loop::tools::SPACE_INFO)
+                .map(|spec| spec.name),
+            Some(neha_loop::tools::SPACE_INFO.to_owned()),
+            "a built-in canonical name restores"
+        );
+        assert!(catalog.spec("docs/tool_2").is_none());
+        assert!(catalog.spec("space_gone").is_none());
     }
 }

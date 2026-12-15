@@ -1421,6 +1421,15 @@ pub struct ApprovalView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub transfer_from_settings: Option<String>,
+    /// The host key fingerprint the Primary Bot probed for an SSH Computer it
+    /// is about to create, pinned when the card was written.
+    ///
+    /// Dispatch passes it to the create command and refuses to create the
+    /// Computer if the server no longer presents it. Every other card, and a
+    /// record written before the field existed, carries none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub ssh_host_key_fingerprint: Option<String>,
     /// The cautions the User reads before allowing the action.
     pub cautions: Vec<Caution>,
     /// The answer, once the acting User gave one.

@@ -1,0 +1,95 @@
+@layer primitives {
+  /* A File row for surfaces that list many Files, such as the Board Library.
+     It is a hairline row on the page ground, not the Chat and Page `.file-card`
+     shell: it neither raises the Card nor carries the timeline's inline
+     spacing, and only its trailing anchor downloads. */
+  .file-card-row {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+    min-width: 0;
+    min-height: var(--h-ctl-lg);
+    padding-block: var(--sp-2);
+    color: var(--ink);
+  }
+
+  .file-card-row__icon,
+  .file-card-row__preview {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 36px;
+    height: 36px;
+    overflow: hidden;
+    border-radius: var(--r-md);
+    background: var(--sunken);
+    color: var(--ink-2);
+  }
+
+  .file-card-row__preview {
+    padding: 0;
+    background: var(--sidebar);
+    cursor: zoom-in;
+  }
+
+  .file-card-row__preview[data-pointer-return]:focus-visible {
+    outline: none;
+  }
+
+  .file-card-row__image {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+
+  .file-card-row__text {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .file-card-row__name {
+    overflow-wrap: anywhere;
+    font-size: var(--text-md);
+    font-weight: 500;
+  }
+
+  .file-card-row__size {
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+  }
+
+  .file-card-row__download {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: var(--sp-1);
+    min-height: var(--h-ctl-sm);
+    padding-inline: var(--sp-2);
+    border-radius: var(--r-sm);
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    text-decoration: none;
+    white-space: nowrap;
+    transition:
+      background-color 140ms var(--ease-soft),
+      color 140ms var(--ease-soft);
+  }
+
+  .file-card-row__download:hover {
+    background: var(--ink-hover-soft);
+    color: var(--ink);
+  }
+
+  @media (max-width: 900px) {
+    /* A phone raises the preview control to the 40px touch floor. */
+    .file-card-row__icon,
+    .file-card-row__preview {
+      width: 40px;
+      height: 40px;
+    }
+  }
+}

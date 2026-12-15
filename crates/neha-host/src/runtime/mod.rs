@@ -1071,6 +1071,7 @@ impl DeploymentRuntime {
                 space_backend: Arc::new(SqliteSpaceBackend::new(PathBuf::new())),
                 key,
                 auth_state,
+                reads_shared_direct_invitations: false,
                 auth,
                 external: external_sign_in,
                 passkeys,
@@ -1516,6 +1517,7 @@ impl DeploymentRuntime {
                 space_backend,
                 key,
                 auth_state,
+                reads_shared_direct_invitations: deployment.is_cluster() && role == Role::Space,
                 auth,
                 external: external_sign_in,
                 passkeys,
@@ -1613,6 +1615,7 @@ impl DeploymentRuntime {
         }
         let initialized = self.cp.store.has_accounts().await?;
         self.validate_single_origin_layout(initialized).await?;
+        self.publish_deployment_capabilities().await?;
         if let Err(error) = self.maintenance_round().await {
             tracing::warn!(
                 target: "neha::hosting",
@@ -1691,6 +1694,32 @@ impl DeploymentRuntime {
             #[cfg(feature = "postgres")]
             cluster_task,
         })
+    }
+
+    /// Publishes the deployment-wide direct-invitation capability into shared
+    /// authentication state.
+    ///
+    /// A Host or All Pod owns the authoritative configuration and overwrites
+    /// the row on every start, so a Host Pod restart takes effect without a
+    /// lease renewal or SQL migration. A Space Pod never holds mail or
+    /// identity-provider secrets and never writes the capability: it reads this
+    /// row and fails closed when the row is absent.
+    ///
+    /// A publish failure fails startup instead of leaving a stale `1` in
+    /// shared auth state for a Space Pod to trust after the Host's
+    /// configuration no longer verifies email addresses.
+    async fn publish_deployment_capabilities(&self) -> Result<(), HostingError> {
+        if !self.placement.serves_host_plane() {
+            return Ok(());
+        }
+        let enabled = self.cp.local_direct_space_invitations_enabled();
+        publish_direct_space_invitations_capability(self.cp.auth_state.as_ref(), enabled)
+            .await
+            .map_err(|error| {
+                HostingError::Message(format!(
+                    "the direct-invitation capability could not be published: {error}"
+                ))
+            })
     }
 
     /// Starts a real PostgreSQL Cluster Hosting listener for integration tests.
@@ -1814,6 +1843,7 @@ impl DeploymentRuntime {
                 space_backend,
                 key: host_key,
                 auth_state,
+                reads_shared_direct_invitations: role == Role::Space,
                 auth,
                 external: external_sign_in,
                 passkeys,
@@ -1953,6 +1983,29 @@ impl DeploymentRuntime {
             "invalid single-Space layout: expected exactly one active default Space; found {found}"
         )))
     }
+}
+
+/// Writes the Host-published direct-invitation capability to shared auth state.
+///
+/// Split from [`DeploymentRuntime`] so a test can inject a failing
+/// [`auth_state::AuthStateBackend`] and prove a failed publish surfaces as an
+/// error rather than leaving a stale capability behind.
+pub(crate) async fn publish_direct_space_invitations_capability(
+    backend: &dyn auth_state::AuthStateBackend,
+    enabled: bool,
+) -> Result<(), auth_state::AuthStateError> {
+    backend
+        .put(
+            "deployment_capability",
+            "direct_space_invitations",
+            if enabled {
+                b"1".to_vec()
+            } else {
+                b"0".to_vec()
+            },
+            i64::MAX,
+        )
+        .await
 }
 
 #[cfg(test)]

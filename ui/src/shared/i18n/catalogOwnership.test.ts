@@ -63,6 +63,20 @@ const entries = {
   desktop: entryCatalogs("desktop.tsx"),
 } as const;
 
+type EntryName = keyof typeof entries;
+
+// Every production source belongs to the entry that ships and loads it. The
+// main entry owns the shared shell, the app, and every page except the three
+// separate entries: the Console (its own copy and no app catalog), the Spaces
+// picker, and the desktop launcher.
+function entryFor(rel: string): EntryName | null {
+  if (rel.startsWith("pages/console/")) return "console";
+  if (rel.startsWith("pages/spaces/")) return "spaces";
+  if (rel.startsWith("pages/desktop-launcher/")) return "desktop";
+  if (rel.startsWith("pages/") || rel.startsWith("app/") || rel.startsWith("shared/")) return "app";
+  return null;
+}
+
 interface KeyReferences {
   literals: Set<string>;
   prefixes: Set<string>;
@@ -261,12 +275,69 @@ function matchingKeys(prefix: string): string[] {
 
 describe("catalog ownership", () => {
   it("reads the catalogs each entry declares", () => {
-    expect(entries.app).toEqual(expect.arrayContaining(["core", "app"]));
+    expect(entries.app).toEqual(
+      expect.arrayContaining([
+        "core",
+        "app",
+        "botGrants",
+        "chatActions",
+        "chatGrants",
+        "chatTarget",
+        "settingsGrants",
+      ]),
+    );
     expect(entries.app).not.toContain("console");
     expect(entries.console).toEqual(expect.arrayContaining(["core", "console"]));
     expect(entries.console).not.toContain("app");
     expect(entries.spaces).toContain("core");
+    expect(entries.spaces).not.toContain("app");
+    expect(entries.spaces).not.toContain("console");
     expect(entries.desktop).toContain("core");
+    expect(entries.desktop).not.toContain("app");
+    expect(entries.desktop).not.toContain("console");
+  });
+
+  it("assigns every production source to one entry", () => {
+    const unowned = scanned.filter(({ rel }) => entryFor(rel) === null).map(({ rel }) => rel);
+    expect(unowned).toEqual([]);
+  });
+
+  it("loads every key each entry's own sources reference", () => {
+    const missing: string[] = [];
+    for (const entry of Object.keys(entries) as EntryName[]) {
+      const declared = new Set(entries[entry]);
+      for (const { rel, refs } of scanned) {
+        if (entryFor(rel) !== entry) continue;
+        for (const key of refs.literals) {
+          const known = owners.get(key);
+          // The scan also sees non-key literals inside a conditional argument
+          // (for example a compared field name); only catalog keys are checked.
+          if (known === undefined) continue;
+          if (!known.some((domain) => declared.has(domain))) {
+            missing.push(
+              `${entry}: ${rel} references "${key}" from ${known.join("/")} but loads ${[
+                ...declared,
+              ]
+                .sort()
+                .join(", ")}`,
+            );
+          }
+        }
+        for (const prefix of refs.prefixes) {
+          for (const key of matchingKeys(prefix)) {
+            const known = owners.get(key) ?? [];
+            if (!known.some((domain) => declared.has(domain))) {
+              missing.push(
+                `${entry}: ${rel} references "${key}" (prefix "${prefix}") but loads ${[...declared]
+                  .sort()
+                  .join(", ")}`,
+              );
+            }
+          }
+        }
+      }
+    }
+    expect(missing).toEqual([]);
   });
 
   it("keeps every key in exactly one catalog", () => {

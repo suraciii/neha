@@ -3696,6 +3696,19 @@ fn a_resumed_run_does_not_rebuild_canvas_taint() {
 }
 
 #[test]
+fn both_loader_names_have_no_visible_effect() {
+    for name in [
+        neha_loop::tools::LOAD_TOOLS,
+        neha_loop::tools::LEGACY_LOAD_MCP_TOOLS,
+    ] {
+        assert!(
+            State::action_has_no_visible_effect(name),
+            "{name} only loads tool schemas"
+        );
+    }
+}
+
+#[test]
 fn an_mcp_catalog_load_does_not_taint_the_resumed_run() {
     let (mut state, owner, bot, chat) = bot_state(1);
     let run = Id::new();
@@ -3731,7 +3744,7 @@ fn an_mcp_catalog_load_does_not_taint_the_resumed_run() {
                 "content": null,
                 "calls": [{
                     "call": "load-1",
-                    "tool": neha_loop::tools::LOAD_MCP_TOOLS,
+                    "tool": neha_loop::tools::LOAD_TOOLS,
                     "arguments": {"query": "issues"},
                 }],
             }),

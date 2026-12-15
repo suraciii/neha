@@ -125,7 +125,7 @@ export default function LoginView(props: LoginViewProps) {
 
   function restoreReturn() {
     const target = safeReturnTo(props.returnTo ?? "");
-    if (target !== "") window.history.replaceState(null, "", target);
+    if (target !== "") window.history.replaceState(window.history.state, "", target);
   }
 
   async function finish(account: HostAccount, spaceUrl?: string) {

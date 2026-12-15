@@ -76,9 +76,9 @@ fn is_vault_call(call: &neha::record::RecordedCall) -> bool {
 fn is_question_call(call: &neha::record::RecordedCall) -> bool {
     call.server.is_none() && neha_loop::tools::is_question(&call.tool)
 }
-/// Returns whether a recorded call loads MCP schemas.
-fn is_load_mcp_tools_call(call: &neha::record::RecordedCall) -> bool {
-    call.server.is_none() && neha_loop::tools::is_load_mcp_tools(&call.tool)
+/// Returns whether a recorded call loads tool schemas, under either name.
+fn is_load_tools_call(call: &neha::record::RecordedCall) -> bool {
+    call.server.is_none() && neha_loop::tools::is_load_tools(&call.tool)
 }
 /// Returns whether a recorded call manages the Conversation's Subagents.
 fn is_subagent_call(call: &neha::record::RecordedCall) -> bool {
@@ -785,7 +785,7 @@ fn call_result(
             image: false,
         }));
     }
-    if is_load_mcp_tools_call(call) {
+    if is_load_tools_call(call) {
         // A refused load kept the failed Action the loop ran for it.
         if let Some(text) = historical_refusal(call, actions, mcp) {
             return Ok(Some(text));
@@ -1135,7 +1135,7 @@ pub(crate) fn prepare_resume(
                     break;
                 }
                 return Err(ApiError::internal("a Subagent call has no recorded result"));
-            } else if is_load_mcp_tools_call(call) {
+            } else if is_load_tools_call(call) {
                 // A refused load kept the failed Action the loop ran for it;
                 // consume that action so the step's calls still line up.
                 let historical = call.refused.is_some()
@@ -1639,7 +1639,7 @@ pub(crate) fn prepare_recovery(
             from = index;
             break;
         }
-        if is_load_mcp_tools_call(call) {
+        if is_load_tools_call(call) {
             // A refused load kept the failed Action the loop ran for it;
             // consume that action so the step's calls still line up.
             let historical = call.refused.is_some()

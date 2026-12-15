@@ -56,6 +56,8 @@ export default function AccountSection(props: {
   onNote: (note: Parameters<typeof t>[0] | null) => void;
   /** Reports the Account after it moves to a new email address. */
   onEmailChanged?: (account: HostAccount) => void;
+  /** Runs after the Account's email address is verified. */
+  onEmailVerified?: () => void | Promise<void>;
   state: ReturnType<typeof createAccountSectionState>;
   account: Account;
   identity?: string | null;
@@ -196,6 +198,13 @@ export default function AccountSection(props: {
       setVerifyRequested(false);
       setVerifyCode("");
       await refreshHostIdentity();
+      // The verification itself succeeded; a follow-up page refresh that fails
+      // must not turn it into a failed verification.
+      try {
+        await props.onEmailVerified?.();
+      } catch {
+        // The verified identity above is still the section's answer.
+      }
     } catch {
       setVerifyError(t("console.verify.failed"));
     } finally {

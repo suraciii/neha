@@ -1560,7 +1560,9 @@ pub(super) async fn invitation(command: InvitationCommand) -> Result<()> {
             let invitation = invitation
                 .parse::<Id>()
                 .context("an invitation identifier looks like an Id")?;
-            host::revoke_space_invitation_by_id(&credential, &invitation.to_string()).await?;
+            host::revoke_space_invitation_by_id(&credential, &invitation.to_string())
+                .await
+                .map_err(invitation_refusal)?;
             println!("Revoked the invitation {invitation}.");
         }
         InvitationCommand::Received { json } => {

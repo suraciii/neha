@@ -1036,8 +1036,8 @@ async fn a_large_catalog_loads_tools_on_demand_and_rebuilds_them_on_resume() {
     let (url, server_task) = fake_mcp_server_listing(tools).await;
     let server = add_mcp_server(&mut socket, "docs", &url, None).await;
     let (base, provider_task, recorded) = scripted_provider_recording(vec![
-        tool("load_mcp_tools", json!({"query": "tool-7"})),
-        tool("load_mcp_tools", json!({"tools": ["docs/tool-7"]})),
+        tool("load_tools", json!({"query": "tool-7"})),
+        tool("load_tools", json!({"tools": ["docs/tool-7"]})),
         tool("mcp__docs__tool-7", json!({"query": "hi"})),
         text("done"),
     ])
@@ -1096,7 +1096,10 @@ async fn a_large_catalog_loads_tools_on_demand_and_rebuilds_them_on_resume() {
             .collect()
     };
     let initial = names(&requests[0]);
-    assert!(initial.contains(&"load_mcp_tools".to_owned()));
+    assert!(
+        initial.contains(&neha_loop::tools::LOAD_TOOLS.to_owned()),
+        "the loader is offered: {initial:?}"
+    );
     assert!(
         !initial.iter().any(|name| name.starts_with("mcp__docs__")),
         "the initial surface holds no server tool: {initial:?}"
@@ -2119,6 +2122,115 @@ async fn a_bots_ask_rule_wins_over_another_bots_allow() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_primary_bot_loads_space_tools_on_demand_without_reordering() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task, recorded) = scripted_provider_recording(vec![
+        tool("load_tools", json!({"query": "space"})),
+        tool("load_tools", json!({"tools": ["space_info"]})),
+        tool(neha_loop::tools::SPACE_INFO, json!({})),
+        text("done"),
+    ])
+    .await;
+    let (bot, chat, _computer) = tool_bot(&mut socket, base).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::UserPrimaryBotSet { bot: Some(bot) },
+    )
+    .await;
+
+    let queued = submit(&mut socket, chat, "what can I do here?", None).await;
+    let run = run_of(&queued);
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+    assert!(
+        requested_approvals(&running, run).await.is_empty(),
+        "loading and reading space_info asks no approval"
+    );
+    assert_eq!(last_message(&mut socket, chat).await["text"], "done");
+
+    let requests = recorded.lock().unwrap().clone();
+    assert_eq!(requests.len(), 4, "one request per step");
+    let names = |request: &Value| -> Vec<String> {
+        request["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tool| tool["function"]["name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let initial = names(&requests[0]);
+    assert!(
+        initial.contains(&neha_loop::tools::LOAD_TOOLS.to_owned()),
+        "the Primary Bot opens with the loader: {initial:?}"
+    );
+    assert!(
+        !initial.iter().any(|name| name.starts_with("space_")),
+        "the opening holds no Space tool: {initial:?}"
+    );
+    let system = requests[0]["messages"][0]["content"].as_str().unwrap();
+    let group_line = format!(
+        "- neha ({} tools): Primary Bot tools for Space info, Bots, Computers, Groups, and Boards",
+        neha_loop::tools::SPACE_MANAGEMENT_NAMES.len()
+    );
+    assert_eq!(
+        system.matches(&group_line).count(),
+        1,
+        "the prompt carries the group as one summary line: {system}"
+    );
+    assert!(
+        !system.contains("- space_info:"),
+        "the prompt dumps no individual Space tool line: {system}"
+    );
+
+    assert_eq!(names(&requests[1]), initial, "a query loads nothing");
+    let last_tool_result = |request: &Value| -> String {
+        request["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|message| message["role"] == json!("tool"))
+            .and_then(|message| message["content"].as_str())
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let query_answer = last_tool_result(&requests[1]);
+    assert!(
+        query_answer.contains("\"loaded\":[]") && query_answer.contains("space_info"),
+        "the query answer lists the matching Space tool without loading it: {query_answer}"
+    );
+
+    let loaded = names(&requests[2]);
+    assert_eq!(
+        &loaded[..initial.len()],
+        initial.as_slice(),
+        "loading appends without reordering"
+    );
+    assert_eq!(loaded[initial.len()], neha_loop::tools::SPACE_INFO);
+    let load_answer = last_tool_result(&requests[2]);
+    assert!(
+        load_answer.contains("\"loaded\":[\"space_info\"]"),
+        "the load answer names the built-in tool: {load_answer}"
+    );
+
+    let started = started_actions(&running, run).await;
+    let started_tools: Vec<&str> = started
+        .iter()
+        .map(|event| event.data["tool"].as_str().unwrap_or_default())
+        .collect();
+    assert_eq!(
+        started_tools,
+        vec![neha_loop::tools::SPACE_INFO],
+        "only the loaded Space tool starts an Action, recorded by its canonical name"
+    );
+
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_restart_rebuilds_loaded_mcp_tools_and_never_offers_an_app_only_tool() {
     let dir = tempfile::tempdir().unwrap();
     let root = test_home(dir.path());
@@ -2137,7 +2249,7 @@ async fn a_restart_rebuilds_loaded_mcp_tools_and_never_offers_an_app_only_tool()
         })
         .collect();
     // A tool only an app may call is never part of the Model's catalog, so
-    // `load_mcp_tools` cannot reach it either.
+    // `load_tools` cannot reach it either.
     tools.push(json!({
         "name": "hidden",
         "description": "Only an app calls this.",
@@ -2147,8 +2259,8 @@ async fn a_restart_rebuilds_loaded_mcp_tools_and_never_offers_an_app_only_tool()
     let (url, server_task) = fake_mcp_server_listing(tools).await;
     let server = add_mcp_server(&mut socket, "docs", &url, None).await;
     let (base, provider_task, recorded) = scripted_provider_recording(vec![
-        tool("load_mcp_tools", json!({"tools": ["docs/hidden"]})),
-        tool("load_mcp_tools", json!({"tools": ["docs/tool-7"]})),
+        tool("load_tools", json!({"tools": ["docs/hidden"]})),
+        tool("load_tools", json!({"tools": ["docs/tool-7"]})),
         tool("mcp__docs__tool-7", json!({"query": "hi"})),
         text("done"),
     ])

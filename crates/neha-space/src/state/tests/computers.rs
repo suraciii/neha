@@ -213,7 +213,7 @@ fn an_ssh_computer_replays_its_settings_and_accepts_an_update() {
         .unwrap_err();
     assert_eq!(error, "an SSH Computer records its connection settings");
 
-    // A Local Computer still refuses both events.
+    // A Local Computer refuses a settings update but can be renamed.
     let local = Id::new();
     state
         .apply(&event(
@@ -237,15 +237,80 @@ fn an_ssh_computer_replays_its_settings_and_accepts_an_update() {
         ))
         .unwrap_err();
     assert_eq!(error, "a Local Computer's sharing cannot change");
-    let error = state
+    state
         .apply(&event(
             EventKind::ComputerRenamed,
             Author::User(owner),
             serde_json::json!({"computer": local, "name": "Renamed"}),
             7,
         ))
+        .unwrap();
+    assert_eq!(state.computers[&local].name, "Renamed");
+}
+
+#[test]
+fn a_space_computer_cannot_be_renamed() {
+    let owner = Id::new();
+    let space = Id::new();
+    let mut state = State::default();
+    state
+        .apply(&event(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "computer": space,
+                "owner": owner,
+                "kind": "local",
+                "workspace": "",
+                "name": "This computer",
+                "space": true,
+            }),
+            1,
+        ))
+        .unwrap();
+    let error = state
+        .apply(&event(
+            EventKind::ComputerRenamed,
+            Author::User(owner),
+            serde_json::json!({"computer": space, "name": "Renamed"}),
+            2,
+        ))
         .unwrap_err();
-    assert_eq!(error, "only a Hosted or SSH Computer is renamed");
+    assert_eq!(error, "the Space Computer cannot be renamed");
+    assert_eq!(state.computers[&space].name, "This computer");
+
+    // A Computer whose recorded kind this version does not know is never
+    // renamed even if one reaches the projection.
+    let unknown = Id::new();
+    state
+        .apply(&event(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "computer": unknown,
+                "owner": owner,
+                "kind": "local",
+                "workspace": "",
+                "name": "Unknown",
+            }),
+            3,
+        ))
+        .unwrap();
+    state
+        .computers
+        .get_mut(&unknown)
+        .expect("the created Computer")
+        .kind = "unknown".to_owned();
+    let error = state
+        .apply(&event(
+            EventKind::ComputerRenamed,
+            Author::User(owner),
+            serde_json::json!({"computer": unknown, "name": "Renamed"}),
+            4,
+        ))
+        .unwrap_err();
+    assert_eq!(error, "only a Hosted, Local, or SSH Computer is renamed");
+    assert_eq!(state.computers[&unknown].name, "Unknown");
 }
 
 #[test]

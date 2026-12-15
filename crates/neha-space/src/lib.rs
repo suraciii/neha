@@ -168,6 +168,18 @@ pub mod test_support {
         use neha::id::Id;
         use tokio::sync::Notify;
 
+        /// Pauses a Bot's next Local Computer claim after its add step
+        /// committed and before its optional rename step.
+        pub fn pause_after_add_for_test(bot: Id) -> (Arc<Notify>, Arc<Notify>) {
+            super::super::bot::management::management_pause::pause_after_add_for_test(bot)
+        }
+
+        /// Pauses a Bot's next SSH Computer create after its authenticated
+        /// probe and before it takes the management and approvals locks.
+        pub fn pause_after_ssh_probe_for_test(bot: Id) -> (Arc<Notify>, Arc<Notify>) {
+            super::super::bot::management::management_pause::pause_after_ssh_probe_for_test(bot)
+        }
+
         /// Pauses a Bot's next composed write after its steps committed and
         /// before its composite answer records.
         pub fn pause_after_steps_for_test(bot: Id) -> (Arc<Notify>, Arc<Notify>) {

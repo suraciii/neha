@@ -39,15 +39,21 @@ Open **Settings → Personal → Vault**. The Vault is a section inside the Sett
 
 On a phone, the Settings header names the page that is open, and its **Back** returns to the entry list or to the Settings list. On a wide screen the section list stays visible as you browse entries and forms.
 
-Use **Add credential** to create a personal entry. Search starts collapsed.
+On a wide screen, the Vault toolbar has **Add credential**. On a phone, the Settings header has **Add**. Search starts collapsed.
 
-Plugin-managed MCP credentials appear separately below your personal entries. A blank personal list does not mean that no plugin has a credential.
+Plugin-managed MCP credentials appear in their own section below your personal entries and are not counted in the groups. A blank personal list does not mean that no plugin has a credential.
 
 ## Browse the list
 
-The Vault groups entries as **All**, **Logins**, **Contact**, and **Other**. Each group shows a count, and the counts follow the search and the Bot scope.
+The Vault shows five groups, even when you have no personal entries. The count next to each group reflects your search text and Bot filter.
 
-**Logins** holds website logins, and **Contact** holds contact details. **Other** holds technical credentials, such as an API key, an SSH key, a database account, or a custom entry; it appears when you hold one.
+- **All** shows all matching personal entries.
+- **Logins** shows website logins.
+- **Contacts** shows contact details.
+- **API keys** shows single values such as API keys, tokens, and passwords.
+- **Other** shows SSH keys, database accounts, and custom entries.
+
+When **Logins**, **Contacts**, or **API keys** is empty, you can add that type of entry directly from the group. Clear any search text or Bot filter first.
 
 Each row shows the entry's label and a short summary of its readable values. An entry with no readable values names its type. On a wide screen the row also names the Bots that may use it; the entry's own page shows its technical name.
 
@@ -55,23 +61,23 @@ A row whose saved value the Space cannot read shows **Needs attention** instead 
 
 ## Search and narrow the list
 
-Choose **Search** to open the search row. The search matches an entry's label, name, hint, and readable values; it never matches a secret value.
+Choose **Search Vault** to open the search row. The search matches an entry's label, name, hint, and readable values; it never matches a secret value.
 
-The search row also narrows by Bot: **All Bots**, **No Bot can use it**, or one Bot. The Bot scope combines with the search text and the chosen group, and the counts follow the search text and the Bot scope.
+The search row also narrows by Bot: **All Bots**, **No Bot can use it**, or one Bot. The Bot scope combines with the search text and the chosen group.
 
-Choose the search row's close button to clear the search text and the Bot scope. The selected group stays.
+Choose **Close** or press Escape to clear the search text and Bot filter without changing groups. Opening an entry and returning to the list keeps your filters.
 
-If nothing matches, choose **Clear filters** to clear the search text, the Bot scope, and the group. A failed read keeps the rows the Vault already showed; when the first read fails, the Vault offers **Retry**.
+If nothing matches, choose **Clear filters** to see all personal entries again. If a refresh fails, the Vault keeps any entries it already showed. Choose **Try again** to refresh the list.
 
 ## Add an entry
 
-Choose **Add credential**. The menu lists the entries you save most often first: **Website login** and **Contact**. A separator and the technical types follow: **API key**, **SSH key**, **Database**, and **Custom**.
+Open the add menu and choose **Website login**, **Contact**, **API key**, **SSH key**, **Database**, or **Custom**.
 
 Choose a type to open a full-page form for that type. The form takes a required label, name, and hint, the template's fields, and the Bots that may use the entry. The name starts from the label and updates with it until you change the name; the name and the template never change after you save.
 
-A new entry starts with no Bot granted. To grant access, leave **All current and future Bots** unchecked and choose individual Bots, or check it to grant every Bot. An entry with no Bot is paused until you grant it later.
+By default, **Selected Bots** is active and no Bot has access. Choose individual Bots, or choose **All Bots** to grant access to every current and future Bot. An entry with no Bot is paused until you grant access.
 
-Choose **Add credential** to save the entry; the Vault returns to the list. Choose **Cancel** to leave the form without saving. You do not need a Chat or a waiting request to create an entry.
+Choose **Add credential** to save the entry; the Vault returns to the list on **All** and clears the search text and the Bot scope. Choose **Cancel** to leave the form without saving; the search text, Bot scope, and group stay as they were. You do not need a Chat or a waiting request to create an entry.
 
 ### Add contact details
 
@@ -326,7 +332,7 @@ After the Run, the Space no longer holds the value to scrub it from a later Run'
 
 ## Grant or revoke a Bot's access
 
-In the add form or the entry's **Edit** page, **All Bots** includes future Bots. **Selected Bots** limits access to the Bots you check. Leave them all unchecked to pause the entry without removing it. Same-named Bots show their Home or a short suffix.
+In the add form or the entry's **Edit** page, **All Bots** includes current and future Bots. **Selected Bots** limits access to the Bots you check. Leave them all unchecked to pause the entry without removing it. Same-named Bots show their Home or a short suffix.
 
 **Unavailable Bot** means the entry still names a Bot outside your current list, for example after another Member stops sharing it. This is not the same as an empty grant list. Leave it checked to retain that grant, or uncheck it and choose **Save changes** to remove it.
 

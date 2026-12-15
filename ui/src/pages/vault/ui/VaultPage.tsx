@@ -20,6 +20,7 @@ import { vaultBotNames, vaultTemplateLabel } from "@/shared/lib/vault";
 import { createNarrowViewport } from "@/shared/lib/viewport";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
+import { vaultCreateTitle } from "../model/display";
 import { effectiveTemplate } from "../model/templates";
 import { createVaultWorkspace, type VaultReadStatus } from "../model/workspace";
 import CreateCredentialPage from "./CreateCredentialPage";
@@ -93,10 +94,11 @@ export default function VaultPage(props: VaultPageProps) {
     refresh: props.onRefresh,
   });
   const [view, setView] = createSignal<VaultView>({ kind: "list" });
-  const [searchOpen, setSearchOpen] = createSignal(false);
+  let searchButton: HTMLButtonElement | undefined;
   const [latest, setLatest] = createSignal<VaultEntry | null>(null);
-  // A phone's header has room for marks; a wide head has room for the words.
   const narrow = createNarrowViewport();
+  const toolsInHead = () => props.onHead && narrow();
+  const addLabel = () => (toolsInHead() ? t("common.add") : t("vault.add"));
   // The entry a form opened for. A live read may replace the listing object
   // after a conflict; the form keeps the snapshot it started from so the User's
   // draft is never rebuilt under them.
@@ -114,7 +116,6 @@ export default function VaultPage(props: VaultPageProps) {
   function openEntry(entry: VaultEntry) {
     workspace.clearError();
     setLatest(null);
-    setSearchOpen(false);
     setView({ kind: "detail", id: entry.entry });
   }
 
@@ -139,6 +140,31 @@ export default function VaultPage(props: VaultPageProps) {
     setView({ kind: "create", template });
   }
 
+  function closeSearch() {
+    workspace.clearSearch();
+    searchButton?.focus();
+  }
+
+  function tools() {
+    return (
+      <>
+        <IconButton
+          ref={(button) => {
+            searchButton = button;
+          }}
+          icon="search"
+          class="vault__search-toggle"
+          shape="circle"
+          variant="outline"
+          label={t("vault.search")}
+          ariaExpanded={workspace.searchOpen()}
+          onClick={() => (workspace.searchOpen() ? closeSearch() : workspace.openSearch())}
+        />
+        <VaultAddMenu onPick={startCreate} label={addLabel()} />
+      </>
+    );
+  }
+
   // An entry that another client removed must not leave its page open.
   createEffect(
     () => openId(),
@@ -147,7 +173,7 @@ export default function VaultPage(props: VaultPageProps) {
     },
   );
 
-  // A phone names the open page in the Settings head and gives it one action.
+  // On a phone the controls sit beside the title, leaving a full row for filters.
   // The callback's value is Solid's cleanup slot, so this body returns nothing.
   createEffect(
     () => head(),
@@ -163,20 +189,7 @@ export default function VaultPage(props: VaultPageProps) {
       case "list":
         return {
           title: t("vault.title"),
-          action: (
-            <>
-              <IconButton
-                icon="search"
-                label={t("vault.search")}
-                onClick={() => setSearchOpen(true)}
-              />
-              <VaultAddMenu
-                onPick={startCreate}
-                compact={narrow()}
-                buttonClass={narrow() ? "icon-btn" : "btn btn--quiet vault__add"}
-              />
-            </>
-          ),
+          action: toolsInHead() ? tools() : undefined,
         };
       case "detail": {
         const entry = entryOf(current.id);
@@ -187,9 +200,7 @@ export default function VaultPage(props: VaultPageProps) {
       }
       case "create":
         return {
-          title: t("vault.create.pageTitle", {
-            template: vaultTemplateLabel(current.template) ?? t("vault.template.custom"),
-          }),
+          title: vaultCreateTitle(current.template),
           onBack: openList,
         };
       case "edit": {
@@ -213,6 +224,8 @@ export default function VaultPage(props: VaultPageProps) {
 
   async function create(input: VaultSet): Promise<boolean> {
     if (!(await workspace.createEntry(input))) return false;
+    // A search or group chosen before opening the form can hide the new row.
+    workspace.clearNarrowing();
     setView({ kind: "list" });
     return true;
   }
@@ -244,25 +257,7 @@ export default function VaultPage(props: VaultPageProps) {
   return (
     <section class="settings-section vault" data-settings-vault>
       <Show when={view().kind === "list"}>
-        {/* The Settings head names the section and carries the list's actions
-            when the shell provides it. Standalone, the pane keeps its own row;
-            either way the heading stays for the section's accessible name. */}
-        <Show when={!props.onHead}>
-          <header class="vault__head">
-            <h2 class="settings-section__title">{t("vault.title")}</h2>
-            <div class="vault__tools">
-              <IconButton
-                icon="search"
-                label={t("vault.search")}
-                onClick={() => setSearchOpen(true)}
-              />
-              <VaultAddMenu onPick={startCreate} buttonClass="btn btn--quiet vault__add" />
-            </div>
-          </header>
-        </Show>
-        <Show when={props.onHead}>
-          <h2 class="settings-section__title vault__section-title">{t("vault.title")}</h2>
-        </Show>
+        <h2 class="settings-section__title">{t("vault.title")}</h2>
         <Show when={workspace.note()}>
           {(note) => (
             <p class="vault__note" role="status">
@@ -278,7 +273,7 @@ export default function VaultPage(props: VaultPageProps) {
             </p>
           )}
         </Show>
-        <Show when={props.status() === "error" && entries().length === 0}>
+        <Show when={props.status() === "error"}>
           <div class="vault__status" role="alert">
             <span>{t("vault.error.read")}</span>
             <button class="btn btn--quiet" type="button" onClick={() => void props.onRefresh()}>
@@ -290,12 +285,10 @@ export default function VaultPage(props: VaultPageProps) {
           workspace={workspace}
           bots={props.bots()}
           botNames={botNames()}
-          searchOpen={searchOpen()}
-          onCloseSearch={() => {
-            setSearchOpen(false);
-            workspace.setQuery("");
-            workspace.setBotScope(null);
-          }}
+          tools={toolsInHead() ? undefined : <div class="vault__tools">{tools()}</div>}
+          addLabel={addLabel()}
+          onCreate={startCreate}
+          onCloseSearch={closeSearch}
           onOpen={openEntry}
         />
         <Show when={workspace.mcpServers().length > 0 || workspace.mcpStatus() === "error"}>

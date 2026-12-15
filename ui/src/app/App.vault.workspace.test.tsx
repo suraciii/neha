@@ -171,7 +171,9 @@ function choose(container: HTMLElement, name: string, value: string) {
   flush(() => fireEvent.change(select, { target: { value } }));
 }
 
-function group(view: View, name: "all" | "login" | "contact" | "other"): HTMLButtonElement {
+type GroupName = "all" | "login" | "contact" | "secret" | "other";
+
+function group(view: View, name: GroupName): HTMLButtonElement {
   const found = view.baseElement.querySelector<HTMLButtonElement>(
     `.vault-group[data-group="${name}"]`,
   );
@@ -179,13 +181,13 @@ function group(view: View, name: "all" | "login" | "contact" | "other"): HTMLBut
   return found;
 }
 
-function groupCount(view: View, name: "all" | "login" | "contact" | "other"): string {
+function groupCount(view: View, name: GroupName): string {
   const count = group(view, name).querySelector<HTMLElement>(".vault-group__count");
   if (!count) throw new Error(`no ${name} group count`);
   return count.textContent ?? "";
 }
 
-function chooseGroup(view: View, name: "all" | "login" | "contact" | "other") {
+function chooseGroup(view: View, name: GroupName) {
   flush(() => fireEvent.click(group(view, name)));
 }
 
@@ -200,9 +202,8 @@ function openAddMenu(view: View): HTMLElement {
 }
 
 // Choosing a template opens its form as a page; the page offers no switcher.
-function pickTemplate(view: View, name: string, menuText: string[] = []) {
+function pickTemplate(view: View, name: string) {
   const menu = openAddMenu(view);
-  for (const text of menuText) expect(menu.textContent).toContain(text);
   const item = Array.from(menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).find(
     (candidate) => candidate.textContent?.trim() === name,
   );
@@ -311,6 +312,11 @@ describe("App Vault workspace", () => {
     await waitFor(() => expect(document.querySelector(".vault-add__pop")).toBeTruthy());
     // The first entry takes the keyboard, so the list is usable without a click.
     expect(document.activeElement?.textContent?.trim()).toBe("Website login");
+    expect(
+      within(element<HTMLElement>(view, ".vault-add__pop"))
+        .getAllByRole("menuitem")
+        .map((item) => item.textContent?.trim()),
+    ).toEqual(["Website login", "Contact", "API key", "SSH key", "Database", "Custom"]);
   });
 
   it("starts the first credential from the template the add menu names", async () => {
@@ -322,9 +328,10 @@ describe("App Vault workspace", () => {
     // Search stays folded away until the User asks for it.
     expect(view.baseElement.querySelector(".vault-search")).toBeNull();
 
-    pickTemplate(view, "SSH key", ["Website login", "Contact", "Technical", "API key"]);
+    pickTemplate(view, "SSH key");
     await waitFor(() => expect(pageBody(view, "create")).toBeTruthy());
     // The menu chose the template; the form never offers another one.
+    expect(element(view, ".vault-page__title").textContent).toBe("Add SSH key");
     expect(view.baseElement.querySelector('[name="vault_create_template"]')).toBeNull();
     const create = pageBody(view, "create");
 
@@ -352,17 +359,56 @@ describe("App Vault workspace", () => {
     await waitFor(() => expect(view.baseElement.querySelector("[data-vault-create]")).toBeNull());
     await waitFor(() => expect(row(view, "Prod bastion")).toBeTruthy());
     expect(row(view, "Prod bastion").textContent).toContain("10.0.1.5 · 22 · ubuntu");
-    // The list now offers its groups, each counting what the list holds.
+    // The count updates in the group that holds the new entry.
     expect(groupCount(view, "all")).toBe("1");
     expect(groupCount(view, "other")).toBe("1");
     expect(group(view, "other").getAttribute("aria-pressed")).toBe("false");
     expect(view.baseElement.querySelector(".vault-search")).toBeNull();
   });
 
+  it("keeps search and filters when adding is cancelled and clears them after a save", async () => {
+    threeBots();
+    space.vaultEntries = [sshEntry, { ...loginEntry, bots: { chosen: ["b2"] } }];
+    const view = await openVault();
+    await waitFor(() => expect(rows(view)).toHaveLength(2));
+
+    chooseGroup(view, "login");
+    openSearch(view);
+    await waitFor(() => expect(searchInput(view)).toBeTruthy());
+    typeInto(searchInput(view), "site");
+    flush(() => fireEvent.change(searchScope(view), { target: { value: "b2" } }));
+    await waitFor(() => expect(listedLabels(view)).toEqual(["Site login"]));
+
+    pickTemplate(view, "API key");
+    await waitFor(() => expect(pageBody(view, "create")).toBeTruthy());
+    flush(() => fireEvent.click(button(view, "Cancel")));
+    await waitFor(() => expect(view.baseElement.querySelector("[data-vault-create]")).toBeNull());
+    // Cancelling returns to the list exactly as the User narrowed it.
+    expect(searchInput(view).value).toBe("site");
+    expect(searchScope(view).value).toBe("b2");
+    expect(group(view, "login").getAttribute("aria-pressed")).toBe("true");
+
+    pickTemplate(view, "API key");
+    await waitFor(() => expect(pageBody(view, "create")).toBeTruthy());
+    const create = pageBody(view, "create");
+    typed(create, "vault_create_label", "Work key");
+    typed(create, "vault_create_hint", "For work.");
+    typed(create, "vault-create-field-value", "fixture");
+    submitPage(view);
+    await waitFor(() => expect(row(view, "Work key")).toBeTruthy());
+    // The saved entry is not hidden by the search, Bot filter, or group.
+    expect(view.baseElement.querySelector(".vault-search")).toBeNull();
+    expect(group(view, "all").getAttribute("aria-pressed")).toBe("true");
+    expect(groupCount(view, "secret")).toBe("1");
+  });
+
   it("points to a missing identifier and saves a new credential without granting any Bot", async () => {
     threeBots();
     const view = await openVault();
-    pickTemplate(view, "API key");
+    await waitFor(() => expect(groupCount(view, "secret")).toBe("0"));
+    chooseGroup(view, "secret");
+    await waitFor(() => expect(button(view, "Add API key")).toBeTruthy());
+    flush(() => fireEvent.click(button(view, "Add API key")));
     await waitFor(() => expect(pageBody(view, "create")).toBeTruthy());
     let create = pageBody(view, "create");
     typed(create, "vault_create_label", "工作凭据");
@@ -525,8 +571,7 @@ describe("App Vault workspace", () => {
     const view = await openVault();
     await waitFor(() => expect(rows(view)).toHaveLength(3));
 
-    // The groups replace the old type filter: a technical entry files under
-    // Other, the logins under Logins.
+    // SSH keys belong to Other, not to API keys.
     expect(group(view, "other").getAttribute("aria-pressed")).toBe("false");
     chooseGroup(view, "other");
     await waitFor(() => expect(listedLabels(view)).toEqual(["Prod bastion"]));
@@ -543,6 +588,13 @@ describe("App Vault workspace", () => {
     await waitFor(() => expect(listedLabels(view)).toEqual(["Prod bastion", "Site login"]));
     expect(row(view, "Site login").textContent).toContain("Bots: Quill");
 
+    // A Bot-only filter stays visible after the entry page and still narrows.
+    openEntry(view, "Site login");
+    await waitFor(() => expect(detail(view)).toBeTruthy());
+    backToVault(view);
+    await waitFor(() => expect(searchScope(view).value).toBe("b2"));
+    expect(listedLabels(view)).toEqual(["Prod bastion", "Site login"]);
+
     flush(() => fireEvent.change(searchScope(view), { target: { value: "none" } }));
     await waitFor(() => expect(listedLabels(view)).toEqual(["Paused"]));
 
@@ -553,6 +605,14 @@ describe("App Vault workspace", () => {
     expect(row(view, "Paused").querySelector(".vault-entry__warn")?.textContent).toContain(
       "Needs attention",
     );
+
+    // Escape closes the search, returns focus to its button, and keeps the group.
+    chooseGroup(view, "login");
+    const trigger = element<HTMLButtonElement>(view, '[aria-label="Search Vault"]');
+    flush(() => fireEvent.keyDown(searchInput(view), { key: "Escape" }));
+    await waitFor(() => expect(view.baseElement.querySelector(".vault-search")).toBeNull());
+    expect(document.activeElement).toBe(trigger);
+    expect(listedLabels(view)).toEqual(["Site login", "Paused"]);
   });
 
   it("counts every group the search reaches and clears the search and group together", async () => {
@@ -714,6 +774,8 @@ describe("App Vault workspace", () => {
     space.vaultEntries = [legacy];
     const view = await openVault();
     await waitFor(() => expect(rows(view)).toHaveLength(1));
+    expect(groupCount(view, "secret")).toBe("1");
+    expect(groupCount(view, "other")).toBe("0");
 
     openEntry(view, "Old key");
     await waitFor(() => expect(detail(view)).toBeTruthy());
@@ -828,8 +890,12 @@ describe("App Vault workspace", () => {
       expect(view.baseElement.querySelector('[data-vault-mcp="s1"]')).toBeTruthy(),
     );
     expect(view.baseElement.textContent).toContain("No personal credentials yet");
-    // A row of zeroes would describe filters, not the Vault.
-    expect(view.baseElement.querySelector(".vault-groups")).toBeNull();
+    // An empty Vault still names all five groups; plugin credentials add to none.
+    await waitFor(() => expect(groupCount(view, "all")).toBe("0"));
+    for (const name of ["login", "contact", "secret", "other"] as const) {
+      expect(groupCount(view, name)).toBe("0");
+    }
+    expect(group(view, "secret").textContent).toContain("API keys");
     expect(view.baseElement.querySelector(".vault-search__scope")).toBeNull();
     expect(view.baseElement.querySelector('[data-vault-mcp="s3"]')).toBeTruthy();
     expect(view.baseElement.querySelector('[data-vault-mcp="s2"]')).toBeNull();
@@ -857,12 +923,16 @@ describe("App Vault workspace", () => {
       expect(view.baseElement.textContent).toContain("The Vault could not be refreshed."),
     );
     expect(view.baseElement.textContent).not.toContain("No personal credentials yet");
+    // A failed first read is not an empty Vault: no zero counts, no loading line.
+    expect(view.baseElement.querySelector(".vault-groups")).toBeNull();
+    expect(view.baseElement.textContent).not.toContain("Loading credentials…");
 
     space.refuse.vault_list = undefined;
     flush(() => fireEvent.click(button(view, "Try again")));
     await waitFor(() =>
       expect(view.baseElement.textContent).toContain("No personal credentials yet"),
     );
+    expect(groupCount(view, "all")).toBe("0");
 
     // Another client's change reaches the open workspace through the record.
     space.vaultEntries = [{ ...sshEntry }];
@@ -1101,6 +1171,7 @@ describe("App Vault workspace", () => {
     record("neha.vault.updated", { ...loginEntry, value_replaced: false });
     await waitFor(() => expect(listReads()).toBe(before + 1));
     // The failed refresh leaves the entries the User was reading.
+    await waitFor(() => expect(button(view, "Try again")).toBeTruthy());
     expect(listedLabels(view)).toEqual(["Site login"]);
     expect(view.baseElement.textContent).not.toContain("No personal credentials yet");
 
@@ -1118,7 +1189,7 @@ describe("App Vault workspace", () => {
     const stack = history.length;
     expect(history.state?.section).toBe("vault");
     flush(() => fireEvent.click(element(view, ".settings__back")));
-    await waitFor(() => expect(view.baseElement.querySelector(".vault__head")).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector("[data-settings-vault]")).toBeNull());
     expect(history.state?.settings).toBe(true);
     expect(history.state?.section).toBeNull();
     expect(document.activeElement).toBe(settingsSection(view, "Vault"));

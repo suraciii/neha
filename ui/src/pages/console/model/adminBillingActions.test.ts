@@ -1,15 +1,16 @@
 // The Credits tab's Deployment usage read: the Host route names periods in a
 // short form, and an `all` read leaves the family off the request.
 import { flush } from "solid-js";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setLocale, t } from "@/shared/i18n";
 import { createAdminBillingActions } from "./adminBillingActions";
 
-function controller() {
+function controller(setError: (message: string | null) => void = () => {}) {
   return createAdminBillingActions({
     busy: () => false,
     withBusy: async (action) => action(),
     setNotice: () => {},
-    setError: () => {},
+    setError,
   });
 }
 
@@ -20,6 +21,7 @@ function answer(body: unknown): Response {
   });
 }
 
+beforeEach(() => setLocale("en-US"));
 afterEach(() => vi.restoreAllMocks());
 
 describe("admin Deployment usage", () => {
@@ -101,5 +103,109 @@ describe("admin Deployment usage", () => {
     expect(billing.adminUsage()).toBeNull();
     expect(billing.usagePeriod()).toBe("month");
     expect(billing.usageKind()).toBe("all");
+  });
+
+  it("ignores a Models read that answers after sign-out", async () => {
+    let release!: (response: Response) => void;
+    const gate = new Promise<Response>((resolve) => {
+      release = resolve;
+    });
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const path = String(input);
+      if (path === "/api/host/admin/providers") return gate;
+      if (path === "/api/host/admin/models") {
+        return answer({ models: [], config: null });
+      }
+      if (path === "/api/host/admin/catalog") return answer({ vendors: [] });
+      throw new Error(`unexpected request ${path}`);
+    });
+    const billing = controller();
+
+    const pending = billing.loadAdminModels();
+    billing.resetAdminBilling();
+    release(answer({ providers: [{ id: "hp-1", name: "Hosted" }], config: null }));
+    await pending;
+    flush();
+
+    expect(billing.adminProviders()).toEqual([]);
+    expect(billing.loadingModels()).toBe(false);
+  });
+
+  it("names a failed Credits read with the shared refusal copy", async () => {
+    // A 403 body carries the refusal code messageFor maps.
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(
+        JSON.stringify({ code: "email_unverified", message: "verify your email first" }),
+        { status: 403, headers: { "content-type": "application/json" } },
+      ),
+    );
+    const errors: (string | null)[] = [];
+    const billing = controller((message) => errors.push(message));
+
+    await billing.loadAdminCredits();
+
+    expect(errors).toEqual([t("error.emailUnverified")]);
+    expect(billing.loadingCredits()).toBe(false);
+  });
+
+  it("clears Operator A's rows before Operator B's Models and Credits load", async () => {
+    let phase: "a" | "b" = "a";
+    let releaseProviders!: (response: Response) => void;
+    const pendingProviders = new Promise<Response>((resolve) => {
+      releaseProviders = resolve;
+    });
+    const overviewConfig = {
+      managed_models_paused: false,
+      hosted_compute_rate_micro_usd_per_hour: 0,
+      hosted_compute_paused: false,
+      default_initial_credit_micro_usd: 0,
+      default_model_id: null,
+      updated_at: 0,
+    };
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const path = String(input);
+      if (path === "/api/host/admin/providers") {
+        if (phase === "b") return pendingProviders;
+        return answer({ providers: [{ id: "hp-a", name: "Operator A" }], config: null });
+      }
+      if (path === "/api/host/admin/models") {
+        return answer({ models: [{ id: "hm-a" }], config: null });
+      }
+      if (path === "/api/host/admin/catalog") return answer({ vendors: [{ id: "openai" }] });
+      if (path === "/api/host/admin/credits") {
+        return answer({ config: overviewConfig, spaces: [] });
+      }
+      throw new Error(`unexpected request ${path}`);
+    });
+    const billing = controller();
+
+    await billing.loadAdminModels();
+    await billing.loadAdminCredits();
+    expect(billing.adminProviders().map((provider) => provider.id)).toEqual(["hp-a"]);
+    expect(billing.adminModels().map((model) => model.id)).toEqual(["hm-a"]);
+    expect(billing.creditsOverview()).not.toBeNull();
+    expect(billing.deploymentConfig()).not.toBeNull();
+
+    billing.resetAdminBilling();
+    flush();
+    expect(billing.deploymentConfig()).toBeNull();
+    expect(billing.catalogVendors()).toEqual([]);
+    expect(billing.adminProviders()).toEqual([]);
+    expect(billing.adminModels()).toEqual([]);
+    expect(billing.creditsOverview()).toBeNull();
+    expect(billing.creditDetails()).toEqual({});
+    expect(billing.expandedCreditSpace()).toBeNull();
+    expect(billing.loadingModels()).toBe(false);
+    expect(billing.loadingCredits()).toBe(false);
+
+    phase = "b";
+    const pending = billing.loadAdminModels();
+    expect(billing.adminProviders()).toEqual([]);
+    expect(billing.adminModels()).toEqual([]);
+    expect(billing.creditsOverview()).toBeNull();
+    releaseProviders(answer({ providers: [{ id: "hp-b", name: "Operator B" }], config: null }));
+    await pending;
+    flush();
+    expect(billing.adminProviders().map((provider) => provider.id)).toEqual(["hp-b"]);
   });
 });

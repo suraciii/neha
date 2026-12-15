@@ -105,13 +105,15 @@ A Bot on a Local Computer is no exception: when you share one, the settings page
 
 ## Let your Primary Bot manage your Space
 
-Your Primary Bot can help manage the Bots, Groups, and Boards you own. The capability belongs to the Primary Bot alone: it moves to whichever Bot you set as Primary, and sharing a Bot with another User never shares it. In the browser, open a Bot's settings, open **More actions**, and choose **Set as Primary Bot**. From the CLI:
+Your Primary Bot can help manage the Bots, Computers, Groups, and Boards you own. The capability belongs to the Primary Bot alone: it moves to whichever Bot you set as Primary, and sharing a Bot with another User never shares it. In the browser, open a Bot's settings, open **More actions**, and choose **Set as Primary Bot**. From the CLI:
 
 ```bash
 target/debug/neha bot primary set "$BOT_ID"
 ```
 
-The Primary Bot can list metadata and ask to create, update, or delete your Bots and Boards and to manage your Groups. Routine organization in an attended private Chat you started may run without a card; in a Group, on a Board, or in a Run you did not start, a write shows an Approval first. Deleting a Bot or Board, changing instructions or Grants, and adding or removing a person always ask once, and those answers never become lasting rules; a Model or thinking change may run unasked in a clean attended private Chat, and when it asks its answer never becomes a lasting rule. The tools never read private Chat Messages or private Memory.
+The Primary Bot can list metadata and ask to create, update, or delete your Bots and Boards, to manage your Groups, and to connect and grant your Computers. Routine organization in an attended private Chat you started may run without a card; in a Group, on a Board, or in a Run you did not start, a write shows an Approval first. Deleting a Bot or Board, changing instructions or Grants, and adding or removing a person always ask once, and those answers never become lasting rules; a Model or thinking change may run unasked in a clean attended private Chat, and when it asks its answer never becomes a lasting rule. The tools never read private Chat Messages or private Memory.
+
+The Primary Bot can also connect a Local Computer from Chat: paste the eight-character Pairing code and it asks on a one-time card to claim the Computer and optionally name it. For an SSH Computer, the Bot opens a one-off secure form for the credential, then asks on a card that names the target and the host-key fingerprint before it creates the Computer. It can also grant or remove a Bot's access to a Computer and move a Bot's Home Computer. Those Computer actions always ask once and never become lasting rules; Auto review cannot silently allow them. The credential stays sealed in Space SSH storage, and a one-off Vault entry is destroyed after the Computer is created or when the Run ends. [Computers](computer.md#add-an-ssh-computer) covers both flows.
 
 ## Chat in a Group
 

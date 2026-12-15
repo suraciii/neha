@@ -262,6 +262,106 @@ describe("InvitationsView received inbox", () => {
     expect(assign).not.toHaveBeenCalled();
   });
 
+  it("explains a blank replacement name and marks the input invalid", async () => {
+    const acceptBodies: unknown[] = [];
+    mockApi((method, path, init) => {
+      if (method === "GET" && path === "/api/host/space-invitations/received") {
+        return jsonAnswer({ invitations: [invitation()] });
+      }
+      if (method === "POST" && path.endsWith("/accept")) {
+        acceptBodies.push(init?.body === undefined ? undefined : JSON.parse(String(init.body)));
+        return jsonAnswer({ code: "name_taken", message: "name taken" }, 409);
+      }
+      throw new Error(`unexpected ${method} ${path}`);
+    });
+    const view = renderView();
+    await waitFor(() => expect(view.getByText("Work")).toBeTruthy());
+
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Accept" })));
+    const nameInput = await waitFor(
+      () => view.getByLabelText("Display name in this Space") as HTMLInputElement,
+    );
+    expect(nameInput.getAttribute("aria-invalid")).toBeNull();
+
+    flush(() => fireEvent.submit(nameInput.closest("form") as HTMLFormElement));
+
+    const alert = await waitFor(() => view.getByRole("alert"));
+    expect(alert.textContent).toBe("Use a display name of 1 to 64 characters.");
+    expect(nameInput.getAttribute("aria-invalid")).toBe("true");
+    expect((nameInput.getAttribute("aria-describedby") ?? "").split(/\s+/)).toContain(alert.id);
+    await waitFor(() => expect(document.activeElement).toBe(nameInput));
+    expect(acceptBodies).toEqual([undefined]);
+  });
+
+  it("clears the naming retry when the retry fails for another reason", async () => {
+    let attempts = 0;
+    mockApi((method, path) => {
+      if (method === "GET" && path === "/api/host/space-invitations/received") {
+        return jsonAnswer({ invitations: [invitation()] });
+      }
+      if (method === "POST" && path.endsWith("/accept")) {
+        attempts += 1;
+        if (attempts === 1) {
+          return jsonAnswer({ code: "name_taken", message: "name taken" }, 409);
+        }
+        return jsonAnswer(
+          { code: "invitation_not_pending", message: "the invitation is no longer available" },
+          409,
+        );
+      }
+      throw new Error(`unexpected ${method} ${path}`);
+    });
+    const view = renderView();
+    await waitFor(() => expect(view.getByText("Work")).toBeTruthy());
+
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Accept" })));
+    const nameInput = await waitFor(() => view.getByLabelText("Display name in this Space"));
+    flush(() => fireEvent.input(nameInput, { target: { value: "Ada H" } }));
+    flush(() => fireEvent.submit(nameInput.closest("form") as HTMLFormElement));
+
+    const alert = await waitFor(() => view.getByRole("alert"));
+    expect(alert.textContent).toContain(
+      messageFor(
+        new HostError("the invitation is no longer available", 409, "invitation_not_pending"),
+      ),
+    );
+    await waitFor(() => expect(view.queryByLabelText("Display name in this Space")).toBeNull());
+    expect(view.getByRole("button", { name: "Accept" })).toBeTruthy();
+    expect(attempts).toBe(2);
+  });
+
+  it("resets the naming retry when the inbox reloads", async () => {
+    mockApi((method, path) => {
+      if (method === "GET" && path === "/api/host/space-invitations/received") {
+        return jsonAnswer({ invitations: [invitation()] });
+      }
+      if (method === "POST" && path.endsWith("/accept")) {
+        return jsonAnswer({ code: "name_taken", message: "name taken" }, 409);
+      }
+      throw new Error(`unexpected ${method} ${path}`);
+    });
+    let reload: (() => Promise<void>) | undefined;
+    const view = renderView({
+      onReload: (callback) => {
+        reload = callback;
+      },
+    });
+    await waitFor(() => expect(view.getByText("Work")).toBeTruthy());
+
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Accept" })));
+    const nameInput = await waitFor(() => view.getByLabelText("Display name in this Space"));
+    flush(() => fireEvent.input(nameInput, { target: { value: "Ada H" } }));
+
+    await reload?.();
+    await waitFor(() => expect(view.queryByLabelText("Display name in this Space")).toBeNull());
+
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Accept" })));
+    const reopened = await waitFor(
+      () => view.getByLabelText("Display name in this Space") as HTMLInputElement,
+    );
+    expect(reopened.value).toBe("");
+  });
+
   it("shows the shared refusal copy when accepting fails and keeps the row", async () => {
     const assign = vi.spyOn(browserLocation, "assign").mockImplementation(() => {});
     mockApi((method, path) => {

@@ -3230,6 +3230,7 @@ mod tests {
             path_style: None,
             ssh_settings: None,
             transfer_from_settings: None,
+            ssh_host_key_fingerprint: None,
             cautions: Vec::new(),
             decided: Some(true),
             expires_at: None,
@@ -3363,6 +3364,7 @@ mod tests {
             path_style: None,
             ssh_settings: None,
             transfer_from_settings: None,
+            ssh_host_key_fingerprint: None,
             cautions: Vec::new(),
             decided: Some(true),
             expires_at: None,
@@ -3490,6 +3492,7 @@ mod tests {
             path_style: None,
             ssh_settings: None,
             transfer_from_settings: None,
+            ssh_host_key_fingerprint: None,
             cautions: Vec::new(),
             // The User answered the card; the Run is waiting for its Machine.
             decided: Some(true),

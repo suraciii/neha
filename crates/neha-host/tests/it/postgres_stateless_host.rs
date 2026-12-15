@@ -2135,6 +2135,337 @@ async fn gateway_serves_real_single_origin_roles_before_and_after_setup() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn split_role_space_pod_shares_direct_invitation_capability_through_postgres() {
+    let Some(database_url) = neha_space::test_support::postgres::test_database_url() else {
+        eprintln!(
+            "skipping PostgreSQL direct-invitation capability test: NEHA_TEST_DATABASE_URL is not set"
+        );
+        return;
+    };
+    let (pool, _schema) = pg_test::test_pool(&database_url).await.unwrap();
+    let control = pg_test::control_pool_from(&pool).await.unwrap();
+    let mail = MailServer::start().await;
+
+    // The Host Pod holds the mailer; the Space Pod holds no mail or IdP secrets.
+    let host = Node::start(
+        tempfile::tempdir().unwrap(),
+        (*pool).clone(),
+        control.clone(),
+        Role::Host,
+        None,
+        Some(mail.mailer()),
+    )
+    .await;
+    let space = Node::start(
+        tempfile::tempdir().unwrap(),
+        (*pool).clone(),
+        control.clone(),
+        Role::Space,
+        None,
+        None,
+    )
+    .await;
+    let operator_token =
+        std::fs::read_to_string(host._directory.path().join("host/operator-token"))
+            .unwrap()
+            .trim()
+            .to_owned();
+    let setup = host
+        .root_post(
+            "/api/host/setup",
+            None,
+            json!({
+                "token": operator_token,
+                "email": "owner@example.com",
+                "display_name": "Owner",
+                "password": "correct horse battery",
+            }),
+        )
+        .await;
+    assert_eq!(setup.status(), HttpStatus::OK, "{setup:?}");
+    let root_cookie = cookie(&setup, "__Host-neha_host");
+
+    // Verify the Owner so it can receive a direct invitation.
+    let requested = host
+        .root_post(
+            "/api/host/email/verify/request",
+            Some(&root_cookie),
+            json!({}),
+        )
+        .await;
+    assert_eq!(requested.status(), HttpStatus::OK, "{requested:?}");
+    let verified = host
+        .root_post(
+            "/api/host/email/verify",
+            Some(&root_cookie),
+            json!({
+                "code": mail
+                    .wait_for_code_matching("owner@example.com", "email verification")
+                    .await,
+            }),
+        )
+        .await;
+    assert_eq!(verified.status(), HttpStatus::OK, "{verified:?}");
+
+    // The Owner's own Space is where it reads the received-invitation badge.
+    let inbox = host
+        .root_post(
+            "/api/host/spaces",
+            Some(&root_cookie),
+            json!({"name": "Inbox", "address": "inbox"}),
+        )
+        .await;
+    assert_eq!(inbox.status(), HttpStatus::OK, "{inbox:?}");
+    let inbox = inbox.json::<Value>().await.unwrap();
+    let inbox_id = inbox["space"]["id"].as_str().unwrap().to_owned();
+    let inbox_address = inbox["space"]["address"].as_str().unwrap().to_owned();
+    let inbox_host = format!("{inbox_address}.{DOMAIN}");
+
+    // A verified second Account owns the Space that sends a direct invitation.
+    let invitation = host
+        .root_post(
+            "/api/host/invitations",
+            Some(&root_cookie),
+            json!({"quota": 1}),
+        )
+        .await;
+    assert_eq!(invitation.status(), HttpStatus::OK, "{invitation:?}");
+    let invitation = invitation.json::<Value>().await.unwrap();
+    let invitation_token = token(invitation["url"].as_str().unwrap());
+    let invitation_verified = host
+        .root_post(
+            "/api/host/invitations/verify",
+            None,
+            json!({"token": invitation_token, "email": "inviter@example.com"}),
+        )
+        .await;
+    assert_eq!(
+        invitation_verified.status(),
+        HttpStatus::OK,
+        "{invitation_verified:?}"
+    );
+    let inviter = host
+        .root_post(
+            "/api/host/invitations/redeem",
+            None,
+            json!({
+                "token": invitation_token,
+                "email": "inviter@example.com",
+                "display_name": "Inviter",
+                "password": "correct horse battery",
+                "code": mail
+                    .wait_for_code_matching("inviter@example.com", "invitation code")
+                    .await,
+            }),
+        )
+        .await;
+    assert_eq!(inviter.status(), HttpStatus::OK, "{inviter:?}");
+    let inviter_cookie = cookie(&inviter, "__Host-neha_host");
+    let target = host
+        .root_post(
+            "/api/host/spaces",
+            Some(&inviter_cookie),
+            json!({"name": "Target", "address": "target"}),
+        )
+        .await;
+    assert_eq!(target.status(), HttpStatus::OK, "{target:?}");
+    let target = target.json::<Value>().await.unwrap();
+    let target_id = target["space"]["id"].as_str().unwrap().to_owned();
+    let target_address = target["space"]["address"].as_str().unwrap().to_owned();
+    let target_host = format!("{target_address}.{DOMAIN}");
+
+    // The Inviter enters the Target through the Host Pod; the handoff lands on
+    // the Space Pod, which opens the Target's runtime there.
+    let entered = host
+        .root_post(
+            &format!("/api/host/spaces/{target_id}/enter"),
+            Some(&inviter_cookie),
+            json!({}),
+        )
+        .await;
+    assert_eq!(entered.status(), HttpStatus::OK, "{entered:?}");
+    let entered = entered.json::<Value>().await.unwrap();
+    let inviter_space_cookie =
+        exchange_handoff(&space, &target_address, entered["url"].as_str().unwrap()).await;
+
+    // The Space Pod has no mailer, yet the Host Pod's shared capability enables
+    // direct invitations for its bootstrap and create route.
+    let bootstrap: Value = space
+        .space_get("/api/space/bootstrap", &target_host)
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(bootstrap["direct_invitations"], json!(true), "{bootstrap}");
+    let created = space
+        .client
+        .post(format!("{}/api/space/invitations", space.base))
+        .header("host", &target_host)
+        .header("cookie", &inviter_space_cookie)
+        .json(&json!({"recipient": "owner@example.com", "label": "Direct to owner"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(created.status(), HttpStatus::OK);
+    let created: Value = created.json().await.unwrap();
+    assert_eq!(created["url"], Value::Null);
+    assert_eq!(created["invitation"]["kind"], json!("direct"));
+    assert_eq!(created["invitation"]["status"], json!("pending"));
+    assert_eq!(
+        created["invitation"]["recipient"],
+        json!("owner@example.com")
+    );
+
+    // The Owner reads the same pending count from the Space Pod badge and the
+    // Host Pod config.
+    let entered_inbox = host
+        .root_post(
+            &format!("/api/host/spaces/{inbox_id}/enter"),
+            Some(&root_cookie),
+            json!({}),
+        )
+        .await;
+    assert_eq!(entered_inbox.status(), HttpStatus::OK, "{entered_inbox:?}");
+    let entered_inbox = entered_inbox.json::<Value>().await.unwrap();
+    let owner_space_cookie = exchange_handoff(
+        &space,
+        &inbox_address,
+        entered_inbox["url"].as_str().unwrap(),
+    )
+    .await;
+    let space_count = space
+        .client
+        .get(format!(
+            "{}/api/space/invitations/received-count",
+            space.base
+        ))
+        .header("host", &inbox_host)
+        .header("cookie", &owner_space_cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(space_count.status(), HttpStatus::OK);
+    let space_count: Value = space_count.json().await.unwrap();
+    assert_eq!(space_count["pending_count"], json!(1));
+    let host_config: Value = host
+        .root_get_authed("/api/host/config", &root_cookie)
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(host_config["direct_invitations"], json!(true));
+    assert_eq!(
+        host_config["console"]["invitations"]["received"],
+        json!(true)
+    );
+    assert_eq!(
+        host_config["console"]["invitations"]["pending_count"],
+        space_count["pending_count"]
+    );
+
+    // Restarting the Host Pod without a mailer (and no OIDC provider) publishes
+    // the capability off; the still-running Space Pod fails closed at once.
+    let Node { running, .. } = host;
+    running.shutdown().await;
+    let host = Node::start(
+        tempfile::tempdir().unwrap(),
+        (*pool).clone(),
+        control.clone(),
+        Role::Host,
+        None,
+        None,
+    )
+    .await;
+    let bootstrap: Value = space
+        .space_get("/api/space/bootstrap", &target_host)
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        bootstrap["direct_invitations"],
+        json!(false),
+        "the restarted Host Pod publishes direct invitations off: {bootstrap}"
+    );
+    let refused = space
+        .client
+        .post(format!("{}/api/space/invitations", space.base))
+        .header("host", &target_host)
+        .header("cookie", &inviter_space_cookie)
+        .json(&json!({"recipient": "member@example.com"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), HttpStatus::BAD_REQUEST);
+    let refused: Value = refused.json().await.unwrap();
+    assert_eq!(
+        refused["code"],
+        json!("direct_invitations_unavailable"),
+        "{refused}"
+    );
+    let host_config: Value = host
+        .root_get_authed("/api/host/config", &root_cookie)
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(host_config["direct_invitations"], json!(false));
+    assert_eq!(
+        host_config["console"]["invitations"]["received"],
+        json!(false)
+    );
+    assert_eq!(
+        host_config["console"]["invitations"]["pending_count"],
+        json!(0)
+    );
+
+    // A stale shared "1" cannot turn the Host's own capability back on; the
+    // Space Pod's shared reader still sees it.
+    let updated = sqlx::query(
+        "UPDATE auth_state SET value = $1 \
+         WHERE kind = 'deployment_capability' AND key = 'direct_space_invitations'",
+    )
+    .bind(b"1".to_vec())
+    .execute(&*pool)
+    .await
+    .unwrap();
+    assert_eq!(updated.rows_affected(), 1);
+    let host_config: Value = host
+        .root_get_authed("/api/host/config", &root_cookie)
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        host_config["direct_invitations"],
+        json!(false),
+        "the Host ignores a stale shared capability: {host_config}"
+    );
+    assert_eq!(
+        host_config["console"]["invitations"]["received"],
+        json!(false)
+    );
+    assert_eq!(
+        host_config["console"]["invitations"]["pending_count"],
+        json!(0)
+    );
+    let bootstrap: Value = space
+        .space_get("/api/space/bootstrap", &target_host)
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        bootstrap["direct_invitations"],
+        json!(true),
+        "the Space Pod reads the shared capability: {bootstrap}"
+    );
+
+    space.running.shutdown().await;
+    host.running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn host_and_space_roles_keep_their_request_planes() {
     let Some(database_url) = neha_space::test_support::postgres::test_database_url() else {
         return;
