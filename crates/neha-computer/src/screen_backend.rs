@@ -482,8 +482,17 @@ pub(crate) struct CaptureRegistration {
 }
 
 #[cfg(target_os = "linux")]
-type CaptureShapes =
-    std::collections::HashMap<CaptureScope, std::collections::BTreeMap<u64, CaptureShape>>;
+#[derive(Default)]
+struct CaptureScopeShapes {
+    /// Active watch registrations, keyed by watch id.
+    watches: std::collections::BTreeMap<u64, CaptureShape>,
+    /// The latest direct portal capture, valid only when no older watch made
+    /// it stale and while no active watch owns the display.
+    direct: Option<CaptureShape>,
+}
+
+#[cfg(target_os = "linux")]
+type CaptureShapes = std::collections::HashMap<CaptureScope, CaptureScopeShapes>;
 
 #[cfg(target_os = "linux")]
 static CAPTURE_SHAPES: std::sync::OnceLock<std::sync::Mutex<CaptureShapes>> =
@@ -530,7 +539,18 @@ fn note_capture_shape_for(scope: &CaptureScope, id: u64, shape: CaptureShape) {
         return;
     }
     if let Ok(mut shapes) = capture_shapes().lock() {
-        shapes.entry(scope.clone()).or_default().insert(id, shape);
+        let entries = shapes.entry(scope.clone()).or_default();
+        if id == DIRECT_CAPTURE_ID {
+            // The latest direct capture replaces the previous direct slot;
+            // it never accumulates entries of its own.
+            entries.direct = Some(shape);
+        } else {
+            entries.watches.insert(id, shape);
+            // A watch frame is what the viewer's pointer coordinates refer
+            // to. It also supersedes any direct capture made before it, so a
+            // stale direct shape can never resurface after the watch drops.
+            entries.direct = None;
+        }
     }
 }
 
@@ -538,8 +558,12 @@ fn note_capture_shape_for(scope: &CaptureScope, id: u64, shape: CaptureShape) {
 fn retire_capture_shape_for(scope: &CaptureScope, id: u64) {
     if let Ok(mut shapes) = capture_shapes().lock() {
         let empty = if let Some(entries) = shapes.get_mut(scope) {
-            entries.remove(&id);
-            entries.is_empty()
+            if id == DIRECT_CAPTURE_ID {
+                entries.direct = None;
+            } else {
+                entries.watches.remove(&id);
+            }
+            entries.watches.is_empty() && entries.direct.is_none()
         } else {
             false
         };
@@ -549,17 +573,24 @@ fn retire_capture_shape_for(scope: &CaptureScope, id: u64) {
     }
 }
 
-/// Returns the shape shared by every active capture of one display.
+/// Returns the shape active pointer mapping must use for one display.
 ///
-/// Conflicting shapes for the same display fail closed (`None`) instead of
-/// picking whichever watch wrote last, so one display's watch can never
-/// poison another's pointer mapping.
+/// While any watch is active, its frame is what the viewer's coordinates
+/// refer to: conflicts between active watches fail closed (`None`), and a
+/// direct capture never creates a conflict with them. With no active watch,
+/// only the latest direct capture remains; a direct capture made before the
+/// most recent watch frame was retired by that frame, so an older direct
+/// shape cannot satisfy mapping after the watch drops.
 #[cfg(target_os = "linux")]
 pub(crate) fn capture_shape_for(scope: &CaptureScope) -> Option<CaptureShape> {
     let shapes = capture_shapes().lock().ok()?;
-    let mut values = shapes.get(scope)?.values();
-    let first = *values.next()?;
-    values.all(|shape| *shape == first).then_some(first)
+    let entries = shapes.get(scope)?;
+    if !entries.watches.is_empty() {
+        let mut values = entries.watches.values();
+        let first = *values.next()?;
+        return values.all(|shape| *shape == first).then_some(first);
+    }
+    entries.direct
 }
 
 /// Records one portal screenshot captured directly by the daemon.
@@ -572,6 +603,12 @@ pub(crate) fn note_direct_capture_shape(shape: CaptureShape) {
 #[cfg(target_os = "linux")]
 pub(crate) fn wayland_capture_shape() -> Option<CaptureShape> {
     capture_shape_for(&CaptureScope::Wayland)
+}
+
+/// Clears the Wayland direct capture slot (used by tests).
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn clear_direct_capture_shape() {
+    retire_capture_shape_for(&CaptureScope::Wayland, DIRECT_CAPTURE_ID);
 }
 
 /// The screen selected by the Local Computer's desktop session.

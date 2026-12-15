@@ -1791,10 +1791,16 @@ mod tests {
             let owned = self.machine.lock().unwrap().owns("");
             self.machine_owned_at_close
                 .store(owned, std::sync::atomic::Ordering::SeqCst);
-            assert!(
-                !self.machine.lock().unwrap().claim("another-space"),
-                "another Space must not be able to claim before the close completes"
-            );
+            // Only the close under test runs during this channel's ownership
+            // period. A later shutdown close after the test deliberately
+            // handed the machine to another Space must be allowed to run
+            // without tripping the ownership assertion in a background thread.
+            if owned {
+                assert!(
+                    !self.machine.lock().unwrap().claim("another-space"),
+                    "another Space must not be able to claim before the close completes"
+                );
+            }
             self.close_calls
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             if self.close_error {

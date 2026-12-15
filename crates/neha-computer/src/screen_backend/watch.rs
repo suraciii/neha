@@ -467,6 +467,7 @@ mod tests {
     #[test]
     fn two_local_watches_on_different_displays_keep_and_retire_their_own_shapes() {
         let _shape_lock = super::super::CAPTURE_SHAPE_TEST_LOCK.lock().unwrap();
+        super::super::clear_direct_capture_shape();
         let scope_a = CaptureScope::X11(":display-a".to_owned());
         let scope_b = CaptureScope::X11(":display-b".to_owned());
         let (watch_a, registration_a) = registered_watch(scope_a.clone());
@@ -551,6 +552,7 @@ mod tests {
     #[test]
     fn a_wayland_watch_registers_and_retires_the_portal_scope_shape() {
         let _shape_lock = super::super::CAPTURE_SHAPE_TEST_LOCK.lock().unwrap();
+        super::super::clear_direct_capture_shape();
         let (watch, registration) = registered_watch(CaptureScope::Wayland);
         let shape = CaptureShape {
             display: (1920, 1080),
@@ -564,6 +566,116 @@ mod tests {
             None,
             "dropping the Wayland watch retires the portal mapping shape"
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_direct_capture_never_conflicts_with_a_resized_watch_and_is_not_reused_after_drop() {
+        let _shape_lock = super::super::CAPTURE_SHAPE_TEST_LOCK.lock().unwrap();
+        super::super::clear_direct_capture_shape();
+        let old = CaptureShape {
+            display: (1920, 1080),
+            frame: crate::picture::fit(1920, 1080),
+        };
+        let resized = CaptureShape {
+            display: (1280, 800),
+            frame: crate::picture::fit(1280, 800),
+        };
+        super::super::note_direct_capture_shape(old);
+        assert_eq!(super::super::wayland_capture_shape(), Some(old));
+
+        // The display resizes and the viewer watch captures the new shape.
+        // The direct capture must not produce a permanent conflict.
+        let (watch, registration) = registered_watch(CaptureScope::Wayland);
+        registration.note(resized);
+        assert_eq!(super::super::wayland_capture_shape(), Some(resized));
+
+        // Dropping the watch must fail closed (the old direct shape from
+        // before the watch is gone), not resurrect the stale 1920x1080 shape.
+        drop(watch);
+        assert_eq!(
+            super::super::wayland_capture_shape(),
+            None,
+            "stale direct capture must not satisfy mapping after the watch drops"
+        );
+        super::super::clear_direct_capture_shape();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn direct_and_watch_conflicts_use_the_watch_and_recover_cleanly() {
+        let _shape_lock = super::super::CAPTURE_SHAPE_TEST_LOCK.lock().unwrap();
+        super::super::clear_direct_capture_shape();
+        let shape_a = CaptureShape {
+            display: (1920, 1080),
+            frame: crate::picture::fit(1920, 1080),
+        };
+        let shape_b = CaptureShape {
+            display: (1280, 800),
+            frame: crate::picture::fit(1280, 800),
+        };
+        let shape_c = CaptureShape {
+            display: (1600, 900),
+            frame: crate::picture::fit(1600, 900),
+        };
+        super::super::note_direct_capture_shape(shape_a);
+        let (watch, registration) = registered_watch(CaptureScope::Wayland);
+        registration.note(shape_b);
+        assert_eq!(
+            super::super::wayland_capture_shape(),
+            Some(shape_b),
+            "the active watch is authoritative over a conflicting direct capture"
+        );
+
+        // A direct capture while the watch is active updates only the direct
+        // slot and still does not conflict with the watch.
+        super::super::note_direct_capture_shape(shape_c);
+        assert_eq!(super::super::wayland_capture_shape(), Some(shape_b));
+        // A later watch frame retires that direct capture too.
+        registration.note(shape_b);
+        drop(watch);
+        assert_eq!(super::super::wayland_capture_shape(), None);
+
+        // A fresh direct capture after the watch is gone is valid, and the
+        // latest direct capture replaces the older one.
+        super::super::note_direct_capture_shape(shape_a);
+        assert_eq!(super::super::wayland_capture_shape(), Some(shape_a));
+        super::super::note_direct_capture_shape(shape_c);
+        assert_eq!(
+            super::super::wayland_capture_shape(),
+            Some(shape_c),
+            "latest direct capture replaces the old direct slot"
+        );
+        super::super::clear_direct_capture_shape();
+
+        // A direct capture made after the last watch frame remains fresh
+        // when that watch drops later.
+        let (watch, registration) = registered_watch(CaptureScope::Wayland);
+        registration.note(shape_b);
+        super::super::note_direct_capture_shape(shape_a);
+        drop(watch);
+        assert_eq!(
+            super::super::wayland_capture_shape(),
+            Some(shape_a),
+            "a direct capture newer than the watch frame is valid after drop"
+        );
+        super::super::clear_direct_capture_shape();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn direct_only_captures_fail_closed_when_no_capture_has_happened() {
+        let _shape_lock = super::super::CAPTURE_SHAPE_TEST_LOCK.lock().unwrap();
+        super::super::clear_direct_capture_shape();
+        assert_eq!(super::super::wayland_capture_shape(), None);
+        let shape = CaptureShape {
+            display: (1920, 1080),
+            frame: crate::picture::fit(1920, 1080),
+        };
+        super::super::note_direct_capture_shape(shape);
+        assert_eq!(super::super::wayland_capture_shape(), Some(shape));
+        super::super::clear_direct_capture_shape();
+        assert_eq!(super::super::wayland_capture_shape(), None);
     }
 
     #[cfg(target_os = "linux")]
