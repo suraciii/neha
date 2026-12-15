@@ -197,7 +197,7 @@ one `tar.gz` object under the Space's derived prefix:
 <prefix>/spaces/<space-id>/workspaces/<computer-id>/gen-<generation>-<nonce>.tar.gz
 ```
 
-The generation increments for each archive of that Computer and the 12-hex-digit nonce makes every attempt's object key unique, so an orphan deletion can never remove a newer generation or a re-created Computer that happens to reuse a generation number. The Space records
+The generation increments for each archive of that Computer and the 12-hex-digit nonce (the random trailing bits of a fresh UUIDv7) makes every attempt's object key unique, so an orphan deletion can never remove a newer generation or a re-created Computer that happens to reuse a generation number. The Space records
 the object key, SHA-256, and byte size in `computer_workspace_archives` in the
 Space database, so back up and restore the database and object store together.
 Archive objects use the same bucket, region, endpoint, prefix, credentials,
@@ -240,7 +240,12 @@ object delete is queued for retry, and the Space sweeps unreferenced objects at
 startup and hourly: it lists only this Space's `workspaces/` prefix, keeps
 every `object_key` referenced by an `archiving`, `archived`, or `restoring` row
 (including a pending in-flight key), and deletes at most 64 canonical
-`workspaces/<computer-id>/gen-<generation>-<nonce>.tar.gz` objects per pass. Space
+`workspaces/<computer-id>/gen-<generation>-<nonce>.tar.gz` objects per pass.
+The sweep only deletes an object whose `LastModified` plus a 10-minute clock
+margin is at or before the start of the ledger snapshot that decided the
+reference set, so an old owner that lost its lease can never delete an object a
+new owner created after that snapshot; an object without a usable
+`LastModified` is skipped and a LIST failure skips the whole round. Space
 Purge still removes the whole Space prefix.
 
 The archive ledger joins `space_next_wakeups`: an `archiving` or `restoring`
@@ -248,9 +253,11 @@ row keeps a 60-second resume deadline even while archiving is disabled
 (`NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS=0` or `NEHA_WORKER_ALWAYS_ON=1`), so an
 in-flight transfer is never abandoned; an `active` row contributes a deadline
 only while archiving is enabled, and an `archived` row contributes nothing.
-When the store opens, the Space refreshes the ledger deadline with the current
-policy, restoring a deadline left unwritten by a pre-contract migration or a
-disabled period.
+When the store opens with archiving enabled, the Space refreshes the ledger
+deadline, restoring an active deadline left unwritten by a pre-contract
+migration or a disabled period; in-flight resume deadlines are maintained by
+every ledger mutation, Space passivation and projection rebuild even while
+archiving is disabled.
 
 Bucket versioning keeps deleted objects as noncurrent versions until a
 lifecycle rule expires them, so account for those copies when sizing the

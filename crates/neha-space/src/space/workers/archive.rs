@@ -111,6 +111,29 @@ const ORPHAN_RETRY_MAX_DELAY: Duration = Duration::from_secs(60 * 60);
 /// Total deadline for one background orphan retry/sweep task.
 pub(crate) const ORPHAN_TASK_DEADLINE: Duration = Duration::from_secs(30);
 
+/// Clock safety margin subtracted from the ledger snapshot start when the
+/// orphan sweep decides whether an object is old enough to delete.
+///
+/// A new owner may produce an unreferenced key right after the old owner read
+/// its ledger snapshot; only objects whose store timestamp is at least this
+/// much older than that snapshot can be deleted safely. Missing or unparseable
+/// timestamps fail closed and are skipped.
+pub(crate) const ORPHAN_SWEEP_CLOCK_MARGIN_SECONDS: i64 = 10 * 60;
+
+/// Whether one listed object is old enough to be an orphan under the sweep
+/// waterline (`last_modified + margin <= snapshot_started_at`).
+///
+/// An absent timestamp is never old enough.
+#[must_use]
+pub(crate) fn sweep_object_is_old_enough(
+    last_modified_micros: Option<i64>,
+    snapshot_started_at_micros: i64,
+) -> bool {
+    let margin = ORPHAN_SWEEP_CLOCK_MARGIN_SECONDS.saturating_mul(1_000_000);
+    last_modified_micros
+        .is_some_and(|modified| modified.saturating_add(margin) <= snapshot_started_at_micros)
+}
+
 /// Queues one archive object key for a bounded best-effort retry.
 fn queue_orphan(runtime: &WorkerRuntime, key: &str) {
     runtime.queue_orphan_object(key);
@@ -267,13 +290,11 @@ pub(crate) async fn record_workspace_awake(
 /// Records that one Hosted Computer's Worker stopped (an idle stop, a drain
 /// stop, or an explicit stop).
 ///
-/// A stop refreshes `last_awake_at` but keeps `unassigned_since`: removing the
-/// last Bot already accelerated the archive deadline, and the Worker's idle
-/// stop a few minutes later must not erase that earlier instant. The durable
-/// row is read and written through the existing full-row upsert because the
-/// Store API has no partial "activity only" update yet; the manager drives
-/// stops under the Computer's lifecycle lock and the Space is the single
-/// writer of its archive ledger.
+/// Uses the Store's atomic activity update: only `last_awake_at` and
+/// `updated_at` move, so a concurrent Bot unassignment's `unassigned_since`
+/// can never be overwritten from a stale row. A missing row is not created;
+/// the next real wake/start records one. The mirror's activity timestamp is
+/// refreshed in place without touching its unassigned value.
 pub(crate) async fn record_workspace_stop(
     store: &ProjectedStore,
     runtime: Option<&WorkerRuntime>,
@@ -283,46 +304,24 @@ pub(crate) async fn record_workspace_stop(
         return;
     }
     let now = Timestamp::now().as_microseconds();
-    let row = match store.computer_workspace_archive(computer).await {
-        Ok(row) => row,
-        Err(error) => {
-            tracing::warn!(
-                target: "neha::worker",
-                event = "worker.archive.stop_failed",
-                computer_id = %computer,
-                error_message = scrub_error(&error.to_string()).as_str(),
-                "a Worker stop could not read the archive row"
-            );
-            return;
+    match store.record_workspace_activity(computer, now).await {
+        Ok(true) => {
+            if let Some(runtime) = runtime {
+                let mut memory = runtime.archive_memory();
+                if let Some(row) = memory.rows.get_mut(&computer) {
+                    row.last_awake_at = now;
+                    row.updated_at = now;
+                }
+            }
         }
-    };
-    let mut updated = row.unwrap_or(WorkspaceArchiveRow {
-        computer_id: computer,
-        state: WorkspaceArchiveState::Active,
-        last_awake_at: now,
-        unassigned_since: None,
-        archive_generation: 0,
-        object_key: None,
-        sha256: None,
-        bytes: None,
-        updated_at: now,
-    });
-    updated.last_awake_at = now;
-    updated.updated_at = now;
-    if let Err(error) = store.upsert_workspace_archive(updated.clone()).await {
-        tracing::warn!(
+        Ok(false) => {}
+        Err(error) => tracing::warn!(
             target: "neha::worker",
             event = "worker.archive.stop_failed",
             computer_id = %computer,
             error_message = scrub_error(&error.to_string()).as_str(),
             "a Worker stop could not refresh the archive activity time"
-        );
-        return;
-    }
-    if let Some(runtime) = runtime {
-        // Preserve the pending `unassigned_since` the row carried; only the
-        // activity timestamp moves.
-        runtime.set_workspace_archive_row(updated);
+        ),
     }
 }
 
@@ -2010,7 +2009,10 @@ pub(crate) async fn sweep_orphans(server: &SpaceServer, runtime: &WorkerRuntime)
     let policy = server.store.workspace_archive_policy();
     // References come from the durable ledger under the live owner check:
     // a stale mirror from an old owner must never delete the new owner's
-    // in-flight or archived object.
+    // in-flight or archived object. The waterline is the instant this ledger
+    // snapshot starts: every object created after it (a new owner's archive)
+    // is skipped for at least the clock margin.
+    let snapshot_started_at = now_micros();
     let rows = match server.store.computer_workspace_archives().await {
         Ok(rows) => rows,
         Err(error) => {
@@ -2028,8 +2030,8 @@ pub(crate) async fn sweep_orphans(server: &SpaceServer, runtime: &WorkerRuntime)
         return;
     }
     let referenced = archive_referenced_keys(&rows);
-    let keys = match server.blobs.list_workspace_archive_keys().await {
-        Ok(keys) => keys,
+    let listed = match server.blobs.list_workspace_archive_objects().await {
+        Ok(listed) => listed,
         Err(error) => {
             tracing::warn!(
                 target: "neha::worker",
@@ -2041,16 +2043,20 @@ pub(crate) async fn sweep_orphans(server: &SpaceServer, runtime: &WorkerRuntime)
         }
     };
     let mut deleted = 0_usize;
-    for key in keys {
+    for object in listed {
         if deleted >= ORPHAN_SWEEP_MAX {
             break;
         }
         if server.is_closed() || !server.is_live_owner() {
             return;
         }
-        if referenced.contains(&key) || worker_archive_key_generation(&key).is_none() {
+        if referenced.contains(&object.key)
+            || worker_archive_key_generation(&object.key).is_none()
+            || !sweep_object_is_old_enough(object.last_modified_micros, snapshot_started_at)
+        {
             continue;
         }
+        let key = object.key;
         match server.blobs.delete_workspace_archive(&key).await {
             Ok(()) => {
                 deleted += 1;

@@ -1826,6 +1826,38 @@ impl RecordBackend for PostgresStore {
         })
     }
 
+    fn record_workspace_activity(
+        &self,
+        computer: Id,
+        now: i64,
+    ) -> BoxFuture<'_, Result<bool, StoreError>> {
+        Box::pin(async move {
+            if !self.archive_policy().is_active() || !self.archive_gate().await? {
+                return Ok(false);
+            }
+            let context = self.wakeup_context();
+            let _projected = match &context {
+                Some(context) => Some(context.write_lock.lock().await),
+                None => None,
+            };
+            let _write = self.write_lock.lock().await;
+            let (mut tx, _) = self.begin_fenced_write().await?;
+            let updated = archive::record_workspace_activity(&mut tx.exec(), computer, now).await?;
+            let wrote = if updated {
+                self.refresh_archive_wakeup_in_tx(
+                    &mut tx,
+                    context.as_ref(),
+                    timestamp_from_micros(now),
+                )
+                .await?
+            } else {
+                None
+            };
+            self.commit_archive_ledger(tx, wrote).await?;
+            Ok(updated)
+        })
+    }
+
     fn begin_workspace_archive(
         &self,
         computer: Id,
@@ -5353,6 +5385,35 @@ mod tests {
         assert_eq!(
             wakeup(&pool, space).await,
             Some(Timestamp::from_microseconds(now0 + 7 * day).unwrap())
+        );
+        // Activity refreshes active due without clearing a concurrent
+        // unassign shortcut; the min formula still picks the earlier one.
+        let far_unassigned = now0 + 30 * day;
+        projected
+            .record_computer_unassigned(computer, far_unassigned)
+            .await
+            .unwrap();
+        assert_eq!(
+            wakeup(&pool, space).await,
+            Some(Timestamp::from_microseconds(now0 + 7 * day).unwrap())
+        );
+        let active_at = now0 + 6_200_000;
+        assert!(
+            projected
+                .record_workspace_activity(computer, active_at)
+                .await
+                .unwrap()
+        );
+        let active_row = projected
+            .computer_workspace_archive(computer)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(active_row.unassigned_since, Some(far_unassigned));
+        assert_eq!(
+            wakeup(&pool, space).await,
+            Some(Timestamp::from_microseconds(active_at + 7 * day).unwrap()),
+            "activity preserves unassigned_since and refreshes the active idle deadline"
         );
         // Deferral advances the persistent idle clock and refreshes wakeups.
         let deferred = now0 + 6_500_000;

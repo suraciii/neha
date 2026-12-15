@@ -6197,6 +6197,7 @@ fn pvc_space(pvc: &PersistentVolumeClaim) -> Option<String> {
         .labels
         .as_ref()
         .and_then(|labels| labels.get(SPACE_LABEL))
+        .filter(|value| !value.is_empty())
         .cloned()
 }
 
@@ -6205,6 +6206,7 @@ fn resource_space(metadata: &ObjectMeta) -> Option<String> {
         .labels
         .as_ref()
         .and_then(|labels| labels.get(SPACE_LABEL))
+        .filter(|value| !value.is_empty())
         .cloned()
 }
 
@@ -6550,7 +6552,15 @@ fn worker_space(metadata: &ObjectMeta, computer: &str) -> Result<Option<String>,
     {
         return Err(Error::Conflict("Worker ownership changed".to_owned()));
     }
-    Ok(labels.get(SPACE_LABEL).cloned())
+    // An empty space label is a malformed local Worker label, not a hosted
+    // Space. Normalizing it to `None` keeps ownership checks and the
+    // SpaceLocks key (`None` and `Some("")` both map to the local key) in
+    // agreement, so mixed missing/empty labels cannot take the same lock
+    // twice.
+    Ok(labels
+        .get(SPACE_LABEL)
+        .filter(|value| !value.is_empty())
+        .cloned())
 }
 
 fn worker_computer(metadata: &ObjectMeta) -> Result<String, Error> {

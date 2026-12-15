@@ -2826,6 +2826,56 @@ mod archive_tests {
     }
 
     #[tokio::test]
+    async fn stop_and_bot_unassign_do_not_lose_each_others_activity_fields() {
+        let fixture = Fixture::open(timings()).await;
+        let now = Timestamp::now().as_microseconds();
+        let old = now - 2 * DAY_MICROS;
+        fixture
+            .server
+            .store
+            .upsert_workspace_archive(WorkspaceArchiveRow {
+                computer_id: fixture.computer,
+                state: WorkspaceArchiveState::Active,
+                last_awake_at: old,
+                unassigned_since: None,
+                archive_generation: 0,
+                object_key: None,
+                sha256: None,
+                bytes: None,
+                updated_at: old,
+            })
+            .await
+            .unwrap();
+        let unassigned_at = now + 1;
+        let ((), ()) = tokio::join!(
+            crate::space::workers::archive::record_workspace_stop(
+                &fixture.server.store,
+                Some(&fixture.runtime),
+                fixture.computer,
+            ),
+            async {
+                fixture
+                    .server
+                    .store
+                    .record_computer_unassigned(fixture.computer, unassigned_at)
+                    .await
+                    .unwrap();
+            }
+        );
+        let row = fixture.row().await;
+        assert_eq!(
+            row.unassigned_since,
+            Some(unassigned_at),
+            "the stop's atomic activity update never cleared the concurrent unassign"
+        );
+        assert!(
+            row.last_awake_at > old,
+            "the stop refreshed last_awake_at atomically"
+        );
+        fixture.close().await;
+    }
+
+    #[tokio::test]
     async fn in_flight_transfers_block_passivation_with_bounded_windows_and_relax_wake_budgets() {
         use std::time::Duration;
 
@@ -3410,6 +3460,126 @@ mod archive_tests {
             row.object_key.as_deref(),
             Some(key.as_str()),
             "the recovered Job completes under the same persisted key"
+        );
+        fixture.close().await;
+    }
+
+    #[test]
+    fn orphan_sweep_waterline_requires_an_old_known_timestamp() {
+        let margin = crate::space::workers::archive::ORPHAN_SWEEP_CLOCK_MARGIN_SECONDS * 1_000_000;
+        let snapshot = 2_000_000_000_000_000_i64;
+        assert!(
+            crate::space::workers::archive::sweep_object_is_old_enough(
+                Some(snapshot - margin),
+                snapshot
+            ),
+            "exactly at the waterline is old enough"
+        );
+        assert!(
+            !crate::space::workers::archive::sweep_object_is_old_enough(
+                Some(snapshot - margin + 1),
+                snapshot
+            ),
+            "one microsecond newer than the waterline is skipped"
+        );
+        assert!(!crate::space::workers::archive::sweep_object_is_old_enough(
+            Some(snapshot),
+            snapshot
+        ));
+        assert!(
+            !crate::space::workers::archive::sweep_object_is_old_enough(None, snapshot),
+            "an object without a timestamp is never deleted"
+        );
+    }
+
+    #[tokio::test]
+    async fn orphan_sweep_skips_objects_newer_than_the_ledger_snapshot_waterline() {
+        let fixture = Fixture::open(timings()).await;
+        let payload = archive_payload();
+        let old_id = Id::new();
+        let new_id = Id::new();
+        let old_key = crate::blobs::workspace_archive_key(old_id, 1, "0000000000c1");
+        let new_key = crate::blobs::workspace_archive_key(new_id, 1, "0000000000c2");
+        let referenced_key = fixture.object_key(1);
+        {
+            let mut objects = fixture.objects.objects.lock().unwrap();
+            for key in [&old_key, &new_key, &referenced_key] {
+                objects.insert(format!("test/{key}"), payload.to_vec());
+            }
+        }
+        fixture
+            .objects
+            .set_last_modified(&format!("test/{old_key}"), Some("2015-10-21T07:28:00.000Z"));
+        fixture
+            .objects
+            .set_last_modified(&format!("test/{new_key}"), Some("2035-01-01T00:00:00.000Z"));
+        fixture
+            .server
+            .store
+            .upsert_workspace_archive(row(
+                fixture.computer,
+                WorkspaceArchiveState::Archived,
+                Some(referenced_key.clone()),
+                payload,
+                1,
+            ))
+            .await
+            .unwrap();
+
+        // Simulates failover: the old owner's ledger snapshot has no key_new
+        // (its store timestamp is after the snapshot waterline), while an old
+        // unreferenced key and a timestamp-less object are also present.
+        crate::space::workers::archive::sweep_orphans(&fixture.server, &fixture.runtime).await;
+        assert!(
+            fixture.objects.len(&format!("test/{old_key}")).is_none(),
+            "an old unreferenced object is swept"
+        );
+        assert!(
+            fixture.objects.len(&format!("test/{new_key}")).is_some(),
+            "a new-owner object newer than the snapshot waterline is kept"
+        );
+        assert!(
+            fixture
+                .objects
+                .len(&format!("test/{referenced_key}"))
+                .is_some(),
+            "a referenced archived object is kept"
+        );
+        fixture.close().await;
+    }
+
+    #[tokio::test]
+    async fn orphan_sweep_fails_closed_when_an_object_has_no_last_modified() {
+        let fixture = Fixture::open(timings()).await;
+        let payload = archive_payload();
+        let old_key = crate::blobs::workspace_archive_key(Id::new(), 1, "0000000000c4");
+        let missing_key = crate::blobs::workspace_archive_key(Id::new(), 1, "0000000000c5");
+        {
+            let mut objects = fixture.objects.objects.lock().unwrap();
+            for key in [&old_key, &missing_key] {
+                objects.insert(format!("test/{key}"), payload.to_vec());
+            }
+        }
+        fixture
+            .objects
+            .set_last_modified(&format!("test/{old_key}"), Some("2015-10-21T07:28:00.000Z"));
+        // opendal's S3 lister requires LastModified on every entry, so one
+        // unparseable/missing timestamp fails the whole LIST page; the sweep
+        // logs and deletes nothing that round (fail-closed).
+        fixture
+            .objects
+            .set_last_modified(&format!("test/{missing_key}"), None);
+        crate::space::workers::archive::sweep_orphans(&fixture.server, &fixture.runtime).await;
+        assert!(
+            fixture
+                .objects
+                .len(&format!("test/{missing_key}"))
+                .is_some(),
+            "an object without LastModified is never deleted"
+        );
+        assert!(
+            fixture.objects.len(&format!("test/{old_key}")).is_some(),
+            "a failed listing skips the whole round instead of deleting blindly"
         );
         fixture.close().await;
     }

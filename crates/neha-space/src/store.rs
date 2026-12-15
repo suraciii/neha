@@ -1164,6 +1164,12 @@ pub(crate) trait RecordBackend: ReadBackend + Send + Sync {
         computer: Id,
         now: i64,
     ) -> BoxFuture<'_, Result<(), StoreError>>;
+    /// Atomically refreshes only one existing row's activity time.
+    fn record_workspace_activity(
+        &self,
+        computer: Id,
+        now: i64,
+    ) -> BoxFuture<'_, Result<bool, StoreError>>;
     /// Atomically starts archiving one active Workspace and returns the new
     /// archive generation.
     fn begin_workspace_archive(
@@ -2792,6 +2798,26 @@ impl Store {
             return Ok(());
         }
         self.backend.clear_computer_unassigned(computer, now).await
+    }
+
+    /// Refreshes one existing archive row's activity time atomically.
+    ///
+    /// Only `last_awake_at` and `updated_at` move; `unassigned_since`,
+    /// `state`, generation, and object metadata are preserved, so a stop
+    /// cannot overwrite a concurrent Bot removal's `unassigned_since` with a
+    /// stale full-row snapshot. A missing row returns `false` without
+    /// creating anything. A deployment with archiving disabled is a no-op
+    /// (`false`), matching the tracking writers.
+    #[allow(dead_code)]
+    pub(crate) async fn record_workspace_activity(
+        &self,
+        computer: Id,
+        now: i64,
+    ) -> Result<bool, StoreError> {
+        if !self.backend.workspace_archive_policy().is_active() {
+            return Ok(false);
+        }
+        self.backend.record_workspace_activity(computer, now).await
     }
 
     /// Atomically starts archiving one active Workspace and returns the new

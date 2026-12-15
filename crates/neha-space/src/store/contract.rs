@@ -7109,6 +7109,177 @@ async fn workspace_archive_ledger_round_trips_and_gates_transitions<F: ContractF
     );
 }
 
+async fn workspace_archive_activity_preserves_unassigned_since<F: ContractFixture>() {
+    let fixture = F::open().await;
+    fixture.store.set_workspace_archive_idle_days(7);
+    let day = 86_400_000_000_i64;
+    let computer = Id::new();
+    let seeded = WorkspaceArchiveRow {
+        computer_id: computer,
+        state: WorkspaceArchiveState::Active,
+        last_awake_at: 1_000,
+        unassigned_since: Some(2_000),
+        archive_generation: 3,
+        object_key: Some("pending-key".to_owned()),
+        sha256: Some("pending-sha".to_owned()),
+        bytes: Some(42),
+        updated_at: 1_000,
+    };
+    fixture
+        .store
+        .upsert_workspace_archive(seeded.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture.store.earliest_archive_due_at().await.unwrap(),
+        Some(Timestamp::from_microseconds(2_000).unwrap())
+    );
+    assert!(
+        fixture
+            .store
+            .record_workspace_activity(computer, 5_000)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        fixture
+            .store
+            .computer_workspace_archive(computer)
+            .await
+            .unwrap()
+            .unwrap(),
+        WorkspaceArchiveRow {
+            last_awake_at: 5_000,
+            updated_at: 5_000,
+            ..seeded.clone()
+        },
+        "activity moves only last_awake_at and updated_at"
+    );
+    assert_eq!(
+        fixture.store.earliest_archive_due_at().await.unwrap(),
+        Some(Timestamp::from_microseconds(2_000).unwrap()),
+        "the earlier unassigned shortcut still wins after activity"
+    );
+
+    // With a far-future unassigned shortcut, the idle window after the new
+    // activity instant is the earlier deadline.
+    let far_unassigned = 1_000_000_000_000_i64;
+    fixture
+        .store
+        .upsert_workspace_archive(WorkspaceArchiveRow {
+            last_awake_at: 1_000,
+            unassigned_since: Some(far_unassigned),
+            updated_at: 1_000,
+            ..seeded.clone()
+        })
+        .await
+        .unwrap();
+    assert!(
+        fixture
+            .store
+            .record_workspace_activity(computer, 5_000)
+            .await
+            .unwrap()
+    );
+    let row = fixture
+        .store
+        .computer_workspace_archive(computer)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.unassigned_since, Some(far_unassigned));
+    assert_eq!(
+        fixture.store.earliest_archive_due_at().await.unwrap(),
+        Some(Timestamp::from_microseconds(5_000 + 7 * day).unwrap()),
+        "activity uses min(last_awake_at + idle_days, unassigned_since)"
+    );
+
+    // Concurrency simulation: a stop reads the row while unassigned_since is
+    // NULL, a Bot removal writes Some(6_000), and the stop's atomic activity
+    // update must preserve the new shortcut instead of restoring its stale row.
+    fixture
+        .store
+        .upsert_workspace_archive(WorkspaceArchiveRow {
+            last_awake_at: 5_000,
+            unassigned_since: None,
+            updated_at: 5_000,
+            ..seeded.clone()
+        })
+        .await
+        .unwrap();
+    let stale_read = fixture
+        .store
+        .computer_workspace_archive(computer)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stale_read.unassigned_since, None);
+    fixture
+        .store
+        .record_computer_unassigned(computer, 6_000)
+        .await
+        .unwrap();
+    assert!(
+        fixture
+            .store
+            .record_workspace_activity(computer, 7_000)
+            .await
+            .unwrap()
+    );
+    let row = fixture
+        .store
+        .computer_workspace_archive(computer)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.unassigned_since, Some(6_000));
+    assert_eq!(row.last_awake_at, 7_000);
+    assert_eq!(row.updated_at, 7_000);
+    assert_eq!(row.object_key, seeded.object_key);
+    assert_eq!(row.sha256, seeded.sha256);
+    assert_eq!(row.bytes, seeded.bytes);
+    assert_eq!(
+        fixture.store.earliest_archive_due_at().await.unwrap(),
+        Some(Timestamp::from_microseconds(6_000).unwrap())
+    );
+
+    // Policy off is a no-op; a missing row is also false and never creates one.
+    fixture.store.set_workspace_archive_idle_days(0);
+    assert!(
+        !fixture
+            .store
+            .record_workspace_activity(computer, 8_000)
+            .await
+            .unwrap()
+    );
+    let row = fixture
+        .store
+        .computer_workspace_archive(computer)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.last_awake_at, 7_000);
+    assert_eq!(row.updated_at, 7_000);
+    assert_eq!(fixture.store.earliest_archive_due_at().await.unwrap(), None);
+    fixture.store.set_workspace_archive_idle_days(7);
+    let absent = Id::new();
+    assert!(
+        !fixture
+            .store
+            .record_workspace_activity(absent, 9_000)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        fixture
+            .store
+            .computer_workspace_archive(absent)
+            .await
+            .unwrap(),
+        None
+    );
+}
+
 async fn background_processes_round_trip_and_cascade_deletes<F: ContractFixture>() {
     let (first, second) = F::open_pair().await;
     assert_ne!(first.store.space_scope(), second.store.space_scope());
@@ -7441,6 +7612,8 @@ macro_rules! contract_tests {
             contract_case!(background_processes_round_trip_and_cascade_deletes);
 
             contract_case!(workspace_archive_ledger_round_trips_and_gates_transitions);
+
+            contract_case!(workspace_archive_activity_preserves_unassigned_since);
 
             contract_case!(pairing_publishes_only_a_final_token);
 

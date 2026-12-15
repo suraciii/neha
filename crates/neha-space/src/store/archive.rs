@@ -330,6 +330,34 @@ pub(crate) async fn clear_computer_unassigned(
     Ok(())
 }
 
+/// Refreshes one existing row's activity time without touching anything else.
+///
+/// Atomically updates only `last_awake_at` and `updated_at`; `state`,
+/// `archive_generation`, `object_key`/`sha256`/`bytes`, and `unassigned_since`
+/// all stay as they are. That makes this safe to call concurrently with Bot
+/// removal (`record_computer_unassigned`): a stop can never overwrite a newer
+/// `unassigned_since` with a stale full-row snapshot. Returns `false` when the
+/// Computer has no row; unlike the tracking writers this never creates one.
+pub(crate) async fn record_workspace_activity(
+    exec: &mut DbExec<'_>,
+    computer: Id,
+    now: i64,
+) -> Result<bool, StoreError> {
+    let mut q = exec.sql();
+    q.push(
+        "UPDATE computer_workspace_archives \
+         SET last_awake_at = ",
+    )
+    .bind(now)
+    .push(", updated_at = ")
+    .bind(now)
+    .push(" WHERE ")
+    .where_space()
+    .push("computer_id = ")
+    .bind(computer);
+    Ok(exec.execute(q).await? == 1)
+}
+
 /// Starts archiving one active Workspace.
 ///
 /// Atomically moves `active -> archiving`, increments `archive_generation`,

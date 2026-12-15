@@ -13,6 +13,9 @@ pub(crate) struct FakeStore {
     pub(crate) objects: Arc<Mutex<std::collections::HashMap<String, Vec<u8>>>>,
     pub(crate) fail_delete: Arc<std::sync::atomic::AtomicBool>,
     pub(crate) delete_attempts: Arc<std::sync::atomic::AtomicUsize>,
+    /// Per-object LastModified override: `Some(iso)` replaces the default old
+    /// timestamp, `None` omits the element (missing metadata).
+    pub(crate) last_modified: Arc<Mutex<std::collections::HashMap<String, Option<String>>>>,
 }
 
 impl FakeStore {
@@ -24,6 +27,13 @@ impl FakeStore {
     pub(crate) fn delete_attempts(&self) -> usize {
         self.delete_attempts
             .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    pub(crate) fn set_last_modified(&self, key: &str, value: Option<&str>) {
+        self.last_modified
+            .lock()
+            .unwrap()
+            .insert(key.to_owned(), value.map(str::to_owned));
     }
 
     pub(crate) fn len(&self, key: &str) -> Option<u64> {
@@ -76,11 +86,16 @@ async fn fake_s3_handler(
             .map(|(key, bytes)| (key.clone(), bytes.len()))
             .collect();
         entries.sort();
+        let overrides = store.last_modified.lock().unwrap().clone();
         let mut contents = String::new();
         for (key, size) in &entries {
+            let last_modified = match overrides.get(key) {
+                Some(Some(value)) => format!("<LastModified>{value}</LastModified>"),
+                Some(None) => String::new(),
+                None => "<LastModified>2015-10-21T07:28:00.000Z</LastModified>".to_owned(),
+            };
             contents.push_str(&format!(
-                "<Contents><Key>{key}</Key>\
-                 <LastModified>2015-10-21T07:28:00.000Z</LastModified>\
+                "<Contents><Key>{key}</Key>{last_modified}\
                  <ETag>\"fake\"</ETag><Size>{size}</Size></Contents>"
             ));
         }

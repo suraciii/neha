@@ -1271,6 +1271,26 @@ impl RecordBackend for SqliteStore {
         })
     }
 
+    fn record_workspace_activity(
+        &self,
+        computer: Id,
+        now: i64,
+    ) -> BoxFuture<'_, Result<bool, StoreError>> {
+        Box::pin(async move {
+            let policy = <Self as RecordBackend>::workspace_archive_policy(self);
+            if !policy.is_active() {
+                return Ok(false);
+            }
+            self.writer
+                .run_tx(move |mut exec| {
+                    Box::pin(async move {
+                        archive::record_workspace_activity(&mut exec, computer, now).await
+                    })
+                })
+                .await
+        })
+    }
+
     fn begin_workspace_archive(
         &self,
         computer: Id,

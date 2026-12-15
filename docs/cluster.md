@@ -510,7 +510,10 @@ refreshes the clock and lifts the deferral. The rollback clears the row's
 pending object key, digest, and size; the failed generation's persisted key is
 queued for deletion only after the ledger confirms the rollback, so a row that
 reached `archived` is never left without bytes and the orphan sweep decides
-from authoritative references otherwise. A durable deferral moves only an
+from authoritative references otherwise. The orphan sweep only deletes objects
+whose S3 `LastModified` is at least ten minutes older than the ledger snapshot
+that established the reference set, so a stale owner cannot remove an object a
+new owner just created. A durable deferral moves only an
 `active` row's `last_awake_at` and clears `unassigned_since`; it leaves the
 state, generation, and object metadata unchanged.
 
@@ -533,9 +536,10 @@ archive switch: even when `NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS=0` or
 and is never abandoned; an `active` row produces no deadline while archiving is
 off. Each wake recomputes the deadline from the wake time, so repeated wakes do
 not form a hot loop. An `archived` row adds no wakeup and waits for a real wake
-or operation. When the store opens, the Space refreshes the ledger deadline
-with the current policy, restoring a deadline that a pre-contract migration or
-a disabled period left unwritten (in-flight rows only when archiving is off).
+or operation. When the store opens with archiving enabled, the Space refreshes the ledger
+deadline, restoring an active deadline that a pre-contract migration or a
+disabled period left unwritten; in-flight resume deadlines are maintained by
+every ledger mutation, passivation and rebuild even while archiving is off.
 
 Waking an archived Computer creates a fresh PVC with
 `volumeBindingMode: WaitForFirstConsumer`, so it can bind in any healthy

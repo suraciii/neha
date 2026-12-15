@@ -8209,3 +8209,80 @@ async fn young_and_unstamped_orphan_transfer_secrets_wait_for_creation_grace() {
             .is_none()
     );
 }
+
+#[tokio::test]
+async fn reconcile_treats_an_empty_space_label_as_no_space_without_deadlock() {
+    let app = TestApp::new();
+    let missing_secret = computer_id(700);
+    let empty_secret = computer_id(701);
+    let missing_job = computer_id(702);
+    let empty_job = computer_id(703);
+
+    let transfer_labels = |computer: &str, space: Option<&str>, generation: bool| {
+        let mut labels = json!({
+            "neha.worker": "1",
+            "neha.role": "transfer",
+            "neha.computer": computer,
+        });
+        if let Some(space) = space {
+            labels["neha.space_id"] = json!(space);
+        }
+        if generation {
+            labels["neha.archive-generation"] = json!("1");
+        }
+        labels
+    };
+    for (computer, space) in [
+        (&missing_secret, None),
+        (&empty_secret, Some("")),
+        (&missing_job, None),
+        (&empty_job, Some("")),
+    ] {
+        app.mock.seed(
+            "secrets",
+            json!({
+                "metadata": {
+                    "name": transfer_secret_name(computer, 1),
+                    "labels": transfer_labels(computer, space, false),
+                    "creationTimestamp": "2000-01-01T00:00:00Z",
+                },
+                "data": { "url": "aHR0cHM6Ly9leGFtcGxl", "headers": "e30=" },
+            }),
+        );
+    }
+    for (computer, space) in [(&missing_job, None), (&empty_job, Some(""))] {
+        app.mock.seed(
+            "jobs",
+            json!({
+                "metadata": {
+                    "name": transfer_job_name("archive", computer, 1),
+                    "labels": transfer_labels(computer, space, true),
+                },
+                "spec": {
+                    "template": {
+                        "spec": {
+                            "containers": [{ "name": "transfer", "image": "worker:test" }],
+                            "restartPolicy": "Never",
+                            "volumes": [{
+                                "name": "workspace",
+                                "persistentVolumeClaim": { "claimName": pvc_name(computer) },
+                            }],
+                        },
+                    },
+                },
+            }),
+        );
+    }
+
+    tokio::time::timeout(Duration::from_secs(2), app.reconcile())
+        .await
+        .expect("mixed missing and empty space labels must not deadlock reconcile");
+    assert!(
+        app.mock.list("jobs").is_empty(),
+        "orphan transfer Jobs with missing or empty Space labels are removed"
+    );
+    assert!(
+        app.mock.list("secrets").is_empty(),
+        "orphan transfer Secrets with missing or empty Space labels are removed"
+    );
+}

@@ -55,20 +55,31 @@ pub(crate) struct PresignedTransfer {
     pub(crate) headers: BTreeMap<String, String>,
 }
 
+/// Returns the last 12 hex characters of one UUID v7 Id's random suffix.
+///
+/// The first 48 bits of a UUID v7 are a millisecond timestamp, so taking the
+/// prefix can repeat across resets in the same millisecond or after a clock
+/// step. The trailing bits are random (and monotonic in Uuid v7's random
+/// tail), so the nonce is taken from the suffix.
+pub(crate) fn archive_nonce_from_id(id: &Id) -> String {
+    let hex: String = id
+        .to_string()
+        .chars()
+        .filter(|ch| ch.is_ascii_hexdigit())
+        .collect();
+    let start = hex.len().saturating_sub(12);
+    hex[start..].to_ascii_lowercase()
+}
+
 /// Returns one fresh incarnation nonce for a new Workspace archive object.
 ///
 /// A reset or restore clears the ledger generation, so a reused
 /// `gen-<generation>` key would let a delayed orphan delete hit a newer
-/// archive. The nonce is 12 lowercase hex characters from a fresh random Id.
+/// archive. The nonce is 12 lowercase hex characters from a fresh random Id's
+/// random suffix.
 #[cfg_attr(test, allow(dead_code))]
 pub(crate) fn new_workspace_archive_nonce() -> String {
-    Id::new()
-        .to_string()
-        .chars()
-        .filter(|ch| ch.is_ascii_hexdigit())
-        .take(12)
-        .collect::<String>()
-        .to_ascii_lowercase()
+    archive_nonce_from_id(&Id::new())
 }
 
 /// Returns the object key of one Workspace archive under the Space's store
@@ -102,6 +113,15 @@ pub(crate) fn worker_archive_key_generation(key: &str) -> Option<u64> {
         return None;
     }
     generation.parse::<u64>().ok()
+}
+
+/// One canonical Workspace archive object listed from the store.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct ListedArchiveObject {
+    /// Canonical archive object key relative to the Space's store root.
+    pub(crate) key: String,
+    /// Store-reported last-modified time in Unix microseconds, if present.
+    pub(crate) last_modified_micros: Option<i64>,
 }
 
 #[cfg(feature = "test-support")]
@@ -419,11 +439,15 @@ impl Blobs {
         }
     }
 
-    /// Lists every Workspace archive object key under the Space's store root.
+    /// Lists every Workspace archive object under the Space's store root with
+    /// its store-reported last-modified time in Unix microseconds.
     ///
-    /// Only complete file entries under `workspaces/` are returned; the
-    /// caller validates the archive key shape and compares against its ledger.
-    pub(crate) async fn list_workspace_archive_keys(&self) -> Result<Vec<String>, BlobsError> {
+    /// Only complete file entries under `workspaces/` with a canonical archive
+    /// key are returned. `last_modified_micros` is `None` when the store did
+    /// not report a parseable time; callers must fail closed on it.
+    pub(crate) async fn list_workspace_archive_objects(
+        &self,
+    ) -> Result<Vec<ListedArchiveObject>, BlobsError> {
         let entries = self
             .operator
             .list_with("workspaces/")
@@ -433,8 +457,21 @@ impl Blobs {
         Ok(entries
             .into_iter()
             .filter(|entry| entry.metadata().is_file())
-            .map(|entry| entry.path().trim_start_matches('/').to_owned())
-            .filter(|path| worker_archive_key_generation(path).is_some())
+            .filter_map(|entry| {
+                let key = entry.path().trim_start_matches('/').to_owned();
+                worker_archive_key_generation(&key)?;
+                let last_modified_micros = entry.metadata().last_modified().map(|timestamp| {
+                    let timestamp = timestamp.into_inner();
+                    timestamp
+                        .as_second()
+                        .saturating_mul(1_000_000)
+                        .saturating_add(i64::from(timestamp.subsec_nanosecond() / 1_000))
+                });
+                Some(ListedArchiveObject {
+                    key,
+                    last_modified_micros,
+                })
+            })
             .collect())
     }
 
@@ -1523,6 +1560,32 @@ mod tests {
             assert_eq!(streamed, bytes);
         });
     }
+    #[test]
+    fn archive_nonce_uses_the_random_suffix_not_the_uuid_timestamp() {
+        use std::collections::HashSet;
+        use std::str::FromStr as _;
+
+        // UUID v7: the leading `01890a5dac96` is the millisecond timestamp; the
+        // nonce must come from the random suffix `b302099a8057`.
+        let id = Id::from_str("01890a5d-ac96-774b-bcce-b302099a8057").unwrap();
+        let nonce = super::archive_nonce_from_id(&id);
+        assert_eq!(nonce, "b302099a8057");
+        assert!(!nonce.starts_with("01890a5"));
+        assert_eq!(nonce.len(), 12);
+        assert!(nonce.bytes().all(|byte| byte.is_ascii_hexdigit()));
+
+        let nonces: HashSet<String> = (0..64)
+            .map(|_| super::archive_nonce_from_id(&Id::new()))
+            .collect();
+        assert_eq!(nonces.len(), 64, "fresh Ids give distinct nonces");
+        assert!(
+            nonces.iter().all(
+                |nonce| nonce.len() == 12 && nonce.bytes().all(|byte| byte.is_ascii_hexdigit())
+            ),
+            "every nonce keeps the 12-hex format"
+        );
+    }
+
     #[test]
     fn workspace_archive_keys_presign_headers_head_and_delete() {
         use crate::test_fake_s3::fake_s3;
