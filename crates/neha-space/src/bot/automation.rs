@@ -671,7 +671,7 @@ impl<'a> StandingOps<'a> {
                 .await;
         }
         if matches!(work.trigger, StandingTrigger::Watch(_)) {
-            let run = standing_check_run_id(work_id, scheduled_at);
+            let run = crate::state::standing::standing_check_run_id(work_id, scheduled_at);
             let queue_command = if manual {
                 command
             } else {
@@ -1669,10 +1669,6 @@ fn standing_run_id(work: Id, at: Timestamp, message: bool) -> Id {
         work,
         at,
     )
-}
-
-fn standing_check_run_id(work: Id, at: Timestamp) -> Id {
-    standing_command_id(b"standing-check-run", work, at)
 }
 
 fn standing_command_id(domain: &[u8], work: Id, at: Timestamp) -> Id {

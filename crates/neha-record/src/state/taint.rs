@@ -19,22 +19,11 @@ use crate::store::{ProjectedStore, StoreReader};
 /// prompt.
 #[must_use]
 pub fn watcher_trigger_command(work: Id, at: Timestamp) -> Id {
-    command_for_check(standing_check_run_id(work, at))
+    command_for_check(crate::state::standing::standing_check_run_id(work, at))
 }
 
 fn command_for_check(check: Id) -> Id {
     Id::from_deterministic(0, &[b"standing-check-work", check.as_uuid().as_bytes()])
-}
-
-fn standing_check_run_id(work: Id, at: Timestamp) -> Id {
-    Id::from_deterministic(
-        (at.as_microseconds().max(0) as u64) / 1_000,
-        &[
-            b"standing-check-run",
-            work.as_uuid().as_bytes(),
-            &at.as_microseconds().to_le_bytes(),
-        ],
-    )
 }
 
 /// Returns whether one finished action's result may carry untrusted text.

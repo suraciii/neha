@@ -16,6 +16,22 @@ pub use super::view::{StandingWorkFireView, StandingWorkView};
 
 use super::{RunStatus, State, StateAccess, optional, required};
 
+/// Returns the deterministic quiet-check Run id for one scheduled firing.
+///
+/// The scheduler, the Watcher taint proof, and the projection all derive the
+/// same id from the work and the scheduled instant.
+#[must_use]
+pub fn standing_check_run_id(work: Id, at: Timestamp) -> Id {
+    Id::from_deterministic(
+        (at.as_microseconds().max(0) as u64) / 1_000,
+        &[
+            b"standing-check-run",
+            work.as_uuid().as_bytes(),
+            &at.as_microseconds().to_le_bytes(),
+        ],
+    )
+}
+
 /// Projects a Standing Work creation.
 pub(super) fn apply_added<S>(
     state: &mut S,
