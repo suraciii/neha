@@ -902,6 +902,29 @@ mod compute_pool_tests {
         .unwrap();
         assert!(other.validate_for_role(Role::All, false).is_err());
     }
+
+    #[test]
+    fn a_single_origin_deployment_refuses_a_non_default_compute_pool() {
+        let config = parse(&[
+            ("NEHA_COMPUTE_POOL", "pool-a"),
+            ("NEHA_COMPUTE_POOLS", "pool-a"),
+        ])
+        .unwrap();
+        for role in [Role::All, Role::Host, Role::Space] {
+            assert!(
+                config.validate_for_role(role, true).is_err(),
+                "{role:?} must refuse a non-default SingleOrigin pool"
+            );
+        }
+        assert!(config.validate_for_role(Role::All, false).is_ok());
+        assert!(config.validate_for_role(Role::Host, false).is_ok());
+        assert!(config.validate_for_role(Role::Space, false).is_ok());
+
+        let default = parse(&[("NEHA_COMPUTE_POOL", "default")]).unwrap();
+        for role in [Role::All, Role::Host, Role::Space] {
+            assert!(default.validate_for_role(role, true).is_ok());
+        }
+    }
 }
 
 #[cfg(test)]

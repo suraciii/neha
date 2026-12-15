@@ -675,7 +675,7 @@ pub(crate) fn public_authority(value: &str) -> Option<String> {
 
 /// One signed internal request target built from a Pod or Gateway base URL.
 pub(crate) struct InternalTarget {
-    /// The full request URL, including any base path prefix.
+    /// The full request URL: the Gateway origin plus `/internal/spaces/...`.
     pub(crate) url: reqwest::Url,
     /// The `Host` header the signature covers.
     pub(crate) host: String,
