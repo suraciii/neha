@@ -120,8 +120,11 @@ mod linux;
 mod local;
 #[cfg(target_os = "macos")]
 mod macos;
+pub(crate) mod pacing;
 mod rfb;
 mod watch;
+#[cfg(target_os = "linux")]
+pub(crate) mod wayland;
 #[cfg(windows)]
 mod windows;
 pub use local::LocalApps;
@@ -142,6 +145,10 @@ fn frame_point(x: u16, y: u16, width: u32, height: u32) -> Result<(u32, u32), St
 /// The screen selected by the Local Computer's desktop session.
 pub struct LocalScreen {
     display: Option<String>,
+    /// On Linux a Wayland session has no X11 display to name; its screen goes
+    /// through the desktop portal instead.
+    #[cfg(target_os = "linux")]
+    wayland: bool,
 }
 
 // Input belongs to the physical desktop. A channel reconnect cannot discard
@@ -173,17 +180,28 @@ impl LocalScreen {
         settle_releases(&mut pending, |event| self.inject_event(event))
     }
 
-    /// Selects the session's primary screen (the configured display on X11).
+    /// Selects the session's screen: the desktop portal on Wayland, otherwise
+    /// the X11 display named by `DISPLAY`.
     #[must_use]
     pub fn from_environment() -> Self {
+        #[cfg(target_os = "linux")]
+        if wayland::session_is_wayland() {
+            return Self {
+                display: None,
+                wayland: true,
+            };
+        }
         Self::new(std::env::var("DISPLAY").ok())
     }
 
-    /// Selects a display explicitly, without changing the process environment.
+    /// Selects an X11 display explicitly, without changing the process
+    /// environment.
     #[must_use]
     pub fn new(display: Option<String>) -> Self {
         Self {
             display: display.filter(|d| !d.is_empty()),
+            #[cfg(target_os = "linux")]
+            wayland: false,
         }
     }
 
@@ -200,6 +218,10 @@ impl LocalScreen {
     /// Checks the current desktop in the disposable `probe-screen` process.
     pub fn probe(&self) -> std::io::Result<()> {
         #[cfg(target_os = "linux")]
+        if self.wayland {
+            return wayland::probe().map_err(std::io::Error::other);
+        }
+        #[cfg(target_os = "linux")]
         return self.driver().map(drop).map_err(std::io::Error::other);
         #[cfg(not(target_os = "linux"))]
         self.watch_picture().map(drop)
@@ -207,11 +229,14 @@ impl LocalScreen {
 
     fn raw_picture(&self) -> std::io::Result<Picture> {
         #[cfg(target_os = "linux")]
-        let picture = self
-            .driver()
-            .map_err(std::io::Error::other)?
-            .picture()
-            .map_err(std::io::Error::other)?;
+        let picture = if self.wayland {
+            wayland::capture().map_err(std::io::Error::other)?
+        } else {
+            self.driver()
+                .map_err(std::io::Error::other)?
+                .picture()
+                .map_err(std::io::Error::other)?
+        };
         #[cfg(windows)]
         let picture = windows::capture()?;
         #[cfg(target_os = "macos")]
@@ -230,6 +255,11 @@ impl LocalScreen {
     #[must_use]
     pub fn control_available(&self) -> bool {
         #[cfg(target_os = "linux")]
+        if self.wayland {
+            // The portal's consent dialog is requested on first use, not here.
+            return wayland::control_available();
+        }
+        #[cfg(target_os = "linux")]
         return self
             .display
             .as_deref()
@@ -243,6 +273,10 @@ impl LocalScreen {
     }
 
     fn inject_event(&self, event: ControlEvent) -> Result<(), String> {
+        #[cfg(target_os = "linux")]
+        if self.wayland {
+            return wayland::inject(event);
+        }
         #[cfg(target_os = "linux")]
         return linux::inject(self.display.as_deref().ok_or("no X11 display")?, event);
         #[cfg(windows)]
@@ -281,6 +315,9 @@ impl ScreenBackend for LocalScreen {
                         macos::accessibility_permission()
                     }
                     #[cfg(not(target_os = "macos"))]
+                    // A portal grants screen capture and remote control through
+                    // its own user dialog; there is no queryable grant state
+                    // to report here, so it stays unknown rather than granted.
                     "unknown"
                 }
                 .into(),
@@ -290,7 +327,8 @@ impl ScreenBackend for LocalScreen {
 
     async fn perform(&self, _: &str, command: &ScreenCommand) -> Result<ScreenOutput, String> {
         if matches!(command, ScreenCommand::Screenshot) {
-            // An X11 Bot screenshot can capture a display before its first paint.
+            // A Local Linux screenshot reads the display directly on X11 and
+            // through the portal on Wayland, before any first paint.
             #[cfg(target_os = "linux")]
             let picture = self.raw_picture();
             #[cfg(not(target_os = "linux"))]
@@ -313,10 +351,10 @@ impl ScreenBackend for LocalScreen {
 
     async fn watch(&self, _: &str) -> Result<Self::Stream, String> {
         #[cfg(target_os = "linux")]
-        if self.display.is_none() {
+        if self.display.is_none() && !self.wayland {
             return Err("this Computer has no screen".to_owned());
         }
-        LocalWatch::open(self.display.as_deref()).map_err(|e| e.to_string())
+        LocalWatch::open(self).map_err(|e| e.to_string())
     }
 }
 

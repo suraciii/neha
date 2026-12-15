@@ -549,6 +549,13 @@ async fn serve_viewer(
     let mut attaching = true;
     let deadline = tokio::time::sleep(SCREEN_ATTACH_LIMIT);
     tokio::pin!(deadline);
+    // The picture's bytes are opaque RFB, so the Space cannot drop stale
+    // frames or read frame boundaries. Its lag signal is how long each chunk
+    // takes to write to the viewer; the policy turns that into a quality ask
+    // or a reconnect request without touching the byte stream. Only Hosted
+    // screens negotiate this quality: a Local daemon streams its own RFB,
+    // which has no JPEG quality setting for the Space to ask it to lower.
+    let mut flow = (!is_local).then(crate::screens::FlowPolicy::new);
     // A screen may outlive the Session that opened it. Its revocation
     // broadcast usually ends the watch first, but an absolute expiry has no
     // broadcast; this read-only check catches it.
@@ -648,7 +655,7 @@ async fn serve_viewer(
                     "code": "not_started",
                 })
                 .to_string();
-                let _ = watch.send(Message::Text(text.into())).await;
+                let _ = watch.write_bounded(Message::Text(text.into())).await;
                 break;
             }
             _ = link_closed.changed() => break,
@@ -671,20 +678,52 @@ async fn serve_viewer(
                         "code": "moved",
                     })
                     .to_string();
-                    let _ = watch.send(Message::Text(text.into())).await;
+                    let _ = watch.write_bounded(Message::Text(text.into())).await;
                 }
                 break;
             }
             event = to_viewer.recv() => match event {
                 Some(crate::screens::ScreenEvent::Bytes(bytes)) => {
                     attaching = false;
-                    if watch.send(Message::Binary(bytes.into())).await.is_err() {
-                        break;
+                    // Time the write to the viewer. A chunk the viewer's
+                    // socket cannot take promptly is the Space's only lag
+                    // signal, because the RFB bytes must be relayed whole and
+                    // in order. The write is bounded: a viewer that stopped
+                    // reading fails the write and leaves through the teardown
+                    // below instead of holding its session forever.
+                    let took = match watch.send_picture(bytes).await {
+                        Ok(took) => took,
+                        Err(()) => break,
+                    };
+                    if let Some(flow) = flow.as_mut() {
+                        let took = picture_write_latency(bot, took);
+                        match flow.observe_write(took) {
+                            crate::screens::FlowAction::None => {}
+                            crate::screens::FlowAction::LowerQuality { quality } => {
+                                // The watch stays alive: the viewer lowers the
+                                // picture it asks for while the Desktop keeps
+                                // sending through this same watch.
+                                let text = crate::screens::flow_lower_quality(quality);
+                                if watch.write_bounded(Message::Text(text.into())).await.is_err()
+                                {
+                                    break;
+                                }
+                            }
+                            crate::screens::FlowAction::Reconnect => {
+                                // Tell the viewer why the picture ends, then
+                                // leave through the ordinary teardown below,
+                                // so control grace and ScreenClose are
+                                // unchanged.
+                                let text = crate::screens::flow_reconnect("lagging");
+                                let _ = watch.write_bounded(Message::Text(text.into())).await;
+                                break;
+                            }
+                        }
                     }
                 }
                 Some(crate::screens::ScreenEvent::Failed(reason)) => {
                     let text = serde_json::json!({ "error": reason }).to_string();
-                    let _ = watch.send(Message::Text(text.into())).await;
+                    let _ = watch.write_bounded(Message::Text(text.into())).await;
                     break;
                 }
                 Some(crate::screens::ScreenEvent::InputRejected(reason)) => {
@@ -696,7 +735,7 @@ async fn serve_viewer(
                         "code": "input_rejected",
                     })
                     .to_string();
-                    let _ = watch.send(Message::Text(text.into())).await;
+                    let _ = watch.write_bounded(Message::Text(text.into())).await;
                 }
                 Some(crate::screens::ScreenEvent::Moved) => {
                     let text = serde_json::json!({
@@ -704,7 +743,7 @@ async fn serve_viewer(
                         "code": "moved",
                     })
                     .to_string();
-                    let _ = watch.send(Message::Text(text.into())).await;
+                    let _ = watch.write_bounded(Message::Text(text.into())).await;
                     break;
                 }
                 Some(crate::screens::ScreenEvent::Stopped) | None => {
@@ -724,6 +763,8 @@ async fn serve_viewer(
         }
     }
     drop(local_viewer);
+    #[cfg(any(test, feature = "test-support"))]
+    pause_viewer_teardown(bot).await;
     // A Space that closed for a drain ends the watch with the standard 1012,
     // so the browser reconnects silently to the new Owner instead of showing a
     // drop. During the drain's safe-point wait (`!is_closed()`), ordinary
@@ -1210,7 +1251,7 @@ impl ViewerSession {
         self.pointer.reset();
         self.flushing = false;
         let text = crate::screens::control_state(false);
-        self.send(Message::Text(text.into())).await
+        self.write_bounded(Message::Text(text.into())).await
     }
 
     /// Forwards one input event while the session still holds its screen.
@@ -1240,9 +1281,40 @@ impl ViewerSession {
         true
     }
 
-    /// Writes one message to the viewer, giving up when it stopped reading.
-    async fn send(&mut self, message: Message) -> Result<(), ()> {
-        write_viewer(&mut self.sink, message).await
+    /// Writes one message to the viewer within the bounded viewer write
+    /// limit.
+    ///
+    /// A viewer that stopped reading fails the write when that limit passes
+    /// instead of holding the watch (and its session, control, and Computer)
+    /// open. The limit is the Space's 10-second write limit in production; a
+    /// test may shorten one Bot's limit to prove the stalled-write teardown
+    /// without waiting.
+    async fn write_bounded(&mut self, message: Message) -> Result<(), ()> {
+        let limit = viewer_write_limit(self.bot);
+        let bot = self.bot;
+        let sink = &mut self.sink;
+        let send = async {
+            #[cfg(any(test, feature = "test-support"))]
+            pause_viewer_write(bot).await;
+            sink.send(message).await
+        };
+        let _ = bot;
+        match tokio::time::timeout(limit, send).await {
+            Ok(Ok(())) => Ok(()),
+            _ => Err(()),
+        }
+    }
+
+    /// Writes one picture chunk to the viewer and returns how long the
+    /// bounded write took.
+    ///
+    /// A chunk that cannot be written within the write limit fails and ends
+    /// the watch through its ordinary teardown; a chunk that does complete is
+    /// relayed whole and in order, never split or merged.
+    async fn send_picture(&mut self, bytes: Vec<u8>) -> Result<std::time::Duration, ()> {
+        let started = std::time::Instant::now();
+        self.write_bounded(Message::Binary(bytes.into())).await?;
+        Ok(started.elapsed())
     }
 
     /// Tells the viewer who holds its screen.
@@ -1519,10 +1591,139 @@ async fn write_viewer(
     sink: &mut futures_util::stream::SplitSink<WebSocket, Message>,
     message: Message,
 ) -> Result<(), ()> {
-    match tokio::time::timeout(SCREEN_WRITE_LIMIT, sink.send(message)).await {
+    write_viewer_within(SCREEN_WRITE_LIMIT, sink, message).await
+}
+
+/// Writes one message to a viewer within `limit`.
+async fn write_viewer_within(
+    limit: std::time::Duration,
+    sink: &mut futures_util::stream::SplitSink<WebSocket, Message>,
+    message: Message,
+) -> Result<(), ()> {
+    match tokio::time::timeout(limit, sink.send(message)).await {
         Ok(Ok(())) => Ok(()),
         _ => Err(()),
     }
+}
+
+/// A stalled write installed for one Bot, for a test of the bounded writer.
+#[cfg(any(test, feature = "test-support"))]
+type ViewerWriteStall = (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
+
+#[cfg(any(test, feature = "test-support"))]
+static VIEWER_WRITE_STALLS: std::sync::Mutex<
+    Option<std::collections::HashMap<Id, ViewerWriteStall>>,
+> = std::sync::Mutex::new(None);
+
+/// Stalls one Bot's next write to its viewer until the write limit drops it,
+/// for a test that a viewer that stopped reading still tears down.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn stall_viewer_write_for_test(bot: Id) -> ViewerWriteStall {
+    let stall = (
+        Arc::new(tokio::sync::Notify::new()),
+        Arc::new(tokio::sync::Notify::new()),
+    );
+    VIEWER_WRITE_STALLS
+        .lock()
+        .expect("viewer write stall lock")
+        .get_or_insert_with(std::collections::HashMap::new)
+        .insert(bot, stall.clone());
+    stall
+}
+
+/// Waits before one viewer write when a test installed a stall there.
+#[cfg(any(test, feature = "test-support"))]
+async fn pause_viewer_write(bot: Id) {
+    let stall = VIEWER_WRITE_STALLS
+        .lock()
+        .expect("viewer write stall lock")
+        .as_mut()
+        .and_then(|stalls| stalls.remove(&bot));
+    if let Some((reached, release)) = stall {
+        reached.notify_one();
+        release.notified().await;
+    }
+}
+
+/// Shortens one Bot's viewer write limit for a test of a stalled write.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn set_viewer_write_limit_for_test(bot: Id, limit: std::time::Duration) {
+    VIEWER_WRITE_LIMITS
+        .lock()
+        .expect("viewer write limit lock")
+        .get_or_insert_with(std::collections::HashMap::new)
+        .insert(bot, limit);
+}
+
+#[cfg(any(test, feature = "test-support"))]
+static VIEWER_WRITE_LIMITS: std::sync::Mutex<
+    Option<std::collections::HashMap<Id, std::time::Duration>>,
+> = std::sync::Mutex::new(None);
+
+/// The longest one write to one Bot's viewer may take.
+fn viewer_write_limit(bot: Id) -> std::time::Duration {
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(limit) = VIEWER_WRITE_LIMITS
+        .lock()
+        .ok()
+        .and_then(|limits| limits.as_ref().and_then(|limits| limits.get(&bot).copied()))
+    {
+        return limit;
+    }
+    let _ = bot;
+    SCREEN_WRITE_LIMIT
+}
+
+/// A pause installed before a watch tears down, for a delayed-teardown test.
+#[cfg(any(test, feature = "test-support"))]
+type ViewerTeardownPause = (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
+
+#[cfg(any(test, feature = "test-support"))]
+static VIEWER_TEARDOWN_PAUSES: std::sync::Mutex<
+    Option<std::collections::HashMap<Id, ViewerTeardownPause>>,
+> = std::sync::Mutex::new(None);
+
+/// Installs a pause after a watch's loop ends and before its teardown starts;
+/// returns (reached, release).
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn pause_viewer_teardown_for_test(bot: Id) -> ViewerTeardownPause {
+    let pause = (
+        Arc::new(tokio::sync::Notify::new()),
+        Arc::new(tokio::sync::Notify::new()),
+    );
+    VIEWER_TEARDOWN_PAUSES
+        .lock()
+        .expect("viewer teardown pause lock")
+        .get_or_insert_with(std::collections::HashMap::new)
+        .insert(bot, pause.clone());
+    pause
+}
+
+/// Waits before one watch's teardown when a test installed a pause there.
+#[cfg(any(test, feature = "test-support"))]
+async fn pause_viewer_teardown(bot: Id) {
+    let pause = VIEWER_TEARDOWN_PAUSES
+        .lock()
+        .expect("viewer teardown pause lock")
+        .as_mut()
+        .and_then(|pauses| pauses.remove(&bot));
+    if let Some((reached, release)) = pause {
+        reached.notify_one();
+        release.notified().await;
+    }
+}
+
+/// How long one picture write to the viewer took, as the flow policy sees it.
+///
+/// A test can script this duration for one Bot, so the lag policy is checked
+/// without a slow socket or a real wait.
+fn picture_write_latency(bot: Id, measured: std::time::Duration) -> std::time::Duration {
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(scripted) = crate::screens::take_flow_latency_for_test(bot) {
+        return scripted;
+    }
+    let _ = bot;
+    measured
 }
 
 /// Tells one viewer that a control frame changed nothing, and why.

@@ -46,6 +46,7 @@ pub(crate) fn recorded_computer(
     space: bool,
     ssh: Option<SshComputerConfig>,
     execution_policy: Option<neha::record::LocalExecutionPolicy>,
+    screen_geometry: Option<neha::record::ScreenGeometry>,
 ) -> Result<ComputerView, &'static str> {
     let ssh = match (kind.as_str(), ssh) {
         ("ssh", Some(config)) => Some(config),
@@ -69,6 +70,7 @@ pub(crate) fn recorded_computer(
         name,
         sharing,
         space,
+        screen_geometry,
         // Pairing is a live credential fact; the record never holds it.
         paired: None,
         // The record does not know how this Space runs Hosted Computers or
@@ -228,6 +230,7 @@ pub(crate) fn hydrate_hot_state_checked(
                     dto.space,
                     dto.ssh,
                     dto.execution_policy,
+                    dto.screen_geometry,
                 )
                 .map_err(|reason| invalid("computers", &id.to_string(), reason.to_owned()))?;
                 state.computers.insert(view.id, view);

@@ -1701,6 +1701,12 @@ const app: Record<AppKey, string> = {
   "settings.computers.revoke.hint.other":
     "连接将断开，Bot 和授权留在原记录上。重新配对后，需手动迁移 Bot。",
   "settings.computers.row.open": "打开 {name}，{state}",
+  "settings.computers.screen.hd": "高清 · 1920×1080",
+  "settings.computers.screen.hint":
+    "此计算机上的每个 Bot 都使用这个屏幕大小。切换后，每个 Bot 在下次操作前都需要先重新截取画面。",
+  "settings.computers.screen.saved": "屏幕大小已保存",
+  "settings.computers.screen.standard": "标准 · 1280×800",
+  "settings.computers.screen.title": "屏幕大小",
   "settings.computers.setup.title": "这台计算机",
   "settings.computers.share": "与我的 Bot 共用",
   "settings.computers.share.done": "这台计算机现在可供你的任何 Bot 使用",

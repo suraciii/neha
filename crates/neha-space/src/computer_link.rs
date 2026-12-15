@@ -19,6 +19,7 @@ use std::time::Duration;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use neha::id::Id;
+use neha::record::ScreenGeometry;
 use neha_computer::channel::{DeviceFrame, HostFrame, PlatformOs, WirePicture};
 use neha_computer::{Action, ActionResult, ActionStatus};
 #[cfg(feature = "test-support")]
@@ -39,6 +40,18 @@ pub const FRAME_QUEUE: usize = 64;
 /// that stops reading cannot grow the Space's memory or strand a run.
 pub const FRAME_TIMEOUT: Duration = if cfg!(any(test, feature = "test-support")) {
     Duration::from_millis(250)
+} else {
+    Duration::from_secs(10)
+};
+
+/// How long a Hosted screen-size request waits for its acknowledgement.
+///
+/// Ten seconds in a release build; the test build uses a short limit so a
+/// Computer that never answers is asserted without slowing the suite. A timeout
+/// drops the request and cancels it on the Computer, and the caller records
+/// nothing.
+pub const SCREEN_GEOMETRY_TIMEOUT: Duration = if cfg!(any(test, feature = "test-support")) {
+    Duration::from_millis(500)
 } else {
     Duration::from_secs(10)
 };
@@ -201,6 +214,11 @@ pub enum Answer {
     Bytes(Vec<u8>),
     /// The Computer refused the request.
     Failed(String),
+    /// The Computer answered a Hosted screen-size request.
+    ScreenGeometryApplied {
+        /// Why it could not apply the size; absent on success.
+        error: Option<String>,
+    },
     /// The channel went away before it answered.
     Gone(String),
 }
@@ -471,6 +489,18 @@ impl ComputerLink {
         env: &[(String, String)],
     ) -> Answer {
         self.act_screen(id, bot, action, working_dir, access, env, &[], None)
+            .await
+    }
+
+    /// Changes the size of this Hosted Computer's Bot desktops and waits for
+    /// the Computer's acknowledgement.
+    ///
+    /// The Computer answers only after applying the tier, so the caller may
+    /// record the setting once the answer says it succeeded. A link that goes
+    /// away fails the waiting request, and a replaced link cannot resolve it:
+    /// the old link drains its pending requests when it closes.
+    pub async fn set_screen_geometry(&self, id: u64, geometry: ScreenGeometry) -> Answer {
+        self.request(id, HostFrame::SetScreenGeometry { id, geometry })
             .await
     }
 
@@ -896,6 +926,9 @@ pub fn answer(frame: DeviceFrame) -> Option<(u64, Answer)> {
             },
         )),
         DeviceFrame::Failed { id, message } => Some((id, Answer::Failed(message))),
+        DeviceFrame::ScreenGeometryApplied { id, error } => {
+            Some((id, Answer::ScreenGeometryApplied { error }))
+        }
         // A screen's outcome belongs to its own connection: the Space reads
         // these frames to tell a waiting viewer what happened.
         DeviceFrame::ScreenFailed { .. }
@@ -1645,6 +1678,24 @@ mod tests {
         })
         .unwrap();
         assert!(matches!(failure, Answer::Failed(message) if message == "the Computer refused"));
+
+        let (_, size) = answer(DeviceFrame::ScreenGeometryApplied {
+            id: 12,
+            error: None,
+        })
+        .unwrap();
+        assert!(
+            matches!(size, Answer::ScreenGeometryApplied { error: None }),
+            "a successful size answer names the request: {size:?}"
+        );
+        let (_, refused) = answer(DeviceFrame::ScreenGeometryApplied {
+            id: 13,
+            error: Some("the X server refused it".to_owned()),
+        })
+        .unwrap();
+        assert!(
+            matches!(refused, Answer::ScreenGeometryApplied { error: Some(reason) } if reason == "the X server refused it")
+        );
 
         assert!(answer(DeviceFrame::Pong).is_none());
     }

@@ -24,7 +24,7 @@ use tokio::sync::Mutex as AsyncMutex;
 
 use crate::screens::{Closed, Inner, ScreenEvent, Screens};
 use crate::server::SpaceServer;
-use crate::state::AFTER_CONTROL_NOTE;
+use crate::state::{AFTER_CONTROL_NOTE, StateCollections as _};
 use crate::store::{AppendRequest, ProjectedStore, StoreError};
 
 /// How long control survives its viewer's disconnect: two minutes.
@@ -1521,6 +1521,69 @@ pub(crate) fn notify_control_grace(
     };
     let generation = screen_generation(state, computer, bot);
     notify_control_mode(&link, session, bot, false, true, generation);
+}
+
+/// Tells one Hosted Computer the new generation of every screen after its
+/// desktop resolution changed.
+///
+/// A resolution change moves every Bot's screen generation, so input a Bot
+/// chose from an older picture is refused by the Space and by the Computer.
+/// The Computer already applied the size through the acknowledged request, so
+/// each screen's control notice names the new generation. A free screen is
+/// stated as not controlled and not held, which clears nothing but its
+/// generation; a held screen keeps the session and hold state the Space holds.
+/// Each screen notice is sent under the screen's ordering guard, so a claim or
+/// release that races it lands wholly before or after.
+pub(crate) async fn notify_screen_generation(
+    screens: &crate::screens::Screens,
+    links: &crate::computer_link::ComputerLinks,
+    state: crate::state::StateRef<'_>,
+    computer: Id,
+) {
+    let Some(link) = links.link(computer) else {
+        return;
+    };
+    if link.channel_version() < neha_computer::channel::SCREEN_GEOMETRY_VERSION {
+        return;
+    }
+    let bots: Vec<Id> = state
+        .read()
+        .map(|state| {
+            state
+                .bots()
+                .filter(|bot| bot.computer == computer)
+                .map(|bot| bot.id)
+                .collect()
+        })
+        .unwrap_or_default();
+    for bot in bots {
+        let Ok(ordering) = screens.lock_control(computer, bot).await else {
+            return;
+        };
+        let generation = screen_generation(state, computer, bot);
+        let sent = match screens.held_screen(computer, bot) {
+            Some(held) => link.notify_control(HostFrame::ControlMode {
+                session: held.session,
+                bot: bot.to_string(),
+                controlled: held.controlled,
+                held: true,
+                generation,
+            }),
+            // A free screen has no session to name; its notice states only the
+            // generation the Computer refuses stale input against.
+            None => link.notify_control(HostFrame::ControlMode {
+                session: String::new(),
+                bot: bot.to_string(),
+                controlled: false,
+                held: false,
+                generation,
+            }),
+        };
+        drop(ordering);
+        if !sent {
+            return;
+        }
+    }
 }
 
 /// Tells one Computer that a session holds, or no longer holds, its screen.

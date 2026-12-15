@@ -1,0 +1,999 @@
+//! The Wayland Local screen through the desktop portal.
+//!
+//! Wayland gives an ordinary application no screen-wide capture or global
+//! input injection API. Both go through the desktop portal
+//! (`org.freedesktop.portal.Desktop`): `Screenshot` returns one screenshot file
+//! per request, and `RemoteDesktop` injects keyboard and pointer events into a
+//! session shared with `ScreenCast`.
+//!
+//! Capture is a bounded snapshot loop, not a PipeWire stream: every frame is
+//! one `Screenshot` request whose PNG or JPEG file is decoded and re-encoded as
+//! a [`Picture`]. This build does not link the PipeWire client libraries, so a
+//! ScreenCast stream's buffers are never consumed; the ScreenCast session
+//! contributes only the stream id and logical size that absolute portal
+//! pointer coordinates are relative to.
+//!
+//! # Security boundary
+//!
+//! On X11 this Computer resolves the window and process an event would reach
+//! and refuses Neha's own process tree before injecting. Wayland offers no
+//! equivalent: an application cannot ask which window or process the
+//! compositor will deliver injected input to, so this backend cannot exclude
+//! Neha's own windows and helpers. The portal's user permission is the
+//! security boundary for Wayland input. Do not describe Wayland control as
+//! keeping the X11 process-target check; it does not.
+//!
+//! # Session bridge
+//!
+//! `LocalScreen` is synchronous and created per call, while portal calls are
+//! asynchronous and the input session is worth keeping: creating it makes the
+//! portal show its consent dialog. One process-global thread owns a small Tokio
+//! runtime, the portal proxies and the cached input session. Synchronous
+//! callers hand it commands and wait with a bounded timeout, so a stuck portal
+//! or an unanswered dialog cannot hold a caller forever.
+//!
+//! The granted remote-control session stays cached for the process lifetime
+//! and is not closed when control ends: the synchronous hooks available here
+//! are `release_held`, which also runs before ordinary input, and viewer
+//! stream teardown, which can race a later held-input release. The portal
+//! grant therefore remains with the daemon until the portal revokes it or the
+//! daemon exits, and a later control lease in the same process reuses it
+//! without another dialog.
+
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::time::{Duration, Instant};
+
+use ashpd::desktop::remote_desktop::{
+    Axis, DeviceType, KeyState, NotifyKeyboardKeysymOptions, NotifyPointerAxisDiscreteOptions,
+    NotifyPointerButtonOptions, NotifyPointerMotionAbsoluteOptions, RemoteDesktop,
+    SelectDevicesOptions, StartOptions,
+};
+use ashpd::desktop::screencast::{CursorMode, Screencast, SelectSourcesOptions, SourceType};
+use ashpd::desktop::screenshot::{ScreenshotOptions, ScreenshotProxy};
+use ashpd::desktop::{PersistMode, Session};
+
+use crate::Picture;
+use crate::channel::ControlEvent;
+use crate::screen_driver::text_keysym_of;
+
+/// How long the bridge waits for one portal screenshot before reporting it.
+///
+/// The capture child's frame request times out after five seconds; this leaves
+/// it time to report the portal error through the frame pipe.
+const CAPTURE_TIMEOUT: Duration = Duration::from_secs(4);
+/// How long a caller waits for a screenshot, including reply delivery.
+const CAPTURE_WAIT: Duration = Duration::from_millis(4_500);
+/// How long the portal interfaces may take to answer the availability probe.
+///
+/// The daemon abandons its `probe-screen` child after two seconds, so the
+/// bridge and its caller stay inside that bound while leaving the session bus
+/// time to activate the portal on a cold session.
+const PROBE_TIMEOUT: Duration = Duration::from_millis(1_500);
+/// How long a caller waits for the availability probe.
+const PROBE_WAIT: Duration = Duration::from_millis(1_700);
+/// How long a caller waits for one input event, including a pending consent
+/// dialog. The dialog may outlive this wait; the bridge keeps the session
+/// request running and a later event succeeds after approval.
+const INPUT_WAIT: Duration = Duration::from_secs(10);
+/// How long the portal may take to answer the remote-control session request,
+/// including the user's consent dialog.
+const SESSION_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long after a refused or failed session request input waits before
+/// asking the portal again. Without it a cancelled dialog would reopen on every
+/// pointer move.
+const INIT_RETRY: Duration = Duration::from_secs(10);
+/// How long one portal input notification may take.
+const NOTIFY_TIMEOUT: Duration = Duration::from_secs(3);
+/// Largest screenshot file read from the portal.
+const MAX_SCREENSHOT_BYTES: u64 = 64 * 1024 * 1024;
+/// Largest edge a portal screenshot may have before it is refused.
+const MAX_IMAGE_EDGE: u32 = 16_384;
+/// Largest allocation the bounded screenshot decode may make.
+const MAX_IMAGE_ALLOC: u64 = 512 * 1024 * 1024;
+
+/// Returns whether the daemon's environment selects the Wayland backend.
+///
+/// `WAYLAND_DISPLAY` or `XDG_SESSION_TYPE=wayland` names a Wayland session.
+/// `NEHA_SCREEN_BACKEND=wayland` or `NEHA_SCREEN_BACKEND=x11` overrides
+/// detection, which lets a Wayland-session user whose portal is missing use
+/// the X11 display (XWayland) instead.
+pub(crate) fn session_is_wayland() -> bool {
+    let read = |name: &str| std::env::var(name).ok();
+    selected(
+        read("WAYLAND_DISPLAY").as_deref(),
+        read("XDG_SESSION_TYPE").as_deref(),
+        read("NEHA_SCREEN_BACKEND").as_deref(),
+    )
+}
+
+/// The pure decision behind [`session_is_wayland`].
+fn selected(
+    wayland_display: Option<&str>,
+    session_type: Option<&str>,
+    backend: Option<&str>,
+) -> bool {
+    fn non_empty(value: Option<&str>) -> Option<&str> {
+        value.map(str::trim).filter(|value| !value.is_empty())
+    }
+    match non_empty(backend).map(str::to_ascii_lowercase).as_deref() {
+        Some("wayland") => true,
+        Some("x11") => false,
+        _ => {
+            non_empty(wayland_display).is_some()
+                || non_empty(session_type)
+                    .is_some_and(|value| value.eq_ignore_ascii_case("wayland"))
+        }
+    }
+}
+
+/// Captures one portal screenshot as a bounded picture.
+pub(crate) fn capture() -> Result<Picture, String> {
+    bridge()?.capture()
+}
+
+/// Checks that the portal can take screenshots.
+pub(crate) fn probe() -> Result<(), String> {
+    let status = bridge()?.probe()?;
+    if !status.screenshot {
+        return Err("the desktop portal's Screenshot interface is unavailable".to_owned());
+    }
+    Ok(())
+}
+
+/// Whether the portal exposes the input interfaces control needs.
+///
+/// The probe checks that `RemoteDesktop` (version 2 or later, which has keysym
+/// input) and `ScreenCast` answer on the session bus without opening the
+/// consent dialog. It is therefore optimistic: the user's approval is requested
+/// by the portal when control first injects an input.
+pub(crate) fn control_available() -> bool {
+    bridge()
+        .and_then(|bridge| bridge.probe())
+        .is_ok_and(|status| status.control)
+}
+
+/// Injects one viewer event through the portal's remote-control session.
+///
+/// Failures are reported as `unsupported: ...` so the daemon keeps the control
+/// route alive. A release that could not be delivered stays in the daemon's
+/// held input and is retried rather than dropped.
+pub(crate) fn inject(event: ControlEvent) -> Result<(), String> {
+    validate_event(&event).map_err(unsupported)?;
+    if is_noop(&event) {
+        return Ok(());
+    }
+    bridge()?.inject(event).map_err(unsupported)
+}
+
+/// Whether an event asks for no input at all.
+fn is_noop(event: &ControlEvent) -> bool {
+    matches!(event, ControlEvent::Text { text } if text.is_empty())
+        || matches!(event, ControlEvent::Wheel { delta, dx } if *delta == 0 && *dx == 0)
+}
+
+/// Refuses an event that no portal could inject, before touching the session.
+fn validate_event(event: &ControlEvent) -> Result<(), String> {
+    match event {
+        ControlEvent::Button { button, .. } => evdev_button(*button).map(|_| ()),
+        ControlEvent::Key { keysym, .. } => portal_keysym(*keysym).map(|_| ()),
+        ControlEvent::Text { text } => text
+            .chars()
+            .try_for_each(|character| portal_keysym(text_keysym_of(character)).map(|_| ())),
+        ControlEvent::Pointer { .. } | ControlEvent::Wheel { .. } => Ok(()),
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PortalStatus {
+    screenshot: bool,
+    control: bool,
+}
+
+enum Command {
+    Capture {
+        reply: Sender<Result<Picture, String>>,
+    },
+    Probe {
+        reply: Sender<Result<PortalStatus, String>>,
+    },
+    Inject {
+        sent_at: Instant,
+        event: ControlEvent,
+        reply: Sender<Result<(), String>>,
+    },
+}
+
+/// The process-global portal bridge.
+struct Bridge {
+    commands: tokio::sync::mpsc::UnboundedSender<Command>,
+}
+
+static BRIDGE: OnceLock<Result<Bridge, String>> = OnceLock::new();
+
+fn bridge() -> Result<&'static Bridge, String> {
+    match BRIDGE.get_or_init(Bridge::start) {
+        Ok(bridge) => Ok(bridge),
+        Err(error) => Err(error.clone()),
+    }
+}
+
+impl Bridge {
+    fn start() -> Result<Self, String> {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|error| format!("the Wayland portal runtime could not start: {error}"))?;
+        let (commands, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+        std::thread::Builder::new()
+            .name("neha-wayland-portal".into())
+            .spawn(move || {
+                runtime.block_on(async move {
+                    let mut portal = Portal::default();
+                    while let Some(command) = receiver.recv().await {
+                        portal.handle(command).await;
+                    }
+                });
+            })
+            .map_err(|error| format!("the Wayland portal thread could not start: {error}"))?;
+        Ok(Self { commands })
+    }
+
+    fn probe(&self) -> Result<PortalStatus, String> {
+        let (reply, response) = mpsc::channel();
+        self.send(Command::Probe { reply })?;
+        wait(&response, PROBE_WAIT, "the desktop portal probe timed out")
+    }
+
+    fn capture(&self) -> Result<Picture, String> {
+        let (reply, response) = mpsc::channel();
+        self.send(Command::Capture { reply })?;
+        wait(
+            &response,
+            CAPTURE_WAIT,
+            "the desktop portal did not return a screenshot in time",
+        )
+    }
+
+    fn inject(&self, event: ControlEvent) -> Result<(), String> {
+        let (reply, response) = mpsc::channel();
+        self.send(Command::Inject {
+            sent_at: Instant::now(),
+            event,
+            reply,
+        })?;
+        wait(
+            &response,
+            INPUT_WAIT,
+            "the desktop portal is waiting for remote-control permission; approve its dialog and try again",
+        )
+    }
+
+    fn send(&self, command: Command) -> Result<(), String> {
+        self.commands
+            .send(command)
+            .map_err(|_| "the Wayland portal bridge stopped".to_owned())
+    }
+}
+
+fn wait<T>(
+    response: &mpsc::Receiver<Result<T, String>>,
+    wait: Duration,
+    timeout: &str,
+) -> Result<T, String> {
+    match response.recv_timeout(wait) {
+        Ok(result) => result,
+        Err(RecvTimeoutError::Timeout) => Err(timeout.to_owned()),
+        Err(RecvTimeoutError::Disconnected) => Err("the Wayland portal bridge stopped".to_owned()),
+    }
+}
+
+/// The bridge thread's cached portal state.
+#[derive(Default)]
+struct Portal {
+    /// The granted remote-control session. It is cached for the process
+    /// lifetime rather than closed on control release (see the module
+    /// documentation), so the portal grant lasts until the portal revokes it
+    /// or the daemon exits.
+    session: Option<InputSession>,
+    /// When the cached input session became usable.
+    ready_at: Option<Instant>,
+    /// Until when input waits before asking the portal for a session again.
+    retry_after: Option<Instant>,
+    probe: Option<PortalStatus>,
+    screenshot: Option<ScreenshotProxy>,
+}
+
+impl Portal {
+    async fn handle(&mut self, command: Command) {
+        match command {
+            Command::Capture { reply } => {
+                let result = tokio::time::timeout(CAPTURE_TIMEOUT, self.capture_screenshot())
+                    .await
+                    .unwrap_or_else(|_| {
+                        Err(
+                            "the desktop portal did not answer the screenshot request in time"
+                                .to_owned(),
+                        )
+                    });
+                let _ = reply.send(result);
+            }
+            Command::Probe { reply } => {
+                let result = match self.probe {
+                    Some(status) => Ok(status),
+                    None => match tokio::time::timeout(PROBE_TIMEOUT, probe_portals()).await {
+                        Ok(Ok(status)) => {
+                            self.probe = Some(status);
+                            Ok(status)
+                        }
+                        Ok(Err(error)) => Err(error),
+                        Err(_) => Err(
+                            "the desktop portal did not answer the availability probe in time"
+                                .to_owned(),
+                        ),
+                    },
+                };
+                let _ = reply.send(result);
+            }
+            Command::Inject {
+                sent_at,
+                event,
+                reply,
+            } => {
+                let result = self.inject(sent_at, event).await;
+                let _ = reply.send(result);
+            }
+        }
+    }
+
+    async fn capture_screenshot(&mut self) -> Result<Picture, String> {
+        if self.screenshot.is_none() {
+            self.screenshot = Some(ScreenshotProxy::new().await.map_err(portal)?);
+        }
+        let request = self
+            .screenshot
+            .as_ref()
+            .expect("a screenshot proxy exists")
+            .screenshot(None, ScreenshotOptions::default().set_interactive(false))
+            .await;
+        let result = request
+            .map_err(portal)
+            .and_then(|request| request.response().map_err(portal))
+            .and_then(|response| {
+                let path = file_path(response.uri().as_str())?;
+                let bytes = read_screenshot(&path)?;
+                // The portal allocates one file for every request, and a
+                // capture loop would otherwise leave one screenshot per frame
+                // behind. The bytes are already read.
+                let _ = std::fs::remove_file(&path);
+                decode_screenshot(&bytes)
+            });
+        if result.is_err() {
+            // The proxy may name a portal that went away; the next frame asks
+            // for a fresh one instead of keeping a stale connection.
+            self.screenshot = None;
+        }
+        result
+    }
+
+    async fn inject(&mut self, sent_at: Instant, event: ControlEvent) -> Result<(), String> {
+        if self.session.is_none() {
+            // Do not reopen the consent dialog on every pointer move after it
+            // was refused or did not answer.
+            if self.retry_after.is_some_and(|retry| sent_at < retry) {
+                return Err(
+                    "the desktop portal's remote-control session is not available yet; approve its dialog and try again"
+                        .to_owned(),
+                );
+            }
+            let started = tokio::time::timeout(SESSION_TIMEOUT, open_input_session()).await;
+            return match started {
+                Ok(Ok(session)) => {
+                    self.session = Some(session);
+                    self.ready_at = Some(Instant::now());
+                    self.retry_after = None;
+                    // The event that opened the dialog is not replayed: the
+                    // viewer repeats it once permission is granted.
+                    Err(
+                        "the desktop portal's remote-control session was started; repeat the input"
+                            .to_owned(),
+                    )
+                }
+                Ok(Err(error)) => {
+                    self.retry_after = Some(Instant::now() + INIT_RETRY);
+                    Err(format!(
+                        "the desktop portal's remote-control session is unavailable: {error}"
+                    ))
+                }
+                Err(_) => {
+                    self.retry_after = Some(Instant::now() + INIT_RETRY);
+                    Err(
+                        "the desktop portal did not answer the remote-control request in time"
+                            .to_owned(),
+                    )
+                }
+            };
+        }
+        if self.ready_at.is_some_and(|ready| sent_at < ready) {
+            return Err(
+                "the desktop portal's remote-control session was still starting; repeat the input"
+                    .to_owned(),
+            );
+        }
+        let outcome = {
+            let session = self.session.as_ref().expect("a session exists");
+            send_event(session, event).await
+        };
+        match outcome {
+            Ok(()) => Ok(()),
+            Err(EventFailure::Refused(reason)) => Err(reason),
+            Err(EventFailure::Portal(reason)) => {
+                // A refused event may mean the portal closed the session. Drop
+                // it so the next input asks again instead of failing forever
+                // on a session the desktop no longer knows.
+                self.session = None;
+                self.ready_at = None;
+                self.retry_after = None;
+                Err(reason)
+            }
+        }
+    }
+}
+
+/// One granted remote-control session and the ScreenCast stream it coordinates
+/// absolute pointer motion in.
+struct InputSession {
+    remote_desktop: RemoteDesktop,
+    session: Session<RemoteDesktop>,
+    stream: u32,
+    size: (u32, u32),
+}
+
+async fn open_input_session() -> Result<InputSession, String> {
+    let remote_desktop = RemoteDesktop::new().await.map_err(portal)?;
+    if remote_desktop.version() < 2 {
+        return Err(
+            "the desktop portal's RemoteDesktop interface is older than version 2, which keysym input needs"
+                .to_owned(),
+        );
+    }
+    let screencast = Screencast::new().await.map_err(portal)?;
+    let session = remote_desktop
+        .create_session(Default::default())
+        .await
+        .map_err(portal)?;
+    remote_desktop
+        .select_devices(
+            &session,
+            SelectDevicesOptions::default().set_devices(DeviceType::KEYBOARD | DeviceType::POINTER),
+        )
+        .await
+        .map_err(portal)?
+        .response()
+        .map_err(portal)?;
+    screencast
+        .select_sources(
+            &session,
+            SelectSourcesOptions::default()
+                .set_sources(SourceType::MONITOR)
+                .set_multiple(false)
+                .set_cursor_mode(CursorMode::HIDDEN)
+                .set_persist_mode(PersistMode::DoNot),
+        )
+        .await
+        .map_err(portal)?
+        .response()
+        .map_err(portal)?;
+    let selected = remote_desktop
+        .start(&session, None, StartOptions::default())
+        .await
+        .map_err(portal)?
+        .response()
+        .map_err(portal)?;
+    let devices = selected.devices();
+    if !devices.contains(DeviceType::KEYBOARD) || !devices.contains(DeviceType::POINTER) {
+        return Err("the desktop portal did not grant keyboard and pointer access".to_owned());
+    }
+    let stream = selected.streams().first().ok_or_else(|| {
+        "the desktop portal started no screen-cast stream for pointer coordinates".to_owned()
+    })?;
+    let (stream_width, stream_height) = stream.size().ok_or_else(|| {
+        "the desktop portal reported no screen-cast size for pointer coordinates".to_owned()
+    })?;
+    let width = u32::try_from(stream_width)
+        .ok()
+        .filter(|width| *width > 0)
+        .ok_or_else(|| {
+            "the desktop portal reported no screen-cast size for pointer coordinates".to_owned()
+        })?;
+    let height = u32::try_from(stream_height)
+        .ok()
+        .filter(|height| *height > 0)
+        .ok_or_else(|| {
+            "the desktop portal reported no screen-cast size for pointer coordinates".to_owned()
+        })?;
+    if width.max(height) > u32::from(u16::MAX) {
+        return Err(
+            "the desktop portal reported a screen-cast size larger than this Computer can map"
+                .to_owned(),
+        );
+    }
+    Ok(InputSession {
+        remote_desktop,
+        session,
+        stream: stream.pipe_wire_node_id(),
+        size: (width, height),
+    })
+}
+
+impl InputSession {
+    async fn keysym(&self, keysym: i32, pressed: bool) -> Result<(), String> {
+        let state = if pressed {
+            KeyState::Pressed
+        } else {
+            KeyState::Released
+        };
+        notify(self.remote_desktop.notify_keyboard_keysym(
+            &self.session,
+            keysym,
+            state,
+            NotifyKeyboardKeysymOptions::default(),
+        ))
+        .await
+    }
+
+    async fn pointer_motion_absolute(&self, x: f64, y: f64) -> Result<(), String> {
+        notify(self.remote_desktop.notify_pointer_motion_absolute(
+            &self.session,
+            self.stream,
+            x,
+            y,
+            NotifyPointerMotionAbsoluteOptions::default(),
+        ))
+        .await
+    }
+
+    async fn pointer_button(&self, button: i32, pressed: bool) -> Result<(), String> {
+        let state = if pressed {
+            KeyState::Pressed
+        } else {
+            KeyState::Released
+        };
+        notify(self.remote_desktop.notify_pointer_button(
+            &self.session,
+            button,
+            state,
+            NotifyPointerButtonOptions::default(),
+        ))
+        .await
+    }
+
+    async fn pointer_axis_discrete(&self, axis: Axis, steps: i32) -> Result<(), String> {
+        notify(self.remote_desktop.notify_pointer_axis_discrete(
+            &self.session,
+            axis,
+            steps,
+            NotifyPointerAxisDiscreteOptions::default(),
+        ))
+        .await
+    }
+}
+
+async fn notify<T>(future: impl Future<Output = Result<T, ashpd::Error>>) -> Result<T, String> {
+    match tokio::time::timeout(NOTIFY_TIMEOUT, future).await {
+        Ok(Ok(value)) => Ok(value),
+        Ok(Err(error)) => Err(portal(error)),
+        Err(_) => Err("the desktop portal did not answer the input request in time".to_owned()),
+    }
+}
+
+enum EventFailure {
+    /// The event itself is outside what this backend injects.
+    Refused(String),
+    /// The portal refused or failed the call; the session may be gone.
+    Portal(String),
+}
+
+async fn send_event(session: &InputSession, event: ControlEvent) -> Result<(), EventFailure> {
+    match event {
+        ControlEvent::Pointer { x, y } => {
+            let (x, y) = map_pointer(x, y, session.size).map_err(EventFailure::Refused)?;
+            session
+                .pointer_motion_absolute(x, y)
+                .await
+                .map_err(EventFailure::Portal)
+        }
+        ControlEvent::Button { button, pressed } => {
+            let button = evdev_button(button).map_err(EventFailure::Refused)?;
+            session
+                .pointer_button(button, pressed)
+                .await
+                .map_err(EventFailure::Portal)
+        }
+        ControlEvent::Wheel { delta, dx } => {
+            for (axis, steps) in wheel_axes(delta, dx) {
+                session
+                    .pointer_axis_discrete(axis, steps)
+                    .await
+                    .map_err(EventFailure::Portal)?;
+            }
+            Ok(())
+        }
+        ControlEvent::Key { keysym, pressed } => {
+            let keysym = portal_keysym(keysym).map_err(EventFailure::Refused)?;
+            session
+                .keysym(keysym, pressed)
+                .await
+                .map_err(EventFailure::Portal)
+        }
+        ControlEvent::Text { text } => {
+            // Resolve every character before typing any of them, so text the
+            // portal cannot name types nothing.
+            let keysyms = text
+                .chars()
+                .map(|character| portal_keysym(text_keysym_of(character)))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(EventFailure::Refused)?;
+            for keysym in keysyms {
+                let press = session.keysym(keysym, true).await;
+                // A failed press still gets a release attempt: a press whose
+                // reply was lost must not leave the character held down.
+                let release = session.keysym(keysym, false).await;
+                if let Err(reason) = press.and(release) {
+                    return Err(EventFailure::Portal(reason));
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Checks the portal interfaces the Wayland backend needs.
+async fn probe_portals() -> Result<PortalStatus, String> {
+    let screenshot = ScreenshotProxy::new().await;
+    let remote_desktop = RemoteDesktop::new().await;
+    let screencast = Screencast::new().await;
+    let screenshot_ok = matches!(&screenshot, Ok(proxy) if proxy.version() >= 1);
+    let control_ok =
+        matches!((&remote_desktop, &screencast), (Ok(remote), Ok(_)) if remote.version() >= 2);
+    if !screenshot_ok && !control_ok {
+        let error = match (screenshot, remote_desktop, screencast) {
+            (Err(error), ..) => error,
+            (_, Err(error), _) => error,
+            (_, _, Err(error)) => error,
+            _ => {
+                return Err(
+                    "the desktop portal lacks a Screenshot interface and a keyboard-capable RemoteDesktop interface"
+                        .to_owned(),
+                );
+            }
+        };
+        return Err(format!("the desktop portal is unavailable: {error}"));
+    }
+    Ok(PortalStatus {
+        screenshot: screenshot_ok,
+        control: control_ok,
+    })
+}
+
+/// Returns the local path named by a portal screenshot `file://` URI.
+///
+/// Only a local file is accepted; a remote authority, a query, a fragment, or
+/// a malformed escape is refused instead of guessed at.
+fn file_path(uri: &str) -> Result<PathBuf, String> {
+    let rest = uri
+        .strip_prefix("file://")
+        .ok_or_else(|| "the desktop portal returned a non-file screenshot URI".to_owned())?;
+    let (authority, raw_path) = rest
+        .split_once('/')
+        .map(|(authority, path)| (authority, format!("/{path}")))
+        .ok_or_else(|| "the desktop portal returned a screenshot URI without a path".to_owned())?;
+    if !(authority.is_empty() || authority.eq_ignore_ascii_case("localhost")) {
+        return Err("the desktop portal returned a screenshot URI on another host".to_owned());
+    }
+    if raw_path.contains('?') || raw_path.contains('#') {
+        return Err(
+            "the desktop portal returned a screenshot URI with a query or fragment".to_owned(),
+        );
+    }
+    let path = percent_decode(&raw_path)?;
+    if path.contains('\0') {
+        return Err("the desktop portal returned a screenshot path with a nul byte".to_owned());
+    }
+    Ok(PathBuf::from(path))
+}
+
+fn percent_decode(raw: &str) -> Result<String, String> {
+    let bytes = raw.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            let high = bytes.get(index + 1).copied().and_then(hex_value);
+            let low = bytes.get(index + 2).copied().and_then(hex_value);
+            let (Some(high), Some(low)) = (high, low) else {
+                return Err(
+                    "the desktop portal returned a malformed percent escape in the screenshot URI"
+                        .to_owned(),
+                );
+            };
+            decoded.push(high << 4 | low);
+            index += 3;
+        } else {
+            decoded.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(decoded)
+        .map_err(|_| "the desktop portal returned a screenshot URI that is not UTF-8".to_owned())
+}
+
+fn hex_value(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn read_screenshot(path: &Path) -> Result<Vec<u8>, String> {
+    let metadata = std::fs::metadata(path).map_err(|error| {
+        format!("the desktop portal's screenshot file could not be read: {error}")
+    })?;
+    if !metadata.is_file() {
+        return Err("the desktop portal's screenshot is not a regular file".to_owned());
+    }
+    if metadata.len() == 0 || metadata.len() > MAX_SCREENSHOT_BYTES {
+        return Err(format!(
+            "the desktop portal's screenshot is {} bytes, outside the accepted range",
+            metadata.len()
+        ));
+    }
+    std::fs::read(path)
+        .map_err(|error| format!("the desktop portal's screenshot file could not be read: {error}"))
+}
+
+fn decode_screenshot(bytes: &[u8]) -> Result<Picture, String> {
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|error| {
+            format!("the desktop portal's screenshot format could not be read: {error}")
+        })?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_IMAGE_EDGE);
+    limits.max_image_height = Some(MAX_IMAGE_EDGE);
+    limits.max_alloc = Some(MAX_IMAGE_ALLOC);
+    reader.limits(limits);
+    let decoded = reader.decode().map_err(|error| {
+        format!("the desktop portal's screenshot could not be decoded: {error}")
+    })?;
+    let (width, height) = (decoded.width(), decoded.height());
+    let rgb = decoded.to_rgb8();
+    crate::picture::encode_picture(rgb.as_raw(), width, height)
+        .map_err(|error| format!("the desktop portal's screenshot could not be encoded: {error}"))
+}
+
+/// Maps one point in the viewer's bounded frame to the logical coordinates of
+/// the portal's screen-cast stream.
+///
+/// The viewer's frame is the captured screenshot fitted by
+/// [`crate::picture::fit`]; [`super::frame_point`] applies the same fit to the
+/// stream's logical size and maps the point into it. Portal absolute pointer
+/// motion is relative to that stream.
+fn map_pointer(x: u16, y: u16, stream: (u32, u32)) -> Result<(f64, f64), String> {
+    let (x, y) = super::frame_point(x, y, stream.0, stream.1)?;
+    Ok((f64::from(x), f64::from(y)))
+}
+
+/// The portal's keyboard symbol for one keysym, as its signed argument.
+fn portal_keysym(keysym: u32) -> Result<i32, String> {
+    if keysym == 0 {
+        return Err("the key names no keysym".to_owned());
+    }
+    i32::try_from(keysym).map_err(|_| "the keysym is outside the portal's range".to_owned())
+}
+
+/// The Evdev button code for one viewer pointer button.
+fn evdev_button(button: u8) -> Result<i32, String> {
+    match button {
+        1 => Ok(0x110),
+        2 => Ok(0x112),
+        3 => Ok(0x111),
+        _ => Err(
+            "only pointer buttons 1 through 3 are supported; use Wheel for scrolling".to_owned(),
+        ),
+    }
+}
+
+/// The portal's discrete wheel calls for one viewer wheel event.
+///
+/// The viewer's delta is negative up and positive down, matching the portal's
+/// vertical steps (negative is up); horizontal steps are negative left and
+/// positive right, matching the viewer's `dx`. Each axis is capped at ten
+/// steps and an unused axis is not sent, because some backends reject zero
+/// steps.
+fn wheel_axes(delta: i32, dx: i32) -> Vec<(Axis, i32)> {
+    let mut axes = Vec::with_capacity(2);
+    if delta != 0 {
+        axes.push((Axis::Vertical, delta.clamp(-10, 10)));
+    }
+    if dx != 0 {
+        axes.push((Axis::Horizontal, dx.clamp(-10, 10)));
+    }
+    axes
+}
+
+fn portal(error: ashpd::Error) -> String {
+    format!("the desktop portal request failed: {error}")
+}
+
+/// The error prefix that keeps a Local control route alive for one refused
+/// event instead of ending control.
+fn unsupported(error: impl std::fmt::Display) -> String {
+    format!("unsupported: {error}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wayland_is_chosen_from_the_session_or_an_explicit_backend() {
+        assert!(selected(Some("wayland-0"), None, None));
+        assert!(selected(None, Some("wayland"), None));
+        assert!(selected(Some(""), Some("wayland"), None));
+        assert!(!selected(None, Some("x11"), None));
+        assert!(!selected(Some(""), None, None));
+        assert!(!selected(None, None, None));
+        assert!(!selected(Some("wayland-0"), None, Some("x11")));
+        assert!(selected(None, Some("x11"), Some("wayland")));
+        assert!(selected(Some("wayland-0"), None, Some(" Wayland ")));
+        assert!(selected(Some("wayland-0"), None, Some("something-else")));
+    }
+
+    #[test]
+    fn a_fitted_frame_point_maps_into_the_streams_logical_size() {
+        assert_eq!(map_pointer(640, 360, (2560, 1440)), Ok((1280.0, 720.0)));
+        assert_eq!(map_pointer(1279, 719, (1920, 1080)), Ok((1919.0, 1079.0)));
+        assert!(map_pointer(1280, 720, (2560, 1440)).is_err());
+        assert!(map_pointer(640, 721, (2560, 1440)).is_err());
+    }
+
+    #[test]
+    fn submitted_text_names_return_tab_and_unicode_keysyms() {
+        let keysyms: Vec<i32> = "a\n\t世"
+            .chars()
+            .map(|character| portal_keysym(text_keysym_of(character)).unwrap())
+            .collect();
+        assert_eq!(keysyms, vec![0x61, 0xff0d, 0xff09, 0x0100_4e16]);
+    }
+
+    #[test]
+    fn pointer_buttons_map_to_evdev_codes_and_others_are_refused() {
+        assert_eq!(evdev_button(1), Ok(0x110));
+        assert_eq!(evdev_button(2), Ok(0x112));
+        assert_eq!(evdev_button(3), Ok(0x111));
+        assert!(evdev_button(0).is_err());
+        assert!(evdev_button(4).is_err());
+    }
+
+    #[test]
+    fn wheel_axes_keep_direction_cap_steps_and_skip_zero_axes() {
+        assert_eq!(
+            wheel_axes(-12, 3),
+            vec![(Axis::Vertical, -10), (Axis::Horizontal, 3)]
+        );
+        assert_eq!(
+            wheel_axes(2, -15),
+            vec![(Axis::Vertical, 2), (Axis::Horizontal, -10)]
+        );
+        assert_eq!(wheel_axes(0, -2), vec![(Axis::Horizontal, -2)]);
+        assert!(wheel_axes(0, 0).is_empty());
+    }
+
+    #[test]
+    fn only_local_file_uris_are_accepted_for_screenshots() {
+        assert_eq!(
+            file_path("file:///tmp/Screenshot%20from%202026-01-01.png").unwrap(),
+            PathBuf::from("/tmp/Screenshot from 2026-01-01.png")
+        );
+        assert_eq!(
+            file_path("file://localhost/tmp/a%2Eb.png").unwrap(),
+            PathBuf::from("/tmp/a.b.png")
+        );
+        assert_eq!(
+            file_path("file:///tmp/%E4%B8%96.png").unwrap(),
+            PathBuf::from("/tmp/世.png")
+        );
+        assert!(file_path("https://example.com/a.png").is_err());
+        assert!(file_path("file://remote/tmp/a.png").is_err());
+        assert!(file_path("file:///tmp/a.png?size=1").is_err());
+        assert!(file_path("file:///tmp/a.png#fragment").is_err());
+        assert!(file_path("file:///tmp/bad%2.png").is_err());
+        assert!(file_path("file:///tmp/%FF.png").is_err());
+        assert!(file_path("file:///tmp/a%00.png").is_err());
+        assert!(file_path("file://").is_err());
+    }
+
+    #[test]
+    fn a_portal_screenshot_becomes_a_bounded_picture_with_display_dimensions() {
+        use image::ImageEncoder as _;
+
+        let mut png = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut png)
+            .write_image(
+                &[255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255],
+                2,
+                2,
+                image::ExtendedColorType::Rgb8,
+            )
+            .unwrap();
+        let picture = decode_screenshot(&png).unwrap();
+        assert_eq!((picture.width, picture.height), (2, 2));
+        assert_eq!((picture.display_width, picture.display_height), (2, 2));
+        assert_eq!(picture.media_type, crate::picture::MEDIA_TYPE);
+        assert!(decode_screenshot(b"not an image").is_err());
+    }
+
+    #[test]
+    fn unsupported_events_are_refused_without_touching_a_portal() {
+        let button = inject(ControlEvent::Button {
+            button: 9,
+            pressed: true,
+        })
+        .unwrap_err();
+        assert!(button.starts_with("unsupported:"));
+        assert!(button.contains("buttons 1 through 3"));
+        let key = inject(ControlEvent::Key {
+            keysym: 0,
+            pressed: true,
+        })
+        .unwrap_err();
+        assert!(key.starts_with("unsupported:"));
+    }
+
+    #[test]
+    fn a_missing_portal_is_reported_without_panicking() {
+        const HELPER: &str = "NEHA_TEST_WAYLAND_MISSING_PORTAL";
+        if std::env::var_os(HELPER).is_none() {
+            // A child process points the session bus at a socket that does not
+            // exist, so this test cannot accidentally reach the developer's
+            // own portal.
+            let output = std::process::Command::new(
+                std::env::current_exe().expect("the test binary is available"),
+            )
+            .args([
+                "--exact",
+                "screen_backend::wayland::tests::a_missing_portal_is_reported_without_panicking",
+                "--nocapture",
+            ])
+            .env(HELPER, "1")
+            .env(
+                "DBUS_SESSION_BUS_ADDRESS",
+                "unix:path=/nonexistent/neha-wayland-portal-test-bus",
+            )
+            .env_remove("WAYLAND_DISPLAY")
+            .env_remove("XDG_RUNTIME_DIR")
+            .output()
+            .expect("the helper child runs");
+            assert!(
+                output.status.success(),
+                "the helper failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(
+                String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                "the helper did not run its check: {}",
+                String::from_utf8_lossy(&output.stdout)
+            );
+        } else {
+            let probe = probe().unwrap_err();
+            assert!(probe.contains("desktop portal"), "{probe}");
+            let capture = capture().unwrap_err();
+            assert!(capture.contains("desktop portal"), "{capture}");
+        }
+    }
+}

@@ -103,6 +103,7 @@ fn worker_startup_leaves_legacy_workspace_files_to_the_supervisor() {
             name: "Worker".to_owned(),
             sharing: neha::record::ComputerSharing::Exclusive,
             space: false,
+            screen_geometry: None,
             paired: None,
             screen: false,
             supports_local_viewing: false,
@@ -764,6 +765,7 @@ async fn an_exclusive_computer_can_be_made_shared() {
         CommandCall::ComputerUpdate(ComputerUpdate {
             computer,
             sharing: ComputerSharing::Shared,
+            screen_geometry: None,
         }),
     )
     .await;
@@ -777,6 +779,7 @@ async fn an_exclusive_computer_can_be_made_shared() {
         CommandCall::ComputerUpdate(ComputerUpdate {
             computer,
             sharing: ComputerSharing::Exclusive,
+            screen_geometry: None,
         }),
     )
     .await;
@@ -795,6 +798,7 @@ async fn an_exclusive_computer_can_be_made_shared() {
         CommandCall::ComputerUpdate(ComputerUpdate {
             computer: space_computer,
             sharing: ComputerSharing::Exclusive,
+            screen_geometry: None,
         }),
     )
     .await;

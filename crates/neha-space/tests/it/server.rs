@@ -44,6 +44,7 @@ mod s7;
 mod screen_control;
 mod screen_input;
 mod screen_local;
+mod screen_resolution;
 mod screen_tools;
 mod screen_viewing;
 mod skills;
@@ -4313,6 +4314,17 @@ async fn connect_worker_with_screen(
     computer: Id,
     supports_screen: Option<bool>,
 ) -> Socket {
+    connect_worker_version(running, tokens, computer, supports_screen, CHANNEL_VERSION).await
+}
+
+/// Connects a Hosted Computer's worker channel speaking `version`.
+async fn connect_worker_version(
+    running: &Running,
+    tokens: &WorkerTokens,
+    computer: Id,
+    supports_screen: Option<bool>,
+    version: u32,
+) -> Socket {
     // A strictly lazy Space asks its Supervisor for a Worker only for demand.
     // This fixture stands in for the demand a screen or Run would create, then
     // releases it once the channel is up: the test observes the same Worker
@@ -4339,7 +4351,7 @@ async fn connect_worker_with_screen(
     send_device(
         &mut socket,
         DeviceFrame::Hello {
-            version: CHANNEL_VERSION,
+            version,
             computer: computer.to_string(),
             workspace: format!("workspaces/{computer}"),
             sandbox: true,

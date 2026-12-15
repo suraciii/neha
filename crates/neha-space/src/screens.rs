@@ -42,6 +42,38 @@ type ReleasePause = (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
 #[cfg(any(test, feature = "test-support"))]
 static ACCOUNT_RELEASE_PAUSES: Mutex<Option<HashMap<Id, ReleasePause>>> = Mutex::new(None);
 
+/// Picture-write latencies a test substitutes for one Bot's viewer writes.
+#[cfg(any(test, feature = "test-support"))]
+static FLOW_LATENCY_SCRIPTS: Mutex<Option<HashMap<Id, std::collections::VecDeque<Duration>>>> =
+    Mutex::new(None);
+
+/// Scripts how long a test's next picture writes to one Bot's viewer take.
+///
+/// The viewer loop asks for the next scripted duration after each picture
+/// write, so the flow policy can be exercised without a slow socket or a real
+/// wait. Once the script runs out, writes are measured as usual.
+#[cfg(any(test, feature = "test-support"))]
+pub fn script_viewer_lag_for_test(bot: Id, latencies: impl IntoIterator<Item = Duration>) {
+    if let Ok(mut scripts) = FLOW_LATENCY_SCRIPTS.lock() {
+        scripts
+            .get_or_insert_with(HashMap::new)
+            .insert(bot, latencies.into_iter().collect());
+    }
+}
+
+/// Returns the next scripted picture-write latency for one Bot, if any.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn take_flow_latency_for_test(bot: Id) -> Option<Duration> {
+    let mut scripts = FLOW_LATENCY_SCRIPTS.lock().ok()?;
+    let queue = scripts.as_mut()?.get_mut(&bot)?;
+    let next = queue.pop_front();
+    let empty = queue.is_empty();
+    if empty {
+        scripts.as_mut()?.remove(&bot);
+    }
+    next
+}
+
 /// The shortest interval between two pointer moves the Space forwards.
 ///
 /// A desktop does not need pointer motion faster than a screen can show it;
@@ -99,6 +131,10 @@ pub const SCREEN_QUEUE: usize = 32;
 /// claim with `{"error":"..."}`. It also states the Computer's input
 /// capabilities once per watch as
 /// `{"type":"capabilities","text":...,"wheel_x":...,"vault_fill":...,...}`.
+/// When the viewer's picture writes fall behind, it also sends an additive
+/// flow frame (`{"type":"flow","action":"lower_quality","quality":N}`) or
+/// asks it to reconnect (`{"type":"flow","action":"reconnect","code":"lagging"}`)
+/// before ending a hard-lagged watch; an older page ignores the frame.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ViewerFrame {
@@ -142,6 +178,169 @@ pub enum ViewerAction {
 #[must_use]
 pub fn control_state(controlled: bool) -> String {
     serde_json::json!({ "type": "control", "controlled": controlled }).to_string()
+}
+
+/// How long one picture chunk may take to write to a viewer before the Space
+/// treats that write as lagging.
+///
+/// The Space relays opaque RFB bytes (the Computer reads its VNC socket in
+/// 64 KiB pieces), so it cannot drop or merge them without corrupting the
+/// stream. How long the viewer's socket takes to accept each chunk is the
+/// Space's lag signal: a write at or above this means the viewer is not
+/// draining its connection as fast as the Desktop produces frames.
+pub const FLOW_SOFT_WRITE_LATENCY: Duration = Duration::from_millis(250);
+
+/// How many picture writes in a row must take at least
+/// [`FLOW_SOFT_WRITE_LATENCY`] before the Space asks the viewer for a lower
+/// quality.
+///
+/// A run of slow writes avoids reacting to one scheduling or network spike;
+/// a timely write resets the run.
+pub const FLOW_SOFT_WRITE_COUNT: u32 = 3;
+
+/// How long one picture write may take before the Space asks the viewer to
+/// reconnect at a lower quality and ends the watch.
+///
+/// It is half of the 10-second write limit that ends a watch whose viewer
+/// stopped reading, so a write that crosses it still leaves room to tell the
+/// viewer why the picture is ending before the write limit would drop it.
+pub const FLOW_HARD_WRITE_LATENCY: Duration = Duration::from_secs(5);
+
+/// The JPEG quality a viewer starts with, following noVNC's default.
+pub const FLOW_QUALITY_START: u8 = 6;
+
+/// How far each sustained lag step lowers the requested JPEG quality.
+pub const FLOW_QUALITY_STEP: u8 = 2;
+
+/// The lowest JPEG quality the Space asks for: a picture still worth reading.
+pub const FLOW_QUALITY_FLOOR: u8 = 2;
+
+/// The write latencies that separate a timely picture, a lagging one, and one
+/// that should end the watch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FlowThresholds {
+    /// One write at or above this is slow.
+    pub soft_write: Duration,
+    /// This many slow writes in a row ask for a lower quality.
+    pub soft_writes: u32,
+    /// One write at or above this asks the viewer to reconnect.
+    pub hard_write: Duration,
+}
+
+impl Default for FlowThresholds {
+    fn default() -> Self {
+        Self {
+            soft_write: FLOW_SOFT_WRITE_LATENCY,
+            soft_writes: FLOW_SOFT_WRITE_COUNT,
+            hard_write: FLOW_HARD_WRITE_LATENCY,
+        }
+    }
+}
+
+/// What the Space asks of one viewer's picture flow after a picture write.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FlowAction {
+    /// The write was timely or its slowness is not yet sustained: send nothing.
+    None,
+    /// Ask the viewer to lower its picture quality to this noVNC level.
+    LowerQuality {
+        /// The JPEG quality level to apply, in noVNC's 0-9 range.
+        quality: u8,
+    },
+    /// Ask the viewer to reconnect with lower quality; the watch then ends.
+    Reconnect,
+}
+
+/// One viewer's lag policy: turns how long each picture write took into at
+/// most one flow ask.
+///
+/// The Space cannot see inside the RFB stream, so the policy only uses the
+/// duration of each relayed write. Keeping the decision here lets the
+/// thresholds and the stepped-down quality be checked without a slow socket.
+pub struct FlowPolicy {
+    thresholds: FlowThresholds,
+    slow_writes: u32,
+    quality: u8,
+}
+
+impl FlowPolicy {
+    /// Starts a policy with the Space's own thresholds and default quality.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::with_thresholds(FlowThresholds::default())
+    }
+
+    /// Starts a policy with caller-chosen thresholds.
+    #[must_use]
+    pub fn with_thresholds(thresholds: FlowThresholds) -> Self {
+        Self {
+            thresholds,
+            slow_writes: 0,
+            quality: FLOW_QUALITY_START,
+        }
+    }
+
+    /// Observes how long one picture write took and returns what to ask.
+    ///
+    /// A hard write asks for a reconnect at once. Otherwise a sustained run
+    /// of soft writes steps the JPEG quality down to its floor, and a timely
+    /// write resets the run. At the floor further slow writes keep the watch
+    /// alive and ask for nothing more.
+    pub fn observe_write(&mut self, took: Duration) -> FlowAction {
+        if took >= self.thresholds.hard_write {
+            self.slow_writes = 0;
+            return FlowAction::Reconnect;
+        }
+        if took < self.thresholds.soft_write {
+            self.slow_writes = 0;
+            return FlowAction::None;
+        }
+        self.slow_writes = self.slow_writes.saturating_add(1);
+        if self.slow_writes < self.thresholds.soft_writes.max(1) {
+            return FlowAction::None;
+        }
+        self.slow_writes = 0;
+        let next = self
+            .quality
+            .saturating_sub(FLOW_QUALITY_STEP)
+            .max(FLOW_QUALITY_FLOOR);
+        if next >= self.quality {
+            return FlowAction::None;
+        }
+        self.quality = next;
+        FlowAction::LowerQuality { quality: next }
+    }
+}
+
+impl Default for FlowPolicy {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Returns the additive flow frame that asks a viewer for a lower quality.
+///
+/// A viewer that predates the frame ignores it like any other unknown text
+/// frame; the watch keeps running either way.
+#[must_use]
+pub fn flow_lower_quality(quality: u8) -> String {
+    serde_json::json!({
+        "type": "flow",
+        "action": "lower_quality",
+        "quality": quality,
+    })
+    .to_string()
+}
+
+/// Returns the additive flow frame that asks a viewer to reconnect.
+#[must_use]
+pub fn flow_reconnect(code: &str) -> String {
+    serde_json::json!({
+        "type": "flow",
+        "action": "reconnect",
+        "code": code,
+    })
+    .to_string()
 }
 
 /// One viewer's screen session.
@@ -869,7 +1068,12 @@ mod tests {
 
     use neha::id::Id;
 
-    use super::{PointerThrottle, SCREEN_QUEUE, ScreenEvent, Screens, ViewerFrame};
+    use super::{
+        FLOW_HARD_WRITE_LATENCY, FLOW_QUALITY_FLOOR, FLOW_QUALITY_START, FLOW_QUALITY_STEP,
+        FLOW_SOFT_WRITE_COUNT, FLOW_SOFT_WRITE_LATENCY, FlowAction, FlowPolicy, FlowThresholds,
+        PointerThrottle, SCREEN_QUEUE, ScreenEvent, Screens, ViewerFrame, flow_lower_quality,
+        flow_reconnect,
+    };
 
     fn screens() -> Screens {
         Screens::default()
@@ -1047,6 +1251,137 @@ mod tests {
         assert_eq!(throttle.wait(start), None);
         assert_eq!(throttle.take_due(start + Duration::from_millis(100)), None);
         assert_eq!(throttle.offer(5, 5, start), Some((5, 5)));
+    }
+
+    #[test]
+    fn a_sustained_slow_picture_lowers_quality_and_a_timely_write_resets_the_run() {
+        let mut policy = FlowPolicy::new();
+        let slow = FLOW_SOFT_WRITE_LATENCY;
+        let timely = FLOW_SOFT_WRITE_LATENCY - Duration::from_millis(1);
+
+        // Fewer slow writes than the streak need ask for nothing.
+        for _ in 0..FLOW_SOFT_WRITE_COUNT - 1 {
+            assert_eq!(policy.observe_write(slow), FlowAction::None);
+        }
+        // One timely write clears the streak.
+        assert_eq!(policy.observe_write(timely), FlowAction::None);
+        for _ in 0..FLOW_SOFT_WRITE_COUNT - 1 {
+            assert_eq!(policy.observe_write(slow), FlowAction::None);
+        }
+        // The slow write that completes the sustained run steps the quality
+        // down by one step from noVNC's default.
+        assert_eq!(
+            policy.observe_write(slow),
+            FlowAction::LowerQuality {
+                quality: FLOW_QUALITY_START - FLOW_QUALITY_STEP,
+            }
+        );
+    }
+
+    #[test]
+    fn fast_picture_writes_never_ask_for_anything() {
+        let mut policy = FlowPolicy::new();
+        for _ in 0..64 {
+            assert_eq!(
+                policy.observe_write(FLOW_SOFT_WRITE_LATENCY - Duration::from_millis(1)),
+                FlowAction::None
+            );
+        }
+    }
+
+    #[test]
+    fn quality_steps_are_bounded_at_the_floor_and_keep_the_watch() {
+        let mut policy = FlowPolicy::new();
+        let slow = FLOW_SOFT_WRITE_LATENCY;
+        let mut expected = FLOW_QUALITY_START;
+        loop {
+            for _ in 0..FLOW_SOFT_WRITE_COUNT - 1 {
+                assert_eq!(policy.observe_write(slow), FlowAction::None);
+            }
+            let action = policy.observe_write(slow);
+            let next = (expected - FLOW_QUALITY_STEP).max(FLOW_QUALITY_FLOOR);
+            if next < expected {
+                assert_eq!(
+                    action,
+                    FlowAction::LowerQuality { quality: next },
+                    "each sustained run steps quality down once"
+                );
+                expected = next;
+            } else {
+                assert_eq!(
+                    action,
+                    FlowAction::None,
+                    "at the floor the watch stays alive and asks for no more"
+                );
+                break;
+            }
+        }
+        assert_eq!(expected, FLOW_QUALITY_FLOOR);
+    }
+
+    #[test]
+    fn a_hard_picture_write_asks_for_reconnect() {
+        let mut policy = FlowPolicy::new();
+        assert_eq!(
+            policy.observe_write(FLOW_HARD_WRITE_LATENCY),
+            FlowAction::Reconnect
+        );
+        // A hard write after a soft streak asks for the reconnect at once,
+        // without first asking for a lower quality.
+        let mut policy = FlowPolicy::new();
+        assert_eq!(
+            policy.observe_write(FLOW_SOFT_WRITE_LATENCY),
+            FlowAction::None
+        );
+        assert_eq!(
+            policy.observe_write(FLOW_HARD_WRITE_LATENCY + Duration::from_secs(1)),
+            FlowAction::Reconnect
+        );
+    }
+
+    #[test]
+    fn flow_thresholds_are_configurable() {
+        let mut policy = FlowPolicy::with_thresholds(FlowThresholds {
+            soft_write: Duration::from_millis(10),
+            soft_writes: 2,
+            hard_write: Duration::from_millis(50),
+        });
+        assert_eq!(
+            policy.observe_write(Duration::from_millis(9)),
+            FlowAction::None
+        );
+        assert_eq!(
+            policy.observe_write(Duration::from_millis(10)),
+            FlowAction::None
+        );
+        assert_eq!(
+            policy.observe_write(Duration::from_millis(10)),
+            FlowAction::LowerQuality { quality: 4 }
+        );
+        assert_eq!(
+            policy.observe_write(Duration::from_millis(50)),
+            FlowAction::Reconnect
+        );
+    }
+
+    #[test]
+    fn flow_frames_name_the_ask_without_touching_the_watch() {
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&flow_lower_quality(4)).unwrap(),
+            serde_json::json!({
+                "type": "flow",
+                "action": "lower_quality",
+                "quality": 4,
+            })
+        );
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&flow_reconnect("lagging")).unwrap(),
+            serde_json::json!({
+                "type": "flow",
+                "action": "reconnect",
+                "code": "lagging",
+            })
+        );
     }
 
     #[test]

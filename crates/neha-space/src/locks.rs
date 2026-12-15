@@ -10,8 +10,8 @@
 //!
 //! - `roles -> management -> library -> provider_writes -> approvals`
 //! - `approvals -> board_attachments -> groups -> signin_start`
-//! - `groups -> admit -> provider_commit -> revocations -> gate ->
-//!   computer_assignments`
+//! - `groups -> admit -> provider_commit -> revocations -> screen_geometry ->
+//!   gate -> computer_assignments`
 //!
 //! so the deep command chains (`approvals -> groups -> admit -> gate ->
 //! computer_assignments`, `provider_writes -> approvals -> provider_commit`,
@@ -20,6 +20,14 @@
 //! across its whole disposal, which is why `roles` is first; a Bot's own data
 //! locks (`pairings`, `signins`) and locks outside the command plane (`screens`,
 //! uploads, standing decisions) keep their own order and are not ranked here.
+//!
+//! A Hosted screen-size change takes `screen_geometry` before
+//! `computer_assignments` and holds it through the acknowledgement, record, and
+//! generation notice. A Run's screen action takes the same per-Computer gate
+//! around its final generation check and Worker dispatch, and may take the
+//! Bot's gate inside it for a Vault audit. The screen control guard
+//! (`screens.lock_control`) is outside this table but is always taken after
+//! the geometry gate, never before it.
 //!
 //! Under `debug_assertions` every acquisition records its key in the root
 //! stack of its task and panics when the key is not strictly above the highest
@@ -75,6 +83,12 @@ pub(crate) enum Rank {
     ProviderCommit,
     /// Computer channel registration against a revocation.
     Revocations,
+    /// A Hosted Computer's screen-size change against every screen action it
+    /// would fence. It sits above `revocations` and below `gate`: a size
+    /// change takes it before `computer_assignments`, while a screen action
+    /// may take its Bot's gate (through a Vault audit or record append) while
+    /// holding it.
+    ScreenGeometry,
     /// A change to a Run's life and the events that record it.
     Gate,
     /// Computer creation and Bot assignment.
@@ -130,6 +144,7 @@ pub(crate) struct Locks {
     groups: GroupLocks,
     signin_start: tokio::sync::Mutex<()>,
     provider_commit: tokio::sync::Mutex<()>,
+    screen_geometry: ScreenGeometryLocks,
     computer_assignments: tokio::sync::Mutex<()>,
 }
 
@@ -179,6 +194,26 @@ impl Locks {
         LockGuard::single(&self.provider_commit, Rank::ProviderCommit).await
     }
 
+    /// Serializes one Hosted Computer's screen-size change with every screen
+    /// action dispatched to it.
+    ///
+    /// A size change holds this from before it sends the size request through
+    /// the record and generation notice; a screen action holds it across its
+    /// final generation check and its dispatch to the Computer. The lock is
+    /// per Computer, so another Computer's actions and changes are not held up.
+    pub(crate) async fn screen_geometry(&self, computer: Id) -> OwnedLockGuard<()> {
+        self.screen_geometry.lock(computer).await
+    }
+
+    /// Returns how many Computers have a screen-geometry gate entry.
+    ///
+    /// A test asserts that an unauthorized or no-change update never creates
+    /// one, so a request for an arbitrary Id cannot grow the table.
+    #[cfg(test)]
+    pub(crate) fn screen_geometry_tracked_for_test(&self) -> usize {
+        self.screen_geometry.tracked()
+    }
+
     /// Serializes Computer creation and Bot assignment.
     pub(crate) async fn computer_assignments(&self) -> LockGuard<'_> {
         LockGuard::single(&self.computer_assignments, Rank::ComputerAssignments).await
@@ -200,6 +235,31 @@ impl Locks {
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) async fn hold_approvals_for_test<'a>(&'a self) -> tokio::sync::MutexGuard<'a, ()> {
         self.approvals.lock().await
+    }
+}
+
+/// Per-Computer gates for Hosted screen-size changes.
+#[derive(Debug, Default)]
+pub(crate) struct ScreenGeometryLocks {
+    locks: Mutex<HashMap<Id, Arc<tokio::sync::Mutex<()>>>>,
+}
+
+impl ScreenGeometryLocks {
+    #[cfg(test)]
+    fn tracked(&self) -> usize {
+        self.locks.lock().expect("screen geometry locks").len()
+    }
+
+    async fn lock(&self, computer: Id) -> OwnedLockGuard<()> {
+        let lock = {
+            let mut locks = self.locks.lock().expect("screen geometry locks");
+            Arc::clone(
+                locks
+                    .entry(computer)
+                    .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+            )
+        };
+        OwnedLockGuard::acquire(LockKey::keyed(Rank::ScreenGeometry, computer), lock).await
     }
 }
 

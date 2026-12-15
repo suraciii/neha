@@ -1958,6 +1958,7 @@ fn screen_tools_need_a_worker_and_a_model_that_reads_images() {
         name: "Computer".to_owned(),
         sharing: neha::record::ComputerSharing::Shared,
         space: true,
+        screen_geometry: None,
         paired: None,
         screen: false,
         supports_local_viewing: false,

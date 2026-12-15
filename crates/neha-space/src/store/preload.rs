@@ -1215,14 +1215,16 @@ mod tests {
     /// standalone Board deletion projection cleanup, Vault secure-form DTO
     /// fields (`ephemeral_only` and `one_time_code`), the discovery description
     /// on a Bot, Board, or Group, a Local Computer's owner-chosen execution
-    /// policy, the Space's chosen review Model, and the host key fingerprint
-    /// an SSH Computer create card pins.
+    /// policy, the Space's chosen review Model, the host key fingerprint an
+    /// SSH Computer create card pins, and a Hosted Computer's screen size.
     /// Older writers cannot certify them, so their snapshots are untrusted and
     /// rebuild instead of hydrating stale or incompatible rows.
     #[test]
     fn the_writer_manifest_covers_board_dto_and_delete_cleanup() {
-        assert_eq!(HOT_STATE_MANIFEST_VERSION, "28");
-        for older in ["18", "19", "20", "21", "22", "23", "24", "25", "26", "27"] {
+        assert_eq!(HOT_STATE_MANIFEST_VERSION, "29");
+        for older in [
+            "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28",
+        ] {
             assert!(
                 projection_snapshot(Some("1"), Some(older)).is_err(),
                 "an older writer's snapshot is untrusted"

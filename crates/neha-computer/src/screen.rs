@@ -21,6 +21,7 @@ use std::sync::Mutex;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use neha::record::ScreenGeometry;
 use tokio::process::{Child, Command};
 
 /// How long a desktop gets to answer on its VNC socket by default.
@@ -108,7 +109,10 @@ impl DesktopSettings {
             server: value("NEHA_SCREEN_SERVER", default.server),
             window_manager: value("NEHA_SCREEN_WINDOW_MANAGER", default.window_manager),
             browser: value("NEHA_SCREEN_BROWSER", default.browser),
-            geometry: value("NEHA_SCREEN_GEOMETRY", default.geometry),
+            // The screen size is the Space's Computer setting, not a machine
+            // environment override: an unset record reads as the standard
+            // tier, so a daemon starts there and the Space restates HD.
+            geometry: default.geometry,
             frame_rate: std::env::var("NEHA_SCREEN_FRAME_RATE")
                 .ok()
                 .and_then(|value| value.parse().ok())
@@ -169,6 +173,15 @@ pub enum ScreenError {
     /// A Bot name that is not one path component.
     #[error("the Bot {0:?} cannot have a screen")]
     Bot(String),
+    /// The desktop's X server refused its new size.
+    #[error("the screen could not be resized: {0}")]
+    Resize(String),
+    /// The desktop's X server refused its new size and a desktop that had
+    /// already moved could not be restored to its previous size.
+    #[error(
+        "the screen could not be resized: {0}; a desktop could not be restored to its previous size"
+    )]
+    ResizeUncertain(String),
 }
 
 /// Decides whether a starting desktop's VNC socket answers for it.
@@ -176,6 +189,9 @@ pub enum ScreenError {
 /// The real check is [`desktop_ready`]; a unit test injects its own answer so
 /// the desktop lifecycle needs no X server.
 type ReadyProbe = std::sync::Arc<dyn Fn(u32, &ScreenAddress) -> bool + Send + Sync>;
+
+/// Resizes one running display; a unit test replaces it to choose failures.
+type ResizeProbe = std::sync::Arc<dyn Fn(u16, u16, u16) -> Result<(), ScreenError> + Send + Sync>;
 
 /// One Bot's desktop.
 struct Desktop {
@@ -196,6 +212,12 @@ struct Desktop {
 pub struct Desktops {
     root: PathBuf,
     settings: DesktopSettings,
+    /// The size a desktop starts at, and the size a running desktop is resized
+    /// to when the Space changes the Computer's screen size.
+    ///
+    /// It starts from the configured geometry and moves only through the
+    /// allowlisted [`ScreenGeometry`] tiers.
+    geometry: Mutex<String>,
     inner: Mutex<HashMap<String, Desktop>>,
     /// Serializes starts: one Computer brings up one desktop at a time, so two
     /// viewers of the same Bot cannot each start one.
@@ -207,6 +229,8 @@ pub struct Desktops {
     ///
     /// `None` uses the real peer-credential check; a unit test replaces it.
     ready_override: Option<ReadyProbe>,
+    /// Resizes one display; `None` uses RandR on a Linux X server.
+    resize_override: Option<ResizeProbe>,
 }
 
 impl Desktops {
@@ -215,11 +239,13 @@ impl Desktops {
     pub fn new(root: impl Into<PathBuf>, settings: DesktopSettings) -> Self {
         Self {
             root: root.into(),
+            geometry: Mutex::new(settings.geometry.clone()),
             settings,
             inner: Mutex::new(HashMap::new()),
             starting: tokio::sync::Mutex::new(()),
             closed: std::sync::atomic::AtomicBool::new(false),
             ready_override: None,
+            resize_override: None,
         }
     }
 
@@ -239,6 +265,96 @@ impl Desktops {
         let mut manager = Self::new(root, settings);
         manager.ready_override = Some(ready);
         manager
+    }
+
+    /// Replaces the real RandR call with a test's resize behavior.
+    ///
+    /// A unit test uses this to make one display fail deterministically and
+    /// observe the rollback of the displays that had already moved.
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_resize_for_test(
+        mut self,
+        resize: impl Fn(u16, u16, u16) -> Result<(), ScreenError> + Send + Sync + 'static,
+    ) -> Self {
+        self.resize_override = Some(std::sync::Arc::new(resize));
+        self
+    }
+
+    /// Moves every Bot desktop on this Computer to the resolution tier the
+    /// Space named.
+    ///
+    /// The tier applies to the desktops running now and to every desktop a
+    /// later start creates. If a running X server refuses the resize, every
+    /// display that already moved is restored to the previous geometry and the
+    /// previous tier stays in force for later starts. When a display cannot be
+    /// restored, the returned error is [`ScreenError::ResizeUncertain`] so the
+    /// caller closes the channel and the reconnect restates the recorded size.
+    pub async fn set_geometry(&self, geometry: ScreenGeometry) -> Result<(), ScreenError> {
+        let (width, height) = geometry.pixels();
+        // Serialize with starts so a desktop cannot start at the old size while
+        // this change is in flight.
+        let _one_start = self.starting.lock().await;
+        let previous = self
+            .geometry
+            .lock()
+            .expect("the desktop geometry lock is not poisoned")
+            .clone();
+        let previous_pixels = desktop_geometry_pixels(&previous);
+        let mut displays: Vec<u16> = self
+            .inner
+            .lock()
+            .expect("the desktop table is not poisoned")
+            .values()
+            .map(|desktop| desktop.address.display)
+            .collect();
+        displays.sort_unstable();
+        let mut resized = Vec::new();
+        let mut failure = None;
+        for display in displays {
+            match self.resize_display(display, width, height) {
+                Ok(()) => resized.push(display),
+                Err(error) => {
+                    failure = Some(error);
+                    break;
+                }
+            }
+        }
+        if let Some(error) = failure {
+            let message = resize_message(error);
+            let restored = match (previous_pixels, resized.is_empty()) {
+                (_, true) => true,
+                (Some((old_width, old_height)), false) => {
+                    let mut restored = true;
+                    for display in resized {
+                        if self.resize_display(display, old_width, old_height).is_err() {
+                            restored = false;
+                        }
+                    }
+                    restored
+                }
+                (None, false) => false,
+            };
+            return Err(if restored {
+                ScreenError::Resize(message)
+            } else {
+                ScreenError::ResizeUncertain(message)
+            });
+        }
+        *self
+            .geometry
+            .lock()
+            .expect("the desktop geometry lock is not poisoned") = format!("{width}x{height}");
+        Ok(())
+    }
+
+    /// Resizes one running display, or a unit test's replacement for it.
+    fn resize_display(&self, display: u16, width: u16, height: u16) -> Result<(), ScreenError> {
+        match &self.resize_override {
+            Some(resize) => resize(display, width, height),
+            None => resize_display(display, width, height),
+        }
     }
 
     /// Returns the desktop's address, starting the desktop when it is not up.
@@ -628,12 +744,17 @@ impl Desktops {
         address: &ScreenAddress,
     ) -> Result<(Child, Child, Child, u32), ScreenError> {
         let display = format!(":{}", address.display);
+        let geometry = self
+            .geometry
+            .lock()
+            .expect("the desktop geometry lock is not poisoned")
+            .clone();
         let mut server = Command::new(&self.settings.server);
         server
             .env_clear()
             .env("PATH", DESKTOP_PATH)
             .arg(&display)
-            .args(["-geometry", &self.settings.geometry])
+            .args(["-geometry", &geometry])
             .args(["-depth", "24"])
             // The desktop serves RFB on a private Unix socket instead of a
             // network port. `-rfbport -1` keeps the TCP listener shut, and the
@@ -716,6 +837,51 @@ impl Desktops {
             }
         }
     }
+}
+
+/// Returns the message a resize failure carries for the Space to show.
+fn resize_message(error: ScreenError) -> String {
+    match error {
+        ScreenError::Resize(message) | ScreenError::ResizeUncertain(message) => message,
+        other => other.to_string(),
+    }
+}
+
+/// Reads a desktop geometry string as `WIDTHxHEIGHT`.
+fn desktop_geometry_pixels(geometry: &str) -> Option<(u16, u16)> {
+    let (width, height) = geometry.split_once('x')?;
+    Some((width.parse().ok()?, height.parse().ok()?))
+}
+
+/// Resizes one running X desktop through RandR.
+///
+/// RandR needs a nonzero physical size, so the millimetre fields keep the
+/// usual 96 dpi ratio for the pixel size.
+#[cfg(target_os = "linux")]
+fn resize_display(display: u16, width: u16, height: u16) -> Result<(), ScreenError> {
+    use x11rb::connection::Connection as _;
+    use x11rb::protocol::randr::ConnectionExt as _;
+
+    let name = format!(":{display}");
+    let (connection, screen) = x11rb::connect(Some(&name))
+        .map_err(|error| ScreenError::Resize(format!("the X server did not answer: {error}")))?;
+    let root = connection.setup().roots[screen].root;
+    let mm_width = u32::from(width) * 254 / 960;
+    let mm_height = u32::from(height) * 254 / 960;
+    connection
+        .randr_set_screen_size(root, width, height, mm_width, mm_height)
+        .map_err(|error| ScreenError::Resize(format!("the X server refused it: {error}")))?
+        .check()
+        .map_err(|error| ScreenError::Resize(format!("the X server refused it: {error}")))?;
+    Ok(())
+}
+
+/// A platform without RandR cannot resize a running Hosted desktop.
+#[cfg(not(target_os = "linux"))]
+fn resize_display(_display: u16, _width: u16, _height: u16) -> Result<(), ScreenError> {
+    Err(ScreenError::Resize(
+        "this platform cannot resize a Hosted desktop".to_owned(),
+    ))
 }
 
 /// Waits briefly for a started browser to stay up and show its window.
@@ -1269,6 +1435,7 @@ mod tests {
     use std::time::Duration;
 
     use super::{DesktopSettings, Desktops, ScreenAddress, ScreenError, one_component};
+    use neha::record::ScreenGeometry;
 
     fn settings(script: &str) -> DesktopSettings {
         DesktopSettings {
@@ -1515,6 +1682,190 @@ mod tests {
         desktops.stop("bot-1").await;
         assert!(desktops.address("bot-1").is_none());
         assert!(desktops.running_bots().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_refused_resize_keeps_the_previous_tier_for_the_next_desktop() {
+        let root = tempfile::tempdir().expect("a temporary root");
+        let starts = root.path().join("starts");
+        let recording = script(&format!(
+            "printf '%s\\n' \"$*\" >> '{}'; sleep 60",
+            starts.display()
+        ));
+        let idle = script("sleep 60");
+        let settings = DesktopSettings {
+            server: recording,
+            window_manager: idle.clone(),
+            browser: idle,
+            displays: 71..=72,
+            ..settings(&script("sleep 60"))
+        };
+        let desktops = Desktops::new_with_ready(root.path(), settings, Arc::new(|_, _| true));
+
+        // The chosen tier is kept for the next desktop even when none runs.
+        desktops
+            .set_geometry(ScreenGeometry::Hd)
+            .await
+            .expect("no running desktop is resized");
+        desktops.ensure("bot-1").await.expect("the first desktop");
+        let first = std::fs::read_to_string(&starts).expect("the server's arguments");
+        assert!(
+            first.contains("-geometry 1920x1080"),
+            "the desktop starts at HD: {first}"
+        );
+
+        // A running desktop whose X server cannot be reached reports the
+        // failure, and the previous tier stays in force for the next desktop.
+        let error = desktops
+            .set_geometry(ScreenGeometry::Standard)
+            .await
+            .expect_err("no X server answers the resize");
+        assert!(matches!(error, ScreenError::Resize(_)), "{error}");
+        desktops.ensure("bot-2").await.expect("the second desktop");
+        let all = std::fs::read_to_string(&starts).expect("the server's arguments");
+        assert!(
+            all.contains("-geometry 1920x1080") && !all.contains("-geometry 1280x800"),
+            "the refused change keeps the previous HD tier: {all}"
+        );
+        desktops.stop("bot-1").await;
+        desktops.stop("bot-2").await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_failed_resize_restores_desktops_that_already_moved() {
+        let root = tempfile::tempdir().expect("a temporary root");
+        let starts = root.path().join("starts");
+        let recording = script(&format!(
+            "printf '%s\\n' \"$*\" >> '{}'; sleep 60",
+            starts.display()
+        ));
+        let idle = script("sleep 60");
+        let settings = DesktopSettings {
+            server: recording,
+            window_manager: idle.clone(),
+            browser: idle,
+            displays: 81..=83,
+            ..settings(&script("sleep 60"))
+        };
+        let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let fail_on = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let hook_calls = std::sync::Arc::clone(&calls);
+        let hook_fail = std::sync::Arc::clone(&fail_on);
+        let desktops =
+            Desktops::new_with_ready(root.path(), settings, std::sync::Arc::new(|_, _| true))
+                .with_resize_for_test(move |display, width, height| {
+                    hook_calls
+                        .lock()
+                        .expect("calls lock")
+                        .push((display, width, height));
+                    if Some(display) == *hook_fail.lock().expect("fail lock")
+                        && (width, height) == (1920, 1080)
+                    {
+                        return Err(ScreenError::Resize(
+                            "the second display refused it".to_owned(),
+                        ));
+                    }
+                    Ok(())
+                });
+        let first = desktops.ensure("bot-1").await.expect("the first desktop");
+        let second = desktops.ensure("bot-2").await.expect("the second desktop");
+        let mut displays = [first.display, second.display];
+        displays.sort_unstable();
+        *fail_on.lock().expect("fail lock") = Some(displays[1]);
+
+        let error = desktops
+            .set_geometry(ScreenGeometry::Hd)
+            .await
+            .expect_err("the second display refuses the resize");
+        assert!(matches!(error, ScreenError::Resize(_)), "{error}");
+        assert_eq!(
+            *calls.lock().expect("calls lock"),
+            vec![
+                (displays[0], 1920, 1080),
+                (displays[1], 1920, 1080),
+                (displays[0], 640, 480),
+            ],
+            "the first display moved to HD and was restored to the previous geometry"
+        );
+        assert_eq!(
+            *desktops
+                .geometry
+                .lock()
+                .expect("the desktop geometry lock is not poisoned"),
+            "640x480",
+            "a failed change leaves the desired tier unchanged"
+        );
+
+        // Later desktops start at the restored tier, not at HD.
+        desktops.ensure("bot-3").await.expect("the third desktop");
+        let all = std::fs::read_to_string(&starts).expect("the server's arguments");
+        assert!(
+            all.contains("-geometry 640x480") && !all.contains("-geometry 1920x1080"),
+            "later desktops keep the previous tier: {all}"
+        );
+        desktops.stop("bot-1").await;
+        desktops.stop("bot-2").await;
+        desktops.stop("bot-3").await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_resize_whose_rollback_fails_is_reported_as_uncertain() {
+        let root = tempfile::tempdir().expect("a temporary root");
+        let idle = script("sleep 60");
+        let settings = DesktopSettings {
+            server: idle.clone(),
+            window_manager: idle.clone(),
+            browser: idle,
+            displays: 84..=85,
+            ..settings(&script("sleep 60"))
+        };
+        let fail_hd = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let fail_restore = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let hook_hd = std::sync::Arc::clone(&fail_hd);
+        let hook_restore = std::sync::Arc::clone(&fail_restore);
+        let desktops =
+            Desktops::new_with_ready(root.path(), settings, std::sync::Arc::new(|_, _| true))
+                .with_resize_for_test(move |display, width, height| {
+                    if (width, height) == (1920, 1080) {
+                        if Some(display) == *hook_hd.lock().expect("fail hd lock") {
+                            return Err(ScreenError::Resize(
+                                "the second display refused it".to_owned(),
+                            ));
+                        }
+                        return Ok(());
+                    }
+                    if Some(display) == *hook_restore.lock().expect("fail restore lock") {
+                        return Err(ScreenError::Resize("the restore was refused".to_owned()));
+                    }
+                    Ok(())
+                });
+        let first = desktops.ensure("bot-1").await.expect("the first desktop");
+        let second = desktops.ensure("bot-2").await.expect("the second desktop");
+        let mut displays = [first.display, second.display];
+        displays.sort_unstable();
+        *fail_hd.lock().expect("fail hd lock") = Some(displays[1]);
+        *fail_restore.lock().expect("fail restore lock") = Some(displays[0]);
+
+        let error = desktops
+            .set_geometry(ScreenGeometry::Hd)
+            .await
+            .expect_err("the resize and its rollback fail");
+        assert!(
+            matches!(error, ScreenError::ResizeUncertain(_)),
+            "an unrestored display is reported as uncertain: {error}"
+        );
+        assert_eq!(
+            *desktops
+                .geometry
+                .lock()
+                .expect("the desktop geometry lock is not poisoned"),
+            "640x480"
+        );
+        desktops.stop("bot-1").await;
+        desktops.stop("bot-2").await;
     }
 
     #[cfg(unix)]

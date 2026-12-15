@@ -276,6 +276,9 @@ pub(crate) struct ComputerDto {
     /// A Local Computer's owner-chosen execution policy; absent until chosen.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) execution_policy: Option<neha::record::LocalExecutionPolicy>,
+    /// A Hosted Computer's desktop resolution; absent reads as standard.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) screen_geometry: Option<neha::record::ScreenGeometry>,
 }
 
 impl From<&ComputerView> for ComputerDto {
@@ -294,6 +297,7 @@ impl From<&ComputerView> for ComputerDto {
             space: source.space,
             ssh: source.ssh.clone(),
             execution_policy: source.execution_policy,
+            screen_geometry: source.screen_geometry,
         }
     }
 }

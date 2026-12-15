@@ -501,5 +501,8 @@ fn answer_result(
         crate::computer_link::Answer::Bytes(_) => Err(ApiError::internal(
             "the Computer answered a process request with file bytes",
         )),
+        crate::computer_link::Answer::ScreenGeometryApplied { .. } => Err(ApiError::internal(
+            "the Computer answered a process request with a screen size answer",
+        )),
     }
 }
