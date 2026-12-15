@@ -726,6 +726,7 @@ pub(crate) fn bot_view() -> BotView {
 
 pub(crate) fn run_view(access: Option<AccessView>) -> crate::state::RunView {
     crate::state::RunView {
+        cwd_configured: false,
         result: None,
         delivered: false,
         tainted: None,

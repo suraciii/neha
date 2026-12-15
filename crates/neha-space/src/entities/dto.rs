@@ -651,6 +651,8 @@ pub(crate) struct ActiveRunDto {
     #[serde(default)]
     pub(crate) cwd_writable: bool,
     #[serde(default)]
+    pub(crate) cwd_configured: bool,
+    #[serde(default)]
     pub(crate) once_grant: Option<String>,
     #[serde(default)]
     pub(crate) once_read_grant: Option<String>,
@@ -744,6 +746,7 @@ impl From<&RunView> for ActiveRunDto {
             question: source.question,
             cwd: source.cwd.clone(),
             cwd_writable: source.cwd_writable,
+            cwd_configured: source.cwd_configured,
             once_grant: source.once_grant.clone(),
             once_read_grant: source.once_read_grant.clone(),
             computer: source.computer,

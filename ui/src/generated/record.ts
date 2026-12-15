@@ -2817,7 +2817,8 @@ export type RunContext = {
  */
 run: string,
 /**
- * The directory it works in.
+ * The directory it works in: the directory the User named or the folder
+ * configuration pinned when the run started.
  */
 working_dir: string,
 /**
@@ -2828,7 +2829,17 @@ working_dir: string,
  * be restored, because starting it here would widen the old record into a
  * write root the record never authorized.
  */
-writable: boolean, };
+writable: boolean,
+/**
+ * Whether the Bot's or Local Computer's configuration chose
+ * `working_dir` for this run.
+ *
+ * A configured folder is pinned when the Run starts and is not a write
+ * root of its own. Absent in a record written before the marker existed:
+ * such a directory is treated as one the User named, or as no directory
+ * recorded. Recorded only by `RunContext` version 2 and later.
+ */
+configured?: boolean, };
 
 /**
  * The data of `neha.run.finished`.

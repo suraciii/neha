@@ -394,6 +394,7 @@ pub(crate) fn hydrate_hot_state_checked(
                     question: dto.question,
                     cwd: dto.cwd,
                     cwd_writable: dto.cwd_writable,
+                    cwd_configured: dto.cwd_configured,
                     once_grant: dto.once_grant,
                     once_read_grant: dto.once_read_grant,
                     computer: dto.computer,

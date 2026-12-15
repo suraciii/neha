@@ -85,6 +85,7 @@ pub fn bot_runtime(
 /// Computer then runs in the Bot's own folder and tells the Model, while an
 /// explicit run directory that does not exist keeps failing. A Hosted worker
 /// keeps its existing behavior.
+#[cfg_attr(not(feature = "daemon"), allow(dead_code))]
 pub(crate) fn working_directory_with_fallback(
     working_dir: Option<&str>,
     fallback: bool,
@@ -106,6 +107,7 @@ pub(crate) fn working_directory_with_fallback(
 }
 
 /// Makes a folder path printable on one line of Model-visible output.
+#[cfg_attr(not(feature = "daemon"), allow(dead_code))]
 fn visible_folder(path: &str) -> String {
     let mut shown = String::with_capacity(path.len());
     for ch in path.chars() {
@@ -233,9 +235,10 @@ pub async fn read_for_run(
 ///
 /// A worker delivery stays inside the Computer Workspace; the Bot folder is
 /// only its working directory. A Local delivery runs natively like every other
-/// Local file tool. The channel decodes the frame's bytes after this open
-/// succeeds, preserving its error order for a malformed frame that also names
-/// an unusable Bot.
+/// Local file tool, using the frame's run directory (or the Bot's folder) as
+/// the base for a relative path. The channel decodes the frame's bytes after
+/// this open succeeds, preserving its error order for a malformed frame that
+/// also names an unusable Bot.
 #[allow(clippy::too_many_arguments)]
 pub fn open_delivery(
     workspace: &Path,
@@ -245,6 +248,7 @@ pub fn open_delivery(
     bot: &str,
     _full_access: bool,
     _write_roots: &[String],
+    working_dir: Option<&str>,
     worker: bool,
 ) -> Result<LocalRuntime, String> {
     if worker {
@@ -255,7 +259,7 @@ pub fn open_delivery(
         })
     } else {
         machine_base(workspace, hidden, denied, runtimes, bot).and_then(|base| {
-            base.with_machine_access(false, &[], None)
+            base.with_machine_access(false, &[], working_dir)
                 .map_err(|error| error.to_string())
         })
     }

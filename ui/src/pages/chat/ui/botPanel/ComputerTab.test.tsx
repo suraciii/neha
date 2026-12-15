@@ -372,19 +372,45 @@ describe("ComputerTab native Local Computer", () => {
     expect(first.view.queryByRole("button", { name: "Choose folder…" })).toBeNull();
     cleanup();
 
+    const localComputerId = vi.fn(async (candidate?: string) => (candidate === "p1" ? "p1" : null));
     Object.defineProperty(window, "nehaDesktop", {
       configurable: true,
       value: {
         openSpaces: () => {},
+        localComputerId,
         pickLocalFolder: async () => "/picked/folder",
       },
     });
     const { view } = renderTab(bot, [nativeHome()]);
-    const choose = view.getByRole("button", { name: "Choose folder…" });
+    const choose = await waitFor(() =>
+      view.getByRole<HTMLButtonElement>("button", { name: "Choose folder…" }),
+    );
     fireEvent.click(choose);
     await waitFor(() =>
       expect(elementValue(view.container, 'input[name="bot_working_dir"]')).toBe("/picked/folder"),
     );
+    expect(localComputerId).toHaveBeenCalledWith("p1");
+  });
+
+  it("keeps the typed folder but offers no picker on another owned Local Computer", async () => {
+    const localComputerId = vi.fn(async (candidate?: string) => (candidate === "p1" ? "p1" : null));
+    Object.defineProperty(window, "nehaDesktop", {
+      configurable: true,
+      value: {
+        openSpaces: () => {},
+        localComputerId,
+        pickLocalFolder: async () => "/picked/folder",
+      },
+    });
+    const other = nativeHome({ id: "p2", name: "Other machine" });
+    const { view } = renderTab({ ...bot, computer: other.id }, [nativeHome({ id: "p1" }), other]);
+    const input = view.container.querySelector<HTMLInputElement>('input[name="bot_working_dir"]');
+    if (!input) throw new Error("no working folder field");
+    await waitFor(() => expect(localComputerId).toHaveBeenCalledWith("p2"));
+    expect(view.queryByRole("button", { name: "Choose folder…" })).toBeNull();
+    flush(() => fireEvent.input(input, { target: { value: "/typed/path" } }));
+    expect(input.value).toBe("/typed/path");
+    await waitFor(() => expect(view.queryByRole("button", { name: "Choose folder…" })).toBeNull());
   });
 
   it("saves and clears the working folder through its callback", async () => {

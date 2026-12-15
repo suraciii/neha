@@ -109,6 +109,7 @@ fn base_state() -> (crate::state::SharedState, Id, Id, Id) {
 
 fn run_view(work: Id, bot: Id, chat: Id, user: Id, status: RunStatus) -> crate::state::RunView {
     crate::state::RunView {
+        cwd_configured: false,
         result: None,
         delivered: false,
         tainted: None,

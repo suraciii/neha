@@ -278,7 +278,9 @@ test("two Spaces run independent daemons and Stop touches only its own", async (
     "computer", "run", "--space", STUDIO, "--workspace", path.join(main.home, "workspaces", "studio"),
   ]);
   assert.equal(spawned.calls[0].options.env.NEHA_COMPUTER_HOME, path.join(main.home, "computer"));
+  assert.equal(spawned.calls[0].options.env.NEHA_HOME, path.join(main.home, "space"));
   assert.equal(spawned.calls[0].options.env.NEHA_DESKTOP_SPACE_URL, ACME);
+  assert.equal(spawned.calls[1].options.env.NEHA_HOME, path.join(main.home, "space"));
   assert.equal(spawned.calls[1].options.env.NEHA_DESKTOP_SPACE_URL, STUDIO);
 
   await publish(spawned.children[0], "computer.connected");

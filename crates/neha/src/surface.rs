@@ -141,6 +141,13 @@ pub const BOT_WORKING_DIR_CAPABILITY: &str = "bot_working_dir";
 /// keys are removed for that reader alone. The recorded event keeps them
 /// either way.
 pub const COMPUTER_DEFAULT_WORKING_DIR_CAPABILITY: &str = "computer_default_working_dir";
+/// The capability a caller names to read whether a Run's working directory
+/// came from configuration in `RunContext` event payloads.
+///
+/// A caller that does not name it receives the version 1 shape it published:
+/// the `configured` key is removed and the event version is returned to 1 for
+/// that reader alone. The recorded event keeps both either way.
+pub const RUN_WORKING_DIR_CAPABILITY: &str = "run_working_dir";
 /// The capability a caller names to receive the Vault event kinds.
 pub const VAULT_CAPABILITY: &str = "vault";
 

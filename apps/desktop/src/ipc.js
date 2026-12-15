@@ -535,7 +535,11 @@ function registerIpc() {
       const result = ctx.mainWindow
         ? await dialog.showOpenDialog(ctx.mainWindow, options)
         : await dialog.showOpenDialog(options);
-      return result.canceled ? null : (result.filePaths?.[0] ?? null);
+      if (result.canceled) return null;
+      // The Space may be removed or unpaired while the native dialog is open.
+      // Return a path only when the same sender still holds its authorization.
+      if (ctx.keyOf(event.sender) !== key || !mayPickLocalFolder(key)) return null;
+      return result.filePaths?.[0] ?? null;
     } catch (error) {
       ctx.log("the folder picker could not open:", error?.message || String(error));
       return null;

@@ -118,6 +118,44 @@ fn skill_added_accepts_v1_and_v2_but_rejects_a_future_version() {
 }
 
 #[test]
+fn a_configured_run_context_requires_event_version_two() {
+    assert_eq!(EventKind::RunContext.supported_version(), 2);
+    let configured = serde_json::json!({
+        "run": Id::new(),
+        "working_dir": "/home/ada/project",
+        "configured": true,
+    });
+    assert!(matches!(
+        EventKind::RunContext.check_version(1, &configured),
+        Err(EventDataError::Data(_))
+    ));
+    assert!(EventKind::RunContext.check_version(2, &configured).is_ok());
+    assert!(matches!(
+        EventKind::RunContext.check_version(3, &configured),
+        Err(EventDataError::Version(3))
+    ));
+
+    let explicit = serde_json::json!({
+        "run": Id::new(),
+        "working_dir": "/home/ada/named",
+        "writable": true,
+    });
+    assert!(EventKind::RunContext.check_version(1, &explicit).is_ok());
+    assert!(EventKind::RunContext.check_version(2, &explicit).is_ok());
+
+    let contradictory = serde_json::json!({
+        "run": Id::new(),
+        "working_dir": "/home/ada/both",
+        "writable": true,
+        "configured": true,
+    });
+    assert!(matches!(
+        EventKind::RunContext.decode(&contradictory),
+        Err(EventDataError::Data(_))
+    ));
+}
+
+#[test]
 fn a_user_skill_cannot_take_the_built_in_guide_namespace() {
     // The built-in guide is `neha:doc`; its references (`computers`,
     // `collaboration`, and `primary-bot`) are plain names, not skills of their

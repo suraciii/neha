@@ -31,8 +31,8 @@ use neha::surface::{
     BOT_PICTURE_UPDATE_CAPABILITY, BOT_RESPONSE_CAPABILITY, BOT_WORKING_DIR_CAPABILITY,
     COMPUTER_DEFAULT_WORKING_DIR_CAPABILITY, ENTITY_DESCRIPTION_CAPABILITY,
     MODEL_METADATA_CAPABILITY, MODEL_METADATA_FIELDS_CAPABILITY, PROCESS_EVENTS_CAPABILITY,
-    THINKING_CAPABILITY, VAULT_SECURE_FORMS_CAPABILITY, VAULT_STRUCTURED_CAPABILITY,
-    VAULT_UPDATE_CAPABILITY,
+    RUN_WORKING_DIR_CAPABILITY, THINKING_CAPABILITY, VAULT_SECURE_FORMS_CAPABILITY,
+    VAULT_STRUCTURED_CAPABILITY, VAULT_UPDATE_CAPABILITY,
 };
 use neha::vault::VaultTemplate;
 use serde_json::Value;
@@ -1940,6 +1940,16 @@ pub(crate) fn project_event(mut event: Event, capabilities: &HashSet<String>) ->
     {
         data.remove("default_working_dir");
         data.remove("clear_default_working_dir");
+    }
+    // The Run's working-directory source arrived after the base RunContext
+    // vocabulary. A reader without the capability reads the version 1 shape it
+    // published: no configured marker, and the version that shape was
+    // published at.
+    if kind == EventKind::RunContext && !capabilities.contains(RUN_WORKING_DIR_CAPABILITY) {
+        data.remove("configured");
+        if event.version > neha::record::KIND_VERSION {
+            event.version = neha::record::KIND_VERSION;
+        }
     }
     // A discovery description is an index an older reader can read past. The
     // same capability also carries `GroupUpdated`, whose kind that reader's

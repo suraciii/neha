@@ -872,6 +872,7 @@ mod tests {
             neha::surface::BOT_WORKING_DIR_CAPABILITY,
             neha::surface::COMPACTION_CAPABILITY,
             neha::surface::COMPUTER_DEFAULT_WORKING_DIR_CAPABILITY,
+            neha::surface::RUN_WORKING_DIR_CAPABILITY,
             neha::surface::CURSOR_EXPIRY_CAPABILITY,
             neha::surface::ENTITY_DESCRIPTION_CAPABILITY,
             neha::surface::EXPIRY_CAPABILITY,

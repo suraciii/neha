@@ -1535,8 +1535,14 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
             bot,
             path,
             working_dir,
+            working_dir_fallback,
             access,
         } => {
+            let (working_dir, _) = crate::resident::working_directory_with_fallback(
+                working_dir.as_deref(),
+                working_dir_fallback,
+                worker,
+            );
             match read_for_run(
                 &config.workspace,
                 hidden,
@@ -1562,8 +1568,15 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
             bot,
             path,
             bytes,
+            working_dir,
+            working_dir_fallback,
             access,
         } => {
+            let (working_dir, _) = crate::resident::working_directory_with_fallback(
+                working_dir.as_deref(),
+                working_dir_fallback,
+                worker,
+            );
             match open_delivery(
                 &config.workspace,
                 hidden,
@@ -1572,6 +1585,7 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
                 &bot,
                 access.full_access,
                 &access.write_roots,
+                working_dir.as_deref(),
                 worker,
             ) {
                 Ok(runtime) => match decode_bytes(&bytes) {
@@ -2342,6 +2356,36 @@ mod working_dir_tests {
         workspace
     }
 
+    fn read_frame(bot: &str, working_dir: Option<String>, fallback: bool) -> HostFrame {
+        HostFrame::Read {
+            id: 1,
+            bot: bot.to_owned(),
+            path: "marker.txt".to_owned(),
+            working_dir,
+            working_dir_fallback: fallback,
+            access: AccessFrame::default(),
+        }
+    }
+
+    fn write_frame(
+        bot: &str,
+        working_dir: Option<String>,
+        fallback: bool,
+        path: &str,
+        content: &str,
+    ) -> HostFrame {
+        use base64::Engine as _;
+        HostFrame::Write {
+            id: 1,
+            bot: bot.to_owned(),
+            path: path.to_owned(),
+            bytes: base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(content),
+            working_dir,
+            working_dir_fallback: fallback,
+            access: AccessFrame::default(),
+        }
+    }
+
     #[tokio::test]
     async fn a_missing_configured_folder_falls_back_to_the_bot_folder_with_a_note() {
         let temp = tempfile::tempdir().unwrap();
@@ -2442,5 +2486,145 @@ mod working_dir_tests {
             "{:?}",
             output.text
         );
+    }
+
+    #[tokio::test]
+    async fn a_read_falls_back_only_for_a_configured_missing_folder() {
+        use base64::Engine as _;
+
+        let temp = tempfile::tempdir().unwrap();
+        let bot = Id::new().to_string();
+        let workspace = workspace(&temp, &bot);
+        std::fs::write(workspace.join(&bot).join("marker.txt"), "bot-marker").unwrap();
+        let missing = temp.path().join("missing").to_string_lossy().into_owned();
+        let config = config(workspace);
+        let runtimes = empty_runtimes();
+        let current = Mutex::new(None);
+
+        let answer = execute_frame(
+            &config,
+            &[],
+            &[],
+            &runtimes,
+            &current,
+            read_frame(&bot, Some(missing.clone()), true),
+        )
+        .await;
+        let DeviceFrame::Bytes { bytes, .. } = answer else {
+            panic!("a configured missing folder falls back to the Bot's folder: {answer:?}");
+        };
+        assert_eq!(
+            base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .decode(bytes)
+                .unwrap(),
+            b"bot-marker"
+        );
+
+        let answer = execute_frame(
+            &config,
+            &[],
+            &[],
+            &runtimes,
+            &current,
+            read_frame(&bot, Some(missing), false),
+        )
+        .await;
+        assert!(
+            matches!(answer, DeviceFrame::Failed { .. }),
+            "an explicit missing folder stays refused: {answer:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_write_falls_back_only_for_a_configured_missing_folder() {
+        let temp = tempfile::tempdir().unwrap();
+        let bot = Id::new().to_string();
+        let workspace = workspace(&temp, &bot);
+        let missing = temp.path().join("missing").to_string_lossy().into_owned();
+        let config = config(workspace.clone());
+        let runtimes = empty_runtimes();
+        let current = Mutex::new(None);
+
+        let answer = execute_frame(
+            &config,
+            &[],
+            &[],
+            &runtimes,
+            &current,
+            write_frame(&bot, Some(missing.clone()), true, "written.txt", "hello"),
+        )
+        .await;
+        assert!(
+            matches!(
+                answer,
+                DeviceFrame::Result {
+                    status: ActionStatus::Succeeded,
+                    ..
+                }
+            ),
+            "a configured missing folder falls back to the Bot's folder: {answer:?}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(workspace.join(&bot).join("written.txt")).unwrap(),
+            "hello"
+        );
+
+        let answer = execute_frame(
+            &config,
+            &[],
+            &[],
+            &runtimes,
+            &current,
+            write_frame(&bot, Some(missing), false, "refused.txt", "no"),
+        )
+        .await;
+        assert!(
+            matches!(answer, DeviceFrame::Failed { .. }),
+            "an explicit missing folder stays refused: {answer:?}"
+        );
+        assert!(!workspace.join(&bot).join("refused.txt").exists());
+    }
+
+    #[tokio::test]
+    async fn a_write_uses_a_present_configured_folder() {
+        let temp = tempfile::tempdir().unwrap();
+        let bot = Id::new().to_string();
+        let workspace = workspace(&temp, &bot);
+        let project = temp.path().join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let config = config(workspace.clone());
+        let runtimes = empty_runtimes();
+        let current = Mutex::new(None);
+
+        let answer = execute_frame(
+            &config,
+            &[],
+            &[],
+            &runtimes,
+            &current,
+            write_frame(
+                &bot,
+                Some(project.to_string_lossy().into_owned()),
+                true,
+                "written.txt",
+                "hello",
+            ),
+        )
+        .await;
+        assert!(
+            matches!(
+                answer,
+                DeviceFrame::Result {
+                    status: ActionStatus::Succeeded,
+                    ..
+                }
+            ),
+            "a present configured folder is served: {answer:?}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(project.join("written.txt")).unwrap(),
+            "hello"
+        );
+        assert!(!workspace.join(&bot).join("written.txt").exists());
     }
 }

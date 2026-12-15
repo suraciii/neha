@@ -1068,6 +1068,8 @@ async fn a_computer_that_stops_reading_is_disconnected() {
             Id::new(),
             "big.bin",
             vec![7_u8; 16 * 1024 * 1024],
+            None,
+            false,
             &Default::default(),
         ),
     )

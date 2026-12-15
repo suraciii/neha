@@ -403,6 +403,10 @@ impl EventKind {
             // defaults, and the one-off run an entry belongs to. A reader that
             // predates them refuses the event instead of decoding it wrong.
             Self::VaultRequested | Self::VaultSaved | Self::VaultUpdated => 2,
+            // Version 2 adds whether configuration chose the Run's working
+            // directory. A reader that predates it refuses the event instead
+            // of failing to decode its payload.
+            Self::RunContext => 2,
             _ => KIND_VERSION,
         }
     }
@@ -480,6 +484,16 @@ impl EventKind {
                         .to_owned(),
                 ));
             }
+        }
+        if self == Self::RunContext
+            && version < 2
+            && data
+                .as_object()
+                .is_some_and(|event| event.contains_key("configured"))
+        {
+            return Err(EventDataError::Data(
+                "a RunContext with a configured directory requires version 2".to_owned(),
+            ));
         }
         Ok(())
     }
@@ -632,7 +646,11 @@ impl EventKind {
             Self::PageArchived => EventData::PageArchived(decode(data)?),
             Self::RunQueued => EventData::RunQueued(decode(data)?),
             Self::RunStarted => EventData::RunStarted(decode(data)?),
-            Self::RunContext => EventData::RunContext(decode(data)?),
+            Self::RunContext => {
+                let data: RunContext = decode(data)?;
+                data.validate()?;
+                EventData::RunContext(data)
+            }
             Self::RunAccess => EventData::RunAccess(decode(data)?),
             Self::RunFinished => {
                 let data: RunFinished = decode(data)?;

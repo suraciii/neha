@@ -9,7 +9,7 @@ A subdomain is one class of problem: the same actor wanting the same outcome, fa
 | Subdomain | Kind | Problem | Context and what it owns |
 | --- | --- | --- | --- |
 | Bot | Core | Handing work to an intimate teammate that remembers how you work, keeps working while you are away, and drives specialist tools on your behalf | Bot: Bot (Approval rule, Memory entry, the Bot's own Skills, Automation), Run (Step, Plan, Action), Approval |
-| Computer | Core | Letting a Bot act on a machine its owner controls—running commands, software, long-running processes, and specialist tools—under the owner's permission | Computer: Computer (Workspace, credential, folder grants), Screen |
+| Computer | Core | Letting a Bot act on a machine its owner controls—running commands, software, long-running processes, and specialist tools—under the owner's permission | Computer: Computer (Workspace, credential, folder grants, working folders), Screen |
 | Messaging | Core | Getting words, Files, and Cards to the other side, and seeing what happened while away | Messaging: Chat, Group, Message (File, Card), Notification |
 | Board | Core | Organizing a multi-track or long-horizon undertaking in one solo or shared place, opened only when conversation is not enough | Board: Board (Grants, Canvas, Tasks, Library, archive state, claimants), Task (state, active run, dependencies), Handoff; Board owns scheduling |
 | Space | Supporting | The product is the User's, runs where they choose, forms a trusted circle among its Members, and keeps its Record | Space / Record: Space, Record (Event), File bytes; a Projection is a read model |
@@ -242,6 +242,10 @@ _Avoid_: takeover request, escalation, interrupt, help request
 **Workspace**:
 The durable file tree of one Computer. A Hosted Computer keeps its Workspace in the deployment's storage, a Local Computer keeps it on the machine, and an SSH Computer works in the remote account's own tree, where the Space creates no Workspace and no Bot directory. On a Hosted or Local Computer, each Bot works in its own directory inside its Computer's Workspace. Bots on one Computer can reach each other's directories; the Space does not isolate them from each other.
 _Avoid_: home, volume, sandbox disk
+
+**Working folder**:
+A directory on a Local Computer where a Bot's Runs start instead of the Bot's own directory in the Workspace. A Bot may name one, and the Local Computer may name a default for its Bots; an explicit Run directory overrides the Bot's working folder, which overrides the Local Computer's default. A Hosted or SSH Computer has no working folder.
+_Avoid_: project folder, workdir, cwd (as the term)
 
 **Run**:
 One pass of a Bot's loop, from a request to a reply or a failure. A Run holds Steps and the Actions the Bot took. Every Run has a wall-clock limit and an Action limit, and reaching either stops it before its next Action.

@@ -2625,6 +2625,7 @@ fn working_folders_follow_the_readers_capability() {
     let bot_capable = HashSet::from([neha::surface::BOT_WORKING_DIR_CAPABILITY.to_owned()]);
     let computer_capable =
         HashSet::from([neha::surface::COMPUTER_DEFAULT_WORKING_DIR_CAPABILITY.to_owned()]);
+    let run_capable = HashSet::from([neha::surface::RUN_WORKING_DIR_CAPABILITY.to_owned()]);
 
     let created = event(
         EventKind::BotCreated,
@@ -2684,4 +2685,24 @@ fn working_folders_follow_the_readers_capability() {
         project_event(computer, &computer_capable).data["default_working_dir"],
         json!("/home/ada/project")
     );
+
+    let mut context = event(
+        EventKind::RunContext,
+        Author::Bot(Id::new()),
+        json!({
+            "run": Id::new(),
+            "working_dir": "/home/ada/project",
+            "configured": true,
+        }),
+    );
+    context.version = 2;
+    let projected = project_event(context.clone(), &baseline);
+    assert!(
+        projected.data.get("configured").is_none(),
+        "an older reader receives the version 1 shape"
+    );
+    assert_eq!(projected.version, 1);
+    let projected = project_event(context, &run_capable);
+    assert_eq!(projected.data["configured"], json!(true));
+    assert_eq!(projected.version, 2);
 }

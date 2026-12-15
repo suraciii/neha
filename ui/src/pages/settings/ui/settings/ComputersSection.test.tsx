@@ -2391,21 +2391,51 @@ describe("ComputersSection default working folder", () => {
   });
 
   it("shows the desktop picker only with the bridge", async () => {
+    const localComputerId = vi.fn(async (candidate?: string) => (candidate === "c1" ? "c1" : null));
     Object.defineProperty(window, "nehaDesktop", {
       configurable: true,
       value: {
         openSpaces: () => {},
+        localComputerId,
         pickLocalFolder: async () => "/picked/folder",
       },
     });
     const view = renderSection({ computers: [localComputer()] });
     const detail = openDetail(view, "Work");
-    const choose = within(detail).getByRole("button", { name: "Choose folder…" });
+    const choose = await waitFor(() =>
+      within(detail).getByRole<HTMLButtonElement>("button", { name: "Choose folder…" }),
+    );
     flush(() => fireEvent.click(choose));
     await waitFor(() =>
       expect(
         detail.querySelector<HTMLInputElement>('input[name="computer_default_working_dir"]')?.value,
       ).toBe("/picked/folder"),
+    );
+    expect(localComputerId).toHaveBeenCalledWith("c1");
+  });
+
+  it("keeps the typed default folder without a picker on another machine", async () => {
+    const localComputerId = vi.fn(async () => "c2");
+    Object.defineProperty(window, "nehaDesktop", {
+      configurable: true,
+      value: {
+        openSpaces: () => {},
+        localComputerId,
+        pickLocalFolder: async () => "/picked/folder",
+      },
+    });
+    const view = renderSection({ computers: [localComputer()] });
+    const detail = openDetail(view, "Work");
+    const input = detail.querySelector<HTMLInputElement>(
+      'input[name="computer_default_working_dir"]',
+    );
+    if (!input) throw new Error("no default working folder field");
+    await waitFor(() => expect(localComputerId).toHaveBeenCalledWith("c1"));
+    expect(within(detail).queryByRole("button", { name: "Choose folder…" })).toBeNull();
+    flush(() => fireEvent.input(input, { target: { value: "/typed/folder" } }));
+    expect(input.value).toBe("/typed/folder");
+    await waitFor(() =>
+      expect(within(detail).queryByRole("button", { name: "Choose folder…" })).toBeNull(),
     );
   });
 

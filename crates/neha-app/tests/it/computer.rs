@@ -1948,6 +1948,7 @@ async fn a_file_read_uses_the_runs_directory() {
             bot: bot.to_string(),
             path: "report.txt".to_owned(),
             working_dir: Some(directory.to_string_lossy().into_owned()),
+            working_dir_fallback: false,
             access: AccessFrame::default(),
         },
     )
@@ -2028,6 +2029,7 @@ async fn a_hidden_read_is_refused_even_under_full_access() {
             bot: bot.to_string(),
             path: secret.to_string_lossy().into_owned(),
             working_dir: None,
+            working_dir_fallback: false,
             access: AccessFrame {
                 current_grants: None,
                 current_read_grants: None,
@@ -2070,6 +2072,8 @@ async fn a_file_delivery_reaches_an_absolute_path() {
             bot: bot.to_string(),
             path: target.to_string_lossy().into_owned(),
             bytes,
+            working_dir: None,
+            working_dir_fallback: false,
             access: AccessFrame::default(),
         },
     )
@@ -2097,6 +2101,8 @@ async fn a_file_delivery_reaches_an_absolute_path() {
             bot: bot.to_string(),
             path: folder.join("delivered.bin").to_string_lossy().into_owned(),
             bytes: encode_bytes(b"inside"),
+            working_dir: None,
+            working_dir_fallback: false,
             access: AccessFrame::default(),
         },
     )
@@ -2193,6 +2199,7 @@ async fn a_space_that_stops_reading_is_disconnected() {
                         bot: bot.to_string(),
                         path: "big.bin".to_owned(),
                         working_dir: None,
+                        working_dir_fallback: false,
                         access: AccessFrame::default(),
                     },
                 )

@@ -99,6 +99,7 @@ fn skill(id: Id, name: &str) -> crate::state::SkillView {
 
 fn run(id: Id) -> RunView {
     RunView {
+        cwd_configured: false,
         id,
         chat: Id::new(),
         bot: Id::new(),
@@ -645,6 +646,9 @@ fn subagent_run_and_consumed_delivery_state_round_trip_through_materialization()
     run.input = Some("Find the answer".to_owned());
     run.result = Some("The answer".to_owned());
     run.delivered = true;
+    run.cwd = Some("/home/ada/project".to_owned());
+    run.cwd_writable = false;
+    run.cwd_configured = true;
     let delivery = Id::new();
     let reply = RunReply {
         run: run.id,
@@ -683,6 +687,8 @@ fn subagent_run_and_consumed_delivery_state_round_trip_through_materialization()
     assert_eq!(decoded.input, run.input);
     assert_eq!(decoded.result, run.result);
     assert!(decoded.delivered);
+    assert_eq!(decoded.cwd.as_deref(), Some("/home/ada/project"));
+    assert!(decoded.cwd_configured);
 
     let id = tuple_json(&[json!(run.id), json!(0)]);
     let row = find(&mutations, EntityKindName::RunReply, &id);
@@ -708,6 +714,7 @@ fn dto_defaults_tuple_keys_and_ephemeral_exclusions_are_explicit() {
     let active: ActiveRunDto = serde_json::from_value(json!({"id": id})).unwrap();
     assert_eq!(active.usage_seq, Seq::ZERO);
     assert_eq!(active.status, RunStatus::Queued);
+    assert!(!active.cwd_configured);
 
     let computer = ComputerView {
         default_working_dir: None,
@@ -1132,7 +1139,9 @@ fn every_entity_kind_round_trips_with_defaults_and_checks_its_identity() {
     );
     assert!(model.encode("not-an-entity-identity").is_err());
 
-    let active: ActiveRunDto = serde_json::from_value(json!({"id":run})).unwrap();
+    let mut active: ActiveRunDto = serde_json::from_value(json!({"id":run})).unwrap();
+    active.cwd = Some("/home/ada/project".to_owned());
+    active.cwd_configured = true;
     let active = EntityPayload::ActiveRun(Box::new(active));
     let id = run.to_string();
     let encoded = active.encode(&id).unwrap();

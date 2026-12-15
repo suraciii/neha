@@ -32,6 +32,7 @@ function installBridge(
     folder?: string | null;
     complete?: boolean;
     picker?: boolean;
+    computerId?: string | null;
   } = {},
 ) {
   const complete = vi.fn(async () => {
@@ -39,8 +40,12 @@ function installBridge(
     return { ok: options.complete ?? true };
   });
   const pickLocalFolder = vi.fn(async () => options.folder ?? null);
+  const localComputerId = vi.fn(async () =>
+    options.computerId === undefined ? "p1" : options.computerId,
+  );
   const bridge = {
     openSpaces: () => {},
+    localComputerId,
     ...(options.picker === false ? {} : { pickLocalFolder }),
     localOnboardingComplete: complete,
   };
@@ -48,7 +53,7 @@ function installBridge(
     configurable: true,
     value: bridge,
   });
-  return { complete, pickLocalFolder };
+  return { complete, pickLocalFolder, localComputerId };
 }
 
 function commandsFor(order: string[], failAt?: string) {
@@ -124,15 +129,19 @@ describe("LocalOnboarding", () => {
       onCompleted,
     });
 
-    expect(document.querySelector(".local-onboarding")?.textContent).toContain(
-      "Run Bots on this computer",
+    await waitFor(() =>
+      expect(document.querySelector(".local-onboarding")?.textContent).toContain(
+        "Run Bots on this computer",
+      ),
     );
-    flush(() => fireEvent.click(dialogButton("Choose folder…")));
+    const choose = await waitFor(() => dialogButton("Choose folder…"));
+    flush(() => fireEvent.click(choose));
     await waitFor(() =>
       expect(
         document.querySelector<HTMLInputElement>('input[name="local_onboarding_folder"]')?.value,
       ).toBe("/picked/folder"),
     );
+    await waitFor(() => expect(footerButton("Allow and start").disabled).toBe(false));
     flush(() => fireEvent.click(footerButton("Allow and start")));
 
     await waitFor(() => expect(onCompleted).toHaveBeenCalledTimes(1));
@@ -154,6 +163,47 @@ describe("LocalOnboarding", () => {
     expect(onRefresh).toHaveBeenCalledTimes(1);
   });
 
+  it("targets this machine's paired Local Computer, not another owned one", async () => {
+    const order: string[] = [];
+    installBridge(order, { computerId: "p2" });
+    const { command } = commandsFor(order);
+    renderOnboarding({
+      computers: () => [
+        localComputer({ id: "p1", name: "Other machine" }),
+        localComputer({ id: "p2", name: "This machine" }),
+      ],
+      commands: { command } as unknown as Commands,
+    });
+
+    await waitFor(() => expect(footerButton("Allow and start").disabled).toBe(false));
+    flush(() => fireEvent.click(footerButton("Allow and start")));
+    await waitFor(() => expect(order).toContain("computer_execution_policy_set"));
+    expect(command).toHaveBeenCalledWith("computer_execution_policy_set", {
+      computer: "p2",
+      policy: "allow",
+    });
+    expect(command).not.toHaveBeenCalledWith("computer_execution_policy_set", {
+      computer: "p1",
+      policy: "allow",
+    });
+  });
+
+  it("waits when the shell cannot name this machine's Local Computer", async () => {
+    const order: string[] = [];
+    installBridge(order, { computerId: "another" });
+    const { command } = commandsFor(order);
+    renderOnboarding({
+      computers: () => [localComputer({ id: "p1" })],
+      commands: { command } as unknown as Commands,
+    });
+
+    await waitFor(() =>
+      expect(document.querySelector("[data-local-onboarding-waiting]")).not.toBeNull(),
+    );
+    expect(footerButton("Allow and start").disabled).toBe(true);
+    expect(command).not.toHaveBeenCalled();
+  });
+
   it("writes only the policy when no default folder was chosen", async () => {
     const order: string[] = [];
     installBridge(order);
@@ -163,6 +213,7 @@ describe("LocalOnboarding", () => {
       commands: { command } as unknown as Commands,
     });
 
+    await waitFor(() => expect(footerButton("Allow and start").disabled).toBe(false));
     flush(() => fireEvent.click(footerButton("Allow and start")));
     await waitFor(() => expect(onCompleted).toHaveBeenCalledTimes(1));
     expect(order).toEqual(["computer_execution_policy_set", "complete"]);
@@ -178,6 +229,7 @@ describe("LocalOnboarding", () => {
       commands: { command } as unknown as Commands,
     });
 
+    await waitFor(() => expect(document.querySelector(".local-onboarding")).not.toBeNull());
     flush(() => fireEvent.click(footerButton("Not now")));
     await waitFor(() => expect(onCompleted).toHaveBeenCalledTimes(1));
     expect(order).toEqual(["complete"]);
@@ -194,6 +246,7 @@ describe("LocalOnboarding", () => {
       commands: { command } as unknown as Commands,
     });
 
+    await waitFor(() => expect(footerButton("Allow and start").disabled).toBe(false));
     flush(() => fireEvent.click(footerButton("Allow and start")));
     await waitFor(() =>
       expect(document.querySelector(".local-onboarding [role='alert']")?.textContent).toBe(
@@ -215,6 +268,7 @@ describe("LocalOnboarding", () => {
       commands: { command } as unknown as Commands,
     });
 
+    await waitFor(() => expect(footerButton("Allow and start").disabled).toBe(false));
     flush(() => fireEvent.click(footerButton("Allow and start")));
     await waitFor(() =>
       expect(document.querySelector(".local-onboarding [role='alert']")?.textContent).toBe(
@@ -231,7 +285,7 @@ describe("LocalOnboarding", () => {
     expect(onCompleted).not.toHaveBeenCalled();
   });
 
-  it("waits with the primary disabled until the Local Computer is online", () => {
+  it("waits with the primary disabled until the Local Computer is online", async () => {
     const order: string[] = [];
     installBridge(order);
     const { command } = commandsFor(order);
@@ -241,18 +295,22 @@ describe("LocalOnboarding", () => {
       commands: { command } as unknown as Commands,
     });
 
-    expect(document.querySelector("[data-local-onboarding-waiting]")?.textContent).toBe(
-      "Waiting for this computer to finish pairing…",
+    await waitFor(() =>
+      expect(document.querySelector("[data-local-onboarding-waiting]")?.textContent).toBe(
+        "Waiting for this computer to finish pairing…",
+      ),
     );
     expect(footerButton("Allow and start").disabled).toBe(true);
     expect(footerButton("Not now").disabled).toBe(false);
 
     flush(() => setComputers([localComputer({ online: true })]));
-    expect(document.querySelector("[data-local-onboarding-waiting]")).toBeNull();
+    await waitFor(() =>
+      expect(document.querySelector("[data-local-onboarding-waiting]")).toBeNull(),
+    );
     expect(footerButton("Allow and start").disabled).toBe(false);
   });
 
-  it("keeps the folder field without a picker on an older shell", () => {
+  it("keeps the folder field without a picker on an older shell", async () => {
     const order: string[] = [];
     installBridge(order, { picker: false });
     const { command } = commandsFor(order);
@@ -260,7 +318,80 @@ describe("LocalOnboarding", () => {
       computers: () => [localComputer()],
       commands: { command } as unknown as Commands,
     });
-    expect(document.querySelector('input[name="local_onboarding_folder"]')).toBeTruthy();
+    await waitFor(() =>
+      expect(document.querySelector('input[name="local_onboarding_folder"]')).toBeTruthy(),
+    );
     expect(() => footerButton("Choose folder…")).toThrow();
+  });
+
+  it("hides the picker while this machine's identity is not known", async () => {
+    const order: string[] = [];
+    installBridge(order, { computerId: null, folder: "/picked/folder" });
+    const { command } = commandsFor(order);
+    renderOnboarding({
+      computers: () => [localComputer()],
+      commands: { command } as unknown as Commands,
+    });
+    await waitFor(() =>
+      expect(document.querySelector("[data-local-onboarding-waiting]")).not.toBeNull(),
+    );
+    expect(document.querySelector('input[name="local_onboarding_folder"]')).toBeTruthy();
+    expect(dialogButton("Not now")).toBeTruthy();
+    expect(
+      [...document.querySelectorAll<HTMLButtonElement>(".local-onboarding button")].some(
+        (button) => button.textContent?.trim() === "Choose folder…",
+      ),
+    ).toBe(false);
+  });
+
+  it("shows the step when the existing policy is Ask once", async () => {
+    const order: string[] = [];
+    const bridge = installBridge(order);
+    const { command } = commandsFor(order);
+    renderOnboarding({
+      computers: () => [localComputer({ execution_policy: "ask_first" })],
+      commands: { command } as unknown as Commands,
+    });
+    await waitFor(() => expect(document.querySelector(".local-onboarding")).not.toBeNull());
+    expect(bridge.complete).not.toHaveBeenCalled();
+    expect(command).not.toHaveBeenCalled();
+  });
+
+  it.each(["allow", "ask_every", "disabled"] as const)(
+    "silently completes an older profile whose %s policy already exists",
+    async (policy) => {
+      const order: string[] = [];
+      const bridge = installBridge(order);
+      const { command } = commandsFor(order);
+      const onCompleted = vi.fn();
+      renderOnboarding({
+        computers: () => [localComputer({ execution_policy: policy })],
+        commands: { command } as unknown as Commands,
+        onCompleted,
+      });
+      await waitFor(() => expect(onCompleted).toHaveBeenCalledTimes(1));
+      expect(bridge.complete).toHaveBeenCalledTimes(1);
+      expect(order).toEqual(["complete"]);
+      expect(command).not.toHaveBeenCalled();
+      expect(document.querySelector(".local-onboarding")).toBeNull();
+    },
+  );
+
+  it("keeps the step hidden without finishing when silent completion is refused", async () => {
+    const order: string[] = [];
+    const bridge = installBridge(order, { complete: false });
+    const { command } = commandsFor(order);
+    const onCompleted = vi.fn();
+    renderOnboarding({
+      computers: () => [localComputer({ execution_policy: "allow" })],
+      commands: { command } as unknown as Commands,
+      onCompleted,
+    });
+    await waitFor(() => expect(bridge.complete).toHaveBeenCalledTimes(1));
+    expect(onCompleted).not.toHaveBeenCalled();
+    expect(document.querySelector(".local-onboarding")).toBeNull();
+    expect(order).toEqual(["complete"]);
+    expect(command).not.toHaveBeenCalled();
+    expect(bridge.complete).toHaveBeenCalledTimes(1);
   });
 });

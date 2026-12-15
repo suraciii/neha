@@ -1,4 +1,11 @@
-import { createSignal, createTrackedEffect, createUniqueId, For, Show } from "solid-js";
+import {
+  createEffect,
+  createSignal,
+  createTrackedEffect,
+  createUniqueId,
+  For,
+  Show,
+} from "solid-js";
 import { computerIsOwnMachine, computerLabel } from "@/pages/chat";
 import type { BotPicture, Computer } from "@/shared/api";
 import { t } from "@/shared/i18n";
@@ -78,15 +85,25 @@ export default function NewBotForm(props: {
     props.computers.filter((known) => computerIsOwnMachine(known) && isCurrentComputer(known));
   const unavailable = () =>
     computer() !== "" && !machines().some((known) => known.id === computer() && known.online);
-  // The Computer the Bot will run on: the one chosen, or the Space's own
-  // default Computer when no choice was made. Only a Local Computer has a
-  // working folder; a Hosted or SSH Computer uses its own directory.
-  const targetComputer = () => {
-    const chosen = computer();
-    if (chosen === "") return props.computers.find((known) => known.space) ?? null;
-    return props.computers.find((known) => known.id === chosen) ?? null;
-  };
+  // The Computer a select choice names: the Space's own default Computer for
+  // the empty choice, or the chosen one. Only a Local Computer has a working
+  // folder; a Hosted or SSH Computer uses its own directory.
+  function computerForChoice(choice: string): Computer | null {
+    if (choice === "") return props.computers.find((known) => known.space) ?? null;
+    return props.computers.find((known) => known.id === choice) ?? null;
+  }
+  const targetComputer = () => computerForChoice(computer());
   const localTarget = () => targetComputer()?.kind === "local";
+  // A path belongs to the Computer it was picked for. Moving the form to
+  // another target starts the folder field clean.
+  let folderTarget: string | null | undefined;
+  createEffect(
+    () => targetComputer()?.id ?? null,
+    (targetId) => {
+      if (folderTarget !== undefined && folderTarget !== targetId) setWorkingDir("");
+      folderTarget = targetId;
+    },
+  );
   const blank = () => name().trim() === "";
 
   function updatePicture(next: BotPicture, meta?: AvatarChangeMeta) {
@@ -225,15 +242,7 @@ export default function NewBotForm(props: {
             name="bot_computer"
             disabled={sending()}
             value={computer()}
-            onChange={(event) => {
-              const next = event.currentTarget.value;
-              setComputer(next);
-              const target =
-                next === ""
-                  ? (props.computers.find((known) => known.space) ?? null)
-                  : (props.computers.find((known) => known.id === next) ?? null);
-              if (target?.kind !== "local") setWorkingDir("");
-            }}
+            onChange={(event) => setComputer(event.currentTarget.value)}
           >
             <option value="">{t("computer.space")}</option>
             <Show when={unavailable() && !machines().some((known) => known.id === computer())}>
@@ -263,6 +272,7 @@ export default function NewBotForm(props: {
             id={workingDirId}
             name="bot_working_dir"
             ariaLabel={t("bots.new.workingDir")}
+            computerId={targetComputer()?.id ?? null}
             value={workingDir()}
             disabled={sending()}
             onInput={setWorkingDir}

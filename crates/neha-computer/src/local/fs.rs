@@ -232,7 +232,15 @@ impl LocalRuntime {
 
     /// Returns whether a path is denied for the file tools.
     pub(super) fn is_denied(&self, path: &Path) -> bool {
-        self.denied.iter().any(|denied| path_within(path, denied))
+        self.denied.iter().any(|denied| {
+            path_within(path, denied)
+                // A denied root can be an ancestor of this Bot's own folder
+                // (for example NEHA_HOME containing the Workspace). The Bot's
+                // folder and the paths below it stay usable; every other path
+                // under that root remains denied. A denied root inside the
+                // Bot's folder is unaffected.
+                && !(path_within(&self.root, denied) && path_within(path, &self.root))
+        })
     }
 
     /// Whether a directory listing must hide one child.

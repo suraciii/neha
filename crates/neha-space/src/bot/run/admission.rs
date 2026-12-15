@@ -57,18 +57,29 @@ pub(crate) fn queued_draft(new: &NewRun, allow_silent: bool) -> EventDraft {
     .acting(new.acting)
 }
 
-/// Records the directory a Run works in.
-pub(crate) fn context_draft(bot: Id, run: Id, cwd: &str, writable: bool, acting: Id) -> EventDraft {
-    EventDraft::new(
-        EventKind::RunContext,
-        Author::Bot(bot),
-        json!({
-            "run": run,
-            "working_dir": cwd,
-            "writable": writable,
-        }),
-    )
-    .acting(acting)
+/// Records the directory a Run works in and whether configuration chose it.
+pub(crate) fn context_draft(
+    bot: Id,
+    run: Id,
+    cwd: &str,
+    writable: bool,
+    configured: bool,
+    acting: Id,
+) -> EventDraft {
+    let mut data = json!({
+        "run": run,
+        "working_dir": cwd,
+        "writable": writable,
+    });
+    if configured {
+        data["configured"] = json!(true);
+    }
+    let draft = EventDraft::new(EventKind::RunContext, Author::Bot(bot), data).acting(acting);
+    if configured {
+        draft.at_version(2)
+    } else {
+        draft
+    }
 }
 
 /// Returns the directory a Run named, in the form the Space records.

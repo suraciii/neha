@@ -23,6 +23,10 @@ vi.mock("@/shared/desktop", async (importOriginal) => {
     ...actual,
     localSpacePage: () => desktop.local,
     spacePageBridge: () => desktop.bridge as never,
+    localComputerId: async () => {
+      const bridge = desktop.bridge as null | { localComputerId?: () => Promise<string | null> };
+      return bridge?.localComputerId ? await bridge.localComputerId() : null;
+    },
   };
 });
 
@@ -38,6 +42,7 @@ function installBridge(
     hostedRoot: vi.fn(async () => null),
     openYourSpaces: vi.fn(async () => ({ ok: true })),
     onSpaceAttention: vi.fn(() => () => {}),
+    localComputerId: vi.fn(async () => "p1"),
     localOnboardingPending: pending,
     localOnboardingComplete: complete,
     pickLocalFolder,
@@ -139,13 +144,15 @@ describe("Local Space first-run onboarding", () => {
     const view = renderApp();
     await waitFor(() => expect(document.querySelector(".local-onboarding")).not.toBeNull());
 
-    flush(() => fireEvent.click(dialogButton("Choose folder…")));
+    const choose = await waitFor(() => dialogButton("Choose folder…"));
+    flush(() => fireEvent.click(choose));
     await waitFor(() => expect(pickLocalFolder).toHaveBeenCalledTimes(1));
     await waitFor(() =>
       expect(
         document.querySelector<HTMLInputElement>('input[name="local_onboarding_folder"]')?.value,
       ).toBe("/projects/tickets"),
     );
+    await waitFor(() => expect(footerButton("Allow and start").disabled).toBe(false));
     flush(() => fireEvent.click(footerButton("Allow and start")));
 
     await waitFor(() => expect(document.querySelector(".local-onboarding")).toBeNull());
@@ -180,6 +187,33 @@ describe("Local Space first-run onboarding", () => {
     await element(view, ".roster");
   });
 
+  it.each(["allow", "ask_every", "disabled"] as const)(
+    "records completion silently when an older profile already chose %s",
+    async (policy) => {
+      space.computer.execution_policy = policy;
+      const { pending, complete } = installBridge({ pending: true });
+      const view = renderApp();
+      await waitFor(() => expect(pending).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(complete).toHaveBeenCalledTimes(1));
+      await drain();
+      expect(document.querySelector(".local-onboarding")).toBeNull();
+      expect(space.computerPolicies).toEqual([]);
+      expect(space.computerUpdates).toEqual([]);
+      expect(space.computer.execution_policy).toBe(policy);
+      await element(view, ".roster");
+    },
+  );
+
+  it("shows the step when the existing policy is Ask once", async () => {
+    space.computer.execution_policy = "ask_first";
+    const { pending, complete } = installBridge({ pending: true });
+    const view = renderApp();
+    await waitFor(() => expect(pending).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(document.querySelector(".local-onboarding")).not.toBeNull());
+    expect(complete).not.toHaveBeenCalled();
+    await element(view, ".roster");
+  });
+
   it("waits with Allow disabled while this computer is not online yet", async () => {
     space.computer.online = false;
     const { complete } = installBridge({ pending: true });
@@ -200,6 +234,7 @@ describe("Local Space first-run onboarding", () => {
     const view = renderApp();
     await waitFor(() => expect(document.querySelector(".local-onboarding")).not.toBeNull());
 
+    await waitFor(() => expect(footerButton("Allow and start").disabled).toBe(false));
     flush(() => fireEvent.click(footerButton("Allow and start")));
     await waitFor(() =>
       expect(document.querySelector(".local-onboarding [role='alert']")?.textContent).toBe(

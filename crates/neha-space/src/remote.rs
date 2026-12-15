@@ -1407,6 +1407,7 @@ impl ComputerRuntime for RemoteRuntime {
                     self.bot,
                     &path,
                     self.working_dir.as_deref(),
+                    self.working_dir_fallback,
                     &self.access,
                 ),
             )
@@ -1440,7 +1441,15 @@ impl ComputerRuntime for RemoteRuntime {
             let id = self.next_id();
             let answer = tokio::time::timeout(
                 self.timeout,
-                link.write(id, self.bot, &path, bytes, &self.access),
+                link.write(
+                    id,
+                    self.bot,
+                    &path,
+                    bytes,
+                    self.working_dir.as_deref(),
+                    self.working_dir_fallback,
+                    &self.access,
+                ),
             )
             .await;
             match answer {

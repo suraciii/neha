@@ -1539,7 +1539,9 @@ vault_request: string | null,
  */
 question: string | null,
 /**
- * The directory the run works in, when it named one.
+ * The directory the run works in: the directory the User named, or the
+ * folder configuration pinned when the run started; absent uses the Bot's
+ * own folder.
  */
 cwd: string | null,
 /**

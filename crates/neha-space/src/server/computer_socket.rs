@@ -1873,6 +1873,8 @@ mod tests {
             bot: bot.to_string(),
             path: "notes.txt".to_owned(),
             bytes: String::new(),
+            working_dir: None,
+            working_dir_fallback: false,
             access: AccessFrame::default(),
         };
         assert!(!stamp_current_grants(&server, computer, &mut delivery));

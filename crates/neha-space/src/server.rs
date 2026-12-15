@@ -1336,6 +1336,7 @@ pub mod test_support {
     pub fn set_active_run_for_test(server: &SpaceServer) {
         let id = neha::id::Id::new();
         let run = crate::state::RunView {
+            cwd_configured: false,
             result: None,
             delivered: false,
             tainted: None,
@@ -2267,6 +2268,7 @@ pub mod test_support {
                 .runs
                 .entry(run)
                 .or_insert_with(|| crate::state::RunView {
+                    cwd_configured: false,
                     id: run,
                     chat: neha::id::Id::new(),
                     bot,

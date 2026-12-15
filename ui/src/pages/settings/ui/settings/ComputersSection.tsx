@@ -1867,6 +1867,7 @@ export default function ComputersSection(
             id={`computer-working-dir-${computer.id}`}
             name="computer_default_working_dir"
             ariaLabel={t("settings.computers.workingDir.title")}
+            computerId={computer.id}
             value={defaultWorkingDirOf(computer)}
             disabled={props.busy || workingSaving()}
             onInput={(value) => patchWorkingDraft(computer, value)}

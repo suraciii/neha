@@ -1193,6 +1193,7 @@ async fn assert_space_session_revoked(socket: &mut SpaceSocket) {
 
 fn running_run(bot: Id, run_id: Id) -> neha_space::state::RunView {
     neha_space::state::RunView {
+        cwd_configured: false,
         result: None,
         delivered: false,
         tainted: None,

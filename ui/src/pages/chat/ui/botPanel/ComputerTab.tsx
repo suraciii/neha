@@ -642,6 +642,7 @@ export default function ComputerTab(props: ComputerTabProps) {
                     id="bot-working-dir"
                     name="bot_working_dir"
                     ariaLabel={t("bot.workingDir.title")}
+                    computerId={props.computer()?.id}
                     value={workingDraft()}
                     disabled={workingBusy()}
                     onInput={(value) => {

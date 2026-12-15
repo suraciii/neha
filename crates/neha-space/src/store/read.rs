@@ -2792,6 +2792,7 @@ impl RunRow {
             reasoning: bytes(self.usage_reasoning)?,
         };
         Ok(RunView {
+            cwd_configured: false,
             id: id(self.run_id)?,
             chat: id(self.chat_id)?,
             bot: id(self.bot_id)?,

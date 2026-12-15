@@ -1264,7 +1264,9 @@ pub struct RunView {
     /// The Question the run waits on, while it is undecided.
     #[serde(default)]
     pub question: Option<Id>,
-    /// The directory the run works in, when it named one.
+    /// The directory the run works in: the directory the User named, or the
+    /// folder configuration pinned when the run started; absent uses the Bot's
+    /// own folder.
     pub cwd: Option<String>,
     /// Whether the User named that directory for this run, which makes it a
     /// write root for this run alone.
@@ -1274,6 +1276,15 @@ pub struct RunView {
     /// write root. It is not part of the wire view.
     #[serde(skip)]
     pub cwd_writable: bool,
+    /// Whether `cwd` came from the Bot's or Computer's configuration when the
+    /// Run started instead of naming a directory the User chose.
+    ///
+    /// A started Run keeps the recorded folder when configuration changes or
+    /// the Bot moves; a record written before the marker existed reads false,
+    /// and a Run that never recorded a context stays on the Bot's folder. It is
+    /// not part of the wire view.
+    #[serde(skip)]
+    pub cwd_configured: bool,
     /// A write folder allowed for the next action: the action an answered
     /// grant approval resumed, whether or not the answer also lasts.
     pub once_grant: Option<String>,

@@ -122,6 +122,31 @@ test("a Space paired through the CLI configuration also may pick a folder", asyn
   assert.equal(main.openDialogs.length, 1);
 });
 
+test("a folder picker drops its answer if the Space loses authorization during the dialog", async (t) => {
+  const main = loadMain(t);
+  const pick = register(main).get(CHANNELS.pickLocalFolder);
+  const pairing = path.join(main.home, "computer", "computer.json");
+
+  // The Space is removed while the native dialog is open.
+  pair(pairing, ACME);
+  const removed = spaceSender(main, ACME, ACME);
+  main.setOpenDialogResult(async () => {
+    vm.runInContext(`spaces.delete(${JSON.stringify(ACME)});`, main.context);
+    return { canceled: false, filePaths: ["/projects/removed"] };
+  });
+  assert.equal(await pick({ sender: removed }), null);
+  assert.equal(main.openDialogs.length, 1);
+
+  // The Space is unpaired from this machine while the native dialog is open.
+  const unpaired = spaceSender(main, ACME, ACME);
+  main.setOpenDialogResult(async () => {
+    fs.rmSync(pairing, { force: true });
+    return { canceled: false, filePaths: ["/projects/unpaired"] };
+  });
+  assert.equal(await pick({ sender: unpaired }), null);
+  assert.equal(main.openDialogs.length, 2);
+});
+
 test("Local Space onboarding is pending until completed for this desktop profile", async (t) => {
   const main = loadMain(t);
   const handlers = register(main);

@@ -1,8 +1,7 @@
-import { createSignal, createUniqueId, Show } from "solid-js";
+import { createEffect, createSignal, createUniqueId, Show } from "solid-js";
 import type { Commands, Computer } from "@/shared/api";
 import { localComputerId as readLocalComputerId, spacePageBridge } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
-import { isCurrentComputer } from "@/shared/lib/computerIdentity";
 import DialogShell from "@/shared/ui/DialogShell";
 import FolderField from "@/shared/ui/FolderField";
 
@@ -24,30 +23,43 @@ export default function LocalOnboarding(props: {
   let confirmButton: HTMLButtonElement | undefined;
   const folderId = createUniqueId();
 
-  // The account's Local Computer, once this machine has paired and is online.
-  // A pairing still finishing leaves the primary action disabled.
-  const readyComputer = () =>
-    props.computers.find(
-      (known) =>
-        known.kind === "local" &&
-        known.owner === props.accountId &&
-        known.online &&
-        isCurrentComputer(known),
-    ) ?? null;
+  // The Local Computer the desktop shell paired to this machine. The Space may
+  // list several owned Local Computers; only the pairing table names this one,
+  // and a stale `paired` flag says nothing about the physical machine.
+  const [machineId, setMachineId] = createSignal<string | null | undefined>(undefined);
 
-  async function resolveComputerId(): Promise<string | null> {
-    const known = readyComputer();
-    if (known !== null) return known.id;
-    const fallback = await readLocalComputerId();
-    if (typeof fallback !== "string" || fallback === "") return null;
-    const match = props.computers.find(
-      (computer) =>
-        computer.id === fallback &&
-        computer.kind === "local" &&
-        computer.online &&
-        isCurrentComputer(computer),
+  createEffect(
+    () =>
+      [
+        props.accountId,
+        props.computers.map((known) => `${known.id}:${known.online}:${known.paired}`).join("|"),
+      ] as const,
+    () => {
+      void readLocalComputerId()
+        .then((id) => setMachineId(typeof id === "string" && id !== "" ? id : null))
+        .catch(() => setMachineId(null));
+    },
+  );
+
+  // This machine's Local Computer, once it has paired and is online. Missing
+  // bridge identity, another machine, or a pairing still finishing leaves the
+  // primary action disabled.
+  const pairedComputer = () => {
+    const id = machineId();
+    if (typeof id !== "string") return null;
+    return (
+      props.computers.find(
+        (known) => known.id === id && known.kind === "local" && known.owner === props.accountId,
+      ) ?? null
     );
-    return match?.id ?? null;
+  };
+  const readyComputer = () => {
+    const computer = pairedComputer();
+    return computer?.online === true ? computer : null;
+  };
+
+  function resolveComputerId(): string | null {
+    return readyComputer()?.id ?? null;
   }
 
   function finish(): void {
@@ -62,12 +74,48 @@ export default function LocalOnboarding(props: {
     if (answer?.ok !== true) throw new Error("the desktop shell did not record this step");
   }
 
+  // An older desktop profile has no onboarding record yet. When this machine's
+  // existing policy is already something other than Ask once, the step would
+  // misdescribe it: record completion silently and never show the dialog. A
+  // failed record keeps the step hidden for this session and retries next launch.
+  const [suppressed, setSuppressed] = createSignal(false);
+  let suppressedFor: string | null = null;
+  let userActed = false;
+  createEffect(
+    () => pairedComputer(),
+    (computer) => {
+      if (userActed) return;
+      if (computer === null) return;
+      const policy = computer.execution_policy;
+      if (policy === undefined || policy === "ask_first") return;
+      if (suppressedFor === computer.id) return;
+      suppressedFor = computer.id;
+      setSuppressed(true);
+      void complete().then(
+        () => finish(),
+        () => {
+          // Hidden this session; the next launch retries.
+        },
+      );
+    },
+  );
+
+  const policyAlreadyChosen = () => {
+    const computer = pairedComputer();
+    const policy = computer?.execution_policy;
+    return policy !== undefined && policy !== "ask_first";
+  };
+  // Identity is unknown until the shell answers; hiding the dialog meanwhile
+  // keeps an existing policy from flashing the first-run copy.
+  const showDialog = () => machineId() !== undefined && !suppressed() && !policyAlreadyChosen();
+
   async function allow() {
     if (saving() || readyComputer() === null) return;
+    userActed = true;
     setSaving(true);
     setError(null);
     try {
-      const computerId = await resolveComputerId();
+      const computerId = resolveComputerId();
       if (computerId === null) throw new Error("no Local Computer is ready");
       await props.commands.command("computer_execution_policy_set", {
         computer: computerId,
@@ -96,6 +144,7 @@ export default function LocalOnboarding(props: {
 
   async function notNow() {
     if (saving()) return;
+    userActed = true;
     setSaving(true);
     setError(null);
     try {
@@ -109,62 +158,65 @@ export default function LocalOnboarding(props: {
   }
 
   return (
-    <DialogShell
-      title={t("localOnboarding.title")}
-      closeLabel={t("localOnboarding.notNow")}
-      size="md"
-      class="local-onboarding"
-      bodyClass="dialog__stack"
-      inertSiblings
-      busy={saving()}
-      initialFocus={() => (readyComputer() !== null ? confirmButton : undefined)}
-      confirmRef={(element) => {
-        confirmButton = element;
-      }}
-      onClose={() => void notNow()}
-      footer={{
-        cancel: {
-          label: t("localOnboarding.notNow"),
-          onClick: () => void notNow(),
-          disabled: saving(),
-        },
-        confirm: {
-          label: t("localOnboarding.allow"),
-          onClick: () => void allow(),
-          disabled: saving() || readyComputer() === null,
-        },
-      }}
-    >
-      <p class="dialog__text">{t("localOnboarding.body")}</p>
-      <Show when={readyComputer() === null}>
-        <p class="field__hint" role="status" data-local-onboarding-waiting>
-          {t("localOnboarding.waiting")}
-        </p>
-      </Show>
-      <div class="field">
-        <label class="field__label" for={folderId}>
-          {t("localOnboarding.folder")}
-        </label>
-        <FolderField
-          id={folderId}
-          name="local_onboarding_folder"
-          ariaLabel={t("localOnboarding.folder")}
-          value={folder()}
-          disabled={saving()}
-          onInput={(value) => {
-            setFolder(value);
-            setError(null);
-          }}
-        />
-        <span class="field__hint">{t("localOnboarding.folderHint")}</span>
-      </div>
-      <Show when={error()}>
-        {(said) => (
-          <p class="field__error" role="alert">
-            {said()}
+    <Show when={showDialog()}>
+      <DialogShell
+        title={t("localOnboarding.title")}
+        closeLabel={t("localOnboarding.notNow")}
+        size="md"
+        class="local-onboarding"
+        bodyClass="dialog__stack"
+        inertSiblings
+        busy={saving()}
+        initialFocus={() => (readyComputer() !== null ? confirmButton : undefined)}
+        confirmRef={(element) => {
+          confirmButton = element;
+        }}
+        onClose={() => void notNow()}
+        footer={{
+          cancel: {
+            label: t("localOnboarding.notNow"),
+            onClick: () => void notNow(),
+            disabled: saving(),
+          },
+          confirm: {
+            label: t("localOnboarding.allow"),
+            onClick: () => void allow(),
+            disabled: saving() || readyComputer() === null,
+          },
+        }}
+      >
+        <p class="dialog__text">{t("localOnboarding.body")}</p>
+        <Show when={readyComputer() === null}>
+          <p class="field__hint" role="status" data-local-onboarding-waiting>
+            {t("localOnboarding.waiting")}
           </p>
-        )}
-      </Show>
-    </DialogShell>
+        </Show>
+        <div class="field">
+          <label class="field__label" for={folderId}>
+            {t("localOnboarding.folder")}
+          </label>
+          <FolderField
+            id={folderId}
+            name="local_onboarding_folder"
+            ariaLabel={t("localOnboarding.folder")}
+            computerId={machineId()}
+            value={folder()}
+            disabled={saving()}
+            onInput={(value) => {
+              setFolder(value);
+              setError(null);
+            }}
+          />
+          <span class="field__hint">{t("localOnboarding.folderHint")}</span>
+        </div>
+        <Show when={error()}>
+          {(said) => (
+            <p class="field__error" role="alert">
+              {said()}
+            </p>
+          )}
+        </Show>
+      </DialogShell>
+    </Show>
   );
 }

@@ -388,6 +388,43 @@ describe("App bots", () => {
     expect(frames("bot_create")[0]?.args).not.toHaveProperty("working_dir");
   });
 
+  it("clears the working folder when a Local target moves between Local Computers", async () => {
+    space.hostedComputer.kind = "local";
+    space.otherComputer.online = true;
+    const view = await openBotsList();
+    await openNewBot(view, "");
+    const select = await computers();
+    await waitFor(() => expect(formRoot().querySelector('[name="bot_working_dir"]')).toBeTruthy());
+    type(view, "bot_working_dir", "/from/default");
+
+    // Moving from the default Local Computer to a specific Local Computer
+    // keeps the field but clears the previous path.
+    flush(() => fireEvent.change(select, { target: { value: space.computer.id } }));
+    await waitFor(() =>
+      expect(element<HTMLInputElement>(doc(), '[name="bot_working_dir"]').value).toBe(""),
+    );
+    type(view, "bot_working_dir", "/from/laptop");
+
+    flush(() => fireEvent.change(select, { target: { value: space.otherComputer.id } }));
+    await waitFor(() =>
+      expect(element<HTMLInputElement>(doc(), '[name="bot_working_dir"]').value).toBe(""),
+    );
+    type(view, "bot_working_dir", "/from/studio");
+
+    // Returning to the default Local Computer clears the specific one's path.
+    flush(() => fireEvent.change(select, { target: { value: "" } }));
+    await waitFor(() =>
+      expect(element<HTMLInputElement>(doc(), '[name="bot_working_dir"]').value).toBe(""),
+    );
+    type(view, "bot_name", "Nova");
+    await readyToCreate(view);
+    flush(() => fireEvent.click(pressed(view, "Create Bot")));
+    await waitFor(() => expect(frames("bot_create")).toHaveLength(1));
+    expect(frames("bot_create")[0]?.args).toMatchObject({ name: "Nova" });
+    expect(frames("bot_create")[0]?.args).not.toHaveProperty("working_dir");
+    expect(frames("bot_create")[0]?.args).not.toHaveProperty("computer");
+  });
+
   it("offers no Computer where the User owns no Local one", async () => {
     // The form offers the Local Computers the User paired; a Space with none
     // leaves the new Bot on its default Space Computer.

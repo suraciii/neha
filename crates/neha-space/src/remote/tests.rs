@@ -767,7 +767,12 @@ async fn read_bytes_and_write_bytes_cross_the_channel() {
         write_roots: vec!["/data/shared".to_owned()],
         read_roots: Vec::new(),
     };
-    let runtime = Arc::new(runtime.with_access(access.clone()));
+    let runtime = Arc::new(
+        runtime
+            .with_access(access.clone())
+            .with_working_dir("/data/work")
+            .with_working_dir_fallback(true),
+    );
 
     let reader = tokio::spawn({
         let runtime = Arc::clone(&runtime);
@@ -776,12 +781,16 @@ async fn read_bytes_and_write_bytes_cross_the_channel() {
     let HostFrame::Read {
         id,
         access: read_access,
+        working_dir,
+        working_dir_fallback,
         ..
     } = outgoing.recv().await.unwrap()
     else {
         panic!("expected a read frame");
     };
     assert_eq!(read_access, access);
+    assert_eq!(working_dir.as_deref(), Some("/data/work"));
+    assert!(working_dir_fallback);
     link.deliver(id, Answer::Bytes(b"%PDF".to_vec()));
     assert_eq!(reader.await.unwrap(), Ok(b"%PDF".to_vec()));
 
@@ -793,12 +802,16 @@ async fn read_bytes_and_write_bytes_cross_the_channel() {
         id,
         bytes,
         access: write_access,
+        working_dir,
+        working_dir_fallback,
         ..
     } = outgoing.recv().await.unwrap()
     else {
         panic!("expected a write frame");
     };
     assert_eq!(write_access, access);
+    assert_eq!(working_dir.as_deref(), Some("/data/work"));
+    assert!(working_dir_fallback);
     assert_eq!(URL_SAFE_NO_PAD.decode(bytes).unwrap(), b"hello");
     // A File delivery is acknowledged with no bytes back.
     link.deliver(id, Answer::Bytes(Vec::new()));

@@ -414,6 +414,10 @@ pub enum HostFrame {
         /// The directory this run works in; absent means the Bot's folder.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         working_dir: Option<String>,
+        /// Whether `working_dir` came from configuration, so a missing folder
+        /// falls back to the Bot's own folder on a Local Computer.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        working_dir_fallback: bool,
         /// The owner-granted write access this run carries. A read that
         /// verifies a write from an interrupted run must see the same paths
         /// that write could reach, including a full-access Bot's own machine.
@@ -430,10 +434,17 @@ pub enum HostFrame {
         path: String,
         /// The bytes, as URL-safe base64 without padding.
         bytes: String,
-        /// The owner-granted write access this run carries. The delivery
-        /// itself stays inside the Bot's folder: the Computer only uses the
-        /// frame to open a full-access Bot's runtime without the fence's
-        /// sandbox machinery.
+        /// The directory this run works in; absent means the Bot's folder.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        working_dir: Option<String>,
+        /// Whether `working_dir` came from configuration, so a missing folder
+        /// falls back to the Bot's own folder on a Local Computer.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        working_dir_fallback: bool,
+        /// The owner-granted write access this run carries. The Computer only
+        /// uses the frame to open a full-access Bot's runtime without the
+        /// fence's sandbox machinery; the run's `working_dir` (or the Bot's
+        /// folder when absent) remains the base for a relative path.
         #[serde(default, skip_serializing_if = "AccessFrame::is_default")]
         access: AccessFrame,
     },
@@ -1556,6 +1567,7 @@ mod tests {
                     bot: "bot-1".to_owned(),
                     path: "/home/me/report.pdf".to_owned(),
                     working_dir: None,
+                    working_dir_fallback: false,
                     access: super::AccessFrame::default(),
                 },
                 json!({
@@ -1571,6 +1583,7 @@ mod tests {
                     bot: "bot-1".to_owned(),
                     path: "/home/me/.config/neha/session".to_owned(),
                     working_dir: None,
+                    working_dir_fallback: false,
                     access: super::AccessFrame {
                         current_grants: None,
                         current_read_grants: None,
@@ -1593,6 +1606,8 @@ mod tests {
                     bot: "bot-1".to_owned(),
                     path: "out/report.bin".to_owned(),
                     bytes: "aGVsbG8".to_owned(),
+                    working_dir: None,
+                    working_dir_fallback: false,
                     access: super::AccessFrame::default(),
                 },
                 json!({
@@ -1609,6 +1624,8 @@ mod tests {
                     bot: "bot-1".to_owned(),
                     path: "out/report.bin".to_owned(),
                     bytes: "aGVsbG8".to_owned(),
+                    working_dir: None,
+                    working_dir_fallback: false,
                     access: super::AccessFrame {
                         current_grants: None,
                         current_read_grants: None,
@@ -2623,5 +2640,83 @@ mod working_dir_fallback_tests {
         let text = serde_json::to_string(&frame).unwrap();
         assert!(text.contains("\"working_dir_fallback\":true"), "{text}");
         assert_eq!(serde_json::from_str::<HostFrame>(&text).unwrap(), frame);
+    }
+
+    #[test]
+    fn read_and_write_working_dir_fallbacks_default_off_and_round_trip() {
+        let old_read: HostFrame = serde_json::from_value(serde_json::json!({
+            "type": "read",
+            "id": 1,
+            "bot": "bot-1",
+            "path": "notes.txt",
+            "working_dir": "/tmp/project",
+        }))
+        .unwrap();
+        let HostFrame::Read {
+            working_dir_fallback,
+            ..
+        } = &old_read
+        else {
+            panic!("a read frame decodes as a read");
+        };
+        assert!(!working_dir_fallback, "an old Space sends no fallback flag");
+
+        let read = HostFrame::Read {
+            id: 2,
+            bot: "bot-1".to_owned(),
+            path: "notes.txt".to_owned(),
+            working_dir: Some("/tmp/project".to_owned()),
+            working_dir_fallback: true,
+            access: AccessFrame::default(),
+        };
+        let text = serde_json::to_string(&read).unwrap();
+        assert!(text.contains("\"working_dir_fallback\":true"), "{text}");
+        assert_eq!(serde_json::from_str::<HostFrame>(&text).unwrap(), read);
+
+        let old_write: HostFrame = serde_json::from_value(serde_json::json!({
+            "type": "write",
+            "id": 3,
+            "bot": "bot-1",
+            "path": "notes.txt",
+            "bytes": "",
+        }))
+        .unwrap();
+        let HostFrame::Write {
+            working_dir,
+            working_dir_fallback,
+            ..
+        } = &old_write
+        else {
+            panic!("a write frame decodes as a write");
+        };
+        assert!(working_dir.is_none(), "an old Space sends no working dir");
+        assert!(!working_dir_fallback, "an old Space sends no fallback flag");
+
+        let write = HostFrame::Write {
+            id: 4,
+            bot: "bot-1".to_owned(),
+            path: "notes.txt".to_owned(),
+            bytes: String::new(),
+            working_dir: Some("/tmp/project".to_owned()),
+            working_dir_fallback: true,
+            access: AccessFrame::default(),
+        };
+        let text = serde_json::to_string(&write).unwrap();
+        assert!(text.contains("\"working_dir\":\"/tmp/project\""), "{text}");
+        assert!(text.contains("\"working_dir_fallback\":true"), "{text}");
+        assert_eq!(serde_json::from_str::<HostFrame>(&text).unwrap(), write);
+
+        // A new Space with no fallback omits the flag, matching old readers.
+        let plain = HostFrame::Read {
+            id: 5,
+            bot: "bot-1".to_owned(),
+            path: "notes.txt".to_owned(),
+            working_dir: None,
+            working_dir_fallback: false,
+            access: AccessFrame::default(),
+        };
+        let text = serde_json::to_string(&plain).unwrap();
+        assert!(!text.contains("working_dir_fallback"), "{text}");
+        assert!(!text.contains("working_dir"), "{text}");
     }
 }
