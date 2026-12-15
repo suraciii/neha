@@ -768,7 +768,7 @@ impl Desktops {
     }
 
     /// The private input-method handle for one running desktop.
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", any(test, feature = "test-support")))]
     pub(crate) fn input_method(&self, bot: &str) -> Option<Arc<crate::ibus_input::IbusInput>> {
         self.inner
             .lock()
