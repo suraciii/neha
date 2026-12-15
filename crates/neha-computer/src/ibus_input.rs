@@ -25,6 +25,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use zbus::{Connection, OwnedObjectPath, OwnedVariant, Type, Variant, interface};
+use zeroize::Zeroize;
 
 /// The engine name the daemon activates and the clients see.
 const ENGINE_NAME: &str = "neha";
@@ -43,7 +44,12 @@ const IBUS_SERVICE: &str = "org.freedesktop.IBus";
 /// The engine interface carrying `ProcessKeyEvent` and the focus methods.
 const ENGINE_INTERFACE: &str = "org.freedesktop.IBus.Engine";
 /// How long a fresh desktop may take to make its private bus answer.
+#[cfg(not(test))]
 const START_TIMEOUT: Duration = Duration::from_secs(3);
+/// Unit tests cancel starts while they wait; keep that wait short and off the
+/// async runtime without changing a real desktop's grace.
+#[cfg(test)]
+const START_TIMEOUT: Duration = Duration::from_millis(150);
 /// The pause between connection attempts while the daemon binds its socket.
 const CONNECT_RETRY: Duration = Duration::from_millis(50);
 /// The socket path a desktop's private IBus daemon listens on.
@@ -59,9 +65,37 @@ pub(crate) fn address(display: u16) -> String {
     format!("unix:path={}", bus_path(display).display())
 }
 
+/// Plaintext submitted to the engine, zeroed when it goes away.
+///
+/// The request queue holds the text until the engine thread has sent the
+/// `CommitText` signal; the wire variant borrows this buffer instead of
+/// copying it, so zeroing this one buffer clears the retained plaintext.
+#[derive(Clone, Debug)]
+struct SecretText(String);
+
+impl SecretText {
+    fn new(text: &str) -> Self {
+        Self(text.to_owned())
+    }
+
+    fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    fn zeroize(&mut self) {
+        self.0.zeroize();
+    }
+}
+
+impl Drop for SecretText {
+    fn drop(&mut self) {
+        self.zeroize();
+    }
+}
+
 /// One in-process CommitText request for the engine's D-Bus connection.
 struct CommitRequest {
-    text: String,
+    text: SecretText,
     reply: std::sync::mpsc::SyncSender<Result<(), String>>,
 }
 
@@ -224,11 +258,14 @@ struct IbusAttrList {
 }
 
 /// `IBusText`: `(sa{sv}sv)`, the payload of `CommitText`.
-#[derive(Clone, Debug, Type, Variant, OwnedVariant)]
-struct IbusText {
-    type_name: String,
+///
+/// The text is borrowed from the zeroizing [`CommitRequest`] buffer: the
+/// serialized variant never retains an owned copy of the plaintext.
+#[derive(Debug, Type)]
+struct IbusText<'a> {
+    type_name: &'a str,
     attachments: HashMap<String, OwnedVariant>,
-    text: String,
+    text: &'a str,
     attr_list: OwnedVariant,
 }
 
@@ -273,8 +310,8 @@ struct IbusComponent {
     engines: Vec<OwnedVariant>,
 }
 
-impl IbusText {
-    fn new(text: &str) -> Result<Self, String> {
+impl<'a> IbusText<'a> {
+    fn new(text: &'a str) -> Result<Self, String> {
         let attr_list = OwnedVariant::try_from(IbusAttrList {
             type_name: "IBusAttrList".to_owned(),
             attachments: HashMap::new(),
@@ -282,16 +319,22 @@ impl IbusText {
         })
         .map_err(|error| format!("could not encode the IBus text attributes: {error}"))?;
         Ok(Self {
-            type_name: "IBusText".to_owned(),
+            type_name: "IBusText",
             attachments: HashMap::new(),
-            text: text.to_owned(),
+            text,
             attr_list,
         })
     }
 
-    fn into_variant(self) -> Result<OwnedVariant, String> {
-        OwnedVariant::try_from(self)
-            .map_err(|error| format!("could not encode the IBus CommitText payload: {error}"))
+    fn into_variant(self) -> Result<Variant<'a>, String> {
+        let structure = zbus::wire::StructureBuilder::new()
+            .add_field(self.type_name)
+            .add_field(self.attachments)
+            .add_field(self.text)
+            .add_field(self.attr_list)
+            .build()
+            .map_err(|error| format!("could not encode the IBus CommitText payload: {error}"))?;
+        Ok(Variant::from(structure))
     }
 }
 
@@ -364,6 +407,33 @@ pub(crate) struct IbusInput {
 }
 
 impl IbusInput {
+    /// Builds a handle whose engine thread waits for a test to release it.
+    ///
+    /// Dropping the handle joins that thread, so a test can observe whether a
+    /// caller blocks a Tokio worker while stopping the engine.
+    #[cfg(test)]
+    pub(crate) fn stalled_for_test(
+        entered: std::sync::mpsc::Sender<()>,
+        release: std::sync::mpsc::Receiver<()>,
+    ) -> Self {
+        let (commits, _requests) = tokio::sync::mpsc::unbounded_channel();
+        let (shutdown, _shutdown_rx) = tokio::sync::watch::channel(false);
+        let thread = thread::Builder::new()
+            .name("neha-ibus-test".to_owned())
+            .spawn(move || {
+                let _ = entered.send(());
+                let _ = release.recv();
+            })
+            .expect("the test engine thread starts");
+        Self {
+            shared: Arc::new(Shared::new()),
+            shutdown,
+            commits,
+            _display_lock: None,
+            thread: Some(thread),
+        }
+    }
+
     /// Connects to the desktop's private bus and activates the Neha engine.
     ///
     /// The daemon may still be starting, so connection and activation are
@@ -429,7 +499,7 @@ impl IbusInput {
         let (reply, response) = std::sync::mpsc::sync_channel(1);
         self.commits
             .send(CommitRequest {
-                text: text.to_owned(),
+                text: SecretText::new(text),
                 reply,
             })
             .map_err(|_| "the IBus engine thread is gone".to_owned())?;
@@ -499,17 +569,19 @@ fn run_engine_thread(
                     let result = if !shared.focused() {
                         Err("the IBus engine does not have focus".to_owned())
                     } else {
-                        match IbusText::new(&request.text).and_then(IbusText::into_variant) {
+                        match IbusText::new(request.text.as_str())
+                            .and_then(IbusText::into_variant)
+                        {
                             Ok(variant) => {
                                 guarded_emit(
                                     &mut shutdown,
                                     connection.emit_signal(
-                                    None::<&str>,
-                                    ENGINE_PATH,
-                                    ENGINE_INTERFACE,
-                                    "CommitText",
-                                    &(variant,),
-                                ),
+                                        None::<&str>,
+                                        ENGINE_PATH,
+                                        ENGINE_INTERFACE,
+                                        "CommitText",
+                                        &(variant,),
+                                    ),
                                 )
                                 .await
                             }
@@ -640,6 +712,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn secret_text_zeroizes_its_plaintext_buffer() {
+        let mut secret = SecretText::new("vault-secret-text");
+        let pointer = secret.0.as_ptr();
+        let capacity = secret.0.capacity();
+        secret.zeroize();
+        assert!(secret.0.is_empty());
+        // The allocation is still owned by the string; zeroizing cleared its
+        // length and every byte up to its capacity.
+        let bytes = unsafe { std::slice::from_raw_parts(pointer, capacity) };
+        assert!(
+            bytes.iter().all(|byte| *byte == 0),
+            "the plaintext bytes are cleared"
+        );
+    }
+
+    #[test]
     fn ibus_wire_signatures_match_the_protocol() {
         assert_eq!(IbusAttrList::SIGNATURE.to_string(), "(sa{sv}av)");
         assert_eq!(IbusText::SIGNATURE.to_string(), "(sa{sv}sv)");
@@ -651,14 +739,15 @@ mod tests {
     }
 
     #[test]
-    fn commit_text_variant_carries_the_text_and_an_empty_attribute_list() {
-        let variant = IbusText::new("héllo")
+    fn commit_text_variant_borrows_the_zeroizing_buffer_and_keeps_the_attribute_list() {
+        let secret = SecretText::new("héllo");
+        let variant = IbusText::new(secret.as_str())
             .expect("an IBusText constructs")
             .into_variant()
             .expect("an IBusText encodes as a variant");
         assert_eq!(variant.value_signature().to_string(), "(sa{sv}sv)");
 
-        let Variant::Structure(structure) = &*variant else {
+        let Variant::Structure(structure) = &variant else {
             panic!("IBusText must encode as a structure");
         };
         let fields = structure.fields();
@@ -667,9 +756,12 @@ mod tests {
             <&str>::try_from(&fields[0]).expect("the class name is a string"),
             "IBusText"
         );
+        let text = <&str>::try_from(&fields[2]).expect("the text is a string");
+        assert_eq!(text, "héllo");
         assert_eq!(
-            <&str>::try_from(&fields[2]).expect("the text is a string"),
-            "héllo"
+            text.as_ptr(),
+            secret.as_str().as_ptr(),
+            "the serialized variant borrows the zeroizing buffer without a copy"
         );
         let Variant::Variant(attr_list) = &fields[3] else {
             panic!("the attribute list must be a variant");
@@ -691,10 +783,17 @@ mod tests {
         let context = zbus::wire::serialized::Context::new(zbus::wire::LE, 0);
         let encoded = zbus::wire::to_bytes(context, &variant)
             .expect("the CommitText variant serializes on the wire");
+        assert!(
+            encoded
+                .bytes()
+                .windows("héllo".len())
+                .any(|window| window == "héllo".as_bytes()),
+            "the serialized CommitText payload carries the text"
+        );
         let (decoded, _) = encoded
             .deserialize::<OwnedVariant>()
             .expect("the CommitText variant decodes from the wire");
-        assert_eq!(decoded, variant);
+        assert_eq!(Variant::from(decoded), variant);
     }
 
     #[test]
@@ -780,7 +879,7 @@ mod tests {
         let (reply, response) = std::sync::mpsc::sync_channel(1);
         commits
             .send(CommitRequest {
-                text: "blocked".to_owned(),
+                text: SecretText::new("blocked"),
                 reply,
             })
             .expect("the request queues");

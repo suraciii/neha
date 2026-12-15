@@ -97,8 +97,8 @@ const PROBE_TIMEOUT: Duration = Duration::from_millis(1_500);
 /// How long a caller waits for the availability probe.
 const PROBE_WAIT: Duration = Duration::from_millis(1_700);
 /// How long a caller waits for one input event, including a pending consent
-/// dialog. The dialog may outlive this wait; the bridge keeps the session
-/// request running and a later event succeeds after approval.
+/// dialog. A timeout raises the call's cancellation token: the bridge stops
+/// waiting and a later authorization is discarded instead of retained.
 const INPUT_WAIT: Duration = Duration::from_secs(10);
 /// How long the portal may take to answer the remote-control session request,
 /// including the user's consent dialog.
