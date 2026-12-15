@@ -1,26 +1,32 @@
 name: Cross-platform
 
-# Platform verification for macOS, Windows, and MSRV. Every pull request runs
-# the classifier, and platform-sensitive changes run the affected jobs as an
-# early signal; main runs it after merge. The required Checks/Tests gate does
-# not include these jobs, so the PR signal is advisory until the ruleset adds
-# an aggregate check. Keeping it in its own workflow and concurrency group
-# means those runners never stall main's Linux checks, Tests, or Cargo cache
-# updates in ci.yml.
+# Platform verification for macOS, Windows, and MSRV. Every pull request,
+# merge-queue group, and main push runs the classifier and only the affected
+# platform jobs. `Platform checks` is the required aggregate job: Preflight
+# must succeed and every platform job must succeed or be skipped by its own
+# preflight output. The macOS and Windows jobs always run their platform
+# workspace compile and tests when selected; the slow `neha` binary build and
+# headless frame probe run only when the classifier's `platform_runtime`
+# output is true. Keeping this in its own workflow and concurrency group means
+# those runners never stall main's Linux checks, Tests, or Cargo cache updates
+# in ci.yml.
 on:
   push:
     branches: [main]
   pull_request:
+  merge_group:
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  # Queue main runs independently from ci.yml: one run executes and GitHub
-  # keeps only the newest pending commit during merge bursts.
+  # A pull request replaces its superseded run, matching ci.yml. Main and
+  # merge-queue runs queue instead: queue main runs independently from ci.yml
+  # so one run executes and GitHub keeps only the newest pending commit during
+  # merge bursts.
   group: cross-platform-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   preflight:
@@ -34,6 +40,7 @@ jobs:
       rust: ${{ steps.classify.outputs.rust }}
       desktop: ${{ steps.classify.outputs.desktop }}
       platform: ${{ steps.classify.outputs.platform }}
+      platform_runtime: ${{ steps.classify.outputs.platform_runtime }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -45,6 +52,7 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           HEAD_SHA: ${{ github.sha }}
+          MERGE_BASE: ${{ github.event.merge_group.base_sha }}
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
@@ -59,16 +67,25 @@ jobs:
               # Diff against the last successful cross-platform main run rather
               # than github.event.before: when concurrency drops an intermediate
               # pending push, diffing from the last green commit keeps its
-              # changed code in scope.
+              # changed code in scope. Main always runs the platform runtime
+              # probe when the platform jobs run, so a service-only diff can
+              # never skip a runtime regression.
               last="$(gh run list --workflow=cross-platform.yml --branch=main --event=push \
                 --status=success --limit=1 --json headSha --jq '.[0].headSha // ""' || true)"
               if [ -n "$last" ] && [ "$last" != "$HEAD_SHA" ]; then
                 python3 scripts/ci_changes.py \
                   --base "$last" --head "$HEAD_SHA" \
+                  --force-platform-runtime \
                   --github-output "$GITHUB_OUTPUT"
               else
-                python3 scripts/ci_changes.py --all --github-output "$GITHUB_OUTPUT"
+                python3 scripts/ci_changes.py --all --force-platform-runtime \
+                  --github-output "$GITHUB_OUTPUT"
               fi
+              ;;
+            merge_group)
+              python3 scripts/ci_changes.py \
+                --base "$MERGE_BASE" --head "$HEAD_SHA" \
+                --github-output "$GITHUB_OUTPUT"
               ;;
             *)
               python3 scripts/ci_changes.py --all --github-output "$GITHUB_OUTPUT"
@@ -120,6 +137,7 @@ jobs:
         run: 'cargo nextest run --locked -p neha-sandbox --lib --no-tests=fail darwin_process::'
 
       - name: Probe and request a frame without Screen Recording access
+        if: needs.preflight.outputs.platform_runtime == 'true'
         run: |
           cargo build --locked --bin neha
           dir=$(mktemp -d /private/tmp/neha-watch.XXXXXX)
@@ -129,10 +147,12 @@ jobs:
           sudo -u nobody /usr/bin/python3 "$dir/test_headless_watch.py" "$dir/neha"
           /usr/bin/python3 "$dir/test_headless_watch.py" "$dir/neha" --sandbox
 
-  # Windows-only code is checked after merge. The desktop shell's Node suite
-  # runs here because Windows is the only platform whose process launcher
-  # differs, so a desktop change is exercised on Windows too; the Rust steps
-  # stay platform-conditional so a desktop-only merge does not rebuild them.
+  # The desktop shell's Node suite runs here because Windows is the only
+  # platform whose process launcher differs, so a desktop change is exercised
+  # on Windows too; the Rust steps stay platform-conditional so a desktop-only
+  # change does not rebuild them. The slow `neha` build and Session 0 probe are
+  # additionally conditional on `platform_runtime` so a service-crate change
+  # still compiles and tests the Windows runtime without waiting for them.
   windows:
     name: Windows check
     needs: preflight
@@ -191,7 +211,7 @@ jobs:
         run: cargo nextest run --locked -p neha-computer --test it --all-features --no-tests=fail
 
       - name: Probe and request a frame in noninteractive Session 0
-        if: needs.preflight.outputs.platform == 'true'
+        if: needs.preflight.outputs.platform == 'true' && needs.preflight.outputs.platform_runtime == 'true'
         shell: pwsh
         run: |
           cargo build --locked --bin neha
@@ -213,8 +233,9 @@ jobs:
           } finally { $task | Unregister-ScheduledTask -Confirm:$false }
 
   # The workspace promises rust-version 1.94 in Cargo.toml. This job checks that
-  # promise with the oldest toolchain the manifest names, on main and on
-  # pull requests whose changed paths select the platform domain.
+  # promise with the oldest toolchain the manifest names, on main, pull
+  # requests, and merge-queue groups whose changed paths select the platform
+  # domain.
   msrv:
     name: Minimum supported Rust
     needs: preflight
@@ -240,3 +261,76 @@ jobs:
 
       - name: Check the Rust workspace
         run: cargo check --locked --workspace
+
+  # Required gate aggregating the platform jobs. Keeps the branch-protection
+  # check stable while each platform job still skips cleanly when its changed
+  # paths do not select it. A skipped job only passes when its own preflight
+  # condition was false; a failed or cancelled job, or a failed Preflight,
+  # always fails this gate.
+  platform-checks:
+    name: Platform checks
+    needs: [preflight, macos, windows, msrv]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Verify required platform check jobs
+        env:
+          PREFLIGHT_RESULT: ${{ needs.preflight.result }}
+          PLATFORM: ${{ needs.preflight.outputs.platform }}
+          DESKTOP: ${{ needs.preflight.outputs.desktop }}
+          RUST: ${{ needs.preflight.outputs.rust }}
+          PLATFORM_RUNTIME: ${{ needs.preflight.outputs.platform_runtime }}
+          MACOS_RESULT: ${{ needs.macos.result }}
+          WINDOWS_RESULT: ${{ needs.windows.result }}
+          MSRV_RESULT: ${{ needs.msrv.result }}
+        run: |
+          set -euo pipefail
+          if [ "$PREFLIGHT_RESULT" != "success" ]; then
+            echo "::error::Preflight ended with '$PREFLIGHT_RESULT'"
+            exit 1
+          fi
+          for pair in \
+            "platform:$PLATFORM" \
+            "desktop:$DESKTOP" \
+            "rust:$RUST" \
+            "platform_runtime:$PLATFORM_RUNTIME"; do
+            name="${pair%%:*}"
+            value="${pair#*:}"
+            case "$value" in
+              true|false) ;;
+              *)
+                echo "::error::Preflight output '$name' was '$value'"
+                exit 1
+                ;;
+            esac
+          done
+          expected_macos=false
+          if [ "$PLATFORM" = "true" ]; then expected_macos=true; fi
+          expected_windows=false
+          if [ "$PLATFORM" = "true" ] || [ "$DESKTOP" = "true" ]; then expected_windows=true; fi
+          expected_msrv=false
+          if [ "$RUST" = "true" ]; then expected_msrv=true; fi
+          failed=0
+          check() {
+            name="$1"
+            result="$2"
+            expected="$3"
+            case "$result" in
+              success) ;;
+              skipped)
+                if [ "$expected" = "true" ]; then
+                  echo "::error::$name was skipped although Preflight selected it"
+                  failed=1
+                fi
+                ;;
+              *)
+                echo "::error::$name ended with '$result'"
+                failed=1
+                ;;
+            esac
+          }
+          check "macOS check" "$MACOS_RESULT" "$expected_macos"
+          check "Windows check" "$WINDOWS_RESULT" "$expected_windows"
+          check "Minimum supported Rust" "$MSRV_RESULT" "$expected_msrv"
+          exit "$failed"

@@ -7,8 +7,10 @@ name: CI
 # Cluster chaos runs on PRs only when failover, schema rollout, hosting,
 # gateway, or toolchain paths change (or the `run-chaos` label is already
 # attached when opened/pushed/reopened), and on every Rust push to main.
-# Post-merge macOS, Windows, and MSRV checks run in cross-platform.yml so slow
-# platform runners never stall main's Linux checks and cache updates.
+# macOS, Windows, and MSRV checks run in cross-platform.yml on main, pull
+# requests, and merge-queue groups through the required `Platform checks`
+# aggregate job, in their own workflow so slow platform runners never stall
+# main's Linux checks and cache updates.
 # Packaging runs in nightly.yml.
 on:
   push:
