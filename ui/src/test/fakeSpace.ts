@@ -1757,6 +1757,9 @@ export const space = {
         id: string;
         step: number;
         tool: string;
+        arguments?: unknown;
+        server?: string | null;
+        computer?: string | null;
         status: string;
         error?: string | null;
         image?: string | null;
@@ -4462,8 +4465,10 @@ export class FakeCommands {
           steps: (known.steps ?? []).map((step) => ({ ...step, usage: step.usage ?? null })),
           actions: (known.actions ?? []).map((action) => ({
             ...action,
+            server: action.server ?? undefined,
+            computer: action.computer ?? undefined,
             status: action.status as ActionStatus,
-            arguments: {},
+            arguments: action.arguments ?? {},
             truncated: false,
             omitted_bytes: 0,
             output: null,

@@ -33,6 +33,9 @@ type ChatScreenProps = Pick<
   | "conversationId"
   | "retiring"
   | "vaultEntries"
+  | "activity"
+  | "activities"
+  | "files"
 > & { commands?: ChatViewProps["commands"] };
 
 // The Screen panel is loaded on demand. While it loads, or when its chunk
@@ -286,6 +289,9 @@ export default function ChatScreen(props: ChatScreenProps) {
                   computer={props.computer}
                   vaultEntries={props.vaultEntries}
                   commands={props.commands}
+                  files={props.files}
+                  activity={props.activity}
+                  activities={props.activities}
                 />
               )}
             </Show>

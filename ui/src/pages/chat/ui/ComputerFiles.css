@@ -1,0 +1,39 @@
+@layer pages {
+  /* The Screen workbench's file list: one row per File, with the shared
+   preview and download controls. The list is flat, so a card inside the
+   workbench never nests a second elevated surface. */
+
+  .computer-files {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .computer-files .file-card {
+    display: flex;
+    width: 100%;
+    max-width: 100%;
+    margin-top: 0;
+    border: 1px solid var(--line);
+    border-radius: var(--r-md);
+    background: var(--raised);
+    box-shadow: none;
+  }
+
+  .computer-files .file-card--preview {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .computer-files .file-card__text {
+    flex: 1;
+  }
+
+  .computer-files__empty {
+    margin: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.5;
+  }
+}

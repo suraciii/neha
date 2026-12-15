@@ -20,6 +20,7 @@ import {
   stepOf,
   toolOf,
 } from "./runs";
+import { screenIntentOf } from "./screenIntent";
 import { newestRequestRun } from "./selectors";
 import {
   expireApproval,
@@ -554,22 +555,35 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     host.activity.notePlan(run, entries);
     return;
   }
-  if (event.kind === "neha.action.started" && run && host.run.keepsRun(run)) {
+  if (event.kind === "neha.action.started" && run) {
+    const tool = toolOf(event.data);
+    const server = serverOf(event.data);
+    const action = actionOf(event.data);
     const target = typeof event.data.computer === "string" ? event.data.computer : null;
-    host.activity.startAction(
-      run,
-      stepOf(event.data),
-      actionOf(event.data),
-      toolOf(event.data),
-      serverOf(event.data),
-      target,
-    );
-    // Remember which actions ran on an SSH Computer: a granted one may be
-    // shown while the Chat's Home is Local or Hosted.
-    const mine = host.chat.computers.find((known) => known.id === target);
-    if (mine?.kind === "ssh") host.computers.noteSshAction(actionOf(event.data));
+    const intent = screenIntentOf(tool, server, event.data.arguments);
+    // A reopened Chat can replay this start before its Run is followed, so
+    // remember the safe intent before the keepsRun gate. A later ActionFinished
+    // or RunFinished forgets it; an Unknown action with this evidence is the
+    // only restored action we may treat as still running.
+    if (intent) host.activity.rememberActionIntent(run, action, intent);
+    if (host.run.keepsRun(run)) {
+      host.activity.startAction(
+        run,
+        stepOf(event.data),
+        action,
+        tool,
+        server,
+        target,
+        intent ?? host.activity.cachedActionIntent(run, action),
+      );
+      // Remember which actions ran on an SSH Computer: a granted one may be
+      // shown while the Chat's Home is Local or Hosted.
+      const mine = host.chat.computers.find((known) => known.id === target);
+      if (mine?.kind === "ssh") host.computers.noteSshAction(action);
+    }
   }
   if (event.kind === "neha.action.finished" && run) {
+    host.activity.forgetActionIntent(run, actionOf(event.data));
     const error = typeof event.data.error === "string" ? event.data.error : null;
     const image = typeof event.data.image === "string" ? event.data.image : null;
     const status = actionStatusOf(event.data.status);
@@ -606,6 +620,7 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     // RunFinished carries no Chat, so the page looks up the Chat it remembered
     // for the Run. Only the followed Run may settle the Chat on screen.
     if (!run) return;
+    host.activity.forgetRunIntents(run);
     // A Subagent's end retires its background line and nothing else. The
     // caller already removed the line; the title and ownership it kept must
     // not outlive the Run, and no Chat state may settle from a child's end.

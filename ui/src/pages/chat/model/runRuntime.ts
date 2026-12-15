@@ -14,6 +14,7 @@ import type {
   PlanRead,
   RunActivity,
   RunView,
+  ScreenIntent,
   Usage,
   VaultList,
 } from "@/shared/api";
@@ -27,6 +28,7 @@ import type { RunOutcome, RunStep } from "./runs";
 import { actionStatusOf, ended, failActivity, outcomeOf, rank, stopActivity } from "./runs";
 import type { RuntimeEpochs } from "./runtimeEpochs";
 import type { RunUsage } from "./runUsage";
+import { screenIntentOf } from "./screenIntent";
 import { historyRun, isUnfinished, newestRequestRun, ownGroupRun, projectRuns } from "./selectors";
 import type { ChatState } from "./store";
 import {
@@ -56,6 +58,7 @@ export interface RunDeps {
   beginPlanRead(run: string): PlanRead;
   applyPlanRead(entries: PlanEntry[], sent: PlanRead): void;
   forgetPlan(run: string): void;
+  cachedActionIntent?: (run: string, action: string) => ScreenIntent | null;
   setActivity: Setter<RunActivity | null>;
   setStoppedActivity: Setter<RunActivity | null>;
   activity(): RunActivity | null;
@@ -375,16 +378,31 @@ export function createRunRuntime(deps: RunDeps) {
     if (deps.isBackgroundRun(view.id) || view.subagent) return;
     const steps = view.steps ?? [];
     const usage = adopted.usage;
-    const actions = (view.actions ?? []).map((action) => ({
-      action: action.id,
-      step: action.step,
-      tool: action.tool,
-      server: action.server ?? null,
-      computer: action.computer ?? null,
-      status: actionStatusOf(action.status),
-      error: action.error ?? null,
-      image: action.image ?? null,
-    }));
+    const actions = (view.actions ?? []).map((action) => {
+      // A reopened Chat's run_show can carry each action's arguments, so the
+      // same safe intent the live event derives is available before any
+      // ActionStarted event replays; an older/compact answer that omits them
+      // still picks the intent up from a replay through startAction.
+      const buffered = deps.cachedActionIntent?.(view.id, action.id) ?? null;
+      const screen = buffered ?? screenIntentOf(action.tool, action.server, action.arguments);
+      const status = actionStatusOf(action.status);
+      return {
+        action: action.id,
+        step: action.step,
+        tool: action.tool,
+        server: action.server ?? null,
+        computer: action.computer ?? null,
+        // run_show cannot prove an Unknown action is still running. Only a
+        // buffered ActionStarted (observed before the Run was followed) does.
+        status:
+          isUnfinished(view.status) && buffered !== null && status === "unknown"
+            ? "running"
+            : status,
+        error: action.error ?? null,
+        image: action.image ?? null,
+        ...(screen ? { screen } : {}),
+      };
+    });
     // An unfinished Run's plan also fills the Chat list badge, so its read
     // adopts the list unless a newer word or read landed in the meantime. A
     // finished Run's card reads this answer itself.
@@ -425,6 +443,7 @@ export function createRunRuntime(deps: RunDeps) {
         plan: plan.map((entry) => ({ ...entry })),
         files: mine ? mine.files : [],
         error: error ?? mine?.error ?? null,
+        ...(view.status === "failed" ? { failed: true } : {}),
         usage: deps.runUsage.restore(adopted, mine?.usage ?? null),
         stopped,
       };
