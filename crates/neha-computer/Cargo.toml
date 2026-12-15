@@ -63,6 +63,7 @@ tokio-tungstenite = { workspace = true, features = ["rustls-tls-native-roots"], 
 tracing.workspace = true
 tracing-opentelemetry = { workspace = true, optional = true }
 tracing-subscriber = { workspace = true, optional = true }
+zeroize = "1.9"
 
 # The screen: pixels and JPEG on every machine the desktop runs on, input only
 # on a machine with an X server to inject into.

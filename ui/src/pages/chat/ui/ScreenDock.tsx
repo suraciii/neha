@@ -194,6 +194,8 @@ export default function ScreenDock(props: {
             data-vault-trigger
             aria-label={t("screen.vault")}
             title={t("screen.vault")}
+            aria-haspopup="dialog"
+            aria-expanded={props.vaultOpen ? "true" : "false"}
             onClick={(event) => props.onVaultButton(event.currentTarget)}
             onPointerDown={keepKeyFocus}
             onMouseDown={keepKeyFocus}

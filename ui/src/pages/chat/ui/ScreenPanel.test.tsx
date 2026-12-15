@@ -15,6 +15,7 @@ import type {
 } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { closeShortcutLayer, forgetShortcutLayers } from "@/shared/lib/shortcuts";
+import { declValue, findRules } from "@/test/cssAudit";
 import type { ControlEvent, InputOptions } from "../model/input";
 import type { ScreenCallbacks, ScreenCapabilities, ScreenOptions } from "../model/screen";
 import ScreenPanel from "./ScreenPanel";
@@ -30,6 +31,7 @@ const opened = vi.hoisted(() => ({
   callbacks: [] as ScreenCallbacks[],
   options: [] as ScreenOptions[],
   inputOptions: [] as InputOptions[],
+  inputs: [] as { flush: ReturnType<typeof vi.fn> }[],
   display: { width: 1280, height: 800 },
   // noVNC sets `outline: none` inline on its canvas; a test can mimic that
   // before the panel attaches.
@@ -80,7 +82,10 @@ vi.mock("../model/input", async (importOriginal) => {
       options: InputOptions,
     ) => {
       opened.inputOptions.push(options);
-      return actual.attachInput(canvas, send, options);
+      const adapter = actual.attachInput(canvas, send, options);
+      const flush = vi.fn(() => adapter.flush());
+      opened.inputs.push({ flush });
+      return { ...adapter, flush };
     },
   };
 });
@@ -298,6 +303,7 @@ beforeEach(() => {
   opened.callbacks.length = 0;
   opened.options.length = 0;
   opened.inputOptions.length = 0;
+  opened.inputs.length = 0;
   opened.display = { width: 1280, height: 800 };
   opened.inlineOutline = null;
 });
@@ -466,7 +472,7 @@ describe("the screen panel's controls", () => {
       ["not_started", "The screen could not be shown."],
       [
         "image_pull_failed",
-        "The computer runtime image could not be downloaded. Try again in a moment.",
+        "The Computer runtime image could not be downloaded. Try again in a moment.",
       ],
     ] as const;
     for (const [code, expected] of cases) {
@@ -524,6 +530,104 @@ describe("the screen panel's controls", () => {
     const view = render(() => <ScreenPanel bot="b1" onClose={onClose} />);
     fireEvent.click(button(view, "screen__close"));
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+});
+
+// The stylesheet rules that keep the landscape popovers pressable and the
+// narrow room header within its width budget. Real layout and hit testing are
+// measured in Playwright at 844x390, 390x844, and 320x568.
+describe("the screen panel's layout and overlay styles", () => {
+  const SCREEN_CSS = "pages/chat/ui/ScreenPanel.css";
+
+  it("lets the landscape Vault and Keys popovers receive their own presses", () => {
+    const base = findRules(".screen__pop", { path: SCREEN_CSS })[0];
+    expect(base && declValue(base, "pointer-events")).toBe("auto");
+    // The landscape chrome box itself stays transparent to presses so the
+    // picture receives touches around the floating pills...
+    const landscapeChrome = findRules(".screen.screen--room .screen__chrome", {
+      path: SCREEN_CSS,
+      media: /max-height: 500px/,
+    })[0];
+    expect(landscapeChrome && declValue(landscapeChrome, "pointer-events")).toBe("none");
+    // ...while the popover mounted inside it opts back into hit testing.
+    const landscapePop = findRules(/\.screen__chrome \.screen__pop$/, {
+      path: SCREEN_CSS,
+      media: /max-height: 500px/,
+    });
+    expect(landscapePop.length).toBeGreaterThan(0);
+    for (const rule of landscapePop) {
+      expect(declValue(rule, "pointer-events")).toBe("auto");
+    }
+  });
+
+  it("keeps the narrow room header in its width budget", () => {
+    const control = findRules(".screen__control", { path: SCREEN_CSS })[0];
+    expect(control && declValue(control, "flex")).toBe("none");
+    expect(control && declValue(control, "white-space")).toBe("nowrap");
+
+    const narrowHead = findRules(".screen--room .screen__head", {
+      path: SCREEN_CSS,
+      media: /max-width: 560px/,
+    })[0];
+    expect(narrowHead && declValue(narrowHead, "gap")).toBe("4px");
+
+    const label = findRules(".screen--room .screen__workbench-label", {
+      path: SCREEN_CSS,
+      media: /max-width: 560px/,
+    })[0];
+    expect(label && declValue(label, "display")).toBe("none");
+
+    const toggle = findRules(".screen--room .screen__workbench-toggle", {
+      path: SCREEN_CSS,
+      media: /max-width: 560px/,
+    })[0];
+    expect(toggle && declValue(toggle, "gap")).toBe("4px");
+    expect(toggle && declValue(toggle, "padding")).toBe("0 6px");
+
+    const narrowestState = findRules(".screen--room .screen__state", {
+      path: SCREEN_CSS,
+      media: /max-width: 360px/,
+    })[0];
+    expect(narrowestState && declValue(narrowestState, "display")).toBe("none");
+  });
+
+  it("keeps a visible title beside the room controls at 390 and 320 pixels", () => {
+    // A conservative 7px advance per character at the 13px label size, plus
+    // the stylesheet's fixed control geometry. The real glyph widths and
+    // pixel layout are measured by Playwright; this catches a re-shown label,
+    // a wider gap, or a wrapping Read-only label.
+    const headGap = 4;
+    const text = (value: string) => value.length * 7;
+    const action = (value: string, side: number) => text(value) + side * 2 + 2;
+    const toggle = 2 + 12 + 16 + 4 + 18; // border, padding, icon, gap, count
+    const at390 =
+      12 * 2 +
+      44 +
+      (text("Live") + 16 + 6 + 6 + 2) +
+      text("Read-only") +
+      action("I'm done", 12) +
+      toggle +
+      headGap * 6;
+    const at320 = 8 * 2 + 44 + text("Read-only") + action("I'm done", 8) + toggle + headGap * 5;
+    expect(390 - at390).toBeGreaterThan(0);
+    expect(320 - at320).toBeGreaterThan(0);
+  });
+
+  it("keeps the fit capsule compact and truncates long overlays", () => {
+    const fit = findRules(".screen__fit", { path: SCREEN_CSS })[0];
+    expect(fit && declValue(fit, "flex")).toBe("none");
+    expect(fit && declValue(fit, "white-space")).toBe("nowrap");
+
+    const takeover = findRules(".screen__takeover", { path: SCREEN_CSS })[0];
+    expect(takeover && declValue(takeover, "max-width")).toBe("calc(100% - 24px)");
+    expect(takeover && declValue(takeover, "overflow")).toBe("hidden");
+    expect(takeover && declValue(takeover, "text-overflow")).toBe("ellipsis");
+    expect(takeover && declValue(takeover, "white-space")).toBe("nowrap");
+
+    const longpress = findRules(".screen__longpress", { path: SCREEN_CSS })[0];
+    expect(longpress && declValue(longpress, "filter")).toBeUndefined();
+    const ring = findRules(".screen__longpress svg", { path: SCREEN_CSS })[0];
+    expect(ring && declValue(ring, "filter")).toContain("drop-shadow");
   });
 });
 
@@ -914,6 +1018,110 @@ describe("the screen panel's text input", () => {
     expect(current().screen.send).not.toHaveBeenCalled();
   });
 
+  it("leaves Tab, Enter, Space, and Escape to a focused panel control on touch", () => {
+    const view = render(() => <ScreenPanel bot="b1" onClose={() => {}} />);
+    live();
+    flush(() => current().callbacks.onCapabilities?.(capabilities("linux")));
+    touchControlled(view);
+    const bridge = view.container.querySelector<HTMLTextAreaElement>(".screen__ime-bridge");
+    if (!bridge) throw new Error("no input bridge in the panel");
+    const close = button(view, "screen__close");
+    close.focus();
+    current().screen.send.mockClear();
+
+    for (const key of ["Tab", "Enter", " ", "Escape"]) {
+      const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+      close.dispatchEvent(event);
+      flush();
+      expect(event.defaultPrevented, key).toBe(false);
+      expect(document.activeElement, key).toBe(close);
+      expect(current().screen.send, key).not.toHaveBeenCalled();
+    }
+
+    // A printable key still hands typing to the bridge.
+    fireEvent.keyDown(close, { key: "a", code: "KeyA" });
+    flush();
+    expect(document.activeElement).toBe(bridge);
+    expect(current().screen.send).toHaveBeenCalledWith({
+      kind: "key",
+      keysym: 97,
+      pressed: true,
+    });
+  });
+
+  it("keeps the escape hatch until the reader actively returns to the picture", () => {
+    const view = render(() => <ScreenPanel bot="b1" onClose={() => {}} />);
+    live();
+    flush(() => current().callbacks.onCapabilities?.(capabilities("linux")));
+    touchControlled(view);
+    const bridge = view.container.querySelector<HTMLTextAreaElement>(".screen__ime-bridge");
+    if (!bridge) throw new Error("no input bridge in the panel");
+    fireEvent.click(ariaButton(view, "Show keyboard"));
+    flush();
+    expect(document.activeElement).toBe(bridge);
+    fireEvent.keyDown(bridge, { key: "Escape", ctrlKey: true, altKey: true });
+    flush();
+    const close = button(view, "screen__close");
+    expect(document.activeElement).toBe(close);
+    expect(view.container.querySelector(".screen__keys")).toBeNull();
+    current().screen.send.mockClear();
+
+    // Tab, Enter, Space, Escape, and printable keys keep the panel focus and
+    // never reach the remote screen while the escape is in effect.
+    for (const key of ["Tab", "Enter", " ", "Escape", "a"]) {
+      const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+      close.dispatchEvent(event);
+      flush();
+      expect(event.defaultPrevented, key).toBe(false);
+      expect(document.activeElement, key).toBe(close);
+      expect(current().screen.send, key).not.toHaveBeenCalled();
+    }
+
+    // A press on the picture is an active return: the next physical key is
+    // handed to the bridge again.
+    const canvas = view.container.querySelector("canvas");
+    if (!canvas) throw new Error("no screen canvas");
+    pointerEvent(canvas, "pointerdown", "touch", 640, 400);
+    pointerEvent(canvas, "pointerup", "touch", 640, 400);
+    current().screen.send.mockClear();
+    close.focus();
+    fireEvent.keyDown(close, { key: "a", code: "KeyA" });
+    flush();
+    expect(document.activeElement).toBe(bridge);
+    expect(current().screen.send).toHaveBeenCalledWith({
+      kind: "key",
+      keysym: 97,
+      pressed: true,
+    });
+
+    // The keyboard button and taking control are active returns too.
+    fireEvent.keyDown(bridge, { key: "Escape", ctrlKey: true, altKey: true });
+    flush();
+    expect(document.activeElement).toBe(close);
+    fireEvent.click(ariaButton(view, "Show keyboard"));
+    flush();
+    expect(document.activeElement).toBe(bridge);
+    expect(view.container.querySelector(".screen__keys")).not.toBeNull();
+    fireEvent.click(ariaButton(view, "Hide keyboard"));
+    flush();
+    expect(document.activeElement).not.toBe(bridge);
+    fireEvent.keyDown(document.body, { key: "Escape", ctrlKey: true, altKey: true });
+    flush();
+    // Releasing and retaking control clears the escape as well.
+    flush(() => current().callbacks.onControl(false));
+    flush(() => current().callbacks.onControl(true));
+    close.focus();
+    current().screen.send.mockClear();
+    fireEvent.keyDown(close, { key: "b", code: "KeyB" });
+    flush();
+    expect(document.activeElement).toBe(bridge);
+    expect(current().screen.send).toHaveBeenCalledWith({
+      kind: "key",
+      keysym: 98,
+      pressed: true,
+    });
+  });
+
   it("clears an input error on the next successful key but not a release error", () => {
     const view = render(() => <ScreenPanel bot="b1" onClose={() => {}} />);
     live();
@@ -1149,12 +1357,16 @@ describe("the screen's Vault blind fill", () => {
     flush();
     const vaultKey = ariaButton(view, "Vault");
     expect(vaultKey.className).toContain("screen__vault-key");
+    expect(vaultKey.getAttribute("aria-haspopup")).toBe("dialog");
+    expect(vaultKey.getAttribute("aria-expanded")).toBe("false");
     fireEvent.click(vaultKey);
     flush();
     expect(view.container.querySelector(".screen__vault")).not.toBeNull();
+    expect(vaultKey.getAttribute("aria-expanded")).toBe("true");
     fireEvent.click(ariaButton(view, "Fill Username from Corp login"));
     flush();
     expect(current().screen.vaultFill).toHaveBeenCalledWith("corp-login", "username");
+    expect(vaultKey.getAttribute("aria-expanded")).toBe("false");
     // The soft keyboard was open before the picker; closing returns to it.
     const bridge = view.container.querySelector<HTMLTextAreaElement>(".screen__ime-bridge");
     expect(document.activeElement).toBe(bridge);
@@ -1584,6 +1796,64 @@ describe("the landscape phone's floating chrome", () => {
       expect(view.container.querySelector(".screen__note--error")?.textContent).toContain(
         "the screen did not start",
       );
+      view.unmount();
+    } finally {
+      media.restore();
+    }
+  });
+
+  it("focuses the edge handle when a full-screen surface opens collapsed in landscape", async () => {
+    let landscape = true;
+    const media = stubMatchMedia((query) =>
+      query.includes("max-height") ? landscape : query.includes("pointer: coarse"),
+    );
+    try {
+      const view = render(() => <ScreenPanel bot="b1" onClose={() => {}} immersive />);
+      live();
+      expect(view.container.querySelector(".screen--chrome-collapsed")).not.toBeNull();
+      await waitFor(() => expect(document.activeElement).toBe(button(view, "screen__handle")));
+      view.unmount();
+
+      // Expanding the card while the landscape chrome is collapsed focuses the
+      // handle too, because the head (and its close control) is hidden.
+      landscape = false;
+      const card = render(() => <ScreenPanel bot="b1" onClose={() => {}} />);
+      live();
+      const root = card.container.querySelector(".screen");
+      if (!root) throw new Error("no screen panel");
+      pointerEvent(root, "pointerdown", "mouse");
+      landscape = true;
+      media.fire();
+      flush();
+      expect(card.container.querySelector(".screen--chrome-collapsed")).not.toBeNull();
+      fireEvent.click(ariaButton(card, "Full screen"));
+      flush();
+      expect(card.container.querySelector(".screen--expanded")).not.toBeNull();
+      await waitFor(() => expect(document.activeElement).toBe(button(card, "screen__handle")));
+      card.unmount();
+    } finally {
+      media.restore();
+    }
+  });
+
+  it("keeps the landscape toolbar open while the workbench is showing", () => {
+    let landscape = false;
+    const media = stubMatchMedia((query) =>
+      query.includes("max-height") ? landscape : query.includes("pointer: coarse"),
+    );
+    try {
+      const view = render(() => (
+        <ScreenPanel bot="b1" onClose={() => {}} files={{ f1: chatFile("f1", "notes.txt") }} />
+      ));
+      live();
+      fireEvent.click(button(view, "screen__workbench-toggle"));
+      flush();
+      expect(view.container.querySelector(".screen__workbench")).not.toBeNull();
+      landscape = true;
+      media.fire();
+      flush();
+      expect(view.container.querySelector(".screen--chrome-collapsed")).toBeNull();
+      expect(view.container.querySelector(".screen__workbench-toggle")).not.toBeNull();
       view.unmount();
     } finally {
       media.restore();
@@ -2213,6 +2483,11 @@ describe("the screen's Computer workbench", () => {
         live();
         const toggle = button(view, "screen__workbench-toggle");
         expect(toggle.textContent).toBe("Panels");
+        // The narrow room hides the visual label in CSS, but the control keeps
+        // its full accessible name and its icon.
+        expect(toggle.getAttribute("aria-label")).toBe("Processes and files");
+        expect(toggle.querySelector(".screen__workbench-label")?.textContent).toBe("Panels");
+        expect(toggle.querySelector(".icon")).not.toBeNull();
         expect(
           view.container.querySelector(".screen__head .screen__workbench-toggle"),
         ).not.toBeNull();
@@ -2318,6 +2593,9 @@ describe("the screen's focus and canvas lifecycle", () => {
       expect(replacement.style.outline).toBe("");
 
       expect(inputOptions()).not.toBe(oldOptions);
+      // Attaching the replacement immediately flushes the input adapter so its
+      // frame coordinate bounds are current before the first pointer arrives.
+      expect(opened.inputs.at(-1)?.flush).toHaveBeenCalled();
       // The hidden text bridge keeps its node and focus across the reconnect.
       expect(view.container.querySelector(".screen__ime-bridge")).toBe(bridge);
       expect(document.activeElement).toBe(bridge);
@@ -2448,6 +2726,7 @@ describe("the screen's focus and canvas lifecycle", () => {
       current().callbacks.onState("live", null);
       flush();
       expect(canvasObserver()?.targets).toContain(third);
+      expect(opened.inputs.at(-1)?.flush).toHaveBeenCalled();
       expect(view.container.querySelector(".screen__ime-bridge")).toBe(bridge);
       expect(third.tabIndex).toBe(-1);
       view.unmount();
@@ -2548,6 +2827,178 @@ describe("the screen's Vault picker lifecycle", () => {
     const bridge = view.container.querySelector(".screen__ime-bridge");
     expect(document.activeElement).not.toBe(bridge);
     expect(view.container.querySelector(".screen__keys")).toBeNull();
+  });
+
+  it("keeps the desktop keyboard state closed after any Vault dismissal", () => {
+    const view = render(() => (
+      <ScreenPanel bot="b1" onClose={() => {}} vaultEntries={[vaultEntry()]} />
+    ));
+    live();
+    flush(() => current().callbacks.onCapabilities?.(capabilities("linux", true, true)));
+    flush(() => current().callbacks.onControl(true));
+    const root = view.container.querySelector(".screen");
+    const bridge = view.container.querySelector<HTMLTextAreaElement>(".screen__ime-bridge");
+    if (!root || !bridge) throw new Error("the panel is missing its root or bridge");
+    const showsKeysWhenTouch = () => {
+      pointerEvent(root, "pointerdown", "touch");
+      flush();
+      const shown = view.container.querySelector(".screen__keys") !== null;
+      pointerEvent(root, "pointerdown", "mouse");
+      flush();
+      return shown;
+    };
+    const openVault = () => {
+      fireEvent.click(button(view, "screen__vault-btn"));
+      flush();
+      expect(view.container.querySelector(".screen__vault")).not.toBeNull();
+    };
+
+    // Escape.
+    openVault();
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    flush();
+    expect(view.container.querySelector(".screen__vault")).toBeNull();
+    expect(document.activeElement).toBe(bridge);
+    expect(showsKeysWhenTouch()).toBe(false);
+
+    // An outside press.
+    openVault();
+    document.body.dispatchEvent(new Event("pointerdown", { bubbles: true, cancelable: true }));
+    flush();
+    expect(view.container.querySelector(".screen__vault")).toBeNull();
+    expect(document.activeElement).toBe(bridge);
+    expect(showsKeysWhenTouch()).toBe(false);
+
+    // Picking a field.
+    openVault();
+    fireEvent.click(ariaButton(view, "Fill Username from Corp login"));
+    flush();
+    expect(current().screen.vaultFill).toHaveBeenCalledWith("corp-login", "username");
+    expect(document.activeElement).toBe(bridge);
+    expect(showsKeysWhenTouch()).toBe(false);
+  });
+
+  it("keeps the phone keyboard closed when the Vault opened without it", async () => {
+    const view = render(() => (
+      <ScreenPanel bot="b1" onClose={() => {}} vaultEntries={[vaultEntry()]} />
+    ));
+    live();
+    flush(() => current().callbacks.onCapabilities?.(capabilities("linux", true, true)));
+    touchControlled(view);
+    const bridge = view.container.querySelector<HTMLTextAreaElement>(".screen__ime-bridge");
+    if (!bridge) throw new Error("no input bridge in the panel");
+    const footerVault = () => button(view, "screen__vault-btn");
+    const keyboardShown = () => view.container.querySelector(".screen__keys") !== null;
+    const expectClosedWithStableFocus = async () => {
+      expect(view.container.querySelector(".screen__vault")).toBeNull();
+      expect(keyboardShown()).toBe(false);
+      expect(document.activeElement).not.toBe(bridge);
+      await waitFor(() => expect(document.activeElement).toBe(footerVault()));
+    };
+
+    // Escape.
+    fireEvent.click(footerVault());
+    flush();
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    flush();
+    await expectClosedWithStableFocus();
+
+    // The trigger toggles the picker closed.
+    fireEvent.click(footerVault());
+    flush();
+    fireEvent.click(footerVault());
+    flush();
+    await expectClosedWithStableFocus();
+
+    // Picking a field and an outside press leave the keyboard closed too.
+    fireEvent.click(footerVault());
+    flush();
+    fireEvent.click(ariaButton(view, "Fill Username from Corp login"));
+    flush();
+    expect(current().screen.vaultFill).toHaveBeenCalledWith("corp-login", "username");
+    await expectClosedWithStableFocus();
+
+    fireEvent.click(footerVault());
+    flush();
+    document.body.dispatchEvent(new Event("pointerdown", { bubbles: true, cancelable: true }));
+    flush();
+    await expectClosedWithStableFocus();
+  });
+
+  it("closes an open phone key row and avoids document.body when Vault closes", async () => {
+    const view = render(() => (
+      <ScreenPanel bot="b1" onClose={() => {}} vaultEntries={[vaultEntry()]} />
+    ));
+    live();
+    flush(() => current().callbacks.onCapabilities?.(capabilities("linux", true, true)));
+    touchControlled(view);
+    const bridge = view.container.querySelector<HTMLTextAreaElement>(".screen__ime-bridge");
+    if (!bridge) throw new Error("no input bridge in the panel");
+
+    fireEvent.click(ariaButton(view, "Show keyboard"));
+    flush();
+    const keyRowKey = ariaButton(view, "Vault");
+    expect(keyRowKey.className).toContain("screen__vault-key");
+    fireEvent.click(keyRowKey);
+    flush();
+    expect(view.container.querySelector(".screen__vault")).not.toBeNull();
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    flush();
+    expect(view.container.querySelector(".screen__vault")).toBeNull();
+    expect(keyRowKey.isConnected).toBe(false);
+    expect(view.container.querySelector(".screen__keys")).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(button(view, "screen__vault-btn")));
+    expect(document.activeElement).not.toBe(keyRowKey);
+
+    // Picking a field with the keyboard open restores typing and the key row.
+    fireEvent.click(ariaButton(view, "Show keyboard"));
+    flush();
+    fireEvent.click(ariaButton(view, "Vault"));
+    flush();
+    const pickerKey = ariaButton(view, "Vault");
+    fireEvent.click(ariaButton(view, "Fill Username from Corp login"));
+    flush();
+    expect(view.container.querySelector(".screen__keys")).not.toBeNull();
+    expect(document.activeElement).toBe(bridge);
+    expect(current().screen.vaultFill).toHaveBeenLastCalledWith("corp-login", "username");
+    expect(pickerKey.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("falls back to a surviving room control when the Vault trigger disappears", async () => {
+    const [entries, setEntries] = createSignal<VaultEntry[] | undefined>([vaultEntry()]);
+    const view = render(() => (
+      <ScreenPanel bot="b1" onClose={() => {}} immersive vaultEntries={entries()} />
+    ));
+    live();
+    flush(() => current().callbacks.onCapabilities?.(capabilities("linux", true, true)));
+    touchControlled(view);
+    const back = ariaButton(view, "Back to the Chat");
+
+    fireEvent.click(button(view, "screen__vault-btn"));
+    flush();
+    expect(view.container.querySelector(".screen__vault")).not.toBeNull();
+    setEntries([]);
+    flush();
+    expect(view.container.querySelector(".screen__vault")).toBeNull();
+    expect(view.container.querySelector(".screen__vault-btn")).toBeNull();
+    expect(view.container.querySelector(".screen__keys")).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(back));
+
+    // With the keyboard open, an outside state change closes both the picker
+    // and the key row and still lands on the room's own back button.
+    setEntries([vaultEntry()]);
+    flush();
+    fireEvent.click(ariaButton(view, "Show keyboard"));
+    flush();
+    fireEvent.click(ariaButton(view, "Vault"));
+    flush();
+    expect(view.container.querySelector(".screen__vault")).not.toBeNull();
+    setEntries([]);
+    flush();
+    expect(view.container.querySelector(".screen__vault")).toBeNull();
+    expect(view.container.querySelector(".screen__keys")).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(back));
+    expect(document.activeElement).not.toBe(document.body);
   });
 
   it("filters long login lists and replaces its own fetch with the parent's list", async () => {
@@ -2743,6 +3194,28 @@ describe("the screen workbench discoverability", () => {
       expect(document.activeElement).toBe(second.container.querySelector("canvas")),
     );
   });
+
+  it("does not steal focus from the Chat composer when an inline workbench empties", async () => {
+    const [files, setFiles] = createSignal<Record<string, FileSummary>>({
+      f1: chatFile("f1", "notes.txt"),
+    });
+    const view = render(() => <ScreenPanel bot="b1" onClose={() => {}} files={files()} />);
+    live();
+    fireEvent.click(button(view, "screen__workbench-toggle"));
+    flush();
+    fireEvent.click(workbenchTab(view, "Chat files"));
+    flush();
+    const composer = document.createElement("textarea");
+    document.body.append(composer);
+    composer.focus();
+    setFiles({});
+    flush();
+    await waitFor(() => {
+      expect(view.container.querySelector(".screen__workbench")).toBeNull();
+      expect(document.activeElement).toBe(composer);
+    });
+    composer.remove();
+  });
 });
 
 // Layout, focus migration, and landscape chrome on the phone and desktop card.
@@ -2777,6 +3250,23 @@ describe("the screen's expanded and landscape surfaces", () => {
     fireEvent.click(ariaButton(controlled, "Full screen"));
     flush();
     expect(document.activeElement).toBe(controlled.container.querySelector(".screen__ime-bridge"));
+  });
+
+  it("never stacks the room and expanded surface modifiers", () => {
+    const [immersive, setImmersive] = createSignal(false);
+    const view = render(() => <ScreenPanel bot="b1" onClose={() => {}} immersive={immersive()} />);
+    live();
+    fireEvent.click(ariaButton(view, "Full screen"));
+    flush();
+    const root = view.container.querySelector(".screen");
+    if (!root) throw new Error("no screen panel");
+    expect(root.classList.contains("screen--expanded")).toBe(true);
+    expect(root.classList.contains("screen--room")).toBe(false);
+    setImmersive(true);
+    flush();
+    expect(root.classList.contains("screen--room")).toBe(true);
+    expect(root.classList.contains("screen--expanded")).toBe(false);
+    view.unmount();
   });
 
   it("clears the stage transition after the programmatic change settles", () => {
@@ -2868,6 +3358,30 @@ describe("the screen's touch edge and soft keyboard", () => {
     edgeDrag(strip, "pointerup", 200);
     expect(current().screen.send.mock.calls.map(([event]) => event)).toEqual([
       { kind: "pointer", x: 380, y: 200 },
+      { kind: "button", button: 1, pressed: true },
+      { kind: "button", button: 1, pressed: false },
+    ]);
+  });
+
+  it("skips an edge-strip tap that falls outside the picture", () => {
+    opened.display = { width: 300, height: 200 };
+    const view = render(() => <ScreenPanel bot="b1" onClose={() => {}} />);
+    live();
+    touchControlled(view);
+    const strip = view.container.querySelector<HTMLElement>(".screen__edge-scroll");
+    if (!strip) throw new Error("no edge scroll strip");
+    current().screen.send.mockClear();
+    // The strip sits at the right edge of the viewport; at this display size
+    // a point beside the picture has no display coordinate and sends nothing.
+    edgeDrag(strip, "pointerdown", 100, 380);
+    edgeDrag(strip, "pointerup", 100, 380);
+    expect(current().screen.send).not.toHaveBeenCalled();
+
+    // A tap inside the picture still reaches the remote left click.
+    edgeDrag(strip, "pointerdown", 100, 100);
+    edgeDrag(strip, "pointerup", 100, 100);
+    expect(current().screen.send.mock.calls.map(([event]) => event)).toEqual([
+      { kind: "pointer", x: 100, y: 100 },
       { kind: "button", button: 1, pressed: true },
       { kind: "button", button: 1, pressed: false },
     ]);
@@ -3003,7 +3517,10 @@ describe("the screen's touch edge and soft keyboard", () => {
       const view = render(() => <ScreenPanel bot="b1" onClose={() => {}} />);
       live();
       flush(() => current().callbacks.onCapabilities?.(capabilities("linux")));
-      sizeViewport(view, 390, 640);
+      // The room's frame sits between the head and the foot, so it is shorter
+      // than the visual viewport by the chrome height; the keyboard baseline
+      // must compare like with like.
+      sizeViewport(view, 390, 520);
       flush();
       touchControlled(view);
       fireEvent.click(ariaButton(view, "Show keyboard"));
@@ -3016,12 +3533,12 @@ describe("the screen's touch edge and soft keyboard", () => {
       // without blurring the field.
       viewportTarget.height = 480;
       viewportTarget.dispatchEvent(new Event("resize"));
-      sizeViewport(view, 390, 480);
+      sizeViewport(view, 390, 360);
       flush();
       expect(view.container.querySelector(".screen__keys")).not.toBeNull();
 
       viewportTarget.height = 640;
-      sizeViewport(view, 390, 640);
+      sizeViewport(view, 390, 520);
       viewportTarget.dispatchEvent(new Event("resize"));
       flush();
       expect(document.activeElement).not.toBe(bridge);
@@ -3210,6 +3727,18 @@ describe("the screen's completion-click swallow", () => {
       under.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
       expect(acted).toHaveBeenCalledTimes(2);
 
+      // A keydown after the dismissing press also disarms the swallow, so a
+      // click delivered by keyboard activation is never dropped.
+      fireEvent.click(vaultButton);
+      flush();
+      under.dispatchEvent(new Event("pointerdown", { bubbles: true, cancelable: true }));
+      flush();
+      document.body.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "a", bubbles: true, cancelable: true }),
+      );
+      under.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+      expect(acted).toHaveBeenCalledTimes(3);
+
       // A bounded fallback releases an arm that receives no click at all.
       fireEvent.click(vaultButton);
       flush();
@@ -3217,7 +3746,7 @@ describe("the screen's completion-click swallow", () => {
       flush();
       await vi.advanceTimersByTimeAsync(1000);
       under.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
-      expect(acted).toHaveBeenCalledTimes(3);
+      expect(acted).toHaveBeenCalledTimes(4);
 
       // Unmounting while armed removes the listener and its fallback timer.
       fireEvent.click(vaultButton);

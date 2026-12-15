@@ -23,7 +23,9 @@ use core_graphics::{
 
 use crate::{
     channel::ControlEvent,
-    screen_backend::{InjectError, InjectOutcome, frame_point, local::verify_input_pid},
+    screen_backend::{
+        InjectCancel, InjectError, InjectOutcome, frame_point, local::verify_input_pid,
+    },
 };
 
 #[path = "keys.rs"]
@@ -274,26 +276,50 @@ fn validate_event(event: &ControlEvent) -> Result<(), String> {
     }
 }
 
-pub(in crate::screen_backend) fn inject(event: ControlEvent) -> Result<InjectOutcome, InjectError> {
+pub(in crate::screen_backend) fn inject(
+    event: ControlEvent,
+    cancel: &InjectCancel,
+) -> Result<InjectOutcome, InjectError> {
+    if cancel.is_cancelled() {
+        return Ok(InjectOutcome::Cancelled);
+    }
     validate_event(&event).map_err(InjectError::Unsupported)?;
-    inject_validated(event)
-        .map(|()| InjectOutcome::Applied)
-        .map_err(InjectError::Protected)
+    // An out-of-range pointer names a point the captured display does not have:
+    // refusing that one event keeps the control session alive instead of
+    // ending it as if the input target were compromised.
+    if pointer_is_out_of_bounds(&event) {
+        return Err(InjectError::Unsupported(
+            "pointer is outside the captured screen".to_owned(),
+        ));
+    }
+    inject_validated(event, cancel).map_err(InjectError::Protected)
 }
 
-fn inject_validated(event: ControlEvent) -> Result<(), String> {
+fn pointer_is_out_of_bounds(event: &ControlEvent) -> bool {
+    let ControlEvent::Pointer { x, y } = event else {
+        return false;
+    };
+    let Some(display) = DisplayMap::new(CGDisplay::main()) else {
+        return false;
+    };
+    frame_point(*x, *y, display.pixels.0, display.pixels.1).is_err()
+}
+
+fn inject_validated(event: ControlEvent, cancel: &InjectCancel) -> Result<InjectOutcome, String> {
     // Local has one physical screen and one active controller across all Bots.
     static STATE: LazyLock<Mutex<(QuartzState, Receivers)>> = LazyLock::new(Default::default);
     let mut locked = STATE.lock().map_err(|_| UNAVAILABLE)?;
     let (current, receivers) = &mut *locked;
     let mut next = *current;
     next.update(&event);
-    let prepared = prepare(&event, next, receivers.drag_button());
+    let is_text = matches!(&event, ControlEvent::Text { .. });
+    let prepared = prepare(&event, next, receivers.drag_button(), cancel);
     let ready = prepared.as_ref().map_err(String::as_str);
     let release = matches!(
         &event,
         ControlEvent::Key { pressed: false, .. } | ControlEvent::Button { pressed: false, .. }
     );
+    let mut posted_any = false;
     let result = receivers.deliver(
         event,
         || ready?.current_receiver(),
@@ -306,7 +332,7 @@ fn inject_validated(event: ControlEvent) -> Result<(), String> {
                     verify_input_pid(recipient.pid as u32)?;
                     super::check_session().map_err(|e| e.to_string())
                 },
-                || ready?.post_to(recipient),
+                || ready?.post_to(recipient, is_text.then_some(cancel), &mut posted_any),
             )
         },
     );
@@ -315,7 +341,13 @@ fn inject_validated(event: ControlEvent) -> Result<(), String> {
     if result.is_ok() || release {
         *current = next;
     }
-    result
+    result.map(|()| {
+        if is_text && cancel.is_cancelled() && !posted_any {
+            InjectOutcome::Cancelled
+        } else {
+            InjectOutcome::Applied
+        }
+    })
 }
 
 struct Prepared {
@@ -335,14 +367,23 @@ impl Prepared {
         process_instance(pid)?.ok_or_else(|| UNKNOWN_TARGET.into())
     }
 
-    fn post_to(&self, recipient: ProcessInstance) -> Result<(), String> {
+    fn post_to(
+        &self,
+        recipient: ProcessInstance,
+        cancel: Option<&InjectCancel>,
+        posted: &mut bool,
+    ) -> Result<(), String> {
         if self.warp
             && let Some(point) = self.point
         {
             CGDisplay::warp_mouse_cursor_position(point).map_err(|_| UNAVAILABLE)?;
         }
         for event in &self.events {
+            if cancel.is_some_and(InjectCancel::is_cancelled) {
+                break;
+            }
             event.post_to_pid(recipient.pid);
+            *posted = true;
         }
         Ok(())
     }
@@ -362,7 +403,11 @@ const TEXT_EVENT_UNITS: usize = 20;
 /// across events even though it is two units. Newline and tab become real
 /// Return and Tab key downs and ups so forms submit and lines break as they do
 /// from a keyboard.
-fn text_events(source: &CGEventSource, text: &str) -> Result<Vec<CGEvent>, String> {
+fn text_events(
+    source: &CGEventSource,
+    text: &str,
+    cancel: &InjectCancel,
+) -> Result<Vec<CGEvent>, String> {
     let mut events = Vec::new();
     let mut units: Vec<u16> = Vec::with_capacity(TEXT_EVENT_UNITS);
     let flush = |units: &mut Vec<u16>, events: &mut Vec<CGEvent>| -> Result<(), String> {
@@ -379,6 +424,9 @@ fn text_events(source: &CGEventSource, text: &str) -> Result<Vec<CGEvent>, Strin
         Ok(())
     };
     for character in text.chars() {
+        if cancel.is_cancelled() {
+            break;
+        }
         match character {
             '\n' | '\t' => {
                 flush(&mut units, &mut events)?;
@@ -409,6 +457,7 @@ fn prepare(
     input: &ControlEvent,
     state: QuartzState,
     drag_button: Option<u8>,
+    cancel: &InjectCancel,
 ) -> Result<Prepared, String> {
     if accessibility_permission() != "granted" {
         return Err("accessibility: denied".into());
@@ -476,7 +525,7 @@ fn prepare(
             (vec![scroll], Some(point), false)
         }
         ControlEvent::Text { text } => {
-            let events = text_events(&source, text)?;
+            let events = text_events(&source, text, cancel)?;
             (events, None, false)
         }
     };

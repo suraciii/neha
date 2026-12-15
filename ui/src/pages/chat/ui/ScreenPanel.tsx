@@ -85,6 +85,32 @@ import "./ScreenPanel.css";
 // without ever swallowing a later genuine press.
 const CLICK_SWALLOW_TIMEOUT_MS = 1000;
 
+// Keys a focused panel control uses itself. While the reader is on one of the
+// panel's buttons or links, the touch first-key handoff leaves these alone so
+// Tab, Enter, Space, and Escape keep operating the panel.
+const PANEL_CONTROL_KEYS = new Set(["Tab", "Enter", " ", "Spacebar", "Escape"]);
+const PANEL_CONTROL_SELECTOR = [
+  "button",
+  "a[href]",
+  "input",
+  "select",
+  "textarea",
+  "summary",
+  "[contenteditable='true']",
+  "[role='button']",
+  "[role='link']",
+  "[role='menuitem']",
+  "[role='tab']",
+].join(", ");
+
+function isPanelControl(target: EventTarget | null): boolean {
+  return target instanceof Element && target.closest(PANEL_CONTROL_SELECTOR) !== null;
+}
+
+function currentViewportHeight(): number {
+  return window.visualViewport?.height ?? window.innerHeight;
+}
+
 export interface ScreenPanelProps {
   // The Bot whose screen this panel shows.
   bot: string;
@@ -254,6 +280,10 @@ export default function ScreenPanel(props: ScreenPanelProps) {
     fitMode: boolean;
     manualView: ScreenTransform | null;
     frameHeight: number;
+    // The visual viewport height in the same coordinate space as
+    // `window.visualViewport.height`, so the keyboard's return is compared
+    // with its own baseline rather than the smaller frame between the bars.
+    viewportHeight: number;
   } | null = null;
   let frameHeightWhileClosed = 0;
   let autoRevealed = false;
@@ -334,6 +364,7 @@ export default function ScreenPanel(props: ScreenPanelProps) {
   // pointerdown starts a fresh press, or the bounded fallback expires.
   let swallowClick: ((event: Event) => void) | null = null;
   let swallowNextPress: ((event: Event) => void) | null = null;
+  let swallowKey: ((event: Event) => void) | null = null;
   let swallowTimer: ReturnType<typeof setTimeout> | null = null;
 
   // A memo, not an effect: the picture, the buttons, and the stage all read the
@@ -589,7 +620,11 @@ export default function ScreenPanel(props: ScreenPanelProps) {
         toggleFitHundred,
       },
       wheelX: () => capabilities().wheel_x,
-      focusInput: () => textInput?.focus(),
+      focusInput: () => {
+        // A mouse press on the picture is an active return to typing.
+        escapedToChrome = false;
+        textInput?.focus();
+      },
       // The model reads these closures live: switching mode mid-gesture ends
       // that gesture without detaching the adapter and losing the text bridge.
       touchMode: () => touchMode(),
@@ -609,7 +644,12 @@ export default function ScreenPanel(props: ScreenPanelProps) {
     });
     // Remember the remote point of each press so a soft keyboard that shrinks
     // the frame can bring that spot back into view.
-    const onFocusPointer = (event: Event) => rememberFocusPoint(canvas, event as PointerEvent);
+    const onFocusPointer = (event: Event) => {
+      // Any press on the picture, touch or mouse, leaves the panel chrome and
+      // returns the reader to the remote screen.
+      escapedToChrome = false;
+      rememberFocusPoint(canvas, event as PointerEvent);
+    };
     canvas.addEventListener("pointerdown", onFocusPointer);
     pointerMemory = () => canvas.removeEventListener("pointerdown", onFocusPointer);
     syncCanvasTabIndex();
@@ -620,6 +660,9 @@ export default function ScreenPanel(props: ScreenPanelProps) {
       displayObserver.observe(canvas);
     }
     readDisplay(element);
+    // Flush once the canvas is attached so the first frame's coordinate bounds
+    // are in the model before any pointer arrives.
+    input.flush();
   }
 
   function ensureTextInput(element: HTMLElement) {
@@ -989,6 +1032,7 @@ export default function ScreenPanel(props: ScreenPanelProps) {
             fitMode: fitMode(),
             manualView: manualView(),
             frameHeight: frameHeightWhileClosed > 0 ? frameHeightWhileClosed : frame().height,
+            viewportHeight: currentViewportHeight(),
           };
           autoRevealed = false;
           userAdjustedView = false;
@@ -1028,9 +1072,9 @@ export default function ScreenPanel(props: ScreenPanelProps) {
         keyboardShrankViewport = false;
         return;
       }
-      const baseline = keyboardBaseline?.frameHeight ?? 0;
+      const baseline = keyboardBaseline?.viewportHeight ?? 0;
       if (baseline <= 0) return;
-      const viewportHeight = window.visualViewport?.height ?? window.innerHeight;
+      const viewportHeight = currentViewportHeight();
       if (viewportHeight < baseline - 120) {
         keyboardShrankViewport = true;
         return;
@@ -1091,17 +1135,13 @@ export default function ScreenPanel(props: ScreenPanelProps) {
   // On a touch-first device with an external keyboard, a takeover keeps the
   // soft keyboard closed and does not focus the bridge. The first physical key
   // is handed to the bridge rather than activating whatever panel button has
-  // focus. An open overlay owns its own keys.
+  // focus. An open overlay owns its own keys. After Ctrl+Alt+Esc the reader
+  // has the panel's own controls: the escape holds until the reader returns to
+  // the picture (a canvas press, the keyboard button, or taking control), and
+  // a focused control's Tab, Enter, Space, and Escape are never intercepted.
   function onPhysicalKeyDown(event: KeyboardEvent) {
     if (forwardedKeys.has(event) || event.defaultPrevented) return;
     if (event.isComposing || event.keyCode === 229) return;
-    // Ctrl+Alt+Esc released focus to the panel's own controls; the Escape that
-    // leaves full screen must reach that surface instead of being captured
-    // straight back into the bridge.
-    if (escapedToChrome) {
-      escapedToChrome = false;
-      if (event.key === "Escape") return;
-    }
     if (vaultOpen() || keysOpen()) return;
     // A focused control with its own arrow-key meaning keeps it (the edge
     // scroll strip).
@@ -1110,7 +1150,18 @@ export default function ScreenPanel(props: ScreenPanelProps) {
     if (inputMode() !== "touch" || keyboardOpen()) return;
     const field = bridgeElement();
     if (!field || !textInput || document.activeElement === field) return;
+    // The escape hatch handed focus to the panel; keep it there until the
+    // reader actively returns to the remote screen.
+    if (escapedToChrome) return;
     if (isEditable(document.activeElement) || isEditable(event.target)) return;
+    // A focused button or link owns its activation and navigation keys; never
+    // pull focus back to the hidden field for them.
+    if (
+      (isPanelControl(document.activeElement) || isPanelControl(event.target)) &&
+      PANEL_CONTROL_KEYS.has(event.key)
+    ) {
+      return;
+    }
     const modified = event.ctrlKey || event.altKey || event.metaKey || modifiers().length > 0;
     const plain = keysymFor(event.key, { unicode: false });
     const unicode = keysymFor(event.key);
@@ -1137,6 +1188,7 @@ export default function ScreenPanel(props: ScreenPanelProps) {
   function refocusInput() {
     if (!controlled() || readOnly()) return;
     if (inputMode() === "touch" && !keyboardOpen()) return;
+    escapedToChrome = false;
     textInput?.focus({ openKeyboard: inputMode() === "touch" });
   }
 
@@ -1169,12 +1221,24 @@ export default function ScreenPanel(props: ScreenPanelProps) {
   function escapeKeyboard() {
     textInput?.blur();
     escapedToChrome = true;
-    (props.immersive ? backButton : closeButton)?.focus({ preventScroll: true });
+    const target =
+      landscape() && chromeCollapsed()
+        ? root?.querySelector<HTMLElement>(".screen__handle")
+        : props.immersive
+          ? backButton
+          : closeButton;
+    target?.focus({ preventScroll: true });
   }
 
   function hideKeyboard() {
     lastModifierPress = null;
     textInput?.blur();
+  }
+
+  function showKeyboard() {
+    // The keyboard button is an active return to the remote screen.
+    escapedToChrome = false;
+    textInput?.focus({ openKeyboard: true });
   }
 
   // Opens the Vault picker from the footer or the key row. The trigger and the
@@ -1188,10 +1252,35 @@ export default function ScreenPanel(props: ScreenPanelProps) {
     setVaultOpen(true);
   }
 
-  // Closing the picker returns typing focus on a desktop; on a phone only a
-  // real click (a picked field or the trigger) asks for the keyboard back, not
-  // a prevented outside press or Escape. The panel then reads the real active
-  // element to sync its keyboard state instead of assuming the keyboard is up.
+  // Closing the picker returns typing focus on a desktop without ever marking
+  // the soft keyboard open. On a phone only a real click restores a keyboard
+  // that was already open; a picker opened with the keyboard closed never
+  // forces it back up. Focus restoration waits for the picker to leave the
+  // DOM and lands on a control that survives it, so a dismissed key-row
+  // trigger cannot drop focus onto document.body.
+  function focusStableVaultAnchor() {
+    const run = () => {
+      const fresh = root?.querySelector<HTMLElement>("[data-vault-trigger]");
+      if (fresh?.isConnected) {
+        fresh.focus({ preventScroll: true });
+        return;
+      }
+      if (vaultTrigger?.isConnected) {
+        vaultTrigger.focus({ preventScroll: true });
+        return;
+      }
+      const surface = props.immersive ? backButton : closeButton;
+      if (surface?.isConnected) {
+        surface.focus({ preventScroll: true });
+        return;
+      }
+      const canvas = host?.querySelector<HTMLCanvasElement>("canvas");
+      if (canvas?.isConnected) canvas.focus({ preventScroll: true });
+    };
+    if (typeof queueMicrotask === "function") queueMicrotask(run);
+    else run();
+  }
+
   function closeVaultPicker(via: "pointer" | "key" | "panel" | "pick" | "trigger" = "panel") {
     if (via === "pointer") armClickSwallow();
     if (!untrack(vaultOpen)) return;
@@ -1201,24 +1290,31 @@ export default function ScreenPanel(props: ScreenPanelProps) {
       const live = controlled() && !readOnly() && state() === "live";
       const click = via === "pick" || via === "trigger";
       if (live && inputMode() === "mouse") {
+        // The desktop field takes typing again silently; a mouse click never
+        // opens a soft keyboard, so the panel's keyboard state stays closed.
         textInput?.focus();
-      } else if (live && click) {
-        textInput?.focus({ openKeyboard: true });
+        if (wasKeyboard) {
+          setKeyboardOpen(false);
+          handleKeyboardChange(false);
+        }
+        if (document.activeElement === bridgeElement()) return;
+        focusStableVaultAnchor();
+        return;
       }
-      const field = bridgeElement();
-      const focused = field !== null && document.activeElement === field;
-      setKeyboardOpen(focused);
-      if (focused) return;
-      // The keyboard is genuinely closed now: roll the frozen view back and
-      // keep the trigger reachable.
+      if (live && click && wasKeyboard) {
+        textInput?.focus({ openKeyboard: true });
+        if (document.activeElement === bridgeElement()) {
+          setKeyboardOpen(true);
+          return;
+        }
+      }
+      // The soft keyboard is closed (or was never open): roll the frozen view
+      // back and keep focus on a control that survives the picker.
+      setKeyboardOpen(false);
       if (wasKeyboard) {
         handleKeyboardChange(false);
       }
-      if (vaultTrigger?.isConnected) {
-        vaultTrigger.focus({ preventScroll: true });
-        return;
-      }
-      root?.querySelector<HTMLElement>("[data-vault-trigger]")?.focus({ preventScroll: true });
+      focusStableVaultAnchor();
     });
   }
 
@@ -1324,12 +1420,52 @@ export default function ScreenPanel(props: ScreenPanelProps) {
   function restoreWorkbenchFocus() {
     if (typeof queueMicrotask !== "function") return;
     queueMicrotask(() => {
+      // An inline desktop card shares the page with the Chat composer. Only
+      // take focus back when the reader is still in the card (or the focused
+      // row vanished with the workbench); a reader who moved to the composer
+      // keeps it. A room or an expanded card owns the surface and always
+      // restores its focus.
+      if (!props.immersive && !expanded()) {
+        const active = document.activeElement;
+        const inCard =
+          active === null || active === document.body || root?.contains(active) === true;
+        if (!inCard) return;
+      }
       if (workbenchTrigger?.isConnected) {
         workbenchTrigger.focus({ preventScroll: true });
         return;
       }
       host?.querySelector<HTMLCanvasElement>("canvas")?.focus({ preventScroll: true });
     });
+  }
+
+  // Where a room or expanded card places focus when it opens: the edge handle
+  // when landscape chrome starts collapsed (the head is hidden), otherwise the
+  // visible back or close control, and finally the picture.
+  function focusSurfaceEntry() {
+    if (landscape() && chromeCollapsed()) {
+      root?.querySelector<HTMLElement>(".screen__handle")?.focus({ preventScroll: true });
+      return;
+    }
+    const target = props.immersive ? backButton : closeButton;
+    if (target?.isConnected) {
+      target.focus({ preventScroll: true });
+      return;
+    }
+    host?.querySelector<HTMLCanvasElement>("canvas")?.focus({ preventScroll: true });
+  }
+
+  // A collapse that just changed the landscape state renders its edge handle
+  // on the next reactive pass; wait a task so the handle exists before it
+  // takes focus (the same reason `collapseChrome` defers its handle focus).
+  function focusLandscapeHandle() {
+    const run = () => {
+      if (landscape() && chromeCollapsed()) {
+        root?.querySelector<HTMLElement>(".screen__handle")?.focus({ preventScroll: true });
+      }
+    };
+    if (typeof queueMicrotask === "function") queueMicrotask(run);
+    else run();
   }
 
   function toggleWorkbench() {
@@ -1436,12 +1572,11 @@ export default function ScreenPanel(props: ScreenPanelProps) {
     const rect = room.getBoundingClientRect();
     const x = Math.round((clientX - rect.left - current.x) / current.scale);
     const y = Math.round((clientY - rect.top - current.y) / current.scale);
-    const point = {
-      x: Math.min(Math.max(x, 0), size.width - 1),
-      y: Math.min(Math.max(y, 0), size.height - 1),
-    };
+    // A tap on the strip beside a letterboxed picture has no display pixel;
+    // forwarding a clamped corner would click somewhere the reader never hit.
+    if (x < 0 || y < 0 || x >= size.width || y >= size.height) return;
     input?.flush();
-    sendEvent({ kind: "pointer", ...point });
+    sendEvent({ kind: "pointer", x, y });
     sendEvent({ kind: "button", button: 1, pressed: true });
     sendEvent({ kind: "button", button: 1, pressed: false });
   }
@@ -1655,6 +1790,10 @@ export default function ScreenPanel(props: ScreenPanelProps) {
       window.removeEventListener("pointerdown", swallowNextPress, true);
       swallowNextPress = null;
     }
+    if (swallowKey !== null) {
+      window.removeEventListener("keydown", swallowKey, true);
+      swallowKey = null;
+    }
     if (swallowTimer !== null) {
       clearTimeout(swallowTimer);
       swallowTimer = null;
@@ -1668,14 +1807,21 @@ export default function ScreenPanel(props: ScreenPanelProps) {
     const nextPress = () => {
       stopClickSwallow();
     };
+    // A keyboard press after the dismissing press starts a fresh interaction;
+    // a click that follows (Enter or Space on a control) is never swallowed.
+    const nextKey = () => {
+      stopClickSwallow();
+    };
     const swallow = (click: Event) => {
       click.preventDefault();
       click.stopPropagation();
       stopClickSwallow();
     };
     swallowNextPress = nextPress;
+    swallowKey = nextKey;
     swallowClick = swallow;
     window.addEventListener("pointerdown", nextPress, true);
+    window.addEventListener("keydown", nextKey, true);
     window.addEventListener("click", swallow, true);
     if (typeof setTimeout === "function") {
       swallowTimer = setTimeout(() => {
@@ -1689,6 +1835,11 @@ export default function ScreenPanel(props: ScreenPanelProps) {
   onCleanup(closeScreen);
   onCleanup(() => {
     vaultPanelAlive = false;
+  });
+  onCleanup(() => {
+    backButton = undefined;
+    closeButton = undefined;
+    workbenchTrigger = undefined;
   });
 
   // The parent's loaded Vault list supersedes the panel's own on-demand read:
@@ -1807,6 +1958,8 @@ export default function ScreenPanel(props: ScreenPanelProps) {
           setClaiming(false);
           setReleasing(false);
           if (next) {
+            // Taking control is an active return to the remote screen.
+            escapedToChrome = false;
             autoClaim = "done";
             if (!untrack(readOnly) && !takeoverAnnounced) {
               takeoverAnnounced = true;
@@ -2070,11 +2223,24 @@ export default function ScreenPanel(props: ScreenPanelProps) {
       error: error(),
       vault: vaultOpen(),
       keys: keysOpen(),
+      workbench: workbenchOpen(),
     }),
     (state) => {
-      if (state.landscape && (state.error !== null || state.vault || state.keys)) {
+      if (
+        state.landscape &&
+        (state.error !== null || state.vault || state.keys || state.workbench)
+      ) {
         setChromeCollapsed(false);
       }
+    },
+  );
+
+  // A room is never also an expanded card: the two surface modifiers carry
+  // different layouts and must not stack on one element.
+  createEffect(
+    () => props.immersive === true,
+    (immersive) => {
+      if (immersive && untrack(expanded)) setExpanded(false);
     },
   );
 
@@ -2095,8 +2261,7 @@ export default function ScreenPanel(props: ScreenPanelProps) {
           textInput?.focus();
           return;
         }
-        const target = closeButton ?? host?.querySelector<HTMLCanvasElement>("canvas") ?? null;
-        target?.focus?.({ preventScroll: true });
+        focusSurfaceEntry();
       });
     },
   );
@@ -2179,8 +2344,23 @@ export default function ScreenPanel(props: ScreenPanelProps) {
           return;
         }
         if (!wasLandscape || !landscapeInitialized) {
-          const expand = untrack(() => error() !== null || vaultOpen() || keysOpen());
+          const expand = untrack(
+            () => error() !== null || vaultOpen() || keysOpen() || workbenchOpen(),
+          );
           setChromeCollapsed(!expand);
+          // Opening or rotating a full-screen surface into collapsed landscape
+          // hides the head. Move focus from a hidden head or the background to
+          // the edge handle instead of letting it fall to the page.
+          if (!expand) {
+            const overlay = untrack(() => props.immersive === true) || untrack(expanded);
+            const active = document.activeElement;
+            const hidden =
+              active === null ||
+              active === document.body ||
+              (active instanceof Element &&
+                active.closest(".screen__head, .screen__chrome") !== null);
+            if (overlay && hidden) focusLandscapeHandle();
+          }
         }
         landscapeInitialized = true;
       };
@@ -2189,7 +2369,8 @@ export default function ScreenPanel(props: ScreenPanelProps) {
     }
     measureFrame();
     if (props.immersive || expanded()) {
-      (props.immersive ? backButton : closeButton)?.focus({ preventScroll: true });
+      if (landscape()) focusLandscapeHandle();
+      else focusSurfaceEntry();
     }
     if (typeof ResizeObserver !== "undefined" && viewport) {
       frameObserver = new ResizeObserver(() => measureFrame());
@@ -2235,7 +2416,7 @@ export default function ScreenPanel(props: ScreenPanelProps) {
     // biome-ignore lint/a11y/useAriaPropsSupportedByRole: a room and an expanded card are dialogs; the inline card is a region.
     <section
       ref={root}
-      class={`screen${props.immersive ? " screen--room" : ""}${expanded() ? " screen--expanded" : ""}${landscape() && chromeCollapsed() ? " screen--chrome-collapsed" : ""}`}
+      class={`screen${props.immersive ? " screen--room" : expanded() ? " screen--expanded" : ""}${landscape() && chromeCollapsed() ? " screen--chrome-collapsed" : ""}`}
       role={props.immersive || expanded() ? "dialog" : undefined}
       aria-modal={props.immersive || expanded() ? "true" : undefined}
       aria-label={t("screen.aria")}
@@ -2388,7 +2569,7 @@ export default function ScreenPanel(props: ScreenPanelProps) {
           }}
           onVaultPick={pickVault}
           onVaultClose={closeVaultPicker}
-          onKeyboard={() => textInput?.focus({ openKeyboard: true })}
+          onKeyboard={showKeyboard}
           onToggleScroll={toggleScrollMode}
           onSelectTouchMode={selectTouchMode}
           onExpand={() => setExpanded(!expanded())}

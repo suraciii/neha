@@ -627,6 +627,27 @@ describe("the picture's own gestures", () => {
     expect(view.toggleZoom).toHaveBeenCalledTimes(1);
   });
 
+  it("does not hand the second tap's tiny movement to inertia before toggling a watched zoom", () => {
+    vi.useFakeTimers();
+    const view: ScreenView = {
+      zoomAt: vi.fn(),
+      panBy: vi.fn(),
+      toggleZoom: vi.fn(),
+    };
+    const onPanEnd = vi.fn();
+    const { canvas } = attach(() => false, view, { onPanEnd });
+    touch(canvas, "pointerdown", 1, 300, 300);
+    touch(canvas, "pointerup", 1, 300, 300);
+    // The second tap jitters under the touch slop but still toggles the zoom;
+    // the lift must not start an inertia glide over the zoom transition.
+    touch(canvas, "pointerdown", 2, 304, 301);
+    touch(canvas, "pointermove", 2, 306, 301);
+    touch(canvas, "pointerup", 2, 306, 301);
+    expect(view.toggleZoom).toHaveBeenCalledWith(306, 301);
+    expect(view.panBy).toHaveBeenCalledWith(2, 0);
+    expect(onPanEnd).not.toHaveBeenCalled();
+  });
+
   it("toggles once when a touch double tap is followed by the browser's synthesized dblclick", () => {
     const view: ScreenView = {
       zoomAt: vi.fn(),
@@ -851,6 +872,34 @@ describe("direct touch beyond a tap", () => {
       { kind: "button", button: 1, pressed: false },
     ]);
     expect(onRipple).toHaveBeenLastCalledWith({ kind: "left", x: 180, y: 160 });
+  });
+
+  it("long-presses a pen into a right click while the touch mode is trackpad", () => {
+    vi.useFakeTimers();
+    const focusInput = vi.fn();
+    const onLongPress = vi.fn();
+    const onRipple = vi.fn();
+    const { canvas, events } = attach(() => true, view, {
+      focusInput,
+      onLongPress,
+      onRipple,
+      touchMode: () => "trackpad",
+    });
+    touch(canvas, "pointerdown", 1, 330, 220, undefined, "pen");
+    vi.advanceTimersByTime(LONG_PRESS_ARM_MS);
+    expect(onLongPress).toHaveBeenLastCalledWith({ progress: 0, x: 640, y: 400 });
+    vi.advanceTimersByTime(LONG_PRESS_MS - LONG_PRESS_ARM_MS);
+    expect(onLongPress).toHaveBeenLastCalledWith({ progress: 1, x: 640, y: 400 });
+    expect(onRipple).toHaveBeenLastCalledWith({ kind: "right", x: 640, y: 400 });
+    expect(events.filter((event) => event.kind === "button")).toEqual([
+      { kind: "button", button: 3, pressed: true },
+      { kind: "button", button: 3, pressed: false },
+    ]);
+    // The pen still presses under its tip rather than at the virtual cursor.
+    expect(events[0]).toEqual({ kind: "pointer", x: 640, y: 400 });
+    touch(canvas, "pointerup", 1, 330, 220, undefined, "pen");
+    expect(onLongPress).toHaveBeenLastCalledWith(null);
+    expect(focusInput).not.toHaveBeenCalled();
   });
 
   it("cancels a direct drag when scrolling mode toggles mid-gesture", () => {
@@ -1288,6 +1337,29 @@ describe("trackpad mode", () => {
     touch(canvas, "pointermove", 1, 330, 300);
     frames.flush(1000 + 1000 / 120);
     expect(onCursor).toHaveBeenLastCalledWith({ x: 805, y: 400 });
+    detach();
+  });
+
+  it("starts each trackpad gesture with the 60Hz acceleration calibration", () => {
+    const frames = manualFrames();
+    const onCursor = vi.fn();
+    const { canvas, detach } = attach(() => true, view(), {
+      touchMode: () => "trackpad",
+      onCursor,
+    });
+    touch(canvas, "pointerdown", 1, 300, 300);
+    touch(canvas, "pointermove", 1, 310, 300);
+    frames.flush(1000);
+    expect(onCursor).toHaveBeenLastCalledWith({ x: 663, y: 400 });
+    touch(canvas, "pointerup", 1, 310, 300);
+
+    // A pause between gestures must not count as one huge frame interval; the
+    // first flick of the next gesture uses the same calibration and moves the
+    // cursor from where the previous gesture left it.
+    touch(canvas, "pointerdown", 2, 300, 300);
+    touch(canvas, "pointermove", 2, 310, 300);
+    frames.flush(5000);
+    expect(onCursor).toHaveBeenLastCalledWith({ x: 686, y: 400 });
     detach();
   });
 

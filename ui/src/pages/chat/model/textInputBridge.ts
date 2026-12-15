@@ -74,8 +74,15 @@ const DELETE_KEYSYM = 0xffff;
 // Safari can send an Enter keydown right after a composition ends to confirm
 // it; that Enter belongs to the input method, not the desktop.
 const COMPOSITION_ENTER_GUARD_MS = 50;
-// Input types a composition's commit can produce.
-const COMPOSITION_INPUT_TYPES = new Set(["insertCompositionText", "insertFromComposition"]);
+// Input types a composition's commit or its composing-region cleanup can
+// produce. Safari reports a composition deletion through beforeinput with
+// these types; it is not a desktop Backspace.
+const COMPOSITION_INPUT_TYPES = new Set([
+  "insertCompositionText",
+  "insertFromComposition",
+  "deleteByComposition",
+  "deleteCompositionText",
+]);
 
 // Modifier keysyms shift, control, and alt produce, including the right-hand
 // variants. A physical modifier is held by its own keydown/keyup; it does not
@@ -106,6 +113,16 @@ function stripAnchor(value: string): string {
 // reaches the desktop as one newline and every other character is untouched.
 function normalizeText(text: string): string {
   return text.replace(/\r\n?/g, "\n");
+}
+
+// Safari's paste and replacement beforeinput events can carry their text on
+// dataTransfer while data is null. An unreadable transfer is treated as none.
+function dataTransferText(event: InputEvent): string {
+  try {
+    return event.dataTransfer?.getData("text/plain") ?? "";
+  } catch {
+    return "";
+  }
 }
 
 /**
@@ -401,10 +418,12 @@ export function attachTextInput(host: HTMLElement, options: TextInputOptions): T
     const text = stripAnchor(raw);
     resetAnchor();
     holdIgnoreInput();
-    // A composition commit is always text: a single character under a sticky
-    // modifier must not turn into a key chord, and a Space without text input
-    // reports why instead of dropping it.
-    if (text !== "") sendText(text, true);
+    // A commit follows the same rule as insertText: one fixed key under a
+    // sticky modifier is a real chord (Gboard types a single Latin letter
+    // through a composition cycle), while multi-character or CJK commits lift
+    // the modifier and travel as text. A Space without text input reports why
+    // instead of dropping it.
+    if (text !== "") sendTypedText(text, true, true);
   }
 
   function onKeyDown(event: KeyboardEvent) {
@@ -455,7 +474,9 @@ export function attachTextInput(host: HTMLElement, options: TextInputOptions): T
     }
     if (keysym === null) return;
     event.preventDefault();
-    holdKeyConsumed();
+    // A pure modifier keydown edits nothing and has no beforeinput of its own;
+    // holding the consumed guard would swallow the character that follows it.
+    if (!MODIFIER_KEYSYMS.has(keysym)) holdKeyConsumed();
     const id = keyIdOf(event);
     if ((event.repeat && !keys.has(id)) || keys.has(id)) {
       // Auto-repeat belongs to the desktop, which already has the key down.
@@ -509,15 +530,33 @@ export function attachTextInput(host: HTMLElement, options: TextInputOptions): T
     const completesCycle = !event.cancelable || type === "insertReplacementText";
     switch (type) {
       case "insertText":
+      case "insertCompositionText":
+      case "insertFromComposition":
       case "insertReplacementText":
       case "insertFromPaste":
       case "insertFromDrop": {
+        const compositionCommit =
+          type === "insertCompositionText" || type === "insertFromComposition";
+        // Safari can report the edit only through the field's default action,
+        // with no data or transfer. Leave it alone; the input event that
+        // follows delivers the text instead of this event swallowing it.
+        const raw = typeof event.data === "string" ? event.data : dataTransferText(event);
+        if (raw === "") {
+          if (compositionCommit && sticky.size === 0) resetAnchor();
+          return;
+        }
+        // Outside an active composition a composition input is normally
+        // paired with the field's own edit; without a sticky modifier that
+        // edit and the input fallback keep owning it.
+        if (compositionCommit && sticky.size === 0) {
+          resetAnchor();
+          return;
+        }
         event.preventDefault();
-        const raw = typeof event.data === "string" ? event.data : textarea.value;
         const text = stripAnchor(raw);
         resetAnchor();
         if (text !== "") {
-          if (type === "insertText") sendTypedText(text, true, true);
+          if (type === "insertText" || compositionCommit) sendTypedText(text, true, true);
           else sendText(text, true);
         }
         if (completesCycle) holdIgnoreInput();
@@ -625,6 +664,12 @@ export function attachTextInput(host: HTMLElement, options: TextInputOptions): T
       textarea.focus({ preventScroll: true });
     } finally {
       pendingFocusKeyboard = null;
+    }
+    // Report the soft keyboard only when the field actually holds focus; a
+    // refused focus must not leave the keyboard state stuck open.
+    if (document.activeElement !== textarea) {
+      setKeyboardOpen(false);
+      return;
     }
     if (openKeyboard) setKeyboardOpen(true);
   }

@@ -280,6 +280,8 @@ interface Touch {
 interface SingleState {
   id: number;
   mode: TouchMode;
+  // A pen press is always direct, even while the touch mode is trackpad.
+  pen: boolean;
   startX: number;
   startY: number;
   startedAt: number;
@@ -796,8 +798,9 @@ export function attachInput(
   function isLiveDirectPress(s: SingleState): boolean {
     if (detached || single !== s || s.mode !== "direct" || s.longPressed || s.sent) return false;
     if (s.scrolling || !touches.has(s.id)) return false;
-    if (!untrack(options.controlled) || untrack(readMode) !== "direct") return false;
-    return true;
+    if (!untrack(options.controlled)) return false;
+    // Only a finger follows the current touch mode; a pen is always direct.
+    return s.pen || untrack(readMode) === "direct";
   }
 
   function longPressPoint(s: SingleState): { x: number; y: number } {
@@ -1180,6 +1183,9 @@ export function attachInput(
 
   function onTouchDown(event: PointerEvent) {
     event.preventDefault();
+    // A new gesture starts with the 60Hz calibration instead of inheriting the
+    // interval since a previous gesture's last cursor frame.
+    lastCursorFrameAt = null;
     flushPointer();
     capture(event.pointerId);
     const startedAt = now();
@@ -1212,6 +1218,7 @@ export function attachInput(
         single = {
           id: event.pointerId,
           mode: "trackpad",
+          pen: false,
           startX: event.clientX,
           startY: event.clientY,
           startedAt,
@@ -1236,6 +1243,7 @@ export function attachInput(
       single = {
         id: event.pointerId,
         mode: "direct",
+        pen: event.pointerType === "pen",
         startX: event.clientX,
         startY: event.clientY,
         startedAt,
@@ -1445,6 +1453,9 @@ export function attachInput(
   function onTouchUp(event: PointerEvent) {
     const touch = touches.get(event.pointerId);
     if (!touch) return;
+    // Ending a gesture clears the cursor frame clock so the next gesture's
+    // first frame is not measured across the pause.
+    lastCursorFrameAt = null;
     flushPointer();
     touch.x = event.clientX;
     touch.y = event.clientY;
@@ -1524,6 +1535,10 @@ export function attachInput(
         ) {
           lastWatchTap = null;
           lastSyntheticDblclickAt = now();
+          // A tiny movement during the second tap is not a pan to hand to
+          // inertia: the zoom transition must not be interrupted by a glide
+          // that the same lift would start right after it.
+          cancelPanMotion();
           options.view?.toggleZoom(touch.x, touch.y);
         } else {
           lastWatchTap = { x: touch.x, y: touch.y, at };
@@ -1772,6 +1787,7 @@ export function attachInput(
       return;
     }
     event.preventDefault();
+    cancelPanMotion();
     options.view?.toggleZoom(event.clientX, event.clientY);
   }
 

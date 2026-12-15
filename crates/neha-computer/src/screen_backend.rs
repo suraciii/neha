@@ -371,6 +371,7 @@ impl ScreenBackend for Desktops {
 impl Desktops {
     /// Injects one viewer event into one Bot's isolated desktop, stopping a
     /// long text submission at a cancellation boundary.
+    #[cfg(any(feature = "daemon", test))]
     pub(crate) fn inject_cancellable(
         &self,
         bot: &str,
@@ -449,6 +450,39 @@ fn frame_point(x: u16, y: u16, width: u32, height: u32) -> Result<(u32, u32), St
     Ok((u32::from(x), u32::from(y)))
 }
 
+/// The pixel shapes of the most recent Local capture.
+///
+/// `display` is the desktop the pixels were captured from; `frame` is the
+/// bounded RFB frame the viewer received and sends pointer coordinates in.
+/// Wayland's portal maps a viewer's frame coordinate into the screen-cast
+/// stream's logical size, so it needs both shapes.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CaptureShape {
+    pub(crate) display: (u32, u32),
+    pub(crate) frame: (u32, u32),
+}
+
+#[cfg(target_os = "linux")]
+static CAPTURE_SHAPE: std::sync::Mutex<Option<CaptureShape>> = std::sync::Mutex::new(None);
+
+/// Records the display and frame shape of one Local capture.
+#[cfg(target_os = "linux")]
+pub(crate) fn note_capture_shape(shape: CaptureShape) {
+    if shape.display.0 == 0 || shape.display.1 == 0 || shape.frame.0 == 0 || shape.frame.1 == 0 {
+        return;
+    }
+    if let Ok(mut current) = CAPTURE_SHAPE.lock() {
+        *current = Some(shape);
+    }
+}
+
+/// Returns the display and frame shape of the most recent Local capture.
+#[cfg(target_os = "linux")]
+pub(crate) fn capture_shape() -> Option<CaptureShape> {
+    CAPTURE_SHAPE.lock().ok().and_then(|shape| *shape)
+}
+
 /// The screen selected by the Local Computer's desktop session.
 pub struct LocalScreen {
     display: Option<String>,
@@ -461,6 +495,19 @@ pub struct LocalScreen {
 // Input belongs to the physical desktop. A channel reconnect cannot discard
 // a release that a lock screen or permission change temporarily prevented.
 static LOCAL_RELEASES: std::sync::Mutex<Vec<ControlEvent>> = std::sync::Mutex::new(Vec::new());
+
+/// Clears releases a closed Wayland portal session already put back up.
+///
+/// The compositor releases the virtual keys and buttons of a closed session,
+/// so a synthetic release that could not be delivered before the close is no
+/// longer owed. Keeping it would make the next control period retry it and
+/// reopen the consent dialog.
+#[cfg(target_os = "linux")]
+fn clear_local_releases() {
+    if let Ok(mut pending) = LOCAL_RELEASES.lock() {
+        pending.clear();
+    }
+}
 
 fn settle_releases(
     pending: &mut Vec<ControlEvent>,
@@ -497,11 +544,28 @@ impl LocalScreen {
     /// daemon exits would keep remote control authorized after the viewer
     /// gave control back. The other platforms hold no such session.
     pub fn close_input_session(&self) -> Result<(), String> {
+        self.close_input_session_matching(None).map(|_| ())
+    }
+
+    /// Closes the cached portal session only when it is the expected epoch.
+    ///
+    /// Returns whether a portal session was actually closed. A successful
+    /// close clears the pending synthetic releases: the compositor releases
+    /// the virtual keys and buttons of the closed session, so retrying them
+    /// would open a fresh consent dialog and could wedge later control.
+    pub(crate) fn close_input_session_matching(
+        &self,
+        expected_epoch: Option<u64>,
+    ) -> Result<bool, String> {
         #[cfg(target_os = "linux")]
         if self.wayland {
-            return wayland::close_input_session();
+            return Ok(settle_closed_portal(wayland::close_input_session(
+                expected_epoch,
+            )?));
         }
-        Ok(())
+        #[cfg(not(target_os = "linux"))]
+        let _ = expected_epoch;
+        Ok(false)
     }
 
     /// Selects the session's screen: the desktop portal on Wayland, otherwise
@@ -620,9 +684,9 @@ impl LocalScreen {
             cancel,
         );
         #[cfg(windows)]
-        return windows::inject(event);
+        return windows::inject(event, cancel);
         #[cfg(target_os = "macos")]
-        return macos::inject(event);
+        return macos::inject(event, cancel);
         #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
         {
             Err(InjectError::Protected(
@@ -632,6 +696,7 @@ impl LocalScreen {
     }
 
     /// Injects one viewer control event, settling any pending release first.
+    #[cfg(any(feature = "daemon", test))]
     pub(crate) fn inject_control_event(
         &self,
         event: ControlEvent,
@@ -645,6 +710,16 @@ impl LocalScreen {
         self.release_held(&mut crate::HeldInput::default())
             .map_err(InjectError::Protected)?;
         self.inject_event(event, cancel)
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn settle_closed_portal(outcome: wayland::CloseOutcome) -> bool {
+    if matches!(outcome, wayland::CloseOutcome::Closed) {
+        clear_local_releases();
+        true
+    } else {
+        false
     }
 }
 
@@ -745,5 +820,34 @@ mod release_tests {
         assert_eq!(outstanding, [up]);
         assert!(settle_releases(&mut outstanding, |_| Ok(())).is_ok());
         assert!(outstanding.is_empty());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_confirmed_portal_close_clears_pending_synthetic_releases() {
+        let pending = ControlEvent::Key {
+            keysym: 0xffe1,
+            pressed: false,
+        };
+        LOCAL_RELEASES.lock().unwrap().push(pending.clone());
+        assert!(
+            !settle_closed_portal(wayland::CloseOutcome::Stale),
+            "a stale close (or nothing to close) leaves a newer session's releases alone"
+        );
+        assert_eq!(
+            LOCAL_RELEASES.lock().unwrap().as_slice(),
+            std::slice::from_ref(&pending)
+        );
+        assert!(!settle_closed_portal(wayland::CloseOutcome::NothingOpen));
+        assert_eq!(LOCAL_RELEASES.lock().unwrap().as_slice(), [pending]);
+
+        assert!(
+            settle_closed_portal(wayland::CloseOutcome::Closed),
+            "closing the session released its virtual keys"
+        );
+        assert!(
+            LOCAL_RELEASES.lock().unwrap().is_empty(),
+            "a closed portal session no longer owes synthetic releases"
+        );
     }
 }

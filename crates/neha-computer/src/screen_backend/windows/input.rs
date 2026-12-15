@@ -6,7 +6,7 @@ use windows_sys::Win32::{
 use super::super::{frame_point, local::verify_input_pid};
 use super::{check_desktop, physical_pixels};
 use crate::channel::ControlEvent;
-use crate::screen_backend::{InjectError, InjectOutcome};
+use crate::screen_backend::{InjectCancel, InjectError, InjectOutcome};
 
 const UNKNOWN_TARGET: &str = "refused: the input target cannot be verified";
 
@@ -316,7 +316,13 @@ pub(in super::super) fn control_available() -> bool {
     check_desktop().is_ok() && Display::current().is_ok() && Target::Key.pids().is_ok()
 }
 
-pub(in super::super) fn inject(event: ControlEvent) -> Result<InjectOutcome, InjectError> {
+pub(in super::super) fn inject(
+    event: ControlEvent,
+    cancel: &InjectCancel,
+) -> Result<InjectOutcome, InjectError> {
+    if cancel.is_cancelled() {
+        return Ok(InjectOutcome::Cancelled);
+    }
     let _dpi = physical_pixels().map_err(|error| InjectError::Protected(error.to_string()))?;
     if let ControlEvent::Text { text } = &event {
         let check_route = || {
@@ -328,9 +334,7 @@ pub(in super::super) fn inject(event: ControlEvent) -> Result<InjectOutcome, Inj
                 verify_input_pid,
             )
         };
-        return send_text(text, check_route, send_inputs)
-            .map(|()| InjectOutcome::Applied)
-            .map_err(InjectError::Protected);
+        return send_text(text, cancel, check_route, send_inputs).map_err(InjectError::Protected);
     }
     let (target, inputs) = match &event {
         ControlEvent::Key { keysym, pressed } => (
@@ -338,7 +342,9 @@ pub(in super::super) fn inject(event: ControlEvent) -> Result<InjectOutcome, Inj
             key_inputs(*keysym, *pressed).map_err(InjectError::Unsupported)?,
         ),
         other => {
-            let display = Display::current().map_err(InjectError::Unsupported)?;
+            // Without the current display geometry this cannot tell whether a
+            // pointer target is on the verified screen, so it fails closed.
+            let display = Display::current().map_err(InjectError::Protected)?;
             let point = match other {
                 ControlEvent::Pointer { x, y } => {
                     let (x, y) = frame_point(*x, *y, display.width as u32, display.height as u32)
@@ -402,6 +408,9 @@ pub(in super::super) fn inject(event: ControlEvent) -> Result<InjectOutcome, Inj
         )
     };
     check_route().map_err(InjectError::Protected)?;
+    if cancel.is_cancelled() {
+        return Ok(InjectOutcome::Cancelled);
+    }
     send_inputs(&inputs)
         .map(|()| InjectOutcome::Applied)
         .map_err(InjectError::Protected)
@@ -431,14 +440,24 @@ fn send_inputs(inputs: &[INPUT]) -> Result<(), String> {
 /// `SendInput`'s per-call budget.
 fn send_text(
     text: &str,
+    cancel: &InjectCancel,
     mut verify: impl FnMut() -> Result<(), String>,
     send: impl FnMut(&[INPUT]) -> Result<(), String>,
-) -> Result<(), String> {
+) -> Result<InjectOutcome, String> {
+    if cancel.is_cancelled() {
+        return Ok(InjectOutcome::Cancelled);
+    }
     let batches = text_batches(text);
     if batches.is_empty() {
-        return verify();
+        verify()?;
+        return Ok(InjectOutcome::Applied);
     }
-    send_text_batches(&batches, verify, send)
+    let sent = send_text_batches(&batches, cancel, verify, send)?;
+    Ok(if sent || !cancel.is_cancelled() {
+        InjectOutcome::Applied
+    } else {
+        InjectOutcome::Cancelled
+    })
 }
 
 /// Sends text batches, checking the desktop and route before each one.
@@ -447,14 +466,23 @@ fn send_text(
 /// can change between them. The first refusal stops every later batch.
 fn send_text_batches(
     batches: &[Vec<INPUT>],
+    cancel: &InjectCancel,
     mut verify: impl FnMut() -> Result<(), String>,
     mut send: impl FnMut(&[INPUT]) -> Result<(), String>,
-) -> Result<(), String> {
+) -> Result<bool, String> {
+    let mut sent = false;
     for batch in batches {
+        if cancel.is_cancelled() {
+            break;
+        }
         verify()?;
+        if cancel.is_cancelled() {
+            break;
+        }
         send(batch)?;
+        sent = true;
     }
-    Ok(())
+    Ok(sent)
 }
 
 // Taking the process snapshot can be slow. Recheck the current route just
@@ -576,8 +604,10 @@ mod tests {
 
         let mut verified = 0;
         let mut sent = Vec::new();
+        let cancel = InjectCancel::new();
         let refused = send_text_batches(
             &batches,
+            &cancel,
             || {
                 verified += 1;
                 if verified == 3 {
@@ -603,6 +633,7 @@ mod tests {
         let mut sent = 0;
         send_text_batches(
             &batches,
+            &cancel,
             || {
                 verified += 1;
                 Ok(())
@@ -618,8 +649,10 @@ mod tests {
 
         // Empty text still checks the route once and sends nothing.
         let mut verified = 0;
+        let cancel = InjectCancel::new();
         send_text(
             "",
+            &cancel,
             || {
                 verified += 1;
                 Ok(())
@@ -628,6 +661,43 @@ mod tests {
         )
         .unwrap();
         assert_eq!(verified, 1);
+
+        // Cancellation between batches stops the rest of the text.
+        let cancel = InjectCancel::new();
+        let mut sent = 0;
+        let sent_any = send_text_batches(
+            &batches,
+            &cancel,
+            || Ok(()),
+            |batch| {
+                sent += 1;
+                if sent == 1 {
+                    cancel.cancel();
+                }
+                assert!(batch.len() <= TEXT_INPUT_BATCH);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert!(sent_any, "the first batch was sent");
+        assert_eq!(sent, 1, "cancellation stops every later batch");
+
+        // A cancelled text sends nothing at all and reports Cancelled.
+        let cancel = InjectCancel::new();
+        cancel.cancel();
+        let mut verified = 0;
+        let outcome = send_text(
+            &"a".repeat(200),
+            &cancel,
+            || {
+                verified += 1;
+                Ok(())
+            },
+            |_| panic!("a cancelled text sends no batch"),
+        )
+        .unwrap();
+        assert_eq!(outcome, InjectOutcome::Cancelled);
+        assert_eq!(verified, 0);
     }
 
     #[test]

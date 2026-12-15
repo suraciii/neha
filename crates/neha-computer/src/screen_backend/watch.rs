@@ -16,6 +16,10 @@ use super::rfb;
 use crate::Picture;
 use crate::picture::{MAX_EDGE, MAX_PICTURE_BYTES, MEDIA_TYPE};
 
+/// The request byte that asks the capture child for a frame carrying the
+/// original display shape as well as the bounded RFB frame shape.
+const EXTENDED_FRAME_REQUEST: u8 = 2;
+
 pub(super) fn visible_picture(picture: Picture) -> io::Result<Picture> {
     if crate::picture::is_black(&picture) {
         return Err(io::Error::other("the screen is locked or unavailable"));
@@ -28,16 +32,48 @@ impl LocalScreen {
     pub fn capture_requested_pictures(&self) -> io::Result<()> {
         let mut input = io::stdin().lock();
         let mut output = io::stdout().lock();
-        while input.read(&mut [0])? != 0 {
+        loop {
+            let mut request = [0_u8; 1];
+            if input.read(&mut request)? == 0 {
+                break;
+            }
+            let Some(extended) = frame_request(request[0]) else {
+                break;
+            };
             let picture = self.watch_picture()?;
-            output.write_all(&picture.width.to_be_bytes())?;
-            output.write_all(&picture.height.to_be_bytes())?;
-            output.write_all(&(picture.bytes.len() as u32).to_be_bytes())?;
-            output.write_all(&picture.bytes)?;
+            write_capture_frame(&mut output, &picture, extended)?;
             output.flush()?;
         }
         Ok(())
     }
+}
+
+/// Interprets one frame request byte: `None` ends the capture loop, `Some`
+/// says whether the caller accepts the extended display-shape header.
+fn frame_request(byte: u8) -> Option<bool> {
+    match byte {
+        0 => None,
+        EXTENDED_FRAME_REQUEST => Some(true),
+        // Older callers sent any non-zero byte; keep their frame shape.
+        _ => Some(false),
+    }
+}
+
+/// Writes one capture frame to the private frame pipe.
+fn write_capture_frame(
+    output: &mut impl Write,
+    picture: &Picture,
+    extended: bool,
+) -> io::Result<()> {
+    if extended {
+        output.write_all(&picture.display_width.to_be_bytes())?;
+        output.write_all(&picture.display_height.to_be_bytes())?;
+    }
+    output.write_all(&picture.width.to_be_bytes())?;
+    output.write_all(&picture.height.to_be_bytes())?;
+    output.write_all(&(picture.bytes.len() as u32).to_be_bytes())?;
+    output.write_all(&picture.bytes)?;
+    Ok(())
 }
 
 /// One Local viewer's byte stream and the task that owns its capture process.
@@ -170,11 +206,15 @@ struct Capture<W, R> {
 impl<W: AsyncWrite + Unpin + Send, R: AsyncRead + Unpin + Send> rfb::Pictures for Capture<W, R> {
     async fn next(&mut self) -> io::Result<Picture> {
         tokio::time::timeout(Duration::from_secs(5), async {
-            self.input.write_u8(1).await?;
+            self.input.write_u8(EXTENDED_FRAME_REQUEST).await?;
+            let display_width = self.output.read_u32().await?;
+            let display_height = self.output.read_u32().await?;
             let width = self.output.read_u32().await?;
             let height = self.output.read_u32().await?;
             let size = self.output.read_u32().await? as usize;
-            if !(1..=MAX_EDGE).contains(&width)
+            if !(1..=u32::from(u16::MAX)).contains(&display_width)
+                || !(1..=u32::from(u16::MAX)).contains(&display_height)
+                || !(1..=MAX_EDGE).contains(&width)
                 || !(1..=MAX_EDGE).contains(&height)
                 || !(1..=MAX_PICTURE_BYTES).contains(&size)
             {
@@ -182,12 +222,17 @@ impl<W: AsyncWrite + Unpin + Send, R: AsyncRead + Unpin + Send> rfb::Pictures fo
             }
             let mut bytes = vec![0; size];
             self.output.read_exact(&mut bytes).await?;
+            #[cfg(target_os = "linux")]
+            super::note_capture_shape(super::CaptureShape {
+                display: (display_width, display_height),
+                frame: (width, height),
+            });
             Ok(Picture {
                 media_type: MEDIA_TYPE,
                 width,
                 height,
-                display_width: width,
-                display_height: height,
+                display_width,
+                display_height,
                 bytes,
             })
         })
@@ -283,6 +328,58 @@ mod tests {
         let frame = |value| crate::picture::encode_picture(&[value; 3], 1, 1).unwrap();
         assert!(visible_picture(frame(0)).is_err());
         assert!(visible_picture(frame(127)).is_ok());
+    }
+
+    #[test]
+    fn a_capture_frame_carries_both_the_display_and_the_rfb_frame_shape() {
+        let picture = crate::picture::encode_picture(&[240; 60], 5, 4).unwrap();
+        let mut extended = Vec::new();
+        write_capture_frame(&mut extended, &picture, true).unwrap();
+        assert_eq!(&extended[..4], &picture.display_width.to_be_bytes());
+        assert_eq!(&extended[4..8], &picture.display_height.to_be_bytes());
+        assert_eq!(&extended[8..12], &picture.width.to_be_bytes());
+        assert_eq!(&extended[12..16], &picture.height.to_be_bytes());
+        assert_eq!(
+            u32::from_be_bytes(extended[16..20].try_into().unwrap()) as usize,
+            picture.bytes.len()
+        );
+        assert_eq!(&extended[20..], picture.bytes.as_slice());
+
+        // Older callers still get the original header and frame bytes.
+        let mut legacy = Vec::new();
+        write_capture_frame(&mut legacy, &picture, false).unwrap();
+        assert_eq!(&legacy[..4], &picture.width.to_be_bytes());
+        assert_eq!(&legacy[12..], picture.bytes.as_slice());
+        assert_eq!(frame_request(1), Some(false));
+        assert_eq!(frame_request(2), Some(true));
+        assert_eq!(frame_request(0), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn an_extended_frame_records_the_display_shape_for_wayland_mapping() {
+        let picture = crate::picture::encode_picture(&[240; 12], 2, 2).unwrap();
+        let mut frame = Vec::new();
+        write_capture_frame(&mut frame, &picture, true).unwrap();
+        let (mut child, output) = tokio::io::duplex(1024);
+        child.write_all(&frame).await.unwrap();
+        let mut capture = Capture {
+            input: tokio::io::sink(),
+            output,
+        };
+        let received = capture.next().await.unwrap();
+        assert_eq!(
+            (received.display_width, received.display_height),
+            (picture.display_width, picture.display_height)
+        );
+        assert_eq!((received.width, received.height), (2, 2));
+        assert_eq!(
+            super::super::capture_shape(),
+            Some(super::super::CaptureShape {
+                display: (2, 2),
+                frame: (2, 2),
+            })
+        );
     }
 
     #[cfg(target_os = "linux")]

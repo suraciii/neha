@@ -722,6 +722,7 @@ fn strip_unsupported_secret_files(frame: &mut HostFrame, version: u32) {
 
 #[allow(clippy::too_many_arguments)]
 fn screen_declaration(
+    version: u32,
     supports_screen: Option<bool>,
     supports_local_viewing: bool,
     supports_local_control: bool,
@@ -731,13 +732,18 @@ fn screen_declaration(
     os: Option<neha_computer::channel::PlatformOs>,
     permissions: Vec<neha_computer::channel::PlatformPermission>,
 ) -> computer_link::ScreenDeclaration {
+    // A daemon older than CONTROL_INPUT_VERSION cannot decode a text input
+    // event or a nonzero horizontal wheel axis. Whatever its greeting claims,
+    // never record or advertise those capabilities for it; the frame guard
+    // still keeps such a frame off the wire.
+    let control_input = version >= CONTROL_INPUT_VERSION;
     computer_link::ScreenDeclaration {
         available: supports_screen,
         local_viewing: supports_local_viewing,
         local_control: supports_local_control,
         apps: supports_app_control,
-        supports_text_input,
-        supports_horizontal_wheel,
+        supports_text_input: control_input && supports_text_input,
+        supports_horizontal_wheel: control_input && supports_horizontal_wheel,
         os,
         permissions,
     }
@@ -866,6 +872,7 @@ async fn handle_computer_socket(
                             origin,
                             read_isolation,
                             screen_declaration(
+                                version,
                                 supports_screen,
                                 supports_local_viewing,
                                 supports_local_control,
@@ -2288,9 +2295,9 @@ mod version_tests {
     use super::{
         ControlGate, PROCESS_BACKGROUND_VERSION, SECRET_FILES_VERSION, cancel_reaches,
         guard_control_frame_for_version, guard_process_frame_for_version,
-        guard_write_frame_for_version, process_frame_reaches, screen_geometry_reaches,
-        serialize_host_frame, strip_unsupported_secret_files, supported_channel_version,
-        version_accepts_recorded_geometry,
+        guard_write_frame_for_version, process_frame_reaches, screen_declaration,
+        screen_geometry_reaches, serialize_host_frame, strip_unsupported_secret_files,
+        supported_channel_version, version_accepts_recorded_geometry,
     };
     use neha::record::ScreenGeometry;
     use neha_computer::channel::{
@@ -2339,6 +2346,36 @@ mod version_tests {
             "the rolling-upgrade window still accepts a v19 daemon: {MIN_CHANNEL_VERSION}..={CHANNEL_VERSION}"
         );
         assert!(supported_channel_version(CONTROL_INPUT_VERSION - 1));
+
+        // A v19 greeting that claims the newer input capabilities is clamped,
+        // so the recorded link never advertises what its channel cannot decode.
+        let old = screen_declaration(
+            CONTROL_INPUT_VERSION - 1,
+            Some(true),
+            true,
+            true,
+            true,
+            true,
+            true,
+            Some(neha_computer::channel::PlatformOs::Linux),
+            vec![],
+        );
+        assert!(old.local_viewing && old.local_control);
+        assert!(!old.supports_text_input);
+        assert!(!old.supports_horizontal_wheel);
+        let current = screen_declaration(
+            CONTROL_INPUT_VERSION,
+            Some(true),
+            true,
+            true,
+            true,
+            true,
+            true,
+            Some(neha_computer::channel::PlatformOs::Linux),
+            vec![],
+        );
+        assert!(current.supports_text_input);
+        assert!(current.supports_horizontal_wheel);
 
         let mut text = HostFrame::Control {
             session: "s".to_owned(),

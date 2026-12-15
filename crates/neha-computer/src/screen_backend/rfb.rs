@@ -241,41 +241,33 @@ pub(super) async fn serve(
                 // A refused SetDesktopSize is answered on the next
                 // FramebufferUpdate the client asks for, never with an
                 // unsolicited update, so one request still maps to one update.
+                // An incremental request may answer with the refusal alone.
+                // A non-incremental request still returns the current frame's
+                // pixels: the refusal travels in front of them.
+                let mut prefix = Vec::new();
                 if pending_resize_refusal && extended_desktop {
                     pending_resize_refusal = false;
-                    let mut rects = vec![extended_desktop_rect(1, 1, width, height)];
-                    if !incremental {
-                        rects.push(extended_desktop_rect(0, 0, width, height));
+                    if incremental {
+                        let response =
+                            framebuffer_update(&[extended_desktop_rect(1, 1, width, height)]);
+                        io.write_all(&response).await?;
+                        continue;
                     }
-                    io.write_all(&framebuffer_update(&rects)).await?;
-                    continue;
+                    prefix.push(extended_desktop_rect(1, 1, width, height));
                 }
 
                 // A request already in flight when the desktop shrank still
-                // gets exactly one update instead of closing the stream.
+                // gets exactly one update instead of closing the stream. An
+                // incremental request may have nothing to show; a
+                // non-incremental request asked for current pixels, so it
+                // answers with the whole screen instead.
+                let (x, y, w, h) = if (w == 0 || h == 0) && !incremental {
+                    (0, 0, width, height)
+                } else {
+                    (x, y, w, h)
+                };
                 if w == 0 || h == 0 {
-                    if !incremental && extended_desktop {
-                        let response =
-                            framebuffer_update(&[extended_desktop_rect(0, 0, width, height)]);
-                        io.write_all(&response).await?;
-                    } else {
-                        // A zero-rectangle update is valid when an incremental
-                        // request has nothing to show.
-                        io.write_all(&[0, 0, 0, 0]).await?;
-                    }
-                    continue;
-                }
-
-                // A non-incremental request asks for the current screen
-                // configuration. An update carrying ExtendedDesktopSize must
-                // not carry framebuffer data, so the size travels alone. The
-                // startup capture still has the ServerInit dimensions, so it
-                // answers this request without being consumed and serves the
-                // first frame immediately on the next request.
-                if !incremental && extended_desktop && first.is_some() {
-                    let response =
-                        framebuffer_update(&[extended_desktop_rect(0, 0, width, height)]);
-                    io.write_all(&response).await?;
+                    io.write_all(&[0, 0, 0, 0]).await?;
                     continue;
                 }
 
@@ -307,26 +299,13 @@ pub(super) async fn serve(
                 } else {
                     1
                 };
-                if resized || (!incremental && extended_desktop) {
-                    // The client asked for -308, so it can take a new canvas. A
-                    // size change starts a new identical-frame run, and its
-                    // update carries no framebuffer data: the ExtendedDesktopSize
-                    // rectangle must travel alone. noVNC's
-                    // _handleExtendedDesktopSize resizes the display and then
-                    // sends an incremental request for the new dimensions, so
-                    // the frame follows on that next request.
-                    if resized {
-                        width = picture_width;
-                        height = picture_height;
-                    }
-                    last_frame = Some(Frame::new(picture));
-                    has_full_frame = false;
-                    let response =
-                        framebuffer_update(&[extended_desktop_rect(0, 0, width, height)]);
-                    io.write_all(&response).await?;
-                    continue;
+                let announces_size = resized || (!incremental && extended_desktop);
+                if resized {
+                    width = picture_width;
+                    height = picture_height;
                 }
-                if incremental
+                if !announces_size
+                    && incremental
                     && full_request
                     && same_frame
                     && has_full_frame
@@ -339,11 +318,33 @@ pub(super) async fn serve(
                     io.write_all(&[0, 0, 0, 0]).await?;
                     continue;
                 }
-                let rect = Rect { x, y, w, h };
+                // A size change still has a freshly captured new-size frame:
+                // send that whole frame after the ExtendedDesktopSize
+                // pseudo-rectangle in the same update instead of discarding
+                // it. Otherwise RFC 6143 §7.5.3 requires a non-incremental
+                // request to return the current pixels of the requested
+                // region.
+                let rect = if resized {
+                    Rect {
+                        x: 0,
+                        y: 0,
+                        w: width,
+                        h: height,
+                    }
+                } else {
+                    Rect { x, y, w, h }
+                };
+                let full_content =
+                    rect.x == 0 && rect.y == 0 && rect.w == width && rect.h == height;
                 let (content, picture) = render(picture, rect, order, jpeg).await?;
-                let response = framebuffer_update(&[content]);
+                let mut rects = prefix;
+                if announces_size {
+                    rects.push(extended_desktop_rect(0, 0, width, height));
+                }
+                rects.push(content);
+                let response = framebuffer_update(&rects);
                 io.write_all(&response).await?;
-                if full_request {
+                if full_content {
                     has_full_frame = true;
                 } else if !same_frame {
                     has_full_frame = false;
@@ -526,21 +527,31 @@ mod tests {
     }
 
     fn jpeg_update(picture: &Picture, x: u16, y: u16, w: u16, h: u16) -> Vec<u8> {
+        framebuffer_update_bytes(&[jpeg_rect(picture, x, y, w, h)])
+    }
+
+    fn jpeg_rect(picture: &Picture, x: u16, y: u16, w: u16, h: u16) -> Vec<u8> {
         let mut rect = Vec::new();
         for value in [x, y, w, h] {
             rect.extend(value.to_be_bytes());
         }
         rect.extend(21_i32.to_be_bytes());
         rect.extend_from_slice(&picture.bytes);
-        framebuffer_update_bytes(&[rect])
+        rect
     }
 
-    fn raw_header(x: u16, y: u16, w: u16, h: u16) -> Vec<u8> {
-        let mut update = vec![0, 0, 0, 1];
+    fn raw_rect_header(x: u16, y: u16, w: u16, h: u16) -> Vec<u8> {
+        let mut update = Vec::new();
         for value in [x, y, w, h] {
             update.extend(value.to_be_bytes());
         }
         update.extend(0_i32.to_be_bytes());
+        update
+    }
+
+    fn raw_header(x: u16, y: u16, w: u16, h: u16) -> Vec<u8> {
+        let mut update = vec![0, 0, 0, 1];
+        update.extend(raw_rect_header(x, y, w, h));
         update
     }
 
@@ -575,6 +586,10 @@ mod tests {
         color: [u8; 3],
     ) {
         read_update(client, &raw_header(x, y, w, h)).await;
+        expect_raw_pixel_bytes(client, w, h, color).await;
+    }
+
+    async fn expect_raw_pixel_bytes(client: &mut DuplexStream, w: u16, h: u16, color: [u8; 3]) {
         let pixels = read_bytes(client, usize::from(w) * usize::from(h) * 4).await;
         for pixel in pixels.as_chunks::<4>().0 {
             assert!(
@@ -583,6 +598,34 @@ mod tests {
             );
             assert_eq!(pixel[3], 0, "unused pixel byte");
         }
+    }
+
+    /// Reads one two-rectangle update: current size announcement followed by
+    /// raw pixels for the requested rectangle.
+    async fn expect_size_and_raw_pixels(
+        client: &mut DuplexStream,
+        size: (u16, u16),
+        x: u16,
+        y: u16,
+        w: u16,
+        h: u16,
+        color: [u8; 3],
+    ) {
+        let mut expected = vec![0, 0, 0, 2];
+        expected.extend(extended_desktop_rect_bytes(0, 0, size.0, size.1));
+        expected.extend(raw_rect_header(x, y, w, h));
+        read_update(client, &expected).await;
+        expect_raw_pixel_bytes(client, w, h, color).await;
+    }
+
+    /// Reads one two-rectangle update: current size announcement followed by
+    /// the full JPEG frame.
+    async fn expect_size_and_jpeg(client: &mut DuplexStream, size: (u16, u16), picture: &Picture) {
+        let expected = framebuffer_update_bytes(&[
+            extended_desktop_rect_bytes(0, 0, size.0, size.1),
+            jpeg_rect(picture, 0, 0, size.0, size.1),
+        ]);
+        read_update(client, &expected).await;
     }
 
     async fn set_desktop_size(
@@ -874,7 +917,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn non_incremental_requests_announce_the_current_extended_desktop_size() {
+    async fn non_incremental_requests_return_the_current_frame_with_the_size() {
         let red = picture(3, 2, [240, 0, 0]);
         let (pictures, captures) = Scripted::new(vec![red.clone()]);
         let activity = Arc::new(InputActivity::new());
@@ -882,29 +925,24 @@ mod tests {
         let serving = tokio::spawn(serve(server, pictures, Arc::clone(&activity)));
         negotiate(&mut client, 3, 2, &[JPEG, EXTENDED_DESKTOP_SIZE]).await;
 
-        // The initial non-incremental request gets exactly one update: the
-        // current screen size, with no framebuffer data sharing it.
-        request(&mut client, false, 0, 0, 3, 2).await;
-        read_update(&mut client, &extended_desktop_update(0, 0, 3, 2)).await;
-
-        // The client's next request fetches the frame itself, immediately from
-        // the startup capture.
+        // The initial non-incremental request gets exactly one update carrying
+        // both the current size and the startup frame's pixels.
         let start = tokio::time::Instant::now();
-        request(&mut client, true, 0, 0, 3, 2).await;
-        read_update(&mut client, &jpeg_update(&red, 0, 0, 3, 2)).await;
+        request(&mut client, false, 0, 0, 3, 2).await;
+        expect_size_and_jpeg(&mut client, (3, 2), &red).await;
         assert_eq!(start.elapsed(), Duration::ZERO);
 
-        // An incremental request without a size change carries content alone.
+        // The next incremental request captures at the viewing cadence.
         let start = tokio::time::Instant::now();
         request(&mut client, true, 0, 0, 3, 2).await;
         read_update(&mut client, &jpeg_update(&red, 0, 0, 3, 2)).await;
         assert_eq!(start.elapsed(), Duration::from_millis(180));
 
-        // An ordinary non-incremental request announces the unchanged size in
-        // its one response; the next request delivers the frame.
+        // Any non-incremental request returns current pixels together with the
+        // size announcement, even when the size is unchanged.
         let start = tokio::time::Instant::now();
         request(&mut client, false, 0, 0, 3, 2).await;
-        read_update(&mut client, &extended_desktop_update(0, 0, 3, 2)).await;
+        expect_size_and_jpeg(&mut client, (3, 2), &red).await;
         assert_eq!(start.elapsed(), Duration::from_millis(180));
 
         let start = tokio::time::Instant::now();
@@ -926,7 +964,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_non_incremental_resize_announces_only_the_new_size() {
+    async fn a_non_incremental_and_a_resize_update_carry_the_new_frame() {
         let red = picture(3, 2, [240, 0, 0]);
         let blue = picture(4, 3, [0, 0, 240]);
         let (pictures, captures) = Scripted::new(vec![red.clone(), blue.clone()]);
@@ -935,20 +973,20 @@ mod tests {
         let serving = tokio::spawn(serve(server, pictures, Arc::clone(&activity)));
         negotiate(&mut client, 3, 2, &[JPEG, EXTENDED_DESKTOP_SIZE]).await;
 
-        request(&mut client, false, 0, 0, 3, 2).await;
-        read_update(&mut client, &extended_desktop_update(0, 0, 3, 2)).await;
-        request(&mut client, true, 0, 0, 3, 2).await;
-        read_update(&mut client, &jpeg_update(&red, 0, 0, 3, 2)).await;
-
-        // A non-incremental request that captures a new size gets exactly one
-        // update, holding only the ExtendedDesktopSize rectangle.
         let start = tokio::time::Instant::now();
         request(&mut client, false, 0, 0, 3, 2).await;
-        read_update(&mut client, &extended_desktop_update(0, 0, 4, 3)).await;
+        expect_size_and_jpeg(&mut client, (3, 2), &red).await;
+        assert_eq!(start.elapsed(), Duration::ZERO);
+
+        // The next request captures the new size: one two-rectangle update
+        // announces the size and carries the already-captured new frame.
+        let start = tokio::time::Instant::now();
+        request(&mut client, true, 0, 0, 3, 2).await;
+        expect_size_and_jpeg(&mut client, (4, 3), &blue).await;
         assert_eq!(start.elapsed(), Duration::from_millis(180));
 
-        // The frame follows on the client's next request, and incremental
-        // requests afterwards carry content without a new size announcement.
+        // Incremental requests afterwards carry content without a new size
+        // announcement.
         let start = tokio::time::Instant::now();
         request(&mut client, true, 0, 0, 4, 3).await;
         read_update(&mut client, &jpeg_update(&blue, 0, 0, 4, 3)).await;
@@ -967,7 +1005,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_resize_with_extended_desktop_sends_the_new_size_alone_then_the_frame() {
+    async fn a_resize_with_extended_desktop_carries_the_new_frame_in_the_same_update() {
         let red = picture(3, 2, [240, 0, 0]);
         let blue = picture(4, 3, [0, 0, 240]);
         // Red is captured at startup and for four more requests so the pacer
@@ -985,12 +1023,9 @@ mod tests {
         let serving = tokio::spawn(serve(server, pictures, Arc::clone(&activity)));
         negotiate(&mut client, 3, 2, &[JPEG, EXTENDED_DESKTOP_SIZE]).await;
 
-        // The non-incremental request announces the current screen size alone;
-        // the next request gets the frame.
+        // The non-incremental request returns the size and the startup frame.
         request(&mut client, false, 0, 0, 3, 2).await;
-        read_update(&mut client, &extended_desktop_update(0, 0, 3, 2)).await;
-        request(&mut client, true, 0, 0, 3, 2).await;
-        read_update(&mut client, &jpeg_update(&red, 0, 0, 3, 2)).await;
+        expect_size_and_jpeg(&mut client, (3, 2), &red).await;
         for _ in 0..3 {
             request(&mut client, true, 0, 0, 3, 2).await;
             read_update(&mut client, &jpeg_update(&red, 0, 0, 3, 2)).await;
@@ -999,18 +1034,19 @@ mod tests {
         read_update(&mut client, &[0, 0, 0, 0]).await;
 
         // The static wait captures a desktop that changed size. The client
-        // advertised -308, so its one update carries the new size alone.
+        // advertised -308, so its one update carries the new size and the
+        // freshly captured new-size frame together.
         let start = tokio::time::Instant::now();
         request(&mut client, true, 0, 0, 3, 2).await;
-        read_update(&mut client, &extended_desktop_update(0, 0, 4, 3)).await;
+        expect_size_and_jpeg(&mut client, (4, 3), &blue).await;
         assert_eq!(start.elapsed(), Duration::from_millis(500));
         assert_eq!(
             captures.lock().unwrap().last().copied(),
             Some(Duration::from_millis(1220))
         );
 
-        // The resize restarts the identical-frame run, so the frame follows on
-        // the next request 180ms later, not at the static 500ms cadence.
+        // The resize restarts the identical-frame run, so the next request
+        // captures 180ms later, not at the static 500ms cadence.
         let start = tokio::time::Instant::now();
         request(&mut client, true, 0, 0, 4, 3).await;
         read_update(&mut client, &jpeg_update(&blue, 0, 0, 4, 3)).await;
@@ -1021,11 +1057,12 @@ mod tests {
         read_update(&mut client, &jpeg_update(&blue, 0, 0, 4, 3)).await;
         assert_eq!(start.elapsed(), Duration::from_millis(180));
 
-        // A non-incremental partial request still announces the size alone;
-        // the following incremental partial request clips to the new bounds.
+        // A non-incremental partial request clips to the new bounds and
+        // returns its pixels together with the size announcement; the
+        // following incremental partial request clips the same way.
         let start = tokio::time::Instant::now();
         request(&mut client, false, 1, 1, 100, 100).await;
-        read_update(&mut client, &extended_desktop_update(0, 0, 4, 3)).await;
+        expect_size_and_raw_pixels(&mut client, (4, 3), 1, 1, 3, 2, [0, 0, 240]).await;
         assert_eq!(start.elapsed(), Duration::from_millis(180));
 
         let start = tokio::time::Instant::now();
@@ -1093,12 +1130,11 @@ mod tests {
         read_update(&mut client, &jpeg_update(&red, 0, 0, 3, 2)).await;
 
         // Advertising -308 makes the next size change a resize instead of an
-        // error. The resize update carries the size alone; the frame follows on
-        // the next request.
+        // error. The resize update carries the size and the new frame together.
         set_encodings(&mut client, &[JPEG, EXTENDED_DESKTOP_SIZE]).await;
         let start = tokio::time::Instant::now();
         request(&mut client, true, 0, 0, 3, 2).await;
-        read_update(&mut client, &extended_desktop_update(0, 0, 4, 3)).await;
+        expect_size_and_jpeg(&mut client, (4, 3), &green).await;
         assert_eq!(start.elapsed(), Duration::from_millis(180));
 
         let start = tokio::time::Instant::now();
@@ -1143,6 +1179,7 @@ mod tests {
             &framebuffer_update_bytes(&[
                 extended_desktop_rect_bytes(1, 1, 3, 2),
                 extended_desktop_rect_bytes(0, 0, 3, 2),
+                jpeg_rect(&red, 0, 0, 3, 2),
             ]),
         )
         .await;
@@ -1185,7 +1222,7 @@ mod tests {
         negotiate(&mut client, 3, 2, &[JPEG, EXTENDED_DESKTOP_SIZE]).await;
 
         request(&mut client, false, 0, 0, 3, 2).await;
-        read_update(&mut client, &extended_desktop_update(0, 0, 3, 2)).await;
+        expect_size_and_jpeg(&mut client, (3, 2), &red).await;
         request(&mut client, true, 0, 0, 3, 2).await;
         read_update(&mut client, &jpeg_update(&red, 0, 0, 3, 2)).await;
 
@@ -1206,7 +1243,11 @@ mod tests {
 
         assert_eq!(
             *captures.lock().unwrap(),
-            vec![Duration::from_millis(0), Duration::from_millis(180)]
+            vec![
+                Duration::from_millis(0),
+                Duration::from_millis(180),
+                Duration::from_millis(360),
+            ]
         );
         drop(client);
         assert_eq!(
@@ -1227,29 +1268,28 @@ mod tests {
         negotiate(&mut client, 4, 3, &[JPEG, EXTENDED_DESKTOP_SIZE]).await;
 
         request(&mut client, false, 0, 0, 4, 3).await;
-        read_update(&mut client, &extended_desktop_update(0, 0, 4, 3)).await;
-        request(&mut client, true, 0, 0, 4, 3).await;
-        read_update(&mut client, &jpeg_update(&red, 0, 0, 4, 3)).await;
+        expect_size_and_jpeg(&mut client, (4, 3), &red).await;
 
         // The desktop shrinks while a request for a rectangle in the old bounds
-        // is answered; the response carries the new size alone.
+        // is answered; the response carries the new size and the new frame.
         let start = tokio::time::Instant::now();
-        request(&mut client, true, 3, 0, 1, 3).await;
-        read_update(&mut client, &extended_desktop_update(0, 0, 2, 2)).await;
+        request(&mut client, true, 0, 0, 4, 3).await;
+        expect_size_and_jpeg(&mut client, (2, 2), &green).await;
         assert_eq!(start.elapsed(), Duration::from_millis(180));
 
         // Requests still anchored outside the new bounds get one update instead
         // of disconnecting: an empty update for incremental requests, and the
-        // current size for a non-incremental request.
+        // current frame with its size for a non-incremental request.
         request(&mut client, true, 3, 0, 1, 3).await;
         read_update(&mut client, &[0, 0, 0, 0]).await;
         request(&mut client, true, 0, 2, 2, 1).await;
         read_update(&mut client, &[0, 0, 0, 0]).await;
+        let start = tokio::time::Instant::now();
         request(&mut client, false, 3, 0, 1, 3).await;
-        read_update(&mut client, &extended_desktop_update(0, 0, 2, 2)).await;
+        expect_size_and_jpeg(&mut client, (2, 2), &green).await;
+        assert_eq!(start.elapsed(), Duration::from_millis(180));
 
-        // The stream is still aligned and the new frame arrives on the next
-        // full request.
+        // The stream is still aligned and the next full request captures again.
         let start = tokio::time::Instant::now();
         request(&mut client, true, 0, 0, 2, 2).await;
         read_update(&mut client, &jpeg_update(&green, 0, 0, 2, 2)).await;
@@ -1261,6 +1301,7 @@ mod tests {
                 Duration::from_millis(0),
                 Duration::from_millis(180),
                 Duration::from_millis(360),
+                Duration::from_millis(540),
             ]
         );
         drop(client);

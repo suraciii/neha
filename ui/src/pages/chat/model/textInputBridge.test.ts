@@ -118,11 +118,19 @@ function composition(target: EventTarget, type: string, data?: string) {
   return event;
 }
 
-function beforeInput(target: EventTarget, inputType: string, data: string | null = null) {
+function beforeInput(
+  target: EventTarget,
+  inputType: string,
+  data: string | null = null,
+  dataTransfer?: { getData: (type: string) => string },
+) {
   const event = new Event("beforeinput", { bubbles: true, cancelable: true });
   Object.defineProperty(event, "inputType", { value: inputType });
   Object.defineProperty(event, "data", { value: data });
   Object.defineProperty(event, "isComposing", { value: false });
+  if (dataTransfer !== undefined) {
+    Object.defineProperty(event, "dataTransfer", { value: dataTransfer });
+  }
   target.dispatchEvent(event);
   return event;
 }
@@ -202,6 +210,23 @@ describe("typing into a controlled screen", () => {
 
     const custom = setup({ ariaLabel: "Type for the remote desktop" });
     expect(custom.textarea.getAttribute("aria-label")).toBe("Type for the remote desktop");
+  });
+
+  it("reports a soft keyboard only when the field actually took focus", () => {
+    const { text, textarea, keyboard } = ready();
+    const focus = vi.spyOn(textarea, "focus").mockImplementation(() => {});
+    // A refused focus leaves the field unfocused and the keyboard closed.
+    text.focus({ openKeyboard: true });
+    expect(document.activeElement).not.toBe(textarea);
+    expect(keyboard).toEqual([]);
+
+    // A later focus that does land reports the keyboard once.
+    focus.mockRestore();
+    text.focus({ openKeyboard: true });
+    expect(document.activeElement).toBe(textarea);
+    expect(keyboard).toEqual([true]);
+    text.blur();
+    expect(keyboard).toEqual([true, false]);
   });
 
   it("sends printable characters and named keys as key events", () => {
@@ -392,12 +417,39 @@ describe("typing into a controlled screen", () => {
       expect(sent).toEqual([{ kind: "text", text: data }]);
       expect(textarea.value).toBe(ANCHOR);
     }
-    // A browser that names no data leaves the field's value to read.
+    // A browser that names no data and offers no transfer leaves the edit to
+    // its default action; the following input event delivers it.
     sent.length = 0;
+    const deferred = beforeInput(textarea, "insertText", null);
+    expect(deferred.defaultPrevented).toBe(false);
+    expect(sent).toEqual([]);
     textarea.value = ANCHOR + "typed";
-    const fallback = beforeInput(textarea, "insertText", null);
-    expect(fallback.defaultPrevented).toBe(true);
+    inputEvent(textarea);
     expect(sent).toEqual([{ kind: "text", text: "typed" }]);
+    expect(textarea.value).toBe(ANCHOR);
+
+    // Safari's paste or replacement can carry the text on dataTransfer while
+    // data is null; that text is prevented and sent once.
+    sent.length = 0;
+    const transfer = beforeInput(textarea, "insertFromPaste", null, {
+      getData: (type) => (type === "text/plain" ? "from transfer" : ""),
+    });
+    expect(transfer.defaultPrevented).toBe(true);
+    expect(sent).toEqual([{ kind: "text", text: "from transfer" }]);
+    expect(textarea.value).toBe(ANCHOR);
+
+    // An empty transfer still leaves the edit and its input fallback alone,
+    // even when the input type normally completes its own cycle.
+    sent.length = 0;
+    const emptyTransfer = beforeInput(textarea, "insertReplacementText", null, {
+      getData: () => "",
+    });
+    expect(emptyTransfer.defaultPrevented).toBe(false);
+    expect(sent).toEqual([]);
+    textarea.value = ANCHOR + "replaced";
+    inputEvent(textarea);
+    expect(sent).toEqual([{ kind: "text", text: "replaced" }]);
+    expect(textarea.value).toBe(ANCHOR);
 
     for (const inputType of ["insertLineBreak", "insertParagraph"]) {
       sent.length = 0;
@@ -842,31 +894,181 @@ describe("real browser input sequences", () => {
     ]);
     expect(modifiers.at(-1)).toEqual([]);
 
-    // A composition commit is always text, even one character under a sticky
-    // modifier: it lifts the modifier for the injection and never becomes a
-    // Ctrl+C style chord.
+    // A single-character composition commit is a chord too: Gboard types a
+    // single Latin letter through a composition cycle.
     text.toggleModifier(0xffe3);
     sent.length = 0;
     composition(textarea, "compositionstart");
     composition(textarea, "compositionend", "c");
     expect(sent).toEqual([
+      { kind: "key", keysym: 0x63, pressed: true },
+      { kind: "key", keysym: 0x63, pressed: false },
       { kind: "key", keysym: 0xffe3, pressed: false },
-      { kind: "text", text: "c" },
     ]);
     expect(modifiers.at(-1)).toEqual([]);
     inputEvent(textarea);
   });
 
-  it("reports unsupported text for a single-character composition commit under a sticky modifier", () => {
+  it("turns a Gboard composition under sticky Ctrl into a chord while CJK stays text", () => {
+    const { text, textarea, sent, modifiers } = ready();
+    // Sticky Ctrl is already down from the toolbar; Gboard routes a single
+    // Latin letter through compositionstart, insertCompositionText, input, and
+    // compositionend.
+    text.toggleModifier(0xffe3);
+    expect(sent).toEqual([{ kind: "key", keysym: 0xffe3, pressed: true }]);
+    sent.length = 0;
+    composition(textarea, "compositionstart");
+    composition(textarea, "compositionupdate", "c");
+    textarea.value = ANCHOR + "c";
+    const composing = beforeInput(textarea, "insertCompositionText", "c");
+    expect(composing.defaultPrevented).toBe(false);
+    inputEvent(textarea);
+    expect(sent).toEqual([]);
+    composition(textarea, "compositionend", "c");
+    expect(sent).toEqual([
+      { kind: "key", keysym: 0x63, pressed: true },
+      { kind: "key", keysym: 0x63, pressed: false },
+      { kind: "key", keysym: 0xffe3, pressed: false },
+    ]);
+    expect(modifiers.at(-1)).toEqual([]);
+    // The follow-up input event for the commit is consumed.
+    textarea.value = ANCHOR + "c";
+    inputEvent(textarea);
+    expect(sent).toHaveLength(3);
+
+    // A CJK or multi-character commit is text: one-shot modifiers lift first.
+    text.toggleModifier(0xffe3);
+    sent.length = 0;
+    composition(textarea, "compositionstart");
+    composition(textarea, "compositionend", "你好");
+    expect(sent).toEqual([
+      { kind: "key", keysym: 0xffe3, pressed: false },
+      { kind: "text", text: "你好" },
+    ]);
+    expect(modifiers.at(-1)).toEqual([]);
+
+    // A locked modifier returns after the text, and a single-character commit
+    // under it is still a chord that keeps it locked.
+    text.lockModifier(0xffe3);
+    sent.length = 0;
+    composition(textarea, "compositionstart");
+    composition(textarea, "compositionend", "ni hao");
+    expect(sent).toEqual([
+      { kind: "key", keysym: 0xffe3, pressed: false },
+      { kind: "text", text: "ni hao" },
+      { kind: "key", keysym: 0xffe3, pressed: true },
+    ]);
+    expect(modifiers.at(-1)).toEqual([{ keysym: 0xffe3, locked: true }]);
+    sent.length = 0;
+    composition(textarea, "compositionstart");
+    composition(textarea, "compositionend", "x");
+    expect(sent).toEqual([
+      { kind: "key", keysym: 0x78, pressed: true },
+      { kind: "key", keysym: 0x78, pressed: false },
+    ]);
+    expect(modifiers.at(-1)).toEqual([{ keysym: 0xffe3, locked: true }]);
+    text.toggleModifier(0xffe3);
+    expect(sent.at(-1)).toEqual({ kind: "key", keysym: 0xffe3, pressed: false });
+
+    // Without a sticky modifier a single-letter composition stays text.
+    sent.length = 0;
+    composition(textarea, "compositionstart");
+    composition(textarea, "compositionend", "c");
+    expect(sent).toEqual([{ kind: "text", text: "c" }]);
+    inputEvent(textarea);
+
+    // A single ASCII insertCompositionText without a composition session is
+    // the same chord under a sticky modifier.
+    text.toggleModifier(0xffe3);
+    sent.length = 0;
+    const commit = beforeInput(textarea, "insertCompositionText", "a");
+    expect(commit.defaultPrevented).toBe(true);
+    expect(sent).toEqual([
+      { kind: "key", keysym: 0x61, pressed: true },
+      { kind: "key", keysym: 0x61, pressed: false },
+      { kind: "key", keysym: 0xffe3, pressed: false },
+    ]);
+    expect(modifiers.at(-1)).toEqual([]);
+
+    // A multi-character insertCompositionText commit under a sticky modifier
+    // raises it and travels as text.
+    text.toggleModifier(0xffe3);
+    sent.length = 0;
+    const multi = beforeInput(textarea, "insertCompositionText", "你好");
+    expect(multi.defaultPrevented).toBe(true);
+    expect(sent).toEqual([
+      { kind: "key", keysym: 0xffe3, pressed: false },
+      { kind: "text", text: "你好" },
+    ]);
+    expect(modifiers.at(-1)).toEqual([]);
+  });
+
+  it("treats a sticky single-character composition as a chord even without text input", () => {
     const { text, textarea, sent, errors, modifiers, setCapabilities } = ready();
     setCapabilities({ ...CAPABILITIES, text: false });
     text.toggleModifier(0xffe3);
     sent.length = 0;
     composition(textarea, "compositionstart");
     composition(textarea, "compositionend", "c");
+    // A fixed key is a chord, not text, so the missing text path does not
+    // matter and the one-shot modifier is consumed.
+    expect(sent).toEqual([
+      { kind: "key", keysym: 0x63, pressed: true },
+      { kind: "key", keysym: 0x63, pressed: false },
+      { kind: "key", keysym: 0xffe3, pressed: false },
+    ]);
+    expect(errors).toEqual([]);
+    expect(modifiers.at(-1)).toEqual([]);
+
+    // A multi-character commit has no fixed key and reports the missing path.
+    text.toggleModifier(0xffe3);
+    sent.length = 0;
+    composition(textarea, "compositionstart");
+    composition(textarea, "compositionend", "好");
     expect(sent).toEqual([]);
     expect(errors).toEqual(["text_unsupported"]);
     expect(modifiers.at(-1)).toEqual([{ keysym: 0xffe3, locked: false }]);
+  });
+
+  it("swallows Safari's composition deletions instead of sending Backspace", async () => {
+    const { textarea, sent } = ready();
+    for (const inputType of ["deleteByComposition", "deleteCompositionText"]) {
+      composition(textarea, "compositionstart");
+      composition(textarea, "compositionend", "好");
+      sent.length = 0;
+      const event = beforeInput(textarea, inputType, null);
+      expect(event.defaultPrevented, inputType).toBe(true);
+      expect(sent, inputType).toEqual([]);
+      expect(textarea.value).toBe(ANCHOR);
+    }
+    // Once the commit guard expires, a real deletion still sends Backspace.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    sent.length = 0;
+    beforeInput(textarea, "deleteContentBackward", null);
+    expect(sent).toEqual([
+      { kind: "key", keysym: 0xff08, pressed: true },
+      { kind: "key", keysym: 0xff08, pressed: false },
+    ]);
+  });
+
+  it("does not hold a consumed guard after a pure modifier keydown", () => {
+    const { textarea, sent } = ready();
+    for (const [key, code, keysym] of [
+      ["Shift", "ShiftLeft", 0xffe1],
+      ["Control", "ControlLeft", 0xffe3],
+      ["Alt", "AltLeft", 0xffe9],
+      ["Meta", "MetaLeft", 0xffeb],
+    ] as const) {
+      sent.length = 0;
+      pressKey(textarea, "keydown", key, code);
+      expect(sent, key).toEqual([{ kind: "key", keysym, pressed: true }]);
+      // The modifier has no text edit of its own; the next character arriving
+      // through beforeinput is delivered instead of being swallowed.
+      const insert = beforeInput(textarea, "insertText", "a");
+      expect(insert.defaultPrevented, key).toBe(true);
+      expect(sent.at(-1), key).toEqual({ kind: "text", text: "a" });
+      pressKey(textarea, "keyup", key, code);
+    }
   });
 
   it("turns a deleted sentinel into Backspace on the input fallback", () => {

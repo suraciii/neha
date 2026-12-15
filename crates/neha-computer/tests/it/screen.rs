@@ -1149,6 +1149,42 @@ async fn local_linux_text_and_keys_never_rewrite_the_keyboard_map() {
     assert_eq!(written_line(&received, 4).await, "a");
     assert_eq!(keyboard_mapping(&display), before);
 
+    // Held Control, Alt, and Super must not turn a literal text submission
+    // into shortcuts: the no-remap text path puts every held modifier up and
+    // restores it when the text ends.
+    for keysym in [0xffe3, 0xffe9, 0xffeb] {
+        local
+            .inject(
+                "bot-1",
+                &[ControlEvent::Key {
+                    keysym,
+                    pressed: true,
+                }],
+            )
+            .expect("the held modifier goes down");
+    }
+    local
+        .inject(
+            "bot-1",
+            &[ControlEvent::Text {
+                text: "Ctrl-safe\n".to_owned(),
+            }],
+        )
+        .expect("literal text types with modifiers held");
+    for keysym in [0xffe3, 0xffe9, 0xffeb] {
+        local
+            .inject(
+                "bot-1",
+                &[ControlEvent::Key {
+                    keysym,
+                    pressed: false,
+                }],
+            )
+            .expect("the held modifier goes up");
+    }
+    assert_eq!(written_line(&received, 5).await, "Ctrl-safe");
+    assert_eq!(keyboard_mapping(&display), before);
+
     let _ = std::process::Command::new("kill")
         .arg(external_pid.to_string())
         .status();

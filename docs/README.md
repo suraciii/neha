@@ -24,7 +24,7 @@ Contracts live in [../specs/](../specs/). Domain terms live in [../CONTEXT.md](.
 - [Chat channels](channels.md) — Connect a WeChat (ClawBot) account to a Space.
 - [Computers](computer.md) — the Default Computer a new Bot starts on, extra Hosted Computers and their sharing, adding an SSH Computer, pairing the machine that runs the Space, working folders, and the Local Computer's execution policy.
 - [Let a Bot work on its Computer](tools.md) — the shell and file tools, the Bot's directory inside its Workspace, and their limits.
-- [Watch and control a Bot's Screen](screen.md) — watch or take control of a Local or Hosted Computer's Screen, follow the Bot's current action, use touch or a trackpad, and switch between the Screen, Processes, and Files views.
+- [Watch and control a Bot's Screen](screen.md) — watch or take control of a Local or Hosted Computer's Screen, follow the Bot's current action, use touch or a trackpad, and switch between the Screen, Processes, and Chat files views.
 - [Approvals](approvals.md) — when a Bot asks before an action, how to answer, and lasting Ask and Allow rules.
 - [Automations](automations.md) — give a Bot one-time or repeating work, watch a command for changes, read the Automation badge in a Chat, and manage Firings from the top-level view.
 - [Skills](skills.md) — give a Bot a Skill, load its instructions, and run the scripts it carries.

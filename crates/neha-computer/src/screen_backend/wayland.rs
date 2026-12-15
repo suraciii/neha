@@ -58,8 +58,9 @@
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use ashpd::desktop::remote_desktop::{
@@ -73,7 +74,9 @@ use ashpd::desktop::{PersistMode, Session};
 
 use crate::Picture;
 use crate::channel::ControlEvent;
-use crate::screen_backend::{InjectCancel, InjectError, InjectOutcome};
+use crate::screen_backend::{
+    CaptureShape, InjectCancel, InjectError, InjectOutcome, capture_shape,
+};
 use crate::screen_driver::text_keysym_of;
 
 /// How long the bridge waits for one portal screenshot before reporting it.
@@ -105,7 +108,19 @@ const INIT_RETRY: Duration = Duration::from_secs(10);
 /// How long one portal input notification may take.
 const NOTIFY_TIMEOUT: Duration = Duration::from_secs(3);
 /// How long a caller waits for the portal session to close.
-const CLOSE_WAIT: Duration = Duration::from_secs(3);
+///
+/// Slightly longer than the close's own timeout so the task's real refusal is
+/// delivered instead of reporting the caller-side timeout first.
+const CLOSE_WAIT: Duration = Duration::from_secs(4);
+/// Extra wait per character for a long text submission.
+///
+/// A text event sends a press and a release per character, so a bounded long
+/// submission is thousands of portal round trips. Without this budget it would
+/// time out as if the consent dialog never answered.
+const TEXT_STEP_WAIT: Duration = Duration::from_millis(6);
+/// How many characters one text task types before yielding to portal capture
+/// and session-close tasks.
+const TEXT_YIELD_EVERY: usize = 16;
 /// Largest screenshot file read from the portal.
 const MAX_SCREENSHOT_BYTES: u64 = 64 * 1024 * 1024;
 /// Largest edge a portal screenshot may have before it is refused.
@@ -207,6 +222,7 @@ pub(crate) fn inject(
     event: ControlEvent,
     cancel: &InjectCancel,
 ) -> Result<InjectOutcome, InjectError> {
+    clear_last_inject_epoch();
     // A release that landed before the backend started must not open a
     // consent dialog, touch the portal, or send input.
     if cancel.is_cancelled() {
@@ -222,30 +238,93 @@ pub(crate) fn inject(
     if is_noop(&event) {
         return Ok(InjectOutcome::Applied);
     }
-    bridge()
-        .map_err(InjectError::Protected)?
-        .inject(event, cancel)
+    let bridge = bridge().map_err(InjectError::Protected)?;
+    let (result, epoch) = bridge.inject(event, cancel);
+    if let Some(epoch) = epoch {
+        record_last_inject_epoch(epoch);
+    }
+    result
 }
 
 /// Closes the cached portal remote-control session and forgets it.
 ///
-/// Called when control releases, the viewer departs, or the daemon's channel
-/// ends. A process that never opened the portal has nothing to close and does
-/// not start the bridge thread.
-pub(crate) fn close_input_session() -> Result<(), String> {
+/// `expected_epoch` limits a close to the exact portal session a caller used:
+/// a stale worker thread that outlived its control period names the old epoch
+/// and cannot close a newer session opened by a reconnected channel. `None`
+/// closes whichever session is cached. Returns whether a session was actually
+/// closed, so the caller knows the compositor released that session's virtual
+/// keys.
+///
+/// A process that never opened the portal has nothing to close and does not
+/// start the bridge thread.
+pub(crate) fn close_input_session(expected_epoch: Option<u64>) -> Result<CloseOutcome, String> {
     let Some(bridge) = BRIDGE.get() else {
-        return Ok(());
+        return Ok(CloseOutcome::NothingOpen);
     };
     match bridge {
-        Ok(bridge) => bridge.close_input_session(),
-        Err(_) => Ok(()),
+        Ok(bridge) => bridge.close_input_session(expected_epoch),
+        Err(_) => Ok(CloseOutcome::NothingOpen),
     }
+}
+
+/// What one close request did to the cached Wayland session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CloseOutcome {
+    /// The matching session was confirmed closed.
+    Closed,
+    /// No session was cached; there was nothing to close.
+    NothingOpen,
+    /// The cached session has a different epoch, so the close did nothing.
+    Stale,
+}
+
+// The portal session epoch the last injection on this thread used.
+thread_local! {
+    static LAST_INJECT_EPOCH: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+fn clear_last_inject_epoch() {
+    LAST_INJECT_EPOCH.with(|epoch| epoch.set(None));
+}
+
+fn record_last_inject_epoch(epoch: u64) {
+    LAST_INJECT_EPOCH.with(|cell| cell.set(Some(epoch)));
+}
+
+/// Takes the portal session epoch the most recent `inject` call on this thread
+/// used or opened, so the daemon's input backend can target its close at that
+/// session.
+#[cfg(any(feature = "daemon", test))]
+pub(crate) fn take_last_inject_epoch() -> Option<u64> {
+    LAST_INJECT_EPOCH.with(|epoch| epoch.take())
 }
 
 /// Whether an event asks for no input at all.
 fn is_noop(event: &ControlEvent) -> bool {
     matches!(event, ControlEvent::Text { text } if text.is_empty())
         || matches!(event, ControlEvent::Wheel { delta, dx } if *delta == 0 && *dx == 0)
+}
+
+/// Whether an event only lifts input a session may hold down.
+///
+/// Such a release must never open a fresh portal consent session: a session
+/// that is not open holds no virtual keys, and the compositor releases what a
+/// closed session held.
+fn is_synthetic_release(event: &ControlEvent) -> bool {
+    matches!(
+        event,
+        ControlEvent::Key { pressed: false, .. } | ControlEvent::Button { pressed: false, .. }
+    )
+}
+
+/// How long one input event may wait for its portal reply.
+fn input_wait_for(event: &ControlEvent) -> Duration {
+    match event {
+        ControlEvent::Text { text } => {
+            INPUT_WAIT + TEXT_STEP_WAIT.saturating_mul(text.chars().count() as u32)
+        }
+        _ => INPUT_WAIT,
+    }
 }
 
 /// Refuses an event that no portal could inject, before touching the session.
@@ -282,10 +361,11 @@ enum Command {
         sent_at: Instant,
         event: ControlEvent,
         cancel: InjectCancel,
-        reply: Sender<Result<InjectOutcome, InjectError>>,
+        reply: Sender<(Result<InjectOutcome, InjectError>, Option<u64>)>,
     },
     CloseSession {
-        reply: Sender<Result<(), String>>,
+        expected_epoch: Option<u64>,
+        reply: Sender<Result<CloseOutcome, String>>,
     },
 }
 
@@ -314,9 +394,58 @@ impl Bridge {
             .name("neha-wayland-portal".into())
             .spawn(move || {
                 runtime.block_on(async move {
-                    let mut portal = Portal::default();
+                    let portal = Arc::new(Portal::default());
                     while let Some(command) = receiver.recv().await {
-                        portal.handle(command).await;
+                        // Every command runs as its own task on the single
+                        // portal runtime. A 60-second consent wait or a long
+                        // text submission therefore cannot starve a capture or
+                        // a close request; the state lock is only ever held
+                        // across short bookkeeping, never across a portal call.
+                        let portal = Arc::clone(&portal);
+                        match command {
+                            Command::Capture { reply } => {
+                                tokio::spawn(async move {
+                                    let result = tokio::time::timeout(
+                                        CAPTURE_TIMEOUT,
+                                        portal.capture_screenshot(),
+                                    )
+                                    .await
+                                    .unwrap_or_else(|_| {
+                                        Err(
+                                            "the desktop portal did not answer the screenshot request in time"
+                                                .to_owned(),
+                                        )
+                                    });
+                                    let _ = reply.send(result);
+                                });
+                            }
+                            Command::Probe { reply } => {
+                                tokio::spawn(async move {
+                                    let result = portal.probe().await;
+                                    let _ = reply.send(result);
+                                });
+                            }
+                            Command::Inject {
+                                sent_at,
+                                event,
+                                cancel,
+                                reply,
+                            } => {
+                                tokio::spawn(async move {
+                                    let result = portal.inject(sent_at, event, &cancel).await;
+                                    let _ = reply.send(result);
+                                });
+                            }
+                            Command::CloseSession {
+                                expected_epoch,
+                                reply,
+                            } => {
+                                tokio::spawn(async move {
+                                    let result = portal.close_session(expected_epoch).await;
+                                    let _ = reply.send(result);
+                                });
+                            }
+                        }
                     }
                 });
             })
@@ -344,30 +473,44 @@ impl Bridge {
         &self,
         event: ControlEvent,
         cancel: &InjectCancel,
-    ) -> Result<InjectOutcome, InjectError> {
+    ) -> (Result<InjectOutcome, InjectError>, Option<u64>) {
+        let wait = input_wait_for(&event);
+        let text = matches!(&event, ControlEvent::Text { .. });
         let (reply, response) = mpsc::channel();
-        self.send(Command::Inject {
+        if let Err(reason) = self.send(Command::Inject {
             sent_at: Instant::now(),
             event,
             cancel: cancel.clone(),
             reply,
-        })
-        .map_err(InjectError::Protected)?;
-        match response.recv_timeout(INPUT_WAIT) {
+        }) {
+            return (Err(InjectError::Protected(reason)), None);
+        }
+        match response.recv_timeout(wait) {
             Ok(result) => result,
-            Err(RecvTimeoutError::Timeout) => Err(InjectError::Unsupported(
-                "the desktop portal is waiting for remote-control permission; approve its dialog and try again"
-                    .to_owned(),
-            )),
-            Err(RecvTimeoutError::Disconnected) => Err(InjectError::Protected(
-                "the Wayland portal bridge stopped".to_owned(),
-            )),
+            Err(RecvTimeoutError::Timeout) => (
+                Err(InjectError::Unsupported(if text {
+                    "the desktop portal did not finish typing the text in time".to_owned()
+                } else {
+                    "the desktop portal is waiting for remote-control permission; approve its dialog and try again"
+                        .to_owned()
+                })),
+                None,
+            ),
+            Err(RecvTimeoutError::Disconnected) => (
+                Err(InjectError::Protected(
+                    "the Wayland portal bridge stopped".to_owned(),
+                )),
+                None,
+            ),
         }
     }
 
-    fn close_input_session(&self) -> Result<(), String> {
+    fn close_input_session(&self, expected_epoch: Option<u64>) -> Result<CloseOutcome, String> {
         let (reply, response) = mpsc::channel();
-        self.send(Command::CloseSession { reply })?;
+        self.send(Command::CloseSession {
+            expected_epoch,
+            reply,
+        })?;
         wait(
             &response,
             CLOSE_WAIT,
@@ -394,109 +537,161 @@ fn wait<T>(
     }
 }
 
-/// The bridge thread's cached portal state.
+/// One cached session together with its monotonic epoch.
+///
+/// Closing by expected epoch lets a timed-out worker that outlived its
+/// control period name the session it used and leave a newer session alone.
+struct EpochSlot<T> {
+    cached: CachedSession<T>,
+    epoch: u64,
+}
+
+impl<T> Default for EpochSlot<T> {
+    fn default() -> Self {
+        Self {
+            cached: CachedSession::default(),
+            epoch: 0,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum CloseDecision<T> {
+    Close(T),
+    Nothing,
+    Stale,
+}
+
+impl<T: Clone> EpochSlot<T> {
+    fn current(&self) -> Option<&T> {
+        self.cached.session.as_ref()
+    }
+
+    fn epoch(&self) -> Option<u64> {
+        self.current().map(|_| self.epoch)
+    }
+
+    fn accepts_input(&self) -> bool {
+        self.cached.accepts_input()
+    }
+
+    fn install(&mut self, session: T, epoch: u64) {
+        self.cached.session = Some(session);
+        self.cached.closing = false;
+        self.epoch = epoch;
+    }
+
+    fn begin_close(&mut self, expected_epoch: Option<u64>) -> CloseDecision<T> {
+        if let Some(expected) = expected_epoch
+            && (self.cached.session.is_none() || self.epoch != expected)
+        {
+            return CloseDecision::Stale;
+        }
+        match self.cached.begin_close() {
+            Some(session) => CloseDecision::Close(session.clone()),
+            None => CloseDecision::Nothing,
+        }
+    }
+
+    fn close_succeeded(&mut self) {
+        self.cached.close_succeeded();
+        self.epoch = 0;
+    }
+
+    fn close_failed(&mut self) {
+        self.cached.close_failed();
+    }
+}
+
+/// The mutable state the portal runtime tasks share.
 #[derive(Default)]
-struct Portal {
+struct PortalState {
     /// The granted remote-control session for the current control period.
-    /// `close_input_session` clears it when control ends, the viewer departs,
-    /// or the channel closes; a failed close keeps it here in the closing
-    /// state so input is refused and the next close retries.
-    session: CachedSession<InputSession>,
+    session: EpochSlot<Arc<InputSession>>,
+    next_epoch: u64,
+    /// Whether one task is waiting for the consent dialog to open a session.
+    opening: bool,
+    /// Incremented by every close request that applies to the current state;
+    /// an open that started before a close discards the session it obtains.
+    close_requests: u64,
     /// When the cached input session became usable.
     ready_at: Option<Instant>,
     /// Until when input waits before asking the portal for a session again.
     retry_after: Option<Instant>,
-    /// The pixel size of the most recent portal screenshot, when one was
-    /// taken, so pointer input is refused when it no longer has the shape of
-    /// the screen-cast stream.
-    captured: Option<(u32, u32)>,
-    probe: Option<PortalStatus>,
-    screenshot: Option<ScreenshotProxy>,
+}
+
+impl PortalState {
+    /// Starts one consent-dialog request and returns the close token it must
+    /// still match when the request answers.
+    fn begin_open(&mut self) -> u64 {
+        self.opening = true;
+        self.close_requests
+    }
+
+    /// Whether an open that started with `token` still owns the cache.
+    fn open_is_current(&self, token: u64) -> bool {
+        self.close_requests == token
+            && self.session.current().is_none()
+            && self.session.accepts_input()
+    }
+
+    /// Applies one close request to the cache.
+    fn begin_close(&mut self, expected_epoch: Option<u64>) -> CloseDecision<Arc<InputSession>> {
+        let matches = match expected_epoch {
+            Some(expected) => self.session.epoch() == Some(expected),
+            None => true,
+        };
+        if !matches {
+            return CloseDecision::Stale;
+        }
+        self.close_requests = self.close_requests.wrapping_add(1);
+        let decision = self.session.begin_close(expected_epoch);
+        if matches!(decision, CloseDecision::Nothing) {
+            self.session.close_succeeded();
+            self.ready_at = None;
+            self.retry_after = None;
+        }
+        decision
+    }
+}
+
+/// The bridge thread's portal state and independent operation locks.
+#[derive(Default)]
+struct Portal {
+    state: tokio::sync::Mutex<PortalState>,
+    screenshot: tokio::sync::Mutex<Option<ScreenshotProxy>>,
+    probe: tokio::sync::Mutex<Option<PortalStatus>>,
+    /// Serializes input events, never a close or a capture.
+    inject_order: tokio::sync::Mutex<()>,
+    /// Serializes close attempts on the cached session.
+    close_lock: tokio::sync::Mutex<()>,
 }
 
 impl Portal {
-    async fn handle(&mut self, command: Command) {
-        match command {
-            Command::Capture { reply } => {
-                let result = tokio::time::timeout(CAPTURE_TIMEOUT, self.capture_screenshot())
-                    .await
-                    .unwrap_or_else(|_| {
-                        Err(
-                            "the desktop portal did not answer the screenshot request in time"
-                                .to_owned(),
-                        )
-                    });
-                let _ = reply.send(result);
-            }
-            Command::Probe { reply } => {
-                let result = match self.probe {
-                    Some(status) => Ok(status),
-                    None => match tokio::time::timeout(PROBE_TIMEOUT, probe_portals()).await {
-                        Ok(Ok(status)) => {
-                            self.probe = Some(status);
-                            Ok(status)
-                        }
-                        Ok(Err(error)) => Err(error),
-                        Err(_) => Err(
-                            "the desktop portal did not answer the availability probe in time"
-                                .to_owned(),
-                        ),
-                    },
-                };
-                let _ = reply.send(result);
-            }
-            Command::Inject {
-                sent_at,
-                event,
-                cancel,
-                reply,
-            } => {
-                let result = self.inject(sent_at, event, &cancel).await;
-                let _ = reply.send(result);
-            }
-            Command::CloseSession { reply } => {
-                let outcome = match self.session.begin_close() {
-                    Some(session) => {
-                        Some(tokio::time::timeout(NOTIFY_TIMEOUT, session.session.close()).await)
-                    }
-                    None => None,
-                };
-                let result = match outcome {
-                    Some(Ok(Ok(()))) => {
-                        self.session.close_succeeded();
-                        Ok(())
-                    }
-                    Some(Ok(Err(error))) => {
-                        // The portal still owns the grant: retain the session
-                        // and refuse new input until a later close succeeds.
-                        self.session.close_failed();
-                        Err(portal(error))
-                    }
-                    Some(Err(_)) => {
-                        self.session.close_failed();
-                        Err(
-                            "the desktop portal did not close the remote-control session in time"
-                                .to_owned(),
-                        )
-                    }
-                    None => {
-                        self.session.close_succeeded();
-                        Ok(())
-                    }
-                };
-                self.ready_at = None;
-                self.retry_after = None;
-                let _ = reply.send(result);
-            }
+    async fn probe(&self) -> Result<PortalStatus, String> {
+        let mut cached = self.probe.lock().await;
+        if let Some(status) = *cached {
+            return Ok(status);
         }
+        let status = match tokio::time::timeout(PROBE_TIMEOUT, probe_portals()).await {
+            Ok(Ok(status)) => status,
+            Ok(Err(error)) => return Err(error),
+            Err(_) => {
+                return Err(
+                    "the desktop portal did not answer the availability probe in time".to_owned(),
+                );
+            }
+        };
+        *cached = Some(status);
+        Ok(status)
     }
 
-    async fn capture_screenshot(&mut self) -> Result<Picture, String> {
-        if self.screenshot.is_none() {
-            self.screenshot = Some(ScreenshotProxy::new().await.map_err(portal)?);
+    async fn capture_screenshot(&self) -> Result<Picture, String> {
+        let mut screenshot = self.screenshot.lock().await;
+        if screenshot.is_none() {
+            *screenshot = Some(ScreenshotProxy::new().await.map_err(portal)?);
         }
-        let request = self
-            .screenshot
+        let request = screenshot
             .as_ref()
             .expect("a screenshot proxy exists")
             .screenshot(None, ScreenshotOptions::default().set_interactive(false))
@@ -515,10 +710,17 @@ impl Portal {
             });
         match result {
             Ok(picture) => {
-                let shape = (picture.display_width, picture.display_height);
-                self.captured = Some(shape);
-                if let Some(session) = self.session.session.as_ref()
-                    && let Some(error) = capture_shape_error(shape, session.size)
+                let shape = CaptureShape {
+                    display: (picture.display_width, picture.display_height),
+                    frame: (picture.width, picture.height),
+                };
+                super::note_capture_shape(shape);
+                let size = {
+                    let state = self.state.lock().await;
+                    state.session.current().map(|session| session.size)
+                };
+                if let Some(size) = size
+                    && let Some(error) = capture_shape_error(shape.display, size)
                 {
                     return Err(error);
                 }
@@ -527,100 +729,246 @@ impl Portal {
             Err(error) => {
                 // The proxy may name a portal that went away; the next frame
                 // asks for a fresh one instead of keeping a stale connection.
-                self.screenshot = None;
+                *screenshot = None;
                 Err(error)
             }
         }
     }
 
+    async fn close_session(&self, expected_epoch: Option<u64>) -> Result<CloseOutcome, String> {
+        let _close = self.close_lock.lock().await;
+        let decision = self.state.lock().await.begin_close(expected_epoch);
+        let session = match decision {
+            CloseDecision::Close(session) => session,
+            CloseDecision::Nothing => return Ok(CloseOutcome::NothingOpen),
+            CloseDecision::Stale => return Ok(CloseOutcome::Stale),
+        };
+        session.closed.store(true, Ordering::SeqCst);
+        let outcome = tokio::time::timeout(NOTIFY_TIMEOUT, session.session.close()).await;
+        let mut state = self.state.lock().await;
+        state.ready_at = None;
+        state.retry_after = None;
+        match outcome {
+            Ok(Ok(())) => {
+                if state.session.epoch() == Some(session.epoch) {
+                    state.session.close_succeeded();
+                }
+                Ok(CloseOutcome::Closed)
+            }
+            Ok(Err(error)) => {
+                // The portal still owns the grant: retain the session and
+                // refuse new input until a later close succeeds.
+                if state.session.epoch() == Some(session.epoch) {
+                    state.session.close_failed();
+                }
+                Err(portal(error))
+            }
+            Err(_) => {
+                if state.session.epoch() == Some(session.epoch) {
+                    state.session.close_failed();
+                }
+                Err(
+                    "the desktop portal did not close the remote-control session in time"
+                        .to_owned(),
+                )
+            }
+        }
+    }
+
     async fn inject(
-        &mut self,
+        self: &Arc<Self>,
         sent_at: Instant,
         event: ControlEvent,
         cancel: &InjectCancel,
-    ) -> Result<InjectOutcome, InjectError> {
+    ) -> (Result<InjectOutcome, InjectError>, Option<u64>) {
         if cancel.is_cancelled() {
-            return Ok(InjectOutcome::Cancelled);
+            return (Ok(InjectOutcome::Cancelled), None);
         }
-        // A close that failed or timed out keeps the old grant alive inside
-        // the portal: refuse new input and never open a replacement session
-        // until the close succeeds.
-        if !self.session.accepts_input() {
-            return Err(InjectError::Protected(
-                "the desktop portal's remote-control session is closing; wait for it to close before controlling again"
-                    .to_owned(),
-            ));
+        let _order = self.inject_order.lock().await;
+        if cancel.is_cancelled() {
+            return (Ok(InjectOutcome::Cancelled), None);
         }
-        if self.session.session.is_none() {
-            // Do not reopen the consent dialog on every pointer move after it
-            // was refused or did not answer.
-            if self.retry_after.is_some_and(|retry| sent_at < retry) {
-                return Err(InjectError::Unsupported(
-                    "the desktop portal's remote-control session is not available yet; approve its dialog and try again"
-                        .to_owned(),
-                ));
+        let synthetic_release = is_synthetic_release(&event);
+        let session = {
+            let mut state = self.state.lock().await;
+            if !state.session.accepts_input() {
+                let epoch = state.session.epoch();
+                if synthetic_release {
+                    return (Ok(InjectOutcome::Applied), epoch);
+                }
+                return (
+                    Err(InjectError::Protected(
+                        "the desktop portal's remote-control session is closing; wait for it to close before controlling again"
+                            .to_owned(),
+                    )),
+                    epoch,
+                );
             }
-            let started = tokio::time::timeout(SESSION_TIMEOUT, open_input_session()).await;
-            return match started {
-                Ok(Ok(session)) => {
-                    self.session.session = Some(session);
-                    self.ready_at = Some(Instant::now());
-                    self.retry_after = None;
-                    // The event that opened the dialog is not replayed: the
-                    // viewer repeats it once permission is granted.
-                    Err(InjectError::Unsupported(
-                        "the desktop portal's remote-control session was started; repeat the input"
-                            .to_owned(),
-                    ))
+            if let Some(session) = state.session.current() {
+                if state.ready_at.is_some_and(|ready| sent_at < ready) {
+                    return (
+                        Err(InjectError::Unsupported(
+                            "the desktop portal's remote-control session was still starting; repeat the input"
+                                .to_owned(),
+                        )),
+                        state.session.epoch(),
+                    );
                 }
-                Ok(Err(error)) => {
-                    self.retry_after = Some(Instant::now() + INIT_RETRY);
-                    Err(InjectError::Unsupported(format!(
-                        "the desktop portal's remote-control session is unavailable: {error}"
-                    )))
+                Some(Arc::clone(session))
+            } else {
+                if synthetic_release {
+                    // A release must never open a consent dialog: a session
+                    // that is not open holds no virtual keys, and a closed
+                    // session was already released by the compositor.
+                    return (Ok(InjectOutcome::Applied), None);
                 }
-                Err(_) => {
-                    self.retry_after = Some(Instant::now() + INIT_RETRY);
-                    Err(InjectError::Unsupported(
-                        "the desktop portal did not answer the remote-control request in time"
-                            .to_owned(),
-                    ))
+                if state.opening {
+                    return (
+                        Err(InjectError::Unsupported(
+                            "the desktop portal's remote-control session is still being requested; approve its dialog and try again"
+                                .to_owned(),
+                        )),
+                        None,
+                    );
                 }
-            };
-        }
-        if self.ready_at.is_some_and(|ready| sent_at < ready) {
-            return Err(InjectError::Unsupported(
-                "the desktop portal's remote-control session was still starting; repeat the input"
-                    .to_owned(),
-            ));
-        }
-        if let Some(captured) = self.captured
-            && let Some(session) = self.session.session.as_ref()
-            && let Some(error) = capture_shape_error(captured, session.size)
-        {
-            return Err(InjectError::Protected(error));
-        }
-        let captured = self.captured;
-        let outcome = {
-            let session = self.session.session.as_ref().expect("a session exists");
-            send_event(session, event, captured, cancel).await
+                // Do not reopen the consent dialog on every pointer move after
+                // it was refused or did not answer.
+                if state.retry_after.is_some_and(|retry| sent_at < retry) {
+                    return (
+                        Err(InjectError::Unsupported(
+                            "the desktop portal's remote-control session is not available yet; approve its dialog and try again"
+                                .to_owned(),
+                        )),
+                        None,
+                    );
+                }
+                let close_token = state.begin_open();
+                drop(state);
+                let started = tokio::time::timeout(SESSION_TIMEOUT, open_input_session()).await;
+                let mut state = self.state.lock().await;
+                state.opening = false;
+                match started {
+                    Ok(Ok(mut new_session)) => {
+                        if !state.open_is_current(close_token) {
+                            // A close arrived while the consent dialog was
+                            // pending, or another session appeared: never keep
+                            // a grant nobody asked for.
+                            state.retry_after = None;
+                            drop(state);
+                            let closed =
+                                tokio::time::timeout(NOTIFY_TIMEOUT, new_session.session.close())
+                                    .await;
+                            if !matches!(closed, Ok(Ok(()))) {
+                                // The grant could not be confirmed closed: keep
+                                // the session in its closing state so a later
+                                // close request retries it instead of leaking
+                                // the portal grant.
+                                let mut state = self.state.lock().await;
+                                if state.session.current().is_none()
+                                    && state.session.accepts_input()
+                                {
+                                    state.next_epoch = state.next_epoch.wrapping_add(1).max(1);
+                                    let epoch = state.next_epoch;
+                                    new_session.epoch = epoch;
+                                    state.session.install(Arc::new(new_session), epoch);
+                                    state.session.close_failed();
+                                    state.ready_at = None;
+                                    state.retry_after = None;
+                                }
+                            }
+                            return (
+                                Err(InjectError::Unsupported(
+                                    "the desktop portal's remote-control session was closed while it was starting"
+                                        .to_owned(),
+                                )),
+                                None,
+                            );
+                        }
+                        state.next_epoch = state.next_epoch.wrapping_add(1).max(1);
+                        let epoch = state.next_epoch;
+                        new_session.epoch = epoch;
+                        state.session.install(Arc::new(new_session), epoch);
+                        state.ready_at = Some(Instant::now());
+                        state.retry_after = None;
+                        drop(state);
+                        // The event that opened the dialog is not replayed:
+                        // the viewer repeats it once permission is granted.
+                        return (
+                            Err(InjectError::Unsupported(
+                                "the desktop portal's remote-control session was started; repeat the input"
+                                    .to_owned(),
+                            )),
+                            Some(epoch),
+                        );
+                    }
+                    Ok(Err(error)) => {
+                        state.retry_after = Some(Instant::now() + INIT_RETRY);
+                        return (
+                            Err(InjectError::Unsupported(format!(
+                                "the desktop portal's remote-control session is unavailable: {error}"
+                            ))),
+                            None,
+                        );
+                    }
+                    Err(_) => {
+                        state.retry_after = Some(Instant::now() + INIT_RETRY);
+                        return (
+                            Err(InjectError::Unsupported(
+                                "the desktop portal did not answer the remote-control request in time"
+                                    .to_owned(),
+                            )),
+                            None,
+                        );
+                    }
+                }
+            }
         };
-        match outcome {
+        let Some(session) = session else {
+            return (Ok(InjectOutcome::Cancelled), None);
+        };
+        let epoch = session.epoch;
+        let shape = capture_shape();
+        if let Some(shape) = shape
+            && matches!(
+                &event,
+                ControlEvent::Pointer { .. }
+                    | ControlEvent::Button { .. }
+                    | ControlEvent::Wheel { .. }
+            )
+            && let Some(error) = capture_shape_error(shape.display, session.size)
+        {
+            return (Err(InjectError::Protected(error)), Some(epoch));
+        }
+        if matches!(&event, ControlEvent::Pointer { .. }) && shape.is_none() {
+            return (
+                Err(InjectError::Protected(
+                    "the Local screen capture shape is not known yet; pointer coordinates cannot be mapped safely"
+                        .to_owned(),
+                )),
+                Some(epoch),
+            );
+        }
+        let outcome = send_event(&session, event, shape, cancel).await;
+        let result = match outcome {
             Ok(outcome) => Ok(outcome),
             Err(EventFailure::Refused(reason)) => Err(InjectError::Unsupported(reason)),
             // A screenshot/stream shape mismatch is not one bad event: every
             // pointer coordinate would land at a scaled position.
             Err(EventFailure::Protected(reason)) => Err(InjectError::Protected(reason)),
             Err(EventFailure::Portal(reason)) => {
-                // A refused event may mean the portal closed the session. Keep
-                // it in the closing state so no replacement opens before the
-                // old grant is closed; a later close request retries.
-                self.session.close_failed();
-                self.ready_at = None;
-                self.retry_after = None;
+                let mut state = self.state.lock().await;
+                if state.session.epoch() == Some(epoch) && state.session.current().is_some() {
+                    // A refused event may mean the portal closed the session.
+                    // Keep it in the closing state so no replacement opens
+                    // before the old grant is closed; a later close retries.
+                    state.session.close_failed();
+                }
+                state.ready_at = None;
+                state.retry_after = None;
                 Err(InjectError::Unsupported(reason))
             }
-        }
+        };
+        (result, Some(epoch))
     }
 }
 
@@ -631,6 +979,18 @@ struct InputSession {
     session: Session<RemoteDesktop>,
     stream: u32,
     size: (u32, u32),
+    /// Monotonic identity of this granted session; a close names the epoch it
+    /// intends to close so a stale worker cannot close a newer session.
+    epoch: u64,
+    /// Set when a close starts, so a long text loop stops before its next
+    /// character even while the close call is in flight.
+    closed: AtomicBool,
+}
+
+impl InputSession {
+    fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::SeqCst)
+    }
 }
 
 /// One cached portal session and whether its close is pending.
@@ -754,6 +1114,8 @@ async fn open_input_session() -> Result<InputSession, String> {
         session,
         stream: stream.pipe_wire_node_id(),
         size: (width, height),
+        epoch: 0,
+        closed: AtomicBool::new(false),
     })
 }
 
@@ -831,23 +1193,23 @@ enum EventFailure {
 async fn send_event(
     session: &InputSession,
     event: ControlEvent,
-    captured: Option<(u32, u32)>,
+    shape: Option<CaptureShape>,
     cancel: &InjectCancel,
 ) -> Result<InjectOutcome, EventFailure> {
-    if cancel.is_cancelled() {
+    let stopped = || cancel.is_cancelled() || session.is_closed();
+    if stopped() {
         return Ok(InjectOutcome::Cancelled);
     }
     match event {
         ControlEvent::Pointer { x, y } => {
-            if cancel.is_cancelled() {
+            if stopped() {
                 return Ok(InjectOutcome::Cancelled);
             }
-            let (x, y) =
-                map_pointer(x, y, session.size, captured).map_err(|error| match error {
-                    InjectError::Unsupported(reason) => EventFailure::Refused(reason),
-                    InjectError::Protected(reason) => EventFailure::Protected(reason),
-                })?;
-            if cancel.is_cancelled() {
+            let (x, y) = map_pointer(x, y, session.size, shape).map_err(|error| match error {
+                InjectError::Unsupported(reason) => EventFailure::Refused(reason),
+                InjectError::Protected(reason) => EventFailure::Protected(reason),
+            })?;
+            if stopped() {
                 return Ok(InjectOutcome::Cancelled);
             }
             session
@@ -857,11 +1219,11 @@ async fn send_event(
                 .map(|()| InjectOutcome::Applied)
         }
         ControlEvent::Button { button, pressed } => {
-            if cancel.is_cancelled() {
+            if stopped() {
                 return Ok(InjectOutcome::Cancelled);
             }
             let button = evdev_button(button).map_err(EventFailure::Refused)?;
-            if cancel.is_cancelled() {
+            if stopped() {
                 return Ok(InjectOutcome::Cancelled);
             }
             session
@@ -873,7 +1235,7 @@ async fn send_event(
         ControlEvent::Wheel { delta, dx } => {
             let mut sent = false;
             for (axis, steps) in wheel_axes(delta, dx) {
-                if cancel.is_cancelled() {
+                if stopped() {
                     return Ok(if sent {
                         InjectOutcome::Applied
                     } else {
@@ -886,18 +1248,18 @@ async fn send_event(
                     .map_err(EventFailure::Portal)?;
                 sent = true;
             }
-            Ok(if sent || !cancel.is_cancelled() {
+            Ok(if sent || !stopped() {
                 InjectOutcome::Applied
             } else {
                 InjectOutcome::Cancelled
             })
         }
         ControlEvent::Key { keysym, pressed } => {
-            if cancel.is_cancelled() {
+            if stopped() {
                 return Ok(InjectOutcome::Cancelled);
             }
             let keysym = portal_keysym(keysym).map_err(EventFailure::Refused)?;
-            if cancel.is_cancelled() {
+            if stopped() {
                 return Ok(InjectOutcome::Cancelled);
             }
             session
@@ -906,7 +1268,7 @@ async fn send_event(
                 .map_err(EventFailure::Portal)
                 .map(|()| InjectOutcome::Applied)
         }
-        ControlEvent::Text { text } => {
+        ControlEvent::Text { ref text } => {
             // Resolve every character before typing any of them, so text the
             // portal cannot name types nothing.
             let keysyms = text
@@ -914,12 +1276,12 @@ async fn send_event(
                 .map(|character| portal_keysym(text_keysym_of(character)))
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(EventFailure::Refused)?;
-            let mut sent = false;
+            let mut sent = 0_usize;
             for keysym in keysyms {
-                // Control may end in the middle of a long submission: never
-                // type another character after the viewer no longer holds the
-                // screen.
-                if cancel.is_cancelled() {
+                // Control may end (or the session may close) in the middle of
+                // a long submission: never type another character after the
+                // viewer no longer holds the screen.
+                if stopped() {
                     break;
                 }
                 let press = session.keysym(keysym, true).await;
@@ -929,9 +1291,14 @@ async fn send_event(
                 if let Err(reason) = press.and(release) {
                     return Err(EventFailure::Portal(reason));
                 }
-                sent = true;
+                sent += 1;
+                if sent.is_multiple_of(TEXT_YIELD_EVERY) {
+                    // Let a queued CloseSession or Capture run between batches
+                    // instead of waiting for thousands of characters.
+                    tokio::task::yield_now().await;
+                }
             }
-            Ok(if sent || !cancel.is_cancelled() {
+            Ok(if sent > 0 || !stopped() {
                 InjectOutcome::Applied
             } else {
                 InjectOutcome::Cancelled
@@ -1069,24 +1436,49 @@ fn decode_screenshot(bytes: &[u8]) -> Result<Picture, String> {
 /// Maps one point in the viewer's bounded frame to the logical coordinates of
 /// the portal's screen-cast stream.
 ///
-/// The viewer's frame is the captured screenshot fitted by
-/// [`crate::picture::fit`]; [`super::frame_point`] applies the same fit to the
-/// stream's logical size and maps the point into it. Portal absolute pointer
-/// motion is relative to that stream. A captured screenshot whose shape is not
-/// the stream's is refused before any coordinate is computed: joining two
-/// monitors into one screenshot would otherwise click at the wrong position.
+/// The viewer sends points in the bounded RFB frame (`shape.frame`) whose
+/// pixels were captured from `shape.display`; portal absolute pointer motion
+/// is relative to the screen-cast stream's logical size. The display shape is
+/// checked against the stream first (a joined multi-monitor capture or another
+/// mismatch is refused), the frame shape must be the display's fitted frame,
+/// and then the point maps linearly from the real RFB frame into the stream.
+/// An unknown capture shape fails closed with [`InjectError::Protected`].
 fn map_pointer(
     x: u16,
     y: u16,
     stream: (u32, u32),
-    captured: Option<(u32, u32)>,
+    shape: Option<CaptureShape>,
 ) -> Result<(f64, f64), InjectError> {
-    if let Some(captured) = captured
-        && let Some(error) = capture_shape_error(captured, stream)
-    {
+    let shape = shape.ok_or_else(|| {
+        InjectError::Protected(
+            "the Local screen capture shape is not known yet; pointer coordinates cannot be mapped safely"
+                .to_owned(),
+        )
+    })?;
+    if let Some(error) = capture_shape_error(shape.display, stream) {
         return Err(InjectError::Protected(error));
     }
-    let (x, y) = super::frame_point(x, y, stream.0, stream.1).map_err(InjectError::Unsupported)?;
+    let fitted = crate::picture::fit(shape.display.0, shape.display.1);
+    if shape.frame != fitted
+        || shape.frame.0 == 0
+        || shape.frame.1 == 0
+        || shape.frame.0.max(shape.frame.1) > u32::from(u16::MAX)
+        || stream.0 == 0
+        || stream.1 == 0
+        || stream.0.max(stream.1) > u32::from(u16::MAX)
+    {
+        return Err(InjectError::Protected(format!(
+            "the captured RFB frame is {}x{} but the {}x{} display fits {}x{}; pointer coordinates cannot be mapped safely",
+            shape.frame.0, shape.frame.1, shape.display.0, shape.display.1, fitted.0, fitted.1
+        )));
+    }
+    let point = (u32::from(x), u32::from(y));
+    if point.0 >= shape.frame.0 || point.1 >= shape.frame.1 {
+        return Err(InjectError::Unsupported(
+            "pointer is outside the captured screen".to_owned(),
+        ));
+    }
+    let (x, y) = crate::picture::map_to_display(point, shape.frame, stream);
     Ok((f64::from(x), f64::from(y)))
 }
 
@@ -1108,7 +1500,7 @@ fn capture_shape_error(capture: (u32, u32), stream: (u32, u32)) -> Option<String
         return None;
     }
     Some(format!(
-        "the desktop portal screenshot is {}x{} but the screen-cast stream is {}x{}; coordinates cannot be mapped safely across different display shapes (multi-monitor capture is not supported)",
+        "the Local screen capture is {}x{} but the screen-cast stream is {}x{}; coordinates cannot be mapped safely across different display shapes (multi-monitor capture is not supported)",
         capture.0, capture.1, stream.0, stream.1
     ))
 }
@@ -1174,31 +1566,58 @@ mod tests {
     }
 
     #[test]
-    fn a_fitted_frame_point_maps_into_the_streams_logical_size() {
+    fn a_hidpi_screen_maps_every_frame_corner_and_center_one_to_one() {
+        // 200% scale: 1920x1080 physical display, 1280x720 RFB frame, and
+        // 960x540 logical screen-cast stream.
+        let shape = Some(CaptureShape {
+            display: (1920, 1080),
+            frame: (1280, 720),
+        });
+        for ((x, y), expected) in [
+            ((0, 0), (0.0, 0.0)),
+            ((1279, 0), (959.0, 0.0)),
+            ((0, 719), (0.0, 539.0)),
+            ((1279, 719), (959.0, 539.0)),
+            ((640, 360), (480.0, 270.0)),
+        ] {
+            assert_eq!(
+                map_pointer(x, y, (960, 540), shape),
+                Ok(expected),
+                "frame point ({x}, {y})"
+            );
+        }
         assert_eq!(
-            map_pointer(640, 360, (2560, 1440), None),
-            Ok((1280.0, 720.0))
+            map_pointer(1280, 720, (960, 540), shape),
+            Err(InjectError::Unsupported(
+                "pointer is outside the captured screen".to_owned()
+            )),
+            "a point outside the RFB frame is one refused event, not a broken route"
         );
-        assert_eq!(
-            map_pointer(1279, 719, (1920, 1080), None),
-            Ok((1919.0, 1079.0))
-        );
-        assert!(map_pointer(1280, 720, (2560, 1440), None).is_err());
-        assert!(map_pointer(640, 721, (2560, 1440), None).is_err());
-        // A HiDPI screenshot and its logical stream have the same shape.
-        assert_eq!(
-            map_pointer(640, 360, (2560, 1440), Some((5120, 2880))),
-            Ok((1280.0, 720.0))
-        );
+        assert!(map_pointer(640, 721, (960, 540), shape).is_err());
     }
 
     #[test]
     fn a_screenshot_whose_shape_differs_from_the_stream_refuses_coordinates() {
         // Two 1920x1080 monitors joined into one 3840x1080 screenshot do not
         // describe the single-monitor stream pointer motion is relative to.
-        let error = map_pointer(640, 360, (1920, 1080), Some((3840, 1080))).unwrap_err();
+        let joined = Some(CaptureShape {
+            display: (3840, 1080),
+            frame: crate::picture::fit(3840, 1080),
+        });
+        let error = map_pointer(640, 360, (1920, 1080), joined).unwrap_err();
         assert!(matches!(error, InjectError::Protected(_)), "{error}");
         assert!(error.message().contains("multi-monitor"), "{error}");
+        // An unknown capture shape fails closed instead of bypassing the check.
+        let unknown = map_pointer(640, 360, (1920, 1080), None).unwrap_err();
+        assert!(matches!(unknown, InjectError::Protected(_)), "{unknown}");
+        assert!(unknown.message().contains("capture shape"), "{unknown}");
+        // A frame shape that is not the display's fitted frame is refused too.
+        let wrong_frame = Some(CaptureShape {
+            display: (1920, 1080),
+            frame: (960, 540),
+        });
+        let error = map_pointer(640, 360, (960, 540), wrong_frame).unwrap_err();
+        assert!(matches!(error, InjectError::Protected(_)), "{error}");
         assert!(capture_shape_error((3840, 1080), (1920, 1080)).is_some());
         assert!(capture_shape_error((3840, 2160), (1920, 1080)).is_none());
         assert!(capture_shape_error((1366, 768), (1366, 768)).is_none());
@@ -1315,7 +1734,11 @@ mod tests {
 
     #[test]
     fn closing_without_an_open_session_is_a_no_op() {
-        assert!(close_input_session().is_ok());
+        assert_eq!(
+            close_input_session(None),
+            Ok(CloseOutcome::NothingOpen),
+            "a process with no session closes nothing and does not open the portal"
+        );
     }
 
     #[test]
@@ -1349,18 +1772,101 @@ mod tests {
 
     #[tokio::test]
     async fn a_pending_close_refuses_new_input_without_touching_the_portal() {
-        let mut portal = Portal::default();
-        portal.session.closing = true;
-        let error = portal
+        let portal = Arc::new(Portal::default());
+        portal.state.lock().await.session.cached.closing = true;
+        let (error, epoch) = portal
             .inject(
                 Instant::now(),
                 ControlEvent::Pointer { x: 1, y: 1 },
                 &InjectCancel::new(),
             )
-            .await
-            .unwrap_err();
+            .await;
+        assert_eq!(epoch, None);
+        let error = error.unwrap_err();
         assert!(matches!(error, InjectError::Protected(_)), "{error}");
         assert!(error.message().contains("closing"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_synthetic_release_never_opens_the_portal_session() {
+        let portal = Arc::new(Portal::default());
+        let now = Instant::now();
+        for event in [
+            ControlEvent::Key {
+                keysym: 0xffe1,
+                pressed: false,
+            },
+            ControlEvent::Button {
+                button: 1,
+                pressed: false,
+            },
+        ] {
+            let (result, epoch) = portal.inject(now, event, &InjectCancel::new()).await;
+            assert_eq!(result, Ok(InjectOutcome::Applied));
+            assert_eq!(epoch, None);
+        }
+        let state = portal.state.lock().await;
+        assert!(state.session.current().is_none(), "no session was opened");
+        assert!(!state.opening, "no consent dialog was requested");
+        assert!(state.retry_after.is_none(), "no portal call was attempted");
+        assert_eq!(state.close_requests, 0);
+    }
+
+    #[test]
+    fn a_stale_epoch_close_leaves_a_newer_session_alone() {
+        let mut slot = EpochSlot::<u64>::default();
+        slot.install(11, 1);
+        assert_eq!(slot.begin_close(Some(1)), CloseDecision::Close(11));
+        slot.close_failed();
+        assert!(!slot.accepts_input());
+        slot.close_succeeded();
+        assert_eq!(slot.epoch(), None);
+
+        // A reconnected channel opens epoch 2; a timed-out old worker still
+        // naming epoch 1 must not close it.
+        slot.install(22, 2);
+        assert_eq!(slot.begin_close(Some(1)), CloseDecision::Stale);
+        assert_eq!(slot.current(), Some(&22), "the new session is untouched");
+        assert!(slot.accepts_input(), "the new session still takes input");
+        assert_eq!(slot.begin_close(Some(2)), CloseDecision::Close(22));
+        slot.close_succeeded();
+        assert_eq!(slot.epoch(), None);
+        assert_eq!(
+            slot.begin_close(Some(2)),
+            CloseDecision::Stale,
+            "closing a session that already closed changes nothing"
+        );
+    }
+
+    #[test]
+    fn a_close_during_an_open_marks_the_pending_session_stale() {
+        let mut state = PortalState::default();
+        let close_token = state.begin_open();
+        assert!(state.open_is_current(close_token));
+        assert!(matches!(state.begin_close(None), CloseDecision::Nothing));
+        assert!(
+            !state.open_is_current(close_token),
+            "the open task sees a close arrived while it waited for consent"
+        );
+
+        // A stale epoch close is a no-op and does not invalidate this open.
+        let mut state = PortalState::default();
+        let close_token = state.begin_open();
+        assert!(matches!(state.begin_close(Some(9)), CloseDecision::Stale));
+        assert!(state.open_is_current(close_token));
+    }
+
+    #[test]
+    fn long_text_waits_longer_than_a_single_event_for_its_portal_replies() {
+        let pointer = input_wait_for(&ControlEvent::Pointer { x: 1, y: 1 });
+        assert_eq!(pointer, INPUT_WAIT);
+        let text = input_wait_for(&ControlEvent::Text {
+            text: "a".repeat(2_000),
+        });
+        assert!(
+            text >= INPUT_WAIT + Duration::from_secs(10),
+            "2000 characters get their own typing budget: {text:?}"
+        );
     }
 
     #[tokio::test]

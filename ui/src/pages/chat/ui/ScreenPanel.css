@@ -344,7 +344,6 @@
     width: 0;
     height: 0;
     pointer-events: none;
-    filter: drop-shadow(0 0 1px color-mix(in srgb, var(--screen-ground) 70%, transparent));
   }
 
   .screen__longpress svg {
@@ -354,6 +353,7 @@
     width: 44px;
     height: 44px;
     overflow: visible;
+    filter: drop-shadow(0 0 1px color-mix(in srgb, var(--screen-ground) 70%, transparent));
     transform: rotate(-90deg);
     transform-origin: 22px 22px;
   }
@@ -522,12 +522,15 @@
     top: 50%;
     left: 50%;
     z-index: 3;
+    max-width: calc(100% - 24px);
     padding: 6px 12px;
     border-radius: 999px;
     background: color-mix(in srgb, var(--screen-ground) 72%, transparent);
     color: var(--screen-ink);
     font-size: var(--text-sm);
     white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
     pointer-events: none;
     transform: translate(-50%, -50%);
     animation: screen-takeover 2500ms var(--ease-soft) forwards;
@@ -572,9 +575,11 @@
    I'm done. The head wraps on a narrow viewport instead of squeezing them. */
 
   .screen__control {
+    flex: none;
     color: var(--ink-3);
     font-size: var(--text-sm);
     font-variant-numeric: tabular-nums;
+    white-space: nowrap;
   }
 
   .screen__control--you {
@@ -750,6 +755,7 @@
   }
 
   .screen__fit {
+    flex: none;
     min-width: 56px;
     height: var(--h-ctl-sm);
     padding: 0 10px;
@@ -759,6 +765,7 @@
     color: var(--ink-2);
     font-size: var(--text-sm);
     font-variant-numeric: tabular-nums;
+    white-space: nowrap;
     cursor: pointer;
     transition:
       background-color 140ms var(--ease-soft),
@@ -890,6 +897,9 @@
     bottom: calc(100% + 8px);
     left: 8px;
     z-index: 5;
+    /* Landscape chrome disables pointer events on its box; the popover is a
+       dialog of its own and must receive the presses meant for its options. */
+    pointer-events: auto;
     display: flex;
     flex-direction: column;
     gap: 8px;
@@ -1239,6 +1249,7 @@
 
     .screen.screen--room .screen__chrome .screen__pop {
       bottom: calc(100% + 8px);
+      pointer-events: auto;
     }
 
     /* The floating head covers the top of the picture, so the Bot's caption
@@ -1322,6 +1333,25 @@
 
     .screen__mode-btn {
       width: 40px;
+    }
+  }
+
+  /* A phone's room header keeps the title visible beside the Read-only label:
+     the workbench entry becomes its icon and running count (its aria-label
+     still names it in full), the gaps tighten, and the label never wraps. */
+
+  @media (max-width: 560px) {
+    .screen--room .screen__head {
+      gap: 4px;
+    }
+
+    .screen--room .screen__workbench-label {
+      display: none;
+    }
+
+    .screen--room .screen__workbench-toggle {
+      gap: 4px;
+      padding: 0 6px;
     }
   }
 
