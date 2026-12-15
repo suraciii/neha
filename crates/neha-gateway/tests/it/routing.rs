@@ -2303,11 +2303,15 @@ async fn a_misdirected_storm_shares_one_refresh_and_keeps_rerouting() {
     .await;
     let live_requests = Arc::new(Mutex::new(Vec::new()));
     let live_state = Arc::clone(&live_requests);
+    let live_wakes = Arc::new(AtomicUsize::new(0));
+    let live_wake_state = Arc::clone(&live_wakes);
     let live = server(Router::new().fallback(move |request: Request<Body>| {
         let state = Arc::clone(&live_state);
+        let wakes = Arc::clone(&live_wake_state);
         async move {
             let recorded = record(&state, request).await;
             if recorded.target.ends_with("/wake") {
+                wakes.fetch_add(1, Ordering::SeqCst);
                 StatusCode::NO_CONTENT.into_response()
             } else {
                 (StatusCode::OK, "live").into_response()
@@ -2332,6 +2336,12 @@ async fn a_misdirected_storm_shares_one_refresh_and_keeps_rerouting() {
         .await
         .unwrap();
     assert_eq!(warm.status(), StatusCode::OK);
+    // The lease now names the replacement owner; the warm request cached the
+    // stale placement, so the storm still hits the old owner first.
+    directory.set(snapshot(
+        vec![node(stale.addr, false), node(live.addr, false)],
+        vec![placement(id, Some(live.addr))],
+    ));
     let reads = directory.reads();
     let address_reads = directory.address_reads();
 
@@ -2363,6 +2373,40 @@ async fn a_misdirected_storm_shares_one_refresh_and_keeps_rerouting() {
         address_reads + 1,
         "a 421 storm shares one placement lookup"
     );
+    assert_eq!(
+        live_wakes.load(Ordering::SeqCst),
+        0,
+        "a fresh cached placement with the replacement owner needs no live wake"
+    );
+    {
+        let requests = live_requests.lock().unwrap();
+        assert_eq!(requests.len(), 4);
+        assert!(requests.iter().all(|request| request.target == "/api/me"));
+    }
+
+    // The refreshed owner stays cached: the follow-up neither reads the
+    // directory nor wakes the new owner.
+    let follow_up = client
+        .get(format!("http://{}/api/me", gateway.addr))
+        .header("host", "space.neha.example")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(follow_up.status(), StatusCode::OK);
+    assert_eq!(follow_up.text().await.unwrap(), "live");
+    assert_eq!(
+        directory.address_reads(),
+        address_reads + 1,
+        "the healed cache owner serves the follow-up without another address lookup"
+    );
+    assert_eq!(
+        directory.reads(),
+        reads + 1,
+        "the follow-up needs no membership refresh"
+    );
+    assert_eq!(live_wakes.load(Ordering::SeqCst), 0);
+    assert_eq!(live_requests.lock().unwrap().len(), 5);
+    assert_eq!(stale_requests.load(Ordering::SeqCst), 4);
     gateway.shutdown().await;
 }
 
@@ -3630,26 +3674,7 @@ async fn an_owner_refresh_cooldown_does_not_hide_an_invalidated_live_space() {
     tokio::time::timeout(Duration::from_secs(5), directory.started.notified())
         .await
         .expect("Space A's owner refresh enters nodes_snapshot");
-    let b_request = {
-        let client = client.clone();
-        let addr = gateway.addr;
-        tokio::spawn(async move {
-            client
-                .get(format!("http://{addr}/api/me"))
-                .header("host", "beta.neha.example")
-                .send()
-                .await
-                .unwrap()
-                .status()
-        })
-    };
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while gateway.refresh_waiters_for_test() != 1 {
-            tokio::time::sleep(Duration::from_millis(1)).await;
-        }
-    })
-    .await
-    .expect("Space B waits for the owner refresh");
+    // The 421-triggered refresh from Space B's old owner queues for the lock.
     let moved_target = format!("/internal/spaces/{space_b}/stop-workers");
     let b_moved = {
         let client = client.clone();
@@ -3668,12 +3693,33 @@ async fn an_owner_refresh_cooldown_does_not_hide_an_invalidated_live_space() {
         })
     };
     tokio::time::timeout(Duration::from_secs(5), async {
-        while gateway.refresh_waiters_for_test() != 2 {
+        while gateway.refresh_waiters_for_test() != 1 {
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
     })
     .await
     .expect("the 421-triggered refresh waits for the same lock");
+    // Space B's public request caches the new placement, then queues behind it.
+    let b_request = {
+        let client = client.clone();
+        let addr = gateway.addr;
+        tokio::spawn(async move {
+            client
+                .get(format!("http://{addr}/api/me"))
+                .header("host", "beta.neha.example")
+                .send()
+                .await
+                .unwrap()
+                .status()
+        })
+    };
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while gateway.refresh_waiters_for_test() != 2 {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect("Space B waits for the owner refresh");
     directory.release();
 
     assert_eq!(a_request.await.unwrap(), StatusCode::OK);

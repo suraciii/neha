@@ -955,10 +955,7 @@ impl State {
             .lock()
             .expect("Gateway space cache")
             .invalidate(space_id, selector);
-        self.owners
-            .lock()
-            .expect("Gateway owner cache")
-            .remove(&space_id);
+        self.forget_owner(space_id);
     }
 
     /// Reads the directory after a `421` without letting an unrelated Space,
@@ -2344,10 +2341,12 @@ impl State {
             }
             None => {
                 // Headerless, self-referential, or unknown owner: this Pod was
-                // handed the Space away. Drop the cached owner and reroute from
-                // one fresh, cooldown-limited directory read. A forged address
-                // is never contacted.
-                self.forget_owner(placement.id);
+                // handed the Space away. Drop only the remembered owner: a
+                // concurrent request may already have cached a fresh placement
+                // with the new owner, which the single-flight refresh reuses
+                // instead of spending another directory read or waking it. A
+                // forged address is never contacted.
+                self.forget_remembered_owner(placement.id);
                 let host = match single_host(&head.headers) {
                     Ok(host) => host,
                     Err(status) => return status.into_response(),
