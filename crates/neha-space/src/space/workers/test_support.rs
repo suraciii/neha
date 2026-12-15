@@ -131,9 +131,15 @@ pub(crate) async fn run_manager_tick(
     server: &crate::server::SpaceServer,
     computer: Id,
 ) {
-    // Mirror the production interval sync so a row seeded in the store is
-    // visible to the tick exactly as it is in a running manager.
-    crate::space::workers::archive::sync(server, manager.runtime).await;
+    // Mirror the production sync condition so a disabled feature with no
+    // archive rows never reads the ledger, while an enabled feature, an
+    // in-flight/archived row, or an unknown ledger still converges.
+    let archive_needed = server.store.workspace_archive_policy().is_active()
+        || manager.runtime.has_workspace_archive_transfer_rows()
+        || manager.runtime.archive_ledger_unknown();
+    if archive_needed {
+        crate::space::workers::archive::sync(server, manager.runtime).await;
+    }
     assert!(state.spawn_computer(
         manager,
         tasks,

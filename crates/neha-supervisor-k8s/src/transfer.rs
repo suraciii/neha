@@ -25,6 +25,10 @@ use serde::{Deserialize, Serialize};
 
 /// Label that distinguishes ordinary Worker resources from transfer Jobs.
 pub const ROLE_LABEL: &str = "neha.role";
+/// Index label on a Worker PVC that participates in (or kept metadata from) a
+/// transfer. Reconciliation lists only PVCs with this label instead of every
+/// Worker PVC in the namespace.
+pub const TRANSFER_LABEL: &str = "neha.transfer";
 /// The role of Worker Pods, reset Jobs, and token Secrets.
 pub const WORKER_ROLE: &str = "worker";
 /// The role of archive/restore Jobs, their Pods, and their credential Secrets.
@@ -350,9 +354,9 @@ pub fn validate_transfer_url(value: &str, field: &str) -> Result<(), String> {
 /// Serializes signed headers into the compact JSON object stored in the Secret.
 ///
 /// Header names must be HTTP tokens. Values are validated with the same byte
-/// rule as `http::HeaderValue::from_str` (the Worker replays them through that
-/// type): visible ASCII, horizontal tab, and obs-text (`0x80..=0xff`) are
-/// accepted; every other control byte and DEL (`0x7f`) are refused before they
+/// rule as the Worker's `http::HeaderValue::from_str`: horizontal tab and
+/// visible ASCII (`0x20..=0x7e`) are accepted; every other control byte, DEL
+/// (`0x7f`), and `0x80..=0xff` (non-ASCII/obs-text) are refused before they
 /// can reach a Secret.
 pub fn encode_transfer_headers(headers: &BTreeMap<String, String>) -> Result<String, String> {
     for (name, value) in headers {
@@ -377,7 +381,7 @@ pub fn encode_transfer_headers(headers: &BTreeMap<String, String>) -> Result<Str
 fn valid_header_value(value: &str) -> bool {
     value
         .bytes()
-        .all(|byte| byte == b'\t' || (byte >= 32 && byte != 127))
+        .all(|byte| byte == b'\t' || (0x20..=0x7e).contains(&byte))
 }
 
 fn valid_header_name(name: &str) -> bool {
@@ -626,12 +630,21 @@ mod tests {
         let mut chunked = BTreeMap::new();
         chunked.insert("Transfer-Encoding".to_owned(), "chunked".to_owned());
         assert!(encode_transfer_headers(&chunked).is_err());
-        for value in ["a\tb", "visible ~", "caf\u{e9}", "obs-text \u{ff}"] {
+        for value in ["a\tb", "visible ~", "x-amz-meta-a_b"] {
             let mut good = BTreeMap::new();
             good.insert("x-sig".to_owned(), value.to_owned());
             assert!(encode_transfer_headers(&good).is_ok(), "{value:?}");
         }
-        for value in ["a\u{0}b", "a\u{1f}b", "a\u{7f}b", "a\u{0b}b", "a\u{0c}b"] {
+        for value in [
+            "a\u{0}b",
+            "a\u{1f}b",
+            "a\u{7f}b",
+            "a\u{0b}b",
+            "a\u{0c}b",
+            "\u{80}",
+            "\u{ff}",
+            "caf\u{e9}",
+        ] {
             let mut bad = BTreeMap::new();
             bad.insert("x-sig".to_owned(), value.to_owned());
             assert!(encode_transfer_headers(&bad).is_err(), "{value:?}");

@@ -194,10 +194,10 @@ covers the archive switch, transfer Jobs, and failure handling. Each archive is
 one `tar.gz` object under the Space's derived prefix:
 
 ```text
-<prefix>/spaces/<space-id>/workspaces/<computer-id>/gen-<generation>.tar.gz
+<prefix>/spaces/<space-id>/workspaces/<computer-id>/gen-<generation>-<nonce>.tar.gz
 ```
 
-The generation increments for each archive of that Computer. The Space records
+The generation increments for each archive of that Computer and the 12-hex-digit nonce makes every attempt's object key unique, so an orphan deletion can never remove a newer generation or a re-created Computer that happens to reuse a generation number. The Space records
 the object key, SHA-256, and byte size in `computer_workspace_archives` in the
 Space database, so back up and restore the database and object store together.
 Archive objects use the same bucket, region, endpoint, prefix, credentials,
@@ -206,13 +206,22 @@ or invalidates archive objects with the Files. The ledger's `last_awake_at`
 and `unassigned_since` drive archive eligibility; [Cluster operations](cluster.md#archive-silent-workspaces)
 covers stop handling, failure backoff, and restore retries.
 
+An archive attempt records its pending `object_key` (a nonce key) in the ledger
+before any transfer Job starts, clearing the previous generation's SHA-256 and
+byte size. Completion must match the recorded generation and key; a failed
+attempt clears the key, SHA-256, and byte size. A crash therefore leaves the
+exact pending key, and the sweep treats keys referenced by an `archiving`,
+`archived`, or `restoring` row as live.
+
 The Space uploads and downloads each archive through a presigned request for
 that one object, valid for 45 minutes. The upload request carries the signed
 `x-amz-server-side-encryption*` headers when `sse_kms_key_id` is configured, so
 the bucket applies the same SSE-KMS encryption as it does to File objects; the
 download request needs no SSE-KMS header. The Space credentials need read,
 write, list, and delete access under the Space prefix, plus the KMS key
-permissions when SSE-KMS is enabled. The pre-signed URL and headers reach the
+permissions when SSE-KMS is enabled (`kms:GenerateDataKey` and the key
+policy's encryption actions such as `kms:Encrypt` for uploads, `kms:Decrypt`
+for downloads and HEAD checks). The pre-signed URL and headers reach the
 transfer Job only through a one-shot Kubernetes Secret; they are never written
 to a PVC annotation, Pod argument, log, or the Space database.
 
@@ -220,21 +229,34 @@ A silent Computer releases its PVC after its archive is verified, but the
 archive object stays in the bucket until the Workspace returns or its Computer
 goes away, so bucket storage grows with live archived Workspaces. A successful
 restore deletes the obsolete object best effort after the Workspace is active
-again. Resetting or deleting an archived Computer clears its ledger row and
-deletes the object best effort without creating a PVC. A failed archive attempt
-also deletes its failed generation's object best effort. A failed object delete
-is queued for retry, and the Space sweeps unreferenced objects at startup and
-hourly: it lists only this Space's `workspaces/` prefix, keeps every object
-referenced by an `archived` or `restoring` row and the current generation of an
-`archiving` row, and deletes at most 64 canonical
-`workspaces/<computer-id>/gen-<generation>.tar.gz` objects per pass. Space
+again. Resetting an archived Computer deletes its ledger row, settles the reset
+command, and refreshes the wakeup in one transaction; a missing command rolls
+the transaction back and keeps the ledger row, and an already-settled command
+is idempotent. Deleting an archived Computer clears its ledger row and deletes
+the object best effort without creating a PVC. A failed archive attempt clears
+its pending key and queues that key for deletion only after the ledger confirms
+the rollback to `active`; the sweep decides from references otherwise. A failed
+object delete is queued for retry, and the Space sweeps unreferenced objects at
+startup and hourly: it lists only this Space's `workspaces/` prefix, keeps
+every `object_key` referenced by an `archiving`, `archived`, or `restoring` row
+(including a pending in-flight key), and deletes at most 64 canonical
+`workspaces/<computer-id>/gen-<generation>-<nonce>.tar.gz` objects per pass. Space
 Purge still removes the whole Space prefix.
+
+The archive ledger joins `space_next_wakeups`: an `archiving` or `restoring`
+row keeps a 60-second resume deadline even while archiving is disabled
+(`NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS=0` or `NEHA_WORKER_ALWAYS_ON=1`), so an
+in-flight transfer is never abandoned; an `active` row contributes a deadline
+only while archiving is enabled, and an `archived` row contributes nothing.
+When the store opens, the Space refreshes the ledger deadline with the current
+policy, restoring a deadline left unwritten by a pre-contract migration or a
+disabled period.
 
 Bucket versioning keeps deleted objects as noncurrent versions until a
 lifecycle rule expires them, so account for those copies when sizing the
 bucket. Configure a cold-storage transition for
 `<prefix>/spaces/*/workspaces/` if archived bytes should cost less; do not add
-an expiration rule that removes a current `gen-<generation>.tar.gz` while its
+an expiration rule that removes a current `gen-<generation>-<nonce>.tar.gz` while its
 archive row is live. Keep Object Versioning and expire noncurrent versions as
 [Delete a Space](#delete-a-space) describes.
 
@@ -334,8 +356,8 @@ Set these variables for the migration:
 | `NEHA_PG_RUNTIME_ROLE` | Name of the runtime role. |
 | `NEHA_KEK` or `NEHA_KEK_FILE` | Target deployment KEK, when the target uses one. |
 | `NEHA_SOURCE_KEK` or `NEHA_SOURCE_KEK_FILE` | Source envelope KEK when it differs from the target KEK. |
-| `NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS` | Days before a silent Hosted Computer Workspace is archived; default `0` disables archiving, and `0` through `3650` is accepted. `migrate-db` reads it to include the archive deadline in `space_next_wakeups`. |
-| `NEHA_WORKER_ALWAYS_ON` | `1` disables archiving for the migration too: no archive deadline is written, and an expanded pre-contract target is accepted. |
+| `NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS` | Days before a silent Hosted Computer Workspace is archived; default `0` disables archiving, and `0` through `3650` is accepted. `migrate-db` reads it to include active archive deadlines in `space_next_wakeups` for a contracted 45/45 target. |
+| `NEHA_WORKER_ALWAYS_ON` | `1` disables new archive candidates for the migration too: active rows get no wakeup, but in-flight `archiving`/`restoring` rows keep their 60-second resume deadline, and the pre-contract source-ledger refusal below still applies. |
 
 `NEHA_SOURCE_KEK` defaults to `NEHA_KEK`. Set only the source override when you rotate the KEK. Do not put either key on the command line.
 
@@ -361,9 +383,9 @@ A single Space uses its Home directly. A multi-Space deployment uses the Hosting
 
 For a single Space, the command also writes the source `meta.space_scope` to `state/postgres-space-id`. The first PostgreSQL start then reuses the migrated identity instead of generating a different one.
 
-After the full replay, the command rebuilds `space_next_wakeups` from Automations, queued Automation Runs, pending expiries, and, when archiving is enabled, the Workspace archive ledger. An active archive row contributes `min(last_awake_at + NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS, unassigned_since)`; an in-flight `archiving` or `restoring` row contributes a 60-second resume deadline from the migration time; an `archived` row contributes nothing. A Space with no due work has no row.
+After the full replay, the command rebuilds `space_next_wakeups` from Automations, queued Automation Runs, pending expiries, and, for a contracted 45/45 target, the Workspace archive ledger. An active archive row contributes `min(last_awake_at + NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS, unassigned_since)` only while archiving is enabled; an in-flight `archiving` or `restoring` row contributes a 60-second resume deadline from the migration time even when archiving is disabled or always-on; an `archived` row contributes nothing. A pre-contract 44/44 target receives no archive wakeup; the first Space open after contract (or after a disabled period) refreshes the ledger deadline. A Space with no due work has no row.
 
-While Workspace archiving is enabled (`NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS` is greater than `0` and `NEHA_WORKER_ALWAYS_ON` is not `1`), `migrate-db` refuses an expanded pre-contract Space 44/44 target and names `migrate-schema --contract`. An N-1 schema 44 Pod could otherwise overwrite the migrated archive wakeup. Run contract first, or migrate with archiving disabled (`NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS=0`); with archiving disabled an expanded 44/44 target remains accepted.
+An expanded pre-contract Space 44/44 target is refused with `migrate-schema --contract` when Workspace archiving is enabled (`NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS` is greater than `0` and `NEHA_WORKER_ALWAYS_ON` is not `1`) or when the source archive ledger contains an `active`, `archiving`, or `restoring` row, even if archiving is disabled. An N-1 schema 44 Pod could otherwise overwrite the migrated archive wakeup or a cold Space could miss the transfer's resume deadline. Only an empty source ledger, or one containing only `archived` rows, can migrate into an expanded 44/44 target with archiving disabled; `archived` rows need no wakeup and wait for demand. Run `migrate-schema --contract` first to migrate the same source into a 45/45 target, which writes in-flight resume deadlines even with archiving off.
 
 The target must be empty on the first run. `--resume` deletes and recopies the source Space identifiers and all Host tables inside their transactions. It refuses unknown target Spaces and refuses a target that has lease or snapshot rows, because that target has already served. Do not start the target until every Space has migrated.
 

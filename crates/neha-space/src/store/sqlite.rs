@@ -1275,12 +1275,34 @@ impl RecordBackend for SqliteStore {
         &self,
         computer: Id,
         now: i64,
+        object_key: String,
     ) -> BoxFuture<'_, Result<Option<i64>, StoreError>> {
         Box::pin(async move {
             self.writer
                 .run_tx(move |mut exec| {
                     Box::pin(async move {
-                        archive::begin_workspace_archive(&mut exec, computer, now).await
+                        archive::begin_workspace_archive(&mut exec, computer, now, &object_key)
+                            .await
+                    })
+                })
+                .await
+        })
+    }
+
+    fn defer_workspace_archive(
+        &self,
+        computer: Id,
+        now: i64,
+    ) -> BoxFuture<'_, Result<bool, StoreError>> {
+        Box::pin(async move {
+            let policy = <Self as RecordBackend>::workspace_archive_policy(self);
+            if !policy.is_active() {
+                return Ok(false);
+            }
+            self.writer
+                .run_tx(move |mut exec| {
+                    Box::pin(async move {
+                        archive::defer_workspace_archive(&mut exec, computer, now).await
                     })
                 })
                 .await
@@ -1396,15 +1418,31 @@ impl RecordBackend for SqliteStore {
         })
     }
 
+    fn settle_archived_reset(
+        &self,
+        computer: Id,
+        command: Id,
+        result: serde_json::Value,
+    ) -> BoxFuture<'_, Result<bool, StoreError>> {
+        Box::pin(async move {
+            self.writer
+                .run_tx(move |mut exec| {
+                    Box::pin(async move {
+                        let deleted =
+                            archive::delete_computer_workspace_archive(&mut exec, computer).await?;
+                        auxiliary::settle_command(&mut exec, command, &result).await?;
+                        Ok(deleted)
+                    })
+                })
+                .await
+        })
+    }
+
     fn earliest_archive_due_at(&self) -> BoxFuture<'_, Result<Option<Timestamp>, StoreError>> {
         Box::pin(async move {
             let policy = <Self as RecordBackend>::workspace_archive_policy(self);
-            if !policy.is_active() {
-                return Ok(None);
-            }
             let mut read = DbRead::acquire_sqlite(&self.reader).await?;
-            archive::earliest_archive_due(&mut read.exec(), policy.idle_days, Timestamp::now())
-                .await
+            archive::earliest_archive_due(&mut read.exec(), policy, Timestamp::now()).await
         })
     }
 

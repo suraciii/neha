@@ -12,12 +12,18 @@ use axum::Router;
 pub(crate) struct FakeStore {
     pub(crate) objects: Arc<Mutex<std::collections::HashMap<String, Vec<u8>>>>,
     pub(crate) fail_delete: Arc<std::sync::atomic::AtomicBool>,
+    pub(crate) delete_attempts: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl FakeStore {
     pub(crate) fn set_delete_failure(&self, fail: bool) {
         self.fail_delete
             .store(fail, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub(crate) fn delete_attempts(&self) -> usize {
+        self.delete_attempts
+            .load(std::sync::atomic::Ordering::SeqCst)
     }
 
     pub(crate) fn len(&self, key: &str) -> Option<u64> {
@@ -121,6 +127,9 @@ async fn fake_s3_handler(
         return response(StatusCode::OK, &headers, object);
     }
     if method == Method::DELETE {
+        store
+            .delete_attempts
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         if store.fail_delete.load(std::sync::atomic::Ordering::SeqCst) {
             return response(
                 StatusCode::INTERNAL_SERVER_ERROR,

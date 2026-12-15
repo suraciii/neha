@@ -40,7 +40,7 @@
 //! soon as the Job is terminal and its orphaned generational leftovers are
 //! garbage-collected by reconciliation.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Debug;
 use std::future::Future;
 use std::sync::{Arc, Mutex, Weak};
@@ -76,8 +76,8 @@ use crate::leader::{LeaderRuntime, LeaderTasks};
 use crate::transfer::{
     self, ARCHIVE_INTENT_ANNOTATION, ARCHIVE_JOB_PREFIX, ArchiveRequest, ArchiveStatusResponse,
     RESTORE_INTENT_ANNOTATION, RESTORE_JOB_PREFIX, RestoreRequest, RestoreStatusResponse,
-    TRANSFER_ROLE, TransferKind, TransferState, WORKER_BINARY, WORKER_ROLE, XFER_DIR_ENV,
-    XFER_HEADERS_KEY, XFER_MOUNT_PATH, XFER_SHA256_ENV, XFER_URL_KEY,
+    TRANSFER_LABEL, TRANSFER_ROLE, TransferKind, TransferState, WORKER_BINARY, WORKER_ROLE,
+    XFER_DIR_ENV, XFER_HEADERS_KEY, XFER_MOUNT_PATH, XFER_SHA256_ENV, XFER_URL_KEY,
 };
 
 const EPOCH_ANNOTATION: &str = "neha.epoch";
@@ -133,6 +133,16 @@ pub const APISERVER_WRITE_TIMEOUT_SECS: u64 = 20;
 pub const APISERVER_READ_TIMEOUT_SECS: u64 = 20;
 /// The single-replica and Leader reconciliation period.
 pub const RECONCILE_INTERVAL_SECS: u64 = 60;
+/// Creation grace for a transfer credential Secret with no matching Job in a
+/// reconcile snapshot.
+///
+/// Two reconciliation periods cover the window where a concurrent archive or
+/// restore POST created the Secret after the pass's Jobs LIST snapshot (and
+/// possibly already cleared its intent) but the new Job has not appeared in
+/// that older snapshot. A candidate younger than this grace is kept until the
+/// next pass; before any older candidate is deleted, the pass also consults a
+/// fresh Jobs label LIST.
+pub const TRANSFER_SECRET_CREATION_GRACE_SECONDS: u64 = 2 * RECONCILE_INTERVAL_SECS;
 /// Time a purge tombstone must age before it may be marked cleaned.
 ///
 /// It must exceed the authoritative request bound (connect + write + read =
@@ -147,6 +157,7 @@ const _: () = assert!(
 );
 const _: () = assert!(PURGE_QUIESCENCE_SECONDS >= APISERVER_REQUEST_TIMEOUT_SECS + 10);
 const _: () = assert!(PURGE_QUIESCENCE_SECONDS >= RECONCILE_INTERVAL_SECS);
+const _: () = assert!(TRANSFER_SECRET_CREATION_GRACE_SECONDS >= RECONCILE_INTERVAL_SECS);
 
 /// The Kubernetes-backed Supervisor.
 #[derive(Clone)]
@@ -622,6 +633,23 @@ impl Supervisor {
                 "another Pod occupies this Worker's Workspace".to_owned(),
             ));
         }
+        if pvc_has_transfer_label(&pvc)
+            && let Err(error) = self
+                .clear_transfer_label_when_idle(computer, actual_space.as_deref())
+                .await
+        {
+            if matches!(error, Error::NotLeader) {
+                return Err(error);
+            }
+            tracing::warn!(
+                target: "neha::supervisor",
+                event = "supervisor.transfer_label_cleanup_failed",
+                computer,
+                space = actual_space.as_deref().unwrap_or_default(),
+                %error,
+                "cannot remove the transfer index label during start"
+            );
+        }
         let image = pvc
             .metadata
             .annotations
@@ -898,6 +926,23 @@ impl Supervisor {
                 "a Pod still occupies this Worker's Workspace".to_owned(),
             ));
         }
+        if pvc_has_transfer_label(&pvc)
+            && let Err(error) = self
+                .clear_transfer_label_when_idle(computer, actual_space.as_deref())
+                .await
+        {
+            if matches!(error, Error::NotLeader) {
+                return Err(error);
+            }
+            tracing::warn!(
+                target: "neha::supervisor",
+                event = "supervisor.transfer_label_cleanup_failed",
+                computer,
+                space = actual_space.as_deref().unwrap_or_default(),
+                %error,
+                "cannot remove the transfer index label during reset"
+            );
+        }
         let pvc = if retry_unknown {
             self.update_pvc_reset_state(computer, &pvc, ResetState::Running, None)
                 .await?
@@ -1006,6 +1051,7 @@ impl Supervisor {
             transfer::encode_transfer_headers(&request.headers).map_err(Error::BadRequest)?;
         let mut repair = false;
         if recorded > 0 && generation == recorded {
+            let pvc = self.ensure_pvc_transfer_label(computer, &pvc).await?;
             if let Some(job) = self
                 .current_transfer_job(
                     computer,
@@ -1346,6 +1392,7 @@ impl Supervisor {
                     "the restore generation changed during the request".to_owned(),
                 ));
             }
+            let pvc = self.ensure_pvc_transfer_label(computer, &pvc).await?;
             let actual_space = pvc_space(&pvc);
             if let Some(job) = self
                 .current_transfer_job(
@@ -2551,26 +2598,26 @@ impl Supervisor {
     }
 
     /// Removes orphaned or stale transfer Jobs, child Pods, and credential
-    /// Secrets.
+    /// Secrets, and drops the transfer index label from idle PVCs.
     ///
     /// A periodic pass runs a fixed number of selector-scoped LISTs and never
-    /// reads one object per transfer resource:
-    ///
-    /// * transfer Jobs and credential Secrets are listed with
-    ///   `neha.worker=1,neha.role=transfer`;
-    /// * when either list is non-empty, one extra LIST of `neha.worker=1` PVCs
-    ///   and one of transfer Pods build the ownership and generation map in
-    ///   memory.
+    /// reads one object per transfer resource: transfer Jobs and Secrets
+    /// (`neha.worker=1,neha.role=transfer`), transfer-indexed PVCs
+    /// (`neha.worker=1,neha.transfer=1`, not the namespace's entire Worker PVC
+    /// set), and, only when a transfer Job exists, transfer Pods.
     ///
     /// A transfer Job keeps its Job and Pod after finishing so `GET /archive`
     /// and `GET /restore` can still report the terminal result, but its
     /// credential Secret is deleted as soon as the Job is terminal. A Job
     /// whose PVC disappeared, or whose generation the PVC no longer records,
     /// is removed with its child Pods. A Secret whose Job is missing survives
-    /// only while the PVC records its generation and a transfer intent may
-    /// still create that Job; otherwise the presigned credentials are deleted.
-    /// Deletes carry the listed `uid` and `resourceVersion` as preconditions;
-    /// a concurrent change fails closed and is retried on the next pass.
+    /// while the PVC records its generation and a transfer intent may still
+    /// create that Job, and while the Secret is younger than
+    /// [`TRANSFER_SECRET_CREATION_GRACE_SECONDS`]. Older orphan Secrets are
+    /// deleted only after one fresh Jobs label LIST confirms that no Job
+    /// appeared after the pass's first Jobs snapshot. Deletes carry the listed
+    /// `uid` and `resourceVersion` as preconditions; a concurrent change fails
+    /// closed and is retried on the next pass.
     async fn reconcile_transfer_resources(&self) -> Result<(), Error> {
         let selector = transfer_selector();
         let jobs = self
@@ -2585,15 +2632,15 @@ impl Supervisor {
             .await
             .map_err(backend_error)?
             .items;
-        if jobs.is_empty() && secrets.is_empty() {
-            return Ok(());
-        }
         let pvcs = self
             .pvcs
-            .list(&ListParams::default().labels(&format!("{WORKER_LABEL}=1")))
+            .list(&ListParams::default().labels(&transfer_pvc_selector()))
             .await
             .map_err(backend_error)?
             .items;
+        if jobs.is_empty() && secrets.is_empty() && pvcs.is_empty() {
+            return Ok(());
+        }
         let pods = if jobs.is_empty() {
             Vec::new()
         } else {
@@ -2619,6 +2666,11 @@ impl Supervisor {
             .into_iter()
             .map(|secret| (secret.name_any(), secret))
             .collect();
+        let mut removed_jobs: BTreeSet<String> = BTreeSet::new();
+        let mut removed_secrets: BTreeSet<String> = BTreeSet::new();
+        let mut kept_jobs_computers: BTreeSet<String> = BTreeSet::new();
+        let mut kept_secrets_computers: BTreeSet<String> = BTreeSet::new();
+
         for job in jobs_by_name.values() {
             self.assert_live()?;
             let metadata = job.meta().clone();
@@ -2651,6 +2703,7 @@ impl Supervisor {
                             space = label_value(&metadata, SPACE_LABEL),
                             "preserving a foreign transfer Job during reconciliation"
                         );
+                        kept_jobs_computers.insert(computer);
                         continue;
                     }
                 };
@@ -2666,6 +2719,7 @@ impl Supervisor {
                             space = space.as_deref().unwrap_or("-"),
                             "preserving a transfer Job whose PVC belongs to another owner"
                         );
+                        kept_jobs_computers.insert(computer);
                         continue;
                     }
                     Some(pvc)
@@ -2674,12 +2728,18 @@ impl Supervisor {
             let matching =
                 pvc.is_some_and(|pvc| pvc_transfer_generation(pvc, kind).ok() == Some(generation));
             let terminal = job_is_complete(job) || job_is_failed(job);
+            if matching {
+                kept_jobs_computers.insert(computer.clone());
+            } else {
+                removed_jobs.insert(job.name_any());
+            }
             if (!matching || terminal)
                 && let Some(secret) =
                     secrets_by_name.get(&transfer::transfer_secret_name(&computer, generation))
             {
                 match transfer_secret_identity(secret.meta(), &computer, space.as_deref()) {
                     Ok(_) => {
+                        removed_secrets.insert(secret.name_any());
                         if let Err(error) = self.delete_listed_object(&self.secrets, secret).await {
                             if matches!(error, Error::NotLeader) {
                                 return Err(error);
@@ -2702,6 +2762,7 @@ impl Supervisor {
                             space = label_value(secret.meta(), SPACE_LABEL),
                             "preserving a foreign transfer Secret during reconciliation"
                         );
+                        kept_secrets_computers.insert(computer.clone());
                     }
                 }
             }
@@ -2745,7 +2806,12 @@ impl Supervisor {
                 }
             }
         }
+
+        let mut deletion_candidates: Vec<(Secret, String, Option<String>, u64)> = Vec::new();
         for secret in secrets_by_name.values() {
+            if removed_secrets.contains(&secret.name_any()) {
+                continue;
+            }
             self.assert_live()?;
             let metadata = secret.meta().clone();
             let (computer, space) = match canonical_worker(&metadata) {
@@ -2776,6 +2842,7 @@ impl Supervisor {
                         space = label_value(&metadata, SPACE_LABEL),
                         "preserving a foreign transfer Secret during reconciliation"
                     );
+                    kept_secrets_computers.insert(computer);
                     continue;
                 }
             };
@@ -2784,6 +2851,7 @@ impl Supervisor {
             for kind in [TransferKind::Archive, TransferKind::Restore] {
                 let name = transfer::transfer_job_name(kind, &computer, generation);
                 if let Some(job) = jobs_by_name.get(&name)
+                    && !removed_jobs.contains(&name)
                     && transfer_job_identity(job.meta(), &computer, space.as_deref()).is_ok()
                 {
                     job_exists = true;
@@ -2791,6 +2859,7 @@ impl Supervisor {
                 }
             }
             if job_exists {
+                kept_secrets_computers.insert(computer);
                 continue;
             }
             let mut unresolved = false;
@@ -2806,17 +2875,93 @@ impl Supervisor {
                 }
             }
             if unresolved {
+                kept_secrets_computers.insert(computer);
                 continue;
             }
-            if let Err(error) = self.delete_listed_object(&self.secrets, secret).await {
+            if transfer_secret_within_creation_grace(secret, (self.unix_clock)()) {
+                kept_secrets_computers.insert(computer);
+                continue;
+            }
+            deletion_candidates.push((secret.clone(), computer, space, generation));
+        }
+        if !deletion_candidates.is_empty() {
+            // Lock every candidate Space before deciding. Archive and restore
+            // hold their Space lock through the whole create sequence, so no
+            // transfer can appear for these Spaces while the fresh Jobs LIST
+            // below and the deletes run. Locks are acquired in sorted order;
+            // no other code path holds two Space locks, so this cannot cycle.
+            deletion_candidates.sort_by(|left, right| left.2.cmp(&right.2));
+            let mut space_keys: Vec<Option<String>> = deletion_candidates
+                .iter()
+                .map(|candidate| candidate.2.clone())
+                .collect();
+            space_keys.dedup();
+            let mut guards = Vec::with_capacity(space_keys.len());
+            for space in &space_keys {
+                guards.push(self.lock_space(space.as_deref()).await);
+            }
+            let refreshed_jobs = self
+                .jobs
+                .list(&ListParams::default().labels(&selector))
+                .await
+                .map_err(backend_error)?
+                .items;
+            let refreshed_by_name: BTreeMap<String, Job> = refreshed_jobs
+                .into_iter()
+                .map(|job| (job.name_any(), job))
+                .collect();
+            for (secret, computer, space, generation) in deletion_candidates {
+                self.assert_live()?;
+                let job_appeared = [TransferKind::Archive, TransferKind::Restore]
+                    .into_iter()
+                    .any(|kind| {
+                        refreshed_by_name
+                            .contains_key(&transfer::transfer_job_name(kind, &computer, generation))
+                    });
+                if job_appeared {
+                    kept_jobs_computers.insert(computer.clone());
+                    kept_secrets_computers.insert(computer);
+                    continue;
+                }
+                if let Err(error) = self.delete_listed_object(&self.secrets, &secret).await {
+                    if matches!(error, Error::NotLeader) {
+                        return Err(error);
+                    }
+                    tracing::warn!(
+                        %error,
+                        space = space.as_deref().unwrap_or_default(),
+                        resource = %secret.name_any(),
+                        "cannot remove an orphaned transfer Secret"
+                    );
+                }
+            }
+            drop(guards);
+        }
+
+        for (computer, pvc) in pvcs_by_computer {
+            if pvc_has_intent(&pvc, TransferKind::Archive)
+                || pvc_has_intent(&pvc, TransferKind::Restore)
+                || kept_jobs_computers.contains(&computer)
+                || kept_secrets_computers.contains(&computer)
+            {
+                continue;
+            }
+            let space = pvc_space(&pvc);
+            let _guard = self.lock_space(space.as_deref()).await;
+            if let Err(error) = self
+                .clear_transfer_label_snapshot(&computer, space.as_deref(), &pvc)
+                .await
+            {
                 if matches!(error, Error::NotLeader) {
                     return Err(error);
                 }
                 tracing::warn!(
-                    %error,
+                    target: "neha::supervisor",
+                    event = "supervisor.transfer_label_cleanup_failed",
+                    computer = %computer,
                     space = space.as_deref().unwrap_or_default(),
-                    resource = %secret.name_any(),
-                    "cannot remove an orphaned transfer Secret"
+                    %error,
+                    "cannot remove the transfer index label from a Worker PVC"
                 );
             }
         }
@@ -3508,6 +3653,7 @@ impl Supervisor {
                     "namespace": self.config.namespace(),
                     "resourceVersion": resource_version,
                     "annotations": { kind.generation_annotation(): generation.to_string() },
+                    "labels": { TRANSFER_LABEL: "1" },
                 }
             });
             self.assert_live()?;
@@ -3526,6 +3672,153 @@ impl Supervisor {
             }
         }
         Err(epoch_did_not_converge())
+    }
+
+    /// Ensures the PVC carries the transfer index label.
+    ///
+    /// Returns the unchanged PVC when the label is already present; otherwise
+    /// patches it with a resourceVersion CAS so concurrent intent/generation
+    /// writes are not overwritten.
+    async fn ensure_pvc_transfer_label(
+        &self,
+        computer: &str,
+        expected: &PersistentVolumeClaim,
+    ) -> Result<PersistentVolumeClaim, Error> {
+        if pvc_has_transfer_label(expected) {
+            return Ok(expected.clone());
+        }
+        let expected_space = pvc_space(expected);
+        for _ in 0..EPOCH_ATTEMPTS {
+            let current = self
+                .pvcs
+                .get(&pvc_name(computer))
+                .await
+                .map_err(backend_error)?;
+            validate_pvc_owner(&current, computer, expected_space.as_deref())?;
+            ensure_same_uid(&current, expected)?;
+            if pvc_has_transfer_label(&current) {
+                return Ok(current);
+            }
+            let resource_version = resource_version(current.meta())?;
+            let patch = json!({
+                "apiVersion": "v1",
+                "kind": "PersistentVolumeClaim",
+                "metadata": {
+                    "name": pvc_name(computer),
+                    "namespace": self.config.namespace(),
+                    "resourceVersion": resource_version,
+                    "labels": { TRANSFER_LABEL: "1" },
+                }
+            });
+            self.assert_live()?;
+            match self
+                .pvcs
+                .patch(
+                    &pvc_name(computer),
+                    &PatchParams::default(),
+                    &Patch::Merge(&patch),
+                )
+                .await
+            {
+                Ok(pvc) => return Ok(pvc),
+                Err(error) if is_conflict(&error) => continue,
+                Err(error) => return Err(backend_error(error)),
+            }
+        }
+        Err(epoch_did_not_converge())
+    }
+
+    /// Removes the transfer index label once no transfer needs the PVC.
+    ///
+    /// Callers must hold the Computer's Space operation lock, which archive and
+    /// restore hold through their whole create sequence. This check therefore
+    /// re-reads the PVC and lists transfer Jobs and Secrets with computer
+    /// selectors to make sure no transfer appeared between the caller's
+    /// snapshot and this cleanup. A missing PVC or a concurrent change is
+    /// ignored; the next reconciliation pass retries a stale label.
+    async fn clear_transfer_label_when_idle(
+        &self,
+        computer: &str,
+        space_id: Option<&str>,
+    ) -> Result<(), Error> {
+        let Some(current) = self
+            .pvcs
+            .get_opt(&pvc_name(computer))
+            .await
+            .map_err(backend_error)?
+        else {
+            return Ok(());
+        };
+        validate_pvc_owner(&current, computer, space_id)?;
+        if !pvc_has_transfer_label(&current) {
+            return Ok(());
+        }
+        if pvc_has_intent(&current, TransferKind::Archive)
+            || pvc_has_intent(&current, TransferKind::Restore)
+        {
+            return Ok(());
+        }
+        let selector = format!("{},{}", transfer_selector(), computer_selector(computer));
+        let jobs = self
+            .jobs
+            .list(&ListParams::default().labels(&selector))
+            .await
+            .map_err(backend_error)?;
+        if !jobs.items.is_empty() {
+            return Ok(());
+        }
+        let secrets = self
+            .secrets
+            .list(&ListParams::default().labels(&selector))
+            .await
+            .map_err(backend_error)?;
+        if !secrets.items.is_empty() {
+            return Ok(());
+        }
+        self.clear_transfer_label_snapshot(computer, space_id, &current)
+            .await
+    }
+
+    /// Removes the transfer index label using one observed PVC version.
+    ///
+    /// The merge patch carries the observed `resourceVersion`, so any
+    /// concurrent archive/restore PVC write fails closed with 409 and leaves
+    /// the label for that newer transfer to manage. NotFound is ignored.
+    async fn clear_transfer_label_snapshot(
+        &self,
+        computer: &str,
+        space_id: Option<&str>,
+        pvc: &PersistentVolumeClaim,
+    ) -> Result<(), Error> {
+        validate_pvc_owner(pvc, computer, space_id)?;
+        if !pvc_has_transfer_label(pvc) {
+            return Ok(());
+        }
+        let resource_version = resource_version(pvc.meta())?;
+        let patch = json!({
+            "apiVersion": "v1",
+            "kind": "PersistentVolumeClaim",
+            "metadata": {
+                "name": pvc_name(computer),
+                "namespace": self.config.namespace(),
+                "resourceVersion": resource_version,
+                "labels": { TRANSFER_LABEL: Value::Null },
+            }
+        });
+        self.assert_live()?;
+        match self
+            .pvcs
+            .patch(
+                &pvc_name(computer),
+                &PatchParams::default(),
+                &Patch::Merge(&patch),
+            )
+            .await
+        {
+            Ok(_) => Ok(()),
+            Err(error) if is_not_found(&error) || is_conflict(&error) => Ok(()),
+            Err(error) => Err(backend_error(error)),
+        }
     }
 
     /// Removes transfer credential Secrets that cannot belong to a new transfer.
@@ -4069,6 +4362,17 @@ impl Supervisor {
                 present[index] = value.is_some();
             }
             let desired_label = present.iter().any(|present| *present).then_some("1");
+            let mut archive_present = annotations.contains_key(ARCHIVE_INTENT_ANNOTATION);
+            let mut restore_present = annotations.contains_key(RESTORE_INTENT_ANNOTATION);
+            if let Some((key, value)) = effective_annotation {
+                if key == ARCHIVE_INTENT_ANNOTATION {
+                    archive_present = value.is_some();
+                }
+                if key == RESTORE_INTENT_ANNOTATION {
+                    restore_present = value.is_some();
+                }
+            }
+            let transfer_intent_present = archive_present || restore_present;
             let current_label = current
                 .metadata
                 .labels
@@ -4077,16 +4381,23 @@ impl Supervisor {
                 .map(String::as_str);
             let annotation_matches = effective_annotation
                 .is_none_or(|(key, value)| annotations.get(key).map(String::as_str) == value);
-            if annotation_matches && current_label == desired_label {
+            if annotation_matches
+                && current_label == desired_label
+                && (!transfer_intent_present || pvc_has_transfer_label(&current))
+            {
                 self.assert_live()?;
                 return Ok(current);
             }
             let resource_version = resource_version(current.meta())?;
+            let mut labels = json!({ INTENT_LABEL: desired_label });
+            if transfer_intent_present {
+                labels[TRANSFER_LABEL] = json!("1");
+            }
             let mut metadata = json!({
                 "name": pvc_name(computer),
                 "namespace": self.config.namespace(),
                 "resourceVersion": resource_version,
-                "labels": { INTENT_LABEL: desired_label },
+                "labels": labels,
             });
             if let Some((key, value)) = effective_annotation {
                 metadata["annotations"] = json!({ key: value });
@@ -4895,6 +5206,10 @@ impl Supervisor {
                 transfer::RESTORE_GENERATION_ANNOTATION.to_owned(),
                 generation.to_string(),
             );
+        pvc.metadata
+            .labels
+            .get_or_insert_with(BTreeMap::new)
+            .insert(TRANSFER_LABEL.to_owned(), "1".to_owned());
         pvc
     }
 
@@ -5463,6 +5778,10 @@ fn transfer_selector() -> String {
     format!("{WORKER_LABEL}=1,{}={TRANSFER_ROLE}", transfer::ROLE_LABEL)
 }
 
+fn transfer_pvc_selector() -> String {
+    format!("{WORKER_LABEL}=1,{TRANSFER_LABEL}=1")
+}
+
 fn computer_selector(computer: &str) -> String {
     format!("{COMPUTER_LABEL}={computer}")
 }
@@ -5789,6 +6108,27 @@ fn pvc_has_intent(pvc: &PersistentVolumeClaim, kind: TransferKind) -> bool {
         .annotations
         .as_ref()
         .is_some_and(|annotations| annotations.contains_key(kind.intent_annotation()))
+}
+
+fn pvc_has_transfer_label(pvc: &PersistentVolumeClaim) -> bool {
+    pvc.metadata
+        .labels
+        .as_ref()
+        .and_then(|labels| labels.get(TRANSFER_LABEL))
+        .is_some_and(|value| value == "1")
+}
+
+/// Whether a transfer Secret is still inside the creation grace window.
+///
+/// A missing `creationTimestamp` (only possible from a malformed API response
+/// or a test fixture) is treated as young so credentials are never discarded
+/// on absent age evidence.
+fn transfer_secret_within_creation_grace(secret: &Secret, now: i64) -> bool {
+    let Some(created) = secret.metadata.creation_timestamp.as_ref() else {
+        return true;
+    };
+    let age = now.saturating_sub(created.0.as_second());
+    age <= i64::try_from(TRANSFER_SECRET_CREATION_GRACE_SECONDS).unwrap_or(i64::MAX)
 }
 
 fn parse_intent(annotation: &str, value: &str) -> Result<(i64, Option<u64>), Error> {

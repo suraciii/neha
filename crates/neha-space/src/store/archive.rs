@@ -18,6 +18,7 @@ use std::str::FromStr;
 use neha::id::Id;
 use neha::time::Timestamp;
 
+use crate::config::WorkspaceArchivePolicy;
 use crate::db::{DbExec, DbRow};
 
 use super::StoreError;
@@ -332,20 +333,26 @@ pub(crate) async fn clear_computer_unassigned(
 /// Starts archiving one active Workspace.
 ///
 /// Atomically moves `active -> archiving`, increments `archive_generation`,
-/// clears the previous generation's object metadata, and returns the new
-/// generation. Returns `None` when the Computer has no active row, so two
-/// archive attempts can never share a generation or an object key.
+/// persists the new generation's pending `object_key` (the caller's nonce
+/// key), clears the previous generation's `sha256`/`bytes`, and returns the
+/// new generation. The pending key is durable before any Job is created, so a
+/// crash leaves the exact key the transfer was writing to and the sweep can
+/// treat it as referenced. Returns `None` when the Computer has no active
+/// row, so two archive attempts can never share a generation or an object key.
 pub(crate) async fn begin_workspace_archive(
     exec: &mut DbExec<'_>,
     computer: Id,
     now: i64,
+    object_key: &str,
 ) -> Result<Option<i64>, StoreError> {
     let mut q = exec.sql();
     q.push(
         "UPDATE computer_workspace_archives \
          SET state = 'archiving', archive_generation = archive_generation + 1, \
-             object_key = NULL, sha256 = NULL, bytes = NULL, updated_at = ",
+             object_key = ",
     )
+    .bind(object_key)
+    .push(", sha256 = NULL, bytes = NULL, updated_at = ")
     .bind(now)
     .push(" WHERE ")
     .where_space()
@@ -361,8 +368,11 @@ pub(crate) async fn begin_workspace_archive(
 
 /// Records a verified archive object and moves `archiving -> archived`.
 ///
-/// The generation guard makes a late completion for an older attempt a
-/// no-op; `false` means the row was not in `archiving` at that generation.
+/// The generation **and pending object-key** guards make a late completion
+/// for an older attempt or a different key a no-op; `false` means the row was
+/// not in `archiving` at that generation with the same pending key. Callers
+/// must pass the key persisted by [`begin_workspace_archive`]; the verified
+/// `sha256` and `bytes` are recorded only for that exact object.
 pub(crate) async fn complete_workspace_archive(
     exec: &mut DbExec<'_>,
     computer: Id,
@@ -389,7 +399,35 @@ pub(crate) async fn complete_workspace_archive(
     .push("computer_id = ")
     .bind(computer)
     .push(" AND state = 'archiving' AND archive_generation = ")
-    .bind(generation);
+    .bind(generation)
+    .push(" AND object_key = ")
+    .bind(object_key);
+    Ok(exec.execute(q).await? == 1)
+}
+
+/// Defers one active Workspace's archive deadline to the next idle window.
+///
+/// Moves only the active row's clock: `last_awake_at = now`,
+/// `unassigned_since = NULL`, `updated_at = now`. State, generation, and
+/// object metadata stay untouched; a Computer without an active row is a
+/// no-op (`false`). This is the durable backoff for an archive failure that
+/// returns the row to `active`: the next attempt is due at `now + idle_days`
+/// even after the Space passivates or restarts.
+pub(crate) async fn defer_workspace_archive(
+    exec: &mut DbExec<'_>,
+    computer: Id,
+    now: i64,
+) -> Result<bool, StoreError> {
+    let mut q = exec.sql();
+    q.push("UPDATE computer_workspace_archives SET last_awake_at = ")
+        .bind(now)
+        .push(", unassigned_since = NULL, updated_at = ")
+        .bind(now)
+        .push(" WHERE ")
+        .where_space()
+        .push("computer_id = ")
+        .bind(computer)
+        .push(" AND state = 'active'");
     Ok(exec.execute(q).await? == 1)
 }
 
@@ -518,21 +556,20 @@ pub(crate) async fn delete_computer_workspace_archive(
 /// Returns the earliest archive deadline across this Space's archive ledger.
 ///
 /// An `active` row contributes `min(last_awake_at + idle_days,
-/// unassigned_since)`; an `archiving` or `restoring` row contributes a short
-/// resume deadline at `now + ARCHIVE_RESUME_SECONDS` so a Space that
-/// passivated or crashed mid-transfer is woken again to observe the Job's
-/// terminal state instead of stalling. An `archived` row contributes nothing:
-/// it waits for a user action or wake, and scheduling it would create a
-/// needless scan loop. `idle_days == 0` disables archiving and always returns
-/// `None`.
+/// unassigned_since)` only while the policy is active; an `archiving` or
+/// `restoring` row **always** contributes a short resume deadline at
+/// `now + ARCHIVE_RESUME_SECONDS` so a Space that passivated or crashed
+/// mid-transfer is woken again to observe the Job's terminal state instead of
+/// stalling. That resume deadline is independent of the policy switch: turning
+/// archiving off (`idle_days == 0` or `NEHA_WORKER_ALWAYS_ON=1`) stops new
+/// active candidates but must not abandon a transfer already in flight. An
+/// `archived` row contributes nothing: it waits for a user action or wake, and
+/// scheduling it would create a needless scan loop.
 pub(crate) async fn earliest_archive_due(
     exec: &mut DbExec<'_>,
-    idle_days: u32,
+    policy: WorkspaceArchivePolicy,
     now: Timestamp,
 ) -> Result<Option<Timestamp>, StoreError> {
-    if idle_days == 0 {
-        return Ok(None);
-    }
     let resume_due = archive_resume_deadline(now).as_microseconds();
     let mut q = exec.sql();
     q.push("SELECT state, last_awake_at, unassigned_since FROM computer_workspace_archives WHERE ")
@@ -543,11 +580,12 @@ pub(crate) async fn earliest_archive_due(
     for row in rows {
         let state: WorkspaceArchiveState = row.get_str("state")?.parse()?;
         let due = match state {
-            WorkspaceArchiveState::Active => archive_due_micros(
+            WorkspaceArchiveState::Active if policy.is_active() => archive_due_micros(
                 row.get_i64("last_awake_at")?,
                 row.get_opt_i64("unassigned_since")?,
-                idle_days,
+                policy.idle_days,
             ),
+            WorkspaceArchiveState::Active => None,
             WorkspaceArchiveState::Archiving | WorkspaceArchiveState::Restoring => Some(resume_due),
             WorkspaceArchiveState::Archived => None,
         };

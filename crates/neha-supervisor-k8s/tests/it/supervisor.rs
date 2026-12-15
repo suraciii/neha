@@ -4328,9 +4328,9 @@ async fn periodic_reconciliation_cleans_a_purged_tombstone_and_stops_scanning_it
     let requests = app.mock.requests();
     assert_eq!(
         requests.len(),
-        8,
-        "a cleaned tombstone and a healthy PVC must cost only four label queries per pass \
-         (tombstones, intents, transfer Jobs, transfer Secrets): {requests:?}"
+        10,
+        "a cleaned tombstone and a healthy PVC must cost only five label queries per pass \
+         (tombstones, intents, transfer Jobs, transfer Secrets, transfer-indexed PVCs): {requests:?}"
     );
     assert!(requests.iter().all(|request| {
         request.method == "GET"
@@ -4533,7 +4533,7 @@ async fn the_legacy_pass_labels_and_cleans_n_minus_one_leftovers() {
 
     app.mock.clear_requests();
     app.reconcile().await;
-    assert_eq!(app.mock.requests().len(), 4);
+    assert_eq!(app.mock.requests().len(), 5);
     assert!(
         !app.mock
             .requests()
@@ -4730,10 +4730,10 @@ async fn the_single_replica_loop_runs_the_legacy_scan_and_retries_failures() {
             .filter(|request| {
                 request.method == "GET"
                     && request.path.ends_with("/persistentvolumeclaims")
-                    && request
-                        .query
-                        .as_deref()
-                        .is_some_and(|query| query.contains("labelSelector=neha.worker"))
+                    && request.query.as_deref().is_some_and(|query| {
+                        query.contains("labelSelector=neha.worker")
+                            && !query.contains("neha.transfer")
+                    })
             })
             .count()
     };
@@ -5210,6 +5210,10 @@ async fn archive_requires_a_provisioned_worker_and_rejects_invalid_requests() {
     bad_header_control["headers"] = json!({ "x-sig": "a\u{1f}b" });
     let mut bad_header_del = archive_body(COMPUTER, 1);
     bad_header_del["headers"] = json!({ "x-sig": "a\u{7f}b" });
+    let mut bad_header_obs_text = archive_body(COMPUTER, 1);
+    bad_header_obs_text["headers"] = json!({ "x-sig": "caf\u{e9}" });
+    let mut bad_header_high_byte = archive_body(COMPUTER, 1);
+    bad_header_high_byte["headers"] = json!({ "x-sig": "\u{ff}" });
     let mut missing_generation = archive_body(COMPUTER, 1);
     missing_generation
         .as_object_mut()
@@ -5223,6 +5227,8 @@ async fn archive_requires_a_provisioned_worker_and_rejects_invalid_requests() {
         bad_header_value,
         bad_header_control,
         bad_header_del,
+        bad_header_obs_text,
+        bad_header_high_byte,
         missing_generation,
     ] {
         assert_eq!(
@@ -5426,6 +5432,7 @@ async fn archive_creates_a_fenced_transfer_job_and_secret_without_exposing_crede
             .is_none()
     );
     assert!(pvc["metadata"]["labels"].get("neha.has-intent").is_none());
+    assert_eq!(pvc["metadata"]["labels"]["neha.transfer"], json!("1"));
 
     let job_name = transfer_job_name("archive", COMPUTER, 1);
     let job = app.mock.get("jobs", &job_name).unwrap();
@@ -5938,6 +5945,10 @@ async fn a_failed_archive_leaves_an_intent_that_reconciles_after_the_window() {
             .is_none()
     );
     assert!(pvc["metadata"]["labels"].get("neha.has-intent").is_none());
+    assert!(
+        pvc["metadata"]["labels"].get("neha.transfer").is_none(),
+        "an expired, job-less archive intent releases the transfer index label"
+    );
     assert_eq!(
         app.call("POST", &worker_uri(COMPUTER, "stop"), None, Some(4), true)
             .await
@@ -6187,10 +6198,70 @@ async fn start_reclaims_a_terminal_archive_job_and_its_secret() {
             .get("secrets", &transfer_secret_name(COMPUTER, 1))
             .is_none()
     );
+    assert!(
+        app.mock
+            .get("persistentvolumeclaims", &pvc_name(COMPUTER))
+            .unwrap()["metadata"]["labels"]
+            .get("neha.transfer")
+            .is_none(),
+        "reclaiming the terminal archive Job releases the transfer index label"
+    );
     let (_, body) = app
         .call("GET", &worker_uri(COMPUTER, "archive"), None, None, true)
         .await;
     assert_eq!(body, json!({ "state": "failed", "generation": 1 }));
+}
+
+#[tokio::test]
+async fn start_reclaims_a_terminal_restore_job_and_releases_the_transfer_label() {
+    let app = TestApp::new();
+    let restore_uri = worker_uri(COMPUTER, "restore");
+    app.call(
+        "POST",
+        &restore_uri,
+        Some(restore_body(COMPUTER, 1)),
+        Some(1),
+        true,
+    )
+    .await;
+    let job_name = transfer_job_name("restore", COMPUTER, 1);
+    assert_eq!(
+        app.mock
+            .get("persistentvolumeclaims", &pvc_name(COMPUTER))
+            .unwrap()["metadata"]["labels"]["neha.transfer"],
+        json!("1")
+    );
+    app.mock.update_status(
+        "jobs",
+        &job_name,
+        json!({ "active": 0, "conditions": [{ "type": "Complete", "status": "True" }] }),
+    );
+    assert_eq!(
+        app.call("POST", &worker_uri(COMPUTER, "start"), None, Some(2), true)
+            .await
+            .0,
+        StatusCode::NO_CONTENT,
+        "a terminal restore Job must not block starting the Worker"
+    );
+    assert!(app.mock.get("pods", &pod_name(COMPUTER)).is_some());
+    assert!(app.mock.get("jobs", &job_name).is_none());
+    assert!(
+        app.mock
+            .get("secrets", &transfer_secret_name(COMPUTER, 1))
+            .is_none()
+    );
+    assert!(
+        app.mock
+            .get("persistentvolumeclaims", &pvc_name(COMPUTER))
+            .unwrap()["metadata"]["labels"]
+            .get("neha.transfer")
+            .is_none()
+    );
+    assert!(
+        app.mock
+            .get("secrets", &format!("neha-tok-{COMPUTER}"))
+            .is_some()
+    );
 }
 
 #[tokio::test]
@@ -6364,6 +6435,7 @@ async fn reconciliation_removes_a_stale_transfer_generation_for_an_existing_pvc(
             "metadata": {
                 "name": transfer_secret_name(COMPUTER, 9),
                 "labels": stale_secret_labels,
+                "creationTimestamp": "2000-01-01T00:00:00Z",
             },
             "data": { "url": "aHR0cHM6Ly9leGFtcGxl", "headers": "e30=" },
         }),
@@ -6379,6 +6451,14 @@ async fn reconciliation_removes_a_stale_transfer_generation_for_an_existing_pvc(
         app.mock
             .get("secrets", &transfer_secret_name(COMPUTER, 9))
             .is_none()
+    );
+    assert!(
+        app.mock
+            .get("persistentvolumeclaims", &pvc_name(COMPUTER))
+            .unwrap()["metadata"]["labels"]
+            .get("neha.transfer")
+            .is_none(),
+        "an idle PVC loses the transfer index label after stale cleanup"
     );
     assert!(
         app.mock
@@ -6465,7 +6545,12 @@ async fn restore_creates_a_fresh_pvc_worker_secret_and_transfer_job() {
         .unwrap();
     assert_eq!(
         pvc["metadata"]["labels"],
-        json!({ "neha.worker": "1", "neha.computer": COMPUTER, "neha.space_id": SPACE })
+        json!({
+            "neha.worker": "1",
+            "neha.transfer": "1",
+            "neha.computer": COMPUTER,
+            "neha.space_id": SPACE,
+        })
     );
     assert_eq!(pvc["metadata"]["annotations"]["neha.epoch"], json!("1"));
     assert_eq!(
@@ -6764,6 +6849,8 @@ async fn restore_rejects_conflicts_and_invalid_requests() {
     bad_url["download_url"] = json!("ftp://s3.neha.test/archive");
     let mut bad_headers = restore_body(COMPUTER, 1);
     bad_headers["download_headers"] = json!({ "x-sig": "a\nb" });
+    let mut bad_headers_non_ascii = restore_body(COMPUTER, 1);
+    bad_headers_non_ascii["download_headers"] = json!({ "x-sig": "caf\u{e9}" });
     let mut bad_sha = restore_body(COMPUTER, 1);
     bad_sha["sha256"] = json!("abc");
     for body in [
@@ -6773,6 +6860,7 @@ async fn restore_rejects_conflicts_and_invalid_requests() {
         zero_generation,
         bad_url,
         bad_headers,
+        bad_headers_non_ascii,
         bad_sha,
     ] {
         assert_eq!(
@@ -7246,17 +7334,35 @@ async fn archive_uses_the_current_worker_image_not_the_stale_pvc_image() {
 #[tokio::test]
 async fn reconciliation_transfer_cleanup_uses_a_constant_number_of_list_requests() {
     let app = TestApp::new();
+    for index in 0..50_u32 {
+        let computer = computer_id(500 + index);
+        app.mock.seed(
+            "persistentvolumeclaims",
+            json!({
+                "metadata": {
+                    "name": pvc_name(&computer),
+                    "labels": labels_in(SPACE, &computer),
+                },
+                "spec": {
+                    "accessModes": ["ReadWriteOnce"],
+                    "resources": { "requests": { "storage": "1Gi" } },
+                },
+            }),
+        );
+    }
     for index in 0..10_u32 {
         let computer = computer_id(200 + index);
         let job_name = transfer_job_name("archive", &computer, 1);
         let secret_name = transfer_secret_name(&computer, 1);
         if index < 8 {
+            let mut pvc_labels = labels_in(SPACE, &computer);
+            pvc_labels["neha.transfer"] = json!("1");
             app.mock.seed(
                 "persistentvolumeclaims",
                 json!({
                     "metadata": {
                         "name": pvc_name(&computer),
-                        "labels": labels_in(SPACE, &computer),
+                        "labels": pvc_labels,
                         "annotations": { "neha.archive-generation": "1" },
                     },
                     "spec": {
@@ -7315,6 +7421,7 @@ async fn reconciliation_transfer_cleanup_uses_a_constant_number_of_list_requests
             "metadata": {
                 "name": transfer_secret_name(&orphan, 1),
                 "labels": orphan_labels,
+                "creationTimestamp": "2000-01-01T00:00:00Z",
             },
             "data": { "url": "aHR0cHM6Ly9leGFtcGxl", "headers": "e30=" },
         }),
@@ -7346,6 +7453,23 @@ async fn reconciliation_transfer_cleanup_uses_a_constant_number_of_list_requests
             index < 8,
             "PVC {index} retention"
         );
+        if index < 8 {
+            assert_eq!(
+                app.mock
+                    .get("persistentvolumeclaims", &pvc_name(&computer))
+                    .unwrap()["metadata"]["labels"]["neha.transfer"],
+                json!("1"),
+                "a retained transfer PVC keeps its index label"
+            );
+        }
+    }
+    for index in 0..50_u32 {
+        let computer = computer_id(500 + index);
+        let pvc = app
+            .mock
+            .get("persistentvolumeclaims", &pvc_name(&computer))
+            .expect("an unrelated Worker PVC is untouched");
+        assert!(pvc["metadata"]["labels"].get("neha.transfer").is_none());
     }
     assert!(
         app.mock
@@ -7360,8 +7484,9 @@ async fn reconciliation_transfer_cleanup_uses_a_constant_number_of_list_requests
         .collect();
     assert_eq!(
         gets.len(),
-        6,
-        "two base lists plus transfer Jobs, Secrets, PVCs, and Pods: {requests:?}"
+        7,
+        "two base lists plus transfer Jobs, Secrets, indexed PVCs, Pods, and one fresh Jobs \
+         LIST before deleting an old orphan Secret: {requests:?}"
     );
     assert!(
         gets.iter().all(|request| request
@@ -7377,6 +7502,18 @@ async fn reconciliation_transfer_cleanup_uses_a_constant_number_of_list_requests
                 .as_deref()
                 .is_some_and(|query| query.contains("labelSelector="))),
         "reconcile must not read individual transfer objects by name: {requests:?}"
+    );
+    let pvc_lists: Vec<_> = gets
+        .iter()
+        .filter(|request| request.path.ends_with("/persistentvolumeclaims"))
+        .collect();
+    assert_eq!(pvc_lists.len(), 2, "intent PVC list plus indexed PVC list");
+    assert!(
+        pvc_lists.iter().any(|request| request
+            .query
+            .as_deref()
+            .is_some_and(|query| query.contains("neha.transfer"))),
+        "the transfer PVC LIST must select the transfer index label: {pvc_lists:?}"
     );
 }
 
@@ -7944,5 +8081,131 @@ async fn archive_status_rejects_zero_small_or_malformed_metadata() {
             "sha256": TRANSFER_SHA,
             "bytes": 64,
         })
+    );
+}
+
+#[tokio::test]
+async fn reconciliation_does_not_delete_a_secret_created_after_the_jobs_snapshot() {
+    let app = Arc::new(TestApp::new());
+    app.call(
+        "POST",
+        "/v1/workers",
+        Some(worker_body(COMPUTER, None)),
+        Some(1),
+        true,
+    )
+    .await;
+    let (reached, release) = app.mock.pause_after_list("jobs");
+    let reconcile_app = Arc::clone(&app);
+    let reconcile = tokio::spawn(async move { reconcile_app.reconcile().await });
+    await_reached(&reached).await;
+    // The reconcile pass has an empty Jobs LIST snapshot. A concurrent archive
+    // POST now creates the intent, Secret, and Job and clears the intent.
+    let xfer_name = transfer_secret_name(COMPUTER, 1);
+    let job_name = transfer_job_name("archive", COMPUTER, 1);
+    let (status, body) = app
+        .call(
+            "POST",
+            &worker_uri(COMPUTER, "archive"),
+            Some(archive_body(COMPUTER, 1)),
+            Some(2),
+            true,
+        )
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(body, json!({ "generation": 1 }));
+    assert!(app.mock.get("secrets", &xfer_name).is_some());
+    assert!(app.mock.get("jobs", &job_name).is_some());
+    release.notify_one();
+    reconcile.await.unwrap();
+    assert!(
+        app.mock.get("secrets", &xfer_name).is_some(),
+        "reconcile must not delete a Secret created after its Jobs snapshot"
+    );
+    assert!(app.mock.get("jobs", &job_name).is_some());
+    assert_eq!(
+        app.mock
+            .get("persistentvolumeclaims", &pvc_name(COMPUTER))
+            .unwrap()["metadata"]["labels"]["neha.transfer"],
+        json!("1")
+    );
+    let (_, body) = app
+        .call("GET", &worker_uri(COMPUTER, "archive"), None, None, true)
+        .await;
+    assert_eq!(body, json!({ "state": "running", "generation": 1 }));
+
+    // The next pass sees the Job in its snapshot and keeps the Secret.
+    app.reconcile().await;
+    assert!(app.mock.get("secrets", &xfer_name).is_some());
+    assert!(app.mock.get("jobs", &job_name).is_some());
+}
+
+#[tokio::test]
+async fn young_and_unstamped_orphan_transfer_secrets_wait_for_creation_grace() {
+    let app = TestApp::new();
+    let young = computer_id(600);
+    let unstamped = computer_id(601);
+    let old = computer_id(602);
+    for (computer, timestamp) in [
+        (&young, Some("2099-01-01T00:00:00Z")),
+        (&unstamped, None),
+        (&old, Some("2000-01-01T00:00:00Z")),
+    ] {
+        let mut labels = labels_in(SPACE, computer);
+        labels["neha.role"] = json!("transfer");
+        let mut metadata = json!({
+            "name": transfer_secret_name(computer, 1),
+            "labels": labels,
+        });
+        if let Some(timestamp) = timestamp {
+            metadata["creationTimestamp"] = json!(timestamp);
+        }
+        app.mock.seed(
+            "secrets",
+            json!({
+                "metadata": metadata,
+                "data": { "url": "aHR0cHM6Ly9leGFtcGxl", "headers": "e30=" },
+            }),
+        );
+    }
+    app.reconcile().await;
+    assert!(
+        app.mock
+            .get("secrets", &transfer_secret_name(&young, 1))
+            .is_some(),
+        "a young orphan Secret waits out the creation grace"
+    );
+    assert!(
+        app.mock
+            .get("secrets", &transfer_secret_name(&unstamped, 1))
+            .is_some(),
+        "a missing creationTimestamp is treated as young"
+    );
+    assert!(
+        app.mock
+            .get("secrets", &transfer_secret_name(&old, 1))
+            .is_none(),
+        "an old orphan Secret is still removed"
+    );
+
+    // Once the young Secret ages past the grace it is removed too.
+    let mut labels = labels_in(SPACE, &young);
+    labels["neha.role"] = json!("transfer");
+    app.mock.seed(
+        "secrets",
+        json!({
+            "metadata": {
+                "name": transfer_secret_name(&young, 1),
+                "labels": labels,
+                "creationTimestamp": "2000-01-01T00:00:00Z",
+            },
+            "data": { "url": "aHR0cHM6Ly9leGFtcGxl", "headers": "e30=" },
+        }),
+    );
+    app.reconcile().await;
+    assert!(
+        app.mock
+            .get("secrets", &transfer_secret_name(&young, 1))
+            .is_none()
     );
 }

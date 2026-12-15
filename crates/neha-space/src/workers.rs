@@ -225,10 +225,6 @@ pub(crate) struct WorkspaceArchiveTimings {
     pub(crate) archive_timeout: Duration,
     /// The waiting budget of one restore, also the relaxed wake budget.
     pub(crate) restore_timeout: Duration,
-    /// The base delay before retrying a failed archive.
-    pub(crate) archive_retry_base: Duration,
-    /// The longest delay between failed archive attempts.
-    pub(crate) archive_retry_max: Duration,
     /// The pause after exhausted consecutive restore attempts.
     pub(crate) restore_retry: Duration,
     /// The pause after a Supervisor without the restore endpoint.
@@ -244,8 +240,6 @@ impl WorkspaceArchiveTimings {
             poll: Duration::from_secs(2),
             archive_timeout: Duration::from_secs(40 * 60),
             restore_timeout: Duration::from_secs(5 * 60),
-            archive_retry_base: Duration::from_secs(60 * 60),
-            archive_retry_max: Duration::from_secs(24 * 60 * 60),
             restore_retry: Duration::from_secs(5 * 60),
             restore_unsupported_retry: Duration::from_secs(60 * 60),
             restore_max_attempts: 3,
@@ -773,6 +767,10 @@ pub struct WorkerRuntime {
     /// transition. A row absent from the mirror treats its Computer as
     /// `Active` with no archive deadline.
     archive: Mutex<ArchiveMemory>,
+    /// Test-only deterministic archive nonce counter; production uses a
+    /// random Id per archive start.
+    #[cfg(test)]
+    archive_nonce: AtomicU64,
 }
 
 /// One Computer's in-memory Workspace transfer bookkeeping.
@@ -801,6 +799,18 @@ pub(crate) struct TransferRun {
     pub(crate) cleanup_pending_since: Option<i64>,
 }
 
+/// One unreferenced archive object waiting for a bounded background delete
+/// retry, with its failure count and next eligible instant.
+#[derive(Clone, Debug)]
+pub(crate) struct OrphanDelete {
+    /// Archive object key.
+    pub(crate) key: String,
+    /// Consecutive failed delete attempts.
+    pub(crate) failures: u32,
+    /// Wall-clock microsecond instant before which no retry may run.
+    pub(crate) next_retry_at: i64,
+}
+
 /// The in-memory mirror of the Workspace archive ledger and transfer runs.
 #[derive(Default)]
 pub(crate) struct ArchiveMemory {
@@ -812,9 +822,10 @@ pub(crate) struct ArchiveMemory {
     /// succeeds no Computer may create, start, or restore from an unknown
     /// ledger.
     pub(crate) ledger_unknown: bool,
-    /// Archive object keys whose best-effort delete failed (or is pending
-    /// after a restore/archive failure) and is retried without blocking.
-    pub(crate) orphan_objects: Vec<String>,
+    /// Archive objects whose best-effort delete failed (or is pending after a
+    /// restore/archive failure), retried by the manager's bounded background
+    /// retry instead of any Computer's tick.
+    pub(crate) orphan_objects: Vec<OrphanDelete>,
     /// Test-only switch that makes the next ledger syncs fail.
     #[cfg(test)]
     pub(crate) fail_sync: bool,
@@ -940,6 +951,8 @@ impl WorkerRuntime {
             links: Mutex::new(None),
             lifecycle: Mutex::new(HashMap::new()),
             archive: Mutex::new(ArchiveMemory::default()),
+            #[cfg(test)]
+            archive_nonce: AtomicU64::new(0),
         });
         Ok(runtime)
     }
@@ -1494,17 +1507,52 @@ impl WorkerRuntime {
     /// Queues an archive object key whose best-effort delete failed so the
     /// archive tick retries it without blocking the caller.
     pub(crate) fn queue_orphan_object(&self, key: &str) {
+        let now = Timestamp::now().as_microseconds();
         let mut memory = self.archive_memory();
-        if !memory.orphan_objects.iter().any(|existing| existing == key) {
-            memory.orphan_objects.push(key.to_owned());
+        if !memory
+            .orphan_objects
+            .iter()
+            .any(|existing| existing.key == key)
+        {
+            memory.orphan_objects.push(OrphanDelete {
+                key: key.to_owned(),
+                failures: 0,
+                next_retry_at: now,
+            });
         }
     }
 
-    /// Returns whether any mirrored archive row exists at all.
+    /// Returns whether any unreferenced archive object waits for delete retry.
     #[must_use]
-    pub(crate) fn has_any_workspace_archive_rows(&self) -> bool {
+    pub(crate) fn has_orphan_objects(&self) -> bool {
+        !self.archive_memory().orphan_objects.is_empty()
+    }
+
+    /// Returns whether any in-flight or archived transfer row (or queued
+    /// orphan object) exists; an inactive feature with only active rows needs
+    /// no ledger read.
+    #[must_use]
+    pub(crate) fn has_workspace_archive_transfer_rows(&self) -> bool {
         let memory = self.archive_memory();
-        !memory.rows.is_empty() || !memory.orphan_objects.is_empty()
+        memory
+            .rows
+            .values()
+            .any(|row| row.state != WorkspaceArchiveState::Active)
+            || !memory.orphan_objects.is_empty()
+    }
+
+    /// Returns one fresh nonce for a new archive object (deterministic in
+    /// unit tests so fixtures can predict the persisted key).
+    pub(crate) fn new_workspace_archive_nonce(&self) -> String {
+        #[cfg(test)]
+        {
+            let next = self.archive_nonce.fetch_add(1, Ordering::SeqCst) + 1;
+            format!("{next:012x}")
+        }
+        #[cfg(not(test))]
+        {
+            crate::blobs::new_workspace_archive_nonce()
+        }
     }
 
     /// Returns whether a Workspace transfer must keep the Space warm.

@@ -98,8 +98,10 @@ impl ProjectedStore {
     /// rebuilt from seq0 before this store admits any append.
     pub async fn open(record: Arc<Store>) -> Result<Arc<Self>, StoreError> {
         let metadata = record.projection_metadata().await?;
-        match metadata.trust_and_hydrate() {
-            HydratedProjectionTrust::Fresh => Self::from_state(record, State::default(), Seq::ZERO),
+        let projected = match metadata.trust_and_hydrate() {
+            HydratedProjectionTrust::Fresh => {
+                Self::from_state(record, State::default(), Seq::ZERO)?
+            }
             HydratedProjectionTrust::Trusted(state) => {
                 let state = *state;
                 let wakeup_request =
@@ -107,7 +109,7 @@ impl ProjectedStore {
                 let wakeup_data = record.reader().wakeup_hydration(wakeup_request).await?;
                 let wakeup = WakeupState::from_hot_and_projections(&state, &wakeup_data)
                     .map_err(StoreError::Corrupt)?;
-                Self::from_state_and_wakeup(record, state, metadata.last_seq, wakeup)
+                Self::from_state_and_wakeup(record, state, metadata.last_seq, wakeup)?
             }
             HydratedProjectionTrust::Rebuild(reason) => {
                 tracing::warn!(
@@ -119,9 +121,19 @@ impl ProjectedStore {
                 let (mut state, seq) = record.rebuild_projections().await?;
                 let wakeup = WakeupState::from_state(&state).map_err(StoreError::Corrupt)?;
                 state.evict_cold_history();
-                Self::from_state_and_wakeup(record, state, seq, wakeup)
+                Self::from_state_and_wakeup(record, state, seq, wakeup)?
             }
-        }
+        };
+        // One authoritative refresh at open while archiving is enabled and the
+        // contract gate is open. This recovers an archive deadline written
+        // offline while the target was pre-contract or archiving was disabled,
+        // and replaces a stale projection-only deadline. With the policy off
+        // the store keeps the projection-only wakeup untouched, so the default
+        // deployment performs no extra write and appends keep their first
+        // write behavior; an in-flight row already has its resume deadline
+        // from passivation or rebuild.
+        projected.record().refresh_wakeup().await?;
+        Ok(projected)
     }
 
     /// Adopts an already replayed State and its cursor.

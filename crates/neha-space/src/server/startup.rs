@@ -558,13 +558,17 @@ fn validate_workspace_archive_start(
 }
 
 #[cfg(test)]
-static FAIL_WORKSPACE_ARCHIVE_PRELOAD: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
+static FAIL_WORKSPACE_ARCHIVE_PRELOAD: std::sync::Mutex<Option<std::path::PathBuf>> =
+    std::sync::Mutex::new(None);
 
-/// Makes the next startup archive-ledger preload fail, for the fail-closed test.
+/// Makes the next archive-ledger preload of this home fail, for the fail-closed
+/// test. The home path keeps the injection from leaking into a concurrent test
+/// that opens another Space in the same process.
 #[cfg(test)]
-pub(crate) fn fail_next_workspace_archive_preload_for_test() {
-    FAIL_WORKSPACE_ARCHIVE_PRELOAD.store(true, std::sync::atomic::Ordering::SeqCst);
+pub(crate) fn fail_next_workspace_archive_preload_for_test(home: &Home) {
+    *FAIL_WORKSPACE_ARCHIVE_PRELOAD
+        .lock()
+        .expect("archive preload failure marker") = Some(home.root().to_path_buf());
 }
 
 impl SpaceServer {
@@ -940,10 +944,16 @@ impl SpaceServer {
             // fail startup so the Pod retries instead of serving with an empty
             // (unknown) mirror.
             #[cfg(test)]
-            if FAIL_WORKSPACE_ARCHIVE_PRELOAD.swap(false, std::sync::atomic::Ordering::SeqCst) {
-                return Err(ServerError::Store(
-                    crate::store_error::StoreError::WriterGone,
-                ));
+            {
+                let mut marker = FAIL_WORKSPACE_ARCHIVE_PRELOAD
+                    .lock()
+                    .expect("archive preload failure marker");
+                if marker.as_deref() == Some(home.root()) {
+                    *marker = None;
+                    return Err(ServerError::Store(
+                        crate::store_error::StoreError::WriterGone,
+                    ));
+                }
             }
             let rows = store.computer_workspace_archives().await?;
             runtime.replace_workspace_archive_rows(rows);
@@ -3318,7 +3328,7 @@ mod workspace_archive_start_tests {
             false,
             std::time::Duration::from_secs(3600),
         );
-        fail_next_workspace_archive_preload_for_test();
+        fail_next_workspace_archive_preload_for_test(&home);
         let error = match SpaceServer::open_with_storage_for_test(
             home,
             Storage::Local,

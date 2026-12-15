@@ -1495,14 +1495,17 @@ pub async fn count_target_host(
 /// The migration process reads the same `NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS` and
 /// `NEHA_WORKER_ALWAYS_ON` policy as a running Space; a deployment that
 /// disabled archiving gets no archive deadline, exactly like the online
-/// writers.
+/// writers. A pre-contract target never receives an archive deadline: an N-1
+/// Pod would overwrite it, and the online contract gate makes the first Space
+/// open refresh the ledger (`ProjectedStore::open`).
 async fn migrated_archive_due(
     connection: &mut PgConnection,
     space: Id,
     now: Timestamp,
     policy: WorkspaceArchivePolicy,
+    target_minimum: i64,
 ) -> Result<Option<Timestamp>, MigrationError> {
-    if !policy.is_active() {
+    if target_minimum < SCHEMA_VERSION {
         return Ok(None);
     }
     set_space_scope(connection, space).await?;
@@ -1510,11 +1513,61 @@ async fn migrated_archive_due(
         conn: connection,
         space_id: Some(*space.as_uuid()),
     };
-    Ok(crate::store::archive::earliest_archive_due(&mut exec, policy.idle_days, now).await?)
+    Ok(crate::store::archive::earliest_archive_due(&mut exec, policy, now).await?)
 }
 
 fn migration_archive_policy() -> Result<WorkspaceArchivePolicy, MigrationError> {
     crate::config::workspace_archive_policy_from_env().map_err(|error| invalid(error.to_string()))
+}
+
+async fn source_archive_wakeup_states(source: &SourceSpace) -> Result<Vec<String>, MigrationError> {
+    if !source.columns.contains_key("computer_workspace_archives") {
+        return Ok(Vec::new());
+    }
+    let mut connection = open_sqlite(&source.root.join("db").join(DATABASE_FILE)).await?;
+    let states: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT state FROM computer_workspace_archives \
+         WHERE state IN ('active', 'archiving', 'restoring') ORDER BY state",
+    )
+    .fetch_all(&mut connection)
+    .await?;
+    connection.close().await?;
+    Ok(states)
+}
+
+/// Refuses an expanded pre-contract target when the source ledger has rows
+/// that need a wakeup.
+///
+/// `active`, `archiving`, and `restoring` rows all produce an archive
+/// deadline (or an in-flight resume deadline); an N-1 schema 44 Pod would
+/// overwrite that wakeup and a cold Space would fail to start or finish its
+/// transfer. Only an empty ledger—or one containing just `archived` rows,
+/// which schedule nothing and wait for demand—can migrate into an expanded
+/// target with archiving disabled. Archiving enabled is already refused by
+/// [`verify_archive_target_gate`] regardless of the rows.
+pub async fn verify_archive_source_target_gate(
+    source: &SourceSpace,
+    target_minimum: i64,
+) -> Result<(), MigrationError> {
+    if target_minimum >= SCHEMA_VERSION {
+        return Ok(());
+    }
+    let policy = migration_archive_policy()?;
+    let states = source_archive_wakeup_states(source).await?;
+    if policy.is_active() || !states.is_empty() {
+        let reason = if policy.is_active() {
+            "Workspace archiving is enabled".to_owned()
+        } else {
+            format!(
+                "the source has Workspace archive rows that need a wakeup ({})",
+                states.join(", ")
+            )
+        };
+        return Err(invalid(format!(
+            "the PostgreSQL target is an expanded Space {target_minimum}/{target_minimum} baseline and {reason}; run migrate-schema --contract before migrating"
+        )));
+    }
+    Ok(())
 }
 
 /// Refuses an expanded pre-contract PostgreSQL target while Workspace
@@ -1709,6 +1762,7 @@ pub async fn migrate_space(
 ) -> Result<(), MigrationError> {
     let archive_policy = migration_archive_policy()?;
     verify_archive_target_gate(archive_policy, space_min_reader_version)?;
+    verify_archive_source_target_gate(source, space_min_reader_version).await?;
     let mut source_connection = open_sqlite(&source.root.join("db").join(DATABASE_FILE)).await?;
     for plan in plans {
         validate_source_plan(plan, &source.columns)?;
@@ -1767,6 +1821,7 @@ pub async fn migrate_space(
         &key_plan,
         true,
         archive_policy,
+        space_min_reader_version,
         &mut transaction,
     )
     .await?;
@@ -1792,7 +1847,9 @@ pub async fn verify_space_read_only(
 ) -> Result<(), MigrationError> {
     let (space_version, space_minimum) = read_target_version(connection, "neha_schema").await?;
     let archive_policy = migration_archive_policy()?;
-    verify_archive_target_gate(archive_policy, space_minimum.unwrap_or(space_version))?;
+    let target_minimum = space_minimum.unwrap_or(space_version);
+    verify_archive_target_gate(archive_policy, target_minimum)?;
+    verify_archive_source_target_gate(source, target_minimum).await?;
     for plan in plans {
         validate_source_plan(plan, &source.columns)?;
     }
@@ -1807,9 +1864,16 @@ pub async fn verify_space_read_only(
         prepare_key_file(&home, *key, false)?;
     }
     set_space_scope(connection, source.id).await?;
-    let counts =
-        verify_space_in_transaction(source, plans, &key_plan, false, archive_policy, connection)
-            .await?;
+    let counts = verify_space_in_transaction(
+        source,
+        plans,
+        &key_plan,
+        false,
+        archive_policy,
+        target_minimum,
+        connection,
+    )
+    .await?;
     render_space(report, source, &counts, &key_plan.description)?;
     Ok(())
 }
@@ -1820,6 +1884,7 @@ async fn verify_space_in_transaction(
     key_plan: &KeyPlan,
     write_wakeup: bool,
     archive_policy: WorkspaceArchivePolicy,
+    target_minimum: i64,
     connection: &mut PgConnection,
 ) -> Result<Vec<TableVerification>, MigrationError> {
     let maximum: i64 =
@@ -1880,8 +1945,14 @@ async fn verify_space_in_transaction(
         // The offline migration is one of the authoritative wakeup writers: a
         // migrated Space whose Hosted Computers carry archive rows must keep
         // the archive deadline alongside the replayed Standing/expiry one.
-        let archive_due =
-            migrated_archive_due(connection, source.id, pg_now, archive_policy).await?;
+        let archive_due = migrated_archive_due(
+            connection,
+            source.id,
+            pg_now,
+            archive_policy,
+            target_minimum,
+        )
+        .await?;
         match (base_wakeup, archive_due) {
             (Some(base), Some(archive)) => Some(base.min(archive)),
             (Some(base), None) => Some(base),

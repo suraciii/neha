@@ -1449,6 +1449,27 @@ async fn an_expanded_v44_target_is_refused_while_workspace_archiving_is_enabled(
         .execute(&target.admin)
         .await
         .unwrap();
+    // A source with only an archived row schedules no wakeup; with archiving
+    // disabled it can still migrate into an expanded 44/44 target.
+    let archived_computer = Id::new();
+    let database = seed.root.join("db").join(neha_space::SPACE_DATABASE_FILE);
+    let mut source = open_sqlite(&database).await;
+    sqlx::query(
+        "INSERT INTO computer_workspace_archives \
+         (computer_id, state, last_awake_at, unassigned_since, archive_generation, \
+          object_key, sha256, bytes, updated_at) \
+         VALUES (?, 'archived', ?, NULL, 1, ?, ?, ?, ?)",
+    )
+    .bind(archived_computer.to_string())
+    .bind(1_000_i64)
+    .bind("spaces/s/workspaces/c/gen-1.tar.gz")
+    .bind("digest")
+    .bind(64_i64)
+    .bind(2_000_i64)
+    .execute(&mut source)
+    .await
+    .unwrap();
+    source.close().await.unwrap();
 
     // An expanded pre-contract target must not receive an archive wakeup an
     // N-1 Pod could overwrite; both dry-run and real migration refuse.
@@ -1504,7 +1525,103 @@ async fn an_expanded_v44_target_is_refused_while_workspace_archiving_is_enabled(
         .await
         .unwrap();
     assert!(rows > 0, "the disabled-archiving migration copied events");
+    let archived: (String, Option<String>) = sqlx::query_as(
+        "SELECT state, object_key FROM computer_workspace_archives \
+         WHERE space_id = $1 AND computer_id = $2",
+    )
+    .bind(*seed.space.as_uuid())
+    .bind(archived_computer.to_string())
+    .fetch_one(&target.admin)
+    .await
+    .unwrap();
+    assert_eq!(
+        archived,
+        (
+            "archived".to_owned(),
+            Some("spaces/s/workspaces/c/gen-1.tar.gz".to_owned())
+        )
+    );
+    let wakeups: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM space_next_wakeups WHERE space_id = $1")
+            .bind(*seed.space.as_uuid())
+            .fetch_one(&target.admin)
+            .await
+            .unwrap();
+    assert_eq!(wakeups, 0, "an archived-only source schedules no wakeup");
     target.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_expanded_v44_target_is_refused_for_source_rows_needing_a_wakeup() {
+    for state in ["active", "archiving", "restoring"] {
+        let Some(target) = PgTarget::new().await else {
+            eprintln!("skipping migrate-db: NEHA_TEST_DATABASE_URL is not set");
+            return;
+        };
+        let directory = tempfile::tempdir().unwrap();
+        let seed = seed_space(&directory.path().join("home"), Id::new()).await;
+        let computer = Id::new();
+        let database = seed.root.join("db").join(neha_space::SPACE_DATABASE_FILE);
+        let mut source = open_sqlite(&database).await;
+        sqlx::query(
+            "INSERT INTO computer_workspace_archives \
+             (computer_id, state, last_awake_at, unassigned_since, archive_generation, \
+              object_key, sha256, bytes, updated_at) \
+             VALUES (?, ?, ?, NULL, 1, ?, NULL, NULL, ?)",
+        )
+        .bind(computer.to_string())
+        .bind(state)
+        .bind(1_000_i64)
+        .bind("spaces/s/workspaces/c/gen-1-nonce.tar.gz")
+        .bind(2_000_i64)
+        .execute(&mut source)
+        .await
+        .unwrap();
+        source.close().await.unwrap();
+        initialize_target(&target, &directory.path().join("credential.json"));
+        sqlx::query("UPDATE neha_schema SET version = 44, min_reader_version = 44")
+            .execute(&target.admin)
+            .await
+            .unwrap();
+
+        for dry_run in [true, false] {
+            let refused = migrate(
+                &target,
+                &seed.root,
+                dry_run,
+                false,
+                &[(
+                    "NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS".to_owned(),
+                    "0".to_owned(),
+                )],
+            );
+            assert!(
+                !refused.status.success(),
+                "expanded target accepted source state {state} dry_run={dry_run}"
+            );
+            let stderr = stderr(&refused);
+            assert!(
+                stderr.contains("migrate-schema --contract"),
+                "state {state} dry_run={dry_run}: {stderr}"
+            );
+            assert!(
+                stderr.contains(state),
+                "state {state} dry_run={dry_run} not named: {stderr}"
+            );
+        }
+        for table in ["events", "computer_workspace_archives"] {
+            let count: i64 =
+                sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
+                    .fetch_one(&target.admin)
+                    .await
+                    .unwrap();
+            assert_eq!(
+                count, 0,
+                "state {state}: a refused source gate left rows in {table}"
+            );
+        }
+        target.cleanup().await;
+    }
 }
 
 async fn assert_unsupported_target_matrix_refused(case: &str) {
@@ -2368,6 +2485,93 @@ async fn archive_ledger_joins_the_migrated_next_wakeup() {
         ("active".to_owned(), archive_due - 7 * day, None, 0)
     );
     target.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn in_flight_archive_resume_is_migrated_even_with_archiving_disabled() {
+    for (label, env) in [
+        (
+            "idle-zero",
+            vec![(
+                "NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS".to_owned(),
+                "0".to_owned(),
+            )],
+        ),
+        (
+            "always-on",
+            vec![
+                (
+                    "NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS".to_owned(),
+                    "7".to_owned(),
+                ),
+                ("NEHA_WORKER_ALWAYS_ON".to_owned(), "1".to_owned()),
+            ],
+        ),
+    ] {
+        let Some(target) = PgTarget::new().await else {
+            eprintln!("skipping migrate-db: NEHA_TEST_DATABASE_URL is not set");
+            return;
+        };
+        let directory = tempfile::tempdir().unwrap();
+        let seed = seed_space(&directory.path().join("home"), Id::new()).await;
+        let computer = Id::new();
+        let key = "spaces/s/workspaces/c/gen-1-nonce.tar.gz";
+        let database = seed.root.join("db").join(neha_space::SPACE_DATABASE_FILE);
+        let mut source = open_sqlite(&database).await;
+        sqlx::query(
+            "INSERT INTO computer_workspace_archives \
+             (computer_id, state, last_awake_at, unassigned_since, archive_generation, \
+              object_key, sha256, bytes, updated_at) \
+             VALUES (?, 'archiving', ?, NULL, 1, ?, NULL, NULL, ?)",
+        )
+        .bind(computer.to_string())
+        .bind(Timestamp::now().as_microseconds())
+        .bind(key)
+        .bind(Timestamp::now().as_microseconds())
+        .execute(&mut source)
+        .await
+        .unwrap();
+        source.close().await.unwrap();
+
+        let before_pg: i64 =
+            sqlx::query_scalar("SELECT (EXTRACT(EPOCH FROM now()) * 1000000)::BIGINT")
+                .fetch_one(&target.admin)
+                .await
+                .unwrap();
+        let migrated = migrate(&target, &seed.root, false, false, &env);
+        assert_success(&migrated);
+        let after_pg: i64 =
+            sqlx::query_scalar("SELECT (EXTRACT(EPOCH FROM now()) * 1000000)::BIGINT")
+                .fetch_one(&target.admin)
+                .await
+                .unwrap();
+        let next_due: i64 =
+            sqlx::query_scalar("SELECT next_due_at FROM space_next_wakeups WHERE space_id = $1")
+                .bind(*seed.space.as_uuid())
+                .fetch_one(&target.admin)
+                .await
+                .unwrap();
+        assert!(
+            next_due >= before_pg + 60_000_000 && next_due <= after_pg + 60_000_000,
+            "{label}: in-flight resume deadline {next_due} is not anchored to migration time \
+             [{before_pg}, {after_pg}]"
+        );
+        let copied: (String, Option<String>) = sqlx::query_as(
+            "SELECT state, object_key FROM computer_workspace_archives \
+             WHERE space_id = $1 AND computer_id = $2",
+        )
+        .bind(*seed.space.as_uuid())
+        .bind(computer.to_string())
+        .fetch_one(&target.admin)
+        .await
+        .unwrap();
+        assert_eq!(
+            copied,
+            ("archiving".to_owned(), Some(key.to_owned())),
+            "{label}: the pending object key migrates with the in-flight row"
+        );
+        target.cleanup().await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

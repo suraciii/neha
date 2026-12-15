@@ -47,11 +47,20 @@ pub(super) fn spawn(
             let server = Arc::clone(&server);
             let runtime = Arc::clone(&runtime);
             tokio::spawn(async move {
+                archive::cleanup_deleted_computer_archives(&server, &runtime).await;
                 archive::cleanup_archived_on_startup(&server, &runtime).await;
             });
         }
         let mut last_archive_sync = Instant::now();
         let mut last_orphan_sweep: Option<Instant> = None;
+        let orphan_retry_every = archive::ORPHAN_RETRY_INTERVAL.max(Duration::from_millis(1));
+        let mut orphan_retry = tokio::time::interval_at(
+            tokio::time::Instant::now() + orphan_retry_every,
+            orphan_retry_every,
+        );
+        orphan_retry.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let orphan_retry_flight = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let sweep_flight = Arc::new(std::sync::atomic::AtomicBool::new(false));
         // Subscribe before the loop: a channel connect or disconnect between a
         // pass and the wait must wake the manager without reacting to its own
         // view-only phase/failure broadcasts.
@@ -151,27 +160,66 @@ pub(super) fn spawn(
                     None
                 }
                 _ = reconcile.tick() => {
-                    // The durable ledger is re-read at a bounded low frequency,
-                    // and every pass while it is unknown; ordinary transitions
-                    // update the mirror directly.
-                    if (runtime.archive_ledger_unknown()
-                        || last_archive_sync.elapsed() >= archive::SYNC_INTERVAL)
+                    // The durable ledger is re-read at a bounded low frequency
+                    // only when archiving is enabled, an in-flight/archived row
+                    // exists, or the ledger is already unknown. A default
+                    // deployment with archiving off and rows empty has no
+                    // ledger dependency and never turns a read failure into a
+                    // Worker outage.
+                    let archive_needed = server.store.workspace_archive_policy().is_active()
+                        || runtime.has_workspace_archive_transfer_rows()
+                        || runtime.archive_ledger_unknown();
+                    if archive_needed
+                        && (runtime.archive_ledger_unknown()
+                            || last_archive_sync.elapsed() >= archive::SYNC_INTERVAL)
                         && archive::sync(&server, &runtime).await
                     {
                         last_archive_sync = Instant::now();
                     }
-                    // Unreferenced archive objects are swept once at startup
-                    // and then hourly, never on every tick.
+                    // Unreferenced archive objects are swept at startup and
+                    // then hourly in one bounded background task.
                     let sweep_due = last_orphan_sweep
                         .is_none_or(|last| last.elapsed() >= archive::ORPHAN_SWEEP_INTERVAL);
                     if sweep_due
-                        && (runtime.has_any_workspace_archive_rows()
-                            || server.store.workspace_archive_policy().is_active())
+                        && (server.store.workspace_archive_policy().is_active()
+                            || runtime.has_workspace_archive_transfer_rows())
+                        && !sweep_flight.swap(true, Ordering::SeqCst)
                     {
-                        archive::sweep_orphans(&server, &runtime).await;
                         last_orphan_sweep = Some(Instant::now());
+                        let server = Arc::clone(&server);
+                        let runtime = Arc::clone(&runtime);
+                        let flight = Arc::clone(&sweep_flight);
+                        tokio::spawn(async move {
+                            let _ = tokio::time::timeout(
+                                archive::ORPHAN_TASK_DEADLINE,
+                                archive::sweep_orphans(&server, &runtime),
+                            )
+                            .await;
+                            flight.store(false, Ordering::SeqCst);
+                        });
                     }
                     pass = Some(PassTrigger::Interval);
+                    None
+                }
+                // Retry queued orphan deletes in one bounded background task;
+                // a slow S3 never blocks a Computer tick, and single-flight
+                // keeps at most one retry pass in this Space at once.
+                _ = orphan_retry.tick() => {
+                    if runtime.has_orphan_objects()
+                        && !orphan_retry_flight.swap(true, Ordering::SeqCst)
+                    {
+                        let server = Arc::clone(&server);
+                        let runtime = Arc::clone(&runtime);
+                        let flight = Arc::clone(&orphan_retry_flight);
+                        tokio::spawn(async move {
+                            let _ = tokio::time::timeout(
+                                archive::ORPHAN_TASK_DEADLINE,
+                                archive::retry_orphan_deletes(&server, &runtime),
+                            )
+                            .await;
+                            flight.store(false, Ordering::SeqCst);
+                        });
+                    }
                     None
                 }
                 // A settlement refusal is Hosted Compute's stop signal: no new

@@ -1832,6 +1832,31 @@ pub(crate) async fn computer_execution_policy_set(
 ///   until the worker manager confirms it, and a same-id retry is a transient
 ///   Conflict for exactly as long as that doubt lasts. Only after the manager
 ///   clears the mark without settling the row may a retry take it over.
+#[cfg(test)]
+static FAIL_ARCHIVED_RESET_SETTLE: std::sync::Mutex<Option<Id>> = std::sync::Mutex::new(None);
+
+/// Makes the next archived-reset settle transaction for this Computer fail
+/// before touching the ledger, for the atomic-settle retry test.
+#[cfg(test)]
+pub(crate) fn fail_archived_reset_settle_for_test(computer: Id) {
+    *FAIL_ARCHIVED_RESET_SETTLE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(computer);
+}
+
+#[cfg(test)]
+fn take_archived_reset_settle_failure(computer: Id) -> bool {
+    let mut guard = FAIL_ARCHIVED_RESET_SETTLE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if *guard == Some(computer) {
+        *guard = None;
+        true
+    } else {
+        false
+    }
+}
+
 pub(crate) async fn computer_reset(
     context: &CommandContext<'_>,
     account: &Account,
@@ -2154,27 +2179,25 @@ pub(crate) async fn computer_reset(
                              cleared: {error}"
                         )));
                     }
-                    context
+                    // A crash or store failure after the ledger delete but
+                    // before settling the command would leave the same
+                    // command's retry unable to see the archived row and its
+                    // Supervisor DELETE already done. The Store transaction
+                    // deletes the ledger row and settles the command atomically.
+                    #[cfg(test)]
+                    if take_archived_reset_settle_failure(computer) {
+                        return Err(ApiError::internal("injected archived reset settle failure"));
+                    }
+                    let _ = context
                         .store
-                        .delete_computer_workspace_archive(computer)
+                        .settle_archived_reset(computer, command_id, result.clone())
                         .await
                         .map_err(store_error)?;
                     worker.forget_workspace_archive(computer);
-                    if let Err(error) = context.blobs.delete_workspace_archive(&key).await {
-                        tracing::warn!(
-                            target: "neha::worker",
-                            event = "worker.reset.archive_delete_failed",
-                            computer_id = %computer,
-                            error_message = scrub_error(&error.to_string()).as_str(),
-                            "an archived reset removed the ledger row but not the archive object; it is retried and purged"
-                        );
-                        worker.queue_orphan_object(&key);
-                    }
-                    if let Err(error) =
-                        settle_reset_command(context.store, command_id, result.clone()).await
-                    {
-                        return Err(store_error(error));
-                    }
+                    // The ledger row is gone; the obsolete nonce object is
+                    // queued for the manager's background delete retry and
+                    // sweep so reset never waits on S3.
+                    worker.queue_orphan_object(&key);
                     reset.settle();
                     context.links.notify_change(computer);
                     return Ok(Outcome {
@@ -2265,19 +2288,7 @@ pub(crate) async fn computer_reset(
             };
             worker.forget_workspace_archive(computer);
             if cleared && let Some(key) = row.object_key.as_deref() {
-                match context.blobs.delete_workspace_archive(key).await {
-                    Ok(()) => {}
-                    Err(error) => {
-                        tracing::warn!(
-                            target: "neha::worker",
-                            event = "worker.reset.stale_archive_delete_failed",
-                            computer_id = %computer,
-                            error_message = scrub_error(&error.to_string()).as_str(),
-                            "a stale archived object could not be deleted after a reset"
-                        );
-                        worker.queue_orphan_object(key);
-                    }
-                }
+                worker.queue_orphan_object(key);
             }
         }
         crate::space::workers::archive::record_workspace_awake(
@@ -3488,18 +3499,11 @@ async fn finish_hosted_delete(
     }
     if ledger_cleared
         && let Some(key) = archived.and_then(|row| row.object_key)
-        && let Err(error) = context.blobs.delete_workspace_archive(&key).await
+        && let Some(worker) = context.worker
     {
-        tracing::warn!(
-            target: "neha::worker",
-            event = "worker.archive.delete_failed",
-            computer_id = %computer,
-            error_message = scrub_error(&error.to_string()).as_str(),
-            "a deleted Computer's archive object could not be removed; the Space purge clears it"
-        );
-        if let Some(worker) = context.worker {
-            worker.queue_orphan_object(&key);
-        }
+        // Delete later in the manager's background retry/sweep; the delete
+        // command never waits on S3 after its ledger row is gone.
+        worker.queue_orphan_object(&key);
     }
 }
 
@@ -5367,7 +5371,7 @@ mod tests {
             sse_kms_key_id: None,
         };
         let blobs = crate::blobs::Blobs::open_with_credentials(&storage, "test", "test").unwrap();
-        let key = format!("workspaces/{computer}/gen-1.tar.gz");
+        let key = crate::blobs::workspace_archive_key(computer, 1, "000000000001");
         let object = format!("test/{key}");
         objects
             .objects
@@ -5411,7 +5415,18 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
-        assert!(objects.len(&object).is_none());
+        assert!(
+            objects.len(&object).is_some(),
+            "the obsolete object waits in the background delete queue"
+        );
+        assert!(
+            worker
+                .archive_memory()
+                .orphan_objects
+                .iter()
+                .any(|entry| entry.key == key),
+            "the reset queues the object instead of waiting on S3"
+        );
         assert!(
             space
                 .plane
@@ -5515,7 +5530,18 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
-        assert!(objects.len(&object).is_none());
+        assert!(
+            objects.len(&object).is_some(),
+            "the delete queues the obsolete object for background removal"
+        );
+        assert!(
+            unreachable
+                .archive_memory()
+                .orphan_objects
+                .iter()
+                .any(|entry| entry.key == key),
+            "the delete never waits on S3 after removing the Computer"
+        );
         task.abort();
     }
 
@@ -5554,7 +5580,7 @@ mod tests {
             sse_kms_key_id: None,
         };
         let blobs = crate::blobs::Blobs::open_with_credentials(&storage, "test", "test").unwrap();
-        let key = format!("workspaces/{computer}/gen-1.tar.gz");
+        let key = crate::blobs::workspace_archive_key(computer, 1, "000000000001");
         let object = format!("test/{key}");
         objects
             .objects
@@ -5634,7 +5660,18 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
-        assert!(objects.len(&object).is_none());
+        assert!(
+            objects.len(&object).is_some(),
+            "the object waits for the background delete after the retry succeeds"
+        );
+        assert!(
+            worker
+                .archive_memory()
+                .orphan_objects
+                .iter()
+                .any(|entry| entry.key == key),
+            "the successful reset queues the object without waiting on S3"
+        );
         task.abort();
     }
 
@@ -5674,7 +5711,7 @@ mod tests {
             sse_kms_key_id: None,
         };
         let blobs = crate::blobs::Blobs::open_with_credentials(&storage, "test", "test").unwrap();
-        let key = format!("workspaces/{computer}/gen-1.tar.gz");
+        let key = crate::blobs::workspace_archive_key(computer, 1, "000000000001");
         let object = format!("test/{key}");
         objects
             .objects
@@ -5715,7 +5752,166 @@ mod tests {
                 .is_none()
         );
         assert!(objects.len(&object).is_some(), "the object is an orphan");
+        assert!(
+            worker
+                .archive_memory()
+                .orphan_objects
+                .iter()
+                .any(|entry| entry.key == key)
+        );
         assert_eq!(*calls.lock().unwrap(), vec![format!("delete {computer}")]);
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn an_archived_reset_settles_the_ledger_and_command_atomically_and_retries() {
+        use crate::store::archive::WorkspaceArchiveState;
+        use crate::workers::{WorkerConfig, WorkerRuntime};
+        use axum::http::StatusCode;
+
+        let (space, account) = computer_space().await;
+        let computer = Id::new();
+        space
+            .plane
+            .state
+            .write()
+            .unwrap()
+            .computers
+            .insert(computer, archived_computer_view(computer, account.id));
+        let status = Arc::new(std::sync::Mutex::new(StatusCode::NO_CONTENT));
+        let (supervisor, calls, task) = recording_delete_supervisor(Arc::clone(&status)).await;
+        let worker = WorkerRuntime::new(WorkerConfig::for_test(
+            supervisor,
+            "secret",
+            false,
+            std::time::Duration::from_secs(3600),
+        ))
+        .unwrap();
+        let (endpoint, objects) = crate::test_fake_s3::fake_s3().await;
+        let storage = crate::config::S3Storage {
+            bucket: "neha".to_owned(),
+            region: "us-east-1".to_owned(),
+            prefix: "test".to_owned(),
+            endpoint,
+            profile: None,
+            virtual_host: false,
+            sse_kms_key_id: None,
+        };
+        let blobs = crate::blobs::Blobs::open_with_credentials(&storage, "test", "test").unwrap();
+        let key = crate::blobs::workspace_archive_key(computer, 1, "000000000001");
+        let object = format!("test/{key}");
+        objects
+            .objects
+            .lock()
+            .unwrap()
+            .insert(object.clone(), b"archived-payload".to_vec());
+        let now = neha::time::Timestamp::now().as_microseconds();
+        space
+            .plane
+            .store
+            .upsert_workspace_archive(archived_row(
+                computer,
+                WorkspaceArchiveState::Archived,
+                Some(key.clone()),
+                now,
+            ))
+            .await
+            .unwrap();
+        let mut context = space.context_with_worker(&worker);
+        context.blobs = &blobs;
+        let command = Id::new();
+        fail_archived_reset_settle_for_test(computer);
+        let error = match computer_reset(
+            &context,
+            &account,
+            command,
+            "reset-archived-atomic".to_owned(),
+            computer,
+        )
+        .await
+        {
+            Ok(_) => panic!("an injected settle failure must fail the reset"),
+            Err(error) => error,
+        };
+        assert_eq!(error.code(), ErrorCode::Internal);
+        assert_eq!(
+            space
+                .plane
+                .store
+                .computer_workspace_archive(computer)
+                .await
+                .unwrap()
+                .unwrap()
+                .state,
+            WorkspaceArchiveState::Archived,
+            "a failed atomic settle leaves the ledger row intact"
+        );
+        assert!(
+            space
+                .plane
+                .store
+                .command(command)
+                .await
+                .unwrap()
+                .unwrap()
+                .result
+                .is_none(),
+            "a failed atomic settle leaves the command pending"
+        );
+        assert_eq!(*calls.lock().unwrap(), vec![format!("delete {computer}")]);
+        assert!(objects.len(&object).is_some());
+
+        let outcome = computer_reset(
+            &context,
+            &account,
+            command,
+            "reset-archived-atomic".to_owned(),
+            computer,
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome.result["computer"], json!(computer));
+        assert!(
+            space
+                .plane
+                .store
+                .computer_workspace_archive(computer)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            space
+                .plane
+                .store
+                .command(command)
+                .await
+                .unwrap()
+                .unwrap()
+                .result
+                .is_some()
+        );
+        assert!(
+            worker
+                .archive_memory()
+                .orphan_objects
+                .iter()
+                .any(|entry| entry.key == key)
+        );
+        assert_eq!(
+            *calls.lock().unwrap(),
+            vec![format!("delete {computer}"), format!("delete {computer}")],
+            "the retry repeats only the idempotent Supervisor DELETE and succeeds"
+        );
+        assert!(objects.len(&object).is_some());
+        assert!(
+            calls
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|call| call.starts_with("delete ")),
+            "no create, start, or restore call runs"
+        );
         task.abort();
     }
 
@@ -5753,7 +5949,11 @@ mod tests {
             last_awake_at: now,
             unassigned_since: None,
             archive_generation: 1,
-            object_key: Some("workspaces/x/gen-1.tar.gz".to_owned()),
+            object_key: Some(crate::blobs::workspace_archive_key(
+                Id::new(),
+                1,
+                "000000000001",
+            )),
             sha256: Some("digest".to_owned()),
             bytes: Some(1),
             updated_at: now,

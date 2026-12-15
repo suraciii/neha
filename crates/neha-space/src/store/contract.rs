@@ -6515,10 +6515,11 @@ async fn workspace_archive_ledger_round_trips_and_gates_transitions<F: ContractF
     );
 
     // Archive start is a generation-checked active -> archiving transition.
+    let pending_key = "spaces/s/workspaces/c/gen-1-abc.tar.gz";
     assert_eq!(
         first
             .store
-            .begin_workspace_archive(computer, 5_000)
+            .begin_workspace_archive(computer, 5_000, pending_key)
             .await
             .unwrap(),
         Some(1)
@@ -6526,12 +6527,25 @@ async fn workspace_archive_ledger_round_trips_and_gates_transitions<F: ContractF
     assert_eq!(
         first
             .store
-            .begin_workspace_archive(computer, 5_001)
+            .begin_workspace_archive(computer, 5_001, "spaces/s/workspaces/c/gen-1-late.tar.gz")
             .await
             .unwrap(),
         None,
         "a second archive start cannot reuse the active row"
     );
+    let in_flight = first
+        .store
+        .computer_workspace_archive(computer)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        in_flight.object_key,
+        Some(pending_key.to_owned()),
+        "the pending object key is durable before the transfer starts"
+    );
+    assert_eq!(in_flight.sha256, None);
+    assert_eq!(in_flight.bytes, None);
     let before = Timestamp::now();
     let in_flight_due = first.store.earliest_archive_due_at().await.unwrap();
     let after = Timestamp::now();
@@ -6545,12 +6559,27 @@ async fn workspace_archive_ledger_round_trips_and_gates_transitions<F: ContractF
         "a stale generation cannot complete the archive"
     );
     assert!(
+        !first
+            .store
+            .complete_workspace_archive(
+                computer,
+                1,
+                "spaces/s/workspaces/c/gen-1-other.tar.gz".into(),
+                "abc123".into(),
+                4_096,
+                6_000,
+            )
+            .await
+            .unwrap(),
+        "a different pending object key cannot complete the archive"
+    );
+    assert!(
         first
             .store
             .complete_workspace_archive(
                 computer,
                 1,
-                "spaces/s/workspaces/c/gen-1.tar.gz".into(),
+                pending_key.to_owned(),
                 "abc123".into(),
                 4_096,
                 6_000,
@@ -6572,7 +6601,7 @@ async fn workspace_archive_ledger_round_trips_and_gates_transitions<F: ContractF
             last_awake_at: 1_000,
             unassigned_since: None,
             archive_generation: 1,
-            object_key: Some("spaces/s/workspaces/c/gen-1.tar.gz".to_owned()),
+            object_key: Some(pending_key.to_owned()),
             sha256: Some("abc123".to_owned()),
             bytes: Some(4_096),
             updated_at: 6_000,
@@ -6682,7 +6711,11 @@ async fn workspace_archive_ledger_round_trips_and_gates_transitions<F: ContractF
     assert_eq!(
         first
             .store
-            .begin_workspace_archive(computer, 10_000)
+            .begin_workspace_archive(
+                computer,
+                10_000,
+                "spaces/s/workspaces/c/gen-2-pending.tar.gz"
+            )
             .await
             .unwrap(),
         Some(2)
@@ -6805,6 +6838,274 @@ async fn workspace_archive_ledger_round_trips_and_gates_transitions<F: ContractF
             .state,
         WorkspaceArchiveState::Active,
         "deleting one row never removes another Computer's row"
+    );
+
+    // Deferring an active row advances its idle clock, clears the unassigned
+    // shortcut, and preserves state, generation, and object metadata.
+    let deferred = Id::new();
+    first
+        .store
+        .record_workspace_awake(deferred, 1_000)
+        .await
+        .unwrap();
+    first
+        .store
+        .upsert_workspace_archive(WorkspaceArchiveRow {
+            computer_id: deferred,
+            state: WorkspaceArchiveState::Active,
+            last_awake_at: 1_000,
+            unassigned_since: Some(2_000),
+            archive_generation: 3,
+            object_key: Some("keep-key".to_owned()),
+            sha256: Some("keep-sha".to_owned()),
+            bytes: Some(7),
+            updated_at: 2_000,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        first.store.earliest_archive_due_at().await.unwrap(),
+        Some(Timestamp::from_microseconds(2_000).unwrap()),
+        "an unassigned active row is due immediately"
+    );
+    assert!(
+        first
+            .store
+            .defer_workspace_archive(deferred, 5_000)
+            .await
+            .unwrap()
+    );
+    let deferred_row = first
+        .store
+        .computer_workspace_archive(deferred)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        deferred_row,
+        WorkspaceArchiveRow {
+            computer_id: deferred,
+            state: WorkspaceArchiveState::Active,
+            last_awake_at: 5_000,
+            unassigned_since: None,
+            archive_generation: 3,
+            object_key: Some("keep-key".to_owned()),
+            sha256: Some("keep-sha".to_owned()),
+            bytes: Some(7),
+            updated_at: 5_000,
+        }
+    );
+    assert_eq!(
+        first.store.earliest_archive_due_at().await.unwrap(),
+        Some(Timestamp::from_microseconds(5_000 + 7 * day).unwrap()),
+        "defer moves the next archive attempt to the next idle window"
+    );
+    // Policy off and a missing row are both no-ops.
+    first.store.set_workspace_archive_idle_days(0);
+    assert!(
+        !first
+            .store
+            .defer_workspace_archive(deferred, 6_000)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        first
+            .store
+            .computer_workspace_archive(deferred)
+            .await
+            .unwrap()
+            .unwrap()
+            .last_awake_at,
+        5_000
+    );
+    first.store.set_workspace_archive_idle_days(7);
+    assert!(
+        !first
+            .store
+            .defer_workspace_archive(Id::new(), 6_000)
+            .await
+            .unwrap()
+    );
+
+    // Settling an archived reset removes the ledger row and settles the
+    // command in one transaction; a missing command rolls both back.
+    let reset_computer = Id::new();
+    let reset_command = Id::new();
+    assert!(
+        first
+            .store
+            .claim_command(reset_command, "archive-reset:v1")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    first
+        .store
+        .upsert_workspace_archive(WorkspaceArchiveRow {
+            computer_id: reset_computer,
+            state: WorkspaceArchiveState::Archived,
+            last_awake_at: 1_000,
+            unassigned_since: None,
+            archive_generation: 1,
+            object_key: Some("spaces/s/workspaces/c/gen-1.tar.gz".to_owned()),
+            sha256: Some("abc".to_owned()),
+            bytes: Some(9),
+            updated_at: 2_000,
+        })
+        .await
+        .unwrap();
+    let reset_result = json!({"reset": "done"});
+    assert!(
+        first
+            .store
+            .settle_archived_reset(reset_computer, reset_command, reset_result.clone())
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        first
+            .store
+            .computer_workspace_archive(reset_computer)
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        first
+            .store
+            .command(reset_command)
+            .await
+            .unwrap()
+            .unwrap()
+            .result,
+        Some(reset_result.clone())
+    );
+    // Repeating the call is idempotent and never overwrites the settled result.
+    assert!(
+        !first
+            .store
+            .settle_archived_reset(reset_computer, reset_command, json!({"reset": "again"}))
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        first
+            .store
+            .command(reset_command)
+            .await
+            .unwrap()
+            .unwrap()
+            .result,
+        Some(reset_result)
+    );
+
+    let rollback_computer = Id::new();
+    first
+        .store
+        .upsert_workspace_archive(WorkspaceArchiveRow {
+            computer_id: rollback_computer,
+            state: WorkspaceArchiveState::Archived,
+            last_awake_at: 1_000,
+            unassigned_since: None,
+            archive_generation: 1,
+            object_key: Some("spaces/s/workspaces/c/gen-2.tar.gz".to_owned()),
+            sha256: Some("def".to_owned()),
+            bytes: Some(11),
+            updated_at: 2_000,
+        })
+        .await
+        .unwrap();
+    let missing_command = Id::new();
+    assert!(matches!(
+        first
+            .store
+            .settle_archived_reset(rollback_computer, missing_command, json!({"reset": "missing"}))
+            .await,
+        Err(StoreError::UnclaimedCommand(id)) if id == missing_command
+    ));
+    assert!(
+        first
+            .store
+            .computer_workspace_archive(rollback_computer)
+            .await
+            .unwrap()
+            .is_some(),
+        "a failed command settle rolls the ledger delete back"
+    );
+    // Clean up through the same atomic path.
+    let cleanup_command = Id::new();
+    assert!(
+        first
+            .store
+            .claim_command(cleanup_command, "archive-reset:v2")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        first
+            .store
+            .settle_archived_reset(rollback_computer, cleanup_command, json!({"reset": "ok"}))
+            .await
+            .unwrap()
+    );
+    // An already-settled command does not block ledger removal.
+    let settled_command = Id::new();
+    assert!(
+        first
+            .store
+            .claim_command(settled_command, "archive-reset:v3")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    first
+        .store
+        .settle_command(settled_command, json!({"first": true}))
+        .await
+        .unwrap();
+    let settled_computer = Id::new();
+    first
+        .store
+        .upsert_workspace_archive(WorkspaceArchiveRow {
+            computer_id: settled_computer,
+            state: WorkspaceArchiveState::Archived,
+            last_awake_at: 1_000,
+            unassigned_since: None,
+            archive_generation: 1,
+            object_key: Some("spaces/s/workspaces/c/gen-3.tar.gz".to_owned()),
+            sha256: Some("ghi".to_owned()),
+            bytes: Some(13),
+            updated_at: 2_000,
+        })
+        .await
+        .unwrap();
+    assert!(
+        first
+            .store
+            .settle_archived_reset(settled_computer, settled_command, json!({"second": true}))
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        first
+            .store
+            .computer_workspace_archive(settled_computer)
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        first
+            .store
+            .command(settled_command)
+            .await
+            .unwrap()
+            .unwrap()
+            .result,
+        Some(json!({"first": true})),
+        "settling through the archived-reset path never overwrites a result"
     );
 }
 

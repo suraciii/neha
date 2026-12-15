@@ -1170,7 +1170,14 @@ pub(crate) trait RecordBackend: ReadBackend + Send + Sync {
         &self,
         computer: Id,
         now: i64,
+        object_key: String,
     ) -> BoxFuture<'_, Result<Option<i64>, StoreError>>;
+    /// Defers one active Workspace's archive clock to `now`.
+    fn defer_workspace_archive(
+        &self,
+        computer: Id,
+        now: i64,
+    ) -> BoxFuture<'_, Result<bool, StoreError>>;
     /// Records a verified archive object and moves `archiving -> archived`.
     fn complete_workspace_archive(
         &self,
@@ -1211,7 +1218,21 @@ pub(crate) trait RecordBackend: ReadBackend + Send + Sync {
         &self,
         computer: Id,
     ) -> BoxFuture<'_, Result<bool, StoreError>>;
-    /// Returns the earliest archive deadline across this Space's active rows.
+    /// Atomically removes one Computer's archive row, settles one command,
+    /// and refreshes the wakeup index.
+    fn settle_archived_reset(
+        &self,
+        computer: Id,
+        command: Id,
+        result: serde_json::Value,
+    ) -> BoxFuture<'_, Result<bool, StoreError>>;
+    /// Returns the earliest archive deadline across this Space's active and
+    /// in-flight archive rows.
+    ///
+    /// Active rows contribute only while the policy is enabled; `archiving`
+    /// and `restoring` rows always return a resume deadline about 60 seconds
+    /// from now, even when archiving is disabled or always-on blocks new
+    /// archives, so an in-flight transfer is never abandoned.
     fn earliest_archive_due_at(
         &self,
     ) -> BoxFuture<'_, Result<Option<neha::time::Timestamp>, StoreError>>;
@@ -1401,6 +1422,13 @@ pub(crate) trait RecordBackend: ReadBackend + Send + Sync {
     fn set_wakeup_context(&self, _context: Option<WakeupContext>) {}
     /// Recomputes `space_next_wakeups` from the live projection base and the
     /// archive ledger through the one authoritative wakeup calculation.
+    ///
+    /// Both the archive gate and the archive policy must be enabled; active
+    /// and in-flight rows then merge through the same authoritative
+    /// calculation. `ProjectedStore::open` calls this once to recover a
+    /// deadline written offline while the target was pre-contract or archiving
+    /// was disabled. With the policy off it is a no-op, keeping the default
+    /// deployment free of extra startup writes.
     fn refresh_wakeup(&self) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async { Ok(()) })
     }
@@ -2768,13 +2796,45 @@ impl Store {
 
     /// Atomically starts archiving one active Workspace and returns the new
     /// archive generation, or `None` when no active row exists.
+    ///
+    /// `object_key` is the nonce-bearing object the transfer will upload. It
+    /// is persisted on the `active -> archiving` CAS before any Job starts, so
+    /// a crash leaves the exact pending object addressable. An empty key is
+    /// refused before any write.
     #[allow(dead_code)]
     pub(crate) async fn begin_workspace_archive(
         &self,
         computer: Id,
         now: i64,
+        object_key: &str,
     ) -> Result<Option<i64>, StoreError> {
-        self.backend.begin_workspace_archive(computer, now).await
+        if object_key.is_empty() {
+            return Err(StoreError::Corrupt(
+                "a Workspace archive object key must not be empty".to_owned(),
+            ));
+        }
+        self.backend
+            .begin_workspace_archive(computer, now, object_key.to_owned())
+            .await
+    }
+
+    /// Moves one active Workspace's archive deadline to the next idle window.
+    ///
+    /// Only `active` rows are updated (`last_awake_at = now`,
+    /// `unassigned_since = NULL`, `updated_at = now`); state, generation, and
+    /// object metadata are preserved. A missing row or a policy-off deployment
+    /// is a no-op returning `false`. The PostgreSQL backend refreshes
+    /// `space_next_wakeups` in the same fenced transaction.
+    #[allow(dead_code)]
+    pub(crate) async fn defer_workspace_archive(
+        &self,
+        computer: Id,
+        now: i64,
+    ) -> Result<bool, StoreError> {
+        if !self.backend.workspace_archive_policy().is_active() {
+            return Ok(false);
+        }
+        self.backend.defer_workspace_archive(computer, now).await
     }
 
     /// Records a verified archive object and moves `archiving -> archived`.
@@ -2846,6 +2906,27 @@ impl Store {
             .delete_computer_workspace_archive(computer)
             .await?;
         Ok(())
+    }
+
+    /// Removes an archived Computer's ledger row and settles the reset command
+    /// in one transaction.
+    ///
+    /// The PostgreSQL backend also refreshes `space_next_wakeups` in that
+    /// transaction (when the archive gate is open). A missing command follows
+    /// the ordinary `settle_command` semantics (`UnclaimedCommand`), rolling
+    /// the whole transaction back so the ledger row remains for a retry. An
+    /// already-settled command is idempotent. Returns whether the ledger row
+    /// was removed.
+    #[allow(dead_code)]
+    pub(crate) async fn settle_archived_reset(
+        &self,
+        computer: Id,
+        command: Id,
+        result: serde_json::Value,
+    ) -> Result<bool, StoreError> {
+        self.backend
+            .settle_archived_reset(computer, command, result)
+            .await
     }
 
     /// Returns the earliest archive deadline across this Space's active rows.

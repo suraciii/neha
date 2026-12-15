@@ -45,8 +45,9 @@ pub(crate) const MAX_PLUGIN_ARCHIVE_BYTES: u64 = 64 * 1024 * 1024;
 pub(crate) const WORKSPACE_ARCHIVE_PRESIGN_TTL: Duration = Duration::from_secs(45 * 60);
 
 /// A single-object presigned request: the URL and the signed headers the
-/// transfer Job must replay.
-#[derive(Clone, Debug, Eq, PartialEq)]
+/// transfer Job must replay. `Debug` is deliberately omitted so a presigned
+/// URL or signed header can never be logged by accident.
+#[derive(Clone, Eq, PartialEq)]
 pub(crate) struct PresignedTransfer {
     /// The complete presigned URL.
     pub(crate) uri: String,
@@ -54,27 +55,49 @@ pub(crate) struct PresignedTransfer {
     pub(crate) headers: BTreeMap<String, String>,
 }
 
+/// Returns one fresh incarnation nonce for a new Workspace archive object.
+///
+/// A reset or restore clears the ledger generation, so a reused
+/// `gen-<generation>` key would let a delayed orphan delete hit a newer
+/// archive. The nonce is 12 lowercase hex characters from a fresh random Id.
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) fn new_workspace_archive_nonce() -> String {
+    Id::new()
+        .to_string()
+        .chars()
+        .filter(|ch| ch.is_ascii_hexdigit())
+        .take(12)
+        .collect::<String>()
+        .to_ascii_lowercase()
+}
+
 /// Returns the object key of one Workspace archive under the Space's store
 /// root, relative to the Space's S3 prefix.
 ///
-/// The full bucket object lives at
-/// `<prefix>/spaces/<space-id>/workspaces/<computer-id>/gen-<generation>.tar.gz`.
-pub(crate) fn workspace_archive_key(computer: Id, generation: u64) -> String {
-    format!("workspaces/{computer}/gen-{generation}.tar.gz")
+/// The key is `workspaces/<computer-id>/gen-<generation>-<nonce>.tar.gz`; the
+/// nonce comes from [`new_workspace_archive_nonce`] and is persisted in the
+/// ledger when the archive starts, so a crash keeps using the same key and a
+/// delayed orphan delete can never match a later archive generation.
+pub(crate) fn workspace_archive_key(computer: Id, generation: u64, nonce: &str) -> String {
+    format!("workspaces/{computer}/gen-{generation}-{nonce}.tar.gz")
 }
 
 /// Parses one canonical Workspace archive key and returns its generation.
 ///
-/// Only `workspaces/<uuid>/gen-<decimal>.tar.gz` is an archive object; any
-/// other path under the prefix is foreign and never swept.
+/// Only `workspaces/<uuid>/gen-<decimal>-<8..16 hex nonce>.tar.gz` is an
+/// archive object; legacy nonce-less keys and any other path under the prefix
+/// are foreign and never swept.
 pub(crate) fn worker_archive_key_generation(key: &str) -> Option<u64> {
     let rest = key.strip_prefix("workspaces/")?;
     let (computer, file) = rest.split_once('/')?;
     computer.parse::<Id>().ok()?;
-    let generation = file.strip_prefix("gen-")?.strip_suffix(".tar.gz")?;
+    let tail = file.strip_prefix("gen-")?.strip_suffix(".tar.gz")?;
+    let (generation, nonce) = tail.split_once('-')?;
     if generation.is_empty()
         || !generation.bytes().all(|byte| byte.is_ascii_digit())
         || generation.starts_with('0') && generation.len() > 1
+        || !(8..=16).contains(&nonce.len())
+        || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit())
     {
         return None;
     }
@@ -1023,7 +1046,7 @@ mod tests {
             let blobs = Blobs::open(home, &Storage::S3(base.for_space(space_id))).unwrap();
             blobs.put_slice(b"abc").await.unwrap();
             blobs.put_plugin_archive(ABC, b"archive").await.unwrap();
-            let key = format!("workspaces/{ABC}/gen-1.tar.gz");
+            let key = format!("workspaces/{ABC}/gen-1-000000000001.tar.gz");
             blobs
                 .operator
                 .write(&key, b"workspace".to_vec())
@@ -1033,7 +1056,7 @@ mod tests {
                 (format!("spaces/{space_id}/{}/{}", &ABC[..2], ABC), 3),
                 (format!("spaces/{space_id}/plugins/{ABC}.tar.gz"), 7),
                 (
-                    format!("spaces/{space_id}/workspaces/{ABC}/gen-1.tar.gz"),
+                    format!("spaces/{space_id}/workspaces/{ABC}/gen-1-000000000001.tar.gz"),
                     9,
                 ),
             ]
@@ -1071,7 +1094,7 @@ mod tests {
             let remaining = vec![
                 (format!("{}/{}", &ABC[..2], ABC), 3),
                 (format!("plugins/{ABC}.tar.gz"), 7),
-                (format!("workspaces/{ABC}/gen-1.tar.gz"), 9),
+                (format!("workspaces/{ABC}/gen-1-000000000001.tar.gz"), 9),
             ];
 
             super::purge_s3_space(&empty_base, first).await.unwrap();
@@ -1516,15 +1539,19 @@ mod tests {
                 sse_kms_key_id: Some("alias/neha".to_owned()),
             };
             let blobs = Blobs::open_with_credentials(&storage, "test", "test").unwrap();
-            let key = super::workspace_archive_key(Id::new(), 3);
+            let key = super::workspace_archive_key(Id::new(), 3, "00000000000a");
             assert!(key.starts_with("workspaces/"));
-            assert!(key.ends_with("/gen-3.tar.gz"));
+            assert!(key.ends_with("/gen-3-00000000000a.tar.gz"));
 
             let write = blobs
                 .presign_workspace_archive_write(&key, super::WORKSPACE_ARCHIVE_PRESIGN_TTL)
                 .await
                 .unwrap();
-            assert!(write.uri.contains("gen-3.tar.gz"), "{}", write.uri);
+            assert!(
+                write.uri.contains("gen-3-00000000000a.tar.gz"),
+                "{}",
+                write.uri
+            );
             assert!(write.uri.contains("X-Amz-Expires=2700"), "{}", write.uri);
             assert!(write.uri.contains("X-Amz-Signature="), "{}", write.uri);
             assert_eq!(
@@ -1577,13 +1604,16 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (_home, blobs) = local_blobs(&dir);
         let error = test_s3::block_on(async {
-            blobs
+            match blobs
                 .presign_workspace_archive_write(
-                    "workspaces/x/gen-1.tar.gz",
+                    "workspaces/x/gen-1-000000000001.tar.gz",
                     super::WORKSPACE_ARCHIVE_PRESIGN_TTL,
                 )
                 .await
-                .unwrap_err()
+            {
+                Ok(_) => panic!("a local store cannot presign"),
+                Err(error) => error,
+            }
         });
         assert!(matches!(error, BlobsError::PresignUnsupported));
         assert!(!error.is_unavailable());
@@ -1597,7 +1627,7 @@ mod tests {
             let directory = tempfile::tempdir().unwrap();
             let home = Home::open(directory.path()).unwrap();
             let blobs = Blobs::open(&home, &Storage::S3(storage)).unwrap();
-            let key = super::workspace_archive_key(Id::new(), 1);
+            let key = super::workspace_archive_key(Id::new(), 1, "000000000001");
             let payload = b"s3-archive-payload".to_vec();
             let write = blobs
                 .presign_workspace_archive_write(&key, super::WORKSPACE_ARCHIVE_PRESIGN_TTL)

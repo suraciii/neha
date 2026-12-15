@@ -426,8 +426,11 @@ matching the Space's five-minute `RESTORE_TIMEOUT`, so the Job is terminal when
 the Space gives up and cleans it up. Archive Jobs run the Supervisor's current
 `NEHA_WORKER_IMAGE` (never the stale image recorded on an old PVC, so a
 pre-upgrade silent Worker can still be archived); restore Jobs use the image
-the Space sends in the `/restore` request. Terminal Jobs are removed by the
-Space or the Supervisor reconcile pass, and their Secrets are deleted with them.
+the Space sends in the `/restore` request. PVCs that take part in a transfer carry `neha.transfer=1`, so the Supervisor's
+reconcile pass lists only transfer-indexed PVCs instead of every Worker PVC;
+the label is removed when the terminal transfer is reclaimed. Terminal Jobs
+are removed by the Space or the Supervisor reconcile pass, and their Secrets
+are deleted with them.
 
 The `neha-workers` egress policies select regular Workers and transfer Jobs
 separately:
@@ -460,7 +463,10 @@ structural selectors and exclusions.
 The S3 credentials in `neha-storage` need read, write, list, and delete access
 under the Space prefix (`s3:GetObject`, `s3:PutObject`, `s3:ListBucket`, and
 `s3:DeleteObject`, or the service's equivalent), plus the KMS permissions when
-`sse_kms_key_id` is set. The presigned upload request carries the signed
+`sse_kms_key_id` is set: the signing identity needs `kms:GenerateDataKey`
+(plus whatever the key policy requires to encrypt, commonly `kms:Encrypt`) for
+uploads and `kms:Decrypt` for downloads and HEAD checks. The presigned upload
+request carries the signed
 `x-amz-server-side-encryption*` headers as a File write does, so a bucket that
 requires SSE-KMS works without a separate transfer credential; the presigned
 download request needs no SSE-KMS header.
@@ -479,11 +485,16 @@ managed background process, active demand, a reset, or
 the activity and unassignment writers record no archive row; once archiving is
 enabled, the first wake or Bot activity creates one.
 
-The Space records `archiving`, increments the archive generation, signs the
-45-minute upload request, and asks the Supervisor for an archive Job. When the
-Job completes, the Space checks the returned SHA-256 and size, confirms the
-object with an S3 `HEAD`, records `archived` with the object key, and only then
-asks the Supervisor to delete the Worker and release the PVC.
+The Space records `archiving`, increments the archive generation, persists the
+new generation's pending object key (a nonce key) in the ledger, signs the
+45-minute upload request, and asks the Supervisor for an archive Job. Recording
+the pending key before the Job starts leaves the exact key a crashed attempt
+was writing to, so the orphan sweep treats it as referenced. When the Job
+completes, the Space checks the returned SHA-256 and size, confirms the object
+with an S3 `HEAD`, records `archived` with that same key, digest, and size, and
+only then asks the Supervisor to delete the Worker and release the PVC.
+Completion requires the recorded generation and pending key to match, so a late
+completion for an older attempt or a different key is a no-op.
 
 Any failure before that `archived` record keeps the PVC. A failed upload, a
 failed S3 `HEAD`, a Job deadline over 30 minutes, a Space archive attempt over
@@ -491,17 +502,40 @@ failed S3 `HEAD`, a Job deadline over 30 minutes, a Space archive attempt over
 bound cleans up the Job and Secret, deletes the failed generation's object
 best effort, and returns the Computer to `active`. A failure also resets the
 persisted archive clock to the failure time and clears the unassigned
-shortcut, so a passivated or restarted Space retries after
-`NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS`; while the Space stays awake, an in-memory
-backoff retries after one hour, doubling up to 24 hours.
+shortcut, so the next attempt runs after the full idle window
+(`NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS`); a pre-flight failure on an `active` row
+records the same durable deferral, so neither a passivated Space nor a
+restarted one retries immediately. An explicit Wake, start, or Bot assignment
+refreshes the clock and lifts the deferral. The rollback clears the row's
+pending object key, digest, and size; the failed generation's persisted key is
+queued for deletion only after the ledger confirms the rollback, so a row that
+reached `archived` is never left without bytes and the orphan sweep decides
+from authoritative references otherwise. A durable deferral moves only an
+`active` row's `last_awake_at` and clears `unassigned_since`; it leaves the
+state, generation, and object metadata unchanged.
+
+An archive object key is `workspaces/<computer-id>/gen-<generation>-<nonce>.tar.gz`:
+the nonce makes each attempt unique even after a reset deletes the ledger row
+and the generation restarts at one. Sparse files are refused with
+`archive_sparse_unsupported` rather than silently densified, hard-link identity
+is not preserved (hard-linked files are stored as regular files and hard-link
+entries are refused on unpack), and an archive over 4,800,000,000 compressed
+bytes fails with `archive_too_large`; every one of these failures keeps the
+PVC. Sparse-file Workspaces cannot be archived until the sparse file is removed.
 `DELETE /v1/workers/{id}` answers `409` while a transfer Job for that Computer
 is active, so a concurrent delete cannot remove the source volume mid-transfer.
 
 While a row is `archiving` or `restoring`, the Space adds a 60-second resume
 deadline to `space_next_wakeups`, so a passivated or crashed Space wakes to
-observe the Job's terminal state. Each wake recomputes the deadline from the
-wake time, so repeated wakes do not form a hot loop. An `archived` row adds no
-wakeup and waits for a real wake or operation.
+observe the Job's terminal state. That resume deadline is independent of the
+archive switch: even when `NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS=0` or
+`NEHA_WORKER_ALWAYS_ON=1`, an in-flight transfer keeps its `now + 60s` wakeup
+and is never abandoned; an `active` row produces no deadline while archiving is
+off. Each wake recomputes the deadline from the wake time, so repeated wakes do
+not form a hot loop. An `archived` row adds no wakeup and waits for a real wake
+or operation. When the store opens, the Space refreshes the ledger deadline
+with the current policy, restoring a deadline that a pre-contract migration or
+a disabled period left unwritten (in-flight rows only when archiving is off).
 
 Waking an archived Computer creates a fresh PVC with
 `volumeBindingMode: WaitForFirstConsumer`, so it can bind in any healthy
@@ -541,12 +575,16 @@ deletes the partial PVC and starts the next restore generation. An `archived`
 Computer with a residual old PVC deletes that PVC first and restores from the
 verified S3 object; it never trusts a half-deleted volume.
 
-Resetting or deleting an `archived` Computer creates no PVC. It clears the
-ledger row first and deletes the S3 object best effort; a failed object delete
-is queued for retry and removed by the orphan sweep or Space Purge. A reset
-first clears any residual PVC and fails closed while the Supervisor cannot
-confirm it gone. A Space Purge deletes `<prefix>/spaces/<space-id>/`, which
-includes every Workspace archive under `workspaces/<computer-id>/`.
+Resetting or deleting an `archived` Computer creates no PVC. An archived reset
+deletes the ledger row, settles its reset command, and refreshes the wakeup in
+one transaction, so a crash cannot leave a deleted ledger row with an unsettled
+command; a missing command rolls the transaction back and keeps the ledger row,
+and an already-settled command is idempotent. Deletion clears the ledger row
+and deletes the S3 object best effort; a failed object delete is queued for
+retry and removed by the orphan sweep or Space Purge. A reset first clears any
+residual PVC and fails closed while the Supervisor cannot confirm it gone. A
+Space Purge deletes `<prefix>/spaces/<space-id>/`, which includes every
+Workspace archive under `workspaces/<computer-id>/`.
 
 ### Schema 44 to 45 rollout
 
@@ -571,14 +609,19 @@ the pre-expand backup.
 PostgreSQL target must be a schema 45/45 baseline or an expanded schema 44/44
 baseline with the schema 45 objects present. The migration copies
 `computer_workspace_archives` with the other rows and verifies its sorted
-SHA-256 checksum. While Workspace archiving is enabled
+SHA-256 checksum. It refuses an expanded schema 44/44 target and asks for
+`migrate-schema --contract` first when Workspace archiving is enabled
 (`NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS` greater than 0 and
-`NEHA_WORKER_ALWAYS_ON` not set to 1), `neha migrate-db` refuses an expanded
-schema 44/44 target and asks for `migrate-schema --contract` first, because an
-N-1 schema 44 Pod would overwrite the migrated archive deadline. With archiving
-disabled, an expanded 44/44 target remains accepted. The migration rebuilds
-`space_next_wakeups` from Automations, queued Automation Runs, pending
-expiries, and the archive ledger when archiving is enabled.
+`NEHA_WORKER_ALWAYS_ON` not set to 1) or when the source ledger contains an
+`active`, `archiving`, or `restoring` row, because an N-1 schema 44 Pod would
+overwrite the archive deadline. Only when archiving is disabled and the source
+ledger is empty or contains only `archived` rows is the expanded 44/44 target
+accepted; `archived` rows schedule no wakeup and wait for demand. The 45/45
+target writes active archive deadlines only while archiving is enabled and
+keeps in-flight `archiving`/`restoring` resume deadlines even when it is off.
+The migration rebuilds `space_next_wakeups` from Automations, queued Automation
+Runs, pending expiries, and the archive ledger; the first Space open refreshes
+that deadline from the ledger.
 
 ## Cold-start add-ons (optional)
 
@@ -1306,7 +1349,7 @@ checksum leaves a partial PVC; the Space deletes it and starts the next restore
 generation on a later wake, pausing five minutes after three consecutive failed
 attempts; an older Supervisor's `404` pauses attempts for one hour. A failed
 archive leaves the original PVC intact and resets the persisted archive clock,
-so a passivated or restarted Space retries after the idle window. Every
+so the next attempt waits the idle window. Every
 presigned upload or download URL is valid for 45 minutes; a failed or retried
 transfer signs a fresh request on its next attempt.
 Check the `neha-archive-*` and `neha-restore-*` Jobs, their one-shot Secrets,
@@ -1349,10 +1392,16 @@ or an expanded Space 44/min44 baseline that already has the schema 37, schema
 13/min13 baseline, or an expanded Host 12/min12 baseline that already has the
 Host schema 12, 13, and 14 objects, is also accepted. Other version matrices are
 refused before any row moves. The per-Space `meta.min_reader_version` follows
-the target Space matrix. While Workspace archiving is enabled, the expanded
-44/44 target is refused until `migrate-schema --contract` advances it to 45/45;
-with archiving disabled (`NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS=0` or
-`NEHA_WORKER_ALWAYS_ON=1`) it remains accepted.
+the target Space matrix. An expanded 44/44 target is refused until
+`migrate-schema --contract` advances it to 45/45 when Workspace archiving is
+enabled or when the source archive ledger contains an `active`, `archiving`, or
+`restoring` row, even with archiving disabled. Only when archiving is disabled
+(`NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS=0` or `NEHA_WORKER_ALWAYS_ON=1`) and the
+source ledger is empty or holds only `archived` rows is the expanded 44/44
+target accepted. A schema 45/45 target writes active archive deadlines only
+while archiving is enabled and keeps in-flight `archiving`/`restoring` resume
+deadlines even when it is off; the first Space open refreshes the deadline from
+the ledger.
 
 A source Host with a confirmed Authenticator requires a fresh Host 14/14
 target. Dry-run, migration, and resume refuse expanded Host 12/12 or 13/13
