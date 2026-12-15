@@ -290,15 +290,25 @@ async fn postgres_login_rechecks_the_password_under_the_account_lock() {
     };
     let (pool, _schema) = test_pool(&url).await.unwrap();
     let store = HostStore::open_postgres((*pool).clone()).await.unwrap();
+    // Open the store without the short lock timeout: initialization runs
+    // schema probes and control-pool setup that must not race concurrent
+    // PostgreSQL tests. Only the login attempt below gets the tight timeout.
     let options = url.parse::<PgConnectOptions>().unwrap().options([
         ("search_path", format!("{_schema},public")),
         ("lock_timeout", "100ms".to_owned()),
         ("statement_timeout", "2s".to_owned()),
     ]);
+    let plain_options = url
+        .parse::<PgConnectOptions>()
+        .unwrap()
+        .options([("search_path", format!("{_schema},public"))]);
+    let init_pool = build_pool(&url, Some(plain_options)).await.unwrap();
+    let mut blocked_store = HostStore::open_postgres(init_pool.clone()).await.unwrap();
     let blocked_pool = build_pool(&url, Some(options)).await.unwrap();
-    let blocked_store = HostStore::open_postgres(blocked_pool.clone())
-        .await
-        .unwrap();
+    match &mut blocked_store.pool {
+        crate::store::StorePool::Postgres { pool, .. } => *pool = blocked_pool.clone(),
+        _ => unreachable!("the PostgreSQL login test requires PostgreSQL"),
+    }
     let account = store
         .create_account("race@example.com", "Race", "old-hash", false, 1)
         .await
@@ -332,6 +342,7 @@ async fn postgres_login_rechecks_the_password_under_the_account_lock() {
     assert!(matches!(result, Err(crate::HostError::AccountDisabled)));
     assert!(store.authenticate(&[12; 32]).await.unwrap().is_none());
     blocked_pool.close().await;
+    init_pool.close().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
