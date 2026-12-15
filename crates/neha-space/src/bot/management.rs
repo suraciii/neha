@@ -3,11 +3,17 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use neha::id::Id;
-use neha::record::{GroupMemberRef, GroupPrincipal, McpScope, RunStatus, SkillLibrary, TaskState};
-use neha::surface::{BotCreate, BotUpdate, GroupCreate, GroupUpdate};
+use neha::record::{
+    ApprovalReason, ComputerSharing, GroupMemberRef, GroupPrincipal, McpScope, RunStatus,
+    SkillLibrary, TaskState,
+};
+use neha::surface::{
+    BotCreate, BotUpdate, ComputerSshCreate, ComputerSshProbe, GroupCreate, GroupUpdate,
+};
 use neha_loop::tools::{
-    BoardCanvasMode, BoardCanvasWriteArguments, CreateBoardArguments, ReadBoardArguments,
-    ReadContextArguments, SpaceManagementCall, UpdateBoardArguments, is_space_management_read,
+    AddComputerArguments, AddSshComputerArguments, BoardCanvasMode, BoardCanvasWriteArguments,
+    CreateBoardArguments, ReadBoardArguments, ReadContextArguments, SPACE_ADD_SSH_COMPUTER,
+    SpaceManagementCall, UpdateBoardArguments, is_space_management_read,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -45,6 +51,16 @@ async fn serve(
 ) -> Result<Value, ApiError> {
     if is_space_management_read(call.name()) {
         return read(plane, log, action, call).await;
+    }
+    // The SSH Computer tool probes its host (without and with the credential)
+    // and resolves egress before it takes a global lock. Its final authority,
+    // approval, Vault, and append checks run under the locks in
+    // `serve_add_ssh_computer`.
+    if matches!(&call, SpaceManagementCall::AddSshComputer(_)) {
+        let SpaceManagementCall::AddSshComputer(arguments) = call else {
+            unreachable!("the SSH Computer arm was matched above");
+        };
+        return serve_add_ssh_computer(plane, log, action, arguments).await;
     }
     let _management = plane.locks.management().await;
     check_authority(log)?;
@@ -230,6 +246,60 @@ async fn serve(
                 run_composed(&context, &account, action, &fingerprint, &call_for_steps).await;
             let result = record_composed(plane, log, command, &fingerprint, result).await;
             (result, queued)
+        }
+        SpaceManagementCall::AddComputer(_) => {
+            let (result, queued) = run_add_computer(
+                &context,
+                &account,
+                log.bot,
+                action,
+                &fingerprint,
+                &call_for_steps,
+            )
+            .await;
+            let result = record_composed(plane, log, command, &fingerprint, result).await;
+            (result, queued)
+        }
+        SpaceManagementCall::AddSshComputer(_) => {
+            return Err(ApiError::internal(
+                "an SSH Computer call bypassed its pre-lock probe",
+            ));
+        }
+        SpaceManagementCall::GrantComputer(arguments) => {
+            let outcome = crate::commands::computers::computer_grant_add(
+                &context,
+                &account,
+                command,
+                fingerprint,
+                arguments.computer,
+                arguments.bot,
+            )
+            .await?;
+            (Ok(outcome.result), outcome.queued)
+        }
+        SpaceManagementCall::UngrantComputer(arguments) => {
+            let outcome = crate::commands::computers::computer_grant_remove(
+                &context,
+                &account,
+                command,
+                fingerprint,
+                arguments.computer,
+                arguments.bot,
+            )
+            .await?;
+            (Ok(outcome.result), outcome.queued)
+        }
+        SpaceManagementCall::MoveBot(arguments) => {
+            let outcome = crate::bot::commands::bots::bot_move(
+                &context,
+                &account,
+                command,
+                fingerprint,
+                arguments.bot,
+                arguments.computer,
+            )
+            .await?;
+            (Ok(outcome.result), outcome.queued)
         }
         SpaceManagementCall::DeleteBoard { board } => {
             // A management tool only names a Board the acting User can read;
@@ -857,6 +927,500 @@ async fn record_composed(
     Ok(result)
 }
 
+/// Runs the idempotent add-then-rename chain of `space_add_computer`.
+///
+/// The pairing claim commits under its own step command; the rename is a
+/// second step whose command is deterministic, so a replay after a restart
+/// answers the add from the record and only runs a rename that never landed.
+async fn run_add_computer(
+    context: &crate::commands::CommandContext<'_>,
+    account: &crate::identity::Account,
+    bot: Id,
+    action: Id,
+    fingerprint: &str,
+    call: &SpaceManagementCall,
+) -> (Result<Value, ApiError>, Vec<Id>) {
+    let SpaceManagementCall::AddComputer(arguments) = call else {
+        return (
+            Err(ApiError::internal(
+                "a different call reached the Local Computer writer",
+            )),
+            Vec::new(),
+        );
+    };
+    let mut queued = Vec::new();
+    let added = match crate::commands::computers::computer_add(
+        context,
+        account,
+        step_command(action, "add"),
+        fingerprint.to_owned(),
+        arguments.code.clone(),
+    )
+    .await
+    {
+        Ok(outcome) => outcome,
+        Err(error) => return (Err(error), queued),
+    };
+    queued.extend(added.queued);
+    let added_result = added.result;
+    management_pause::after_add(bot).await;
+    let Some(target_name) = arguments.name.as_deref().map(str::trim) else {
+        return (Ok(added_result), queued);
+    };
+    let added_name = added_result["name"].as_str().unwrap_or_default();
+    if added_name == target_name {
+        return (Ok(added_result), queued);
+    }
+    let Some(computer) = added_result["id"]
+        .as_str()
+        .and_then(|id| id.parse::<Id>().ok())
+    else {
+        return (
+            Err(ApiError::internal(
+                "the added Local Computer named no identifier",
+            )),
+            queued,
+        );
+    };
+    match crate::commands::computers::computer_rename(
+        context,
+        account,
+        step_command(action, "rename"),
+        fingerprint.to_owned(),
+        computer,
+        target_name.to_owned(),
+    )
+    .await
+    {
+        Ok(renamed) => {
+            queued.extend(renamed.queued);
+            (Ok(renamed.result), queued)
+        }
+        Err(error) => {
+            let error = sanitise_management_error(error).with_prelude(format!(
+                "already committed: Computer {computer} named {added_name:?}; do not repeat it"
+            ));
+            (Err(error), queued)
+        }
+    }
+}
+
+/// The resolved endpoint and settings one SSH Computer create was planned for.
+#[derive(Clone, Debug)]
+pub(crate) struct SshCreateTarget {
+    /// The Vault entry the credential is read from.
+    pub(crate) entry: Id,
+    /// The sealed generation the planned Vault value names.
+    pub(crate) sealed: Option<Id>,
+    /// The Run a one-off entry belongs to; `None` for a persistent entry.
+    pub(crate) ephemeral_run: Option<Id>,
+    /// The trimmed Computer name.
+    pub(crate) name: String,
+    /// The resolved host.
+    pub(crate) host: String,
+    /// The resolved TCP port.
+    pub(crate) port: u16,
+    /// The resolved sign-in account.
+    pub(crate) username: String,
+    /// The normalized default remote directory; empty uses the login directory.
+    pub(crate) workspace: String,
+    /// Who may use the Computer.
+    pub(crate) sharing: ComputerSharing,
+    /// Whether the Space refuses every action that runs or writes there.
+    pub(crate) read_only: bool,
+}
+
+/// The pinned host key and settings digest an `space_add_ssh_computer` card
+/// records and its execution compares against.
+#[derive(Clone, Debug)]
+pub(crate) struct SshCreatePlan {
+    /// The endpoint and settings the card was made for.
+    pub(crate) target: SshCreateTarget,
+    /// The host key fingerprint the preflight probe observed.
+    pub(crate) host_key_fingerprint: String,
+    /// The digest binding the entry, endpoint, pin, and settings.
+    pub(crate) settings_digest: String,
+}
+
+/// Resolves one `space_add_ssh_computer` call against the Vault entry's public
+/// metadata without opening its ciphertext.
+///
+/// Explicit endpoint arguments must agree with the values the Vault entry
+/// stores; an omitted one takes the entry's value, and a missing port defaults
+/// to 22. The name is trimmed and the workspace normalized exactly as the
+/// create command will record them. A non-SSH, passphrase-only, missing, or
+/// unavailable entry is refused before any card is offered.
+pub(crate) fn ssh_create_target(
+    state: crate::state::StateRef<'_>,
+    acting: Id,
+    bot: Id,
+    run: Id,
+    arguments: &AddSshComputerArguments,
+) -> Result<SshCreateTarget, ApiError> {
+    let credential =
+        crate::vault::usable_ssh_credential(state, acting, bot, run, &arguments.credential)
+            .map_err(ApiError::invalid_argument)?;
+    let name = arguments.name.trim().to_owned();
+    if name.is_empty() {
+        return Err(ApiError::invalid_argument("a Computer needs a name"));
+    }
+    if name.chars().count() > 64 {
+        return Err(ApiError::invalid_argument(
+            "a Computer name is at most 64 characters",
+        ));
+    }
+    let workspace = crate::commands::computers::normalize_ssh_workspace(
+        arguments.workspace.as_deref().unwrap_or(""),
+    )?;
+    let host = resolve_ssh_endpoint(
+        "host",
+        arguments.host.as_deref(),
+        credential.host.as_deref(),
+        &arguments.credential,
+    )?;
+    let username = resolve_ssh_endpoint(
+        "username",
+        arguments.username.as_deref(),
+        credential.username.as_deref(),
+        &arguments.credential,
+    )?;
+    let port = match (arguments.port, credential.port) {
+        (Some(port), Some(stored)) if port != stored => {
+            return Err(ApiError::invalid_argument(format!(
+                "the Vault entry {:?} is for port {stored}; omit port or pass the same value",
+                arguments.credential
+            )));
+        }
+        (Some(port), _) => port,
+        (None, Some(stored)) => stored,
+        (None, None) => 22,
+    };
+    if port == 0 {
+        return Err(ApiError::invalid_argument(
+            "the port must be between 1 and 65535",
+        ));
+    }
+    Ok(SshCreateTarget {
+        entry: credential.entry,
+        sealed: credential.sealed,
+        ephemeral_run: credential.ephemeral_run,
+        name,
+        host,
+        port,
+        username,
+        workspace,
+        sharing: arguments.sharing,
+        read_only: arguments.read_only,
+    })
+}
+
+/// Resolves one endpoint setting from an explicit argument or the Vault entry.
+fn resolve_ssh_endpoint(
+    what: &str,
+    explicit: Option<&str>,
+    stored: Option<&str>,
+    entry_name: &str,
+) -> Result<String, ApiError> {
+    let explicit = explicit.map(str::trim).filter(|value| !value.is_empty());
+    match (explicit, stored) {
+        (Some(declared), Some(stored)) if declared != stored => {
+            Err(ApiError::invalid_argument(format!(
+                "the Vault entry {entry_name:?} is for {what} {stored:?}; omit {what} or pass the same value"
+            )))
+        }
+        (Some(declared), _) => Ok(declared.to_owned()),
+        (None, Some(stored)) => Ok(stored.to_owned()),
+        (None, None) => Err(ApiError::invalid_argument(format!(
+            "the Vault entry {entry_name:?} names no {what}; give {what} with the call"
+        ))),
+    }
+}
+
+/// Returns the planned-settings digest for one resolved target and pinned key.
+fn planned_digest(target: &SshCreateTarget, host_key_fingerprint: &str) -> String {
+    crate::ssh::planned_settings_digest(&crate::ssh::PlannedSshSettings {
+        entry: target.entry,
+        sealed: target.sealed,
+        host: &target.host,
+        port: target.port,
+        username: &target.username,
+        host_key_fingerprint,
+        workspace: &target.workspace,
+        sharing: target.sharing,
+        read_only: target.read_only,
+    })
+}
+
+/// Probes an SSH host without a credential and pins the host key it presents.
+///
+/// The deployment's SSH egress policy and outbound address resolution run
+/// before the probe so an unreachable or forbidden address refuses the card
+/// with the same sentence the create command answers. No secret is read.
+pub(crate) async fn preflight_ssh_create(
+    ssh: &crate::ssh::SshPool,
+    security: &crate::net::SecurityPolicy,
+    target: &SshCreateTarget,
+) -> Result<SshCreatePlan, ApiError> {
+    if let Some(refusal) = ssh.dial_refusal() {
+        return Err(ApiError::invalid_argument(refusal));
+    }
+    crate::net::resolve_outbound_tcp(
+        &target.host,
+        target.port,
+        security.allow_private_endpoints,
+        &security.outbound_allowlist,
+    )
+    .await
+    .map_err(|error| ApiError::invalid_argument(error.to_string()))?;
+    let probe = ssh
+        .probe(
+            None,
+            None,
+            crate::ssh::SshProbeInput {
+                host: &target.host,
+                port: target.port,
+                username: &target.username,
+                auth: None,
+                host_key_fingerprint: None,
+            },
+        )
+        .await
+        .map_err(ApiError::invalid_argument)?;
+    if !probe.reachable {
+        let reason = probe
+            .error
+            .unwrap_or_else(|| format!("cannot reach {}:{}", target.host, target.port));
+        return Err(ApiError::invalid_argument(reason));
+    }
+    if let Some(error) = probe.error {
+        return Err(ApiError::invalid_argument(error));
+    }
+    let Some(host_key_fingerprint) = probe.host_key_fingerprint else {
+        return Err(ApiError::invalid_argument(format!(
+            "{}:{} presented no host key fingerprint",
+            target.host, target.port
+        )));
+    };
+    crate::ssh::validate_settings(
+        &target.host,
+        target.port,
+        &target.username,
+        &host_key_fingerprint,
+    )
+    .map_err(ApiError::invalid_argument)?;
+    let settings_digest = planned_digest(target, &host_key_fingerprint);
+    Ok(SshCreatePlan {
+        target: target.clone(),
+        host_key_fingerprint,
+        settings_digest,
+    })
+}
+
+/// Reads the pinned host key and planned-settings digest from the decided
+/// `space_add_ssh_computer` approval for one action.
+fn ssh_approval_pin(
+    plane: &CommandPlane,
+    run: Id,
+    action: Id,
+) -> Result<(String, String), ApiError> {
+    let state = plane
+        .state
+        .read()
+        .map_err(|_| ApiError::internal("state lock"))?;
+    let Some(approval) = state.approvals.iter().find(|view| {
+        view.run == run
+            && view.action == action
+            && view.tool == SPACE_ADD_SSH_COMPUTER
+            && view.reason == ApprovalReason::SpaceManagement
+            && view.decided == Some(true)
+    }) else {
+        return Err(ApiError::forbidden(
+            "space_add_ssh_computer needs an approved card with a pinned host key",
+        ));
+    };
+    let pin = approval.ssh_host_key_fingerprint.clone().ok_or_else(|| {
+        ApiError::forbidden(
+            "the approved card pinned no host key fingerprint for this SSH Computer",
+        )
+    })?;
+    let digest = approval.ssh_settings.clone().ok_or_else(|| {
+        ApiError::forbidden("the approved card recorded no SSH settings for this SSH Computer")
+    })?;
+    Ok((pin, digest))
+}
+
+/// Executes one approved SSH Computer create against the pinned host key.
+///
+/// The egress policy, address resolution, and authenticated host-key probe
+/// happen before this tool takes any global lock. The management and approvals
+/// locks are then held only while authority, the decided approval, the Vault
+/// entry, its sealed generation, and the planned-settings digest are
+/// revalidated; the exact credential the probe authenticated is then sealed
+/// into the Computer (with its one-off credential removal, when needed) in one
+/// atomic append.
+async fn serve_add_ssh_computer(
+    plane: &CommandPlane,
+    log: &RunLog<'_>,
+    action: Id,
+    arguments: AddSshComputerArguments,
+) -> Result<Value, ApiError> {
+    check_authority(log)?;
+    let call = SpaceManagementCall::AddSshComputer(arguments.clone());
+    let command = Id::from_deterministic(0, &[b"space-tool", action.as_uuid().as_bytes()]);
+    let fingerprint = tool_fingerprint(&call);
+    let (pin, settings_digest) = ssh_approval_pin(plane, log.run, action)?;
+    let account = plane.acting_account(log.acting)?;
+
+    // Resolve the Vault metadata and decrypt the credential without holding a
+    // global lock. Nothing is dialed until the plan still matches the card.
+    let target = ssh_create_target(&plane.state, log.acting, log.bot, log.run, &arguments)?;
+    crate::ssh::validate_settings(&target.host, target.port, &target.username, &pin)
+        .map_err(ApiError::invalid_argument)?;
+    if planned_digest(&target, &pin) != settings_digest {
+        return Err(ApiError::invalid_argument(
+            "the SSH credential changed while its approval waited; nothing was created",
+        ));
+    }
+    let auth = crate::vault::ssh_auth_from_credential(
+        &plane.store,
+        &plane.state,
+        &plane.secrets,
+        log.acting,
+        log.bot,
+        log.run,
+        target.entry,
+    )
+    .await
+    .map_err(ApiError::invalid_argument)?;
+    // Re-read the plan after the decryption: the generation this execution
+    // authenticated must still be the one the card pinned. The approvals lock
+    // later repeats this check before the append, so a replacement during the
+    // probe cannot slip a different secret into the Computer.
+    let target = {
+        let current = ssh_create_target(&plane.state, log.acting, log.bot, log.run, &arguments)?;
+        if planned_digest(&current, &pin) != settings_digest {
+            return Err(ApiError::invalid_argument(
+                "the SSH credential changed while it was being prepared; nothing was created",
+            ));
+        }
+        current
+    };
+
+    // The egress policy and the authenticated host-key probe are the slow,
+    // fallible work; run them before any global lock is held.
+    if let Some(refusal) = plane.ssh.dial_refusal() {
+        return Err(ApiError::invalid_argument(refusal));
+    }
+    let security = &plane.config.policy.security;
+    crate::net::resolve_outbound_tcp(
+        &target.host,
+        target.port,
+        security.allow_private_endpoints,
+        &security.outbound_allowlist,
+    )
+    .await
+    .map_err(|error| ApiError::invalid_argument(error.to_string()))?;
+    let probe_context = plane.context(action);
+    let probe = crate::commands::computers::computer_ssh_probe(
+        &probe_context,
+        &account,
+        ComputerSshProbe {
+            computer: None,
+            host: target.host.clone(),
+            port: target.port,
+            username: target.username.clone(),
+            auth: Some(auth.clone()),
+            host_key_fingerprint: Some(pin.clone()),
+        },
+    )
+    .await?;
+    let probe: crate::commands::responses::SshProbeResult = serde_json::from_value(probe.result)
+        .map_err(|_| ApiError::internal("the SSH probe returned no result"))?;
+    check_ssh_probe(&probe, &target, &pin)?;
+    management_pause::after_ssh_probe(log.bot).await;
+
+    // The remotes are done. From here to the append only local checks and the
+    // atomic Record transaction run under the locks.
+    let _management = plane.locks.management().await;
+    check_authority(log)?;
+    let mut context = plane.context(action);
+    context.management_held = true;
+    crate::commands::admit_write_gate(&context, log.acting, true, false).await?;
+    let _approvals = plane.locks.approvals().await;
+
+    let (pin_now, digest_now) = ssh_approval_pin(plane, log.run, action)?;
+    if pin_now != pin || digest_now != settings_digest {
+        return Err(ApiError::invalid_argument(
+            "the approved SSH card changed while its execution was prepared; nothing was created",
+        ));
+    }
+    let target = ssh_create_target(&plane.state, log.acting, log.bot, log.run, &arguments)?;
+    crate::ssh::validate_settings(&target.host, target.port, &target.username, &pin)
+        .map_err(ApiError::invalid_argument)?;
+    if planned_digest(&target, &pin) != settings_digest {
+        return Err(ApiError::invalid_argument(
+            "the SSH credential changed while its approval waited; nothing was created",
+        ));
+    }
+    let create = ComputerSshCreate {
+        name: target.name.clone(),
+        host: target.host.clone(),
+        port: target.port,
+        username: target.username.clone(),
+        auth,
+        host_key_fingerprint: pin,
+        workspace: (!target.workspace.is_empty()).then(|| target.workspace.clone()),
+        sharing: target.sharing,
+        read_only: target.read_only,
+    };
+    let drop_credential = (target.ephemeral_run == Some(log.run)).then_some(target.entry);
+    let outcome = crate::commands::computers::computer_ssh_create_after_probe(
+        &context,
+        &account,
+        command,
+        fingerprint,
+        create,
+        drop_credential,
+    )
+    .await?;
+    Ok(outcome.result)
+}
+
+/// Refuses a probe that did not reach the pinned host or sign in.
+///
+/// SFTP is optional: a host that authenticates but refuses the SFTP subsystem
+/// still records its Computer, and the failing subsystem is reported by the
+/// actions that need it rather than making the host unreachable.
+fn check_ssh_probe(
+    probe: &crate::commands::responses::SshProbeResult,
+    target: &SshCreateTarget,
+    pin: &str,
+) -> Result<(), ApiError> {
+    if !probe.reachable {
+        let reason = probe
+            .error
+            .clone()
+            .unwrap_or_else(|| format!("cannot reach {}:{}", target.host, target.port));
+        return Err(ApiError::invalid_argument(reason));
+    }
+    if probe.host_key_fingerprint.as_deref() != Some(pin) {
+        return Err(ApiError::invalid_argument(format!(
+            "the host at {}:{} no longer presents the approved host key {pin}; no Computer was created",
+            target.host, target.port
+        )));
+    }
+    if !probe.auth_ok {
+        let reason = probe.error.clone().unwrap_or_else(|| {
+            format!(
+                "the SSH credential for {}@{}:{} was refused",
+                target.username, target.host, target.port
+            )
+        });
+        return Err(ApiError::invalid_argument(reason));
+    }
+    Ok(())
+}
+
 /// Appends to or replaces one Board Canvas document.
 ///
 /// An append reads the current text and saves the combination; a writer that
@@ -947,11 +1511,16 @@ async fn route_canvas(
 /// expected step proves the whole write committed even though the action's own
 /// command never recorded the composite answer.
 pub(crate) async fn recover_composite(
-    store: &crate::store::ProjectedStore,
+    plane: &CommandPlane,
     action: Id,
+    acting: Id,
     call: &SpaceManagementCall,
     fingerprint: &str,
 ) -> Result<Option<Value>, crate::store::StoreError> {
+    if let SpaceManagementCall::AddComputer(arguments) = call {
+        return recover_add_computer(plane, action, acting, arguments, fingerprint).await;
+    }
+    let store = &plane.store;
     let Some(steps) = board_steps(call) else {
         return Ok(None);
     };
@@ -975,6 +1544,68 @@ pub(crate) async fn recover_composite(
     Ok(Some(board_composite(call, &results)))
 }
 
+/// Rebuilds a Local Computer claim's answer from its add and optional rename
+/// step commands.
+///
+/// The add step's recorded answer names the Computer the rename step changed;
+/// when the target name already matched the machine's own name no rename ran.
+/// A claim whose rename was required but never recorded completes that
+/// deterministic step now, so a stop between the two steps still finishes the
+/// approved call instead of leaving it unknown.
+async fn recover_add_computer(
+    plane: &CommandPlane,
+    action: Id,
+    acting: Id,
+    arguments: &AddComputerArguments,
+    fingerprint: &str,
+) -> Result<Option<Value>, crate::store::StoreError> {
+    let store = &plane.store;
+    let Some(added_record) = store.command(step_command(action, "add")).await? else {
+        return Ok(None);
+    };
+    if added_record.fingerprint != fingerprint {
+        return Ok(None);
+    }
+    let Some(added) = added_record.result else {
+        return Ok(None);
+    };
+    let Some(target_name) = arguments.name.as_deref().map(str::trim) else {
+        return Ok(Some(added));
+    };
+    if added["name"].as_str() == Some(target_name) {
+        return Ok(Some(added));
+    }
+    if let Some(renamed_record) = store.command(step_command(action, "rename")).await? {
+        if renamed_record.fingerprint != fingerprint {
+            return Ok(None);
+        }
+        return Ok(renamed_record.result);
+    }
+    // The add step committed and the process stopped before the rename step.
+    // Finish that deterministic step now: it is the only work the approved
+    // call still owes, and its command id makes a repeated recovery a replay.
+    let Some(computer) = added["id"].as_str().and_then(|id| id.parse::<Id>().ok()) else {
+        return Ok(None);
+    };
+    let Ok(account) = plane.acting_account(acting) else {
+        return Ok(None);
+    };
+    let context = plane.context(action);
+    match crate::commands::computers::computer_rename(
+        &context,
+        &account,
+        step_command(action, "rename"),
+        fingerprint.to_owned(),
+        computer,
+        target_name.to_owned(),
+    )
+    .await
+    {
+        Ok(outcome) => Ok(Some(outcome.result)),
+        Err(_) => Ok(None),
+    }
+}
+
 /// A test seam: a test stops a composed write after its last step commits but
 /// before the action records the composite answer, or right after it does.
 #[cfg(feature = "test-support")]
@@ -989,6 +1620,8 @@ pub(crate) mod management_pause {
 
     static AFTER_STEPS: Mutex<Option<HashMap<Id, ManagementPause>>> = Mutex::new(None);
     static AFTER_RECORD: Mutex<Option<HashMap<Id, ManagementPause>>> = Mutex::new(None);
+    static AFTER_ADD: Mutex<Option<HashMap<Id, ManagementPause>>> = Mutex::new(None);
+    static AFTER_SSH_PROBE: Mutex<Option<HashMap<Id, ManagementPause>>> = Mutex::new(None);
 
     fn install(
         pauses: &'static Mutex<Option<HashMap<Id, ManagementPause>>>,
@@ -1008,6 +1641,18 @@ pub(crate) mod management_pause {
         install(&AFTER_STEPS, bot)
     }
 
+    /// Pauses the Bot's next Local Computer claim after its add step committed
+    /// and before its optional rename step.
+    pub(crate) fn pause_after_add_for_test(bot: Id) -> ManagementPause {
+        install(&AFTER_ADD, bot)
+    }
+
+    /// Pauses the Bot's next SSH Computer create after its authenticated probe
+    /// and before it takes the management and approvals locks.
+    pub(crate) fn pause_after_ssh_probe_for_test(bot: Id) -> ManagementPause {
+        install(&AFTER_SSH_PROBE, bot)
+    }
+
     /// Pauses the Bot's next composed write after its composite answer recorded.
     pub(crate) fn pause_after_record_for_test(bot: Id) -> ManagementPause {
         install(&AFTER_RECORD, bot)
@@ -1016,6 +1661,16 @@ pub(crate) mod management_pause {
     /// Waits for the test to release a write whose steps all committed.
     pub(crate) async fn after_steps(bot: Id) {
         pause(&AFTER_STEPS, bot).await;
+    }
+
+    /// Waits for the test to release a claim paused before its rename step.
+    pub(crate) async fn after_add(bot: Id) {
+        pause(&AFTER_ADD, bot).await;
+    }
+
+    /// Waits for the test to release an SSH create paused after its probe.
+    pub(crate) async fn after_ssh_probe(bot: Id) {
+        pause(&AFTER_SSH_PROBE, bot).await;
     }
 
     /// Waits for the test to release a write that recorded its answer.
@@ -1040,6 +1695,8 @@ pub(crate) mod management_pause {
 pub(crate) mod management_pause {
     use neha::id::Id;
 
+    pub(crate) async fn after_add(_bot: Id) {}
+    pub(crate) async fn after_ssh_probe(_bot: Id) {}
     pub(crate) async fn after_steps(_bot: Id) {}
     pub(crate) async fn after_record(_bot: Id) {}
 }
@@ -1932,6 +2589,22 @@ pub(crate) fn summary_names(
         SpaceManagementCall::RouteToBoard(arguments) => {
             board_summary(state, acting, arguments.board, None)
         }
+        SpaceManagementCall::GrantComputer(arguments)
+        | SpaceManagementCall::UngrantComputer(arguments) => (
+            owned_computer_name(state, acting, arguments.computer),
+            state
+                .owned_bot(arguments.bot, acting)
+                .map(|bot| bot.name.clone()),
+        ),
+        SpaceManagementCall::MoveBot(arguments) => (
+            state
+                .owned_bot(arguments.bot, acting)
+                .map(|bot| bot.name.clone()),
+            None,
+        ),
+        SpaceManagementCall::AddComputer(_) | SpaceManagementCall::AddSshComputer(_) => {
+            (None, None)
+        }
         SpaceManagementCall::CreateBoard(_) | SpaceManagementCall::CreateBot(_) => (None, None),
         SpaceManagementCall::ListBots
         | SpaceManagementCall::ListComputers
@@ -1997,6 +2670,20 @@ pub(crate) fn visible_bot_name(state: &State, acting: Id, bot: Id) -> String {
     state
         .can_use_bot(bot, acting)
         .map_or_else(|| bot.to_string(), |view| view.name.clone())
+}
+
+/// Returns a Computer's name only when the acting User owns it.
+pub(crate) fn owned_computer_name(state: &State, acting: Id, computer: Id) -> Option<String> {
+    state
+        .computers
+        .get(&computer)
+        .filter(|view| view.owner == acting)
+        .map(|view| view.name.clone())
+}
+
+/// Returns a Computer's name when the acting User owns it, or its identifier.
+pub(crate) fn visible_computer_name(state: &State, acting: Id, computer: Id) -> String {
+    owned_computer_name(state, acting, computer).unwrap_or_else(|| computer.to_string())
 }
 
 /// Returns a principal as a card label, naming its kind.

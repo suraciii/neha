@@ -109,7 +109,7 @@ where
     Ok(())
 }
 
-/// Renames a Hosted or SSH Computer as its owner.
+/// Renames a Hosted, Local, or SSH Computer as its owner.
 pub(super) fn apply_renamed<S>(
     state: &mut S,
     event: &neha::record::Event,
@@ -124,8 +124,8 @@ where
     if !matches!(event.author, Author::User(author) if author == computer.owner) {
         return Err("a Desktop rename comes from its owner".to_owned());
     }
-    if !matches!(computer.kind.as_str(), "hosted" | "ssh") {
-        return Err("only a Hosted or SSH Computer is renamed".to_owned());
+    if !matches!(computer.kind.as_str(), "hosted" | "local" | "ssh") {
+        return Err("only a Hosted, Local, or SSH Computer is renamed".to_owned());
     }
     if computer.space {
         return Err("the Space Computer cannot be renamed".to_owned());

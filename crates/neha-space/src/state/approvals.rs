@@ -103,6 +103,7 @@ where
         path_style: data.path_style,
         ssh_settings: data.ssh_settings,
         transfer_from_settings: data.transfer_from_settings,
+        ssh_host_key_fingerprint: data.ssh_host_key_fingerprint,
         cautions: data.cautions,
         decided: None,
         expires_at: data.expires_at,

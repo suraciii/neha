@@ -134,6 +134,57 @@ fn an_older_space_management_lasting_answer_still_replays() {
 }
 
 #[test]
+fn an_ssh_create_card_projects_its_pinned_host_key_fingerprint() {
+    let (mut state, owner, bot, chat) = bot_state(1);
+    let computer = state.bots[&bot].computer;
+    let run = Id::new();
+    let approval = Id::new();
+    let seq = start_run(&mut state, bot, owner, chat, run, 10);
+    let mut asked = approval_requested(chat, bot, computer, owner, run, approval);
+    asked["ssh_host_key_fingerprint"] =
+        serde_json::json!("SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA");
+    state
+        .apply(&acted_event(
+            EventKind::ApprovalRequested,
+            Author::Bot(bot),
+            owner,
+            asked,
+            seq,
+        ))
+        .unwrap();
+    assert_eq!(
+        state
+            .approval(approval)
+            .unwrap()
+            .ssh_host_key_fingerprint
+            .as_deref(),
+        Some("SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
+    );
+
+    // A card a record wrote before an SSH create pinned a fingerprint carries
+    // none.
+    let legacy_approval = Id::new();
+    let legacy_run = Id::new();
+    let seq = start_run(&mut state, bot, owner, chat, legacy_run, seq + 1);
+    state
+        .apply(&acted_event(
+            EventKind::ApprovalRequested,
+            Author::Bot(bot),
+            owner,
+            approval_requested(chat, bot, computer, owner, legacy_run, legacy_approval),
+            seq,
+        ))
+        .unwrap();
+    assert_eq!(
+        state
+            .approval(legacy_approval)
+            .unwrap()
+            .ssh_host_key_fingerprint,
+        None
+    );
+}
+
+#[test]
 fn a_hosted_script_run_grants_no_local_first_run() {
     let (mut state, owner, hosted_bot, hosted_chat) = bot_state(1);
     let skill = Id::new();

@@ -22,6 +22,7 @@ describe("built-in tool names", () => {
       task_fail: "Fail task",
       skill: "Load skill",
       request_takeover: "Request screen control",
+      load_tools: "Load tools",
       load_mcp_tools: "Load tools",
       process_start: "Start process",
       process_read: "Read process",
@@ -45,6 +46,7 @@ describe("built-in tool names", () => {
     }
     expect(toolDisplayName("automation_create")).toBe("创建自动化");
     expect(toolDisplayName("remember")).toBe("记住");
+    expect(toolDisplayName("load_tools")).toBe("加载工具");
     expect(toolDisplayName("load_mcp_tools")).toBe("加载工具");
     expect(toolDisplayName("process_start")).toBe("启动进程");
     expect(toolDisplayName("process_read")).toBe("读取进程");

@@ -26,7 +26,8 @@ A Bot runs actions on a Hosted Computer, a Local Computer the User controls, or 
 - **Background process ownership**: A background process belongs to its Conversation, Thread, and Acting User, who MAY reach it from a later Run there. Nobody else MAY read it; only its owner, the Computer's owner, or the Bot's owner after access was withdrawn MAY stop it.
 - **Coding agents are software, not Plugins**: A coding agent is ordinary software a Computer installs. A Bot drives it through the same process tools as any other long-running program, using the machine's own `PATH`.
 - **Control vs Screen separation**: Control and data share one outbound channel while Screen viewing and remote control run on dedicated authenticated connections. Channel loss stops Run-bound commands cleanly; background processes survive it.
-- **MCP never runs on a Computer**: MCP servers run on the Space host or remotely. SSH Computer credentials stay sealed in Space secrets and never enter Events, logs, Vault, Workers, or Bot context.
+- **MCP never runs on a Computer**: MCP servers run on the Space host or remotely. SSH Computer credentials stay sealed in the Space's SSH storage and never enter Events, logs, Workers, or Bot context.
+- **SSH credentials import through Vault**: An SSH Computer credential MAY be imported in conversation from a one-off Vault form (`ephemeral_only`) or a User-authorized saved `ssh` Vault entry. A one-off entry is destroyed in the same transaction on successful creation or at Run end; a saved entry is preserved.
 
 ## Gaps
 

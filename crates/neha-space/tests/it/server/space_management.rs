@@ -1,5 +1,7 @@
 //! Opt-in Space management tools through the real service and a scripted Provider.
 
+use std::collections::BTreeMap;
+use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
 use neha::id::Id;
@@ -7,11 +9,14 @@ use neha::record::{ApprovalMode, Event, EventKind, GroupPrincipal, GroupRole, Pa
 use neha::seq::Seq;
 use neha::surface::CommandCall;
 use neha_loop::tools::{
-    SPACE_CREATE_BOARD, SPACE_CREATE_BOT, SPACE_CREATE_GROUP, SPACE_DELETE_BOARD, SPACE_DELETE_BOT,
+    SPACE_ADD_COMPUTER, SPACE_ADD_SSH_COMPUTER, SPACE_CREATE_BOARD, SPACE_CREATE_BOT,
+    SPACE_CREATE_GROUP, SPACE_DELETE_BOARD, SPACE_DELETE_BOT, SPACE_GRANT_COMPUTER,
     SPACE_LIST_BOARDS, SPACE_LIST_BOTS, SPACE_LIST_CAPABILITIES, SPACE_LIST_COMPUTERS,
-    SPACE_LIST_GROUPS, SPACE_MANAGEMENT_NAMES, SPACE_READ_BOARD, SPACE_READ_CONTEXT,
-    SPACE_ROUTE_TO_BOARD, SPACE_UPDATE_BOARD, SPACE_UPDATE_BOT, SPACE_UPDATE_GROUP,
+    SPACE_LIST_GROUPS, SPACE_MANAGEMENT_NAMES, SPACE_MOVE_BOT, SPACE_READ_BOARD,
+    SPACE_READ_CONTEXT, SPACE_ROUTE_TO_BOARD, SPACE_UNGRANT_COMPUTER, SPACE_UPDATE_BOARD,
+    SPACE_UPDATE_BOT, SPACE_UPDATE_GROUP,
 };
+use neha_space::test_support::ssh::MockSshServer;
 use serde_json::{Value, json};
 
 use super::*;
@@ -29,6 +34,47 @@ fn action_error(events: &[Event], run: Id, tool: &str) -> String {
         })
         .and_then(|event| event.data["error"].as_str().map(str::to_owned))
         .unwrap_or_else(|| panic!("run {run} recorded no {tool} error"))
+}
+
+/// Whether one scripted reply calls a Space-management tool.
+fn reply_calls_space_tool(reply: &ScriptedReply) -> bool {
+    let is_space = |name: &str| neha_loop::tools::is_space_management(name);
+    match reply {
+        ScriptedReply::Tool { name, .. }
+        | ScriptedReply::ToolWithUsage { name, .. }
+        | ScriptedReply::ToolWithId { name, .. }
+        | ScriptedReply::HoldTool { name, .. }
+        | ScriptedReply::RawTool { name, .. }
+        | ScriptedReply::TruncatedTool { name, .. }
+        | ScriptedReply::TruncatedToolWithUsage { name, .. } => is_space(name),
+        ScriptedReply::Tools(calls) | ScriptedReply::HoldTools(calls) => {
+            calls.iter().any(|(name, _)| is_space(name))
+        }
+        _ => false,
+    }
+}
+
+/// Inserts the loader step that loads every Space-management tool before each
+/// scripted Space call.
+///
+/// A Primary Bot opens without the `space_*` tools and loads them through
+/// `load_tools`; one call carries at most sixteen names. A Bot that may not
+/// load tools merely has the call refused, so every script can share this
+/// step without knowing the Bot's authority. A fresh Run after another Run
+/// needs its own load, which is why the step sits before each Space call.
+fn with_loader_step(script: Vec<ScriptedReply>) -> Vec<ScriptedReply> {
+    let calls: Vec<(&str, Value)> = SPACE_MANAGEMENT_NAMES
+        .chunks(16)
+        .map(|chunk| ("load_tools", json!({"tools": chunk})))
+        .collect();
+    let mut loaded = Vec::with_capacity(script.len() + 1);
+    for reply in script {
+        if reply_calls_space_tool(&reply) {
+            loaded.push(tools(&calls));
+        }
+        loaded.push(reply);
+    }
+    loaded
 }
 
 struct Fixture {
@@ -65,7 +111,7 @@ impl Fixture {
         let running = crate::start(test_home(directory.path()), 0).await.unwrap();
         let invite = String::new();
         let (mut socket, _token) = admin(&running, &invite).await;
-        let (base, provider_task, gates, recorded) = gated_provider(script).await;
+        let (base, provider_task, gates, recorded) = gated_provider(with_loader_step(script)).await;
         if review {
             command(&mut socket, Id::new(), provider_add_review(base)).await;
         } else {
@@ -138,7 +184,7 @@ impl Fixture {
 
     async fn reprovide(&mut self, script: Vec<ScriptedReply>) {
         self.provider_task.abort();
-        let (base, provider_task, gates, recorded) = gated_provider(script).await;
+        let (base, provider_task, gates, recorded) = gated_provider(with_loader_step(script)).await;
         let added = command(&mut self.socket, Id::new(), provider_add(base)).await;
         let model: Id = serde_json::from_value(added["models"][0]["id"].clone()).unwrap();
         command(
@@ -345,12 +391,46 @@ async fn the_owner_gets_the_management_offer_and_reads_metadata_without_approval
     {
         let requests = fixture.recorded.lock().unwrap();
         assert!(requests.len() >= 6);
-        for request in requests.iter() {
+        let opening = &requests[0];
+        let names = requested_tool_names(opening);
+        assert!(
+            names
+                .iter()
+                .any(|offered| offered == neha_loop::tools::LOAD_TOOLS),
+            "the Primary Bot opens with the loader: {names:?}"
+        );
+        assert!(
+            !names.iter().any(|offered| offered.starts_with("space_")),
+            "the opening offers no static Space tool: {names:?}"
+        );
+        assert!(
+            opening["messages"][0]["content"]
+                .as_str()
+                .unwrap()
+                .contains("Space management:")
+        );
+        assert!(
+            opening["messages"][0]["content"]
+                .as_str()
+                .unwrap()
+                .contains("- neha ("),
+            "the opening names the neha group once"
+        );
+        let loaded_at = requests
+            .iter()
+            .position(|request| {
+                requested_tool_names(request)
+                    .iter()
+                    .any(|offered| offered == SPACE_LIST_BOTS)
+            })
+            .expect("the loader step adds the Space tools to a later request");
+        assert!(loaded_at > 0, "the opening offers no Space tool");
+        for (index, request) in requests.iter().enumerate().skip(loaded_at) {
             let names = requested_tool_names(request);
             for name in SPACE_MANAGEMENT_NAMES {
                 assert!(
                     names.iter().any(|offered| offered == name),
-                    "{name} was not offered"
+                    "{name} was not loaded in request {index}: {names:?}"
                 );
             }
             assert!(
@@ -409,10 +489,24 @@ async fn switching_the_primary_bot_moves_the_management_offer_and_authority() {
         "succeeded"
     );
     let offer = fixture.recorded.lock().unwrap()[start].clone();
+    let offered = requested_tool_names(&offer);
     assert!(
-        requested_tool_names(&offer)
+        offered
             .iter()
-            .any(|name| name.as_str() == SPACE_LIST_BOTS)
+            .any(|name| name == neha_loop::tools::LOAD_TOOLS),
+        "the Primary Bot opens with the loader: {offered:?}"
+    );
+    assert!(
+        !offered.iter().any(|name| name.starts_with("space_")),
+        "the opening offers no static Space tool: {offered:?}"
+    );
+    assert!(
+        fixture.recorded.lock().unwrap()[start + 1]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|tool| tool["function"]["name"] == json!(SPACE_LIST_BOTS)),
+        "the loader step adds space_list_bots to the next request"
     );
     assert!(
         offer["messages"][0]["content"]
@@ -430,10 +524,16 @@ async fn switching_the_primary_bot_moves_the_management_offer_and_authority() {
         "succeeded"
     );
     let offer = fixture.recorded.lock().unwrap()[start].clone();
+    let offered = requested_tool_names(&offer);
     assert!(
-        requested_tool_names(&offer)
+        offered
             .iter()
-            .any(|name| name.as_str() == SPACE_LIST_BOTS)
+            .any(|name| name == neha_loop::tools::LOAD_TOOLS),
+        "the new Primary Bot opens with the loader: {offered:?}"
+    );
+    assert!(
+        !offered.iter().any(|name| name.starts_with("space_")),
+        "the opening offers no static Space tool: {offered:?}"
     );
     assert!(
         offer["messages"][0]["content"]
@@ -467,16 +567,28 @@ async fn switching_the_primary_bot_moves_the_management_offer_and_authority() {
         "succeeded"
     );
     let offer = fixture.recorded.lock().unwrap()[start].clone();
+    let offered = requested_tool_names(&offer);
     assert!(
-        !requested_tool_names(&offer)
+        !offered.iter().any(|name| name.starts_with("space_")),
+        "the former Primary Bot is offered no Space tool: {offered:?}"
+    );
+    assert!(
+        !offered
             .iter()
-            .any(|name| name.starts_with("space_"))
+            .any(|name| name == neha_loop::tools::LOAD_TOOLS),
+        "a non-manager is offered no loader: {offered:?}"
     );
     assert!(
         !offer["messages"][0]["content"]
             .as_str()
             .unwrap()
             .contains("Space management:")
+    );
+    assert!(
+        !offer["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("- neha (")
     );
     let events = fixture.events().await;
     assert!(action_output(&events, run, SPACE_CREATE_BOT).contains("not offered"));
@@ -579,16 +691,28 @@ async fn a_non_primary_bot_gets_no_tools_and_a_forged_call_is_refused() {
         "succeeded"
     );
     let request = fixture.recorded.lock().unwrap()[0].clone();
+    let offered = requested_tool_names(&request);
     assert!(
-        !requested_tool_names(&request)
+        !offered.iter().any(|name| name.starts_with("space_")),
+        "a non-manager is offered no Space tool: {offered:?}"
+    );
+    assert!(
+        !offered
             .iter()
-            .any(|name| name.starts_with("space_"))
+            .any(|name| name == neha_loop::tools::LOAD_TOOLS),
+        "a non-manager is offered no loader: {offered:?}"
     );
     assert!(
         !request["messages"][0]["content"]
             .as_str()
             .unwrap()
             .contains("Space management:")
+    );
+    assert!(
+        !request["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("- neha (")
     );
     let events = fixture.events().await;
     assert!(action_output(&events, run, SPACE_CREATE_BOT).contains("not offered"));
@@ -630,10 +754,22 @@ async fn a_shared_member_never_gets_the_owners_management_tools() {
     let run = run_of(&submit(&mut member, chat, "make one", None).await);
     assert_eq!(wait_run(&mut member, run).await["status"], "succeeded");
     let request = fixture.recorded.lock().unwrap()[0].clone();
+    let offered = requested_tool_names(&request);
     assert!(
-        !requested_tool_names(&request)
+        !offered.iter().any(|name| name.starts_with("space_")),
+        "a shared member is offered no Space tool: {offered:?}"
+    );
+    assert!(
+        !offered
             .iter()
-            .any(|name| name.starts_with("space_"))
+            .any(|name| name == neha_loop::tools::LOAD_TOOLS),
+        "a shared member is offered no loader: {offered:?}"
+    );
+    assert!(
+        !request["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("- neha (")
     );
     assert!(action_output(&fixture.events().await, run, SPACE_CREATE_BOT).contains("not offered"));
     member.close(None).await.unwrap();
@@ -1094,10 +1230,10 @@ async fn a_local_run_also_waits_for_management_approval() {
     let (mut local, _recorded, _gates) = local_bot_recording_gated(
         &running,
         &invite,
-        vec![
+        with_loader_step(vec![
             tool(SPACE_CREATE_BOT, json!({"name":"Local created"})),
             text("done"),
-        ],
+        ]),
     )
     .await;
     // The local Bot is the acting User's Primary Bot, so it manages the Space.
@@ -2618,6 +2754,1139 @@ async fn a_non_owned_assignee_keeps_auto_and_minimal_review_human() {
         );
     }
     eve_socket.close(None).await.unwrap();
+    fixture.shutdown().await;
+}
+
+/// Returns the output and error text one finished tool call recorded.
+fn finished_call_text(events: &[Event], run: Id, tool: &str) -> String {
+    let event = events
+        .iter()
+        .find(|event| {
+            event.kind == EventKind::ActionFinished
+                && event.data["run"] == json!(run)
+                && event.data["tool"] == json!(tool)
+        })
+        .unwrap_or_else(|| panic!("run {run} recorded no {tool} action"));
+    format!(
+        "{}\n{}",
+        event.data["output"].as_str().unwrap_or_default(),
+        event.data["error"].as_str().unwrap_or_default()
+    )
+}
+
+/// Waits until one Run asks the acting User for a credential.
+async fn wait_vault_request(socket: &mut Socket, run: Id) -> Id {
+    for _ in 0..500 {
+        let shown = show_run(socket, run).await;
+        if shown["status"] == json!("waiting")
+            && let Some(request) = shown["vault_request"].as_str()
+        {
+            return request.parse().expect("a vault request identifier");
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("run {run} never waited for a credential request");
+}
+
+/// A loopback TCP forwarder whose target can be switched between connections.
+struct ForwardProxy {
+    address: SocketAddr,
+    target: Arc<Mutex<SocketAddr>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl ForwardProxy {
+    async fn start(target: SocketAddr) -> Self {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let address = listener.local_addr().unwrap();
+        let target = Arc::new(Mutex::new(target));
+        let forward_target = Arc::clone(&target);
+        let task = tokio::spawn(async move {
+            loop {
+                let Ok((mut incoming, _)) = listener.accept().await else {
+                    break;
+                };
+                let target = *forward_target.lock().unwrap();
+                tokio::spawn(async move {
+                    let Ok(mut outgoing) = tokio::net::TcpStream::connect(target).await else {
+                        return;
+                    };
+                    let _ = tokio::io::copy_bidirectional(&mut incoming, &mut outgoing).await;
+                });
+            }
+        });
+        Self {
+            address,
+            target,
+            task,
+        }
+    }
+
+    fn port(&self) -> u16 {
+        self.address.port()
+    }
+
+    fn point_to(&self, target: SocketAddr) {
+        *self.target.lock().unwrap() = target;
+    }
+}
+
+impl Drop for ForwardProxy {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+/// Submits one SSH credential to a pending request.
+fn ssh_submission(
+    request: Id,
+    host: &str,
+    port: u16,
+    username: &str,
+    password: &str,
+) -> CommandCall {
+    CommandCall::VaultSubmitScoped(neha::surface::VaultSubmission {
+        request,
+        value: None,
+        secrets: Some(BTreeMap::from([(
+            "password".to_owned(),
+            password.to_owned().into(),
+        )])),
+        values: Some(BTreeMap::from([
+            ("host".to_owned(), json!(host)),
+            ("port".to_owned(), json!(port)),
+            ("username".to_owned(), json!(username)),
+        ])),
+        grant: None,
+        ephemeral: true,
+    })
+}
+
+/// Saves one persistent SSH credential the primary Bot may use.
+async fn save_ssh_entry(socket: &mut Socket, name: &str, server: &MockSshServer) -> Id {
+    let saved = command(
+        socket,
+        Id::new(),
+        CommandCall::VaultSet(VaultSet {
+            kind: VaultKind::Secret,
+            name: name.to_owned(),
+            label: "Build SSH".to_owned(),
+            hint: "Reach the build server.".to_owned(),
+            value: None,
+            template: Some(neha::vault::VaultTemplate::Ssh),
+            schema: None,
+            values: Some(BTreeMap::from([
+                ("host".to_owned(), json!("127.0.0.1")),
+                ("port".to_owned(), json!(server.port())),
+                ("username".to_owned(), json!("tester")),
+            ])),
+            secrets: Some(BTreeMap::from([(
+                "password".to_owned(),
+                server.password().to_owned().into(),
+            )])),
+            bots: Some(VaultBots::All),
+        }),
+    )
+    .await;
+    id_of(&saved["entry"])
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn space_add_computer_asks_once_renames_the_claim_and_recovers_after_restart() {
+    let mut fixture = Fixture::new(vec![text("unused")]).await;
+    let (_device, code) = pair_machine(&fixture.running).await;
+    fixture
+        .reprovide(vec![
+            tool(
+                SPACE_ADD_COMPUTER,
+                json!({"code": code, "name": "Design Studio"}),
+            ),
+            text("added"),
+        ])
+        .await;
+    let (reached, release) =
+        neha_space::test_support::management::pause_after_steps_for_test(fixture.bot);
+    let run = run_of(&submit(&mut fixture.socket, fixture.chat, "add my laptop", None).await);
+    let card = approval_for_run(&mut fixture.socket, run).await;
+    assert_eq!(card["reason"], "space_management");
+    assert_eq!(card["tool"], SPACE_ADD_COMPUTER);
+    assert_eq!(
+        card["summary"],
+        json!(format!(
+            "Add Local Computer \"Design Studio\" (pairing code {code})"
+        ))
+    );
+    assert_eq!(card["lasting_scope"], Value::Null);
+    let before = command(&mut fixture.socket, Id::new(), CommandCall::ComputerList).await;
+    assert!(
+        before
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|computer| computer["kind"] != json!("local")),
+        "no Local Computer is claimed before the answer: {before}"
+    );
+    let approval: Id = serde_json::from_value(card["approval"].clone()).unwrap();
+    decide_approval(&mut fixture.socket, approval, true, false).await;
+    reached.notified().await;
+    let mut fixture = fixture.restart_after_pause(release).await;
+    assert_eq!(
+        wait_run(&mut fixture.socket, run).await["status"],
+        "succeeded"
+    );
+    let computers = command(&mut fixture.socket, Id::new(), CommandCall::ComputerList).await;
+    let locals = computers
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|computer| computer["kind"] == json!("local"))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        locals.len(),
+        1,
+        "the paired machine is claimed once: {computers}"
+    );
+    assert_eq!(locals[0]["name"], json!("Design Studio"));
+    let computer: Id = serde_json::from_value(locals[0]["id"].clone()).unwrap();
+    let events = fixture.events().await;
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| {
+                event.kind == EventKind::ComputerCreated
+                    && event.data["computer"] == json!(computer)
+            })
+            .count(),
+        1,
+        "the recovered write creates one Computer"
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| {
+                event.kind == EventKind::ComputerRenamed
+                    && event.data["computer"] == json!(computer)
+            })
+            .count(),
+        1
+    );
+    let output: Value =
+        serde_json::from_str(&action_output(&events, run, SPACE_ADD_COMPUTER)).unwrap();
+    assert_eq!(output["id"], json!(computer));
+    assert_eq!(output["name"], json!("Design Studio"));
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn space_add_computer_completes_the_rename_after_a_restart_between_steps() {
+    let mut fixture = Fixture::new(vec![text("unused")]).await;
+    let (_device, code) = pair_machine(&fixture.running).await;
+    fixture
+        .reprovide(vec![
+            tool(
+                SPACE_ADD_COMPUTER,
+                json!({"code": code, "name": "Design Studio"}),
+            ),
+            text("added"),
+        ])
+        .await;
+    let (reached, release) =
+        neha_space::test_support::management::pause_after_add_for_test(fixture.bot);
+    let run = run_of(&submit(&mut fixture.socket, fixture.chat, "add my laptop", None).await);
+    let card = approval_for_run(&mut fixture.socket, run).await;
+    let approval: Id = serde_json::from_value(card["approval"].clone()).unwrap();
+    decide_approval(&mut fixture.socket, approval, true, false).await;
+    reached.notified().await;
+
+    let mut fixture = fixture.restart_after_pause(release).await;
+    assert_eq!(
+        wait_run(&mut fixture.socket, run).await["status"],
+        "succeeded"
+    );
+    let computers = command(&mut fixture.socket, Id::new(), CommandCall::ComputerList).await;
+    let locals = computers
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|computer| computer["kind"] == json!("local"))
+        .collect::<Vec<_>>();
+    assert_eq!(locals.len(), 1, "the claim is created once: {computers}");
+    assert_eq!(locals[0]["name"], json!("Design Studio"));
+    let events = fixture.events().await;
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event.kind == EventKind::ComputerRenamed)
+            .count(),
+        1,
+        "recovery finished the deterministic rename step exactly once"
+    );
+    let output: Value =
+        serde_json::from_str(&action_output(&events, run, SPACE_ADD_COMPUTER)).unwrap();
+    assert_eq!(output["name"], json!("Design Studio"));
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn denying_space_add_computer_binds_nothing() {
+    let mut fixture = Fixture::new(vec![text("unused")]).await;
+    let (_device, code) = pair_machine(&fixture.running).await;
+    fixture
+        .reprovide(vec![
+            tool(
+                SPACE_ADD_COMPUTER,
+                json!({"code": code, "name": "Design Studio"}),
+            ),
+            text("not added"),
+        ])
+        .await;
+    let run = run_of(&submit(&mut fixture.socket, fixture.chat, "add my laptop", None).await);
+    let card = approval_for_run(&mut fixture.socket, run).await;
+    let approval: Id = serde_json::from_value(card["approval"].clone()).unwrap();
+    decide_approval(&mut fixture.socket, approval, false, false).await;
+    assert_eq!(
+        wait_run(&mut fixture.socket, run).await["status"],
+        "succeeded"
+    );
+    let computers = command(&mut fixture.socket, Id::new(), CommandCall::ComputerList).await;
+    assert!(
+        computers
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|computer| computer["kind"] != json!("local")),
+        "a denied claim binds no Computer: {computers}"
+    );
+    let events = fixture.events().await;
+    assert!(
+        !events.iter().any(|event| {
+            event.kind == EventKind::ComputerCreated && event.data["kind"] == json!("local")
+        }),
+        "a denied claim records no Local Computer"
+    );
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn onboarding_tools_refuse_a_lasting_allow_rule() {
+    let mut fixture = Fixture::new(vec![text("unused")]).await;
+    for tool_name in [
+        SPACE_ADD_COMPUTER,
+        SPACE_ADD_SSH_COMPUTER,
+        SPACE_GRANT_COMPUTER,
+        SPACE_UNGRANT_COMPUTER,
+        SPACE_MOVE_BOT,
+    ] {
+        let refused = try_command(
+            &mut fixture.socket,
+            Id::new(),
+            CommandCall::RuleAdd {
+                bot: fixture.bot,
+                effect: neha::record::RuleEffect::Allow,
+                tool: tool_name.to_owned(),
+                command_prefix: None,
+                path_prefix: None,
+                skill: None,
+                script: None,
+                server: None,
+                computer: None,
+            },
+        )
+        .await;
+        assert_eq!(
+            refused.unwrap_err().0,
+            neha::error::ErrorCode::InvalidArgument,
+            "{tool_name} never takes a lasting Allow rule"
+        );
+    }
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn space_grant_and_ungrant_computer_ask_show_names_and_change_state() {
+    let mut fixture = Fixture::new(vec![text("unused")]).await;
+    let (computer, _token) = paired_computer(&mut fixture.socket, &fixture.running).await;
+    let other = fixture.add_owned_bot().await;
+    fixture
+        .reprovide(vec![
+            tool(
+                SPACE_GRANT_COMPUTER,
+                json!({"computer": computer, "bot": other}),
+            ),
+            text("granted"),
+            tool(
+                SPACE_UNGRANT_COMPUTER,
+                json!({"computer": computer, "bot": other}),
+            ),
+            text("kept"),
+            tool(
+                SPACE_UNGRANT_COMPUTER,
+                json!({"computer": computer, "bot": other}),
+            ),
+            text("ungranted"),
+        ])
+        .await;
+    let granted_bots = |listed: &Value| -> Value {
+        listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == json!(computer))
+            .and_then(|row| row.get("granted_bots").cloned())
+            .unwrap_or_else(|| json!([]))
+    };
+
+    // Run 1: the card names both objects, cannot last, and the approval grants.
+    let run = run_of(&submit(&mut fixture.socket, fixture.chat, "grant scout", None).await);
+    let card = approval_for_run(&mut fixture.socket, run).await;
+    assert_eq!(card["tool"], SPACE_GRANT_COMPUTER);
+    assert_eq!(
+        card["summary"],
+        json!("Grant Bot \"Scout\" access to Computer \"laptop\"")
+    );
+    assert_eq!(card["lasting_scope"], Value::Null);
+    let approval: Id = serde_json::from_value(card["approval"].clone()).unwrap();
+    let refused = try_command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::ApprovalDecide {
+            approval,
+            allow: true,
+            lasting: true,
+        },
+    )
+    .await;
+    assert_eq!(
+        refused.unwrap_err().0,
+        neha::error::ErrorCode::InvalidArgument,
+        "the card offers no lasting answer"
+    );
+    decide_approval(&mut fixture.socket, approval, true, false).await;
+    assert_eq!(
+        wait_run(&mut fixture.socket, run).await["status"],
+        "succeeded"
+    );
+    let listed = command(&mut fixture.socket, Id::new(), CommandCall::ComputerList).await;
+    assert_eq!(granted_bots(&listed), json!([other]));
+
+    // Run 2: denial leaves the grant unchanged.
+    let run = run_of(&submit(&mut fixture.socket, fixture.chat, "ungrant scout", None).await);
+    let card = approval_for_run(&mut fixture.socket, run).await;
+    assert_eq!(card["tool"], SPACE_UNGRANT_COMPUTER);
+    assert_eq!(
+        card["summary"],
+        json!("Ungrant Bot \"Scout\" access to Computer \"laptop\"")
+    );
+    let approval: Id = serde_json::from_value(card["approval"].clone()).unwrap();
+    decide_approval(&mut fixture.socket, approval, false, false).await;
+    assert_eq!(
+        wait_run(&mut fixture.socket, run).await["status"],
+        "succeeded"
+    );
+    let listed = command(&mut fixture.socket, Id::new(), CommandCall::ComputerList).await;
+    assert_eq!(granted_bots(&listed), json!([other]));
+
+    // Run 3: approval removes the grant.
+    let run = run_of(&submit(&mut fixture.socket, fixture.chat, "ungrant scout", None).await);
+    let card = approval_for_run(&mut fixture.socket, run).await;
+    let approval: Id = serde_json::from_value(card["approval"].clone()).unwrap();
+    decide_approval(&mut fixture.socket, approval, true, false).await;
+    assert_eq!(
+        wait_run(&mut fixture.socket, run).await["status"],
+        "succeeded"
+    );
+    let listed = command(&mut fixture.socket, Id::new(), CommandCall::ComputerList).await;
+    assert_eq!(
+        granted_bots(&listed),
+        json!([]),
+        "the approved ungrant removes the grant: {listed}"
+    );
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn space_move_bot_asks_with_both_homes_and_moves_only_after_approval() {
+    let mut fixture = Fixture::new(vec![text("unused")]).await;
+    let (computer, _token) = paired_computer(&mut fixture.socket, &fixture.running).await;
+    let other = fixture.add_owned_bot().await;
+    let shown = command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::BotShow { bot: other },
+    )
+    .await;
+    let from: Id = serde_json::from_value(shown["bot"]["computer"].clone()).unwrap();
+    let computers = command(&mut fixture.socket, Id::new(), CommandCall::ComputerList).await;
+    let from_name = computers
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == json!(from))
+        .map(|row| row["name"].as_str().unwrap().to_owned())
+        .unwrap_or_else(|| from.to_string());
+    let expected = format!("Move Bot \"Scout\" from Computer {from_name:?} to Computer \"laptop\"");
+    fixture
+        .reprovide(vec![
+            tool(SPACE_MOVE_BOT, json!({"bot": other, "computer": computer})),
+            text("kept"),
+            tool(SPACE_MOVE_BOT, json!({"bot": other, "computer": computer})),
+            text("moved"),
+        ])
+        .await;
+
+    // Run 1: denial leaves the Bot where it was.
+    let run = run_of(&submit(&mut fixture.socket, fixture.chat, "move scout", None).await);
+    let card = approval_for_run(&mut fixture.socket, run).await;
+    assert_eq!(card["tool"], SPACE_MOVE_BOT);
+    assert_eq!(card["summary"], json!(expected));
+    assert_eq!(card["lasting_scope"], Value::Null);
+    let approval: Id = serde_json::from_value(card["approval"].clone()).unwrap();
+    decide_approval(&mut fixture.socket, approval, false, false).await;
+    assert_eq!(
+        wait_run(&mut fixture.socket, run).await["status"],
+        "succeeded"
+    );
+    let after_denial = command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::BotShow { bot: other },
+    )
+    .await;
+    assert_eq!(after_denial["bot"]["computer"], json!(from));
+
+    // Run 2: approval moves the Bot's Home Computer.
+    let run = run_of(&submit(&mut fixture.socket, fixture.chat, "move scout", None).await);
+    let card = approval_for_run(&mut fixture.socket, run).await;
+    assert_eq!(card["summary"], json!(expected));
+    let approval: Id = serde_json::from_value(card["approval"].clone()).unwrap();
+    decide_approval(&mut fixture.socket, approval, true, false).await;
+    assert_eq!(
+        wait_run(&mut fixture.socket, run).await["status"],
+        "succeeded"
+    );
+    let moved = command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::BotShow { bot: other },
+    )
+    .await;
+    assert_eq!(moved["bot"]["computer"], json!(computer));
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn onboarding_summaries_name_no_foreign_object() {
+    let mut fixture = Fixture::new(vec![text("unused")]).await;
+    let session = join(&fixture.running, "", "Eve", "correct horse battery").await;
+    let eve_token = session["token"].as_str().unwrap().to_owned();
+    let mut eve_socket = open_socket(&fixture.running, &eve_token).await;
+    let (eve_computer, _token) = paired_computer(&mut eve_socket, &fixture.running).await;
+    let created = command(
+        &mut eve_socket,
+        Id::new(),
+        add_bot("Eve Secret", Some(eve_computer)),
+    )
+    .await;
+    let eve_bot: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+    command(
+        &mut eve_socket,
+        Id::new(),
+        CommandCall::BotSharing(neha::surface::BotSharing {
+            bot: eve_bot,
+            access: neha::record::BotAccess::Everyone,
+        }),
+    )
+    .await;
+    fixture
+        .reprovide(vec![
+            tool(
+                SPACE_GRANT_COMPUTER,
+                json!({"computer": eve_computer, "bot": eve_bot}),
+            ),
+            text("not mine"),
+            tool(
+                SPACE_UNGRANT_COMPUTER,
+                json!({"computer": eve_computer, "bot": eve_bot}),
+            ),
+            text("still not mine"),
+            tool(
+                SPACE_MOVE_BOT,
+                json!({"bot": eve_bot, "computer": eve_computer}),
+            ),
+            text("still not mine either"),
+        ])
+        .await;
+    let mut approved_run = None;
+    for (tool_name, allow) in [
+        (SPACE_GRANT_COMPUTER, false),
+        (SPACE_UNGRANT_COMPUTER, false),
+        (SPACE_MOVE_BOT, true),
+    ] {
+        let run =
+            run_of(&submit(&mut fixture.socket, fixture.chat, "try Eve's objects", None).await);
+        let card = approval_for_run(&mut fixture.socket, run).await;
+        assert_eq!(card["tool"], json!(tool_name));
+        let summary = card["summary"].as_str().unwrap();
+        assert!(
+            summary.contains(&eve_bot.to_string()) && summary.contains(&eve_computer.to_string()),
+            "a shared-but-unowned Bot and a foreign Computer fall back to identifiers: {summary}"
+        );
+        assert!(
+            !summary.contains("Eve Secret") && !summary.contains("laptop"),
+            "the card names no object the acting User cannot manage or own: {summary}"
+        );
+        let approval: Id = serde_json::from_value(card["approval"].clone()).unwrap();
+        decide_approval(&mut fixture.socket, approval, allow, false).await;
+        assert_eq!(
+            wait_run(&mut fixture.socket, run).await["status"],
+            "succeeded"
+        );
+        approved_run = Some(run);
+    }
+    // Even an approved call cannot move another User's Bot.
+    let refusal = finished_call_text(
+        &fixture.events().await,
+        approved_run.expect("the approved move"),
+        SPACE_MOVE_BOT,
+    );
+    assert!(
+        refusal.contains("no such Bot"),
+        "the handler refuses a Bot the acting User does not own: {refusal}"
+    );
+    eve_socket.close(None).await.unwrap();
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn space_add_ssh_computer_pins_the_probed_key_and_consumes_a_one_off_credential() {
+    let mut fixture = Fixture::new(vec![text("unused")]).await;
+    let server = MockSshServer::start().await;
+    fixture
+        .reprovide(vec![
+            tool(
+                "request_credential",
+                json!({
+                    "label": "Build SSH",
+                    "purpose": "Connect the build server.",
+                    "ephemeral_only": true,
+                    "template": "ssh",
+                    "name": "build-ssh",
+                }),
+            ),
+            tool(
+                SPACE_ADD_SSH_COMPUTER,
+                json!({"name": "Build Box", "credential": "build-ssh"}),
+            ),
+            text("added"),
+        ])
+        .await;
+    let run = run_of(
+        &submit(
+            &mut fixture.socket,
+            fixture.chat,
+            "add my build server",
+            None,
+        )
+        .await,
+    );
+    let request = wait_vault_request(&mut fixture.socket, run).await;
+    let submitted = command(
+        &mut fixture.socket,
+        Id::new(),
+        ssh_submission(
+            request,
+            "127.0.0.1",
+            server.port(),
+            "tester",
+            server.password(),
+        ),
+    )
+    .await;
+    let entry: Id = serde_json::from_value(submitted["entry"].clone()).unwrap();
+    assert_eq!(submitted["ephemeral"], json!(true));
+
+    let card = approval_for_run(&mut fixture.socket, run).await;
+    assert_eq!(card["reason"], "space_management");
+    assert_eq!(card["tool"], SPACE_ADD_SSH_COMPUTER);
+    assert_eq!(
+        card["summary"],
+        json!(format!(
+            "Add SSH Computer \"Build Box\" -> tester@127.0.0.1:{} (fingerprint: {})",
+            server.port(),
+            server.fingerprint()
+        ))
+    );
+    assert_eq!(
+        card["ssh_host_key_fingerprint"],
+        json!(server.fingerprint())
+    );
+    assert!(
+        card["ssh_settings"]
+            .as_str()
+            .is_some_and(|digest| digest.len() == 64),
+        "the card records a planned-settings digest: {card}"
+    );
+    assert_eq!(card["lasting_scope"], Value::Null);
+    assert_eq!(
+        server.authentications(),
+        0,
+        "no credential reaches the host before the approval"
+    );
+    assert_eq!(vault_row_count(&fixture.running, entry).await, 1);
+    let ciphertext = stored_vault_ciphertext(&fixture.running, entry).await;
+    assert!(
+        !ciphertext
+            .windows(server.password().len())
+            .any(|window| window == server.password().as_bytes()),
+        "the sealed Vault row holds no plaintext password"
+    );
+    let before = fixture.events().await;
+    let before_values: Vec<Value> = before
+        .iter()
+        .map(|event| serde_json::to_value(event).unwrap())
+        .collect();
+    assert_no_plaintext("the record", server.password(), &before_values);
+    assert_no_plaintext(
+        "the approval card",
+        server.password(),
+        std::slice::from_ref(&card),
+    );
+
+    let approval: Id = serde_json::from_value(card["approval"].clone()).unwrap();
+    decide_approval(&mut fixture.socket, approval, true, false).await;
+    assert_eq!(
+        wait_run(&mut fixture.socket, run).await["status"],
+        "succeeded"
+    );
+    let computers = command(&mut fixture.socket, Id::new(), CommandCall::ComputerList).await;
+    let ssh = computers
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|computer| computer["kind"] == json!("ssh"))
+        .unwrap_or_else(|| panic!("the SSH Computer was created: {computers}"));
+    assert_eq!(ssh["name"], json!("Build Box"));
+    assert_eq!(ssh["ssh"]["host"], json!("127.0.0.1"));
+    assert_eq!(ssh["ssh"]["port"], json!(server.port()));
+    assert_eq!(ssh["ssh"]["username"], json!("tester"));
+    assert_eq!(
+        ssh["ssh"]["host_key_fingerprint"],
+        json!(server.fingerprint())
+    );
+    let computer: Id = serde_json::from_value(ssh["id"].clone()).unwrap();
+    assert!(
+        server.authentications() >= 1,
+        "the approved create signed in once before recording"
+    );
+    assert_eq!(
+        vault_row_count(&fixture.running, entry).await,
+        0,
+        "the one-off Vault value row is removed with the Computer"
+    );
+    assert!(
+        fixture
+            .running
+            .test_fields()
+            .state
+            .read()
+            .unwrap()
+            .vault_entry(entry)
+            .is_none(),
+        "the one-off entry left the projection"
+    );
+    let events = fixture.events().await;
+    let created = events
+        .iter()
+        .find(|event| {
+            event.kind == EventKind::ComputerCreated && event.data["computer"] == json!(computer)
+        })
+        .expect("the Computer creation event");
+    let removed = events
+        .iter()
+        .find(|event| event.kind == EventKind::VaultRemoved && event.data["entry"] == json!(entry))
+        .expect("the one-off entry removal event");
+    assert!(
+        created.seq < removed.seq,
+        "the Computer is created before its one-off credential is removed"
+    );
+    let output: Value =
+        serde_json::from_str(&action_output(&events, run, SPACE_ADD_SSH_COMPUTER)).unwrap();
+    assert_eq!(output["id"], json!(computer));
+    let event_values: Vec<Value> = events
+        .iter()
+        .map(|event| serde_json::to_value(event).unwrap())
+        .collect();
+    assert_no_plaintext("the record", server.password(), &event_values);
+    assert_no_plaintext(
+        "the Model requests",
+        server.password(),
+        &fixture.recorded.lock().unwrap(),
+    );
+    assert_no_plaintext(
+        "a command result",
+        server.password(),
+        &[
+            computers,
+            Value::String(action_output(&events, run, SPACE_ADD_SSH_COMPUTER)),
+        ],
+    );
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn space_add_ssh_computer_keeps_a_persistent_vault_entry() {
+    let mut fixture = Fixture::new(vec![text("unused")]).await;
+    let server = MockSshServer::start().await;
+    let entry = save_ssh_entry(&mut fixture.socket, "prod-ssh", &server).await;
+    let ciphertext = stored_vault_ciphertext(&fixture.running, entry).await;
+    fixture
+        .reprovide(vec![
+            tool(
+                SPACE_ADD_SSH_COMPUTER,
+                json!({"name": "Build Box", "credential": "prod-ssh"}),
+            ),
+            text("added"),
+        ])
+        .await;
+    let run = run_of(&submit(&mut fixture.socket, fixture.chat, "add prod ssh", None).await);
+    let card = approval_for_run(&mut fixture.socket, run).await;
+    assert_eq!(
+        card["summary"],
+        json!(format!(
+            "Add SSH Computer \"Build Box\" -> tester@127.0.0.1:{} (fingerprint: {})",
+            server.port(),
+            server.fingerprint()
+        ))
+    );
+    let approval: Id = serde_json::from_value(card["approval"].clone()).unwrap();
+    decide_approval(&mut fixture.socket, approval, true, false).await;
+    assert_eq!(
+        wait_run(&mut fixture.socket, run).await["status"],
+        "succeeded"
+    );
+    let computers = command(&mut fixture.socket, Id::new(), CommandCall::ComputerList).await;
+    assert!(
+        computers
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|computer| computer["kind"] == json!("ssh")),
+        "the persistent credential still creates its Computer: {computers}"
+    );
+    assert_eq!(
+        vault_row_count(&fixture.running, entry).await,
+        1,
+        "a persistent Vault entry keeps its sealed row"
+    );
+    assert_eq!(
+        stored_vault_ciphertext(&fixture.running, entry).await,
+        ciphertext,
+        "the persistent entry's value is unchanged"
+    );
+    let listed = command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::VaultList { chat: None },
+    )
+    .await;
+    assert!(
+        listed["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["name"] == json!("prod-ssh")),
+        "the persistent entry stays in the Vault: {listed}"
+    );
+    let events = fixture.events().await;
+    assert!(
+        !events
+            .iter()
+            .any(|event| event.kind == EventKind::VaultRemoved),
+        "creating from a persistent entry records no removal"
+    );
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn space_add_ssh_computer_refuses_a_changed_host_key_and_keeps_the_one_off_entry_until_run_end()
+ {
+    let mut fixture = Fixture::new(vec![text("unused")]).await;
+    let original = MockSshServer::start().await;
+    let impostor = MockSshServer::start().await;
+    let proxy = ForwardProxy::start(original.address()).await;
+    fixture
+        .reprovide(vec![
+            tool(
+                "request_credential",
+                json!({
+                    "label": "Build SSH",
+                    "purpose": "Connect the build server.",
+                    "ephemeral_only": true,
+                    "template": "ssh",
+                    "name": "build-ssh",
+                }),
+            ),
+            tool(
+                SPACE_ADD_SSH_COMPUTER,
+                json!({"name": "Build Box", "credential": "build-ssh"}),
+            ),
+            tool(
+                "request_credential",
+                json!({
+                    "label": "Pause",
+                    "purpose": "Hold the Run for inspection.",
+                    "kind": "secret",
+                    "name": "pause-key",
+                }),
+            ),
+            text("done"),
+        ])
+        .await;
+    let run = run_of(
+        &submit(
+            &mut fixture.socket,
+            fixture.chat,
+            "add my build server",
+            None,
+        )
+        .await,
+    );
+    let request = wait_vault_request(&mut fixture.socket, run).await;
+    let submitted = command(
+        &mut fixture.socket,
+        Id::new(),
+        ssh_submission(
+            request,
+            "127.0.0.1",
+            proxy.port(),
+            "tester",
+            original.password(),
+        ),
+    )
+    .await;
+    let entry: Id = serde_json::from_value(submitted["entry"].clone()).unwrap();
+    let card = approval_for_run(&mut fixture.socket, run).await;
+    assert_eq!(
+        card["summary"],
+        json!(format!(
+            "Add SSH Computer \"Build Box\" -> tester@127.0.0.1:{} (fingerprint: {})",
+            proxy.port(),
+            original.fingerprint()
+        )),
+        "the card pins the key the preflight probe saw"
+    );
+    assert_eq!(
+        card["ssh_host_key_fingerprint"],
+        json!(original.fingerprint())
+    );
+    assert_eq!(impostor.connections(), 0);
+    proxy.point_to(impostor.address());
+    let approval: Id = serde_json::from_value(card["approval"].clone()).unwrap();
+    decide_approval(&mut fixture.socket, approval, true, false).await;
+
+    let pause = wait_vault_request(&mut fixture.socket, run).await;
+    assert_ne!(pause, request, "the Run waited on a new credential request");
+    let events = fixture.events().await;
+    let refusal = finished_call_text(&events, run, SPACE_ADD_SSH_COMPUTER);
+    assert!(
+        refusal.contains("no longer presents the approved host key"),
+        "the changed host key is refused clearly: {refusal}"
+    );
+    assert!(!refusal.contains(original.password()));
+    assert!(
+        events.iter().all(|event| {
+            event.kind != EventKind::ComputerCreated || event.data["kind"] != json!("ssh")
+        }),
+        "a changed host key creates no Computer"
+    );
+    assert_eq!(
+        impostor.authentications(),
+        0,
+        "the credential never reaches the host that presents another key"
+    );
+    assert_eq!(
+        vault_row_count(&fixture.running, entry).await,
+        1,
+        "the one-off entry waits for a retry or the Run's end"
+    );
+    assert_eq!(
+        fixture
+            .running
+            .test_fields()
+            .state
+            .read()
+            .unwrap()
+            .vault_entry(entry)
+            .and_then(|view| view.ephemeral_run),
+        Some(run),
+        "the one-off entry stays bound to the Run"
+    );
+
+    command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::VaultDecline { request: pause },
+    )
+    .await;
+    assert_eq!(
+        wait_run(&mut fixture.socket, run).await["status"],
+        "succeeded"
+    );
+    assert_eq!(
+        vault_row_count(&fixture.running, entry).await,
+        0,
+        "the Run's end physically removes the remaining one-off row"
+    );
+    assert!(
+        fixture
+            .running
+            .test_fields()
+            .state
+            .read()
+            .unwrap()
+            .vault_entry(entry)
+            .is_none()
+    );
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn space_add_ssh_computer_refuses_a_vault_rotation_after_its_probe() {
+    let mut fixture = Fixture::new(vec![text("unused")]).await;
+    let server = MockSshServer::start().await;
+    fixture
+        .reprovide(vec![
+            tool(
+                "request_credential",
+                json!({
+                    "label": "Build SSH",
+                    "purpose": "Connect the build server.",
+                    "ephemeral_only": true,
+                    "template": "ssh",
+                    "name": "build-ssh",
+                }),
+            ),
+            tool(
+                SPACE_ADD_SSH_COMPUTER,
+                json!({"name": "Build Box", "credential": "build-ssh"}),
+            ),
+            text("added"),
+        ])
+        .await;
+    let run = run_of(
+        &submit(
+            &mut fixture.socket,
+            fixture.chat,
+            "add my build server",
+            None,
+        )
+        .await,
+    );
+    let request = wait_vault_request(&mut fixture.socket, run).await;
+    let submitted = command(
+        &mut fixture.socket,
+        Id::new(),
+        ssh_submission(
+            request,
+            "127.0.0.1",
+            server.port(),
+            "tester",
+            server.password(),
+        ),
+    )
+    .await;
+    let entry: Id = serde_json::from_value(submitted["entry"].clone()).unwrap();
+    let card = approval_for_run(&mut fixture.socket, run).await;
+    let approval: Id = serde_json::from_value(card["approval"].clone()).unwrap();
+    let (reached, release) =
+        neha_space::test_support::management::pause_after_ssh_probe_for_test(fixture.bot);
+    decide_approval(&mut fixture.socket, approval, true, false).await;
+    reached.notified().await;
+
+    // Rotate the sealed value after the authenticated probe succeeded. The
+    // execution holds no global lock here, so this replacement commits; the
+    // final digest check must refuse to seal the untested generation.
+    let replaced = command(
+        &mut fixture.socket,
+        Id::new(),
+        CommandCall::VaultReplace {
+            entry,
+            value: None,
+            secrets: Some(BTreeMap::from([(
+                "password".to_owned(),
+                "rotated-password".to_owned().into(),
+            )])),
+        },
+    )
+    .await;
+    assert_eq!(replaced["entry"], json!(entry));
+    release.notify_one();
+    assert_eq!(
+        wait_run(&mut fixture.socket, run).await["status"],
+        "succeeded"
+    );
+    let events = fixture.events().await;
+    let refusal = finished_call_text(&events, run, SPACE_ADD_SSH_COMPUTER);
+    assert!(
+        refusal.contains("SSH credential changed"),
+        "the rotated generation is refused: {refusal}"
+    );
+    assert!(
+        !refusal.contains("rotated-password"),
+        "the refusal names no secret: {refusal}"
+    );
+    assert!(
+        events.iter().all(|event| {
+            event.kind != EventKind::ComputerCreated || event.data["kind"] != json!("ssh")
+        }),
+        "no SSH Computer is created from the untested credential generation"
+    );
+    assert_eq!(
+        vault_row_count(&fixture.running, entry).await,
+        0,
+        "the Run's end removes the one-off entry it did not consume"
+    );
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn space_add_ssh_computer_refuses_a_missing_credential_without_a_card() {
+    let mut fixture = Fixture::new(vec![
+        tool(
+            SPACE_ADD_SSH_COMPUTER,
+            json!({"name": "Build Box", "credential": "missing"}),
+        ),
+        text("no key"),
+    ])
+    .await;
+    let run = run_of(&submit(&mut fixture.socket, fixture.chat, "add build server", None).await);
+    assert_eq!(
+        wait_run(&mut fixture.socket, run).await["status"],
+        "succeeded"
+    );
+    let events = fixture.events().await;
+    let refusal = finished_call_text(&events, run, SPACE_ADD_SSH_COMPUTER);
+    assert!(
+        refusal.contains("no Vault entry named \"missing\" is available to you"),
+        "the missing credential is refused clearly: {refusal}"
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|event| event.kind == EventKind::ApprovalRequested),
+        "the preflight refusal raises no approval card"
+    );
+    let computers = command(&mut fixture.socket, Id::new(), CommandCall::ComputerList).await;
+    assert!(
+        computers
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|computer| computer["kind"] != json!("ssh")),
+        "no SSH Computer was created: {computers}"
+    );
     fixture.shutdown().await;
 }
 

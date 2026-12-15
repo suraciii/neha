@@ -26,6 +26,7 @@ use crate::blobs::Blobs;
 use crate::bot::run::{RecoveryPlan, RunDeps, RunQueue, known_usage};
 use crate::catalog::{CatalogCache, CatalogStore};
 use crate::commands;
+use crate::commands::plane::CommandPlane;
 use crate::computer::HostedBackend;
 use crate::computer_link::ComputerLinks;
 use crate::config::{
@@ -1265,7 +1266,7 @@ impl SpaceServer {
 
     /// Recovers Runs interrupted before this start.
     pub(crate) async fn recover_interrupted_runs(&self) -> Result<(), crate::store::StoreError> {
-        recover_interrupted(&self.store, &self.state).await
+        recover_interrupted(&self.plane).await
     }
 
     /// Waits for every accepted upgrade handler to end, bounded.
@@ -1803,7 +1804,7 @@ async fn start_bound(
     // Capture the cursor before recovery. A run that recovery fails during
     // startup is a RunFinished and belongs to this start's notification stream.
     let push_cursor = server.store.last_seq().await.map_err(ServerError::Store)?;
-    recover_interrupted(&server.store, &server.state).await?;
+    recover_interrupted(&server.plane).await?;
     reconcile_pairings(&server).await?;
     // The record is the truth about Computers: a token whose Computer the
     // replay does not hold is an orphan from a crash between a pairing's token
@@ -2383,10 +2384,11 @@ async fn reconcile_pairings(server: &Arc<SpaceServer>) -> Result<(), ServerError
 /// would fail a write that already landed. The deterministic command names
 /// the answer; recording it lets the normal plan replay the step.
 async fn record_recovered_management(
-    store: &ProjectedStore,
-    state: crate::state::StateRef<'_>,
+    plane: &CommandPlane,
     run: crate::state::RunView,
 ) -> Result<crate::state::RunView, StoreError> {
+    let store = &plane.store;
+    let state = &plane.state;
     let actions: Vec<crate::state::ActionView> = run
         .actions
         .iter()
@@ -2423,9 +2425,10 @@ async fn record_recovered_management(
                 result
             }
             None => {
-                let Some(result) =
-                    crate::bot::management::recover_composite(store, action.id, &call, &expected)
-                        .await?
+                let Some(result) = crate::bot::management::recover_composite(
+                    plane, action.id, run.acting, &call, &expected,
+                )
+                .await?
                 else {
                     continue;
                 };
@@ -2475,10 +2478,9 @@ async fn record_recovered_management(
 /// Bot says the work was interrupted and the command that started the run
 /// receives that failure as its result. This runs after the Space owns its
 /// port and before it serves, so a start that cannot listen writes nothing.
-async fn recover_interrupted(
-    store: &ProjectedStore,
-    state: crate::state::StateRef<'_>,
-) -> Result<(), StoreError> {
+async fn recover_interrupted(plane: &CommandPlane) -> Result<(), StoreError> {
+    let store = &plane.store;
+    let state = &plane.state;
     // A run whose action waited keeps waiting when its approval is undecided;
     // an allowed one is left for the pump to resume. Anything else that was
     // still running when the Space stopped is recovered from its record: the
@@ -2524,7 +2526,7 @@ async fn recover_interrupted(
         // A management write records its own command before the loop records
         // the action's result. A stop in between leaves an action that already
         // happened; the command's result answers it so recovery resumes.
-        let run = record_recovered_management(store, state, run).await?;
+        let run = record_recovered_management(plane, run).await?;
         // A run that stood aside resumes once no User can hold the screen it
         // waited for: control is live state and the previous Space process is
         // gone. Its first request reads the sentence the wait implies, and the

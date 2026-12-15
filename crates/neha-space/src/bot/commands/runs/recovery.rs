@@ -27,8 +27,8 @@ use crate::bot::run::{
     ContinuePlan, Finished, McpCatalog, RecordedToolNames, RecoveryInput, RecoveryPlan, RunQueue,
     RunRecoveryPlanner, fail_resume, fail_run, finish_recovered_final,
     history_messages_from_snapshot, load_history_snapshot, load_resume_continuation, plan_resume,
-    prepare_recovery_snapshot, replay_pictures, restore_loaded_mcp_tools,
-    resume_pending_with_billing, screens_offered, subagent_history_from_snapshot,
+    prepare_recovery_snapshot, replay_pictures, restore_loaded_tools, resume_pending_with_billing,
+    screens_offered, subagent_history_from_snapshot,
 };
 use crate::commands::store_error;
 use crate::computer_link::ComputerLinks;
@@ -182,7 +182,7 @@ pub(crate) async fn resume_run(
         // A resumed step can name a granted Computer or transfer_file; the
         // first turn offered those, and the replay must offer the same set.
         super::execution::offer_multi_computer_tools(&mut offered, state, run.id, run.bot);
-        restore_loaded_mcp_tools(state, run.id, &offered.mcp, &mut offered.tools);
+        restore_loaded_tools(state, run.id, &offered.mcp, &mut offered.tools);
         // The Model adapter decides whether a replayed picture may reach the
         // Provider, for live and recovered results alike.
         let pictures = replay_pictures(blobs, run).await;
@@ -269,7 +269,7 @@ pub(crate) async fn resume_run(
     .await;
     super::execution::offer_subagent_tools(&mut recovered_offered, run.subagent);
     super::execution::offer_multi_computer_tools(&mut recovered_offered, state, run.id, run.bot);
-    restore_loaded_mcp_tools(
+    restore_loaded_tools(
         state,
         run.id,
         &recovered_offered.mcp,

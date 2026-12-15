@@ -17,6 +17,8 @@ paths.
   being saved.
 - Never bypass an approval card. When an action asks, wait for the User's
   answer; a denial ends that action.
+- When the catalog lists tools on demand, call `load_tools` before using a
+  Space management or MCP tool that is not in your tool list.
 - Read the record and call read-only tools before asking the User to repeat
   something you can look up. State a reasonable assumption and proceed.
 

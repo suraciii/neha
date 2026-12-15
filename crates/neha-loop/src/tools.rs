@@ -31,17 +31,20 @@ use crate::model::ToolSpec;
 mod space_management;
 
 pub use space_management::{
-    BoardCanvasMode, BoardCanvasWriteArguments, BoardTaskArguments, CreateBoardArguments,
-    ReadBoardArguments, ReadContextArguments, RouteToBoardArguments, SPACE_ADD_GROUP_MEMBER,
-    SPACE_CREATE_BOARD, SPACE_CREATE_BOT, SPACE_CREATE_GROUP, SPACE_DELETE_BOARD, SPACE_DELETE_BOT,
-    SPACE_INFO, SPACE_LIST_BOARDS, SPACE_LIST_BOTS, SPACE_LIST_CAPABILITIES, SPACE_LIST_COMPUTERS,
-    SPACE_LIST_GROUPS, SPACE_MANAGEMENT_NAMES, SPACE_READ_BOARD, SPACE_READ_CONTEXT,
-    SPACE_REMOVE_GROUP_MEMBER, SPACE_REVOKE_GROUP_GRANT, SPACE_ROUTE_TO_BOARD,
-    SPACE_SET_GROUP_GRANT, SPACE_SUBSCRIBE_GROUP_BOT, SPACE_UPDATE_BOARD, SPACE_UPDATE_BOT,
-    SPACE_UPDATE_GROUP, SpaceManagementCall, SpaceManagementRisk, UpdateBoardArguments,
-    UpdateGroupArguments, is_space_management, is_space_management_read,
+    AddComputerArguments, AddSshComputerArguments, BoardCanvasMode, BoardCanvasWriteArguments,
+    BoardTaskArguments, ComputerGrantArguments, CreateBoardArguments, MoveBotArguments,
+    ReadBoardArguments, ReadContextArguments, RouteToBoardArguments, SPACE_ADD_COMPUTER,
+    SPACE_ADD_GROUP_MEMBER, SPACE_ADD_SSH_COMPUTER, SPACE_CREATE_BOARD, SPACE_CREATE_BOT,
+    SPACE_CREATE_GROUP, SPACE_DELETE_BOARD, SPACE_DELETE_BOT, SPACE_GRANT_COMPUTER, SPACE_INFO,
+    SPACE_LIST_BOARDS, SPACE_LIST_BOTS, SPACE_LIST_CAPABILITIES, SPACE_LIST_COMPUTERS,
+    SPACE_LIST_GROUPS, SPACE_MANAGEMENT_NAMES, SPACE_MOVE_BOT, SPACE_READ_BOARD,
+    SPACE_READ_CONTEXT, SPACE_REMOVE_GROUP_MEMBER, SPACE_REVOKE_GROUP_GRANT, SPACE_ROUTE_TO_BOARD,
+    SPACE_SET_GROUP_GRANT, SPACE_SUBSCRIBE_GROUP_BOT, SPACE_UNGRANT_COMPUTER, SPACE_UPDATE_BOARD,
+    SPACE_UPDATE_BOT, SPACE_UPDATE_GROUP, SpaceManagementCall, SpaceManagementRisk,
+    UpdateBoardArguments, UpdateGroupArguments, is_space_management, is_space_management_read,
     space_management_always_asks, space_management_call, space_management_lasting_scope,
     space_management_risk, space_management_rule_may_cover, space_management_specs,
+    space_management_tool_always_asks,
 };
 
 /// The largest path a file tool accepts.
@@ -119,8 +122,10 @@ pub const WRITE_FILE: &str = "write_file";
 pub const LIST_FILES: &str = "list_files";
 /// The tool that loads a skill's body.
 pub const SKILL: &str = "skill";
-/// The tool that loads the schemas of MCP tools on demand.
-pub const LOAD_MCP_TOOLS: &str = "load_mcp_tools";
+/// The tool that loads the schemas of MCP and built-in `neha` tools on demand.
+pub const LOAD_TOOLS: &str = "load_tools";
+/// The former name of [`LOAD_TOOLS`], kept so a recorded call still resumes.
+pub const LEGACY_LOAD_MCP_TOOLS: &str = "load_mcp_tools";
 /// The tool that hands work to another Bot in the same Thread.
 pub const HANDOFF_TO_BOT: &str = "handoff_to_bot";
 /// The tool that spawns a background Subagent.
@@ -222,7 +227,7 @@ pub const SCREEN_NAMES: [&str; 2] = [SCREENSHOT, SCREEN_ACT];
 /// The screen tools are built in and the loop parses them, but they are
 /// offered only to a run that may work a screen; [`specs`] names the tools
 /// every Bot has.
-pub const NAMES: [&str; 70] = [
+pub const NAMES: [&str; 75] = [
     SHELL,
     READ_FILE,
     WRITE_FILE,
@@ -281,6 +286,11 @@ pub const NAMES: [&str; 70] = [
     SPACE_UPDATE_GROUP,
     SPACE_READ_CONTEXT,
     SPACE_INFO,
+    SPACE_ADD_COMPUTER,
+    SPACE_ADD_SSH_COMPUTER,
+    SPACE_GRANT_COMPUTER,
+    SPACE_UNGRANT_COMPUTER,
+    SPACE_MOVE_BOT,
     SCREENSHOT,
     SCREEN_ACT,
     APP_NAMES[0],
@@ -290,7 +300,7 @@ pub const NAMES: [&str; 70] = [
     APP_NAMES[4],
     APP_NAMES[5],
     APP_NAMES[6],
-    LOAD_MCP_TOOLS,
+    LOAD_TOOLS,
     LIST_COMPUTERS,
     TRANSFER_FILE,
 ];
@@ -370,10 +380,10 @@ pub fn is_question(name: &str) -> bool {
     name == ASK_USER
 }
 
-/// Returns whether a tool loads the schemas of MCP tools on demand.
+/// Returns whether a tool loads tool schemas on demand, under either name.
 #[must_use]
-pub fn is_load_mcp_tools(name: &str) -> bool {
-    name == LOAD_MCP_TOOLS
+pub fn is_load_tools(name: &str) -> bool {
+    name == LOAD_TOOLS || name == LEGACY_LOAD_MCP_TOOLS
 }
 
 /// Returns whether a tool manages the Conversation's Subagents.
@@ -1635,22 +1645,23 @@ pub fn transfer_file_spec() -> ToolSpec {
     }
 }
 
-/// The most MCP tools one `load_mcp_tools` call loads.
+/// The most tools one `load_tools` call loads.
 const MAX_LOAD_TOOLS: usize = 16;
 
-/// The longest MCP tool name or search query, in characters.
+/// The longest tool name or search query, in characters.
 const MAX_LOAD_CHARS: usize = 200;
 
-/// Returns the on-demand MCP tool loader, which a run offers when the
-/// discovered MCP catalog is larger than its direct-exposure limit.
+/// Returns the on-demand tool loader, which a run offers when its discovered
+/// MCP catalog is larger than its direct-exposure limit or it may load the
+/// built-in `neha` group.
 #[must_use]
-pub fn load_mcp_tools_spec() -> ToolSpec {
+pub fn load_tools_spec() -> ToolSpec {
     ToolSpec {
-        name: LOAD_MCP_TOOLS.to_owned(),
-        description: "Load the schemas of MCP tools into this Run's tool list before calling \
-                      them. Pass exact names from the MCP catalog in `tools`, or a `query` to \
-                      search server names, tool names, and descriptions when the catalog lists \
-                      only server summaries."
+        name: LOAD_TOOLS.to_owned(),
+        description: "Load the schemas of MCP tools and the built-in `neha` Space-management \
+                      tools into this Run's tool list before calling them. Pass exact names \
+                      from the catalog in `tools`, or a `query` to search group and server \
+                      names, tool names, and descriptions."
             .to_owned(),
         parameters: json!({
             "type": "object",
@@ -1664,13 +1675,13 @@ pub fn load_mcp_tools_spec() -> ToolSpec {
                     },
                     "minItems": 1,
                     "maxItems": MAX_LOAD_TOOLS,
-                    "description": "Exact tool names from the MCP catalog (e.g. 'linear/list_issues' or the model-facing name) to add to your tool list."
+                    "description": "Exact tool names from the catalog (e.g. 'linear/list_issues', a model-facing MCP name, or a `neha` tool name) to add to your tool list."
                 },
                 "query": {
                     "type": "string",
                     "minLength": 1,
                     "maxLength": MAX_LOAD_CHARS,
-                    "description": "Optional keyword search across MCP server names, tool names, and descriptions when the catalog only lists server summaries."
+                    "description": "Optional keyword search across group and server names, tool names, and descriptions."
                 }
             },
             "additionalProperties": false
@@ -2024,12 +2035,12 @@ pub struct CanvasEditCall {
     pub new_text: String,
 }
 
-/// What one `load_mcp_tools` call asks for.
+/// What one `load_tools` call asks for.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LoadMcpToolsCall {
-    /// The exact catalog or model-facing names to load, in request order.
+pub struct LoadToolsCall {
+    /// The exact catalog, model-facing, or built-in names to load, in request order.
     pub tools: Vec<String>,
-    /// A keyword search over server names, tool names, and descriptions.
+    /// A keyword search over group and server names, tool names, and descriptions.
     pub query: Option<String>,
 }
 
@@ -2099,8 +2110,8 @@ pub enum SpaceCall {
         /// One exact reference file name, when reading a reference instead.
         reference: Option<String>,
     },
-    /// Loads the schemas of MCP tools the Model names, or searches the catalog.
-    LoadMcpTools(LoadMcpToolsCall),
+    /// Loads the schemas of tools the Model names, or searches the catalog.
+    LoadTools(LoadToolsCall),
     /// Hands the next stage in the current Thread to another Bot.
     HandoffToBot {
         /// The target Bot's id or exact Group Bot name.
@@ -2490,9 +2501,9 @@ pub fn parse(name: &str, arguments: &str) -> Result<Call, String> {
                 reference: arguments.reference,
             }))
         }
-        LOAD_MCP_TOOLS => Ok(Call::Space(SpaceCall::LoadMcpTools(
-            load_mcp_tools_arguments(arguments)?,
-        ))),
+        _ if is_load_tools(name) => Ok(Call::Space(SpaceCall::LoadTools(load_tools_arguments(
+            arguments,
+        )?))),
         RUN_SKILL_SCRIPT => {
             if arguments.len() > MAX_SCRIPT_CALL_BYTES {
                 return Err(format!(
@@ -2719,75 +2730,75 @@ pub fn parse(name: &str, arguments: &str) -> Result<Call, String> {
     }
 }
 
-/// Turns the arguments of a `load_mcp_tools` call into what it asks for.
+/// Turns the arguments of a `load_tools` call into what it asks for.
 ///
 /// The Model names exact catalog or model-facing names, or a keyword query,
 /// or both. Names are trimmed and bounded here, before the Space resolves
 /// them, so a malformed call fails on the step that made it.
-fn load_mcp_tools_arguments(arguments: &str) -> Result<LoadMcpToolsCall, String> {
+fn load_tools_arguments(arguments: &str) -> Result<LoadToolsCall, String> {
     let value: serde_json::Value =
         serde_json::from_str(arguments).map_err(|error| error.to_string())?;
     let object = value
         .as_object()
-        .ok_or_else(|| "load_mcp_tools takes an object".to_owned())?;
+        .ok_or_else(|| "load_tools takes an object".to_owned())?;
     if let Some(unknown) = object
         .keys()
         .find(|key| !matches!(key.as_str(), "tools" | "query"))
     {
-        return Err(format!("load_mcp_tools does not take {unknown:?}"));
+        return Err(format!("load_tools does not take {unknown:?}"));
     }
     let tools = match object.get("tools") {
         None => Vec::new(),
         Some(serde_json::Value::Array(items)) => {
             if items.is_empty() {
-                return Err("load_mcp_tools names at least one tool".to_owned());
+                return Err("load_tools names at least one tool".to_owned());
             }
             if items.len() > MAX_LOAD_TOOLS {
                 return Err(format!(
-                    "load_mcp_tools loads at most {MAX_LOAD_TOOLS} tools in one call"
+                    "load_tools loads at most {MAX_LOAD_TOOLS} tools in one call"
                 ));
             }
             let mut tools = Vec::with_capacity(items.len());
             for item in items {
                 let name = item
                     .as_str()
-                    .ok_or_else(|| "a load_mcp_tools name must be a string".to_owned())?;
+                    .ok_or_else(|| "a load_tools name must be a string".to_owned())?;
                 if name.chars().count() > MAX_LOAD_CHARS {
                     return Err(format!(
-                        "an MCP tool name is at most {MAX_LOAD_CHARS} characters"
+                        "a tool name is at most {MAX_LOAD_CHARS} characters"
                     ));
                 }
                 let name = name.trim();
                 if name.is_empty() {
-                    return Err("a load_mcp_tools name is empty".to_owned());
+                    return Err("a load_tools name is empty".to_owned());
                 }
                 tools.push(name.to_owned());
             }
             tools
         }
-        Some(_) => return Err("load_mcp_tools `tools` must be an array of strings".to_owned()),
+        Some(_) => return Err("load_tools `tools` must be an array of strings".to_owned()),
     };
     let query = match object.get("query") {
         None => None,
         Some(serde_json::Value::String(query)) => {
             if query.is_empty() {
-                return Err("a load_mcp_tools query is empty".to_owned());
+                return Err("a load_tools query is empty".to_owned());
             }
             if query.chars().count() > MAX_LOAD_CHARS {
                 return Err(format!(
-                    "an MCP tool query is at most {MAX_LOAD_CHARS} characters"
+                    "a tool query is at most {MAX_LOAD_CHARS} characters"
                 ));
             }
             let query = query.trim();
             (!query.is_empty()).then(|| query.to_owned())
         }
-        Some(_) => return Err("load_mcp_tools `query` must be a string".to_owned()),
+        Some(_) => return Err("load_tools `query` must be a string".to_owned()),
     };
     if tools.is_empty() && query.is_none() {
-        return Err("load_mcp_tools needs at least one tool name or a query".to_owned());
+        return Err("load_tools needs at least one tool name or a query".to_owned());
     }
 
-    Ok(LoadMcpToolsCall { tools, query })
+    Ok(LoadToolsCall { tools, query })
 }
 
 /// Turns one raw Vault tool call into what it asks for.
@@ -3930,8 +3941,8 @@ mod tests {
         AUTOMATION_PAUSE, AUTOMATION_RUN, AUTOMATION_UPDATE, CANVAS_EDIT, CANVAS_READ,
         CREDENTIAL_NAMES, Call, CanvasEditCall, DEFAULT_GROUP_MESSAGES, DEFAULT_GROUP_THREADS,
         DELETE_CREDENTIAL, GROUP_READ, GROUP_SEARCH, GroupReadCall, GroupSearchCall,
-        HANDOFF_TO_BOT, HistoryAuthor, LIST_COMPUTERS, LIST_CREDENTIALS, LIST_FILES,
-        LOAD_MCP_TOOLS, ListedCredential, LoadMcpToolsCall, MAX_GROUP_CANVAS_BYTES,
+        HANDOFF_TO_BOT, HistoryAuthor, LEGACY_LOAD_MCP_TOOLS, LIST_COMPUTERS, LIST_CREDENTIALS,
+        LIST_FILES, LOAD_TOOLS, ListedCredential, LoadToolsCall, MAX_GROUP_CANVAS_BYTES,
         MAX_GROUP_MATCHES, MAX_GROUP_MESSAGES, MAX_GROUP_THREADS, MAX_PLAN_ENTRIES,
         MAX_PROCESS_INPUT_BYTES, MAX_PROCESS_LABEL_CHARS, MAX_PROCESS_WAIT_MS,
         MAX_PROCESS_WATCH_IDLE_SECS, MAX_WAIT_MS, MIN_PROCESS_WATCH_IDLE_SECS, MemoryCall, NAMES,
@@ -3941,10 +3952,10 @@ mod tests {
         SEARCH_HISTORY, SHELL, SKILL, ScreenBatch, SearchHistoryCall, SpaceCall, StandingWorkCall,
         TASK_CREATE, TASK_FAIL, TASK_LIST, TASK_RELEASE, TRANSFER_FILE, VaultCall, WRITE_FILE,
         action, granted_output, is_automation, is_builtin, is_computer, is_credential,
-        is_load_mcp_tools, is_memory, is_plan, is_question, is_screen, is_space_management,
-        is_takeover, list_output, load_mcp_tools_spec, multi_computer_specs, observes_screen,
-        parse, plan_output, request_output, screen_specs, space_management_specs, specs,
-        takeover_spec, vault,
+        is_load_tools, is_memory, is_plan, is_question, is_screen, is_space_management,
+        is_takeover, list_output, load_tools_spec, multi_computer_specs, observes_screen, parse,
+        plan_output, request_output, screen_specs, space_management_specs, specs, takeover_spec,
+        vault,
     };
 
     #[test]
@@ -3953,7 +3964,7 @@ mod tests {
         declared.extend(space_management_specs().into_iter().map(|spec| spec.name));
         declared.extend(screen_specs().into_iter().map(|spec| spec.name));
         declared.extend(super::app_specs().into_iter().map(|spec| spec.name));
-        declared.extend(std::iter::once(load_mcp_tools_spec()).map(|spec| spec.name));
+        declared.extend(std::iter::once(load_tools_spec()).map(|spec| spec.name));
         declared.extend(multi_computer_specs().into_iter().map(|spec| spec.name));
         assert_eq!(declared, NAMES, "every built-in tool has a schema");
 
@@ -3995,7 +4006,7 @@ mod tests {
                 is_question(name),
                 is_automation(name),
                 is_space_management(name),
-                is_load_mcp_tools(name),
+                is_load_tools(name),
                 matches!(
                     name,
                     SKILL
@@ -4042,9 +4053,9 @@ mod tests {
     }
 
     #[test]
-    fn load_mcp_tools_takes_exact_names_or_a_query() {
-        let spec = load_mcp_tools_spec();
-        assert_eq!(spec.name, LOAD_MCP_TOOLS);
+    fn load_tools_takes_exact_names_or_a_query() {
+        let spec = load_tools_spec();
+        assert_eq!(spec.name, LOAD_TOOLS);
         assert_eq!(spec.parameters["type"], "object");
         assert_eq!(spec.parameters["additionalProperties"], false);
         assert!(
@@ -4065,11 +4076,11 @@ mod tests {
 
         assert_eq!(
             parse(
-                LOAD_MCP_TOOLS,
+                LOAD_TOOLS,
                 r#"{"tools":[" linear/list_issues ","mcp__linear__create_issue"]}"#,
             )
             .unwrap(),
-            Call::Space(SpaceCall::LoadMcpTools(LoadMcpToolsCall {
+            Call::Space(SpaceCall::LoadTools(LoadToolsCall {
                 tools: vec![
                     "linear/list_issues".to_owned(),
                     "mcp__linear__create_issue".to_owned(),
@@ -4078,30 +4089,30 @@ mod tests {
             }))
         );
         assert_eq!(
-            parse(LOAD_MCP_TOOLS, r#"{"query":"  list issues  "}"#).unwrap(),
-            Call::Space(SpaceCall::LoadMcpTools(LoadMcpToolsCall {
+            parse(LOAD_TOOLS, r#"{"query":"  list issues  "}"#).unwrap(),
+            Call::Space(SpaceCall::LoadTools(LoadToolsCall {
                 tools: Vec::new(),
                 query: Some("list issues".to_owned()),
             }))
         );
         assert_eq!(
             parse(
-                LOAD_MCP_TOOLS,
+                LOAD_TOOLS,
                 r#"{"tools":["linear/list_issues"],"query":"issue"}"#,
             )
             .unwrap(),
-            Call::Space(SpaceCall::LoadMcpTools(LoadMcpToolsCall {
+            Call::Space(SpaceCall::LoadTools(LoadToolsCall {
                 tools: vec!["linear/list_issues".to_owned()],
                 query: Some("issue".to_owned()),
             }))
         );
         assert_eq!(
             parse(
-                LOAD_MCP_TOOLS,
+                LOAD_TOOLS,
                 r#"{"tools":["linear/list_issues"],"query":"   "}"#,
             )
             .unwrap(),
-            Call::Space(SpaceCall::LoadMcpTools(LoadMcpToolsCall {
+            Call::Space(SpaceCall::LoadTools(LoadToolsCall {
                 tools: vec!["linear/list_issues".to_owned()],
                 query: None,
             })),
@@ -4112,7 +4123,7 @@ mod tests {
             .collect::<Vec<_>>();
         assert!(
             parse(
-                LOAD_MCP_TOOLS,
+                LOAD_TOOLS,
                 &serde_json::json!({"tools": sixteen}).to_string()
             )
             .is_ok(),
@@ -4137,19 +4148,48 @@ mod tests {
                 .to_string(),
         ] {
             assert!(
-                parse(LOAD_MCP_TOOLS, &arguments).is_err(),
+                parse(LOAD_TOOLS, &arguments).is_err(),
                 "the call is refused: {arguments}"
             );
         }
 
-        assert!(is_load_mcp_tools(LOAD_MCP_TOOLS));
-        assert!(!is_load_mcp_tools("mcp__linear__list_issues"));
-        assert!(!is_load_mcp_tools(""), "an empty name is not the loader");
+        assert_eq!(
+            parse(LEGACY_LOAD_MCP_TOOLS, r#"{"tools":["linear/list_issues"]}"#).unwrap(),
+            parse(LOAD_TOOLS, r#"{"tools":["linear/list_issues"]}"#).unwrap(),
+            "the legacy loader name parses into the same call"
+        );
+        assert_eq!(
+            parse(LEGACY_LOAD_MCP_TOOLS, r#"{"query":"issues"}"#).unwrap(),
+            Call::Space(SpaceCall::LoadTools(LoadToolsCall {
+                tools: Vec::new(),
+                query: Some("issues".to_owned()),
+            }))
+        );
+        assert!(is_load_tools(LOAD_TOOLS));
         assert!(
-            !is_computer(LOAD_MCP_TOOLS),
+            is_load_tools(LEGACY_LOAD_MCP_TOOLS),
+            "the legacy name is still the loader"
+        );
+        assert!(!is_load_tools("mcp__linear__list_issues"));
+        assert!(!is_load_tools(""), "an empty name is not the loader");
+        assert!(
+            !is_computer(LOAD_TOOLS),
             "loading schemas runs nothing on the Computer"
         );
-        assert!(is_builtin(LOAD_MCP_TOOLS), "the loader is a built-in tool");
+        assert!(is_builtin(LOAD_TOOLS), "the loader is a built-in tool");
+        assert!(
+            !is_builtin(LEGACY_LOAD_MCP_TOOLS),
+            "the legacy alias is not an offered built-in tool"
+        );
+        assert!(
+            !NAMES.contains(&LEGACY_LOAD_MCP_TOOLS),
+            "the legacy alias stays out of the offered names"
+        );
+        assert!(
+            spec.description.len() < 300,
+            "the loader description stays short: {}",
+            spec.description.len()
+        );
     }
 
     #[test]
@@ -4775,8 +4815,8 @@ mod tests {
     fn the_renamed_tools_have_no_old_aliases() {
         assert_eq!(
             NAMES.len(),
-            70,
-            "a rename keeps every built-in slot; the loader, screen_act, and app_type_secret differ from the plan's count"
+            75,
+            "a rename keeps every built-in slot; the loader, screen_act, app_type_secret, and the onboarding tools differ from the plan's count"
         );
         let declared = specs();
         for name in super::AUTOMATION_NAMES {
@@ -6450,7 +6490,7 @@ mod tests {
             .chain(super::subagent_specs())
             .chain(super::multi_computer_specs())
             .chain(super::space_management_specs())
-            .chain(std::iter::once(super::load_mcp_tools_spec()))
+            .chain(std::iter::once(super::load_tools_spec()))
             .chain(std::iter::once(super::takeover_spec()))
         {
             assert!(

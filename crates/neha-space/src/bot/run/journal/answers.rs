@@ -301,6 +301,7 @@ pub(super) fn space_management_summary(
     state: &State,
     acting: Id,
     call: &neha_loop::tools::SpaceManagementCall,
+    ssh_create: Option<&crate::bot::management::SshCreatePlan>,
 ) -> String {
     use neha::record::{GroupMemberRef, GroupPrincipal, GroupRole};
     use neha_loop::tools::SpaceManagementCall as Management;
@@ -323,7 +324,7 @@ pub(super) fn space_management_summary(
         neha::record::GroupBotSubscription::Mentions => "mentions",
         neha::record::GroupBotSubscription::NewThreads => "new threads",
     };
-    let (named, _) = crate::bot::management::summary_names(state, acting, call);
+    let (named, secondary) = crate::bot::management::summary_names(state, acting, call);
     let text = match call {
         Management::CreateBot(arguments) => {
             let computer = match arguments.computer {
@@ -550,6 +551,52 @@ pub(super) fn space_management_summary(
                 ),
                 _ => format!("Route to Board {board:?}"),
             }
+        }
+        Management::AddComputer(arguments) => match &arguments.name {
+            Some(name) => format!(
+                "Add Local Computer {:?} (pairing code {})",
+                name.trim(),
+                arguments.code
+            ),
+            None => format!("Add Local Computer (pairing code {})", arguments.code),
+        },
+        Management::AddSshComputer(arguments) => match ssh_create {
+            Some(plan) => format!(
+                "Add SSH Computer {:?} -> {}@{}:{} (fingerprint: {})",
+                plan.target.name,
+                plan.target.username,
+                plan.target.host,
+                plan.target.port,
+                plan.host_key_fingerprint
+            ),
+            None => format!("Add SSH Computer {:?}", arguments.name),
+        },
+        Management::GrantComputer(arguments) => format!(
+            "Grant Bot {:?} access to Computer {:?}",
+            secondary.unwrap_or_else(|| arguments.bot.to_string()),
+            named.unwrap_or_else(|| arguments.computer.to_string())
+        ),
+        Management::UngrantComputer(arguments) => format!(
+            "Ungrant Bot {:?} access to Computer {:?}",
+            secondary.unwrap_or_else(|| arguments.bot.to_string()),
+            named.unwrap_or_else(|| arguments.computer.to_string())
+        ),
+        Management::MoveBot(arguments) => {
+            let from = state
+                .bots
+                .get(&arguments.bot)
+                .map(|bot| {
+                    crate::bot::management::visible_computer_name(state, acting, bot.computer)
+                })
+                .unwrap_or_else(|| "its current Computer".to_owned());
+            let to =
+                crate::bot::management::visible_computer_name(state, acting, arguments.computer);
+            format!(
+                "Move Bot {:?} from Computer {:?} to Computer {:?}",
+                named.unwrap_or_else(|| arguments.bot.to_string()),
+                from,
+                to
+            )
         }
         _ => format!("Manage Space with {}", call.name()),
     };

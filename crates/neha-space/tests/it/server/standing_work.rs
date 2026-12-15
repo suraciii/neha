@@ -3180,6 +3180,7 @@ async fn an_unattended_management_write_asks() {
             }),
         ),
         text("created"),
+        tools(&[("load_tools", json!({"tools": ["space_create_bot"]}))]),
         tool(
             neha_loop::tools::SPACE_CREATE_BOT,
             json!({"name": "Behind the back"}),
@@ -3343,11 +3344,13 @@ async fn a_model_or_thinking_change_is_never_covered_by_a_management_allow_rule(
             }),
         ),
         text("created"),
+        tools(&[("load_tools", json!({"tools": ["space_update_bot"]}))]),
         tool(
             neha_loop::tools::SPACE_UPDATE_BOT,
             json!({"bot": other, "name": "Renamed"}),
         ),
         text("first check done"),
+        tools(&[("load_tools", json!({"tools": ["space_update_bot"]}))]),
         tool(
             neha_loop::tools::SPACE_UPDATE_BOT,
             json!({"bot": other, "model": Id::new()}),
@@ -3769,6 +3772,7 @@ async fn a_waiting_watcher_run_stays_tainted_without_its_check_row() {
             }),
         ),
         text("created"),
+        tools(&[("load_tools", json!({"tools": ["space_create_bot"]}))]),
         tool(
             neha_loop::tools::SPACE_CREATE_BOT,
             json!({"name": "Behind the back"}),

@@ -1192,6 +1192,7 @@ async fn board_task_space_management_approval_blocks_and_resolves() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _owner) = admin(&running, &invite).await;
     let (base, provider_task) = scripted_provider(vec![
+        tools(&[("load_tools", json!({"tools": ["space_create_bot"]}))]),
         tool("space_create_bot", json!({"name": "Created By Task"})),
         text("created the bot"),
     ])
@@ -1239,6 +1240,7 @@ async fn an_allow_rule_never_covers_an_unattended_management_write() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _owner) = admin(&running, &invite).await;
     let (base, provider_task) = scripted_provider(vec![
+        tools(&[("load_tools", json!({"tools": ["space_create_bot"]}))]),
         tool("space_create_bot", json!({"name": "Unattended"})),
         text("created anyway"),
     ])

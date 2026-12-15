@@ -6,94 +6,102 @@ Hosted, Local, and SSH. Pick the one that gives the work the access it needs.
 ## Compare the three kinds
 
 **Hosted Computer**: runs on the Space's machine (in the Space process or a
-worker container). It needs no pairing or setup. Its shell has the `neha` CLI,
-Vault values reach its shell and skill scripts, and background terminals work.
-It is isolated from the User's devices and cannot read their files or installed
-software, and its system directories are read-only, so system packages cannot
-be installed. A worker-backed Hosted Computer also has a Screen and browser; a
-process-local one has neither. Pick it for general work, repositories, web
-tasks, and anything that should not touch the User's machine.
+worker container) and needs no pairing. Its shell has the `neha` CLI, Vault
+values reach its shell and skill scripts, and background terminals work. It
+cannot read the User's files or installed software, or install system packages
+(read-only system directories). A worker-backed one has a Screen and
+browser; a process-local one has neither. Pick it for general work,
+repositories, web tasks, and anything that must not touch the User's machine.
 
 **Local Computer**: a machine the User controls (a laptop, desktop, or dev
-server) that pairs to the Space and dials out, so it needs no inbound port. It
-reaches the paired machine's own files, folders, and installed software: after
-the owner consents, commands and file tools run natively as the machine's
-user, with no host sandbox, so an installed coding agent (`codex`, `claude`,
-and the like) works there. Its owner sets the Computer's execution policy in
-**Settings → Personal → Personal Computers**; a newly paired machine starts
-at Ask first and asks once before a Bot runs there. Background terminals work
-on a Bot's Home Local Computer in a main Run, but not on a Granted Computer or
-from a Subagent. Its shell has the `neha` CLI and Vault values reach its shell
-and skill scripts. Pick it when the work needs the paired machine's files,
-tools, screen, or coding agents.
+server) that dials out to the Space, needing no inbound port. After the
+owner consents, commands and file tools run natively as the machine's user,
+with no host sandbox, so installed coding agents (`codex`, `claude`, and the
+like) work there. Its owner sets the execution policy in **Settings →
+Personal → Personal Computers**; a newly paired machine starts at Ask first
+and asks once before a Bot runs there. Background terminals work on a Bot's
+Home Local Computer in a main Run, but not on a Granted Computer or from a
+Subagent. Its shell has the `neha` CLI and receives Vault values. Pick it when
+the work needs that machine's files, tools, screen, or coding agents.
 
-**SSH Computer**: an existing host the Space signs in to over SSH itself, to
-work in the remote account's own files and tools. Nothing is installed on the
-host. It has no `neha` CLI, no Vault shell injection, no background terminal
-(managed process sessions), no Screen, and no folder grants. A writable SSH Computer asks before every action that
+**SSH Computer**: an existing host the Space signs in to over SSH, to work in
+the remote account's files and tools. It has no `neha` CLI, no Vault shell
+injection, no background terminal (managed process sessions), no Screen, and
+no folder grants. A writable SSH Computer asks before every action that
 executes or writes; a read-only one refuses those and still reads and lists
-files. Pick it for a remote server the Space can reach over SSH when the User
-does not want to install a daemon there.
+files. Pick it for a remote server the Space can reach over SSH without
+installing a daemon.
 
 ## Check the Space first
 
-If you are the acting User's Primary Bot, call `space_info` before advising or
-setting up a Computer. It returns the Space `name`, its authoritative `origin`,
-and `computers`: whether `hosted` and `local` are available, and `ssh` with
+If you are the acting User's Primary Bot, call `space_info` and
+`space_list_computers` before advising or setting up a Computer; if they are
+not in your tool list, load them with `load_tools` from the `neha` group.
+`space_info` returns the Space `name`, its authoritative `origin`, and
+`computers`: whether `hosted` and `local` are available, and `ssh` with
 `available`, `public_hosts_only`, and `refusal_reason`. Use the returned
-`origin` in every `neha computer pair --space <origin>` command; never guess an
-origin from the browser URL. Use `space_list_computers` to list the User's
+`origin` in every `neha computer pair --space <origin>` command; never guess
+an origin from the browser URL. `space_list_computers` lists the User's
 Computers and their online state. A new Bot starts on its owner's Default
-Computer unless its owner names another: the shared Hosted Computer a Space
-provides, or the Local Computer of the machine running the Space when a Local
-Deployment can provide no Hosted one.
+Computer unless its owner names another.
 
-If `ssh.available` is false, explain the `refusal_reason`: a deployment that
-routes tenant egress through an HTTP proxy cannot use SSH Computers, and a
-deployment that refuses private endpoints refuses private SSH hosts. A private
-host on the User's own network needs a Local Computer on that network instead.
-If `ssh.public_hosts_only` is true, name a public address or one the Operator
-allowlisted.
+If `ssh.available` is false, explain the `refusal_reason`: an HTTP-proxy egress
+deployment cannot use SSH Computers, and a deployment refusing private
+endpoints refuses private SSH hosts. A private host on the User's network
+needs a Local Computer there instead. If `ssh.public_hosts_only` is true, name
+a public address or one the Operator allowlisted. Policy refusals happen
+before any card is shown.
 
 ## Local Computer: reverse pairing
 
-The Local Computer dials out to the Space; it needs no inbound port.
-
 1. On the machine that will be the Local Computer, run
-   `neha computer pair --space <origin>` using the real origin from
-   `space_info`. For a Space on the same machine and not behind a proxy, plain
-   `neha computer pair` can use the local startup ticket instead. Remote
-   origins must be public `https://`.
+   `neha computer pair --space <origin>` with the real origin from
+   `space_info`. A local, unproxied Space may use plain `neha computer pair`
+   with its startup ticket; remote origins must be public `https://`.
 2. The command prints an eight-character Pairing code shown as `XXXX-XXXX` and
-   waits. Keep
-   `neha computer run` running (or let the desktop app start it for a Local
-   Space).
-3. The User claims the Pairing code in **Settings → Personal → Personal Computers → Add a computer → Pair another computer**, or with `neha computer add <code>`; the dash is optional and the code expires after fifteen minutes. In this build you cannot claim a Pairing code yourself: if the User pastes the 8-character code to you, tell them where to enter it.
+   waits; keep `neha computer run` running (the desktop app starts it for a
+   Local Space).
+3. The User claims the code in **Settings → Personal → Personal Computers →
+   Add a computer → Pair another computer**, with `neha computer add <code>`,
+   or by pasting it to you. As Primary Bot, call
+   `space_add_computer(code, name?)` with the code and an optional name; the
+   User approves a card showing the pairing code and optional name, then the
+   Computer is claimed and renamed. The dash is optional; the code expires
+   after fifteen minutes.
 4. The new Computer appears in `space_list_computers`. A Primary Bot can create
    a Bot on it with `space_create_bot` (`computer` names the Computer id,
-   `local`, or `hosted`); otherwise the User creates one with
-   `neha bot create <name> --computer <id>` or moves one with
+   `local`, or `hosted`); otherwise the User runs
+   `neha bot create <name> --computer <id>` or
    `neha bot move <bot> --computer <id>`.
 
 ## SSH Computer
 
 Call `space_info` first and proceed only when `ssh.available` is true; say why
-when it is false. In this build you cannot add an SSH Computer yourself.
-Guide the User to **Settings → Personal → Personal Computers → Add a computer →
-SSH**, or to the CLI:
+when it is false. As Primary Bot, add one in Chat:
 
-- `neha computer ssh probe <user@host>` checks the host and prints its SHA-256
-  host key fingerprint and sign-in methods without recording anything.
-- `neha computer ssh add <user@host> --name <name> --workspace /path` records
-  the Computer only after the User confirms the fingerprint and a sign-in test
-  passes. Expect the credential to be entered through a prompt, never in Chat.
-- `neha computer ssh update <computer> --read-only on` changes a Computer, and
-  `neha computer delete <computer>` removes it with its sealed credential.
+1. Call `request_credential(template="ssh", ephemeral_only=true)` to open a
+   one-off secure form. When the User submits it, you get an entry name like
+   `once-xxxx` and its public host, port, and username. Never ask for a private
+   key or password in Chat, or put secret material in arguments.
+2. Call `space_add_ssh_computer(name, credential, host?, port?, username?,
+   workspace?, sharing?, read_only?)`. Omit host, port, or username to use the
+   entry's values; explicit values must match it. The Bot probes the host key
+   without a credential before the card; the card shows the target and the
+   real host-key fingerprint that approval pins. After approval, the Bot
+   authenticates with the sealed credential and creates the Computer. The
+   credential stays sealed in Space SSH storage.
+3. A one-off entry is destroyed after successful creation and at Run end. A
+   saved Vault `ssh` entry shared with the Bot also works and is preserved.
 
-Confirm the displayed host key fingerprint with the User before they trust it.
-An SSH Computer is shared by default and `--exclusive` keeps it to one Bot.
+In **Settings → Personal → Personal Computers → Add a computer → SSH**, or
+from the CLI, `neha computer ssh probe <user@host>` prints a host's
+SHA-256 fingerprint, `neha computer ssh add` to record the Computer after the
+User confirms the fingerprint and sign-in works,
+`neha computer ssh update <computer> --read-only on`, and
+`neha computer delete <computer>`. An SSH Computer is shared by default and
+`--exclusive` keeps it to one Bot.
 
 For a dev server, check `space_info` first: when the Space can reach it over
 SSH, an SSH Computer is the least setup; otherwise pair it as a Local Computer
-(`neha computer pair --space <origin>` then `neha computer run`) because it
-dials out and needs no public listener.
+(`neha computer pair --space <origin>` then `neha computer run`), which dials
+out and needs no public listener.

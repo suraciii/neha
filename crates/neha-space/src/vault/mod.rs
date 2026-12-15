@@ -36,6 +36,7 @@ pub(crate) use neha_mcp::redact::{
 pub(crate) use neha_mcp::redact::{distinct_forms, percent_encoded, redaction_spans};
 
 use neha::id::Id;
+use neha::surface::SshAuthInput;
 use neha::vault::{
     VaultBots, VaultFieldFormat, VaultFieldType, VaultKind, VaultSchema, VaultTemplate,
     VaultVariable, decode_secret_values, entry_variables,
@@ -1019,6 +1020,258 @@ pub(crate) async fn resolve_owner_vault_field(
         field: field_key,
         value,
     })
+}
+
+/// The public metadata of one Vault entry that can back an SSH Computer.
+///
+/// It names the entry, its owner and sealed generation, and the non-secret
+/// endpoint values a planner may read without opening the ciphertext. No
+/// secret field ever enters this value.
+#[derive(Clone, Debug)]
+#[allow(dead_code)]
+pub(crate) struct SshVaultCredential {
+    /// The entry identifier.
+    pub(crate) entry: Id,
+    /// The User whose Vault holds the entry.
+    pub(crate) owner: Id,
+    /// The sealed generation the projection names.
+    pub(crate) sealed: Option<Id>,
+    /// The Run a one-off entry belongs to; `None` for a persistent entry.
+    pub(crate) ephemeral_run: Option<Id>,
+    /// The entry's public host, when it stores one.
+    pub(crate) host: Option<String>,
+    /// The entry's public port, when it stores one.
+    pub(crate) port: Option<u16>,
+    /// The entry's public username, when it stores one.
+    pub(crate) username: Option<String>,
+    /// The schema that shapes the entry's fields.
+    pub(crate) schema: VaultSchema,
+    /// The built-in template that owns the schema, when the entry names one.
+    pub(crate) template: Option<VaultTemplate>,
+}
+
+/// Returns the schema of one Vault entry that can back an SSH Computer.
+///
+/// A usable credential is a `secret` entry whose resolved schema declares
+/// public `host` and `username` text fields and a secret `private_key` or
+/// `password` field. A passphrase alone never signs in. A built-in template
+/// other than `ssh` is refused even when its fields happen to overlap, so a
+/// database login is not mistaken for an SSH Computer.
+fn ssh_credential_schema(
+    name: &str,
+    kind: VaultKind,
+    template: Option<VaultTemplate>,
+    schema: Option<VaultSchema>,
+) -> Result<VaultSchema, String> {
+    if kind != VaultKind::Secret {
+        return Err(format!("the Vault entry \"{name}\" is not a secret entry"));
+    }
+    if !matches!(
+        template,
+        Some(VaultTemplate::Ssh | VaultTemplate::Custom) | None
+    ) {
+        return Err(format!(
+            "the Vault entry \"{name}\" is not an SSH credential"
+        ));
+    }
+    let Some(schema) = schema else {
+        return Err(format!(
+            "the Vault entry \"{name}\" is not an SSH credential: it has no SSH schema"
+        ));
+    };
+    let public_text = |key: &str| {
+        schema
+            .field(key)
+            .is_some_and(|field| !field.secret && field.field_type == VaultFieldType::String)
+    };
+    if !public_text("host") {
+        return Err(format!(
+            "the Vault entry \"{name}\" is not an SSH credential: its schema needs a public host field"
+        ));
+    }
+    if !public_text("username") {
+        return Err(format!(
+            "the Vault entry \"{name}\" is not an SSH credential: its schema needs a public username field"
+        ));
+    }
+    let secret = |key: &str| {
+        schema
+            .field(key)
+            .is_some_and(|field| field.secret && field.field_type == VaultFieldType::String)
+    };
+    if !secret("private_key") && !secret("password") {
+        return Err(format!(
+            "the Vault entry \"{name}\" is not an SSH credential: its schema needs a secret private_key or password field"
+        ));
+    }
+    Ok(schema)
+}
+
+/// Reads one public text value from an SSH entry's non-secret values.
+fn ssh_public_text(
+    name: &str,
+    values: Option<&std::collections::BTreeMap<String, serde_json::Value>>,
+    key: &str,
+) -> Result<Option<String>, String> {
+    let Some(value) = values.and_then(|values| values.get(key)) else {
+        return Ok(None);
+    };
+    if value.is_null() {
+        return Ok(None);
+    }
+    let Some(text) = value.as_str() else {
+        return Err(format!(
+            "the Vault entry \"{name}\" has an invalid \"{key}\" value"
+        ));
+    };
+    let text = text.trim();
+    Ok((!text.is_empty()).then(|| text.to_owned()))
+}
+
+/// Reads the public port an SSH entry stores, if any.
+///
+/// A missing port is `None`: the caller decides whether to default to 22 or to
+/// use an explicit port. A stored port must fit `u16` and be non-zero.
+fn ssh_public_port(
+    name: &str,
+    values: Option<&std::collections::BTreeMap<String, serde_json::Value>>,
+) -> Result<Option<u16>, String> {
+    let Some(value) = values.and_then(|values| values.get("port")) else {
+        return Ok(None);
+    };
+    if value.is_null() {
+        return Ok(None);
+    }
+    let port = value
+        .as_u64()
+        .and_then(|port| u16::try_from(port).ok())
+        .filter(|port| *port != 0)
+        .ok_or_else(|| {
+            format!(
+                "the Vault entry \"{name}\" has an invalid \"port\" value; it must be between 1 and 65535"
+            )
+        })?;
+    Ok(Some(port))
+}
+
+/// Reads one Run-usable Vault entry's SSH metadata without opening its ciphertext.
+///
+/// Resolves the newest entry named `name` for `(owner, bot, Some(run))`, so a
+/// one-off entry shadows a persistent entry of the same name. The entry must
+/// be a `secret` with an SSH-shaped schema; the returned endpoint values are
+/// the non-secret public values a planner can compare with explicit arguments.
+/// This function never reads the sealed row or decrypts a secret field.
+pub(crate) fn usable_ssh_credential(
+    state: crate::state::StateRef<'_>,
+    owner: Id,
+    bot: Id,
+    run: Id,
+    name: &str,
+) -> Result<SshVaultCredential, String> {
+    let state = state
+        .read()
+        .map_err(|_| "the Space state is locked".to_owned())?;
+    let Some(view) = state
+        .usable_vault_entries(owner, bot, Some(run))
+        .into_iter()
+        .rev()
+        .find(|entry| entry.name == name)
+    else {
+        return Err(format!(
+            "no Vault entry named \"{name}\" is available to you"
+        ));
+    };
+    let schema = ssh_credential_schema(&view.name, view.kind, view.template, view.entry_schema())?;
+    let host = ssh_public_text(&view.name, view.values.as_ref(), "host")?;
+    let port = ssh_public_port(&view.name, view.values.as_ref())?;
+    let username = ssh_public_text(&view.name, view.values.as_ref(), "username")?;
+    Ok(SshVaultCredential {
+        entry: view.entry,
+        owner: view.owner,
+        sealed: view.sealed,
+        ephemeral_run: view.ephemeral_run,
+        host,
+        port,
+        username,
+        schema,
+        template: view.template,
+    })
+}
+
+/// Opens one Vault entry's SSH authentication material for one Run.
+///
+/// The entry is re-read from the live projection, so a removed, revoked, or
+/// no-longer-SSH entry is refused with a value-free error. The sealed row is
+/// opened only when it still names the projected owner and generation, and the
+/// decoded secret fields must be the fields the entry's schema declares.
+/// Private key bytes are preserved exactly; an empty passphrase or password is
+/// treated as absent. The credential is validated before it is returned, and
+/// it is never repeated in an error.
+pub(crate) async fn ssh_auth_from_credential(
+    store: &Store,
+    state: crate::state::StateRef<'_>,
+    secrets: &Secrets,
+    owner: Id,
+    bot: Id,
+    run: Id,
+    entry: Id,
+) -> Result<SshAuthInput, String> {
+    let (name, entry_owner, schema, sealed) = {
+        let state = state
+            .read()
+            .map_err(|_| "the Space state is locked".to_owned())?;
+        let Some(view) = state
+            .usable_vault_entries(owner, bot, Some(run))
+            .into_iter()
+            .find(|view| view.entry == entry)
+        else {
+            return Err(format!(
+                "the Vault entry {entry} is no longer available to this Run"
+            ));
+        };
+        let schema =
+            ssh_credential_schema(&view.name, view.kind, view.template, view.entry_schema())?;
+        (view.name.clone(), view.owner, schema, view.sealed)
+    };
+    let rows = store
+        .vault_values_for(&[entry])
+        .await
+        .map_err(|_| format!("the Vault entry \"{name}\" cannot be read right now"))?;
+    let plaintext = open_stored_vault_value(secrets, entry, entry_owner, sealed, &rows)
+        .map_err(|_| format!("the Vault entry \"{name}\" needs attention and cannot be opened"))?;
+    let Some(decoded) = decode_secret_values(Some(&schema), &plaintext).filter(|decoded| {
+        decoded
+            .keys()
+            .all(|key| schema.field(key).is_some_and(|field| field.secret))
+    }) else {
+        return Err(format!(
+            "the Vault entry \"{name}\" needs attention and cannot be decoded"
+        ));
+    };
+    let secret = |key: &str| {
+        schema
+            .field(key)
+            .filter(|field| field.secret)
+            .and_then(|_| decoded.get(key))
+            .filter(|value| !value.is_empty())
+            .cloned()
+    };
+    let auth = if let Some(private_key) = secret("private_key") {
+        SshAuthInput::PrivateKey {
+            private_key,
+            passphrase: secret("passphrase"),
+        }
+    } else if let Some(password) = secret("password") {
+        SshAuthInput::Password { password }
+    } else {
+        return Err(format!(
+            "the Vault entry \"{name}\" has no SSH private key or password"
+        ));
+    };
+    crate::ssh::secret_from_input(&auth).map_err(|reason| {
+        format!("the Vault entry \"{name}\" cannot sign in over SSH: {reason}")
+    })?;
+    Ok(auth)
 }
 
 /// Reads the Vault entries one Bot may use for one User into its actions' env.

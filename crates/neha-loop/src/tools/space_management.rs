@@ -2,8 +2,8 @@
 
 use neha::id::Id;
 use neha::record::{
-    ApprovalScope, GroupBotSubscription, GroupMemberRef, GroupPrincipal, GroupRole,
-    MAX_BOARD_CANVAS_BYTES, MAX_DESCRIPTION_CHARS,
+    ApprovalScope, ComputerSharing, GroupBotSubscription, GroupMemberRef, GroupPrincipal,
+    GroupRole, MAX_BOARD_CANVAS_BYTES, MAX_DESCRIPTION_CHARS,
 };
 use neha::surface::{BotComputer, ThinkingLevel};
 use serde::Deserialize;
@@ -55,12 +55,22 @@ pub const SPACE_DELETE_BOARD: &str = "space_delete_board";
 pub const SPACE_ROUTE_TO_BOARD: &str = "space_route_to_board";
 /// Reports this Space's name, external origin, and supported Computer kinds.
 pub const SPACE_INFO: &str = "space_info";
+/// Claims a Local Computer with its pairing code, optionally naming it.
+pub const SPACE_ADD_COMPUTER: &str = "space_add_computer";
+/// Creates an SSH Computer from a Vault credential.
+pub const SPACE_ADD_SSH_COMPUTER: &str = "space_add_ssh_computer";
+/// Grants a Bot access to one of the acting User's Computers.
+pub const SPACE_GRANT_COMPUTER: &str = "space_grant_computer";
+/// Removes a Bot's access to one of the acting User's Computers.
+pub const SPACE_UNGRANT_COMPUTER: &str = "space_ungrant_computer";
+/// Moves a Bot to another Home Computer.
+pub const SPACE_MOVE_BOT: &str = "space_move_bot";
 
 /// Every Space management tool, in offer order.
 ///
 /// A Run's declared tool list is append-only: a new tool joins the end of the
 /// family, so adding one never reorders a schema the Model already read.
-pub const SPACE_MANAGEMENT_NAMES: [&str; 22] = [
+pub const SPACE_MANAGEMENT_NAMES: [&str; 27] = [
     SPACE_LIST_BOTS,
     SPACE_LIST_COMPUTERS,
     SPACE_LIST_GROUPS,
@@ -83,6 +93,11 @@ pub const SPACE_MANAGEMENT_NAMES: [&str; 22] = [
     SPACE_UPDATE_GROUP,
     SPACE_READ_CONTEXT,
     SPACE_INFO,
+    SPACE_ADD_COMPUTER,
+    SPACE_ADD_SSH_COMPUTER,
+    SPACE_GRANT_COMPUTER,
+    SPACE_UNGRANT_COMPUTER,
+    SPACE_MOVE_BOT,
 ];
 
 /// Returns whether a name belongs to the Space management tool family.
@@ -144,6 +159,11 @@ impl SpaceManagementCall {
             Self::UpdateBoard(_) => SPACE_UPDATE_BOARD,
             Self::DeleteBoard { .. } => SPACE_DELETE_BOARD,
             Self::RouteToBoard(_) => SPACE_ROUTE_TO_BOARD,
+            Self::AddComputer(_) => SPACE_ADD_COMPUTER,
+            Self::AddSshComputer(_) => SPACE_ADD_SSH_COMPUTER,
+            Self::GrantComputer(_) => SPACE_GRANT_COMPUTER,
+            Self::UngrantComputer(_) => SPACE_UNGRANT_COMPUTER,
+            Self::MoveBot(_) => SPACE_MOVE_BOT,
         }
     }
 
@@ -220,6 +240,10 @@ impl SpaceManagementCall {
                 GroupPrincipal::Bot { id } => vec![id],
                 GroupPrincipal::User { .. } | GroupPrincipal::Everyone => Vec::new(),
             },
+            Self::GrantComputer(arguments) | Self::UngrantComputer(arguments) => {
+                vec![arguments.bot]
+            }
+            Self::MoveBot(arguments) => vec![arguments.bot],
             Self::ListBots
             | Self::ListComputers
             | Self::ListGroups
@@ -230,7 +254,9 @@ impl SpaceManagementCall {
             | Self::Info
             | Self::CreateBot(_)
             | Self::UpdateGroup(_)
-            | Self::DeleteBoard { .. } => Vec::new(),
+            | Self::DeleteBoard { .. }
+            | Self::AddComputer(_)
+            | Self::AddSshComputer(_) => Vec::new(),
         }
     }
 }
@@ -284,14 +310,15 @@ pub fn space_management_risk(
 /// a Bot's instructions, change a Group or Board Grant, or add a human to a
 /// Group or Board. An Always allow is never offered for them, and a rule never
 /// covers them. A Board create or update whose arguments add a Grant or a
-/// person is one of these.
+/// person is one of these. Claiming a Computer, creating an SSH Computer,
+/// granting Computer access, and moving a Bot's Home Computer are boundary
+/// actions too: every one of them asks the User on a card, unattended or not.
 #[must_use]
 pub fn space_management_always_asks(call: &SpaceManagementCall) -> bool {
+    if space_management_tool_always_asks(call.name()) {
+        return true;
+    }
     match call {
-        SpaceManagementCall::DeleteBot { .. }
-        | SpaceManagementCall::DeleteBoard { .. }
-        | SpaceManagementCall::SetGroupGrant(_)
-        | SpaceManagementCall::RevokeGroupGrant(_) => true,
         SpaceManagementCall::UpdateBot(arguments) => {
             arguments.instructions.is_some() || arguments.clear_instructions
         }
@@ -316,6 +343,26 @@ pub fn space_management_always_asks(call: &SpaceManagementCall) -> bool {
         }
         _ => false,
     }
+}
+
+/// Returns whether every invocation of one Space management tool asks once.
+///
+/// These tools have no routine call a lasting Allow rule could cover, so an
+/// Allow rule naming one is refused and never offered as a lasting scope.
+#[must_use]
+pub fn space_management_tool_always_asks(name: &str) -> bool {
+    matches!(
+        name,
+        SPACE_DELETE_BOT
+            | SPACE_DELETE_BOARD
+            | SPACE_SET_GROUP_GRANT
+            | SPACE_REVOKE_GROUP_GRANT
+            | SPACE_ADD_COMPUTER
+            | SPACE_ADD_SSH_COMPUTER
+            | SPACE_GRANT_COMPUTER
+            | SPACE_UNGRANT_COMPUTER
+            | SPACE_MOVE_BOT
+    )
 }
 
 /// Returns whether an Allow rule may cover a Space management write.
@@ -415,6 +462,80 @@ pub enum SpaceManagementCall {
     },
     /// Updates a Board's Canvas or adds a Task to one Board.
     RouteToBoard(RouteToBoardArguments),
+    /// Claims a paired Local Computer.
+    AddComputer(AddComputerArguments),
+    /// Creates an SSH Computer from a Vault credential.
+    AddSshComputer(AddSshComputerArguments),
+    /// Grants a Bot access to one of the acting User's Computers.
+    GrantComputer(ComputerGrantArguments),
+    /// Removes a Bot's access to one of the acting User's Computers.
+    UngrantComputer(ComputerGrantArguments),
+    /// Moves a Bot to another Home Computer.
+    MoveBot(MoveBotArguments),
+}
+
+/// The arguments of `space_add_computer`.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct AddComputerArguments {
+    /// The 8-character pairing code the Local Computer showed.
+    pub code: String,
+    /// The Computer's name; absent keeps the machine's own name.
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+/// The arguments of `space_add_ssh_computer`.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct AddSshComputerArguments {
+    /// The Computer's name for its owner.
+    pub name: String,
+    /// The name of a Vault `ssh` entry this Run may use.
+    pub credential: String,
+    /// The host to dial; absent uses the Vault entry's host.
+    #[serde(default)]
+    pub host: Option<String>,
+    /// The TCP port; absent uses the Vault entry's port, then 22.
+    #[serde(default)]
+    pub port: Option<u16>,
+    /// The account that signs in; absent uses the Vault entry's username.
+    #[serde(default)]
+    pub username: Option<String>,
+    /// The default remote directory; absent uses the login directory.
+    #[serde(default)]
+    pub workspace: Option<String>,
+    /// Who may use it; absent shares it.
+    #[serde(default = "shared_computer")]
+    pub sharing: ComputerSharing,
+    /// Whether the Space refuses every action that runs or writes there.
+    #[serde(default)]
+    pub read_only: bool,
+}
+
+/// Returns the default sharing of a new Computer.
+fn shared_computer() -> ComputerSharing {
+    ComputerSharing::Shared
+}
+
+/// The arguments of one Computer Grant write.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ComputerGrantArguments {
+    /// The Computer.
+    pub computer: Id,
+    /// The Bot.
+    pub bot: Id,
+}
+
+/// The arguments of `space_move_bot`.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct MoveBotArguments {
+    /// The Bot to move.
+    pub bot: Id,
+    /// The Computer that becomes its Home Computer.
+    pub computer: Id,
 }
 
 /// The arguments of `space_create_bot`.
@@ -1051,6 +1172,73 @@ pub fn space_management_specs() -> Vec<ToolSpec> {
                 .to_owned(),
             parameters: json!({"type": "object", "properties": {}, "additionalProperties": false}),
         },
+        ToolSpec {
+            name: SPACE_ADD_COMPUTER.to_owned(),
+            description: "Claim a paired Local Computer with its 8-character pairing code, optionally naming it. This always asks once and can never be covered by a lasting allow."
+                .to_owned(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "code": {"type": "string", "minLength": 1, "maxLength": 32, "description": "The pairing code the Local Computer showed."},
+                    "name": {"type": "string", "minLength": 1, "maxLength": 64, "description": "The Computer's name; omit to keep the machine's own name."}
+                },
+                "required": ["code"],
+                "additionalProperties": false
+            }),
+        },
+        ToolSpec {
+            name: SPACE_ADD_SSH_COMPUTER.to_owned(),
+            description: "Create an SSH Computer from a Vault ssh credential, pinning the host key the Space probes before asking. Omit host, port, or username to use the credential's own values. This always asks once."
+                .to_owned(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string", "minLength": 1, "maxLength": 64},
+                    "credential": {"type": "string", "minLength": 1, "description": "The name of a Vault ssh entry this Run may use."},
+                    "host": {"type": "string", "minLength": 1, "description": "The host to dial; omit to use the Vault entry's host."},
+                    "port": {"type": "integer", "minimum": 1, "maximum": 65535, "description": "The TCP port; omit to use the Vault entry's port, then 22."},
+                    "username": {"type": "string", "minLength": 1, "description": "The account that signs in; omit to use the Vault entry's username."},
+                    "workspace": {"type": "string", "maxLength": 4096, "description": "The default remote directory; omit to use the login directory."},
+                    "sharing": {"type": "string", "enum": ["shared", "exclusive"], "description": "Who may use it; defaults to shared."},
+                    "read_only": {"type": "boolean", "description": "Refuse every action that runs or writes there."}
+                },
+                "required": ["name", "credential"],
+                "additionalProperties": false
+            }),
+        },
+        ToolSpec {
+            name: SPACE_GRANT_COMPUTER.to_owned(),
+            description: "Grant one of your Bots access to one of your Local or SSH Computers. This always asks once and can never be covered by a lasting allow."
+                .to_owned(),
+            parameters: json!({
+                "type": "object",
+                "properties": {"computer": {"type": "string", "format": "uuid"}, "bot": bot()},
+                "required": ["computer", "bot"],
+                "additionalProperties": false
+            }),
+        },
+        ToolSpec {
+            name: SPACE_UNGRANT_COMPUTER.to_owned(),
+            description: "Remove one of your Bots' access to one of your Computers. This always asks once and can never be covered by a lasting allow."
+                .to_owned(),
+            parameters: json!({
+                "type": "object",
+                "properties": {"computer": {"type": "string", "format": "uuid"}, "bot": bot()},
+                "required": ["computer", "bot"],
+                "additionalProperties": false
+            }),
+        },
+        ToolSpec {
+            name: SPACE_MOVE_BOT.to_owned(),
+            description: "Move one of your Bots to another of your Computers as its Home Computer. This always asks once and can never be covered by a lasting allow."
+                .to_owned(),
+            parameters: json!({
+                "type": "object",
+                "properties": {"bot": bot(), "computer": {"type": "string", "format": "uuid"}},
+                "required": ["bot", "computer"],
+                "additionalProperties": false
+            }),
+        },
     ]
 }
 
@@ -1129,6 +1317,11 @@ pub fn space_management_call(name: &str, arguments: &Value) -> Result<SpaceManag
             }
         }
         SPACE_ROUTE_TO_BOARD => SpaceManagementCall::RouteToBoard(parse_value(arguments)?),
+        SPACE_ADD_COMPUTER => SpaceManagementCall::AddComputer(parse_value(arguments)?),
+        SPACE_ADD_SSH_COMPUTER => SpaceManagementCall::AddSshComputer(parse_value(arguments)?),
+        SPACE_GRANT_COMPUTER => SpaceManagementCall::GrantComputer(parse_value(arguments)?),
+        SPACE_UNGRANT_COMPUTER => SpaceManagementCall::UngrantComputer(parse_value(arguments)?),
+        SPACE_MOVE_BOT => SpaceManagementCall::MoveBot(parse_value(arguments)?),
         _ => return Err(format!("unknown Space management tool {name}")),
     };
     validate_management_call(&call)?;
@@ -1338,7 +1531,55 @@ fn validate_management_call(call: &SpaceManagementCall) -> Result<(), String> {
                 return Err("a Thread cursor is a positive Message cursor".to_owned());
             }
         }
+        SpaceManagementCall::AddComputer(arguments) => {
+            if arguments.code.trim().is_empty() {
+                return Err("a Local Computer pairing code is required".to_owned());
+            }
+            validate_computer_name(arguments.name.as_deref())?;
+        }
+        SpaceManagementCall::AddSshComputer(arguments) => {
+            if arguments.name.trim().is_empty() {
+                return Err("a Computer needs a name".to_owned());
+            }
+            if arguments.name.trim().chars().count() > 64 {
+                return Err("a Computer name is at most 64 characters".to_owned());
+            }
+            neha::vault::check_name(&arguments.credential)
+                .map_err(|_| "credential must name a Vault entry".to_owned())?;
+            if arguments
+                .host
+                .as_deref()
+                .is_some_and(|host| host.trim().is_empty())
+            {
+                return Err("host cannot be empty".to_owned());
+            }
+            if arguments
+                .username
+                .as_deref()
+                .is_some_and(|username| username.trim().is_empty())
+            {
+                return Err("username cannot be empty".to_owned());
+            }
+            if arguments.port == Some(0) {
+                return Err("the port must be between 1 and 65535".to_owned());
+            }
+        }
         _ => {}
+    }
+    Ok(())
+}
+
+/// Checks an optional Computer name the same way a rename does.
+fn validate_computer_name(name: Option<&str>) -> Result<(), String> {
+    let Some(name) = name else {
+        return Ok(());
+    };
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("a Computer needs a name".to_owned());
+    }
+    if name.chars().count() > 64 {
+        return Err("a Computer name is at most 64 characters".to_owned());
     }
     Ok(())
 }
@@ -1753,7 +1994,189 @@ mod tests {
                 SPACE_UPDATE_GROUP,
                 SPACE_READ_CONTEXT,
                 SPACE_INFO,
+                SPACE_ADD_COMPUTER,
+                SPACE_ADD_SSH_COMPUTER,
+                SPACE_GRANT_COMPUTER,
+                SPACE_UNGRANT_COMPUTER,
+                SPACE_MOVE_BOT,
             ]
+        );
+    }
+
+    #[test]
+    fn onboarding_tools_always_ask_and_default_their_arguments() {
+        let computer = Id::new();
+        let bot = Id::new();
+        let call = |name: &str, arguments: Value| space_management_call(name, &arguments).unwrap();
+        let ssh = call(
+            SPACE_ADD_SSH_COMPUTER,
+            json!({"name": "Build Box", "credential": "prod-bastion"}),
+        );
+        let SpaceManagementCall::AddSshComputer(arguments) = &ssh else {
+            panic!("the SSH create is an AddSshComputer call");
+        };
+        assert_eq!(arguments.host, None);
+        assert_eq!(arguments.port, None);
+        assert_eq!(arguments.username, None);
+        assert_eq!(arguments.workspace, None);
+        assert_eq!(arguments.sharing, ComputerSharing::Shared);
+        assert!(!arguments.read_only);
+        let explicit = call(
+            SPACE_ADD_SSH_COMPUTER,
+            json!({
+                "name": "Build Box",
+                "credential": "prod-bastion",
+                "host": "build.example.com",
+                "port": 2222,
+                "username": "deploy",
+                "workspace": "/srv/work",
+                "sharing": "exclusive",
+                "read_only": true,
+            }),
+        );
+        let SpaceManagementCall::AddSshComputer(arguments) = explicit else {
+            panic!("the SSH create is an AddSshComputer call");
+        };
+        assert_eq!(arguments.host.as_deref(), Some("build.example.com"));
+        assert_eq!(arguments.port, Some(2222));
+        assert_eq!(arguments.username.as_deref(), Some("deploy"));
+        assert_eq!(arguments.workspace.as_deref(), Some("/srv/work"));
+        assert_eq!(arguments.sharing, ComputerSharing::Exclusive);
+        assert!(arguments.read_only);
+        assert_eq!(
+            call(SPACE_ADD_COMPUTER, json!({"code": "ABCD2345"})),
+            SpaceManagementCall::AddComputer(AddComputerArguments {
+                code: "ABCD2345".to_owned(),
+                name: None,
+            })
+        );
+        for (name, arguments) in [
+            (SPACE_ADD_COMPUTER, json!({})),
+            (SPACE_ADD_COMPUTER, json!({"code": "   "})),
+            (
+                SPACE_ADD_COMPUTER,
+                json!({"code": "ABCD2345", "name": "  "}),
+            ),
+            (
+                SPACE_ADD_COMPUTER,
+                json!({"code": "ABCD2345", "name": "x".repeat(65)}),
+            ),
+            (
+                SPACE_ADD_COMPUTER,
+                json!({"code": "ABCD2345", "extra": true}),
+            ),
+            (SPACE_ADD_SSH_COMPUTER, json!({"name": "Box"})),
+            (
+                SPACE_ADD_SSH_COMPUTER,
+                json!({"name": "Box", "credential": "Bad Name"}),
+            ),
+            (
+                SPACE_ADD_SSH_COMPUTER,
+                json!({"name": " ", "credential": "prod"}),
+            ),
+            (
+                SPACE_ADD_SSH_COMPUTER,
+                json!({"name": "Box", "credential": "prod", "port": 0}),
+            ),
+            (
+                SPACE_ADD_SSH_COMPUTER,
+                json!({"name": "Box", "credential": "prod", "host": " "}),
+            ),
+            (
+                SPACE_ADD_SSH_COMPUTER,
+                json!({"name": "Box", "credential": "prod", "username": " "}),
+            ),
+            (
+                SPACE_ADD_SSH_COMPUTER,
+                json!({"name": "Box", "credential": "prod", "sharing": "private"}),
+            ),
+            (
+                SPACE_ADD_SSH_COMPUTER,
+                json!({"name": "Box", "credential": "prod", "read_only": "yes"}),
+            ),
+            (
+                SPACE_ADD_SSH_COMPUTER,
+                json!({"name": "Box", "credential": "prod", "unexpected": 1}),
+            ),
+            (SPACE_GRANT_COMPUTER, json!({"computer": computer})),
+            (SPACE_UNGRANT_COMPUTER, json!({"bot": bot})),
+            (
+                SPACE_GRANT_COMPUTER,
+                json!({"computer": computer, "bot": bot, "extra": true}),
+            ),
+            (SPACE_MOVE_BOT, json!({"bot": bot})),
+            (SPACE_MOVE_BOT, json!({"computer": computer})),
+            (
+                SPACE_MOVE_BOT,
+                json!({"bot": bot, "computer": computer, "extra": true}),
+            ),
+        ] {
+            assert!(
+                space_management_call(name, &arguments).is_err(),
+                "{name} accepted {arguments}"
+            );
+        }
+        for (name, arguments) in [
+            (SPACE_ADD_COMPUTER, json!({"code": "ABCD2345"})),
+            (
+                SPACE_ADD_SSH_COMPUTER,
+                json!({"name": "Box", "credential": "prod"}),
+            ),
+            (
+                SPACE_GRANT_COMPUTER,
+                json!({"computer": computer, "bot": bot}),
+            ),
+            (
+                SPACE_UNGRANT_COMPUTER,
+                json!({"computer": computer, "bot": bot}),
+            ),
+            (SPACE_MOVE_BOT, json!({"bot": bot, "computer": computer})),
+        ] {
+            let decoded = call(name, arguments);
+            assert_eq!(decoded.name(), name);
+            assert!(!decoded.is_read());
+            assert_eq!(
+                space_management_risk(&decoded, true, true),
+                SpaceManagementRisk::Ask,
+                "{name} asks in an attended Chat"
+            );
+            assert_eq!(
+                space_management_risk(&decoded, false, true),
+                SpaceManagementRisk::Ask,
+                "{name} asks unattended"
+            );
+            assert!(space_management_always_asks(&decoded), "{name}");
+            assert!(space_management_lasting_scope(&decoded).is_none(), "{name}");
+            assert!(
+                !space_management_rule_may_cover(&decoded),
+                "{name} is never covered by a rule"
+            );
+        }
+        for (name, arguments) in [
+            (
+                SPACE_GRANT_COMPUTER,
+                json!({"computer": computer, "bot": bot}),
+            ),
+            (
+                SPACE_UNGRANT_COMPUTER,
+                json!({"computer": computer, "bot": bot}),
+            ),
+            (SPACE_MOVE_BOT, json!({"bot": bot, "computer": computer})),
+        ] {
+            assert_eq!(call(name, arguments).named_bots(), vec![bot], "{name}");
+        }
+        assert!(
+            call(SPACE_ADD_COMPUTER, json!({"code": "ABCD2345"}))
+                .named_bots()
+                .is_empty()
+        );
+        assert!(
+            call(
+                SPACE_ADD_SSH_COMPUTER,
+                json!({"name": "Box", "credential": "prod"})
+            )
+            .named_bots()
+            .is_empty()
         );
     }
 
