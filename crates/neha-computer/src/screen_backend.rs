@@ -11,6 +11,13 @@ use crate::channel::{ControlEvent, PlatformPermission};
 use crate::screen_driver::{ScreenCommand, picture_when_ready};
 use crate::{Desktops, Picture, ScreenDriver};
 
+#[cfg(target_os = "linux")]
+use crate::ibus_input::IbusInput as Input;
+#[cfg(target_os = "linux")]
+use crate::screen_driver::text_keysym_of;
+#[cfg(not(target_os = "linux"))]
+type Input = ();
+
 /// The longest a Bot's `wait` action may sleep.
 ///
 /// The tool schema derives its maximum from this execution-side limit, and the
@@ -109,6 +116,114 @@ impl InjectCancel {
     }
 }
 
+/// The largest text one in-process IBus commit carries. XIM-sized commits stay
+/// below what an XIM client accepts in one commit packet.
+#[cfg(target_os = "linux")]
+const IBUS_CHUNK_CHARS: usize = 256;
+
+/// Whether the display's first two keyboard levels can type a character.
+#[cfg(target_os = "linux")]
+fn mapped_character(driver: &ScreenDriver, character: char) -> bool {
+    driver.supports_key_sym(text_keysym_of(character))
+}
+
+/// Types text through IBus when the browser owns X keyboard focus, and through
+/// XTest otherwise.
+///
+/// Mapped characters never rewrite the keyboard map, including ASCII level-one
+/// letters. A mixed string without controls is committed wholly through the
+/// focused engine: XIM commits and XTest keys are not ordered against each
+/// other, so sending some characters on each transport can reorder the text.
+/// Text carrying a newline or tab keeps the bounded XTest transport so Return
+/// and Tab keep their key semantics. Without an engine, when the browser does
+/// not own X focus, or for a non-IBus client, the whole string keeps XTest.
+#[cfg(target_os = "linux")]
+fn type_text_with_input(
+    driver: &ScreenDriver,
+    input: Option<(&Input, u32)>,
+    text: &str,
+    cancel: &InjectCancel,
+) -> Result<usize, String> {
+    if cancel.is_cancelled() || text.is_empty() {
+        return Ok(0);
+    }
+    // A newline or tab names a control key, not literal text. XIM commits and
+    // XTest controls are not ordered, so an event with one keeps the bounded
+    // XTest transport rather than committing the control as a character.
+    if text
+        .chars()
+        .any(|character| matches!(character, '\n' | '\t'))
+    {
+        return driver
+            .type_text_cancellable(text, cancel)
+            .map_err(|error| error.to_string());
+    }
+    if text
+        .chars()
+        .all(|character| mapped_character(driver, character))
+    {
+        return driver
+            .type_mapped_text_cancellable(text, cancel)
+            .map_err(|error| error.to_string());
+    }
+    let Some((input, _)) = input
+        .filter(|(input, browser)| input.focused() && driver.focused_process_in_group(*browser))
+    else {
+        return driver
+            .type_text_cancellable(text, cancel)
+            .map_err(|error| error.to_string());
+    };
+    let mut typed = 0;
+    let characters: Vec<char> = text.chars().collect();
+    let chunks = characters.chunks(IBUS_CHUNK_CHARS);
+    let total = chunks.len();
+    for (index, chunk) in chunks.enumerate() {
+        if cancel.is_cancelled() {
+            break;
+        }
+        let length = chunk.len();
+        let position = index + 1;
+        let chunk: String = chunk.iter().collect();
+        input.commit(&chunk).map_err(|error| {
+            format!(
+                "the input method did not commit chunk {position}/{total} ({length} chars): {error}"
+            )
+        })?;
+        typed += length;
+    }
+    Ok(typed)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn type_text_with_input(
+    driver: &ScreenDriver,
+    _input: Option<(&Input, u32)>,
+    text: &str,
+    _cancel: &InjectCancel,
+) -> Result<usize, String> {
+    driver.type_text(text).map_err(|error| error.to_string())
+}
+
+/// Opens the display and types text without holding a Tokio worker during the
+/// synchronous X11 waits or the engine round trip.
+async fn type_text_in_background(
+    display: String,
+    input: Option<(Arc<Input>, u32)>,
+    text: String,
+    cancel: InjectCancel,
+) -> Result<usize, String> {
+    tokio::task::spawn_blocking(move || {
+        let driver =
+            ScreenDriver::open(&display).map_err(|_| "the screen did not open".to_owned())?;
+        let input = input
+            .as_ref()
+            .map(|(input, browser)| (input.as_ref(), *browser));
+        type_text_with_input(&driver, input, &text, &cancel)
+    })
+    .await
+    .map_err(|error| format!("the text input task did not finish: {error}"))?
+}
+
 /// The result of one desktop action, before channel encoding.
 pub enum ScreenOutput {
     /// A screenshot in the Model's image format.
@@ -156,6 +271,10 @@ impl ScreenBackend for Desktops {
             return Err("application refs require a Local Computer".into());
         }
         let display = format!(":{}", self.display(bot).await.map_err(|e| e.to_string())?);
+        #[cfg(target_os = "linux")]
+        let input = self.text_input_method(bot);
+        #[cfg(not(target_os = "linux"))]
+        let input: Option<(Arc<Input>, u32)> = None;
         let driver = || ScreenDriver::open(&display).map_err(|_| "the screen did not open");
         let text = match command {
             ScreenCommand::Screenshot => {
@@ -164,8 +283,26 @@ impl ScreenBackend for Desktops {
                     .map(ScreenOutput::Picture)
                     .map_err(|e| e.to_string());
             }
-            ScreenCommand::Type { text } => driver()?.type_text(text).map(|n| format!("typed {n}")),
-            ScreenCommand::TypeSecret { text } => driver()?.type_text(text).map(|_| "done".into()),
+            ScreenCommand::Type { text } => {
+                let typed = type_text_in_background(
+                    display.clone(),
+                    input.clone(),
+                    text.clone(),
+                    InjectCancel::new(),
+                )
+                .await?;
+                return Ok(ScreenOutput::Text(format!("typed {typed}")));
+            }
+            ScreenCommand::TypeSecret { text } => {
+                type_text_in_background(
+                    display.clone(),
+                    input.clone(),
+                    text.clone(),
+                    InjectCancel::new(),
+                )
+                .await?;
+                return Ok(ScreenOutput::Text("done".into()));
+            }
             ScreenCommand::Key { keys } => driver()?.key_chord(keys).map(|()| "done".into()),
             ScreenCommand::Pointer { pointer } => {
                 driver()?.pointer(*pointer).map(|()| "done".into())
@@ -192,11 +329,32 @@ impl ScreenBackend for Desktops {
             .ok_or_else(|| InjectError::Protected("the desktop is not running".to_owned()))?;
         let driver = ScreenDriver::open(&format!(":{}", address.display))
             .map_err(|error| InjectError::Protected(error.to_string()))?;
+        #[cfg(target_os = "linux")]
+        let input = self.text_input_method(bot);
         // A failed release must not prevent the remaining held keys going up.
         let mut result = Ok(());
         for event in events {
-            if let Err(error) = driver.inject(event.clone()) {
-                result = Err(InjectError::Protected(error.to_string()));
+            #[cfg(target_os = "linux")]
+            let applied = match event {
+                ControlEvent::Text { text } => type_text_with_input(
+                    &driver,
+                    input
+                        .as_ref()
+                        .map(|(input, browser)| (input.as_ref(), *browser)),
+                    text,
+                    &InjectCancel::new(),
+                )
+                .map(|_| ()),
+                _ => driver
+                    .inject(event.clone())
+                    .map_err(|error| error.to_string()),
+            };
+            #[cfg(not(target_os = "linux"))]
+            let applied = driver
+                .inject(event.clone())
+                .map_err(|error| error.to_string());
+            if let Err(error) = applied {
+                result = Err(InjectError::Protected(error));
             }
         }
         result
@@ -227,15 +385,45 @@ impl Desktops {
             .ok_or_else(|| InjectError::Protected("the desktop is not running".to_owned()))?;
         let driver = ScreenDriver::open(&format!(":{}", address.display))
             .map_err(|error| InjectError::Protected(error.to_string()))?;
+        #[cfg(target_os = "linux")]
+        if let ControlEvent::Text { text } = event {
+            let input = self.text_input_method(bot);
+            let typed = type_text_with_input(
+                &driver,
+                input
+                    .as_ref()
+                    .map(|(input, browser)| (input.as_ref(), *browser)),
+                text,
+                cancel,
+            )
+            .map_err(InjectError::Protected)?;
+            return Ok(if typed == 0 && cancel.is_cancelled() {
+                InjectOutcome::Cancelled
+            } else {
+                InjectOutcome::Applied
+            });
+        }
         driver
             .inject_cancellable(event, cancel)
             .map_err(|error| InjectError::Protected(error.to_string()))
+    }
+
+    /// Exposes the Hosted cancellable injection path to integration tests.
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn inject_cancellable_for_test(
+        &self,
+        bot: &str,
+        event: &ControlEvent,
+        cancel: &InjectCancel,
+    ) -> Result<InjectOutcome, InjectError> {
+        self.inject_cancellable(bot, event, cancel)
     }
 }
 
 mod cli;
 #[cfg(target_os = "linux")]
-mod linux;
+pub(crate) mod linux;
 mod local;
 #[cfg(target_os = "macos")]
 mod macos;

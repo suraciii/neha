@@ -597,6 +597,21 @@ fn window_owner(
     ))
 }
 
+/// Returns the process id owning the display's current keyboard focus.
+///
+/// Focus is resolved the same way Local input verification resolves it: an
+/// explicit X input focus, the window under PointerRoot, or the EWMH active
+/// window, then the client's `_NET_WM_PID` up its parent chain. `None` means
+/// the focus cannot be attributed, so callers must fail closed.
+pub(crate) fn focused_process(
+    connection: &x11rb::rust_connection::RustConnection,
+    root: Window,
+) -> Option<u32> {
+    let (window, point) = focus_window(connection, root).ok()?;
+    let (_client, pid) = window_owner(connection, root, window, point).ok()?;
+    Some(pid)
+}
+
 /// Finds the client inside a window-manager frame. The topmost viewable child
 /// containing the point is the receiving window; if it has no ownership, the
 /// target fails closed instead of falling through to a window below it.

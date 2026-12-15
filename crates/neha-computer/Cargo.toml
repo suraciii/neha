@@ -78,6 +78,9 @@ x11rb = { workspace = true, features = ["randr"] }
 # A Wayland Local screen reads screenshots and injects input through the
 # desktop portal; it does not link the PipeWire client libraries.
 ashpd = { version = "0.14.3", default-features = false, features = ["tokio", "screenshot", "screencast", "remote_desktop"] }
+# The Hosted desktop's in-process IBus engine talks to the private ibus-daemon
+# over zbus, the same D-Bus stack ashpd already brings in.
+zbus = { version = "6", default-features = false, features = ["service", "tokio"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 core-foundation = "0.10"

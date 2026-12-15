@@ -197,6 +197,7 @@ fn settings(displays: &TestDisplays, programs: &(String, String, String)) -> Des
         server: programs.0.clone(),
         window_manager: programs.1.clone(),
         browser: programs.2.clone(),
+        ibus: None,
         displays: displays.range(),
         geometry: "640x480".to_owned(),
         frame_rate: 5,
@@ -1335,18 +1336,43 @@ async fn a_desktop_that_cannot_start_is_reported_and_serves_nothing() {
 
 /// Returns the desktop's whole keyboard mapping, level for level.
 fn keyboard_mapping(display: &str) -> Vec<u32> {
-    use x11rb::connection::Connection as _;
-    use x11rb::protocol::xproto::ConnectionExt as _;
+    KeyboardMapReader::open(display).read()
+}
 
-    let (connection, _) = x11rb::connect(Some(display)).expect("the display opens");
-    let setup = connection.setup();
-    let count = setup.max_keycode - setup.min_keycode + 1;
-    let mapping = connection
-        .get_keyboard_mapping(setup.min_keycode, count)
-        .expect("the keyboard map is asked for")
-        .reply()
-        .expect("the keyboard map is read");
-    mapping.keysyms
+/// One X connection that can read the keyboard map repeatedly.
+///
+/// The Chromium observer polls every few milliseconds; reconnecting for each
+/// sample would add X traffic and startup work of its own.
+struct KeyboardMapReader {
+    connection: x11rb::rust_connection::RustConnection,
+    min_keycode: u8,
+    keycode_count: u8,
+}
+
+impl KeyboardMapReader {
+    fn open(display: &str) -> Self {
+        use x11rb::connection::Connection as _;
+
+        let (connection, _) = x11rb::connect(Some(display)).expect("the display opens");
+        let setup = connection.setup();
+        Self {
+            min_keycode: setup.min_keycode,
+            keycode_count: setup.max_keycode - setup.min_keycode + 1,
+            connection,
+        }
+    }
+
+    fn read(&self) -> Vec<u32> {
+        use x11rb::protocol::xproto::ConnectionExt as _;
+
+        let mapping = self
+            .connection
+            .get_keyboard_mapping(self.min_keycode, self.keycode_count)
+            .expect("the keyboard map is asked for")
+            .reply()
+            .expect("the keyboard map is read");
+        mapping.keysyms
+    }
 }
 
 /// Returns how many keycodes in a display's current map produce no keysym.
@@ -1706,7 +1732,15 @@ async fn hosted_text_puts_up_held_modifiers_and_restores_them() {
         .driver
         .key_sym(0xffe1, true)
         .expect("Shift goes down");
-    assert_eq!(desktop.driver.type_text("abc").expect("the text types"), 3);
+    desktop
+        .desktops
+        .inject(
+            "bot-1",
+            &[ControlEvent::Text {
+                text: "abc".to_owned(),
+            }],
+        )
+        .expect("the text types");
     desktop.driver.key_chord("Enter").expect("Enter presses");
     assert_eq!(written_line(&desktop.received, 1).await, "abc");
 
@@ -1719,6 +1753,27 @@ async fn hosted_text_puts_up_held_modifiers_and_restores_them() {
         .expect("Shift goes up");
     desktop.driver.key_chord("Enter").expect("Enter presses");
     assert_eq!(written_line(&desktop.received, 2).await, "A");
+
+    // A held Control must not turn the text into a shortcut either.
+    desktop
+        .driver
+        .key_sym(0xffe3, true)
+        .expect("Control goes down");
+    desktop
+        .desktops
+        .inject(
+            "bot-1",
+            &[ControlEvent::Text {
+                text: "xa".to_owned(),
+            }],
+        )
+        .expect("the text types with Control held");
+    desktop
+        .driver
+        .key_sym(0xffe3, false)
+        .expect("Control goes up");
+    desktop.driver.key_chord("Enter").expect("Enter presses");
+    assert_eq!(written_line(&desktop.received, 3).await, "xa");
 
     desktop.desktops.stop("bot-1").await;
 }
@@ -2226,8 +2281,8 @@ async fn chromium_receives_composed_text_and_horizontal_wheel_on_xvnc() {
         eprintln!("skipped: this machine has no Chromium for the desktop gate");
         return;
     };
-    if !present("Xvnc") || !present("openbox") {
-        eprintln!("skipped: this machine has no Xvnc and window manager");
+    if !present("Xvnc") || !present("openbox") || !present("ibus-daemon") {
+        eprintln!("skipped: this machine has no Xvnc, window manager, or IBus");
         return;
     }
     let page = root.path().join("chromium-input.html");
@@ -2236,17 +2291,27 @@ async fn chromium_receives_composed_text_and_horizontal_wheel_on_xvnc() {
         "<!doctype html><meta charset=\"utf-8\"><title>Neha Chromium Input</title>\
          <body style=\"margin:0;background:#fff\">\
          <input id=\"i\" autofocus style=\"display:block;width:700px;height:50px;margin:20px;font-size:24px\" oninput=\"scheduleTitle()\">\
+         <input id=\"j\" style=\"display:block;width:300px;height:40px;margin:20px;font-size:20px\" onfocus=\"document.title='focus-j'\">\
          <div id=\"s\" style=\"position:absolute;left:20px;top:100px;width:300px;height:200px;overflow:auto\" onscroll=\"document.title='scroll:'+this.scrollLeft+','+this.scrollTop\">\
          <div style=\"width:2000px;height:2000px\"></div></div>\
          <script>\
          let titleTimer;\
+         let keySeen = false;\
          function scheduleTitle() {\
+           if (keySeen) return;\
            clearTimeout(titleTimer);\
            titleTimer = setTimeout(\
              () => {\
                document.title = document.getElementById('i').value || 'Neha Chromium Input';\
              }, 100);\
          }\
+         addEventListener('keydown', (event) => {\
+           if (event.key === 'Enter' || event.key === 'Tab') {\
+             keySeen = true;\
+             clearTimeout(titleTimer);\
+             document.title = 'key:' + event.key;\
+           }\
+         });\
          addEventListener('load', () => {\
            requestAnimationFrame(() => requestAnimationFrame(() => {\
              document.getElementById('i').focus();\
@@ -2279,6 +2344,10 @@ async fn chromium_receives_composed_text_and_horizontal_wheel_on_xvnc() {
         },
     );
     let address = desktops.ensure("bot-1").await.expect("the desktop starts");
+    assert!(
+        desktops.input_method_ready("bot-1"),
+        "the Chromium desktop registered its private IBus engine"
+    );
     let display = format!(":{}", address.display);
     use x11rb::connection::Connection as _;
     use x11rb::protocol::xproto::ConnectionExt as _;
@@ -2357,23 +2426,50 @@ async fn chromium_receives_composed_text_and_horizontal_wheel_on_xvnc() {
         title, "Neha Chromium Input",
         "the readiness key is cleared before composed text"
     );
+    let driver = ScreenDriver::open(&display).expect("the display opens for the lock key");
+    driver.key_sym(0xff7f, true).expect("Num_Lock presses");
+    driver.key_sym(0xff7f, false).expect("Num_Lock releases");
     let before = keyboard_mapping(&display);
+    let map_changed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop_polling = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let poller = {
+        let before = before.clone();
+        let reader = KeyboardMapReader::open(&display);
+        let map_changed = std::sync::Arc::clone(&map_changed);
+        let stop_polling = std::sync::Arc::clone(&stop_polling);
+        std::thread::spawn(move || {
+            while !stop_polling.load(std::sync::atomic::Ordering::Relaxed) {
+                if reader.read() != before {
+                    map_changed.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        })
+    };
 
-    // Enough distinct characters outside the X keyboard map to force the
-    // Hosted driver through several spare-keycode remap batches.
+    // The channel limit exercises the engine's bounded chunks; the observer
+    // below proves no keycode is borrowed.
     let mut text = String::from("你好世界，测试123 🙂 Hello, World!");
     let mut seen: std::collections::HashSet<char> = text.chars().collect();
     let mut next = 0x4e00u32;
-    while text.chars().count() < 220 {
+    while text.chars().count() < 2000 {
         let character = char::from_u32(next).expect("a CJK scalar");
         next += 1;
         if seen.insert(character) {
             text.push(character);
         }
     }
-    desktops
-        .inject("bot-1", &[ControlEvent::Text { text: text.clone() }])
-        .expect("the composed text reaches the desktop");
+    let cancel = InjectCancel::new();
+    assert_eq!(
+        desktops
+            .inject_cancellable_for_test(
+                "bot-1",
+                &ControlEvent::Text { text: text.clone() },
+                &cancel,
+            )
+            .expect("the composed text reaches the desktop"),
+        InjectOutcome::Applied
+    );
     for _ in 0..800 {
         title = window_title(&connection, window).unwrap_or_default();
         if title == text {
@@ -2382,11 +2478,112 @@ async fn chromium_receives_composed_text_and_horizontal_wheel_on_xvnc() {
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
     assert_eq!(title, text, "Chromium keeps every composed character");
+
+    // The Bot's own Type action uses the same private engine. Its single
+    // composed character appends through the spawn-blocking path.
+    let typed = format!("{text}汉");
+    let output = desktops
+        .perform(
+            "bot-1",
+            &ScreenCommand::Type {
+                text: "汉".to_owned(),
+            },
+        )
+        .await
+        .expect("the Type action reaches the desktop");
+    assert!(
+        matches!(output, ScreenOutput::Text(ref result) if result == "typed 1"),
+        "the Type action reports one typed character"
+    );
+    for _ in 0..400 {
+        title = window_title(&connection, window).unwrap_or_default();
+        if title == typed {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(title, typed, "the Type action appends through the engine");
+    stop_polling.store(true, std::sync::atomic::Ordering::Relaxed);
+    poller.join().expect("the keyboard-map observer finishes");
+    assert!(
+        !map_changed.load(std::sync::atomic::Ordering::Relaxed),
+        "the composed text never borrows a keycode or changes the keyboard map"
+    );
+    // Cancellation before the first character sends nothing.
+    let cancelled = InjectCancel::new();
+    cancelled.cancel();
+    assert_eq!(
+        desktops
+            .inject_cancellable_for_test(
+                "bot-1",
+                &ControlEvent::Text {
+                    text: "不应出现".to_owned(),
+                },
+                &cancelled,
+            )
+            .expect("a cancelled text is a no-op"),
+        InjectOutcome::Cancelled
+    );
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    title = window_title(&connection, window).unwrap_or_default();
+    assert_eq!(title, typed, "a cancelled text did not change the input");
     assert_eq!(
         keyboard_mapping(&display),
         before,
         "composed text leaves the keyboard map as it found it"
     );
+
+    // A mixed text carrying a control keeps the XTest transport so Return
+    // and Tab keep their key meaning in Chromium.
+    let controls = InjectCancel::new();
+    assert_eq!(
+        desktops
+            .inject_cancellable_for_test(
+                "bot-1",
+                &ControlEvent::Text {
+                    text: "你好\n".to_owned(),
+                },
+                &controls,
+            )
+            .expect("the mixed text reaches the desktop"),
+        InjectOutcome::Applied
+    );
+    for _ in 0..400 {
+        title = window_title(&connection, window).unwrap_or_default();
+        if title == "key:Enter" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(
+        title, "key:Enter",
+        "a mixed text sends newline as a Return key event"
+    );
+    assert_eq!(
+        desktops
+            .inject_cancellable_for_test(
+                "bot-1",
+                &ControlEvent::Text {
+                    text: "你好\t".to_owned(),
+                },
+                &InjectCancel::new(),
+            )
+            .expect("the mixed tab text reaches the desktop"),
+        InjectOutcome::Applied
+    );
+    for _ in 0..400 {
+        title = window_title(&connection, window).unwrap_or_default();
+        if title == "focus-j" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(
+        title, "focus-j",
+        "a mixed text sends tab as a Tab key event that moves focus"
+    );
+    driver.key_sym(0xff7f, true).expect("Num_Lock presses");
+    driver.key_sym(0xff7f, false).expect("Num_Lock releases");
 
     // The horizontal wheel turns into a horizontal scroll in the page.
     let over = connection
@@ -2422,6 +2619,103 @@ async fn chromium_receives_composed_text_and_horizontal_wheel_on_xvnc() {
         scrolled,
         "Chromium scrolls sideways from the horizontal wheel: {title:?}"
     );
+
+    // With the Hosted engine and browser still running, a client that never
+    // registered with IBus (no IM environment) keeps the fallback when it owns
+    // X focus. The engine's stale FocusIn must not route its text to IBus.
+    if present("xterm") {
+        let received = root.path().join("focus-received.txt");
+        let ready = root.path().join("focus-ready.txt");
+        let receiver = script(
+            &root.path().join("focus-receiver.sh"),
+            &format!(
+                "#!/bin/sh\nprintf ready > '{}'\nwhile IFS= read -r line; do printf '%s\\n' \"$line\" >> '{}'; done\n",
+                ready.display(),
+                received.display()
+            ),
+        );
+        let mut xterm = std::process::Command::new("xterm")
+            .args([
+                "-T",
+                "Neha Input Fallback",
+                "-e",
+                receiver.to_str().expect("the receiver path is UTF-8"),
+            ])
+            .env_clear()
+            .env("DISPLAY", &display)
+            .env("HOME", root.path())
+            .env("LANG", "C.UTF-8")
+            .env("PATH", "/usr/bin:/bin")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("the unregistered terminal starts");
+        for _ in 0..400 {
+            if ready.exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(ready.exists(), "the unregistered terminal is ready");
+        let mut xterm_window = client_window(&connection, root_window);
+        for _ in 0..400 {
+            if xterm_window.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            xterm_window = client_window(&connection, root_window);
+        }
+        let xterm_window = xterm_window.unwrap_or_else(|| {
+            panic!(
+                "the unregistered terminal maps a client window; windows on {display}: {}",
+                window_inventory(&connection, root_window)
+            )
+        });
+        connection
+            .set_input_focus(
+                x11rb::protocol::xproto::InputFocus::PARENT,
+                xterm_window,
+                x11rb::CURRENT_TIME,
+            )
+            .expect("the terminal is focused")
+            .check()
+            .expect("the terminal focus is checked");
+        connection.flush().expect("the terminal focus is flushed");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(
+            desktops
+                .inject_cancellable_for_test(
+                    "bot-1",
+                    &ControlEvent::Text {
+                        text: "你好".to_owned(),
+                    },
+                    &InjectCancel::new(),
+                )
+                .expect("the terminal receives text while IBus is running"),
+            InjectOutcome::Applied
+        );
+        for pressed in [true, false] {
+            desktops
+                .inject(
+                    "bot-1",
+                    &[ControlEvent::Key {
+                        keysym: 0xff0d,
+                        pressed,
+                    }],
+                )
+                .expect("Enter reaches the terminal");
+        }
+        let line = written_line(&received, 1).await;
+        let _ = xterm.kill();
+        let _ = xterm.wait();
+        assert_eq!(
+            line, "你好",
+            "a non-IBus client with X focus keeps the XTest fallback"
+        );
+    } else {
+        eprintln!("skipped: this machine has no xterm for the focus-routing check");
+    }
     desktops.stop("bot-1").await;
 }
 
@@ -2475,6 +2769,7 @@ async fn typing_desktop(
             server: "Xvnc".to_owned(),
             window_manager: "openbox".to_owned(),
             browser: browser.to_string_lossy().into_owned(),
+            ibus: None,
             // A range rather than one number: a desktop left behind by a
             // panicking run must not turn every later run of this test red.
             displays,

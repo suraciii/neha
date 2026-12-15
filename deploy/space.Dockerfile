@@ -105,6 +105,8 @@ RUN apt-get update \
         fonts-noto-cjk \
         fonts-noto-color-emoji \
         dbus-x11 \
+        ibus \
+        ibus-gtk3 \
         xdg-desktop-portal \
         xdg-desktop-portal-gtk \
     && rm -rf /var/lib/apt/lists/* \

@@ -17,6 +17,8 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+#[cfg(target_os = "linux")]
+use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -84,6 +86,13 @@ pub struct DesktopSettings {
     pub window_manager: String,
     /// The browser a Bot's screen starts with.
     pub browser: String,
+    /// The IBus daemon that composes text for GTK applications, or `None` to
+    /// keep the XTest fallback only.
+    ///
+    /// A Hosted desktop starts one private daemon per display. The daemon is
+    /// optional: without it the desktop still starts and input falls back to
+    /// the bounded XTest path.
+    pub ibus: Option<String>,
     /// The screen size, as the X server spells it.
     pub geometry: String,
     /// The most frames a second the VNC server sends to each viewer.
@@ -100,6 +109,7 @@ impl Default for DesktopSettings {
             server: "Xvnc".to_owned(),
             window_manager: "openbox".to_owned(),
             browser: "chromium".to_owned(),
+            ibus: Some("ibus-daemon".to_owned()),
             geometry: "1280x800".to_owned(),
             frame_rate: 25,
             displays: DISPLAYS,
@@ -124,6 +134,7 @@ impl DesktopSettings {
             server: value("NEHA_SCREEN_SERVER", default.server),
             window_manager: value("NEHA_SCREEN_WINDOW_MANAGER", default.window_manager),
             browser: value("NEHA_SCREEN_BROWSER", default.browser),
+            ibus: default.ibus,
             // The screen size is the Space's Computer setting, not a machine
             // environment override: an unset record reads as the standard
             // tier, so a daemon starts there and the Space restates HD.
@@ -211,16 +222,45 @@ type ResizeProbe = std::sync::Arc<dyn Fn(u16, u16, u16) -> Result<(), ScreenErro
 /// One Bot's desktop.
 struct Desktop {
     address: ScreenAddress,
-    /// The X server, the window manager, and the browser, in start order.
+    /// The X server, the window manager, and the browser, in start order, plus
+    /// the optional private input method.
     ///
     /// The roles are named so a program that quit can be replaced on its own:
     /// a desktop is still a desktop while its X server answers.
     server: Child,
     manager: Child,
     browser: Child,
+    /// The private IBus daemon for this display, when it started.
+    #[cfg(target_os = "linux")]
+    ibus: Option<Child>,
+    /// The in-process engine connected to that daemon. Dropping the handle
+    /// stops its thread, so it lives exactly as long as this desktop.
+    #[cfg(target_os = "linux")]
+    input: Option<Arc<crate::ibus_input::IbusInput>>,
     /// The X server's process id, so every later watch can ask whether the
     /// endpoint it is about to use is still this desktop's.
     x_pid: u32,
+}
+
+/// The programs a start produced and has not yet handed to the desktop table.
+struct StartedDesktop {
+    server: Child,
+    manager: Child,
+    browser: Child,
+    #[cfg(target_os = "linux")]
+    ibus: Option<Child>,
+    #[cfg(target_os = "linux")]
+    input: Option<Arc<crate::ibus_input::IbusInput>>,
+    x_pid: u32,
+}
+
+/// A removed desktop whose process groups are still being torn down.
+struct StoppingDesktop {
+    display: u16,
+    guard: StopGuard,
+    children: Vec<Child>,
+    #[cfg(target_os = "linux")]
+    input: Option<Arc<crate::ibus_input::IbusInput>>,
 }
 
 /// Every desktop this Computer is running.
@@ -465,7 +505,7 @@ impl Desktops {
             .await
             .map_err(|error| ScreenError::Starting(format!("{}: {error}", folder.display())))?;
         let address = ScreenAddress::of(display);
-        let (server, manager, browser, x_pid) = match self.spawn(bot, &folder, &address).await {
+        let started = match self.spawn(bot, &folder, &address).await {
             Ok(started) => started,
             Err(error) => {
                 clean_display(display).await;
@@ -476,7 +516,12 @@ impl Desktops {
         // must not enter the table after the drain, or it would outlive the
         // channel that owns it.
         if self.closed.load(Ordering::SeqCst) {
-            end(vec![server, manager, browser]).await;
+            let mut children = vec![started.server, started.manager, started.browser];
+            #[cfg(target_os = "linux")]
+            if let Some(ibus) = started.ibus {
+                children.push(ibus);
+            }
+            end(children).await;
             return Err(ScreenError::Unavailable(
                 "this Computer stopped serving screens".to_owned(),
             ));
@@ -489,10 +534,14 @@ impl Desktops {
             bot.to_owned(),
             Desktop {
                 address: address.clone(),
-                server,
-                manager,
-                browser,
-                x_pid,
+                server: started.server,
+                manager: started.manager,
+                browser: started.browser,
+                #[cfg(target_os = "linux")]
+                ibus: started.ibus,
+                #[cfg(target_os = "linux")]
+                input: started.input,
+                x_pid: started.x_pid,
             },
         );
         Ok(address)
@@ -518,6 +567,24 @@ impl Desktops {
     /// caller only repairs a desktop whose server still answers.
     fn repair(&self, bot: &str, desktop: &mut Desktop) -> Result<(), ScreenError> {
         let display = format!(":{}", desktop.address.display);
+        #[cfg(target_os = "linux")]
+        if let Some(ibus) = desktop.ibus.as_mut() {
+            let ibus_pid = ibus.id();
+            let exited = ibus.try_wait().map_err(|error| {
+                ScreenError::Starting(format!("the input method could not be watched: {error}"))
+            })?;
+            if exited.is_some() {
+                kill_group(ibus_pid);
+                desktop.ibus = None;
+                // Dropping the old handle stops its engine thread. The browser
+                // keeps the same private address, so a live Chromium can
+                // reconnect to the replacement daemon.
+                desktop.input = None;
+                let (ibus, input) = start_input_method(&self.settings, desktop.address.display);
+                desktop.ibus = ibus;
+                desktop.input = input;
+            }
+        }
         // A reaped child's id is gone; the process group id is still the
         // leader's, so capture it before `try_wait` reaps the leader.
         let manager_pid = desktop.manager.id();
@@ -540,8 +607,21 @@ impl Desktops {
             // are still in its process group, which the group id still names.
             kill_group(browser_pid);
             let folder = self.root.join(bot);
+            #[cfg(target_os = "linux")]
+            let ibus_address = desktop
+                .input
+                .as_ref()
+                .map(|_| crate::ibus_input::address(desktop.address.display));
+            #[cfg(not(target_os = "linux"))]
+            let ibus_address: Option<String> = None;
             let mut browser = start(
-                browser_command(&self.settings, &display, &folder, self.browser_proxy),
+                browser_command(
+                    &self.settings,
+                    &display,
+                    &folder,
+                    self.browser_proxy,
+                    ibus_address.as_deref(),
+                ),
                 "the browser",
             )?;
             // A browser that quits at once is not a repair: let the caller
@@ -687,6 +767,54 @@ impl Desktops {
             })
     }
 
+    /// The private input-method handle for one running desktop.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn input_method(&self, bot: &str) -> Option<Arc<crate::ibus_input::IbusInput>> {
+        self.inner
+            .lock()
+            .expect("the desktop table is not poisoned")
+            .get(bot)
+            .and_then(|desktop| desktop.input.clone())
+    }
+
+    /// The private engine and the browser process group it may receive text
+    /// through, when this desktop has both.
+    ///
+    /// Whether the browser currently owns X keyboard focus is checked by the
+    /// caller's open driver; the engine's own FocusIn/Out state alone cannot
+    /// distinguish the browser from an xterm that never registered with IBus.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn text_input_method(
+        &self,
+        bot: &str,
+    ) -> Option<(Arc<crate::ibus_input::IbusInput>, u32)> {
+        let inner = self
+            .inner
+            .lock()
+            .expect("the desktop table is not poisoned");
+        let desktop = inner.get(bot)?;
+        let input = desktop.input.clone()?;
+        let browser = desktop.browser.id()?;
+        Some((input, browser))
+    }
+
+    /// Whether this desktop actually registered its input-method engine.
+    ///
+    /// Integration tests use this to prove the IBus path ran instead of
+    /// silently falling back to XTest.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn input_method_ready(&self, bot: &str) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            self.input_method(bot).is_some()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = bot;
+            false
+        }
+    }
+
     /// Returns the X server's, the manager's, and the browser's process ids,
     /// for a test.
     #[cfg(test)]
@@ -715,9 +843,17 @@ impl Desktops {
             let display = desktop.address.display;
             // The desktop is already out of the table, so a cancelled stop (an
             // eviction dropped inside an action) must still kill its groups:
-            // otherwise Xvnc, openbox, and Chromium outlive the bound by name.
+            // otherwise Xvnc, openbox, Chromium, and the input method outlive
+            // the bound by name.
             let mut guard = StopGuard::watch(&desktop);
-            end(vec![desktop.server, desktop.manager, desktop.browser]).await;
+            let mut children = vec![desktop.server, desktop.manager, desktop.browser];
+            #[cfg(target_os = "linux")]
+            if let Some(ibus) = desktop.ibus {
+                children.push(ibus);
+            }
+            end(children).await;
+            #[cfg(target_os = "linux")]
+            drop(desktop.input);
             guard.disarm();
             clean_display(display).await;
         }
@@ -747,21 +883,30 @@ impl Desktops {
         // Every drained desktop is guarded before the first await: a cancelled
         // shutdown must still kill the groups of the desktops the loop has not
         // reached yet, not only the one it is tearing down now.
-        let guarded: Vec<(u16, StopGuard, Child, Child, Child)> = desktops
+        let guarded: Vec<StoppingDesktop> = desktops
             .into_iter()
             .map(|desktop| {
                 let guard = StopGuard::watch(&desktop);
-                (
-                    desktop.address.display,
+                let mut children = vec![desktop.server, desktop.manager, desktop.browser];
+                #[cfg(target_os = "linux")]
+                if let Some(ibus) = desktop.ibus {
+                    children.push(ibus);
+                }
+                StoppingDesktop {
+                    display: desktop.address.display,
                     guard,
-                    desktop.server,
-                    desktop.manager,
-                    desktop.browser,
-                )
+                    children,
+                    #[cfg(target_os = "linux")]
+                    input: desktop.input,
+                }
             })
             .collect();
-        for (display, mut guard, server, manager, browser) in guarded {
-            end(vec![server, manager, browser]).await;
+        for desktop in guarded {
+            end(desktop.children).await;
+            #[cfg(target_os = "linux")]
+            drop(desktop.input);
+            let display = desktop.display;
+            let mut guard = desktop.guard;
             guard.disarm();
             clean_display(display).await;
         }
@@ -777,7 +922,7 @@ impl Desktops {
         bot: &str,
         folder: &Path,
         address: &ScreenAddress,
-    ) -> Result<(Child, Child, Child, u32), ScreenError> {
+    ) -> Result<StartedDesktop, ScreenError> {
         let display = format!(":{}", address.display);
         let geometry = self
             .geometry
@@ -825,6 +970,12 @@ impl Desktops {
             end(vec![x_server]).await;
             return Err(error);
         }
+        #[cfg(target_os = "linux")]
+        let (ibus, input) = start_input_method(&self.settings, address.display);
+        #[cfg(target_os = "linux")]
+        if let Some(child) = &ibus {
+            guard.watch(child);
+        }
         let manager = match start(
             manager_command(&self.settings, &display, address.display),
             "the window manager",
@@ -841,19 +992,41 @@ impl Desktops {
                 child
             }
             Err(error) => {
-                end(vec![x_server]).await;
+                let mut children = vec![x_server];
+                #[cfg(target_os = "linux")]
+                if let Some(ibus) = ibus {
+                    children.push(ibus);
+                }
+                end(children).await;
                 return Err(error);
             }
         };
 
-        let browser = browser_command(&self.settings, &display, folder, self.browser_proxy);
+        #[cfg(target_os = "linux")]
+        let ibus_address = input
+            .as_ref()
+            .map(|_| crate::ibus_input::address(address.display));
+        #[cfg(not(target_os = "linux"))]
+        let ibus_address: Option<String> = None;
+        let browser = browser_command(
+            &self.settings,
+            &display,
+            folder,
+            self.browser_proxy,
+            ibus_address.as_deref(),
+        );
         let mut browser = match start(browser, "the browser") {
             Ok(child) => {
                 guard.watch(&child);
                 child
             }
             Err(error) => {
-                end(vec![x_server, manager]).await;
+                let mut children = vec![x_server, manager];
+                #[cfg(target_os = "linux")]
+                if let Some(ibus) = ibus {
+                    children.push(ibus);
+                }
+                end(children).await;
                 return Err(error);
             }
         };
@@ -864,10 +1037,24 @@ impl Desktops {
         match settle_browser(&display, &mut browser).await {
             Ok(()) => {
                 guard.disarm();
-                Ok((x_server, manager, browser, x_pid))
+                Ok(StartedDesktop {
+                    server: x_server,
+                    manager,
+                    browser,
+                    #[cfg(target_os = "linux")]
+                    ibus,
+                    #[cfg(target_os = "linux")]
+                    input,
+                    x_pid,
+                })
             }
             Err(error) => {
-                end(vec![x_server, manager, browser]).await;
+                let mut children = vec![x_server, manager, browser];
+                #[cfg(target_os = "linux")]
+                if let Some(ibus) = ibus {
+                    children.push(ibus);
+                }
+                end(children).await;
                 Err(error)
             }
         }
@@ -1021,9 +1208,10 @@ impl Drop for StartGuard {
 ///
 /// `stop` takes the desktop out of the table before it awaits the graceful
 /// shutdown, so a cancelled caller (an eviction dropped inside a screen action)
-/// would otherwise drop the child handles and leave Xvnc, openbox, and Chromium
-/// running outside both the table and the capacity bound. An armed guard kills
-/// the three groups synchronously when it is dropped; a completed teardown
+/// would otherwise drop the child handles and leave Xvnc, openbox, Chromium,
+/// and the input method running outside both the table and the capacity bound.
+/// An armed guard kills the desktop's groups synchronously when it is dropped;
+/// a completed teardown
 /// disarms it first.
 struct StopGuard {
     pids: Vec<u32>,
@@ -1033,13 +1221,15 @@ struct StopGuard {
 impl StopGuard {
     /// Copies the process groups of one stopped desktop's programs.
     fn watch(desktop: &Desktop) -> Self {
-        Self {
-            pids: [&desktop.server, &desktop.manager, &desktop.browser]
-                .into_iter()
-                .filter_map(Child::id)
-                .collect(),
-            armed: true,
+        let mut pids: Vec<u32> = [&desktop.server, &desktop.manager, &desktop.browser]
+            .into_iter()
+            .filter_map(Child::id)
+            .collect();
+        #[cfg(target_os = "linux")]
+        if let Some(ibus) = desktop.ibus.as_ref().and_then(Child::id) {
+            pids.push(ibus);
         }
+        Self { pids, armed: true }
     }
 
     /// The graceful teardown finished: the groups are already gone.
@@ -1097,12 +1287,14 @@ fn manager_command(settings: &DesktopSettings, display: &str, number: u16) -> Co
 ///
 /// `proxy` is true only for a Worker container desktop; a Local Computer's
 /// browser keeps its existing fixed environment and never receives the
-/// daemon's proxy environment.
+/// daemon's proxy environment. `ibus_address` is set only when the desktop's
+/// private engine registered.
 fn browser_command(
     settings: &DesktopSettings,
     display: &str,
     folder: &Path,
     proxy: bool,
+    ibus_address: Option<&str>,
 ) -> Command {
     let profile = folder.join(".browser");
     // A worker restart reuses the Bot's profile, but Chromium leaves a
@@ -1159,7 +1351,105 @@ fn browser_command(
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    // Chromium's X11 input method forwards keys only through ibus-x11 (XIM);
+    // its GTK IBus module connects but does not deliver key events here. Only
+    // this browser gets XIM: a legacy XIM client started by the Bot keeps its
+    // own environment and therefore the bounded XTest fallback. The
+    // environment is set only when the engine is registered.
+    if let Some(address) = ibus_address {
+        browser.envs([
+            ("IBUS_ADDRESS", address),
+            ("GTK_IM_MODULE", "xim"),
+            ("QT_IM_MODULE", "xim"),
+            ("XMODIFIERS", "@im=ibus"),
+            ("IBUS_ENABLE_SYNC_MODE", "1"),
+        ]);
+    }
     browser
+}
+
+#[cfg(target_os = "linux")]
+fn prepare_ibus_directory(display: u16) -> std::io::Result<PathBuf> {
+    use std::os::unix::fs::DirBuilderExt as _;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let socket = crate::ibus_input::bus_path(display);
+    let directory = socket
+        .parent()
+        .ok_or_else(|| std::io::Error::other("the input-method socket has no directory"))?
+        .to_path_buf();
+    // A display the allocator returned is free of its X server. A private
+    // directory left by a crashed desktop is therefore stale, and removing it
+    // keeps a new daemon from binding a socket beside an old engine.
+    let _ = std::fs::remove_dir_all(&directory);
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&directory)?;
+    for name in ["home", "config", "cache", "data", "run"] {
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(directory.join(name))?;
+    }
+    std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700))?;
+    Ok(directory)
+}
+
+#[cfg(target_os = "linux")]
+fn ibus_command(program: &str, display: u16, directory: &Path) -> Command {
+    let mut command = Command::new(program);
+    command
+        .env_clear()
+        .env("PATH", DESKTOP_PATH)
+        .env("HOME", directory.join("home"))
+        .env("XDG_CONFIG_HOME", directory.join("config"))
+        .env("XDG_CACHE_HOME", directory.join("cache"))
+        .env("XDG_DATA_HOME", directory.join("data"))
+        .env("XDG_RUNTIME_DIR", directory.join("run"))
+        .env("DISPLAY", format!(":{display}"))
+        .env("LANG", DESKTOP_LANG)
+        .arg(format!("--address={}", crate::ibus_input::address(display)))
+        .arg("--xim")
+        .args([
+            "--cache=none",
+            "--panel=disable",
+            "--config=disable",
+            "--emoji-extension=disable",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    command
+}
+
+#[cfg(target_os = "linux")]
+fn start_input_method(
+    settings: &DesktopSettings,
+    display: u16,
+) -> (Option<Child>, Option<Arc<crate::ibus_input::IbusInput>>) {
+    let Some(program) = settings.ibus.as_deref() else {
+        return (None, None);
+    };
+    let Ok(directory) = prepare_ibus_directory(display) else {
+        return (None, None);
+    };
+    let Ok(child) = start(
+        ibus_command(program, display, &directory),
+        "the input method",
+    ) else {
+        return (None, None);
+    };
+    match crate::ibus_input::IbusInput::start(display) {
+        Ok(input) => (Some(child), Some(Arc::new(input))),
+        Err(error) => {
+            tracing::warn!(
+                error = %error,
+                "the private IBus engine did not start; using the XTest input fallback"
+            );
+            kill_group(child.id());
+            (None, None)
+        }
+    }
 }
 
 fn start(mut process: Command, what: &str) -> Result<Child, ScreenError> {
@@ -1281,6 +1571,9 @@ struct DisplayFiles {
     x11: PathBuf,
     /// This Computer's private RFB socket.
     vnc: PathBuf,
+    /// The private IBus daemon's state and socket directory.
+    #[cfg(target_os = "linux")]
+    ibus: PathBuf,
 }
 
 /// Returns the files one display number owns.
@@ -1289,6 +1582,11 @@ fn display_files(display: u16) -> DisplayFiles {
         lock: PathBuf::from(format!("/tmp/.X{display}-lock")),
         x11: PathBuf::from(format!("/tmp/.X11-unix/X{display}")),
         vnc: vnc_socket_path(display),
+        #[cfg(target_os = "linux")]
+        ibus: crate::ibus_input::bus_path(display)
+            .parent()
+            .expect("the IBus socket has a parent directory")
+            .to_path_buf(),
     }
 }
 
@@ -1473,6 +1771,8 @@ async fn clean_display_files(files: &DisplayFiles) {
     for path in [&files.lock, &files.x11, &files.vnc] {
         let _ = std::fs::remove_file(path);
     }
+    #[cfg(target_os = "linux")]
+    let _ = std::fs::remove_dir_all(&files.ibus);
 }
 
 /// Whether a name is one path component a directory can be made from.
@@ -1605,6 +1905,7 @@ mod tests {
             server: script.to_owned(),
             window_manager: script.to_owned(),
             browser: script.to_owned(),
+            ibus: None,
             geometry: "640x480".to_owned(),
             frame_rate: 5,
             displays: display..=display,
@@ -1615,7 +1916,7 @@ mod tests {
     #[test]
     fn the_browser_keeps_its_profile_in_the_bot_folder() {
         let folder = std::path::Path::new("/workspace/bot-1");
-        let command = super::browser_command(&settings("x"), ":90", folder, false);
+        let command = super::browser_command(&settings("x"), ":90", folder, false, None);
         let command = command.as_std();
         let args: Vec<String> = command
             .get_args()
@@ -1641,6 +1942,36 @@ mod tests {
         }
     }
 
+    /// The browser reaches the private engine through both GTK and XIM; only
+    /// this command gets XIM, so a legacy XIM client started elsewhere keeps
+    /// the bounded XTest path.
+    #[test]
+    fn the_browser_uses_the_private_ibus_and_xim() {
+        let command = super::browser_command(
+            &settings("x"),
+            ":90",
+            std::path::Path::new("/workspace/bot-1"),
+            false,
+            Some("unix:path=/tmp/neha-ibus-90/bus.sock"),
+        );
+        let environment = |name: &str| {
+            command
+                .as_std()
+                .get_envs()
+                .find(|(key, _)| *key == std::ffi::OsStr::new(name))
+                .and_then(|(_, value)| value)
+                .map(std::ffi::OsStr::to_os_string)
+        };
+        assert_eq!(
+            environment("IBUS_ADDRESS"),
+            Some("unix:path=/tmp/neha-ibus-90/bus.sock".into())
+        );
+        assert_eq!(environment("GTK_IM_MODULE"), Some("xim".into()));
+        assert_eq!(environment("QT_IM_MODULE"), Some("xim".into()));
+        assert_eq!(environment("IBUS_ENABLE_SYNC_MODE"), Some("1".into()));
+        assert_eq!(environment("XMODIFIERS"), Some("@im=ibus".into()));
+    }
+
     /// The browser formats and renders text through the container locale, so
     /// it keeps the Worker image's `LANG` instead of starting with none.
     #[cfg(unix)]
@@ -1664,6 +1995,7 @@ mod tests {
             ":90",
             std::path::Path::new("/workspace/bot-1"),
             true,
+            None,
         );
         assert_eq!(
             language(&command),
@@ -1678,6 +2010,7 @@ mod tests {
             ":90",
             std::path::Path::new("/workspace/bot-1"),
             true,
+            None,
         );
         assert_eq!(
             language(&command),
@@ -1747,6 +2080,7 @@ mod tests {
             ":90",
             std::path::Path::new("/workspace/bot-1"),
             true,
+            None,
         );
         let environment: Vec<(std::ffi::OsString, Option<std::ffi::OsString>)> = command
             .as_std()
@@ -1804,6 +2138,7 @@ mod tests {
             ":90",
             std::path::Path::new("/workspace/bot-1"),
             false,
+            None,
         );
         let local_environment: Vec<(std::ffi::OsString, Option<std::ffi::OsString>)> = local
             .as_std()
@@ -1858,6 +2193,7 @@ mod tests {
             ":90",
             std::path::Path::new("/workspace/bot-1"),
             true,
+            None,
         );
         assert_eq!(
             command
@@ -1903,7 +2239,7 @@ mod tests {
             std::fs::write(profile.join(name), b"stale").expect("a stale lock");
         }
 
-        let _ = super::browser_command(&settings("x"), ":90", root.path(), false);
+        let _ = super::browser_command(&settings("x"), ":90", root.path(), false, None);
 
         for name in ["SingletonLock", "SingletonSocket", "SingletonCookie"] {
             assert!(
@@ -2505,6 +2841,8 @@ mod tests {
             lock: directory.join("X-lock"),
             x11: directory.join("X11.sock"),
             vnc: directory.join("vnc.sock"),
+            #[cfg(target_os = "linux")]
+            ibus: directory.join("ibus"),
         }
     }
 

@@ -515,7 +515,7 @@ jobs:
 
           pkgs=(bubblewrap tigervnc-standalone-server x11-xserver-utils mold postgresql-client)
           if [ "$INCLUDE_HOSTED_DESKTOP" = "true" ]; then
-            pkgs+=(openbox xterm x11-utils)
+            pkgs+=(openbox xterm x11-utils ibus ibus-gtk3)
           fi
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends "${pkgs[@]}"
