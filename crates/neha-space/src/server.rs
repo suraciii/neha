@@ -2355,6 +2355,33 @@ pub mod test_support {
         super::pause_attach_for_test(bot)
     }
 
+    /// Scripts how long the Space's next picture writes to one Bot's viewer
+    /// take, so a test can exercise the flow policy without a slow socket.
+    pub fn script_viewer_lag_for_test(
+        bot: neha::id::Id,
+        latencies: impl IntoIterator<Item = std::time::Duration>,
+    ) {
+        crate::screens::script_viewer_lag_for_test(bot, latencies);
+    }
+
+    /// Stalls one Bot's next write to its viewer until the write limit ends
+    /// it; returns (reached, release) for a stalled-socket test.
+    pub fn stall_viewer_write_for_test(bot: neha::id::Id) -> (Arc<Notify>, Arc<Notify>) {
+        super::viewer::stall_viewer_write_for_test(bot)
+    }
+
+    /// Shortens one Bot's viewer write limit, so a stalled write tears down
+    /// without the production ten-second wait.
+    pub fn limit_viewer_writes_for_test(bot: neha::id::Id, limit: std::time::Duration) {
+        super::viewer::set_viewer_write_limit_for_test(bot, limit);
+    }
+
+    /// Installs a pause after a watch's loop ends and before its teardown
+    /// starts; returns (reached, release).
+    pub fn pause_viewer_teardown_for_test(bot: neha::id::Id) -> (Arc<Notify>, Arc<Notify>) {
+        super::viewer::pause_viewer_teardown_for_test(bot)
+    }
+
     /// Installs a pause after a claim took one screen and before it records
     /// what the claim binds; returns (reached, release).
     pub fn pause_claim_for_test(computer: neha::id::Id) -> (Arc<Notify>, Arc<Notify>) {

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   openScreen,
@@ -17,6 +17,8 @@ import {
 class FakeViewer implements ScreenViewer {
   viewOnly = false;
   disconnected = false;
+  qualityLevel = 6;
+  compressionLevel = 2;
   private listeners = new Map<string, ((event: Event) => void)[]>();
 
   addEventListener(name: string, listener: (event: Event) => void) {
@@ -70,6 +72,8 @@ function open(options: ScreenOptions = {}) {
   const capabilities: ScreenCapabilities[] = [];
   let viewer: FakeViewer | null = null;
   let transport: FakeTransport | null = null;
+  const viewers: FakeViewer[] = [];
+  const transports: FakeTransport[] = [];
   const screen = openScreen(
     document.createElement("div"),
     "bot-1",
@@ -87,12 +91,14 @@ function open(options: ScreenOptions = {}) {
       ...options,
       create: (_target, channel) => {
         viewer = new FakeViewer();
+        viewers.push(viewer);
         // The viewer gets the raw channel of the one transport.
         expect(channel).toBe(transport?.channel);
         return viewer;
       },
       connect: (_url, onText) => {
         transport = new FakeTransport(onText);
+        transports.push(transport);
         return transport;
       },
     },
@@ -105,6 +111,8 @@ function open(options: ScreenOptions = {}) {
     phases,
     capabilities,
     screen,
+    viewers,
+    transports,
     viewer: () => viewer!,
     transport: () => transport!,
   };
@@ -265,6 +273,303 @@ describe("one Bot's screen", () => {
       ["this Computer has no screen", "no_screen"],
       ["the Bot moved", undefined],
     ]);
+  });
+
+  it("applies noVNC's picture settings and steps them down with a flow frame", () => {
+    const { viewer, transport, states, controls, errors, capabilities } = open();
+    // The picture starts from noVNC's own defaults.
+    expect(viewer().qualityLevel).toBe(6);
+    expect(viewer().compressionLevel).toBe(2);
+
+    // A lower quality step drops JPEG quality and raises compression.
+    transport().receive('{"type":"flow","action":"lower_quality","quality":4}');
+    expect(viewer().qualityLevel).toBe(4);
+    expect(viewer().compressionLevel).toBe(3);
+    transport().receive('{"type":"flow","action":"lower_quality","quality":2}');
+    expect(viewer().qualityLevel).toBe(2);
+    expect(viewer().compressionLevel).toBe(4);
+
+    // Flow frames are neither control answers, errors, capabilities, nor
+    // state transitions.
+    expect(states).toEqual(["starting"]);
+    expect(controls).toEqual([]);
+    expect(errors).toEqual([]);
+    expect(capabilities).toEqual([]);
+
+    // A quality that is not lower, an invalid quality, and unknown actions
+    // leave the picture and the watch alone.
+    transport().receive('{"type":"flow","action":"lower_quality","quality":6}');
+    transport().receive('{"type":"flow","action":"lower_quality","quality":12}');
+    transport().receive('{"type":"flow","action":"lower_quality"}');
+    transport().receive('{"type":"flow","action":"raise_quality","quality":9}');
+    transport().receive('{"type":"flow"}');
+    expect(viewer().qualityLevel).toBe(2);
+    expect(viewer().compressionLevel).toBe(4);
+    expect(viewer().disconnected).toBe(false);
+    expect(states).toEqual(["starting"]);
+  });
+
+  it("reconnects internally on a flow reconnect with a bounded quality step", () => {
+    vi.useFakeTimers();
+    try {
+      const { screen, viewer, transport, viewers, transports, states, details, errors } = open();
+      viewer().emit("connect");
+      expect(states).toEqual(["starting", "live"]);
+
+      // The Space reports hard lag. The replacement must not open while the
+      // old watch is still open, because the Space starts the account's
+      // control grace only as it tears that watch down.
+      transport().receive('{"type":"flow","action":"reconnect","code":"lagging"}');
+      expect(viewer().disconnected).toBe(false);
+      expect(transport().closed).toBe(false);
+      vi.advanceTimersByTime(1000);
+      expect(viewers).toHaveLength(1);
+      expect(states).toEqual(["starting", "live"]);
+      expect(errors).toEqual([]);
+
+      // The Space's teardown closes the old watch. The old connection is
+      // dropped without a user-facing error, and the replacement opens after
+      // the first backoff at the next quality step.
+      viewer().emit("disconnect", { clean: true });
+      expect(transport().closed).toBe(true);
+      vi.advanceTimersByTime(249);
+      expect(viewers).toHaveLength(1);
+      vi.advanceTimersByTime(1);
+      expect(viewers).toHaveLength(2);
+      expect(transports).toHaveLength(2);
+      expect(viewer().viewOnly).toBe(true);
+      expect(viewer().qualityLevel).toBe(4);
+      expect(viewer().compressionLevel).toBe(3);
+      // A late event from the replaced viewer is ignored.
+      viewers[0]?.emit("disconnect", { clean: false });
+      viewers[0]?.emit("connect");
+      expect(states).toEqual(["starting", "live"]);
+      viewer().emit("connect");
+      expect(states.at(-1)).toBe("live");
+      // Control and input now travel on the replacement connection.
+      screen.claim();
+      screen.send({ kind: "pointer", x: 1, y: 2 });
+      expect(transports[1]?.sent).toEqual([
+        '{"type":"control","action":"claim"}',
+        '{"type":"input","event":{"kind":"pointer","x":1,"y":2}}',
+      ]);
+      expect(transports[0]?.sent).toEqual([]);
+
+      // A second lag frame waits the second backoff and steps down again.
+      transport().receive('{"type":"flow","action":"reconnect","code":"lagging"}');
+      vi.advanceTimersByTime(1000);
+      expect(viewers).toHaveLength(2);
+      viewer().emit("disconnect", { clean: false });
+      vi.advanceTimersByTime(999);
+      expect(viewers).toHaveLength(2);
+      vi.advanceTimersByTime(1);
+      expect(viewers).toHaveLength(3);
+      expect(viewer().qualityLevel).toBe(2);
+      expect(viewer().compressionLevel).toBe(4);
+      viewer().emit("connect");
+      expect(states.at(-1)).toBe("live");
+      expect(errors).toEqual([]);
+      expect(details).toEqual(states.map(() => null));
+
+      // The budget is spent: a third lag frame opens no fourth connection,
+      // and the Space's close takes the ordinary failed-disconnect path.
+      transport().receive('{"type":"flow","action":"reconnect","code":"lagging"}');
+      vi.advanceTimersByTime(5000);
+      expect(viewers).toHaveLength(3);
+      expect(states.at(-1)).toBe("live");
+      viewer().emit("disconnect", { clean: false });
+      expect(states.at(-1)).toBe("failed");
+      expect(details.at(-1)).toBe("disconnected");
+      expect(errors).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("waits for a delayed teardown before replacing so control is kept", () => {
+    vi.useFakeTimers();
+    try {
+      const { viewer, transport, viewers, states, controls, errors } = open();
+      viewer().emit("connect");
+      // The old session holds the account's control.
+      transport().receive('{"type":"control","controlled":true}');
+      expect(controls).toEqual([true]);
+
+      // The Space reports hard lag and takes its time tearing the old watch
+      // down: no replacement opens and no false state or error appears while
+      // the old session still holds control.
+      transport().receive('{"type":"flow","action":"reconnect","code":"lagging"}');
+      vi.advanceTimersByTime(1500);
+      expect(viewers).toHaveLength(1);
+      expect(states).toEqual(["starting", "live"]);
+      expect(controls).toEqual([true]);
+      expect(errors).toEqual([]);
+
+      // The teardown finishes and the Space closes the old socket. The
+      // replacement opens and inherits the account's control.
+      viewer().emit("disconnect", { clean: true });
+      vi.advanceTimersByTime(250);
+      expect(viewers).toHaveLength(2);
+      viewer().emit("connect");
+      transport().receive('{"type":"control","controlled":true}');
+      expect(controls).toEqual([true, true]);
+      expect(states).toEqual(["starting", "live", "live"]);
+      expect(errors).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stops and resets control when the old watch does not close in time", () => {
+    vi.useFakeTimers();
+    try {
+      const { viewer, transport, viewers, transports, states, details, controls, errors } = open();
+      viewer().emit("connect");
+      transport().receive('{"type":"control","controlled":true}');
+      expect(controls).toEqual([true]);
+      transport().receive('{"type":"flow","action":"reconnect","code":"lagging"}');
+      vi.advanceTimersByTime(1999);
+      expect(viewers).toHaveLength(1);
+      expect(controls).toEqual([true]);
+      expect(states).toEqual(["starting", "live"]);
+      // The close wait expires with teardown still uncertain: the old
+      // connection is forced closed, the local control is cleared, and the
+      // screen stops in a retryable failure instead of reconnecting.
+      vi.advanceTimersByTime(1);
+      expect(viewer().disconnected).toBe(true);
+      expect(transport().closed).toBe(true);
+      expect(viewers).toHaveLength(1);
+      expect(transports).toHaveLength(1);
+      expect(controls).toEqual([true, false]);
+      expect(states).toEqual(["starting", "live", "failed"]);
+      expect(details.at(-1)).toBe("disconnected");
+      expect(errors).toEqual([]);
+      // The old socket closing later is ignored: no false "closed" state and
+      // no automatic replacement.
+      viewer().emit("disconnect", { clean: true });
+      vi.advanceTimersByTime(10000);
+      expect(states).toEqual(["starting", "live", "failed"]);
+      expect(controls).toEqual([true, false]);
+      expect(viewers).toHaveLength(1);
+      expect(transports).toHaveLength(1);
+      expect(errors).toEqual([]);
+
+      // The panel's retry opens a fresh screen, which works once the Space
+      // has finished tearing the old watch down.
+      const retryStates: ScreenState[] = [];
+      const retryViewers: FakeViewer[] = [];
+      const retryTransports: FakeTransport[] = [];
+      const retried = openScreen(
+        document.createElement("div"),
+        "bot-1",
+        {
+          onState: (state) => retryStates.push(state),
+          onControl: () => {},
+          onError: (message) => errors.push(message),
+        },
+        {
+          create: () => {
+            const nextViewer = new FakeViewer();
+            retryViewers.push(nextViewer);
+            return nextViewer;
+          },
+          connect: (_url, onText) => {
+            const nextTransport = new FakeTransport(onText);
+            retryTransports.push(nextTransport);
+            return nextTransport;
+          },
+        },
+      );
+      retryViewers[0]?.emit("connect");
+      expect(retryStates).toEqual(["starting", "live"]);
+      retried.claim();
+      expect(retryTransports[0]?.sent).toEqual(['{"type":"control","action":"claim"}']);
+      retried.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("retries a failed internal reconnect inside the same budget", () => {
+    vi.useFakeTimers();
+    try {
+      const states: ScreenState[] = [];
+      const details: (string | null)[] = [];
+      const errors: string[] = [];
+      const transports: FakeTransport[] = [];
+      const viewers: FakeViewer[] = [];
+      let created = 0;
+      const screen = openScreen(
+        document.createElement("div"),
+        "bot-1",
+        {
+          onState: (state, detail) => {
+            states.push(state);
+            details.push(detail);
+          },
+          onControl: () => {},
+          onError: (message) => errors.push(message),
+        },
+        {
+          create: () => {
+            created += 1;
+            if (created > 1) throw new Error("no replacement picture");
+            const viewer = new FakeViewer();
+            viewers.push(viewer);
+            return viewer;
+          },
+          connect: (_url, onText) => {
+            const transport = new FakeTransport(onText);
+            transports.push(transport);
+            return transport;
+          },
+        },
+      );
+      expect(transports).toHaveLength(1);
+      transports[0]?.receive('{"type":"flow","action":"reconnect","code":"lagging"}');
+      // The Space's teardown closes the old watch, starting the replacement
+      // after the backoff.
+      viewers[0]?.emit("disconnect", { clean: false });
+      expect(transports[0]?.closed).toBe(true);
+      expect(states).toEqual(["starting"]);
+      expect(errors).toEqual([]);
+
+      // The first replacement cannot be built; the second is tried after the
+      // next backoff, and only its failure is reported.
+      vi.advanceTimersByTime(250);
+      expect(created).toBe(2);
+      expect(transports).toHaveLength(2);
+      expect(transports[1]?.closed).toBe(true);
+      expect(states).toEqual(["starting"]);
+      expect(errors).toEqual([]);
+      vi.advanceTimersByTime(1000);
+      expect(created).toBe(3);
+      expect(transports).toHaveLength(3);
+      expect(transports[2]?.closed).toBe(true);
+      expect(states).toEqual(["starting", "failed"]);
+      expect(details.at(-1)).toBe("no replacement picture");
+      expect(errors).toEqual([]);
+      screen.close();
+      vi.advanceTimersByTime(5000);
+      expect(transports).toHaveLength(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("cancels a pending internal reconnect when the panel closes", () => {
+    vi.useFakeTimers();
+    try {
+      const { screen, viewer, transport, viewers } = open();
+      transport().receive('{"type":"flow","action":"reconnect","code":"lagging"}');
+      screen.close();
+      expect(viewer().disconnected).toBe(true);
+      expect(transport().closed).toBe(true);
+      vi.advanceTimersByTime(5000);
+      expect(viewers).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("closing the panel disconnects and reports nothing more", () => {

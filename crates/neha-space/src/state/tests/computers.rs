@@ -2,7 +2,23 @@
 
 use super::*;
 use crate::state::access::StateCollections as _;
-use neha::record::{SshAuthKind, SshComputerConfig};
+use neha::record::{ScreenGeometry, SshAuthKind, SshComputerConfig};
+
+/// Records one Hosted Computer size update at the event version that carries it.
+fn geometry_update(owner: Id, computer: Id, seq: i64) -> Event {
+    let mut update = event(
+        EventKind::ComputerUpdated,
+        Author::User(owner),
+        serde_json::json!({
+            "computer": computer,
+            "sharing": "shared",
+            "screen_geometry": "hd",
+        }),
+        seq,
+    );
+    update.version = 2;
+    update
+}
 
 #[test]
 fn an_exclusive_update_with_two_bots_is_refused_on_replay() {
@@ -446,5 +462,197 @@ fn recorded_owner_consent_reads_as_allow_on_a_record_without_a_policy() {
     assert_eq!(
         state.effective_local_execution_policy(view),
         neha::record::LocalExecutionPolicy::Allow
+    );
+}
+
+#[test]
+fn a_screen_size_change_moves_every_screens_generation_on_replay() {
+    let owner = Id::new();
+    let (computer, other) = (Id::new(), Id::new());
+    let (first, second) = (Id::new(), Id::new());
+    let other_bot = Id::new();
+    let user = Author::User(owner);
+    let events = vec![
+        event(
+            EventKind::ComputerCreated,
+            user,
+            serde_json::json!({
+                "computer": computer,
+                "owner": owner,
+                "kind": "hosted",
+                "workspace": "/tmp/workspace",
+                "name": "Resizable",
+                "sharing": "shared",
+            }),
+            1,
+        ),
+        event(
+            EventKind::ComputerCreated,
+            user,
+            serde_json::json!({
+                "computer": other,
+                "owner": owner,
+                "kind": "hosted",
+                "workspace": "/tmp/other",
+                "name": "Other",
+                "sharing": "shared",
+            }),
+            2,
+        ),
+        event(
+            EventKind::BotCreated,
+            user,
+            serde_json::json!({
+                "bot": first,
+                "owner": owner,
+                "name": "First",
+                "computer": computer,
+                "chat": Id::new(),
+            }),
+            3,
+        ),
+        event(
+            EventKind::BotCreated,
+            user,
+            serde_json::json!({
+                "bot": second,
+                "owner": owner,
+                "name": "Second",
+                "computer": computer,
+                "chat": Id::new(),
+            }),
+            4,
+        ),
+        event(
+            EventKind::BotCreated,
+            user,
+            serde_json::json!({
+                "bot": other_bot,
+                "owner": owner,
+                "name": "Other Bot",
+                "computer": other,
+                "chat": Id::new(),
+            }),
+            5,
+        ),
+        geometry_update(owner, computer, 6),
+    ];
+    let mut state = State::default();
+    for recorded in &events {
+        state.apply(recorded).unwrap();
+    }
+    assert_eq!(
+        state.computers[&computer].screen_geometry,
+        Some(ScreenGeometry::Hd)
+    );
+    assert_eq!(state.screen_generation(computer, first), 1);
+    assert_eq!(state.screen_generation(computer, second), 1);
+    assert_eq!(
+        state.screen_generation(other, other_bot),
+        0,
+        "another Computer's screens keep their generation"
+    );
+
+    // A record without the field leaves the standard tier in place.
+    let mut replayed = State::default();
+    for recorded in &events[..5] {
+        replayed.apply(recorded).unwrap();
+    }
+    assert_eq!(replayed.computers[&computer].screen_geometry, None);
+    assert_eq!(replayed.screen_generation(computer, first), 0);
+
+    // Replaying the whole record from the start gives the same generation.
+    let mut replayed = State::default();
+    for recorded in &events {
+        replayed.apply(recorded).unwrap();
+    }
+    assert_eq!(
+        replayed.computers[&computer].screen_geometry,
+        Some(ScreenGeometry::Hd)
+    );
+    assert_eq!(replayed.screen_generation(computer, first), 1);
+    assert_eq!(replayed.screen_generation(computer, second), 1);
+}
+
+#[test]
+fn a_screen_size_change_is_refused_for_local_and_ssh_but_not_a_hosted_space_computer() {
+    let owner = Id::new();
+    let user = Author::User(owner);
+    let mut state = State::default();
+    let local = Id::new();
+    let ssh = Id::new();
+    let space = Id::new();
+    state
+        .apply(&event(
+            EventKind::ComputerCreated,
+            user,
+            serde_json::json!({
+                "computer": local,
+                "owner": owner,
+                "kind": "local",
+                "workspace": "/tmp/local",
+            }),
+            1,
+        ))
+        .unwrap();
+    state
+        .apply(&event(
+            EventKind::ComputerCreated,
+            user,
+            serde_json::json!({
+                "computer": ssh,
+                "owner": owner,
+                "kind": "ssh",
+                "workspace": "/srv",
+                "sharing": "shared",
+                "ssh": ssh_settings(false),
+            }),
+            2,
+        ))
+        .unwrap();
+    state
+        .apply(&event(
+            EventKind::ComputerCreated,
+            user,
+            serde_json::json!({
+                "computer": space,
+                "owner": owner,
+                "kind": "hosted",
+                "workspace": "/tmp/workspace",
+                "name": "Space Computer",
+                "sharing": "shared",
+                "space": true,
+            }),
+            3,
+        ))
+        .unwrap();
+    for (computer, seq, expected) in [
+        (
+            local,
+            4,
+            "only a Hosted or SSH Computer changes its settings",
+        ),
+        (ssh, 5, "only a Hosted Computer has a screen resolution"),
+    ] {
+        let error = state
+            .apply(&event(
+                EventKind::ComputerUpdated,
+                user,
+                serde_json::json!({
+                    "computer": computer,
+                    "sharing": "shared",
+                    "screen_geometry": "hd",
+                }),
+                seq,
+            ))
+            .unwrap_err();
+        assert_eq!(error, expected);
+    }
+    // A worker-backed Space Computer has a screen, so the record accepts its
+    // size; the command enforces that runtime capability before appending.
+    state.apply(&geometry_update(owner, space, 6)).unwrap();
+    assert_eq!(
+        state.computers[&space].screen_geometry,
+        Some(ScreenGeometry::Hd)
     );
 }

@@ -1909,7 +1909,11 @@ export const space = {
   adminComputers: [] as AdminComputer[],
   adminStops: [] as string[],
   computerDeletes: [] as string[],
-  computerUpdates: [] as { computer: string; sharing: Computer["sharing"] }[],
+  computerUpdates: [] as {
+    computer: string;
+    sharing: Computer["sharing"];
+    screen_geometry?: Computer["screen_geometry"];
+  }[],
   // The execution policies a Local Computer was asked to adopt.
   computerPolicies: [] as { computer: string; policy: LocalExecutionPolicy }[],
   // The SSH probes, creates, and updates the client sent, and the answer a
@@ -3546,12 +3550,25 @@ export class FakeCommands {
         return { ...created } satisfies CommandResultMap["computer_create"];
       }
       case "computer_update": {
-        const asked = args as { computer: string; sharing: Computer["sharing"] };
+        const asked = args as {
+          computer: string;
+          sharing: Computer["sharing"];
+          screen_geometry?: Computer["screen_geometry"];
+        };
         const known = space.computers.find((entry) => entry.id === asked.computer);
         if (!known) throw new Error("the fake Space has no such Computer");
         space.computerUpdates.push(asked);
         known.sharing = asked.sharing;
-        emit("neha.computer.updated", { computer: known.id, sharing: known.sharing });
+        if (asked.screen_geometry !== undefined && asked.screen_geometry !== null) {
+          known.screen_geometry = asked.screen_geometry;
+        }
+        emit("neha.computer.updated", {
+          computer: known.id,
+          sharing: known.sharing,
+          ...(known.screen_geometry === undefined
+            ? {}
+            : { screen_geometry: known.screen_geometry }),
+        });
         return { ...known } satisfies CommandResultMap["computer_update"];
       }
       case "computer_execution_policy_set": {

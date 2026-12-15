@@ -322,6 +322,7 @@ pub(super) fn vault_runtime<'a>(
         acting: owner,
         secrets: Some(&space.plane.secrets),
         groups,
+        locks: space.plane.locks.as_ref(),
         deps: None,
         log: Some(log),
         mcp: super::super::McpCatalog::default(),

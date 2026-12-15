@@ -1121,6 +1121,12 @@ impl RemoteRuntime {
                     ActionResult::failed("the Computer answered an action with bytes"),
                     None,
                 ),
+                Ok(RequestAttempt::Answered(Answer::ScreenGeometryApplied { .. })) => (
+                    ActionResult::failed(
+                        "the Computer answered an action with a screen size answer",
+                    ),
+                    None,
+                ),
                 Ok(RequestAttempt::Answered(Answer::Failed(message))) => {
                     (ActionResult::failed(message), None)
                 }
@@ -1350,6 +1356,11 @@ impl RemoteRuntime {
             Ok(RequestAttempt::Answered(Answer::Bytes(_))) => {
                 ActionResult::failed("the Computer answered a process call with bytes")
             }
+            Ok(RequestAttempt::Answered(Answer::ScreenGeometryApplied { .. })) => {
+                ActionResult::failed(
+                    "the Computer answered a process call with a screen size answer",
+                )
+            }
             Ok(RequestAttempt::Answered(Answer::Failed(message))) => ActionResult::failed(message),
             Ok(RequestAttempt::Answered(Answer::Gone(message))) => ActionResult {
                 status: ActionStatus::Unknown,
@@ -1414,6 +1425,9 @@ impl ComputerRuntime for RemoteRuntime {
                 Ok(Answer::ActionResult { .. }) => Err(ByteError::Failed(
                     "the Computer answered a File take with an action result".to_owned(),
                 )),
+                Ok(Answer::ScreenGeometryApplied { .. }) => Err(ByteError::Failed(
+                    "the Computer answered a File take with a screen size answer".to_owned(),
+                )),
                 Ok(Answer::Failed(message)) => Err(ByteError::Failed(message)),
                 Ok(Answer::Gone(message)) => Err(ByteError::Lost(message)),
                 Err(_) => Err(ByteError::TimedOut(
@@ -1455,6 +1469,9 @@ impl ComputerRuntime for RemoteRuntime {
                         "the Computer refused the File".to_owned()
                     })))
                 }
+                Ok(Answer::ScreenGeometryApplied { .. }) => Err(ByteError::Failed(
+                    "the Computer answered a File delivery with a screen size answer".to_owned(),
+                )),
                 Ok(Answer::Failed(message)) => Err(ByteError::Failed(message)),
                 Ok(Answer::Gone(message)) => Err(ByteError::Lost(message)),
                 Err(_) => Err(ByteError::TimedOut(

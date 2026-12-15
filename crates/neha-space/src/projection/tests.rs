@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use neha::id::Id;
-use neha::record::{Author, EventDraft, EventKind, RunStatus};
+use neha::record::{Author, EventDraft, EventKind, RunStatus, ScreenGeometry};
 use neha::seq::Seq;
 use neha::time::Timestamp;
 use serde_json::json;
@@ -2868,6 +2868,102 @@ async fn sqlite_a_manifest_fifteen_database_rebuilds_and_signs_the_current_manif
     assert_eq!(
         rebuilt, expected,
         "opening a manifest 15 database replays from seq0"
+    );
+    drop(projected);
+    pool.close().await;
+}
+
+/// A projection written before the screen size was part of `ComputerDto` has
+/// no `screen_geometry` field to hydrate, so its manifest must be untrusted:
+/// opening it rebuilds from the record and keeps the recorded HD tier instead
+/// of showing Standard.
+#[tokio::test]
+async fn sqlite_a_manifest_twenty_eight_projection_rebuilds_and_recovers_the_screen_size() {
+    let (directory, record, projected) = sqlite_store().await;
+    let owner = Id::new();
+    let computer = Id::new();
+    let drafts = vec![
+        EventDraft::new(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            json!({
+                "computer": computer,
+                "owner": owner,
+                "kind": "hosted",
+                "workspace": "/tmp/run",
+                "name": "Resizable",
+                "sharing": "shared",
+            }),
+        ),
+        EventDraft::new(
+            EventKind::ComputerUpdated,
+            Author::User(owner),
+            json!({
+                "computer": computer,
+                "sharing": "shared",
+                "screen_geometry": "hd",
+            }),
+        )
+        .at_version(2),
+    ];
+    projected
+        .append(AppendRequest::new(
+            Id::new(),
+            "projection:manifest-twenty-eight".to_owned(),
+            drafts,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        projected.shared_state().read().unwrap().computers[&computer].screen_geometry,
+        Some(ScreenGeometry::Hd)
+    );
+    drop(projected);
+    drop(record);
+    {
+        let pool = pool(&directory).await;
+        // Sign the previous manifest and remove the field an older writer
+        // never stored, so only a replay from the record can recover HD.
+        let data_json: String = sqlx::query_scalar(
+            "SELECT data_json FROM space_entities WHERE kind = 'computer' AND entity_id = ?",
+        )
+        .bind(computer.to_string())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let mut dto: serde_json::Value = serde_json::from_str(&data_json).unwrap();
+        dto.as_object_mut()
+            .expect("a Computer DTO is an object")
+            .remove("screen_geometry");
+        sqlx::query(
+            "UPDATE space_entities SET data_json = ? WHERE kind = 'computer' AND entity_id = ?",
+        )
+        .bind(dto.to_string())
+        .bind(computer.to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE meta SET value = '28' WHERE key = 'hot_state_manifest_version'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        pool.close().await;
+    }
+
+    let home = Home::open(directory.path()).unwrap();
+    let record = Arc::new(Store::open(&home).await.unwrap());
+    let projected = ProjectedStore::open(record).await.unwrap();
+    let pool = pool(&directory).await;
+    let manifest: Option<String> =
+        sqlx::query_scalar("SELECT value FROM meta WHERE key = 'hot_state_manifest_version'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(manifest.as_deref(), Some(HOT_STATE_MANIFEST_VERSION));
+    assert_eq!(
+        projected.shared_state().read().unwrap().computers[&computer].screen_geometry,
+        Some(ScreenGeometry::Hd),
+        "a manifest 28 projection cannot hydrate HD as Standard"
     );
     drop(projected);
     pool.close().await;

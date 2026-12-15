@@ -403,6 +403,10 @@ impl EventKind {
             // defaults, and the one-off run an entry belongs to. A reader that
             // predates them refuses the event instead of decoding it wrong.
             Self::VaultRequested | Self::VaultSaved | Self::VaultUpdated => 2,
+            // Version 2 adds the Hosted Computer's desktop resolution. A
+            // reader that predates the field refuses the event instead of
+            // hydrating the standard tier over the setting the Space holds.
+            Self::ComputerUpdated => 2,
             _ => KIND_VERSION,
         }
     }
@@ -454,6 +458,16 @@ impl EventKind {
                     "a Vault event with {key} requires version 2"
                 )));
             }
+        }
+        if self == Self::ComputerUpdated
+            && version < 2
+            && data
+                .as_object()
+                .is_some_and(|updated| updated.contains_key("screen_geometry"))
+        {
+            return Err(EventDataError::Data(
+                "a Computer update with a screen geometry requires version 2".to_owned(),
+            ));
         }
         if self == Self::MessageAdded {
             let message = data.as_object();
@@ -1898,6 +1912,32 @@ pub enum ComputerSharing {
     Exclusive,
 }
 
+/// The resolution a Hosted Computer's Bot desktops run at.
+///
+/// Only these two tiers are allowed. A record written before the setting
+/// existed reads the standard 1280×800 tier.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(rename_all = "snake_case")]
+pub enum ScreenGeometry {
+    /// The standard 1280×800 desktop.
+    #[default]
+    Standard,
+    /// The HD 1920×1080 desktop.
+    Hd,
+}
+
+impl ScreenGeometry {
+    /// Returns the desktop size in pixels.
+    #[must_use]
+    pub const fn pixels(self) -> (u16, u16) {
+        match self {
+            Self::Standard => (1280, 800),
+            Self::Hd => (1920, 1080),
+        }
+    }
+}
+
 impl ComputerSharing {
     /// Returns the wire name.
     #[must_use]
@@ -1999,6 +2039,10 @@ pub struct ComputerUpdated {
     /// leaves it unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<String>,
+    /// The Hosted Computer's desktop resolution after the change; absent
+    /// leaves it unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screen_geometry: Option<ScreenGeometry>,
 }
 
 /// The data of `neha.computer.renamed`.

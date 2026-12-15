@@ -10,10 +10,10 @@ use super::{
     MemoryAdded, MemoryAnswered, MemoryRemoved, MessageAdded, PAGE_CARD_KIND, PlanEntry, PlanState,
     PluginInstalled, PluginReported, QUESTION_CARD_KIND, QuestionDecided, QuestionDecision,
     QuestionInput, QuestionRequested, RunAccess, RunPlanned, RunQueued, RunResumeReason,
-    RunResumed, RunStep, RunWaitReason, RunWaiting, ScreenControl, ScreenControlAction, SkillAdded,
-    SkillFile, SkillLibrary, SkillScript, SkillUpdated, SkippedCall, SpaceReviewModel,
-    TASK_CARD_KIND, TakeoverAnswer, TaskState, VaultAnswered, VaultDeclined, VaultRemoved,
-    VaultRequestGranted, VaultRequested, VaultSaved, VaultUpdated, VaultUsed,
+    RunResumed, RunStep, RunWaitReason, RunWaiting, ScreenControl, ScreenControlAction,
+    ScreenGeometry, SkillAdded, SkillFile, SkillLibrary, SkillScript, SkillUpdated, SkippedCall,
+    SpaceReviewModel, TASK_CARD_KIND, TakeoverAnswer, TaskState, VaultAnswered, VaultDeclined,
+    VaultRemoved, VaultRequestGranted, VaultRequested, VaultSaved, VaultUpdated, VaultUsed,
 };
 use crate::event::EventClass;
 use crate::file::MAX_FILE_BYTES;
@@ -2078,6 +2078,78 @@ fn a_computer_kind_reads_its_old_names_and_writes_the_new_ones() {
 }
 
 #[test]
+fn a_screen_geometry_update_round_trips_and_refuses_an_unknown_tier() {
+    let computer = Id::new();
+    let data = ComputerUpdated {
+        computer,
+        sharing: ComputerSharing::Shared,
+        ssh: None,
+        workspace: None,
+        screen_geometry: Some(ScreenGeometry::Hd),
+    };
+    let value = serde_json::json!({
+        "computer": computer,
+        "sharing": "shared",
+        "screen_geometry": "hd",
+    });
+    assert_eq!(EventKind::ComputerUpdated.supported_version(), 2);
+    assert!(
+        EventKind::ComputerUpdated.check_version(1, &value).is_err(),
+        "a screen geometry requires version 2"
+    );
+    assert!(EventKind::ComputerUpdated.check_version(2, &value).is_ok());
+    assert!(matches!(
+        EventDraft::new(
+            EventKind::ComputerUpdated,
+            Author::User(Id::new()),
+            value.clone()
+        )
+        .validate(),
+        Err(EventDataError::Data(_))
+    ));
+    assert!(
+        EventDraft::new(
+            EventKind::ComputerUpdated,
+            Author::User(Id::new()),
+            value.clone()
+        )
+        .at_version(2)
+        .validate()
+        .is_ok()
+    );
+    assert!(matches!(
+        EventDraft::new(
+            EventKind::ComputerUpdated,
+            Author::User(Id::new()),
+            value.clone()
+        )
+        .at_version(3)
+        .validate(),
+        Err(EventDataError::Version(3))
+    ));
+    assert_eq!(
+        EventKind::ComputerUpdated.decode(&value).unwrap(),
+        EventData::ComputerUpdated(data)
+    );
+    assert_eq!(
+        serde_json::to_value(ScreenGeometry::Standard).unwrap(),
+        serde_json::json!("standard")
+    );
+    assert_eq!(ScreenGeometry::Standard.pixels(), (1280, 800));
+    assert_eq!(ScreenGeometry::Hd.pixels(), (1920, 1080));
+    assert!(
+        EventKind::ComputerUpdated
+            .decode(&serde_json::json!({
+                "computer": computer,
+                "sharing": "shared",
+                "screen_geometry": "ultrawide",
+            }))
+            .is_err(),
+        "only the allowlisted tiers decode"
+    );
+}
+
+#[test]
 fn a_computer_sharing_change_round_trips() {
     let computer = Id::new();
     let data = ComputerUpdated {
@@ -2085,8 +2157,11 @@ fn a_computer_sharing_change_round_trips() {
         sharing: ComputerSharing::Shared,
         ssh: None,
         workspace: None,
+        screen_geometry: None,
     };
     let value = serde_json::json!({"computer": computer, "sharing": "shared"});
+    assert!(EventKind::ComputerUpdated.check_version(1, &value).is_ok());
+    assert!(EventKind::ComputerUpdated.check_version(2, &value).is_ok());
     assert_eq!(
         EventKind::ComputerUpdated.decode(&value).unwrap(),
         EventData::ComputerUpdated(data)
