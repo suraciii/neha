@@ -644,6 +644,11 @@ async fn a_stopped_process_that_vanished_elsewhere_still_reports_a_user_stop() {
     }
     // The stop removes the session before its exit frame arrives; the
     // reconnect sync or calibration sweep then records the end instead.
+    fixture
+        .space
+        .plane
+        .process_sessions()
+        .set_reconcile_exit_grace(std::time::Duration::from_millis(1));
     crate::bot::process_events::ended_elsewhere(
         fixture.space.deps(),
         fixture.computer,
@@ -679,6 +684,59 @@ async fn a_stopped_process_that_vanished_elsewhere_still_reports_a_user_stop() {
     assert!(
         !input.contains("Use process_list and process_read"),
         "{input}"
+    );
+}
+
+/// An in-process Hosted Computer has no channel, so the stop command marks
+/// the process and reaches its manager directly; the mark stays until the
+/// manager reports the exit.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_in_process_hosted_process_stop_marks_it_and_uses_its_manager() {
+    let fixture = open_group().await;
+    let context = fixture.space.context();
+    let owner = fixture.account(fixture.owner, false);
+    let process = row(
+        fixture.computer,
+        fixture.bot,
+        fixture.group,
+        fixture.owner,
+        "h-1",
+        "hosted build",
+    );
+    fixture
+        .space
+        .plane
+        .store
+        .insert_background_process(process)
+        .await
+        .unwrap();
+    // The manager is the in-process Hosted Computer's session registry; no
+    // channel link exists for this Computer.
+    let _manager = fixture
+        .space
+        .plane
+        .process_sessions()
+        .manager(fixture.computer);
+    let stopped = execute(
+        &context,
+        &owner,
+        &session(),
+        Id::new(),
+        CommandCall::ProcessSessionStop(ProcessSessionStop {
+            computer: fixture.computer,
+            session_id: "h-1".to_owned(),
+        }),
+    )
+    .await
+    .expect("the manager path stops without a channel link");
+    assert_eq!(stopped.result["stopped"], json!(true));
+    assert!(
+        fixture
+            .space
+            .plane
+            .process_sessions()
+            .peek_user_stopped(fixture.computer, "h-1"),
+        "the stop mark waits for the manager's synchronous exit notice"
     );
 }
 
@@ -837,7 +895,7 @@ async fn wait_wake_input(space: &TestSpace, session: &str) -> Option<String> {
         if tokio::time::Instant::now() >= deadline {
             return None;
         }
-        tokio::time::sleep(tokio::time::Duration::from_millis(10)).await;
+        tokio::task::yield_now().await;
     }
 }
 

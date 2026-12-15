@@ -265,6 +265,10 @@ pub(crate) struct ProcessSessions {
     /// claims their shared deterministic id. Entries hold weak references and
     /// are pruned once dead.
     terminal_gates: Mutex<TerminalGates>,
+    /// A test override for the reconciling grace; `None` uses the production
+    /// constant so one Space's deferred ends can wait less in wall-clock time
+    /// without any global setting.
+    reconcile_exit_grace: Mutex<Option<Duration>>,
 }
 
 impl ProcessSessions {
@@ -696,10 +700,10 @@ impl ProcessSessions {
 
     /// Begins one stop attempt on a background session.
     ///
-    /// Returns whether this call inserted the mark. Every attempt must call
+    /// A concurrent attempt shares the existing mark. Every attempt must call
     /// [`Self::finish_user_stop`] with its outcome; the mark survives while
     /// any attempt is pending or has succeeded.
-    pub(crate) fn mark_user_stopped(&self, computer: Id, session: &str) -> bool {
+    pub(crate) fn mark_user_stopped(&self, computer: Id, session: &str) {
         let mut stopped = self
             .user_stopped
             .lock()
@@ -710,7 +714,7 @@ impl ProcessSessions {
         if let Some(entry) = stopped.get_mut(&key) {
             entry.pending = entry.pending.saturating_add(1);
             entry.marked = now;
-            return false;
+            return;
         }
         if stopped.len() >= MAX_USER_STOPPED {
             let oldest = stopped
@@ -729,7 +733,6 @@ impl ProcessSessions {
                 succeeded: false,
             },
         );
-        true
     }
 
     /// Settles one stop attempt, keeping the mark until no failed-only
@@ -807,14 +810,6 @@ impl ProcessSessions {
         stopped.remove(&(computer, session.to_owned())).is_some()
     }
 
-    /// Forgets the user-stop mark of one background session.
-    pub(crate) fn clear_user_stopped(&self, computer: Id, session: &str) {
-        self.user_stopped
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .remove(&(computer, session.to_owned()));
-    }
-
     /// Forgets one stopped session entirely.
     pub(crate) fn finished(&self, computer: Id, session: &str) {
         self.sessions
@@ -836,7 +831,10 @@ impl ProcessSessions {
     /// cascade, so nothing could resume the session here anyway.
     pub(crate) fn forget_background(&self, computer: Id, session: &str) {
         self.finished(computer, session);
-        self.clear_user_stopped(computer, session);
+        self.user_stopped
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(&(computer, session.to_owned()));
         self.early_ends
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -1047,6 +1045,23 @@ impl ProcessSessions {
             .values()
             .filter(|entry| entry.computer == computer && entry.active)
             .count()
+    }
+
+    /// How long a reconciling end waits for the Computer's own exit notice.
+    pub(crate) fn reconcile_exit_grace(&self) -> Duration {
+        self.reconcile_exit_grace
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .unwrap_or(crate::bot::process_events::RECONCILE_EXIT_GRACE)
+    }
+
+    /// Shortens or lengthens this Space's reconciling grace in tests.
+    #[cfg(test)]
+    pub(crate) fn set_reconcile_exit_grace(&self, grace: Duration) {
+        *self
+            .reconcile_exit_grace
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some(grace);
     }
 
     /// Returns the Computer cursors one session's next stop must name.
@@ -1301,16 +1316,22 @@ impl ProcessSessions {
                 .sessions
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
-            let missing: Vec<String> = sessions
-                .iter()
-                .filter(|(session, entry)| {
-                    entry.background
-                        && entry.computer == computer
-                        && entry.active
-                        && !named.contains(session.as_str())
-                })
-                .map(|(session, _)| session.clone())
-                .collect();
+            let mut missing = Vec::new();
+            for (session, entry) in sessions.iter_mut() {
+                if entry.background
+                    && entry.computer == computer
+                    && entry.active
+                    && !named.contains(session.as_str())
+                {
+                    // The Computer no longer lists this session, so it stops
+                    // counting as active work right away. Clearing it here
+                    // also keeps a repeated sync or calibration sweep during
+                    // the reconcile grace from scheduling another end for the
+                    // same session.
+                    entry.active = false;
+                    missing.push(session.clone());
+                }
+            }
             for sync in synced {
                 if let Some(entry) = sessions.get_mut(&sync.session)
                     && entry.computer == computer
@@ -1914,11 +1935,8 @@ mod tests {
         let sessions = ProcessSessions::default();
         let computer = Id::new();
         let other = Id::new();
-        assert!(sessions.mark_user_stopped(computer, "bg-1"));
-        assert!(
-            !sessions.mark_user_stopped(computer, "bg-1"),
-            "a concurrent second stop joins the existing mark"
-        );
+        sessions.mark_user_stopped(computer, "bg-1");
+        sessions.mark_user_stopped(computer, "bg-1");
         assert!(
             !sessions.take_user_stopped(other, "bg-1"),
             "a mark belongs to its Computer"
@@ -1933,8 +1951,8 @@ mod tests {
 
         // The first stop fails while a concurrent stop succeeds: the success
         // keeps the mark even though the inserting attempt failed.
-        assert!(sessions.mark_user_stopped(computer, "bg-2"));
-        assert!(!sessions.mark_user_stopped(computer, "bg-2"));
+        sessions.mark_user_stopped(computer, "bg-2");
+        sessions.mark_user_stopped(computer, "bg-2");
         sessions.finish_user_stop(computer, "bg-2", true);
         sessions.finish_user_stop(computer, "bg-2", false);
         assert!(
@@ -1942,13 +1960,16 @@ mod tests {
             "a failure must not roll back another attempt's success"
         );
 
-        assert!(sessions.mark_user_stopped(computer, "bg-3"));
+        sessions.mark_user_stopped(computer, "bg-3");
         sessions.finish_user_stop(computer, "bg-3", true);
         assert!(sessions.peek_user_stopped(computer, "bg-3"));
-        sessions.clear_user_stopped(computer, "bg-3");
+        assert!(
+            sessions.take_user_stopped(computer, "bg-3"),
+            "a terminal path consumes the settled mark"
+        );
         assert!(!sessions.take_user_stopped(computer, "bg-3"));
 
-        assert!(sessions.mark_user_stopped(computer, "bg-4"));
+        sessions.mark_user_stopped(computer, "bg-4");
         sessions.forget_background(computer, "bg-4");
         assert!(
             !sessions.take_user_stopped(computer, "bg-4"),
@@ -1963,10 +1984,11 @@ mod tests {
         let sessions = ProcessSessions::default();
         let computer = Id::new();
         for index in 0..MAX_USER_STOPPED {
-            assert!(sessions.mark_user_stopped(computer, &format!("bg-{index}")));
+            sessions.mark_user_stopped(computer, &format!("bg-{index}"));
         }
+        sessions.mark_user_stopped(computer, "bg-fresh");
         assert!(
-            sessions.mark_user_stopped(computer, "bg-fresh"),
+            sessions.peek_user_stopped(computer, "bg-fresh"),
             "a fresh mark evicts an older one instead of being dropped"
         );
         let kept = (0..MAX_USER_STOPPED)
@@ -2625,6 +2647,47 @@ mod tests {
             sessions.model_cursors(computer, "bg-killed"),
             (40, 9),
             "a signal-ended session's window follows the Computer's cursors"
+        );
+    }
+
+    /// A sync that omits a registered background session clears its active
+    /// count immediately, so a repeated sync during the reconcile grace does
+    /// not report it missing again.
+    #[test]
+    fn a_sync_missing_session_stops_counting_as_active_work() {
+        let sessions = ProcessSessions::default();
+        let computer = Id::new();
+        let bot = Id::new();
+        sessions.opened_background(computer, bot, "owner-a", "bg-live", None);
+        sessions.opened_background(computer, bot, "owner-a", "bg-gone", None);
+        let synced = |session: &str| neha_computer::SyncedProcessSession {
+            bot: bot.to_string(),
+            owner_key: "owner-a".to_owned(),
+            session: session.to_owned(),
+            pty: false,
+            running: true,
+            exit_code: None,
+            has_pending_exit_event: false,
+            stdout_cursor: 0,
+            stderr_cursor: 0,
+        };
+        let missing = sessions.sync_background(computer, &[synced("bg-live")]);
+        assert_eq!(missing, vec!["bg-gone".to_owned()]);
+        assert_eq!(
+            sessions.active(computer),
+            1,
+            "the missing session stops counting during the grace"
+        );
+        assert_eq!(
+            sessions.active_background_sessions().len(),
+            1,
+            "calibration no longer asks about the missing session"
+        );
+        assert!(
+            sessions
+                .sync_background(computer, &[synced("bg-live")])
+                .is_empty(),
+            "a repeated sync during the grace schedules no second end"
         );
     }
 

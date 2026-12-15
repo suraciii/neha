@@ -76,6 +76,7 @@ describe("process wording", () => {
     expect(shortCwd("/work")).toBe("/work");
     expect(shortCwd("C:\\Users\\ada\\app")).toBe("…\\ada\\app");
     expect(processCwd(item({ cwd: "/workspace/neha/ui" }))).toBe("…/neha/ui");
+    expect(processCwd(item({ can_inspect: false, cwd: "/workspace/neha/ui" }))).toBeNull();
     expect(processCwd(item())).toBeNull();
   });
 
@@ -199,6 +200,122 @@ describe("coding agent detection", () => {
       detectCodingAgent(item({ command: 'dsh --session-id session-ok --prompt "truncated' }))
         ?.sessionId,
     ).toBe("session-ok");
+  });
+
+  it("keeps escaped quotes inside one literal prompt token", () => {
+    expect(
+      detectCodingAgent(
+        item({
+          command: 'dsh --prompt "fix \\" --session-id fake-id \\" bug" --session-id real-id',
+        }),
+      ),
+    ).toEqual({
+      tool: "dsh",
+      sessionId: "real-id",
+      copyValue: "real-id",
+      copyKind: "session",
+    });
+    expect(
+      detectCodingAgent(item({ command: 'dsh --prompt "fix \\" --session-id fake-id \\" bug"' })),
+    ).toEqual({ tool: "dsh", sessionId: null, copyValue: null, copyKind: null });
+  });
+
+  it("skips prompt values and stops flag scanning at shell boundaries", () => {
+    expect(detectCodingAgent(item({ command: 'claude -p "--resume=example"' }))).toEqual({
+      tool: "Claude",
+      sessionId: null,
+      copyValue: null,
+      copyKind: null,
+    });
+    expect(detectCodingAgent(item({ command: "claude -p --resume=example" }))).toEqual({
+      tool: "Claude",
+      sessionId: null,
+      copyValue: null,
+      copyKind: null,
+    });
+    expect(
+      detectCodingAgent(item({ command: 'dsh "build" && other --session-id wrong-123' })),
+    ).toEqual({ tool: "dsh", sessionId: null, copyValue: null, copyKind: null });
+    expect(
+      detectCodingAgent(item({ command: 'dsh "build"; other --session-id wrong-123' })),
+    ).toEqual({ tool: "dsh", sessionId: null, copyValue: null, copyKind: null });
+    expect(detectCodingAgent(item({ command: "claude -p -- --resume foo" }))).toEqual({
+      tool: "Claude",
+      sessionId: null,
+      copyValue: null,
+      copyKind: null,
+    });
+    expect(
+      detectCodingAgent(item({ command: "dsh --session-id good && other --session-id wrong" })),
+    ).toEqual({
+      tool: "dsh",
+      sessionId: "good",
+      copyValue: "good",
+      copyKind: "session",
+    });
+  });
+
+  it("skips cd directories and wrapper options before the program", () => {
+    expect(detectCodingAgent(item({ command: "cd -P /tmp/claude" }))).toBeNull();
+    expect(
+      detectCodingAgent(item({ command: "cd -P /tmp && claude --resume claude-after-cd" })),
+    ).toEqual({
+      tool: "Claude",
+      sessionId: "claude-after-cd",
+      copyValue: "claude --resume claude-after-cd",
+      copyKind: "resume",
+    });
+    expect(detectCodingAgent(item({ command: "cd /tmp; pi --session pi-after-cd" }))).toEqual({
+      tool: "pi",
+      sessionId: "pi-after-cd",
+      copyValue: "pi --session pi-after-cd",
+      copyKind: "resume",
+    });
+    expect(detectCodingAgent(item({ command: "/usr/bin/env npx -y pi --session-id s1" }))).toEqual({
+      tool: "pi",
+      sessionId: "s1",
+      copyValue: "pi --session s1",
+      copyKind: "resume",
+    });
+    expect(
+      detectCodingAgent(
+        item({ command: "/usr/bin/env -u HOME -i -- npx --yes dsh --session-id s2" }),
+      ),
+    ).toEqual({
+      tool: "dsh",
+      sessionId: "s2",
+      copyValue: "s2",
+      copyKind: "session",
+    });
+  });
+
+  it("recognizes Windows program names and shim suffixes", () => {
+    expect(
+      detectCodingAgent(item({ command: "C:\\Users\\ada\\bin\\dsh.exe --session-id session-win" })),
+    ).toEqual({
+      tool: "dsh",
+      sessionId: "session-win",
+      copyValue: "session-win",
+      copyKind: "session",
+    });
+    expect(detectCodingAgent(item({ command: "claude.cmd --resume claude-win" }))).toEqual({
+      tool: "Claude",
+      sessionId: "claude-win",
+      copyValue: "claude --resume claude-win",
+      copyKind: "resume",
+    });
+    expect(detectCodingAgent(item({ command: "PI.EXE --session-id pi-win" }))).toEqual({
+      tool: "pi",
+      sessionId: "pi-win",
+      copyValue: "pi --session pi-win",
+      copyKind: "resume",
+    });
+    expect(detectCodingAgent(item({ command: "codex.cmd resume codex-win" }))).toEqual({
+      tool: "Codex",
+      sessionId: "codex-win",
+      copyValue: "codex resume codex-win",
+      copyKind: "resume",
+    });
   });
 
   it("rejects identifiers that could inject a command or a flag", () => {

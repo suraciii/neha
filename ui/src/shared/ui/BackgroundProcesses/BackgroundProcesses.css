@@ -40,7 +40,9 @@
   }
 
   .process-name {
-    flex: 1;
+    /* The narrow header popover has room for the name first; the badge and
+       state wrap onto the next line before the name is squeezed to nothing. */
+    flex: 1 1 120px;
     min-width: 0;
     overflow: hidden;
     color: var(--ink);
@@ -135,6 +137,16 @@
   .process-copy--icon {
     width: var(--h-ctl-sm);
     padding: 0;
+  }
+
+  .process-copy[data-state="copied"],
+  .process-copy[data-state="copied"]:hover:not(:disabled) {
+    color: var(--success);
+  }
+
+  .process-copy[data-state="failed"],
+  .process-copy[data-state="failed"]:hover:not(:disabled) {
+    color: var(--danger);
   }
 
   .process-toolbar {
@@ -329,16 +341,14 @@
     }
   }
 
+  /* A narrow dialog trims its padding. A phone header has room for one glyph
+     and the count, as the Subagent control beside it does: the two circles
+     line up on the 40px touch step. */
   @media (max-width: 560px) {
     .process-dialog__body {
       padding: 8px 12px 12px;
     }
-  }
 
-  /* A phone header has room for one glyph and the count, as the Subagent
-     control beside it does: the two circles line up on the 40px touch step. */
-
-  @media (max-width: 560px) {
     .chat__processes {
       position: relative;
       width: 40px;

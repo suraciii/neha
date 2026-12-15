@@ -1594,4 +1594,94 @@ describe("ComputerPanel background processes", () => {
     // machine arrives unarmed rather than asking to stop the wrong one.
     await waitFor(() => expect(panel.container.querySelector(".inline-confirm")).toBeNull());
   });
+
+  it("closes the open process terminal when the shown Computer changes", async () => {
+    const command = vi.fn(async (name: string, args?: Record<string, unknown>) => {
+      if (name === "subagent_list") return { subagents: [] };
+      if (name === "process_session_list") {
+        return { sessions: args?.computer === "p1" ? [session()] : [] };
+      }
+      if (name === "process_session_inspect") {
+        return {
+          session_id: "session-1",
+          computer: "p1",
+          bot: "b1",
+          status: "running",
+          pty: true,
+          can_stop: true,
+          screen: {
+            columns: 80,
+            rows: 24,
+            cursor_row: 1,
+            cursor_col: 0,
+            content: "$ bun dev\nready on :4000",
+          },
+        };
+      }
+      throw new Error(`unexpected command ${name}`);
+    });
+    const panel = view({}, null, grantedBot, {
+      computers: [computer, grantedComputer, otherGrantedComputer],
+      commands: { command } as unknown as Commands,
+    });
+    fireEvent.click(
+      await waitFor(() => element<HTMLButtonElement>(panel.container, ".process-dialog-open")),
+    );
+    await waitFor(() => expect(document.querySelector(".dialog")).not.toBeNull());
+
+    const lab = targetPills(panel.container).find((pill) => pill.textContent?.includes("Lab Box"));
+    if (!lab) throw new Error("no Lab Box target");
+    fireEvent.click(lab);
+    await waitFor(() => expect(document.querySelector(".dialog")).toBeNull());
+    expect(panel.container.querySelectorAll(".process-row")).toHaveLength(0);
+  });
+
+  it("keeps an open process terminal when an activity update stays on the same Computer", async () => {
+    const command = vi.fn(async (name: string) => {
+      if (name === "subagent_list") return { subagents: [] };
+      if (name === "process_session_list") return { sessions: [session()] };
+      if (name === "process_session_inspect") {
+        return {
+          session_id: "session-1",
+          computer: "p1",
+          bot: "b1",
+          status: "running",
+          pty: true,
+          can_stop: true,
+          screen: {
+            columns: 80,
+            rows: 24,
+            cursor_row: 0,
+            cursor_col: 0,
+            content: "ready on :4000",
+          },
+        };
+      }
+      throw new Error(`unexpected command ${name}`);
+    });
+    const [activity, setActivity] = createSignal<RunActivity | null>(activityAt("p1"));
+    const panel = render(() => (
+      <ComputerPanel
+        bot={grantedBot}
+        computer={computer}
+        computers={[computer, grantedComputer, otherGrantedComputer]}
+        accountId="u1"
+        commands={{ command } as unknown as Commands}
+        conversationId="h1"
+        status="working"
+        activity={activity()}
+        onWatch={vi.fn()}
+      />
+    ));
+    fireEvent.click(
+      await waitFor(() => element<HTMLButtonElement>(panel.container, ".process-dialog-open")),
+    );
+    await waitFor(() => expect(document.querySelector(".process-dialog__screen")).not.toBeNull());
+
+    // A new activity for the same Computer recomputes the derived reset key to
+    // the same value; the open terminal must not be reset by that update.
+    flush(() => setActivity(activityAt("p1")));
+    await waitFor(() => expect(document.querySelector(".process-dialog__screen")).not.toBeNull());
+    expect(document.querySelector(".dialog")).not.toBeNull();
+  });
 });
