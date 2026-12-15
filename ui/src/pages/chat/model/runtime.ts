@@ -949,6 +949,16 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       delete draft.runs[group];
       delete draft.drafts[group];
       delete draft.draftEdits[group];
+      const removedQuestions = Object.entries(draft.questions)
+        .filter(([, question]) => question.chat === group)
+        .map(([id]) => id);
+      for (const id of removedQuestions) delete draft.questionDrafts[id];
+      for (const key of Object.keys(draft.threadDrafts)) {
+        if (key.startsWith(`${group}/`)) delete draft.threadDrafts[key];
+      }
+      for (const key of Object.keys(draft.threadDraftEdits)) {
+        if (key.startsWith(`${group}/`)) delete draft.threadDraftEdits[key];
+      }
       for (const [id, file] of Object.entries(draft.files)) {
         if (file.chat === group) delete draft.files[id];
       }
@@ -1605,6 +1615,10 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     activity,
     addRule: botPage.addRule,
     allowAllApprovals,
+    // The page falls back to its older role-based Question reads when the Space
+    // predates attention_list.
+    attentionUnsupported: () => scheduler.attentionUnsupported(),
+    refreshAttention: () => scheduler.queueAttentionRefresh(),
     attentionEntries,
     backToList,
     busyChat,

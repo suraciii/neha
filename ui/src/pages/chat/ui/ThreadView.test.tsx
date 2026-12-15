@@ -8,6 +8,7 @@ import type {
   Commands,
   Group,
   Message,
+  QuestionView,
   ThreadSummary,
   VaultRequest,
 } from "@/shared/api";
@@ -82,6 +83,24 @@ function threadView(
     background?: typeof background;
     credentials?: VaultRequest[];
     processes?: CommandResultMap["process_session_list"]["sessions"];
+    questions?: Record<string, QuestionView>;
+    messages?: Message[];
+    decideQuestion?: Parameters<typeof ThreadView>[0]["onDecideQuestion"];
+    threadDrafts?: Record<string, string>;
+    threadDraftEdits?: Record<string, number>;
+    onThreadDraft?: (thread: string, text: string) => void;
+    onThreadEdit?: (thread: string, text: string) => void;
+    focusRequest?: number;
+    wide?: boolean;
+    onToggleWide?: () => void;
+    answerableQuestions?: Parameters<typeof ThreadView>[0]["answerableQuestions"];
+    decidingQuestion?: string | null;
+    error?: string | null;
+    mobile?: boolean;
+    onRetryQuestions?: () => void;
+    onSend?: Parameters<typeof ThreadView>[0]["onSend"];
+    holdRead?: Promise<void>;
+    parentMessages?: Message[];
   } = {},
 ) {
   const command = vi.fn(async (name: string, args?: { subagent?: string; thread?: string }) => {
@@ -110,7 +129,10 @@ function threadView(
         },
       };
     }
-    if (name === "conversation_read") return [root];
+    if (name === "conversation_read") {
+      if (options.holdRead) await options.holdRead;
+      return options.messages ?? [root];
+    }
     if (name === "subagent_show") {
       return {
         subagent: args?.subagent,
@@ -136,6 +158,7 @@ function threadView(
   const [thread, setThread] = createSignal("t1");
   const [threadBackground, setThreadBackground] = createSignal(options.background ?? background);
   const viewer = options.account ?? account;
+  const decideQuestion = vi.fn(options.decideQuestion ?? (() => undefined));
   const base = {
     conversationId: "g1:t1",
     conversationLoaded: true,
@@ -152,11 +175,12 @@ function threadView(
     groupWaitingOn: null,
     computer: null,
     localComputerId: null,
-    messages: [],
+    messages: options.parentMessages ?? [],
     files: {},
     approvals: [],
     credentials: options.credentials ?? [],
-    questions: {},
+    questions: options.questions ?? {},
+    answerableQuestions: options.answerableQuestions,
     submitting: false,
     status: "idle" as const,
     inFlightMode: "steer" as const,
@@ -180,19 +204,24 @@ function threadView(
     onTakeover: () => {},
     deciding: null,
     answering: null,
-    decidingQuestion: null,
-    error: null,
+    decidingQuestion: options.decidingQuestion ?? null,
+    error: options.error ?? null,
     draft: "",
     edits: 0,
     onDraft: () => {},
     onEdit: () => {},
-    onSend: async () => "sent" as const,
+    onSend: options.onSend ?? (async () => "sent" as const),
     onDecide: () => {},
-    onDecideQuestion: () => {},
+    onDecideQuestion: decideQuestion,
+    threadDrafts: options.threadDrafts,
+    threadDraftEdits: options.threadDraftEdits,
+    onThreadDraft: options.onThreadDraft,
+    onThreadEdit: options.onThreadEdit,
     onSaveCredential: () => {},
     onGrantCredential: () => {},
     onDeclineCredential: () => {},
     onAllowAll: () => {},
+    onRetryQuestions: options.onRetryQuestions,
     onBack: () => {},
     onBot: () => {},
   };
@@ -207,9 +236,13 @@ function threadView(
       onTaskChanged={() => {}}
       onClose={() => {}}
       onOpenPage={() => {}}
+      focusRequest={options.focusRequest}
+      wide={options.wide}
+      onToggleWide={options.onToggleWide}
+      mobile={options.mobile}
     />
   );
-  return { ...render(Harness), command, commands, setThread, setThreadBackground };
+  return { ...render(Harness), command, commands, setThread, setThreadBackground, decideQuestion };
 }
 
 afterEach(() => {
@@ -393,6 +426,273 @@ describe("ThreadView Subagent panel", () => {
     const status = element(view.container, ".thread-view__status");
     expect(status.classList.contains("thread-view__status--attention")).toBe(true);
     expect(status.textContent).toBe("Waiting");
+  });
+});
+
+describe("ThreadView question dock and editor", () => {
+  const questionMessage: Message = {
+    ...root,
+    id: "r-question",
+    thread_id: "t1",
+    author: { kind: "bot", id: "b1" },
+    acting: "u1",
+    text: "Pick a time",
+    card: {
+      kind: "question",
+      question: "q1",
+      input: {
+        text: "Pick a time",
+        detail: "The Group needs a time.",
+        options: ["8:30", "20:00"],
+      },
+    },
+  };
+  const question: QuestionView = {
+    question: "q1",
+    answer: null,
+    message: "r-question",
+    run: "r1",
+    chat: "g1",
+    bot: "b1",
+    acting: "u1",
+    step: 1,
+    index: 0,
+    call: "ask",
+    input: {
+      text: "Pick a time",
+      detail: "The Group needs a time.",
+      options: ["8:30", "20:00"],
+    },
+    decision: null,
+    expired: false,
+    expires_at: null,
+    closed: false,
+    seq: "2",
+  };
+
+  it("replaces the ordinary composer with one dock and submits a targeted Question decision", async () => {
+    const view = threadView({
+      messages: [root, questionMessage],
+      questions: { q1: question },
+    });
+    await waitFor(() => expect(view.container.querySelector(".question-dock")).toBeTruthy());
+    expect(
+      element(view.container, ".thread-view__composer").classList.contains(
+        "thread-view__composer--hidden",
+      ),
+    ).toBe(true);
+    expect(view.container.querySelector('.thread-view [data-message="r-question"]')).toBeNull();
+
+    const dock = element<HTMLElement>(view.container, ".question-dock");
+    expect(dock.querySelector(".approval__head")).toBeNull();
+    expect(dock.textContent).toContain("The Group needs a time.");
+    const second = dock.querySelectorAll<HTMLButtonElement>(".question__option")[1];
+    if (!second) throw new Error("no second Question option");
+    flush(() => fireEvent.click(second));
+    await waitFor(() =>
+      expect(dock.querySelector('.question__option[aria-pressed="true"]')?.textContent).toContain(
+        "20:00",
+      ),
+    );
+    const input = element<HTMLTextAreaElement>(dock, ".question__text");
+    flush(() => fireEvent.input(input, { target: { value: "After dinner" } }));
+    const answer = [...dock.querySelectorAll<HTMLButtonElement>(".approval__actions button")].find(
+      (button) => button.textContent === "Answer",
+    );
+    if (!answer) throw new Error("no Answer control in the Question dock");
+    flush(() => fireEvent.click(answer));
+    expect(view.decideQuestion).toHaveBeenCalledWith(question, {
+      kind: "answered",
+      text: "20:00\nAfter dinner",
+      option: 1,
+    });
+    expect(view.command).not.toHaveBeenCalledWith("message_send", expect.anything());
+  });
+
+  it("keeps the dock draft when folded and requires confirmation before skipping", async () => {
+    const view = threadView({
+      messages: [root, questionMessage],
+      questions: { q1: question },
+    });
+    await waitFor(() => expect(view.container.querySelector(".question-dock")).toBeTruthy());
+    const dock = element<HTMLElement>(view.container, ".question-dock");
+    const input = element<HTMLTextAreaElement>(dock, ".question__text");
+    flush(() => fireEvent.input(input, { target: { value: "Draft answer" } }));
+    const head = element<HTMLButtonElement>(dock, ".question-dock__head");
+    flush(() => fireEvent.click(head));
+    expect(head.getAttribute("aria-expanded")).toBe("false");
+    expect(head.getAttribute("aria-label")).toContain("Has a draft");
+    expect(element<HTMLElement>(dock, ".question-dock__body").hidden).toBe(true);
+    expect(
+      element(view.container, ".thread-view__composer").classList.contains(
+        "thread-view__composer--hidden",
+      ),
+    ).toBe(true);
+
+    flush(() => fireEvent.click(head));
+    expect(element<HTMLTextAreaElement>(dock, ".question__text").value).toBe("Draft answer");
+    const skip = [...dock.querySelectorAll<HTMLButtonElement>(".approval__actions button")].find(
+      (button) => button.textContent === "Skip",
+    );
+    if (!skip) throw new Error("no Skip control in the Question dock");
+    flush(() => fireEvent.click(skip));
+    expect(view.decideQuestion).not.toHaveBeenCalled();
+    expect(dock.querySelector(".question-dock__confirm")?.textContent).toContain(
+      "Skip without sending an answer?",
+    );
+    const cancel = [
+      ...dock.querySelectorAll<HTMLButtonElement>(".question-dock__confirm button"),
+    ][0];
+    if (!cancel) throw new Error("no Cancel control for Skip");
+    flush(() => fireEvent.click(cancel));
+    expect(element<HTMLTextAreaElement>(dock, ".question__text").value).toBe("Draft answer");
+    flush(() => fireEvent.click(skip));
+    const confirm = [
+      ...dock.querySelectorAll<HTMLButtonElement>(".question-dock__confirm button"),
+    ].find((button) => button.textContent === "Skip question");
+    if (!confirm) throw new Error("no confirmation for skipping");
+    flush(() => fireEvent.click(confirm));
+    expect(view.decideQuestion).toHaveBeenCalledWith(question, { kind: "skipped" });
+  });
+
+  it("docks a Question only when the Space names it answerable", async () => {
+    const onRetryQuestions = vi.fn();
+    const view = threadView({
+      messages: [root, questionMessage],
+      questions: { q1: question },
+      answerableQuestions: {},
+      onRetryQuestions,
+    });
+    await waitFor(() =>
+      expect(view.container.querySelector(".thread-view__question-wait")).toBeTruthy(),
+    );
+    const waitState = element<HTMLElement>(view.container, ".thread-view__question-wait");
+    expect(waitState.textContent).toContain("Bot has a question");
+    expect(
+      element(view.container, ".thread-view__composer").classList.contains(
+        "thread-view__composer--hidden",
+      ),
+    ).toBe(true);
+    fireEvent.click(element<HTMLButtonElement>(waitState, "button"));
+    expect(onRetryQuestions).toHaveBeenCalledTimes(1);
+    expect(view.container.querySelector(".question-dock")).toBeNull();
+    expect(view.container.querySelector(".thread-view .question form")).toBeNull();
+  });
+
+  it("posts no ordinary Thread reply before the Thread read answers", async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const onSend = vi.fn(async () => "sent" as const);
+    const view = threadView({ holdRead: held, onSend });
+    const input = await waitFor(() =>
+      element<HTMLTextAreaElement>(view.container, ".thread-view .composer__input"),
+    );
+    fireEvent.input(input, { target: { value: "too early" } });
+    fireEvent.submit(element<HTMLFormElement>(view.container, ".thread-view .composer"));
+    await Promise.resolve();
+    expect(onSend).not.toHaveBeenCalled();
+    release();
+    await waitFor(() =>
+      expect(view.container.querySelector('.thread-view [data-message="t1"]')).toBeTruthy(),
+    );
+    fireEvent.submit(element<HTMLFormElement>(view.container, ".thread-view .composer"));
+    await waitFor(() => expect(onSend).toHaveBeenCalled());
+    const call = onSend.mock.calls[0] as unknown[] | undefined;
+    expect(call?.[0]).toBe("too early");
+    expect(call?.[2]).toMatchObject({ thread: "t1", replyTo: "t1" });
+  });
+
+  it("knows a waiting Thread Question from the Group record before the read answers", async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const view = threadView({
+      holdRead: held,
+      messages: [root, questionMessage],
+      parentMessages: [root, questionMessage],
+      questions: { q1: question },
+      answerableQuestions: { q1: "g1" },
+    });
+    await waitFor(() => expect(view.container.querySelector(".question-dock")).toBeTruthy());
+    expect(
+      element(view.container, ".thread-view__composer").classList.contains(
+        "thread-view__composer--hidden",
+      ),
+    ).toBe(true);
+    release();
+    await waitFor(() =>
+      expect(view.container.querySelector('.thread-view [data-message="t1"]')).toBeTruthy(),
+    );
+    expect(view.container.querySelector('.thread-view [data-message="r-question"]')).toBeNull();
+  });
+
+  it("does not attribute another Thread's root Question to the open Thread", async () => {
+    const otherRoot: Message = {
+      ...root,
+      id: "t2",
+      thread_id: "t2",
+      author: { kind: "bot", id: "b1" },
+      text: "Root question",
+      card: { kind: "question", question: "q-root", input: { text: "Root question" } },
+    };
+    const rootQuestion: QuestionView = {
+      ...question,
+      question: "q-root",
+      message: "t2",
+      input: { text: "Root question" },
+    };
+    const view = threadView({
+      messages: [root],
+      parentMessages: [otherRoot],
+      questions: { "q-root": rootQuestion },
+      answerableQuestions: { "q-root": "g1" },
+    });
+    await waitFor(() =>
+      expect(view.container.querySelector('.thread-view [data-message="t1"]')).toBeTruthy(),
+    );
+    expect(view.container.querySelector(".question-dock")).toBeNull();
+    expect(view.container.querySelector(".thread-view__question-wait")).toBeNull();
+    expect(view.container.querySelector(".thread-view .composer__input")).toBeTruthy();
+  });
+
+  it("keeps every dock control disabled while another Question decision is in flight", async () => {
+    const view = threadView({
+      messages: [root, questionMessage],
+      questions: { q1: question },
+      answerableQuestions: { q1: "g1" },
+      decidingQuestion: "q-other",
+    });
+    await waitFor(() => expect(view.container.querySelector(".question-dock")).toBeTruthy());
+    const dock = element<HTMLElement>(view.container, ".question-dock");
+    expect(element<HTMLFieldSetElement>(dock, ".question__options").disabled).toBe(true);
+    expect(element<HTMLTextAreaElement>(dock, ".question__text").disabled).toBe(true);
+    for (const button of dock.querySelectorAll<HTMLButtonElement>(".approval__actions button")) {
+      expect(button.disabled).toBe(true);
+    }
+  });
+
+  it("keeps the Thread composer focused only when an explicit focus request is raised", async () => {
+    const view = threadView({ focusRequest: 0 });
+    await waitFor(() =>
+      expect(view.container.querySelector(".thread-view .composer__input")).toBeTruthy(),
+    );
+    expect(document.activeElement).not.toBe(
+      view.container.querySelector(".thread-view .composer__input"),
+    );
+  });
+
+  it("offers the desktop beside/expanded toggle and reports its state", async () => {
+    const onToggleWide = vi.fn();
+    const view = threadView({ wide: false, onToggleWide });
+    const toggle = element<HTMLButtonElement>(view.container, ".thread-view__layout");
+    expect(toggle.getAttribute("aria-label")).toBe("Expand Thread");
+    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    flush(() => fireEvent.click(toggle));
+    expect(onToggleWide).toHaveBeenCalledTimes(1);
+    expect(view.container.querySelector(".thread-view__close")).toBeTruthy();
   });
 });
 

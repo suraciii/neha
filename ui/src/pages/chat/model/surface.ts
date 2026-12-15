@@ -134,6 +134,9 @@ export interface ChatPageSurface {
     groupWaitingOn: Accessor<string | null | undefined>;
     waiting: Accessor<RunWait | null>;
     waitingRun: Accessor<string | null>;
+    // The Space predates attention_list, so Question eligibility falls back to
+    // the page's older role-based reads.
+    attentionUnsupported: () => boolean;
     focus: Accessor<string | null>;
     focusMessage: Accessor<string | null>;
     setFocus: Setter<string | null>;
@@ -170,6 +173,7 @@ export interface ChatPageSurface {
     allowAllApprovals: ChatRuntime["allowAllApprovals"];
     decideTakeover: ChatRuntime["decideTakeover"];
     cancelTakeover: ChatRuntime["cancelTakeover"];
+    refreshQuestions: () => void;
   };
 
   notifications: {
@@ -263,6 +267,7 @@ export function createChatPageSurface(deps: ChatPageDeps): ChatPageSurface {
         deps.chat.activeGroup === null ? undefined : runtime.groupWaitingOn(deps.chat.activeGroup),
       waiting: runtime.waitingOf,
       waitingRun: runtime.waitingRunOf,
+      attentionUnsupported: runtime.attentionUnsupported,
       focus: runtime.focus,
       focusMessage: runtime.focusMessage,
       setFocus: runtime.setFocus,
@@ -297,6 +302,7 @@ export function createChatPageSurface(deps: ChatPageDeps): ChatPageSurface {
       allowAllApprovals: runtime.allowAllApprovals,
       decideTakeover: runtime.decideTakeover,
       cancelTakeover: runtime.cancelTakeover,
+      refreshQuestions: runtime.refreshAttention,
     },
     notifications: {
       busy: runtime.notificationBusy,

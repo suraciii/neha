@@ -198,6 +198,10 @@ Select an option to preview your choice. Select it again to clear it. Choose **A
 
 Choose **Send** to post your answer as a Message. The Card keeps the question and your answer in place. Choose **Skip** to continue without sending a Message.
 
+In a Group Thread, a Question you can answer appears in a card raised at the foot of the Thread instead of the ordinary reply composer. Select its title to fold the card while reading; the chosen option and typed answer stay with it. A Question with options opens its answer field too, so you can write an alternative or add a note in the same card. The card shows the full Question and its supporting detail, and its controls stay reachable when the Thread is short. Skipping asks for confirmation before the Run continues without an answer.
+
+While a Question waits for another member, or its answer controls have not arrived yet, the Thread shows that wait in place of its composer and offers **Try again** when the reader can post.
+
 In a Chat, only the User the Bot acts for can answer. In a Group, members with `Post` can answer. Other members see whom the Card waits for.
 
 Sending a new Message in that Chat or the same Group Thread also answers the open Question. The same run continues; no new run starts.

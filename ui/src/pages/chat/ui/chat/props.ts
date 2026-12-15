@@ -102,6 +102,12 @@ export interface ChatViewProps {
   // entries it may reuse instead of only a new value.
   vaultEntries?: VaultEntry[];
   questions: Record<string, QuestionView>;
+  // Question IDs the Space's attention answer names for this reader, keyed to
+  // their Conversation. Absent on a Space that predates attention_list.
+  answerableQuestions?: Readonly<Record<string, string>>;
+  // Ask the page to read the Space's answerable requests again when a waiting
+  // Question has no confirmed answer control yet.
+  onRetryQuestions?: () => void;
   // A command is in flight; the composer waits for its answer.
   submitting: boolean;
   // What the Chat is doing, from the merged projection of its Runs. The
@@ -180,6 +186,15 @@ export interface ChatViewProps {
   // A User's own edit of that draft: what they type, and what a suggestion fills
   // in. The page counts these, so a later send knows the text moved on.
   onEdit: (text: string) => void;
+  // Per-Thread composer drafts, keyed by Thread id inside the open Group.
+  // The page keeps these beside the Group draft; a missing map falls back to
+  // the Thread's own visit-local draft.
+  threadDrafts?: Record<string, string>;
+  threadDraftEdits?: Record<string, number>;
+  onThreadDraft?: (thread: string, text: string) => void;
+  onThreadEdit?: (thread: string, text: string) => void;
+  questionDrafts?: Record<string, { option: number | null; text: string }>;
+  onQuestionDraft?: (question: string, draft: { option: number | null; text: string }) => void;
   // What a send left behind, so the composer knows whether to take its Message
   // back. `unknown` means the client cannot confirm the delivery, so the draft
   // stays where the User left it.

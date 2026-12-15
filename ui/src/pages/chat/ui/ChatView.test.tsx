@@ -24,6 +24,7 @@ import type {
 import { timeOfDay } from "@/shared/lib/format";
 import { closeShortcutLayer } from "@/shared/lib/shortcuts";
 import { botUsageOf } from "@/test/fakeSpace";
+import { requestGroupView } from "../model/groupView";
 import ChatView from "./ChatView";
 
 const desktopBridge = vi.hoisted(() => ({
@@ -424,9 +425,11 @@ describe("ChatView", () => {
     // keys walk the list.
     await waitFor(() =>
       expect(document.activeElement).toBe(
-        element(screen.baseElement, '[data-group-action="mute"]'),
+        element(screen.baseElement, '[data-group-action="threads"]'),
       ),
     );
+    flush(() => fireEvent.keyDown(document.activeElement ?? document, { key: "ArrowDown" }));
+    expect(document.activeElement).toBe(element(screen.baseElement, '[data-group-action="mute"]'));
     flush(() => fireEvent.keyDown(document.activeElement ?? document, { key: "ArrowDown" }));
     expect(document.activeElement).toBe(element(screen.baseElement, '[data-group-action="leave"]'));
     let action = element<HTMLButtonElement>(screen.baseElement, '[data-group-action="leave"]');
@@ -455,7 +458,7 @@ describe("ChatView", () => {
     flush(() => fireEvent.click(more));
     await waitFor(() =>
       expect(document.activeElement).toBe(
-        element(screen.baseElement, '[data-group-action="mute"]'),
+        element(screen.baseElement, '[data-group-action="threads"]'),
       ),
     );
     action = element<HTMLButtonElement>(screen.baseElement, '[data-group-action="leave"]');
@@ -650,7 +653,7 @@ describe("ChatView", () => {
     await waitFor(() => expect(input.value).toBe("keep me"));
   });
 
-  it("sends a Group mention and reply target through the composer", async () => {
+  it("sends a Group mention in place without opening a Thread", async () => {
     const group: Group = {
       id: "g1",
       owner: "u1",
@@ -680,12 +683,38 @@ describe("ChatView", () => {
     flush(() => fireEvent.click(mention));
     expect(input.value).toBe("@Scout ");
 
-    flush(() => fireEvent.click(element(screen.container, ".chat__reply")));
     flush(() => fireEvent.input(input, { target: { value: "@Scout hello" } }));
     fireEvent.submit(element<HTMLFormElement>(screen.container, ".composer"));
 
     await waitFor(() => expect(routes).toHaveLength(1));
-    expect(routes[0]).toEqual({ mentions: ["b1"], allBots: false, replyTo: "m1", thread: "m1" });
+    expect(routes[0]).toEqual({ mentions: ["b1"], allBots: false, replyTo: null });
+    expect(screen.container.querySelector(".thread-view")).toBeNull();
+  });
+
+  it("opens a Thread with its composer focused from a Group reply icon", async () => {
+    const group: Group = {
+      id: "g1",
+      owner: "u1",
+      name: "Launch",
+      created: "2026-01-01T00:00:00.000Z",
+      members: [{ member: { kind: "user", id: "u1" } }, { member: { kind: "bot", id: "b1" } }],
+      status: "idle",
+      active_runs: [],
+    };
+    const screen = view({
+      group,
+      bots: [bot],
+      messages: [message("reply to this", "bot", "2026-01-01T09:00:00.000Z", "m1")],
+    });
+
+    const reply = element<HTMLButtonElement>(screen.container, ".chat__reply");
+    expect(reply.textContent).toBe("");
+    expect(reply.getAttribute("aria-label")).toBe("Reply to Scout");
+    flush(() => fireEvent.click(reply));
+    await waitFor(() => expect(screen.container.querySelector(".thread-view")).not.toBeNull());
+    await waitFor(() =>
+      expect(document.activeElement?.classList.contains("composer__input")).toBe(true),
+    );
   });
 
   it("stays live while a Run works, with no mode control", () => {
@@ -2182,7 +2211,7 @@ describe("ChatView Group Canvas", () => {
     flush();
   }
 
-  it("opens the Canvas from its tab, marks the tab, and Back returns to the view", async () => {
+  it("opens the Canvas from its header control and Back returns to chat", async () => {
     // The list entry names presence, not the body; the body comes with the read.
     const listed = canvasGroup(undefined, true);
     const full = canvasGroup(canvasOf(2, "# Plan"));
@@ -2191,12 +2220,12 @@ describe("ChatView Group Canvas", () => {
       group: listed,
       commands: canvasCommands(() => ({}), show),
     });
-    const tab = element<HTMLButtonElement>(screen.container, "#group-view-canvas");
-    expect(tab.getAttribute("aria-selected")).toBe("false");
+    const control = element<HTMLButtonElement>(screen.container, "#group-view-canvas");
+    expect(control.getAttribute("aria-pressed")).toBe("false");
     openCanvas(screen);
     await waitFor(() => expect(screen.container.querySelector(".group-canvas")).toBeTruthy());
 
-    expect(tab.getAttribute("aria-selected")).toBe("true");
+    expect(control.getAttribute("aria-pressed")).toBe("true");
     expect(element(screen.container, "section.chat").classList.contains("chat--canvas")).toBe(true);
     // A narrow Canvas owns the whole surface, so the composer gives way.
     expect(screen.container.querySelector("form.composer")).toBeNull();
@@ -2215,7 +2244,8 @@ describe("ChatView Group Canvas", () => {
       false,
     );
     expect(element(screen.container, "#group-stream-panel")).toBeTruthy();
-    expect(localStorage.getItem("neha.group_view.g1")).toBe("stream");
+    expect(control.getAttribute("aria-pressed")).toBe("false");
+    expect(localStorage.getItem("neha.group_view.g1")).toBeNull();
   });
 
   it("reads the body with group_show and keeps it when a list update has no body", async () => {
@@ -2522,9 +2552,9 @@ describe("ChatView Group Canvas", () => {
       if (name === "quota_status") return null;
       return undefined;
     });
-    // B already prefers Canvas, so the switch keeps this view mounted while
-    // its Group changes instead of closing and reopening it.
-    localStorage.setItem("neha.group_view.g2", "canvas");
+    // An explicit request asks B for Canvas as the switch changes Groups, so
+    // the view stays mounted instead of closing and reopening it.
+    requestGroupView("g2", "canvas");
     const screen = view({ group, commands: { command } as unknown as Commands });
     openCanvas(screen);
     await canvasBody(screen, "A body");
@@ -2603,7 +2633,7 @@ describe("ChatView Group Canvas", () => {
       if (name === "quota_status") return null;
       return undefined;
     });
-    localStorage.setItem("neha.group_view.g2", "canvas");
+    requestGroupView("g2", "canvas");
     const screen = view({ group, commands: { command } as unknown as Commands });
     openCanvas(screen);
     await canvasBody(screen, "A body");

@@ -9,6 +9,42 @@ type ComposerProps = Pick<
   "group" | "bot" | "submitting" | "draft" | "edits" | "retiring" | "onDraft" | "onEdit" | "onSend"
 >;
 
+// The visit-local parts of one Thread reply. The page owns the text; a Thread
+// keeps these beside it so closing or switching that Thread does not silently
+// drop an attachment, a mention, or the Message being replied to.
+export interface ComposerContext {
+  attachment: File | null;
+  mentions: string[];
+  allBots: boolean;
+  reply: Message | null;
+}
+
+export type ComposerContextField = keyof ComposerContext;
+export type ComposerContextRevisions = Record<ComposerContextField, number>;
+
+// The per-Thread context as it currently stands. Each field carries its own
+// revision so an older view's late send cannot replace a newer attachment,
+// mention, or reply while still reconciling a field nobody touched.
+export interface ComposerContextSlot {
+  context: ComposerContext;
+  generation: number;
+  revisions: ComposerContextRevisions;
+}
+
+export interface ComposerContextAccepted {
+  generation: number;
+  revision: number;
+}
+
+export interface ComposerContextKeep {
+  current?: () => ComposerContextSlot | undefined;
+  publish?: <K extends ComposerContextField>(
+    field: K,
+    value: ComposerContext[K],
+    base: number,
+  ) => ComposerContextAccepted | null;
+}
+
 // One mounted Chat's composer state. The page owns the draft and its edit
 // count; this owns the visit-local File, Group mentions, and reply target.
 export function createComposer(
@@ -17,14 +53,27 @@ export function createComposer(
   onJoinFoot: () => void,
   sendMessage: ComposerProps["onSend"] = props.onSend,
   blocked: () => boolean = () => false,
+  keep?: ComposerContextKeep,
 ) {
-  const [attachment, setAttachment] = createSignal<File | null>(null);
+  const initialSlot = keep?.current?.();
+  let consumedGeneration = initialSlot?.generation ?? 0;
+  let fieldRevisions: ComposerContextRevisions = initialSlot?.revisions ?? {
+    attachment: 0,
+    mentions: 0,
+    allBots: 0,
+    reply: 0,
+  };
+  const [attachment, setAttachmentSignal] = createSignal<File | null>(
+    initialSlot?.context.attachment ?? null,
+  );
   const [dragging, setDragging] = createSignal(false);
   const [mentionOpen, setMentionOpen] = createSignal(false);
   const [mentionQuery, setMentionQuery] = createSignal("");
-  const [mentions, setMentions] = createSignal<string[]>([]);
-  const [allBots, setAllBots] = createSignal(false);
-  const [reply, setReply] = createSignal<Message | null>(null);
+  const [mentions, setMentionsSignal] = createSignal<string[]>(
+    initialSlot?.context.mentions ? [...initialSlot.context.mentions] : [],
+  );
+  const [allBots, setAllBotsSignal] = createSignal(initialSlot?.context.allBots ?? false);
+  const [reply, setReplySignal] = createSignal<Message | null>(initialSlot?.context.reply ?? null);
   let form: HTMLFormElement | undefined;
   let composer: HTMLTextAreaElement | undefined;
   let picker: HTMLInputElement | undefined;
@@ -37,6 +86,74 @@ export function createComposer(
   const setPicker = (element: HTMLInputElement | undefined) => {
     picker = element;
   };
+  // A Thread view is disposed when the reader closes it, so the reply parts
+  // are published as each mutation happens (and again after an async send).
+  // Each change carries the slot generation it is based on; a newer view's
+  // change makes an old view's late send outcome a no-op instead of a rollback.
+  const contextState: ComposerContext = {
+    attachment: initialSlot?.context.attachment ?? null,
+    mentions: initialSlot?.context.mentions ? [...initialSlot.context.mentions] : [],
+    allBots: initialSlot?.context.allBots ?? false,
+    reply: initialSlot?.context.reply ?? null,
+  };
+  const sameMentions = (left: string[], right: string[]) =>
+    left.length === right.length && left.every((id, index) => id === right[index]);
+  const publishField = <K extends ComposerContextField>(field: K, value: ComposerContext[K]) => {
+    if (!keep?.publish) return;
+    const accepted = keep.publish(field, value, fieldRevisions[field]);
+    if (accepted === null) return;
+    fieldRevisions = { ...fieldRevisions, [field]: accepted.revision };
+    consumedGeneration = accepted.generation;
+  };
+  const setAttachment = (next: File | null) => {
+    const changed = contextState.attachment !== next;
+    contextState.attachment = next;
+    setAttachmentSignal(next);
+    if (changed) publishField("attachment", next);
+  };
+  const setMentions = (next: Parameters<typeof setMentionsSignal>[0]) => {
+    const value =
+      typeof next === "function"
+        ? (next as (current: string[]) => string[])(contextState.mentions)
+        : next;
+    const changed = !sameMentions(contextState.mentions, value);
+    contextState.mentions = value;
+    setMentionsSignal(value);
+    if (changed) publishField("mentions", value);
+  };
+  const setAllBots = (next: Parameters<typeof setAllBotsSignal>[0]) => {
+    const value = typeof next === "function" ? next(contextState.allBots) : next;
+    const changed = contextState.allBots !== value;
+    contextState.allBots = value;
+    setAllBotsSignal(value);
+    if (changed) publishField("allBots", value);
+  };
+  const setReply = (next: Message | null) => {
+    const changed = contextState.reply !== next;
+    contextState.reply = next;
+    setReplySignal(next);
+    if (changed) publishField("reply", next);
+  };
+
+  // A replacement Thread view (opened while an older view's send is still in
+  // flight) consumes the slot's accepted updates instead of starting from a
+  // one-time snapshot.
+  createEffect(
+    () => keep?.current?.(),
+    (slot) => {
+      if (!slot || slot.generation === consumedGeneration) return;
+      consumedGeneration = slot.generation;
+      fieldRevisions = { ...slot.revisions };
+      contextState.attachment = slot.context.attachment;
+      contextState.mentions = [...slot.context.mentions];
+      contextState.allBots = slot.context.allBots;
+      contextState.reply = slot.context.reply;
+      setAttachmentSignal(contextState.attachment);
+      setMentionsSignal([...contextState.mentions]);
+      setAllBotsSignal(contextState.allBots);
+      setReplySignal(contextState.reply);
+    },
+  );
 
   // The visit this composer belongs to: one mount, one visit of the Chat. The
   // page keeps a view mounted — hidden — while its apps answer the host's
@@ -179,6 +296,9 @@ export function createComposer(
     event?.preventDefault();
     const text = props.draft;
     const file = attachment();
+    const sentMentions = [...contextState.mentions];
+    const sentAllBots = contextState.allBots;
+    const sentReply = contextState.reply;
     // The visit and the edit count this send belongs to. A File belongs to the
     // visit that picked it, and text the User has written since moved the draft
     // on, so neither is put back over what the composer holds now.
@@ -189,28 +309,39 @@ export function createComposer(
     onJoinFoot();
     props.onDraft("");
     setAttachment(null);
-    const replyTarget = reply();
     const route: MessageRoute | undefined = props.group
       ? {
-          mentions: mentions(),
-          allBots: allBots(),
-          replyTo: replyTarget?.id ?? null,
-          ...(replyTarget ? { thread: replyTarget.thread_id ?? replyTarget.id } : {}),
+          mentions: sentMentions,
+          allBots: sentAllBots,
+          replyTo: sentReply?.id ?? null,
+          ...(sentReply ? { thread: sentReply.thread_id ?? sentReply.id } : {}),
         }
       : undefined;
     // The recorded Sending preference decides how a Message behaves while the
     // Run works; the composer names no per-Message mode.
     const outcome = await sendMessage(text.trim(), file, route);
     // Nothing left the composer, so it takes its text back: the text it was
-    // given, and only while the User has written nothing since.
-    if (outcome === "failed" && props.edits === edits) {
-      props.onDraft(text);
-      if (visit() === started) setAttachment(file);
-    } else if (outcome !== "failed") {
-      setMentions([]);
-      setAllBots(false);
-      setReply(null);
-      setMentionOpen(false);
+    // given, and only while the User has written nothing since. The File
+    // belongs to that same draft, so it returns while no newer File replaced
+    // it; a newer reply target does not take the failed File away.
+    if (outcome === "failed") {
+      if (props.edits === edits) {
+        props.onDraft(text);
+        if (file && visit() === started && contextState.attachment === null) {
+          setAttachment(file);
+        }
+      }
+    } else {
+      // Mentions belong to the draft: clear them only while the composer holds
+      // the Message this send took, never a new draft that still routes to
+      // the same Bot or all Bots. A reply is independent, so clear it only if
+      // it is still the one this send carried.
+      if (props.edits === edits) {
+        setMentions([]);
+        setAllBots(false);
+        setMentionOpen(false);
+      }
+      if (contextState.reply === sentReply) setReply(null);
     }
     if (composer) composer.focus();
   }

@@ -111,6 +111,11 @@
     flex-direction: column;
   }
 
+  .chat__conversation {
+    position: relative;
+    z-index: 0;
+  }
+
   .chat--thread {
     flex-direction: row;
   }
@@ -1069,6 +1074,22 @@
   .chat__empty {
     width: min(100%, var(--chat-read));
     margin-inline: auto;
+  }
+
+  /* The root whose Thread is open keeps a quiet rail beside it while the two
+     panes sit side by side. */
+  .chat-row--thread-active {
+    position: relative;
+  }
+
+  .chat-row--thread-active::before {
+    position: absolute;
+    inset-block: 6px;
+    inset-inline-start: -14px;
+    width: 3px;
+    border-radius: 999px;
+    background: var(--ink-3);
+    content: "";
   }
 
   /* Consecutive bubbles sit close. Leave room on both sides of a raised Card
@@ -2876,5 +2897,307 @@
 
   .composer--blocked .composer__input::placeholder {
     color: var(--ink-3);
+  }
+}
+
+@layer pages {
+  /* Group V2.4: the message stream is the default surface. Canvas is a small
+     tool control and the Thread directory lives behind the Group menu. */
+  .chat {
+    position: relative;
+  }
+
+  .chat__canvas-entry {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    height: var(--h-ctl-md);
+    padding: 0 12px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: var(--raised);
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    white-space: nowrap;
+    transition:
+      background-color 140ms var(--ease-soft),
+      color 140ms var(--ease-soft);
+  }
+
+  .chat__canvas-entry:hover,
+  .chat__canvas-entry--open {
+    background: var(--ink-hover-soft);
+    color: var(--ink);
+  }
+
+  .chat__canvas-entry-label {
+    line-height: 1;
+  }
+
+  .chat__composer-stub {
+    flex: none;
+    width: min(calc(100% - 2 * var(--chat-gutter)), var(--chat-read));
+    margin: 0 auto var(--sp-5);
+  }
+
+  .chat__group-composer--hidden {
+    display: none;
+  }
+
+  .thread-view__composer {
+    flex: none;
+    min-height: 0;
+  }
+
+  .thread-view__composer--hidden {
+    display: none;
+  }
+
+  /* A waiting Question this reader cannot settle (or whose answerability the
+     Space has not confirmed) takes the composer's place so no ordinary reply
+     looks like it can answer it. */
+  .thread-view__question-wait {
+    display: flex;
+    flex: none;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    width: min(calc(100% - 32px), 640px);
+    margin: 0 auto 16px;
+    padding: 10px 16px;
+    border-radius: var(--r-lg);
+    background: var(--raised);
+    box-shadow: var(--shadow-card);
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+  }
+
+  .thread-view__question-wait p {
+    margin: 0;
+  }
+
+  .chat__composer-stub .btn {
+    display: flex;
+    width: 100%;
+    min-height: 44px;
+    justify-content: flex-start;
+    gap: var(--sp-2);
+    padding: 0 14px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-lg);
+    background: var(--raised);
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    font-weight: 500;
+  }
+
+  .chat__composer-stub .btn:hover {
+    background: var(--ink-hover-soft);
+    color: var(--ink);
+  }
+
+  .chat__composer-stub-preview {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--ink-3);
+    font-weight: 400;
+    text-align: start;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .chat__composer-stub .btn > svg:last-child {
+    flex: none;
+  }
+
+  /* The icon-only reply stays on the author line. A finger still gets a
+     comfortable target without restoring a visible text label. */
+  .chat__reply {
+    width: 26px;
+    min-width: 26px;
+    height: 26px;
+    min-height: 26px;
+    padding: 0;
+  }
+
+  .group-threads__head {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: var(--sp-2);
+    min-height: 52px;
+    padding: 8px var(--chat-gutter) 4px;
+  }
+
+  .group-threads__head h2 {
+    flex: none;
+    margin: 0;
+    font-size: var(--text-md);
+    font-weight: 600;
+  }
+
+  .group-threads__count {
+    min-width: 0;
+    overflow: hidden;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .group-threads__back {
+    flex: none;
+  }
+
+  .group-threads__filters {
+    display: flex;
+    flex: none;
+    flex-wrap: wrap;
+    gap: var(--sp-1);
+    width: min(100%, var(--chat-read));
+    margin: 0 auto;
+    padding: 4px var(--chat-gutter) 10px;
+  }
+
+  /* Desktop layouts: the Thread opens beside the chat or expands across it,
+     leaving a narrow Group edge that returns to the side-by-side layout. */
+  .chat--thread .thread-view {
+    width: min(50%, 620px);
+    min-width: 320px;
+  }
+
+  .chat--thread-wide .thread-view {
+    position: absolute;
+    inset: 0 0 0 auto;
+    z-index: 4;
+    width: calc(100% - clamp(54px, 6%, 76px));
+    min-width: 0;
+    max-width: none;
+    box-shadow: var(--shadow-pop);
+  }
+
+  .chat--thread-wide .chat__conversation {
+    pointer-events: none;
+    opacity: 0.42;
+    user-select: none;
+  }
+
+  /* The workspace itself can be too narrow for two panes while the window is
+     still wide (for example with the Bot overview open). The Thread then takes
+     the whole workspace and the Group conversation steps aside. */
+  .chat--thread-compact {
+    flex-direction: column;
+  }
+
+  .chat--thread-compact .chat__conversation {
+    display: none;
+  }
+
+  .chat--thread-compact .thread-view {
+    position: static;
+    flex: 1;
+    width: 100%;
+    min-width: 0;
+    height: 100%;
+    max-height: 100%;
+    min-height: 0;
+    overflow: hidden;
+    border-left: 0;
+    box-shadow: none;
+  }
+
+  .chat__thread-peek {
+    position: absolute;
+    inset: 0 auto 0 0;
+    z-index: 3;
+    width: clamp(54px, 6%, 76px);
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    cursor: pointer;
+  }
+
+  .chat__thread-peek:hover {
+    background: var(--ink-hover-soft);
+  }
+
+  /* A real browser morphs the two panes when the layout toggle changes;
+     reduced-motion and older browsers switch immediately. */
+  .chat--layout-transition .chat__conversation {
+    view-transition-name: group-conversation;
+  }
+
+  .chat--layout-transition .thread-view {
+    view-transition-name: group-thread;
+  }
+
+  ::view-transition-group(group-conversation),
+  ::view-transition-group(group-thread) {
+    animation-duration: 235ms;
+    animation-timing-function: cubic-bezier(0.22, 0.74, 0.27, 1);
+  }
+
+  ::view-transition-old(root),
+  ::view-transition-new(root) {
+    animation: none;
+  }
+
+  .thread-view__layout,
+  .thread-view__close {
+    flex: none;
+  }
+
+  @media (max-width: 900px) {
+    .chat__canvas-entry {
+      width: 40px;
+      min-width: 40px;
+      height: 40px;
+      padding: 0;
+    }
+
+    .chat__canvas-entry-label,
+    .chat__thread-peek {
+      display: none;
+    }
+
+    .chat--thread .thread-view,
+    .chat--thread-wide .thread-view {
+      position: static;
+      width: 100%;
+      min-width: 0;
+      border-left: 0;
+      box-shadow: none;
+    }
+
+    .chat--thread-wide .chat__conversation {
+      opacity: 1;
+      user-select: auto;
+    }
+
+    .chat__composer-stub {
+      margin-bottom: max(12px, var(--safe-bottom));
+    }
+
+    .thread-view__question-wait {
+      width: calc(100% - 24px);
+      margin-bottom: max(10px, var(--safe-bottom));
+    }
+
+    .chat__reply {
+      width: 40px;
+      min-width: 40px;
+      height: 40px;
+      min-height: 40px;
+    }
+
+    .group-threads__filters {
+      padding-inline: var(--chat-gutter);
+    }
   }
 }

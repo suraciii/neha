@@ -138,8 +138,23 @@ async function openGroup(messages: Message[] = [], group = groupFixture()): Prom
 }
 
 async function openThreadsView(view: View): Promise<void> {
-  flush(() => fireEvent.click(element<HTMLButtonElement>(view, "#group-view-threads")));
+  flush(() => fireEvent.click(element<HTMLButtonElement>(view, ".chat__group-more")));
+  await waitFor(() =>
+    expect(view.baseElement.querySelector('[data-group-action="threads"]')).toBeTruthy(),
+  );
+  flush(() => fireEvent.click(element<HTMLButtonElement>(view, '[data-group-action="threads"]')));
   await waitFor(() => expect(view.baseElement.querySelector(".group-threads")).toBeTruthy());
+}
+
+// Open a Thread from the Group stream: its reply summary when it has replies
+// or a draft, otherwise the reply icon on its root Message.
+function openThreadFromStream(view: View, message?: string): void {
+  const scope = message ? `[data-message="${message}"]` : "";
+  const opener =
+    view.baseElement.querySelector<HTMLButtonElement>(`${scope} .group-thread-root`) ??
+    view.baseElement.querySelector<HTMLButtonElement>(`${scope} .chat__reply`);
+  if (!opener) throw new Error("no Thread opener in the Group stream");
+  flush(() => fireEvent.click(opener));
 }
 
 // The roster's plus opens the New menu; an item there starts a Bot or a Group.
@@ -510,10 +525,10 @@ describe("App Groups", () => {
     );
 
     flush(() => fireEvent.click(element(view, '[data-message="gm2"] .chat__reply')));
-    expect(element(view, ".composer__reply").textContent).toContain("Reply to Quill");
-    const input = element<HTMLTextAreaElement>(view, ".composer__input");
+    await waitFor(() => expect(view.baseElement.querySelector(".thread-view")).toBeTruthy());
+    const input = element<HTMLTextAreaElement>(view, ".thread-view .composer__input");
     flush(() => fireEvent.input(input, { target: { value: "Follow up" } }));
-    fireEvent.submit(element<HTMLFormElement>(view, ".composer"));
+    fireEvent.submit(element<HTMLFormElement>(view, ".thread-view .composer"));
     await waitFor(() => expect(space.sent).toHaveLength(1));
     expect(space.sent[0]).toEqual({ chat: "g1", text: "Follow up", reply_to: "gm2" });
   });
@@ -858,7 +873,7 @@ describe("App Groups", () => {
     });
   });
 
-  it("remembers the Stream or Threads view for each Group", async () => {
+  it("opens every Group on its message stream and keeps Threads on demand", async () => {
     const first = { ...groupFixture(), id: "g1", name: "Launch" };
     const second = { ...groupFixture(), id: "g2", name: "Second" };
     space.groups = [first, second];
@@ -869,18 +884,64 @@ describe("App Groups", () => {
       expect(element(view, ".chat__name--group").textContent).toContain("Launch"),
     );
     await openThreadsView(view);
-    expect(localStorage.getItem("neha.group_view.g1")).toBe("threads");
+    expect(localStorage.getItem("neha.group_view.g1")).toBeNull();
+    flush(() => fireEvent.click(element<HTMLButtonElement>(view, ".group-threads__back")));
+    await waitFor(() => expect(view.baseElement.querySelector(".group-threads")).toBeNull());
 
     flush(() => fireEvent.click(rosterRow(view, "Second")));
     await waitFor(() =>
       expect(element(view, ".chat__name--group").textContent).toContain("Second"),
     );
     expect(view.baseElement.querySelector(".group-threads")).toBeNull();
-    expect(element(view, "#group-view-stream").getAttribute("aria-selected")).toBe("true");
+    expect(element(view, "#group-stream-panel")).toBeTruthy();
 
     flush(() => fireEvent.click(rosterRow(view, "Launch")));
-    await waitFor(() => expect(view.baseElement.querySelector(".group-threads")).toBeTruthy());
-    expect(element(view, "#group-view-threads").getAttribute("aria-selected")).toBe("true");
+    await waitFor(() =>
+      expect(element(view, ".chat__name--group").textContent).toContain("Launch"),
+    );
+    expect(view.baseElement.querySelector(".group-threads")).toBeNull();
+    expect(element(view, "#group-stream-panel")).toBeTruthy();
+  });
+
+  it("hides an empty Thread summary until that Thread has a reply or a draft", async () => {
+    const root = groupMessage("t1", "Quiet Thread", "user", "u1");
+    space.groupThreads = [
+      {
+        thread: {
+          id: "t1",
+          chat: "g1",
+          author: root.author,
+          preview: root.text,
+          created: root.at,
+          created_seq: root.seq,
+          reply_count: 0,
+          participants: [root.author],
+          last_activity: root.at,
+          last_activity_seq: root.seq,
+        },
+        status: "idle",
+      },
+    ];
+    const view = await openGroup([root]);
+    await waitFor(() =>
+      expect(view.baseElement.querySelector('[data-message="t1"] .chat__reply')).toBeTruthy(),
+    );
+    expect(view.baseElement.querySelector(".group-thread-root")).toBeNull();
+
+    openThreadFromStream(view);
+    await waitFor(() =>
+      expect(view.baseElement.querySelector(".thread-view .composer__input")).toBeTruthy(),
+    );
+    flush(() =>
+      fireEvent.input(element<HTMLTextAreaElement>(view, ".thread-view .composer__input"), {
+        target: { value: "Unsent reply" },
+      }),
+    );
+    flush(() => fireEvent.click(element(view, ".thread-view__close")));
+    await waitFor(() => expect(view.baseElement.querySelector(".thread-view")).toBeNull());
+    const summary = element<HTMLButtonElement>(view, ".group-thread-root");
+    expect(summary.textContent).toContain("Draft");
+    expect(summary.textContent).not.toContain("0 reply");
   });
 
   it("keeps a refused Threads read apart from an empty list and retries it", async () => {
@@ -1021,7 +1082,7 @@ describe("App Groups", () => {
       },
     ];
     const view = await openGroup([root, reply]);
-    flush(() => fireEvent.click(element(view, ".group-thread-root")));
+    openThreadFromStream(view);
     await waitFor(() => expect(element(view, ".thread-view").textContent).toContain("First reply"));
     const thread = element(view, ".thread-view");
     expect(thread.querySelector("input[type=file]")).toBeTruthy();
@@ -1054,54 +1115,63 @@ describe("App Groups", () => {
     );
   });
 
-  it("opens ThreadView after a new Thread is sent", async () => {
+  it("sends a new Group message in place without opening a Thread", async () => {
     const view = await openGroup();
-    await openThreadsView(view);
     flush(() =>
       fireEvent.input(element<HTMLTextAreaElement>(view, ".composer__input"), {
         target: { value: "A new Thread" },
       }),
     );
     fireEvent.submit(element<HTMLFormElement>(view, ".composer"));
-    await waitFor(() => expect(view.baseElement.querySelector(".thread-view")).toBeTruthy());
+    await waitFor(() => expect(space.sent).toHaveLength(1));
     expect(space.sent[0]).toEqual({ chat: "g1", text: "A new Thread" });
-    expect(element(view, ".thread-view").textContent).toContain("A new Thread");
-    expect(space.frames).toContainEqual({
-      name: "conversation_read",
-      args: { conversation: "g1", thread: "gm1" },
-    });
+    await waitFor(() =>
+      expect(element(view, ".chat__stream").textContent).toContain("A new Thread"),
+    );
+    expect(view.baseElement.querySelector(".thread-view")).toBeNull();
   });
 
-  it("focuses a newly sent Thread and switches the wide panel to the next root", async () => {
+  it("keeps the Group composer live for consecutive in-place messages", async () => {
     const view = await openGroup();
     const mainInput = element<HTMLTextAreaElement>(view, ".chat__conversation .composer__input");
     flush(() => fireEvent.input(mainInput, { target: { value: "Alpha root" } }));
     fireEvent.submit(element<HTMLFormElement>(view, ".chat__conversation .composer"));
-    await waitFor(() => expect(element(view, ".thread-view").textContent).toContain("Alpha root"));
+    await waitFor(() => expect(space.sent).toHaveLength(1));
+    expect(view.baseElement.querySelector(".thread-view")).toBeNull();
     await waitFor(() =>
       expect(document.activeElement).toBe(
-        view.baseElement.querySelector(".thread-view .composer__input"),
+        view.baseElement.querySelector(".chat__conversation .composer__input"),
       ),
     );
 
     flush(() => fireEvent.input(mainInput, { target: { value: "Beta root" } }));
     fireEvent.submit(element<HTMLFormElement>(view, ".chat__conversation .composer"));
-    await waitFor(() => expect(element(view, ".thread-view").textContent).toContain("Beta root"));
-    expect(element(view, ".thread-view").textContent).not.toContain("Alpha root");
+    await waitFor(() => expect(space.sent).toHaveLength(2));
+    expect(view.baseElement.querySelector(".thread-view")).toBeNull();
     expect(space.sent).toEqual([
       { chat: "g1", text: "Alpha root" },
       { chat: "g1", text: "Beta root" },
     ]);
-    await waitFor(() =>
-      expect(document.activeElement).toBe(
-        view.baseElement.querySelector(".thread-view .composer__input"),
-      ),
-    );
   });
 
-  it("remounts ThreadView when switching roots so no draft or reply target leaks", async () => {
+  it("keeps each Thread's draft, attachment, mention and reply target isolated and restores them", async () => {
+    const upload = vi.spyOn(api, "uploadFile").mockResolvedValue({
+      id: "f-thread",
+      chat: "g1",
+      name: "brief.txt",
+      media_type: "text/plain",
+      size: 5,
+      sha256: "0".repeat(64),
+      author: { kind: "user", id: "u1" },
+      at: "2026-01-01T00:00:00.000Z",
+      seq: "1",
+    });
     const alpha = groupMessage("a", "Alpha", "user", "u1");
     const beta = groupMessage("b", "Beta", "user", "u1");
+    const alphaReply: Message = {
+      ...groupMessage("a2", "Alpha reply", "bot", "b1"),
+      thread_id: "a",
+    };
     space.groupThreads = [alpha, beta].map((root) => ({
       thread: {
         id: root.id,
@@ -1117,20 +1187,40 @@ describe("App Groups", () => {
       },
       status: "idle",
     }));
-    const view = await openGroup([alpha, beta]);
-    flush(() => fireEvent.click(element(view, 'button[aria-label="Open Thread: Alpha"]')));
-    await waitFor(() => expect(element(view, ".thread-view").textContent).toContain("Alpha"));
+    const view = await openGroup([alpha, beta, alphaReply]);
+    openThreadFromStream(view, "a");
+    await waitFor(() => expect(element(view, ".thread-view").textContent).toContain("Alpha reply"));
     await waitFor(() =>
       expect(
-        view.baseElement.querySelector('.thread-view [data-message="a"] .chat__reply'),
+        view.baseElement.querySelector('.thread-view [data-message="a2"] .chat__reply'),
       ).toBeTruthy(),
     );
-    flush(() => fireEvent.click(element(view, '.thread-view [data-message="a"] .chat__reply')));
+    expect(
+      view.baseElement.querySelector(".chat__conversation .chat-row--thread-active"),
+    ).toBeTruthy();
+    flush(() => fireEvent.click(element(view, '.thread-view [data-message="a2"] .chat__reply')));
     const alphaInput = element<HTMLTextAreaElement>(view, ".thread-view .composer__input");
     flush(() => fireEvent.input(alphaInput, { target: { value: "Alpha draft" } }));
-    expect(alphaInput.value).toBe("Alpha draft");
+    flush(() => fireEvent.click(element(view, ".thread-view .composer__mention")));
+    const mentionRow = await waitFor(() => {
+      const row = view.baseElement.querySelector<HTMLButtonElement>(
+        ".thread-view .mention__row:not(.mention__row--all)",
+      );
+      if (!row) throw new Error("no mention row");
+      return row;
+    });
+    flush(() => fireEvent.click(mentionRow));
+    const alphaDraft = alphaInput.value;
+    expect(alphaDraft).toContain("@");
+    fireEvent.change(element<HTMLInputElement>(view, '.thread-view input[type="file"]'), {
+      target: { files: [new File(["brief"], "brief.txt", { type: "text/plain" })] },
+    });
+    await waitFor(() =>
+      expect(element(view, ".thread-view .attachment__name").textContent).toBe("brief.txt"),
+    );
+    expect(view.baseElement.querySelector(".thread-view .composer__reply")).toBeTruthy();
 
-    flush(() => fireEvent.click(element(view, 'button[aria-label="Open Thread: Beta"]')));
+    openThreadFromStream(view, "b");
     await waitFor(() => expect(element(view, ".thread-view").textContent).toContain("Beta"));
     await waitFor(() =>
       expect(view.baseElement.querySelector('.thread-view [data-message="b"]')).toBeTruthy(),
@@ -1139,6 +1229,7 @@ describe("App Groups", () => {
     expect(view.baseElement.querySelector('.thread-view [data-message="b"]')).toBeTruthy();
     expect(element<HTMLTextAreaElement>(view, ".thread-view .composer__input").value).toBe("");
     expect(view.baseElement.querySelector(".thread-view .composer__reply")).toBeNull();
+    expect(view.baseElement.querySelector(".thread-view .attachment__name")).toBeNull();
     flush(() =>
       fireEvent.input(element<HTMLTextAreaElement>(view, ".thread-view .composer__input"), {
         target: { value: "Beta reply" },
@@ -1147,6 +1238,430 @@ describe("App Groups", () => {
     fireEvent.submit(element<HTMLFormElement>(view, ".thread-view .composer"));
     await waitFor(() => expect(space.sent).toHaveLength(1));
     expect(space.sent[0]).toEqual({ chat: "g1", text: "Beta reply", reply_to: "b" });
+
+    openThreadFromStream(view, "a");
+    await waitFor(() => expect(element(view, ".thread-view").textContent).toContain("Alpha reply"));
+    const restored = element<HTMLTextAreaElement>(view, ".thread-view .composer__input");
+    expect(restored.value).toBe(alphaDraft);
+    expect(element(view, ".thread-view .attachment__name").textContent).toBe("brief.txt");
+    expect(view.baseElement.querySelector(".thread-view .composer__reply")).toBeTruthy();
+    fireEvent.submit(element<HTMLFormElement>(view, ".thread-view .composer"));
+    await waitFor(() => expect(space.sent).toHaveLength(2), { timeout: 3000 });
+    expect(upload).toHaveBeenCalledWith("g1", expect.any(File), "brief.txt", "text/plain");
+    const restoredSend = space.sent[1] as { mentions?: string[]; file?: string };
+    expect(restoredSend).toMatchObject({ chat: "g1", reply_to: "a2" });
+    expect(restoredSend.mentions?.length).toBeGreaterThan(0);
+    expect(restoredSend.file).toBeTruthy();
+  });
+
+  it("clears a Thread's reply target when its send lands after the Thread closed", async () => {
+    const alpha = groupMessage("a", "Alpha", "user", "u1");
+    const alphaReply: Message = {
+      ...groupMessage("a2", "Alpha reply", "bot", "b1"),
+      thread_id: "a",
+    };
+    space.groupThreads = [
+      {
+        thread: {
+          id: "a",
+          chat: "g1",
+          author: alpha.author,
+          preview: alpha.text,
+          created: alpha.at,
+          created_seq: alpha.seq,
+          reply_count: 1,
+          participants: [alpha.author, alphaReply.author],
+          last_activity: alphaReply.at,
+          last_activity_seq: alphaReply.seq,
+        },
+        status: "idle",
+      },
+    ];
+    const view = await openGroup([alpha, alphaReply]);
+    openThreadFromStream(view, "a");
+    await waitFor(() =>
+      expect(view.baseElement.querySelector('.thread-view [data-message="a2"]')).toBeTruthy(),
+    );
+    flush(() => fireEvent.click(element(view, '.thread-view [data-message="a2"] .chat__reply')));
+    flush(() =>
+      fireEvent.input(element<HTMLTextAreaElement>(view, ".thread-view .composer__input"), {
+        target: { value: "In flight" },
+      }),
+    );
+    space.holdSends();
+    fireEvent.submit(element<HTMLFormElement>(view, ".thread-view .composer"));
+    await waitFor(() => expect(space.asked).toContain("message_send"));
+    flush(() => fireEvent.click(element(view, ".thread-view__close")));
+    await waitFor(() => expect(view.baseElement.querySelector(".thread-view")).toBeNull());
+    space.releaseSends();
+    await waitFor(() => expect(space.sent).toHaveLength(1));
+    await waitFor(() => expect(space.sendsDone).toBe(1));
+    // The send's answer handlers clear the reply target a few microtasks after
+    // the command itself settles.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    openThreadFromStream(view, "a");
+    await waitFor(() =>
+      expect(view.baseElement.querySelector('.thread-view [data-message="a2"]')).toBeTruthy(),
+    );
+    expect(element<HTMLTextAreaElement>(view, ".thread-view .composer__input").value).toBe("");
+    expect(view.baseElement.querySelector(".thread-view .composer__reply")).toBeNull();
+  });
+
+  it("restores a Thread's draft and attachment when its upload fails after the Thread closed", async () => {
+    let rejectUpload: ((reason?: unknown) => void) | undefined;
+    const upload = vi.spyOn(api, "uploadFile").mockImplementation(
+      () =>
+        new Promise((_, reject) => {
+          rejectUpload = reject;
+        }),
+    );
+    const alpha = groupMessage("a", "Alpha", "user", "u1");
+    space.groupThreads = [
+      {
+        thread: {
+          id: "a",
+          chat: "g1",
+          author: alpha.author,
+          preview: alpha.text,
+          created: alpha.at,
+          created_seq: alpha.seq,
+          reply_count: 0,
+          participants: [alpha.author],
+          last_activity: alpha.at,
+          last_activity_seq: alpha.seq,
+        },
+        status: "idle",
+      },
+    ];
+    const view = await openGroup([alpha]);
+    openThreadFromStream(view, "a");
+    await waitFor(() =>
+      expect(view.baseElement.querySelector('.thread-view [data-message="a"]')).toBeTruthy(),
+    );
+    flush(() =>
+      fireEvent.input(element<HTMLTextAreaElement>(view, ".thread-view .composer__input"), {
+        target: { value: "Draft to keep" },
+      }),
+    );
+    fireEvent.change(element<HTMLInputElement>(view, '.thread-view input[type="file"]'), {
+      target: { files: [new File(["brief"], "brief.txt", { type: "text/plain" })] },
+    });
+    await waitFor(() =>
+      expect(element(view, ".thread-view .attachment__name").textContent).toBe("brief.txt"),
+    );
+    fireEvent.submit(element<HTMLFormElement>(view, ".thread-view .composer"));
+    await waitFor(() => expect(upload).toHaveBeenCalled());
+    flush(() => fireEvent.click(element(view, ".thread-view__close")));
+    await waitFor(() => expect(view.baseElement.querySelector(".thread-view")).toBeNull());
+    rejectUpload?.(new Error("upload refused"));
+    await waitFor(() => expect(view.baseElement.querySelector(".banner--error")).toBeTruthy());
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    openThreadFromStream(view, "a");
+    await waitFor(() =>
+      expect(view.baseElement.querySelector('.thread-view [data-message="a"]')).toBeTruthy(),
+    );
+    expect(element<HTMLTextAreaElement>(view, ".thread-view .composer__input").value).toBe(
+      "Draft to keep",
+    );
+    expect(element(view, ".thread-view .attachment__name").textContent).toBe("brief.txt");
+  });
+
+  it("keeps a reply target chosen while an earlier Thread send is still in flight", async () => {
+    const alpha = groupMessage("a", "Alpha", "user", "u1");
+    const alphaReply: Message = {
+      ...groupMessage("a2", "Alpha reply", "bot", "b1"),
+      thread_id: "a",
+    };
+    const view = await openGroup([alpha, alphaReply]);
+    openThreadFromStream(view, "a");
+    await waitFor(() =>
+      expect(view.baseElement.querySelector('.thread-view [data-message="a2"]')).toBeTruthy(),
+    );
+    flush(() => fireEvent.click(element(view, '.thread-view [data-message="a2"] .chat__reply')));
+    flush(() =>
+      fireEvent.input(element<HTMLTextAreaElement>(view, ".thread-view .composer__input"), {
+        target: { value: "In flight" },
+      }),
+    );
+    space.holdSends();
+    fireEvent.submit(element<HTMLFormElement>(view, ".thread-view .composer"));
+    await waitFor(() => expect(space.asked).toContain("message_send"));
+    flush(() => fireEvent.click(element(view, '.thread-view [data-message="a"] .chat__reply')));
+    space.releaseSends();
+    await waitFor(() => expect(space.sent).toHaveLength(1));
+    await waitFor(() => expect(space.sendsDone).toBe(1));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(element(view, ".thread-view .composer__reply").textContent).toContain("Ada");
+  });
+
+  it("lets a reopened Thread hear an earlier send's settled context", async () => {
+    const alpha = groupMessage("a", "Alpha", "user", "u1");
+    const alphaReply: Message = {
+      ...groupMessage("a2", "Alpha reply", "bot", "b1"),
+      thread_id: "a",
+    };
+    const view = await openGroup([alpha, alphaReply]);
+    openThreadFromStream(view, "a");
+    await waitFor(() =>
+      expect(view.baseElement.querySelector('.thread-view [data-message="a2"]')).toBeTruthy(),
+    );
+    flush(() => fireEvent.click(element(view, '.thread-view [data-message="a2"] .chat__reply')));
+    flush(() =>
+      fireEvent.input(element<HTMLTextAreaElement>(view, ".thread-view .composer__input"), {
+        target: { value: "In flight" },
+      }),
+    );
+    space.holdSends();
+    fireEvent.submit(element<HTMLFormElement>(view, ".thread-view .composer"));
+    await waitFor(() => expect(space.asked).toContain("message_send"));
+    flush(() => fireEvent.click(element(view, ".thread-view__close")));
+    await waitFor(() => expect(view.baseElement.querySelector(".thread-view")).toBeNull());
+    openThreadFromStream(view, "a");
+    await waitFor(() =>
+      expect(view.baseElement.querySelector('.thread-view [data-message="a2"]')).toBeTruthy(),
+    );
+    expect(view.baseElement.querySelector(".thread-view .composer__reply")).toBeTruthy();
+    space.releaseSends();
+    await waitFor(() => expect(space.sent).toHaveLength(1));
+    await waitFor(() => expect(space.sendsDone).toBe(1));
+    await waitFor(() =>
+      expect(view.baseElement.querySelector(".thread-view .composer__reply")).toBeNull(),
+    );
+  });
+
+  it("keeps a replacement Thread's new reply target when an older send settles", async () => {
+    const alpha = groupMessage("a", "Alpha", "user", "u1");
+    const alphaReply: Message = {
+      ...groupMessage("a2", "Alpha reply", "bot", "b1"),
+      thread_id: "a",
+    };
+    const view = await openGroup([alpha, alphaReply]);
+    openThreadFromStream(view, "a");
+    await waitFor(() =>
+      expect(view.baseElement.querySelector('.thread-view [data-message="a2"]')).toBeTruthy(),
+    );
+    flush(() => fireEvent.click(element(view, '.thread-view [data-message="a2"] .chat__reply')));
+    flush(() =>
+      fireEvent.input(element<HTMLTextAreaElement>(view, ".thread-view .composer__input"), {
+        target: { value: "In flight" },
+      }),
+    );
+    space.holdSends();
+    fireEvent.submit(element<HTMLFormElement>(view, ".thread-view .composer"));
+    await waitFor(() => expect(space.asked).toContain("message_send"));
+    flush(() => fireEvent.click(element(view, ".thread-view__close")));
+    await waitFor(() => expect(view.baseElement.querySelector(".thread-view")).toBeNull());
+    openThreadFromStream(view, "a");
+    await waitFor(() =>
+      expect(view.baseElement.querySelector('.thread-view [data-message="a"]')).toBeTruthy(),
+    );
+    flush(() => fireEvent.click(element(view, '.thread-view [data-message="a"] .chat__reply')));
+    space.releaseSends();
+    await waitFor(() => expect(space.sent).toHaveLength(1));
+    await waitFor(() => expect(space.sendsDone).toBe(1));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(element(view, ".thread-view .composer__reply").textContent).toContain("Ada");
+  });
+
+  it("keeps a mention on a new draft typed while an earlier Group send is in flight", async () => {
+    const view = await openGroup();
+    const input = element<HTMLTextAreaElement>(view, ".composer__input");
+    flush(() => fireEvent.input(input, { target: { value: "@S" } }));
+    const scout = [...view.baseElement.querySelectorAll<HTMLButtonElement>(".mention__row")].find(
+      (row) => row.textContent?.includes("Scout"),
+    );
+    if (!scout) throw new Error("no Scout mention");
+    flush(() => fireEvent.click(scout));
+    flush(() => fireEvent.input(input, { target: { value: "@Scout first" } }));
+    space.holdSends();
+    fireEvent.submit(element<HTMLFormElement>(view, ".composer"));
+    await waitFor(() => expect(space.asked).toContain("message_send"));
+    flush(() => fireEvent.input(input, { target: { value: "@Scout second" } }));
+    space.releaseSends();
+    await waitFor(() => expect(space.sent).toHaveLength(1));
+    await waitFor(() => expect(space.sendsDone).toBe(1));
+    await drain();
+    expect(element<HTMLTextAreaElement>(view, ".composer__input").value).toBe("@Scout second");
+
+    fireEvent.submit(element<HTMLFormElement>(view, ".composer"));
+    await waitFor(() => expect(space.sent).toHaveLength(2));
+    expect(space.sent[1]).toEqual({
+      chat: "g1",
+      text: "@Scout second",
+      mentions: ["b1"],
+    });
+  });
+
+  it("keeps all-Bots routing on a new draft typed while an earlier Group send is in flight", async () => {
+    const view = await openGroup();
+    const input = element<HTMLTextAreaElement>(view, ".composer__input");
+    flush(() => fireEvent.input(input, { target: { value: "@" } }));
+    flush(() => fireEvent.click(button(view, "All Bots")));
+    flush(() => fireEvent.input(input, { target: { value: "@all first" } }));
+    space.holdSends();
+    fireEvent.submit(element<HTMLFormElement>(view, ".composer"));
+    await waitFor(() => expect(space.asked).toContain("message_send"));
+    flush(() => fireEvent.input(input, { target: { value: "@all second" } }));
+    space.releaseSends();
+    await waitFor(() => expect(space.sent).toHaveLength(1));
+    await waitFor(() => expect(space.sendsDone).toBe(1));
+    await drain();
+    expect(element<HTMLTextAreaElement>(view, ".composer__input").value).toBe("@all second");
+
+    fireEvent.submit(element<HTMLFormElement>(view, ".composer"));
+    await waitFor(() => expect(space.sent).toHaveLength(2));
+    expect(space.sent[1]).toEqual({
+      chat: "g1",
+      text: "@all second",
+      all_bots: true,
+    });
+  });
+
+  it("restores a failed Thread File when a newer reply target is chosen during upload", async () => {
+    let rejectUpload: ((reason?: unknown) => void) | undefined;
+    const upload = vi.spyOn(api, "uploadFile").mockImplementation(
+      () =>
+        new Promise((_, reject) => {
+          rejectUpload = reject;
+        }),
+    );
+    const alpha = groupMessage("a", "Alpha", "user", "u1");
+    const first: Message = {
+      ...groupMessage("a2", "First reply", "bot", "b1"),
+      thread_id: "a",
+    };
+    const second: Message = {
+      ...groupMessage("a3", "Second reply", "user", "u3"),
+      thread_id: "a",
+    };
+    space.groupThreads = [
+      {
+        thread: {
+          id: "a",
+          chat: "g1",
+          author: alpha.author,
+          preview: alpha.text,
+          created: alpha.at,
+          created_seq: alpha.seq,
+          reply_count: 2,
+          participants: [alpha.author, first.author, second.author],
+          last_activity: second.at,
+          last_activity_seq: second.seq,
+        },
+        status: "idle",
+      },
+    ];
+    const view = await openGroup([alpha, first, second]);
+    openThreadFromStream(view, "a");
+    await waitFor(() =>
+      expect(view.baseElement.querySelector('.thread-view [data-message="a3"]')).toBeTruthy(),
+    );
+    flush(() => fireEvent.click(element(view, '.thread-view [data-message="a2"] .chat__reply')));
+    expect(element(view, ".thread-view .composer__reply").textContent).toContain("Scout");
+    flush(() =>
+      fireEvent.input(element<HTMLTextAreaElement>(view, ".thread-view .composer__input"), {
+        target: { value: "Failed draft" },
+      }),
+    );
+    fireEvent.change(element<HTMLInputElement>(view, '.thread-view input[type="file"]'), {
+      target: { files: [new File(["brief"], "brief.txt", { type: "text/plain" })] },
+    });
+    await waitFor(() =>
+      expect(element(view, ".thread-view .attachment__name").textContent).toBe("brief.txt"),
+    );
+    fireEvent.submit(element<HTMLFormElement>(view, ".thread-view .composer"));
+    await waitFor(() => expect(upload).toHaveBeenCalled());
+    flush(() => fireEvent.click(element(view, '.thread-view [data-message="a3"] .chat__reply')));
+    expect(element(view, ".thread-view .composer__reply").textContent).toContain("Linus");
+    rejectUpload?.(new Error("upload refused"));
+    await waitFor(() => expect(view.baseElement.querySelector(".banner--error")).toBeTruthy());
+    await waitFor(() =>
+      expect(element<HTMLTextAreaElement>(view, ".thread-view .composer__input").value).toBe(
+        "Failed draft",
+      ),
+    );
+    await waitFor(() =>
+      expect(element(view, ".thread-view .attachment__name").textContent).toBe("brief.txt"),
+    );
+    expect(element(view, ".thread-view .composer__reply").textContent).toContain("Linus");
+  });
+
+  it("keeps a replacement Thread's newer reply while restoring an older failed File", async () => {
+    let rejectUpload: ((reason?: unknown) => void) | undefined;
+    const upload = vi.spyOn(api, "uploadFile").mockImplementation(
+      () =>
+        new Promise((_, reject) => {
+          rejectUpload = reject;
+        }),
+    );
+    const alpha = groupMessage("a", "Alpha", "user", "u1");
+    const first: Message = {
+      ...groupMessage("a2", "First reply", "bot", "b1"),
+      thread_id: "a",
+    };
+    const second: Message = {
+      ...groupMessage("a3", "Second reply", "user", "u3"),
+      thread_id: "a",
+    };
+    space.groupThreads = [
+      {
+        thread: {
+          id: "a",
+          chat: "g1",
+          author: alpha.author,
+          preview: alpha.text,
+          created: alpha.at,
+          created_seq: alpha.seq,
+          reply_count: 2,
+          participants: [alpha.author, first.author, second.author],
+          last_activity: second.at,
+          last_activity_seq: second.seq,
+        },
+        status: "idle",
+      },
+    ];
+    const view = await openGroup([alpha, first, second]);
+    openThreadFromStream(view, "a");
+    await waitFor(() =>
+      expect(view.baseElement.querySelector('.thread-view [data-message="a3"]')).toBeTruthy(),
+    );
+    flush(() => fireEvent.click(element(view, '.thread-view [data-message="a2"] .chat__reply')));
+    flush(() =>
+      fireEvent.input(element<HTMLTextAreaElement>(view, ".thread-view .composer__input"), {
+        target: { value: "Failed draft" },
+      }),
+    );
+    fireEvent.change(element<HTMLInputElement>(view, '.thread-view input[type="file"]'), {
+      target: { files: [new File(["brief"], "brief.txt", { type: "text/plain" })] },
+    });
+    await waitFor(() =>
+      expect(element(view, ".thread-view .attachment__name").textContent).toBe("brief.txt"),
+    );
+    fireEvent.submit(element<HTMLFormElement>(view, ".thread-view .composer"));
+    await waitFor(() => expect(upload).toHaveBeenCalled());
+    flush(() => fireEvent.click(element(view, ".thread-view__close")));
+    await waitFor(() => expect(view.baseElement.querySelector(".thread-view")).toBeNull());
+
+    openThreadFromStream(view, "a");
+    await waitFor(() =>
+      expect(view.baseElement.querySelector('.thread-view [data-message="a3"]')).toBeTruthy(),
+    );
+    expect(element(view, ".thread-view .composer__reply").textContent).toContain("Scout");
+    flush(() => fireEvent.click(element(view, '.thread-view [data-message="a3"] .chat__reply')));
+    expect(element(view, ".thread-view .composer__reply").textContent).toContain("Linus");
+    rejectUpload?.(new Error("upload refused"));
+    await waitFor(() => expect(view.baseElement.querySelector(".banner--error")).toBeTruthy());
+    await waitFor(() =>
+      expect(element<HTMLTextAreaElement>(view, ".thread-view .composer__input").value).toBe(
+        "Failed draft",
+      ),
+    );
+    await waitFor(() =>
+      expect(element(view, ".thread-view .attachment__name").textContent).toBe("brief.txt"),
+    );
+    expect(element(view, ".thread-view .composer__reply").textContent).toContain("Linus");
   });
 
   it("renders Thread Messages with the Chat's Files, Pages, Apps, Cards, and identity", async () => {
@@ -1243,7 +1758,7 @@ describe("App Groups", () => {
       questionReply,
       handoffReply,
     ]);
-    flush(() => fireEvent.click(element(view, ".group-thread-root")));
+    openThreadFromStream(view);
     await waitFor(() =>
       expect(view.baseElement.querySelector(".thread-view .app-card")).toBeTruthy(),
     );
@@ -1326,7 +1841,7 @@ describe("App Groups", () => {
     const view = await openGroup([root]);
     mobile();
     await waitFor(() => expect(view.baseElement.querySelector(".app--detail")).toBeTruthy());
-    flush(() => fireEvent.click(element(view, ".group-thread-root")));
+    openThreadFromStream(view);
     await waitFor(() => expect(view.baseElement.querySelector(".thread-view")).toBeTruthy());
     await waitFor(() =>
       expect(view.baseElement.querySelector(".thread-view button.page-card")).toBeTruthy(),
@@ -1391,7 +1906,7 @@ describe("App Groups", () => {
     mobile();
     await waitFor(() => expect(view.baseElement.querySelector(".app--detail")).toBeTruthy());
     space.refuse.conversation_read = new Error("Thread read refused");
-    flush(() => fireEvent.click(element(view, ".group-thread-root")));
+    openThreadFromStream(view);
     await waitFor(() =>
       expect(view.baseElement.querySelector(".thread-view [role=alert]")).toBeTruthy(),
     );
@@ -1468,11 +1983,10 @@ describe("App Groups", () => {
         status: "idle",
       },
     ];
-    localStorage.setItem("neha.group_view.g1", "threads");
     history.replaceState(null, "", "/?chat=g1&thread=t1&message=r1");
     const view = renderApp();
-    await waitFor(() => expect(view.baseElement.querySelector(".group-threads")).toBeTruthy());
     await waitFor(() => expect(view.baseElement.querySelector(".thread-view")).toBeTruthy());
+    expect(view.baseElement.querySelector(".group-threads")).toBeNull();
     await waitFor(() =>
       expect(view.baseElement.querySelector('.thread-view [data-message="r1"]')).toBeTruthy(),
     );
@@ -1482,7 +1996,7 @@ describe("App Groups", () => {
     ).toContain("Linked reply");
   });
 
-  it("resolves a message-only Group link to its Thread when Threads is remembered", async () => {
+  it("resolves a message-only Group link to its Thread without opening the directory", async () => {
     const root = groupMessage("t1", "Message-only Thread", "user", "u1");
     const reply = { ...groupMessage("r1", "Message-only reply", "bot", "b1"), thread_id: "t1" };
     space.groups = [groupFixture()];
@@ -1510,11 +2024,10 @@ describe("App Groups", () => {
         status: "idle",
       },
     ];
-    localStorage.setItem("neha.group_view.g1", "threads");
     history.replaceState(null, "", "/?chat=g1&message=r1");
     const view = renderApp();
-    await waitFor(() => expect(view.baseElement.querySelector(".group-threads")).toBeTruthy());
     await waitFor(() => expect(view.baseElement.querySelector(".thread-view")).toBeTruthy());
+    expect(view.baseElement.querySelector(".group-threads")).toBeNull();
     await waitFor(() =>
       expect(view.baseElement.querySelector('.thread-view [data-message="r1"]')).toBeTruthy(),
     );
@@ -1583,7 +2096,7 @@ describe("App Groups", () => {
       });
     };
     const view = await openGroup([root]);
-    flush(() => fireEvent.click(element(view, ".group-thread-root")));
+    openThreadFromStream(view);
     await waitFor(() => expect(reading).toBe(true));
     space.groupMessages.push({
       ...groupMessage("r-live", "Live Bot reply", "bot", "b1"),
@@ -1669,7 +2182,7 @@ describe("App Groups", () => {
       },
     ];
     const view = await openGroup([root, questionMessage]);
-    flush(() => fireEvent.click(element(view, ".group-thread-root")));
+    openThreadFromStream(view);
     await waitFor(() => expect(view.baseElement.querySelector(".thread-view")).toBeTruthy());
     await waitFor(() =>
       expect(view.baseElement.querySelector(".thread-view .question form")).toBeTruthy(),
@@ -1692,6 +2205,12 @@ describe("App Groups", () => {
     );
     if (!skip) throw new Error("no Skip control for a Post member");
     flush(() => fireEvent.click(skip));
+    expect(space.questionDecisions).toHaveLength(0);
+    const confirm = [
+      ...thread.querySelectorAll<HTMLButtonElement>(".question-dock__confirm button"),
+    ].find((known) => known.textContent === "Skip question");
+    if (!confirm) throw new Error("no confirmation for skipping the Question");
+    flush(() => fireEvent.click(confirm));
     await waitFor(() => expect(space.questionDecisions).toHaveLength(1));
     expect(space.questionDecisions[0]).toEqual({
       question: "q-other",
@@ -1732,7 +2251,7 @@ describe("App Groups", () => {
       },
     ];
     const view = await openGroup([alpha, beta]);
-    flush(() => fireEvent.click(element(view, 'button[aria-label="Open Thread: Alpha"]')));
+    openThreadFromStream(view, "a");
     await waitFor(() => expect(view.baseElement.querySelector(".thread-view")).toBeTruthy());
     await waitFor(() =>
       expect(view.baseElement.querySelector(".thread-view .approval--group")).toBeTruthy(),
@@ -1742,7 +2261,7 @@ describe("App Groups", () => {
     );
     expect(button(view, "Allow once")).toBeTruthy();
 
-    flush(() => fireEvent.click(element(view, 'button[aria-label="Open Thread: Beta"]')));
+    openThreadFromStream(view, "b");
     await waitFor(() => expect(element(view, ".thread-view").textContent).toContain("Beta"));
     expect(view.baseElement.querySelector(".thread-view .approval--group")).toBeNull();
   });
@@ -1788,7 +2307,7 @@ describe("App Groups", () => {
       },
     ];
     const view = await openGroup([root]);
-    flush(() => fireEvent.click(element(view, ".group-thread-root")));
+    openThreadFromStream(view);
     await waitFor(() => expect(view.baseElement.querySelector(".thread-view")).toBeTruthy());
     await waitFor(() =>
       expect(view.baseElement.querySelector(".thread-view .approval")).toBeTruthy(),
@@ -1824,7 +2343,7 @@ describe("App Groups", () => {
       },
     ];
     const view = await openGroup([root]);
-    flush(() => fireEvent.click(element(view, ".group-thread-root")));
+    openThreadFromStream(view);
     await waitFor(() => expect(view.baseElement.querySelector(".thread-view")).toBeTruthy());
     expect(view.baseElement.querySelector(".thread-view .approval--group")).toBeNull();
 
@@ -1882,7 +2401,7 @@ describe("App Groups", () => {
       },
     ];
     const view = await openGroup([root]);
-    flush(() => fireEvent.click(element(view, ".group-thread-root")));
+    openThreadFromStream(view);
     await waitFor(() => expect(view.baseElement.querySelector(".thread-view")).toBeTruthy());
     const thread = element(view, ".thread-view");
     expect(thread.querySelector(".thread-view__head .chat__background")).toBeNull();
@@ -1964,7 +2483,7 @@ describe("App Groups", () => {
       },
     ];
     const readView = await openGroup([root], readOnly);
-    flush(() => fireEvent.click(element(readView, ".group-thread-root")));
+    openThreadFromStream(readView);
     await waitFor(() => expect(readView.container.querySelector(".thread-view")).toBeTruthy());
     expect(
       readView.container.querySelector<HTMLTextAreaElement>(".thread-view .composer__input")
@@ -1974,16 +2493,252 @@ describe("App Groups", () => {
       readView.container.querySelector<HTMLButtonElement>(".thread-view .composer__attach")
         ?.disabled,
     ).toBe(true);
-    flush(() => fireEvent.click(element(readView, ".thread-view__back")));
+    flush(() => fireEvent.click(element(readView, ".thread-view__close")));
     await waitFor(() => expect(readView.container.querySelector(".thread-view")).toBeNull());
     await openThreadsView(readView);
+    expect(readView.baseElement.querySelector(".composer")).toBeNull();
+    flush(() => fireEvent.click(element<HTMLButtonElement>(readView, ".group-threads__back")));
+    await waitFor(() => expect(readView.baseElement.querySelector(".group-threads")).toBeNull());
     expect(element<HTMLTextAreaElement>(readView, ".composer__input").disabled).toBe(true);
     expect(element<HTMLButtonElement>(readView, ".composer__attach").disabled).toBe(true);
     expect(element<HTMLButtonElement>(readView, ".composer__mention").disabled).toBe(true);
 
+    readView.unmount();
     const writeView = await openGroup([], groupFixture());
     await openThreadsView(writeView);
+    expect(writeView.baseElement.querySelector(".composer")).toBeNull();
+    flush(() => fireEvent.click(element<HTMLButtonElement>(writeView, ".group-threads__back")));
+    await waitFor(() => expect(writeView.baseElement.querySelector(".group-threads")).toBeNull());
     expect(element<HTMLTextAreaElement>(writeView, ".composer__input").disabled).toBe(false);
+  });
+
+  it("keeps Group and Thread drafts separate and preserves the editor across the panel layout", async () => {
+    const root = groupMessage("t1", "Draft Thread", "user", "u1");
+    space.groupThreads = [
+      {
+        thread: {
+          id: "t1",
+          chat: "g1",
+          author: root.author,
+          preview: root.text,
+          created: root.at,
+          created_seq: root.seq,
+          reply_count: 1,
+          participants: [root.author],
+          last_activity: root.at,
+          last_activity_seq: root.seq,
+        },
+        status: "idle",
+      },
+    ];
+    const view = await openGroup([root]);
+    const groupInput = element<HTMLTextAreaElement>(view, ".chat__conversation .composer__input");
+    flush(() => fireEvent.input(groupInput, { target: { value: "Group half" } }));
+    openThreadFromStream(view);
+    await waitFor(() =>
+      expect(view.baseElement.querySelector(".thread-view .composer__input")).toBeTruthy(),
+    );
+    const threadInput = element<HTMLTextAreaElement>(view, ".thread-view .composer__input");
+    // Opening a Thread to read does not take the keyboard.
+    expect(document.activeElement).not.toBe(threadInput);
+    // Exactly one editable composer: the Group's own form is hidden and inert,
+    // replaced by the "write a Group message" control beside the Thread.
+    const groupComposer = element<HTMLElement>(view, ".chat__group-composer");
+    expect(groupComposer.classList.contains("chat__group-composer--hidden")).toBe(true);
+    expect(view.baseElement.querySelector("#group-composer-stub")).toBeTruthy();
+
+    flush(() => fireEvent.input(threadInput, { target: { value: "Thread reply" } }));
+    const layout = element<HTMLButtonElement>(view, ".thread-view__layout");
+    expect(layout.getAttribute("aria-label")).toBe("Expand Thread");
+    flush(() => fireEvent.click(layout));
+    await waitFor(() =>
+      expect(element(view, "section.chat").classList.contains("chat--thread-wide")).toBe(true),
+    );
+    expect(element(view, ".thread-view__layout").getAttribute("aria-label")).toBe(
+      "Show this Thread beside the Group chat",
+    );
+    expect(element(view, ".chat__conversation").getAttribute("aria-hidden")).toBe("true");
+    // The same editor node moves through the layout change with its draft.
+    expect(element(view, ".thread-view .composer__input")).toBe(threadInput);
+    expect(threadInput.value).toBe("Thread reply");
+    flush(() => fireEvent.click(element(view, ".chat__thread-peek")));
+    await waitFor(() =>
+      expect(element(view, "section.chat").classList.contains("chat--thread-wide")).toBe(false),
+    );
+
+    flush(() => fireEvent.click(element(view, "#group-composer-stub button")));
+    await waitFor(() => expect(view.baseElement.querySelector(".thread-view")).toBeNull());
+    expect(element<HTMLTextAreaElement>(view, ".composer__input").value).toBe("Group half");
+
+    openThreadFromStream(view);
+    await waitFor(() =>
+      expect(element<HTMLTextAreaElement>(view, ".thread-view .composer__input").value).toBe(
+        "Thread reply",
+      ),
+    );
+  });
+
+  it("keeps a Question draft across closing and reopening its Thread", async () => {
+    const root = groupMessage("t1", "Question Thread", "user", "u1");
+    const questionMessage: Message = {
+      ...groupMessage("r-question", "Pick a time", "bot", "b1"),
+      thread_id: "t1",
+      card: {
+        kind: "question",
+        question: "q-draft",
+        input: { text: "Pick a time", options: ["Morning", "Evening"] },
+      },
+    };
+    space.questions = [
+      {
+        question: "q-draft",
+        answer: null,
+        message: "r-question",
+        run: "r-question",
+        chat: "g1",
+        bot: "b1",
+        acting: "u1",
+        step: 1,
+        index: 0,
+        call: "ask-draft",
+        input: { text: "Pick a time", options: ["Morning", "Evening"] },
+        decision: null,
+        expired: false,
+        expires_at: null,
+        closed: false,
+        seq: "2",
+      },
+    ];
+    space.groupThreads = [
+      {
+        thread: {
+          id: "t1",
+          chat: "g1",
+          author: root.author,
+          preview: root.text,
+          created: root.at,
+          created_seq: root.seq,
+          reply_count: 1,
+          participants: [root.author, questionMessage.author],
+          last_activity: questionMessage.at,
+          last_activity_seq: questionMessage.seq,
+        },
+        status: "waiting",
+      },
+    ];
+    const view = await openGroup([root, questionMessage]);
+    openThreadFromStream(view);
+    await waitFor(() => expect(view.baseElement.querySelector(".question-dock")).toBeTruthy());
+    expect(
+      element(view, ".thread-view__composer").classList.contains("thread-view__composer--hidden"),
+    ).toBe(true);
+    const dock = element<HTMLElement>(view, ".question-dock");
+    const option = dock.querySelector<HTMLButtonElement>(".question__option");
+    if (!option) throw new Error("no Question option");
+    flush(() => fireEvent.click(option));
+    flush(() =>
+      fireEvent.input(element<HTMLTextAreaElement>(view, ".question-dock .question__text"), {
+        target: { value: "After lunch" },
+      }),
+    );
+    flush(() => fireEvent.click(element(view, ".thread-view__close")));
+    await waitFor(() => expect(view.baseElement.querySelector(".thread-view")).toBeNull());
+    openThreadFromStream(view);
+    await waitFor(() => expect(view.baseElement.querySelector(".question-dock")).toBeTruthy());
+    expect(element<HTMLTextAreaElement>(view, ".question-dock .question__text").value).toBe(
+      "After lunch",
+    );
+    expect(
+      view.baseElement
+        .querySelector(".question-dock .question__option")
+        ?.getAttribute("aria-pressed"),
+    ).toBe("true");
+  });
+
+  it("reconciles every missing overlay history step when the workspace becomes compact", async () => {
+    serveFiles();
+    const page = pageOf({ id: "pg-compact", chat: "g1", title: "Compact report" });
+    space.pages = [page];
+    space.pageContents[page.id] = "<!doctype html><html><body>Report</body></html>";
+    const root: Message = {
+      ...groupMessage("t1", "Compact Page Thread", "user", "u1"),
+      card: { kind: "page", input: { page: page.id, version: 1 } },
+    };
+    space.groupThreads = [
+      {
+        thread: {
+          id: "t1",
+          chat: "g1",
+          author: root.author,
+          preview: root.text,
+          created: root.at,
+          created_seq: root.seq,
+          reply_count: 0,
+          participants: [root.author],
+          last_activity: root.at,
+          last_activity_seq: root.seq,
+        },
+        status: "idle",
+      },
+    ];
+    type RectObserver = { target?: Element; callback: ResizeObserverCallback };
+    const observers: RectObserver[] = [];
+    class FakeResizeObserver {
+      private readonly entry: RectObserver;
+      constructor(callback: ResizeObserverCallback) {
+        this.entry = { callback };
+        observers.push(this.entry);
+      }
+      observe(target: Element) {
+        this.entry.target = target;
+      }
+      disconnect() {}
+      unobserve() {}
+    }
+    const resize = (observer: RectObserver, width: number) =>
+      observer.callback([{ contentRect: { width } } as ResizeObserverEntry], {} as ResizeObserver);
+    vi.stubGlobal("ResizeObserver", FakeResizeObserver);
+    try {
+      const view = await openGroup([root]);
+      const chatObserver = observers.find((observer) =>
+        observer.target?.querySelector(".chat__name--group"),
+      );
+      if (!chatObserver) throw new Error("no Chat resize observer");
+      flush(() => resize(chatObserver, 1000));
+      mobile();
+      openThreadFromStream(view);
+      await waitFor(() =>
+        expect(view.baseElement.querySelector(".thread-view button.page-card")).toBeTruthy(),
+      );
+      expect(history.state?.nehaOverlay).toMatchObject({ kind: "thread", thread: "t1" });
+
+      // Widen the workspace, then open a reader over the Thread while the
+      // Thread's phone history step already exists. Opening a reader on a
+      // wide workspace adds no step of its own.
+      desktop();
+      flush(() => resize(chatObserver, 1000));
+      flush(() => fireEvent.click(element(view, ".thread-view button.page-card")));
+      await waitFor(() => expect(view.baseElement.querySelector(".page-viewer")).toBeTruthy());
+      expect(history.state?.nehaOverlay).toMatchObject({ kind: "thread", thread: "t1" });
+
+      // Narrowing the workspace again gives the reader the missing step.
+      flush(() => resize(chatObserver, 500));
+      await waitFor(() =>
+        expect(history.state?.nehaOverlay).toMatchObject({
+          kind: "page",
+          page: page.id,
+          thread: "t1",
+        }),
+      );
+      history.back();
+      await waitFor(() => expect(view.baseElement.querySelector(".page-viewer")).toBeNull());
+      expect(view.baseElement.querySelector(".thread-view")).toBeTruthy();
+      history.back();
+      await waitFor(() => expect(view.baseElement.querySelector(".thread-view")).toBeNull());
+      expect(element(view, ".chat__name--group").textContent).toContain("Launch");
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("closes the Group members sheet before the Chat on a phone Back", async () => {

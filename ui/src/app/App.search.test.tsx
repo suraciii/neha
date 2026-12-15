@@ -377,9 +377,9 @@ describe("the search surface", () => {
     await waitFor(() => expect(view.baseElement.querySelector(".group-canvas")).toBeTruthy());
     expect(element(view, ".chat__name--group").textContent).toContain("Launch");
     expect(view.baseElement.querySelector(".search")).toBeNull();
-    // The result chooses the Group's Canvas view; the Chat reads the stored
-    // view as it mounts the Group.
-    expect(localStorage.getItem("neha.group_view.g-canvas")).toBe("canvas");
+    // The result carries an explicit in-memory Canvas request; the Group does
+    // not remember the chosen view for the next visit.
+    expect(localStorage.getItem("neha.group_view.g-canvas")).toBeNull();
     // The list entry carries no body: the panel reads it with group_show.
     await waitFor(() =>
       expect(view.baseElement.querySelector(".group-canvas__read")?.textContent).toContain(

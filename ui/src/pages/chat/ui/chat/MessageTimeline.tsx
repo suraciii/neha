@@ -83,6 +83,7 @@ type MessageTimelineProps = Pick<
   | "credentialSeqs"
   | "vaultEntries"
   | "questions"
+  | "answerableQuestions"
   | "messages"
   | "decidingQuestion"
   | "answering"
@@ -132,6 +133,7 @@ type MessageTimelineProps = Pick<
   onOpenPage: (page: string) => void;
   onSuggest?: (text: string) => void;
   onReply: (message: Message) => void;
+  hideReply?: boolean;
   onOpenThread?: (thread: string) => void;
   threadSummaries?: ThreadSummary[];
   tasks?: TaskView[];
@@ -139,6 +141,8 @@ type MessageTimelineProps = Pick<
   onPromoteTask?: (root: Message) => void;
   onEditTask?: (task: TaskView) => void;
   onTaskChanged?: () => void;
+  threadDrafts?: Record<string, string>;
+  activeThread?: string | null;
 };
 
 // A pointer gets one-click actions on hover. A finger gets a single menu
@@ -907,6 +911,8 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                 parts.push("chat-row--card");
               if (props.group && startsRun()) parts.push("chat-row--author-change");
               if (props.group && summaries().has(message.id)) parts.push("chat-row--root");
+              if (props.group && props.activeThread === message.id)
+                parts.push("chat-row--thread-active");
               if (hidden()) parts.push("chat-row--closing");
               return parts.join(" ");
             };
@@ -953,14 +959,17 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                           The line wraps instead of letting the bar cover the
                           author name on a narrow turn. */}
                         <div class="chat__turn-actions">
-                          <button
-                            class="chat__turn-action chat__reply"
-                            type="button"
-                            aria-label={t("group.reply.to", { name: author() })}
-                            onClick={() => props.onReply(message)}
-                          >
-                            {t("group.reply")}
-                          </button>
+                          <Show when={!props.hideReply}>
+                            <button
+                              class="chat__turn-action chat__reply"
+                              type="button"
+                              aria-label={t("group.reply.to", { name: author() })}
+                              title={t("group.reply.to", { name: author() })}
+                              onClick={() => props.onReply(message)}
+                            >
+                              <Icon name="message" size="sm" />
+                            </button>
+                          </Show>
                           <Show
                             when={
                               isRoot() &&
@@ -1131,7 +1140,10 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                                     viewer={props.account.id}
                                     canAnswer={
                                       props.group
-                                        ? canPostGroup(props.group, props.account)
+                                        ? canPostGroup(props.group, props.account) &&
+                                          (props.answerableQuestions === undefined ||
+                                            props.answerableQuestions[question().question] !==
+                                              undefined)
                                         : question().acting === props.account.id
                                     }
                                     actingName={identity.userNameOf(question().acting)}
@@ -1170,35 +1182,44 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                     </Show>
                     <Show when={props.group ? summaries().get(message.id) : null}>
                       {(summary) => (
-                        <button
-                          class="group-thread-root"
-                          type="button"
-                          aria-label={t("group.threads.openRow", {
-                            preview: plainPreview(summary().thread.preview),
-                          })}
-                          onClick={() => props.onOpenThread?.(message.id)}
+                        <Show
+                          when={
+                            summary().thread.reply_count > 0 ||
+                            (props.threadDrafts?.[message.id] ?? "").trim() !== ""
+                          }
                         >
-                          <Show when={summary().thread.latest}>
-                            {(latest) => (
-                              <span class="group-thread-root__latest">
-                                <span class="group-thread-root__author">
-                                  {latest().author.kind === "bot"
-                                    ? identity.botNameOf(latest().author.id)
-                                    : identity.userNameOf(latest().author.id)}
+                          <button
+                            class="group-thread-root"
+                            type="button"
+                            aria-label={t("group.threads.openRow", {
+                              preview: plainPreview(summary().thread.preview),
+                            })}
+                            onClick={() => props.onOpenThread?.(message.id)}
+                          >
+                            <Show when={summary().thread.latest}>
+                              {(latest) => (
+                                <span class="group-thread-root__latest">
+                                  <span class="group-thread-root__author">
+                                    {latest().author.kind === "bot"
+                                      ? identity.botNameOf(latest().author.id)
+                                      : identity.userNameOf(latest().author.id)}
+                                  </span>
+                                  <span>{plainPreview(latest().preview)}</span>
                                 </span>
-                                <span>{plainPreview(latest().preview)}</span>
-                              </span>
-                            )}
-                          </Show>
-                          <span class="group-thread-root__count">
-                            {t(
-                              summary().thread.reply_count === 1
-                                ? "group.threads.reply.one"
-                                : "group.threads.reply.other",
-                              { count: summary().thread.reply_count },
-                            )}
-                          </span>
-                        </button>
+                              )}
+                            </Show>
+                            <span class="group-thread-root__count">
+                              {summary().thread.reply_count > 0
+                                ? t(
+                                    summary().thread.reply_count === 1
+                                      ? "group.threads.reply.one"
+                                      : "group.threads.reply.other",
+                                    { count: summary().thread.reply_count },
+                                  )
+                                : t("group.threads.draft")}
+                            </span>
+                          </button>
+                        </Show>
                       )}
                     </Show>
                   </article>

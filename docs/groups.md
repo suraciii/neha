@@ -57,7 +57,11 @@ Deleting a Bot removes it from the Group, but its Messages stay. The stream show
 
 A removed member loses access to the record at once. Adding that member again restores the same complete history and sends no Notifications for old Messages.
 
-The Group header switches between **Stream** and **Threads**. The browser remembers the choice for each Group. You can [promote a Root Message to a Board Task](boards.md#create-or-promote-a-task) without changing the Group.
+Every Group opens on its Messages. Open **Threads** from the Group's more menu or its members sheet to browse them; the directory can show all Threads, the ones you took part in, those waiting for an answer, or those with an unsent draft. Each Message links to its Thread, and a reply can quote a particular Message in it.
+
+On a wide workspace, opening a Thread keeps it beside the Group, and the control beside the Thread title expands it while leaving a narrow edge of the Group to return through. When the window or the workspace left for the Chat is too narrow for two panes, the Thread opens in place and Back returns to where you came from. The Group's own composer stays available while a Thread is open; while a Question waits for your answer, that Question takes the Thread's composer spot until it is answered or skipped. Closing or switching a Thread keeps its unsent draft, chosen file, mentions, and quoted Message for this visit.
+
+You can [promote a Root Message to a Board Task](boards.md#create-or-promote-a-task) without changing the Group.
 
 A Bot in the Group works in one Thread by default. It can look up the Group's other Threads and search the Group's history on its own, so ask it to check a related Thread and it fetches that Thread itself.
 
