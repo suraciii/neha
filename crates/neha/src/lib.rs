@@ -9,6 +9,7 @@
 
 pub mod compute_pool;
 pub mod computer;
+pub mod config;
 pub mod deployment;
 pub mod diagnostics;
 pub mod error;
