@@ -523,7 +523,11 @@ impl EventKind {
             }
             Self::BotDeleted => EventData::BotDeleted(decode(data)?),
             Self::ComputerCreated => EventData::ComputerCreated(decode(data)?),
-            Self::ComputerUpdated => EventData::ComputerUpdated(decode(data)?),
+            Self::ComputerUpdated => {
+                let data: ComputerUpdated = decode(data)?;
+                data.validate()?;
+                EventData::ComputerUpdated(data)
+            }
             Self::ComputerRenamed => EventData::ComputerRenamed(decode(data)?),
             Self::ComputerDeleted => EventData::ComputerDeleted(decode(data)?),
             Self::ComputerGrantAdded => EventData::ComputerGrantAdded(decode(data)?),
@@ -1539,6 +1543,10 @@ pub struct BotCreated {
     /// A one-line description of what it does; absent means none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// The folder it works in on its Local Computer; absent uses its own
+    /// folder on that machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub working_dir: Option<String>,
 }
 
 /// The data of `neha.bot.moved`.
@@ -1654,13 +1662,25 @@ pub struct BotUpdated {
     #[serde(default, skip_serializing, rename = "cli_bridges")]
     #[ts(skip)]
     legacy_cli_bridges: RetiredField,
+    /// Its new working folder; absent leaves it unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub working_dir: Option<String>,
+    /// Whether it goes back to its own folder on its Local Computer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub clear_working_dir: bool,
 }
 
 impl BotCreated {
     /// Checks the instructions and description a creation carries.
     pub fn validate(&self) -> Result<(), EventDataError> {
         validate_instructions(self.instructions.as_deref(), false)?;
-        validate_description(self.description.as_deref(), false)
+        validate_description(self.description.as_deref(), false)?;
+        validate_working_dir(
+            self.working_dir.as_deref(),
+            false,
+            "a Bot update sets or clears its working directory, not both",
+            "a Bot's working directory cannot be empty; clear it instead",
+        )
     }
 }
 
@@ -1668,8 +1688,34 @@ impl BotUpdated {
     /// Checks the instructions and description an update sets or clears.
     pub fn validate(&self) -> Result<(), EventDataError> {
         validate_instructions(self.instructions.as_deref(), self.clear_instructions)?;
-        validate_description(self.description.as_deref(), self.clear_description)
+        validate_description(self.description.as_deref(), self.clear_description)?;
+        validate_working_dir(
+            self.working_dir.as_deref(),
+            self.clear_working_dir,
+            "a Bot update sets or clears its working directory, not both",
+            "a Bot's working directory cannot be empty; clear it instead",
+        )
     }
+}
+
+/// Checks one optional folder field and its clear flag.
+///
+/// The folder's path style belongs to its target Computer, so the Space checks
+/// that when the command runs; the record only refuses a blank folder and a
+/// value beside its clear flag.
+fn validate_working_dir(
+    working_dir: Option<&str>,
+    clear: bool,
+    conflict: &str,
+    blank: &str,
+) -> Result<(), EventDataError> {
+    if clear && working_dir.is_some() {
+        return Err(EventDataError::Data(conflict.to_owned()));
+    }
+    if working_dir.is_some_and(|path| path.trim().is_empty()) {
+        return Err(EventDataError::Data(blank.to_owned()));
+    }
+    Ok(())
 }
 
 /// Checks one optional instructions field.
@@ -1999,6 +2045,25 @@ pub struct ComputerUpdated {
     /// leaves it unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<String>,
+    /// A Local Computer's default working folder after the change; absent
+    /// leaves it unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_working_dir: Option<String>,
+    /// Whether the Local Computer goes back to having no default working folder.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub clear_default_working_dir: bool,
+}
+
+impl ComputerUpdated {
+    /// Checks the default working folder an update sets or clears.
+    pub fn validate(&self) -> Result<(), EventDataError> {
+        validate_working_dir(
+            self.default_working_dir.as_deref(),
+            self.clear_default_working_dir,
+            "a Computer update sets or clears its default working directory, not both",
+            "a Computer's default working directory cannot be empty; clear it instead",
+        )
+    }
 }
 
 /// The data of `neha.computer.renamed`.

@@ -101,7 +101,7 @@ Each User you allow gets a Chat of their own with the Bot. That Chat is private 
 
 The owner stops sharing at any time. `neha bot unshare "$BOT_ID"` makes the Bot yours alone again, and `--user` takes one User out of the list. The Bot leaves that User's roster at once and they can no longer read the Chat; the record keeps it, and sharing with them again brings the same Chat back.
 
-A Bot on a Local Computer is no exception: when you share one, the settings page says that an allowed User can make the Bot act on your machine and approves those actions themselves.
+A Bot on a Local Computer is no exception: when you share one, the settings page says that an allowed User can make the Bot act on your machine and approves those actions themselves. It also notes that other Users' requests do not run on your machine automatically and recommends a Hosted Computer for collaboration.
 
 ## Let your Primary Bot manage your Space
 

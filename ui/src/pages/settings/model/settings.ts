@@ -1275,6 +1275,23 @@ export function createSettings(deps: SettingsDeps) {
     );
   }
 
+  // A Local Computer's default working folder applies to its Bots that have
+  // none of their own. An empty folder clears it, so each Bot uses its own.
+  async function setComputerDefaultWorkingDir(
+    computer: Computer,
+    folder: string | null,
+  ): Promise<boolean> {
+    const trimmed = folder?.trim() ?? "";
+    return await writeComputerChange(() =>
+      commands.command(
+        "computer_update",
+        trimmed === ""
+          ? { computer: computer.id, clear_default_working_dir: true }
+          : { computer: computer.id, default_working_dir: trimmed },
+      ),
+    );
+  }
+
   async function createComputer(input: {
     name: string;
     sharing: Computer["sharing"];
@@ -1588,6 +1605,7 @@ export function createSettings(deps: SettingsDeps) {
     shareComputer,
     resetComputer,
     setComputerExecutionPolicy,
+    setComputerDefaultWorkingDir,
     addComputer,
     revokeComputer,
     grantBot,

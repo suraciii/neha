@@ -1785,6 +1785,7 @@ mod tests {
                 false,
                 None,
                 Some(LocalExecutionPolicy::Allow),
+                None,
             )
             .expect("a Local Computer view");
             state.computers.insert(computer, view);
@@ -1802,6 +1803,7 @@ mod tests {
             None,
         );
         let action = |action: WireAction, full_access: bool| HostFrame::Action {
+            working_dir_fallback: false,
             id: 1,
             bot: bot.to_string(),
             action,
@@ -1966,6 +1968,7 @@ mod version_tests {
 
     fn action(secret_files: Vec<(String, String)>) -> HostFrame {
         HostFrame::Action {
+            working_dir_fallback: false,
             id: 4,
             bot: "bot-1".to_owned(),
             action: WireAction::Shell {
@@ -2034,6 +2037,7 @@ mod version_tests {
     #[test]
     fn a_v16_wire_guard_refuses_cwd_and_wait_for_exit_and_clamps_plain_read() {
         let mut start = HostFrame::ProcessStart {
+            working_dir_fallback: false,
             id: 7,
             bot: "b1".to_owned(),
             run: "r1".to_owned(),
@@ -2104,6 +2108,7 @@ mod version_tests {
     fn a_v17_wire_guard_refuses_background_screen_and_watch_but_v18_accepts_them() {
         let v17 = PROCESS_BACKGROUND_VERSION - 1;
         let mut start = HostFrame::ProcessStart {
+            working_dir_fallback: false,
             id: 1,
             bot: "b1".to_owned(),
             run: "r1".to_owned(),

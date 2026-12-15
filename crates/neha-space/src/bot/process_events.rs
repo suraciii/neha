@@ -1404,6 +1404,7 @@ mod tests {
     /// One Computer as the live State holds it, for startup reconciliation.
     fn computer_view(id: Id, kind: &str) -> crate::state::ComputerView {
         crate::state::ComputerView {
+            default_working_dir: None,
             id,
             paired: None,
             owner: Id::new(),

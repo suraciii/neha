@@ -16,7 +16,7 @@ use neha_space::commands::responses::{
 };
 use neha_space::state::{ComputerView, SshStatus};
 
-use super::{escape_text, format_compute_price, format_duration};
+use super::{escape_text, format_compute_price, format_duration, visible_text};
 use crate::client;
 use crate::client::Credential;
 use crate::computer as computer_runtime;
@@ -130,9 +130,10 @@ pub(super) enum ComputerCommand {
         #[arg(value_name = "POLICY")]
         policy: PolicyValue,
     },
-    /// Change who may use a Hosted Computer.
+    /// Change who may use a Hosted Computer or set a Local Computer's default
+    /// working folder.
     Update {
-        /// The Hosted Computer identifier.
+        /// The Computer identifier.
         computer: Id,
         /// Let more than one Bot use it.
         #[arg(long)]
@@ -140,6 +141,16 @@ pub(super) enum ComputerCommand {
         /// Keep it to one Bot.
         #[arg(long)]
         exclusive: bool,
+        /// The default working folder for Bots on a Local Computer.
+        #[arg(
+            long,
+            value_name = "PATH",
+            conflicts_with = "clear_default_working_dir"
+        )]
+        default_working_dir: Option<String>,
+        /// Remove the Local Computer's default working folder.
+        #[arg(long)]
+        clear_default_working_dir: bool,
     },
     /// Check, add, or change an SSH Computer.
     Ssh {
@@ -381,19 +392,37 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
             computer,
             shared,
             exclusive,
+            default_working_dir,
+            clear_default_working_dir,
         } => {
-            if shared == exclusive {
-                bail!("a Computer update names exactly one of --shared or --exclusive");
+            if shared && exclusive {
+                bail!("a Computer update names at most one of --shared or --exclusive");
+            }
+            if !shared && !exclusive && default_working_dir.is_none() && !clear_default_working_dir
+            {
+                bail!(
+                    "a Computer update names --shared, --exclusive, --default-working-dir, or --clear-default-working-dir"
+                );
+            }
+            if default_working_dir.is_some() && clear_default_working_dir {
+                bail!("a Computer update sets or clears its default working directory, not both");
             }
             let credential = Credential::load()?;
             let sharing = if shared {
-                ComputerSharing::Shared
+                Some(ComputerSharing::Shared)
+            } else if exclusive {
+                Some(ComputerSharing::Exclusive)
             } else {
-                ComputerSharing::Exclusive
+                None
             };
             let result: ComputerView = client::command_typed(
                 &credential,
-                CommandCall::ComputerUpdate(ComputerUpdate { computer, sharing }),
+                CommandCall::ComputerUpdate(ComputerUpdate {
+                    computer,
+                    sharing,
+                    default_working_dir,
+                    clear_default_working_dir,
+                }),
             )
             .await?;
             println!(
@@ -402,6 +431,11 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
                 result.name,
                 result.sharing.as_str()
             );
+            if let Some(directory) = result.default_working_dir.as_deref() {
+                println!("  Default working folder: {}", visible_text(directory));
+            } else if clear_default_working_dir {
+                println!("  Default working folder: none");
+            }
         }
         ComputerCommand::Policy { computer, policy } => {
             let credential = Credential::load()?;
@@ -961,6 +995,7 @@ mod tests {
     /// One Computer with every field a row reads, in the given state.
     fn computer(kind: &str, name: &str) -> ComputerView {
         ComputerView {
+            default_working_dir: None,
             id: Id::new(),
             owner: Id::new(),
             kind: kind.to_owned(),

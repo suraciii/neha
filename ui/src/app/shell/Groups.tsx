@@ -1,6 +1,16 @@
 import { createSignal, For, onCleanup, onSettled, Show } from "solid-js";
-import type { Account, Bot, ChatStatus, Group, PlanProgress, Preview, User } from "@/shared/api";
+import type {
+  Account,
+  Bot,
+  ChatStatus,
+  Computer,
+  Group,
+  PlanProgress,
+  Preview,
+  User,
+} from "@/shared/api";
 import { t } from "@/shared/i18n";
+import { botHomeIsLocal } from "@/shared/lib/computerIdentity";
 import { plainPreview, timeOfDay } from "@/shared/lib/format";
 import Avatar from "@/shared/ui/Avatar";
 import BotAvatar from "@/shared/ui/BotAvatar";
@@ -116,6 +126,7 @@ interface NewGroupSheetProps {
   account: Account;
   users: User[];
   bots: Bot[];
+  computers: Computer[];
   onCreate: (
     name: string,
     users: string[],
@@ -138,6 +149,12 @@ export function NewGroupSheet(props: NewGroupSheetProps) {
   const [error, setError] = createSignal<string | null>(null);
   let input: HTMLInputElement | undefined;
   const otherUsers = () => props.users.filter((known) => known.id !== props.account.id);
+  const localBotSelected = () =>
+    bots().some((id) => {
+      const known = props.bots.find((bot) => bot.id === id);
+      return known !== undefined && botHomeIsLocal(known, props.computers);
+    });
+  const sharedWithOthers = () => isPublic() || users().length > 0;
 
   onSettled(() => input?.focus());
 
@@ -245,6 +262,11 @@ export function NewGroupSheet(props: NewGroupSheetProps) {
           )}
         </For>
       </fieldset>
+      <Show when={localBotSelected() && sharedWithOthers()}>
+        <p class="field__hint" data-local-bot-note>
+          {t("collaboration.localBotNote")}
+        </p>
+      </Show>
       <Show when={error()}>
         {(said) => (
           <p class="roster__form-error" role="alert">

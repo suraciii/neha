@@ -433,6 +433,7 @@ async fn password_reset_is_uniform_and_revokes_root_and_space_sessions() {
             &quiet_server,
             &owner,
             CommandCall::BotCreate(neha::surface::BotCreate {
+                working_dir: None,
                 description: None,
                 name: "Reset".to_owned(),
                 computer: Some(neha::surface::BotComputer::Id(computer)),

@@ -2728,6 +2728,7 @@ mod tests {
             quiet: false,
             standing_command: None,
             cwd: None,
+            cwd_configured: false,
             access: Default::default(),
             once_grant: None,
             once_read_grant: None,
@@ -2772,6 +2773,7 @@ mod tests {
                     auth_kind: neha::record::SshAuthKind::PrivateKey,
                     read_only: false,
                 }),
+                None,
                 None,
             )
             .unwrap(),

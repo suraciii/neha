@@ -636,14 +636,37 @@ fn local_computer_prompt(state: &State, run: Id, bot: Id) -> Option<String> {
             ))
         ));
     }
-    if let Some(cwd) = run_view
+    let named = run_view
         .cwd
         .as_deref()
         .map(str::trim)
-        .filter(|cwd| !cwd.is_empty())
-    {
+        .filter(|cwd| !cwd.is_empty());
+    let configured = if home == bot_view.computer {
+        bot_view
+            .working_dir
+            .as_deref()
+            .map(str::trim)
+            .filter(|cwd| !cwd.is_empty())
+            .map(|cwd| ("the Bot's configured folder", cwd))
+    } else {
+        None
+    }
+    .or_else(|| {
+        computer
+            .default_working_dir
+            .as_deref()
+            .map(str::trim)
+            .filter(|cwd| !cwd.is_empty())
+            .map(|cwd| ("the Computer's default folder", cwd))
+    });
+    if let Some(cwd) = named {
         text.push_str(&format!(
             " This Run starts in the working directory `{}` the User named.",
+            prompt_line(cwd)
+        ));
+    } else if let Some((folder, cwd)) = configured {
+        text.push_str(&format!(
+            " The Run works in {folder} `{}`.",
             prompt_line(cwd)
         ));
     }
@@ -2572,6 +2595,41 @@ mod tests {
         assert!(
             text.contains("do not scan the whole home"),
             "the prompt warns against scanning the home directory: {text}"
+        );
+
+        // A configured folder is named as configuration, and an explicit
+        // directory still wins over it.
+        local.state.bots.get_mut(&local.bot).unwrap().working_dir =
+            Some("/home/ada/configured".to_owned());
+        let text = prompt(&local);
+        assert!(
+            text.contains("the working directory `/home/ada/project` the User named"),
+            "the User's directory wins over the Bot's configured folder: {text}"
+        );
+        assert!(!text.contains("configured folder"), "{text}");
+
+        local.state.runs.get_mut(&local.run).unwrap().cwd = None;
+        let text = prompt(&local);
+        assert!(
+            text.contains("The Run works in the Bot's configured folder `/home/ada/configured`."),
+            "a folder from the Bot's configuration says so: {text}"
+        );
+        assert!(
+            !text.contains("This Run starts in the working directory"),
+            "configuration is not called a directory the User named: {text}"
+        );
+
+        local.state.bots.get_mut(&local.bot).unwrap().working_dir = None;
+        local
+            .state
+            .computers
+            .get_mut(&local.computer)
+            .unwrap()
+            .default_working_dir = Some("/home/ada/default".to_owned());
+        let text = prompt(&local);
+        assert!(
+            text.contains("The Run works in the Computer's default folder `/home/ada/default`."),
+            "the Computer's default folder is named: {text}"
         );
 
         // A Hosted Computer is an isolated sandbox and gets no such paragraph.

@@ -468,6 +468,11 @@ description?: string | null,
  */
 instructions?: string | null,
 /**
+ * The folder it works in on its Local Computer; absent uses its own
+ * folder on that machine.
+ */
+working_dir?: string | null,
+/**
  * Its Computer.
  */
 computer: string,
@@ -712,6 +717,11 @@ online: boolean,
  * The Computer's workspace directory.
  */
 workspace: string,
+/**
+ * A Local Computer's default working folder for the Bots it hosts;
+ * absent uses each Bot's own folder.
+ */
+default_working_dir?: string | null,
 /**
  * Its name for its owner.
  */

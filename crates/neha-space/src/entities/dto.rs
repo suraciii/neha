@@ -236,6 +236,7 @@ copy_dto!(BotDto, BotView {
     name: String = "String::new",
     description: Option<String> = "Default::default",
     instructions: Option<String> = "Default::default",
+    working_dir: Option<String> = "Default::default",
     computer: Id = "Default::default",
     chat: Id = "Default::default",
     created: Timestamp = "unix_epoch",
@@ -276,6 +277,9 @@ pub(crate) struct ComputerDto {
     /// A Local Computer's owner-chosen execution policy; absent until chosen.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) execution_policy: Option<neha::record::LocalExecutionPolicy>,
+    /// A Local Computer's default working folder; absent uses each Bot's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) default_working_dir: Option<String>,
 }
 
 impl From<&ComputerView> for ComputerDto {
@@ -294,6 +298,7 @@ impl From<&ComputerView> for ComputerDto {
             space: source.space,
             ssh: source.ssh.clone(),
             execution_policy: source.execution_policy,
+            default_working_dir: source.default_working_dir.clone(),
         }
     }
 }

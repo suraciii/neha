@@ -84,7 +84,14 @@ instructions?: string | null,
 /**
  * A one-line description of what it does.
  */
-description?: string | null, };
+description?: string | null,
+/**
+ * The folder the Bot works in on its Local Computer.
+ *
+ * Allowed only when the Bot's Home Computer is Local; absent uses the
+ * Bot's own folder on that machine.
+ */
+working_dir?: string | null, };
 
 /**
  * A Bot's picture: selects one built-in avatar engine and its parameters.
@@ -275,7 +282,18 @@ description?: string | null,
 /**
  * Whether it goes back to having no description.
  */
-clear_description?: boolean, };
+clear_description?: boolean,
+/**
+ * Its new working folder; absent leaves it unchanged.
+ *
+ * Allowed only on the Bot's Local Home Computer; a value must be an
+ * absolute folder in that Computer's path style.
+ */
+working_dir?: string | null,
+/**
+ * Whether it goes back to its own folder on its Local Computer.
+ */
+clear_working_dir?: boolean, };
 
 /**
  * The eight illustrated cats of Neha Cats Series B (`cat_coats`).
@@ -1380,9 +1398,17 @@ export type ComputerUpdate = {
  */
 computer: string,
 /**
- * Who may use it now.
+ * Who may use it now; absent leaves it unchanged.
  */
-sharing: ComputerSharing, };
+sharing?: ComputerSharing | null,
+/**
+ * A Local Computer's default working folder; absent leaves it unchanged.
+ */
+default_working_dir?: string | null,
+/**
+ * Whether the Local Computer goes back to having no default working folder.
+ */
+clear_default_working_dir?: boolean, };
 
 /**
  * One Run a Message queued or resumed.

@@ -184,6 +184,7 @@ pub(crate) async fn computer_add(
         kind: "local".to_owned(),
         online: false,
         workspace,
+        default_working_dir: None,
         name: machine,
         sharing: ComputerSharing::Shared,
         space: false,
@@ -525,6 +526,7 @@ fn new_hosted(
         .insert_hosted_workspace(computer, workspace.clone());
 
     Ok(ComputerView {
+        default_working_dir: None,
         id: computer,
         owner: account.id,
         kind: "hosted".to_owned(),
@@ -805,6 +807,7 @@ fn default_local_computer(context: &CommandContext<'_>, account: &Account) -> Op
         return None;
     }
     Some(ComputerView {
+        default_working_dir: None,
         id: Id::new(),
         owner: account.id,
         kind: "local".to_owned(),
@@ -1285,6 +1288,7 @@ pub(crate) async fn computer_ssh_create(
         false,
         Some(config),
         None,
+        None,
     )
     .map_err(ApiError::invalid_argument)?;
     let result = json!(viewed_computer(
@@ -1560,7 +1564,8 @@ pub(crate) async fn computer_ssh_update(
     })
 }
 
-/// Changes who may use one of the caller's Hosted Computers.
+/// Changes a Hosted Computer's sharing or a Local Computer's default working
+/// folder.
 pub(crate) async fn computer_update(
     context: &CommandContext<'_>,
     account: &Account,
@@ -1579,6 +1584,11 @@ pub(crate) async fn computer_update(
     {
         return Ok(outcome);
     }
+    if arguments.default_working_dir.is_some() && arguments.clear_default_working_dir {
+        return Err(ApiError::invalid_argument(
+            "a Computer update sets or clears its default working directory, not both",
+        ));
+    }
     let current = {
         let state = context
             .state
@@ -1592,32 +1602,75 @@ pub(crate) async fn computer_update(
         if view.owner != account.id {
             return Err(ApiError::not_found("no such Computer"));
         }
-        if view.kind != "hosted" {
+        if !matches!(view.kind.as_str(), "local" | "hosted") {
             return Err(ApiError::invalid_argument(
-                "only a Hosted Computer can change its sharing",
-            ));
-        }
-        if view.space && arguments.sharing == ComputerSharing::Exclusive {
-            return Err(ApiError::invalid_argument(
-                "the Space Computer is shared and stays shared",
-            ));
-        }
-        if view.sharing == arguments.sharing {
-            return Err(ApiError::invalid_argument(
-                "the Computer already has that sharing",
-            ));
-        }
-        if arguments.sharing == ComputerSharing::Exclusive
-            && computer_users(&state, view.id).len() > 1
-        {
-            return Err(ApiError::invalid_argument(
-                "a shared Computer with more than one Bot cannot become exclusive",
+                "only a Hosted Computer changes its sharing, and only a Local Computer changes its default working folder; an SSH Computer changes its settings through its own command",
             ));
         }
         view
     };
+    let local = current.kind == "local";
+    let sharing = arguments.sharing.unwrap_or(current.sharing);
+    if !local && (arguments.default_working_dir.is_some() || arguments.clear_default_working_dir) {
+        return Err(ApiError::invalid_argument(
+            "only a Local Computer has a default working directory",
+        ));
+    }
+    if local {
+        if sharing != ComputerSharing::Shared {
+            return Err(ApiError::invalid_argument(
+                "a Local Computer stays shared; its owner changes only its default working folder",
+            ));
+        }
+    } else {
+        if current.space && sharing == ComputerSharing::Exclusive {
+            return Err(ApiError::invalid_argument(
+                "the Space Computer is shared and stays shared",
+            ));
+        }
+        if current.sharing == sharing {
+            return Err(ApiError::invalid_argument(
+                "the Computer already has that sharing",
+            ));
+        }
+        let users = {
+            let state = context
+                .state
+                .read()
+                .map_err(|_| ApiError::internal("state lock"))?;
+            computer_users(&state, current.id).len()
+        };
+        if sharing == ComputerSharing::Exclusive && users > 1 {
+            return Err(ApiError::invalid_argument(
+                "a shared Computer with more than one Bot cannot become exclusive",
+            ));
+        }
+    }
+    let default_working_dir = match (
+        arguments.default_working_dir.as_deref(),
+        arguments.clear_default_working_dir,
+    ) {
+        (Some(path), false) => {
+            let style = context
+                .links
+                .access_capabilities(current.id)
+                .map(|access| access.path_style)
+                .unwrap_or(current.path_style);
+            Some(Some(crate::commands::checked_working_dir(path, style)?))
+        }
+        (None, true) => Some(None),
+        (None, false) | (Some(_), true) => None,
+    };
+    if local && default_working_dir.is_none() {
+        return Err(ApiError::invalid_argument(
+            "a Local Computer update needs a default working directory change",
+        ));
+    }
     let mut updated = current.clone();
-    updated.sharing = arguments.sharing;
+    updated.sharing = sharing;
+    if let Some(directory) = &default_working_dir {
+        updated.default_working_dir = directory.clone();
+    }
     let result = json!(viewed_computer(
         &updated,
         context.runtime,
@@ -1626,11 +1679,13 @@ pub(crate) async fn computer_update(
         context.worker,
         context.compute_meter(),
     ));
-    let draft = EventDraft::new(
-        EventKind::ComputerUpdated,
-        Author::User(account.id),
-        json!({"computer": arguments.computer, "sharing": arguments.sharing}),
-    );
+    let mut data = json!({"computer": arguments.computer, "sharing": sharing});
+    match &default_working_dir {
+        Some(Some(directory)) => data["default_working_dir"] = json!(directory),
+        Some(None) => data["clear_default_working_dir"] = json!(true),
+        None => {}
+    }
+    let draft = EventDraft::new(EventKind::ComputerUpdated, Author::User(account.id), data);
     let appended = append(
         context.store,
         command_id,

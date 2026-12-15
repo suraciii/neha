@@ -1,7 +1,7 @@
 import { createSignal, For, onSettled, Show } from "solid-js";
-import type { Account, Bot, Commands, User } from "@/shared/api";
+import type { Account, Bot, Commands, Computer, User } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { botDisplayName } from "@/shared/lib/computerIdentity";
+import { botDisplayName, botHomeIsLocal } from "@/shared/lib/computerIdentity";
 import { taskTags } from "@/shared/lib/domain";
 import DialogShell from "@/shared/ui/DialogShell";
 import { boardCommandError } from "../model/errors";
@@ -10,6 +10,7 @@ interface BoardFormSheetProps {
   account: Account;
   bots: Bot[];
   users: User[];
+  computers: Computer[];
   commands: Commands;
   onClose: () => void;
   onCreated: (board: string) => void;
@@ -31,8 +32,17 @@ export default function BoardFormSheet(props: BoardFormSheetProps) {
   onSettled(() => input?.focus());
 
   const people = () => props.users.filter((known) => known.id !== props.account.id);
-  // The sheet reads no Computers, so same-named Bots are told apart by ID tail.
+  // The sheet names Bots without their Computers, so same-named Bots are told
+  // apart by ID tail.
   const botLabel = (bot: Bot) => botDisplayName(bot, props.bots, []);
+  // A Local Bot joining a Board with other people or Everyone access gets one
+  // gentle note: its machine does not run their requests on its own.
+  const localBotSelected = () =>
+    bots().some((id) => {
+      const known = props.bots.find((bot) => bot.id === id);
+      return known !== undefined && botHomeIsLocal(known, props.computers);
+    });
+  const sharedWithOthers = () => shared() || users().length > 0;
 
   function toggle(list: () => string[], set: (next: string[]) => void, id: string) {
     set(list().includes(id) ? list().filter((known) => known !== id) : [...list(), id]);
@@ -157,6 +167,11 @@ export default function BoardFormSheet(props: BoardFormSheetProps) {
           )}
         </For>
       </fieldset>
+      <Show when={localBotSelected() && sharedWithOthers()}>
+        <p class="field__hint" data-local-bot-note>
+          {t("collaboration.localBotNote")}
+        </p>
+      </Show>
 
       <fieldset class="board-form__choices">
         <legend class="field__label">{t("boards.claimants")}</legend>

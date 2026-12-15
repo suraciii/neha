@@ -1884,6 +1884,7 @@ export const space = {
     computer?: string;
     instructions?: string;
     description?: string;
+    working_dir?: string;
   }[],
   resets: [] as string[],
   revoked: [] as string[],
@@ -1908,7 +1909,12 @@ export const space = {
   adminComputers: [] as AdminComputer[],
   adminStops: [] as string[],
   computerDeletes: [] as string[],
-  computerUpdates: [] as { computer: string; sharing: Computer["sharing"] }[],
+  computerUpdates: [] as {
+    computer: string;
+    sharing?: Computer["sharing"] | null;
+    default_working_dir?: string | null;
+    clear_default_working_dir?: boolean;
+  }[],
   // The execution policies a Local Computer was asked to adopt.
   computerPolicies: [] as { computer: string; policy: LocalExecutionPolicy }[],
   // The SSH probes, creates, and updates the client sent, and the answer a
@@ -1985,6 +1991,12 @@ export const space = {
     space.computer.permissions = [];
     space.computer.asleep = false;
     space.computer.starting = false;
+    delete space.computer.default_working_dir;
+    delete space.otherComputer.default_working_dir;
+    delete space.hostedComputer.default_working_dir;
+    delete space.computer.execution_policy;
+    delete space.otherComputer.execution_policy;
+    delete space.hostedComputer.execution_policy;
     space.otherComputer.kind = "local";
     space.otherComputer.online = false;
     space.otherComputer.name = "Laptop";
@@ -2030,6 +2042,7 @@ export const space = {
     space.bot.name = "Scout";
     space.bot.instructions = null;
     space.bot.description = null;
+    delete space.bot.working_dir;
     space.bot.computer = "p1";
     space.bot.full_access = false;
     space.bot.manage_bots = false;
@@ -2043,12 +2056,14 @@ export const space = {
     space.otherBot.response_mode = "mentions";
     space.otherBot.instructions = null;
     space.otherBot.description = null;
+    delete space.otherBot.working_dir;
     space.otherBot.usage = botUsageOf();
     space.otherBot.access = { kind: "owner_only" };
     space.otherBot.manage_bots = false;
     space.thirdBot.response_mode = "mentions";
     space.thirdBot.instructions = null;
     space.thirdBot.description = null;
+    delete space.thirdBot.working_dir;
     space.thirdBot.usage = botUsageOf();
     space.thirdBot.access = { kind: "owner_only" };
     space.thirdBot.manage_bots = false;
@@ -2058,6 +2073,7 @@ export const space = {
     space.sharedBot.name = "Aria";
     space.sharedBot.instructions = null;
     space.sharedBot.description = null;
+    delete space.sharedBot.working_dir;
     space.sharedBot.manage_bots = false;
     space.asked = [];
     space.frames = [];
@@ -3542,12 +3558,33 @@ export class FakeCommands {
         return { ...created } satisfies CommandResultMap["computer_create"];
       }
       case "computer_update": {
-        const asked = args as { computer: string; sharing: Computer["sharing"] };
+        const asked = args as {
+          computer: string;
+          sharing?: Computer["sharing"] | null;
+          default_working_dir?: string | null;
+          clear_default_working_dir?: boolean;
+        };
         const known = space.computers.find((entry) => entry.id === asked.computer);
         if (!known) throw new Error("the fake Space has no such Computer");
         space.computerUpdates.push(asked);
-        known.sharing = asked.sharing;
-        emit("neha.computer.updated", { computer: known.id, sharing: known.sharing });
+        const changed: Record<string, unknown> = {};
+        if (asked.sharing !== undefined && asked.sharing !== null) {
+          known.sharing = asked.sharing;
+          changed.sharing = known.sharing;
+        }
+        if (typeof asked.default_working_dir === "string") {
+          known.default_working_dir = asked.default_working_dir;
+          changed.default_working_dir = known.default_working_dir;
+        }
+        if (asked.clear_default_working_dir === true) {
+          known.default_working_dir = null;
+          changed.clear_default_working_dir = true;
+        }
+        emit("neha.computer.updated", {
+          computer: known.id,
+          sharing: known.sharing,
+          ...changed,
+        });
         return { ...known } satisfies CommandResultMap["computer_update"];
       }
       case "computer_execution_policy_set": {
@@ -3678,6 +3715,7 @@ export class FakeCommands {
           picture?: Bot["picture"];
           instructions?: string;
           description?: string;
+          working_dir?: string;
         };
         const name = (asked.name ?? "").trim();
         if (name === "") throw new Error("a Bot needs a name");
@@ -3688,6 +3726,7 @@ export class FakeCommands {
           ...(asked.instructions === undefined ? {} : { instructions: asked.instructions }),
           ...(asked.description === undefined ? {} : { description: asked.description }),
           ...(asked.picture === undefined ? {} : { picture: asked.picture }),
+          ...(asked.working_dir === undefined ? {} : { working_dir: asked.working_dir }),
         });
         madeBots += 1;
         const id = `b-made-${madeBots}`;
@@ -3704,6 +3743,7 @@ export class FakeCommands {
           name,
           instructions: asked.instructions ?? null,
           description: asked.description ?? null,
+          ...(asked.working_dir === undefined ? {} : { working_dir: asked.working_dir }),
           computer: target.id,
           chat: chatId,
           created: new Date().toISOString(),
@@ -3734,6 +3774,7 @@ export class FakeCommands {
           computer: target.id,
           instructions: asked.instructions ?? null,
           ...(asked.description === undefined ? {} : { description: asked.description }),
+          ...(asked.working_dir === undefined ? {} : { working_dir: asked.working_dir }),
           chat: chatId,
           picture: asked.picture,
           manage_bots: false,
@@ -3780,6 +3821,14 @@ export class FakeCommands {
         if (asked.clear_description === true) {
           known.description = null;
           changed.clear_description = true;
+        }
+        if (typeof asked.working_dir === "string") {
+          known.working_dir = asked.working_dir;
+          changed.working_dir = known.working_dir;
+        }
+        if (asked.clear_working_dir === true) {
+          known.working_dir = null;
+          changed.working_dir = null;
         }
         if (asked.picture !== undefined) {
           known.picture = asked.picture as Bot["picture"];

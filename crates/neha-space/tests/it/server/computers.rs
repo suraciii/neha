@@ -2187,6 +2187,8 @@ fn bot_access_update(
     grant_remove: Option<String>,
 ) -> CommandCall {
     CommandCall::BotUpdate(neha::surface::BotUpdate {
+        working_dir: None,
+        clear_working_dir: false,
         description: None,
         clear_description: false,
         picture: None,
@@ -2815,6 +2817,7 @@ async fn a_grant_revoked_while_the_frame_waits_for_queue_room_stops_the_frame() 
         .link(granted)
         .expect("the granted Computer is online");
     let filler = |index: u64| HostFrame::Action {
+        working_dir_fallback: false,
         id: 10_000 + index,
         bot: bot.to_string(),
         action: neha_computer::channel::WireAction::Shell {

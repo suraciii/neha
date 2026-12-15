@@ -710,6 +710,7 @@ fn dto_defaults_tuple_keys_and_ephemeral_exclusions_are_explicit() {
     assert_eq!(active.status, RunStatus::Queued);
 
     let computer = ComputerView {
+        default_working_dir: None,
         id,
         owner: Id::new(),
         kind: "hosted".to_owned(),
@@ -764,6 +765,7 @@ fn dto_defaults_tuple_keys_and_ephemeral_exclusions_are_explicit() {
         assert!(value.get(field).is_none(), "{field} must not be persisted");
     }
     let bot = BotView {
+        working_dir: None,
         description: None,
         id,
         owner: Id::new(),
@@ -2029,4 +2031,82 @@ fn batched_and_incremental_plans_converge_to_the_same_entity_rows() {
         plan.apply(previous, &mut state, &mut wakeup).unwrap();
     }
     assert_eq!(batch_rows, incremental);
+}
+
+#[test]
+fn working_folders_survive_materialization_and_hydration() {
+    let (owner, computer, bot) = (Id::new(), Id::new(), Id::new());
+    let row = |kind: EntityKindName, entity_id: String, payload: &Value| StoredEntityRow {
+        kind: kind.as_str().to_owned(),
+        entity_id,
+        dto_version: 1,
+        data_json: payload.to_string(),
+        updated_seq: 1,
+    };
+    let state = super::hydrate_hot_state(
+        &[
+            row(
+                EntityKindName::SpaceSettings,
+                "singleton".to_owned(),
+                &json!({}),
+            ),
+            row(
+                EntityKindName::Computer,
+                computer.to_string(),
+                &json!({
+                    "entity": "computer",
+                    "id": computer,
+                    "owner": owner,
+                    "kind": "local",
+                    "workspace": "/home/ada/Neha",
+                    "name": "Laptop",
+                    "default_working_dir": "/home/ada/project",
+                }),
+            ),
+            row(
+                EntityKindName::Bot,
+                bot.to_string(),
+                &json!({
+                    "entity": "bot",
+                    "id": bot,
+                    "owner": owner,
+                    "name": "Scout",
+                    "computer": computer,
+                    "chat": Id::new(),
+                    "working_dir": "/home/ada/project",
+                }),
+            ),
+        ],
+        &HotProjectionRows::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        state.computers[&computer].default_working_dir.as_deref(),
+        Some("/home/ada/project")
+    );
+    assert_eq!(
+        state.bots[&bot].working_dir.as_deref(),
+        Some("/home/ada/project")
+    );
+
+    // Materialization writes both folders into the stored entities.
+    let encoded = EntityPayload::Computer(ComputerDto::from(&state.computers[&computer]))
+        .encode(&computer.to_string())
+        .unwrap();
+    let value: Value = serde_json::from_str(&encoded).unwrap();
+    assert_eq!(value["default_working_dir"], "/home/ada/project");
+    let encoded = EntityPayload::Bot(BotDto::from(&state.bots[&bot]))
+        .encode(&bot.to_string())
+        .unwrap();
+    let value: Value = serde_json::from_str(&encoded).unwrap();
+    assert_eq!(value["working_dir"], "/home/ada/project");
+
+    // A row written before the fields existed reads without them.
+    let old_bot =
+        serde_json::from_value::<BotDto>(json!({"entity": "bot", "id": Id::new()})).unwrap();
+    assert_eq!(old_bot.working_dir, None);
+    let old_computer =
+        serde_json::from_value::<ComputerDto>(json!({"entity": "computer", "id": Id::new()}))
+            .unwrap();
+    assert_eq!(old_computer.default_working_dir, None);
 }

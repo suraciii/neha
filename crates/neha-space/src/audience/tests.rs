@@ -536,7 +536,9 @@ fn all_capabilities() -> HashSet<String> {
         neha::surface::BOT_PICTURE_CAPABILITY,
         neha::surface::BOT_PICTURE_UPDATE_CAPABILITY,
         neha::surface::BOT_RESPONSE_CAPABILITY,
+        neha::surface::BOT_WORKING_DIR_CAPABILITY,
         neha::surface::COMPACTION_CAPABILITY,
+        neha::surface::COMPUTER_DEFAULT_WORKING_DIR_CAPABILITY,
         neha::surface::ENTITY_DESCRIPTION_CAPABILITY,
         neha::surface::EXPIRY_CAPABILITY,
         neha::surface::IN_FLIGHT_MODE_CAPABILITY,
@@ -2614,4 +2616,72 @@ fn a_process_wake_reads_as_delivery_without_the_capability() {
     let capable = HashSet::from([neha::surface::PROCESS_EVENTS_CAPABILITY.to_owned()]);
     let projected = project_event(recorded, &capable);
     assert_eq!(projected.data["origin"], json!("process_event"));
+}
+
+#[test]
+fn working_folders_follow_the_readers_capability() {
+    let owner = Id::new();
+    let baseline = HashSet::new();
+    let bot_capable = HashSet::from([neha::surface::BOT_WORKING_DIR_CAPABILITY.to_owned()]);
+    let computer_capable =
+        HashSet::from([neha::surface::COMPUTER_DEFAULT_WORKING_DIR_CAPABILITY.to_owned()]);
+
+    let created = event(
+        EventKind::BotCreated,
+        Author::User(owner),
+        json!({
+            "bot": Id::new(),
+            "owner": owner,
+            "name": "Scout",
+            "computer": Id::new(),
+            "chat": Id::new(),
+            "working_dir": "/home/ada/project",
+        }),
+    );
+    assert!(
+        project_event(created.clone(), &baseline)
+            .data
+            .get("working_dir")
+            .is_none()
+    );
+    assert_eq!(
+        project_event(created, &bot_capable).data["working_dir"],
+        json!("/home/ada/project")
+    );
+
+    let updated = event(
+        EventKind::BotUpdated,
+        Author::User(owner),
+        json!({"bot": Id::new(), "clear_working_dir": true}),
+    );
+    assert!(
+        project_event(updated.clone(), &baseline)
+            .data
+            .get("clear_working_dir")
+            .is_none()
+    );
+    assert_eq!(
+        project_event(updated, &bot_capable).data["clear_working_dir"],
+        json!(true)
+    );
+
+    let computer = event(
+        EventKind::ComputerUpdated,
+        Author::User(owner),
+        json!({
+            "computer": Id::new(),
+            "sharing": "shared",
+            "default_working_dir": "/home/ada/project",
+        }),
+    );
+    assert!(
+        project_event(computer.clone(), &baseline)
+            .data
+            .get("default_working_dir")
+            .is_none()
+    );
+    assert_eq!(
+        project_event(computer, &computer_capable).data["default_working_dir"],
+        json!("/home/ada/project")
+    );
 }

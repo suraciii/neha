@@ -182,6 +182,7 @@ async fn personal_provider_is_isolated_private_only_and_bypasses_space_quotas() 
         &mut member_ws,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
+            working_dir: None,
             description: None,
             name: "Private Bot".to_owned(),
             model: Some(personal_model_id),
@@ -274,6 +275,7 @@ async fn personal_provider_is_isolated_private_only_and_bypasses_space_quotas() 
         &mut member_ws,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
+            working_dir: None,
             description: None,
             name: "Space Bot".to_owned(),
             model: Some(space_model_id),

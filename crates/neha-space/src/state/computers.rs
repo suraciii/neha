@@ -47,6 +47,7 @@ pub(super) fn apply_created<S: StateAccess>(
         data.space,
         data.ssh,
         None,
+        None,
     )
     .map_err(str::to_owned)?;
     state.insert_computer(data.computer, view);
@@ -54,7 +55,7 @@ pub(super) fn apply_created<S: StateAccess>(
     Ok(())
 }
 
-/// Changes a Hosted or SSH Computer's recorded settings as its owner.
+/// Changes a Computer's recorded settings as its owner.
 pub(super) fn apply_updated<S>(
     state: &mut S,
     event: &neha::record::Event,
@@ -69,13 +70,28 @@ where
     if !matches!(event.author, Author::User(author) if author == computer.owner) {
         return Err("a Computer update comes from its owner".to_owned());
     }
-    if !matches!(computer.kind.as_str(), "hosted" | "ssh") {
-        return Err("only a Hosted or SSH Computer changes its settings".to_owned());
+    let local = computer.kind == "local";
+    let ssh = computer.kind == "ssh";
+    if !matches!(computer.kind.as_str(), "local" | "hosted" | "ssh") {
+        return Err("only a Local, Hosted, or SSH Computer changes its settings".to_owned());
+    }
+    if local {
+        // A Local Computer's sharing is fixed; its owner sets only its default
+        // working folder. A record that names the sharing it already has (as
+        // the command writes it) still applies.
+        if data.sharing != computer.sharing {
+            return Err("a Local Computer's sharing cannot change".to_owned());
+        }
+        if data.ssh.is_some() || data.workspace.is_some() {
+            return Err("only an SSH Computer changes its connection settings".to_owned());
+        }
+    } else if data.default_working_dir.is_some() || data.clear_default_working_dir {
+        return Err("only a Local Computer has a default working directory".to_owned());
     }
     if computer.space && data.sharing == ComputerSharing::Exclusive {
         return Err("the Space Computer stays shared".to_owned());
     }
-    if data.sharing == ComputerSharing::Exclusive {
+    if data.sharing == ComputerSharing::Exclusive && !local {
         // Home Bots and Granted Bots both hold the machine; the same Bot
         // counted twice is still one holder.
         let mut holders: std::collections::BTreeSet<Id> = state
@@ -96,7 +112,6 @@ where
     let computer = state
         .computer_mut(&data.computer)
         .ok_or("an updated Computer must exist")?;
-    let ssh = computer.kind == "ssh";
     computer.sharing = data.sharing;
     if ssh {
         if let Some(config) = data.ssh {
@@ -104,6 +119,12 @@ where
         }
         if let Some(workspace) = data.workspace {
             computer.workspace = workspace;
+        }
+    } else if local {
+        if data.clear_default_working_dir {
+            computer.default_working_dir = None;
+        } else if let Some(default_working_dir) = data.default_working_dir {
+            computer.default_working_dir = Some(default_working_dir);
         }
     }
     Ok(())

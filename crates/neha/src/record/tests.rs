@@ -2081,6 +2081,8 @@ fn a_computer_kind_reads_its_old_names_and_writes_the_new_ones() {
 fn a_computer_sharing_change_round_trips() {
     let computer = Id::new();
     let data = ComputerUpdated {
+        default_working_dir: None,
+        clear_default_working_dir: false,
         computer,
         sharing: ComputerSharing::Shared,
         ssh: None,
@@ -2107,6 +2109,112 @@ fn a_computer_sharing_change_round_trips() {
             .validate_author(Author::Bot(Id::new()), None)
             .is_err()
     );
+}
+
+#[test]
+fn a_bot_working_folder_is_additive_and_clears() {
+    let bot = Id::new();
+    // A record written before the field replays with none.
+    let old = serde_json::json!({"bot": bot, "grants": []});
+    let EventData::BotUpdated(update) = EventKind::BotUpdated.decode(&old).unwrap() else {
+        panic!("bot_update decodes to its data");
+    };
+    assert_eq!(update.working_dir, None);
+    assert!(!update.clear_working_dir);
+
+    let set = serde_json::json!({"bot": bot, "working_dir": "/home/ada/project"});
+    let EventData::BotUpdated(update) = EventKind::BotUpdated.decode(&set).unwrap() else {
+        panic!("bot_update decodes to its data");
+    };
+    assert_eq!(update.working_dir.as_deref(), Some("/home/ada/project"));
+    assert_eq!(serde_json::to_value(&update).unwrap(), set);
+
+    let clear = serde_json::json!({"bot": bot, "clear_working_dir": true});
+    let EventData::BotUpdated(update) = EventKind::BotUpdated.decode(&clear).unwrap() else {
+        panic!("bot_update decodes to its data");
+    };
+    assert_eq!(update.working_dir, None);
+    assert!(update.clear_working_dir);
+
+    let created = serde_json::json!({
+        "bot": Id::new(),
+        "owner": Id::new(),
+        "name": "Scout",
+        "computer": Id::new(),
+        "chat": Id::new(),
+        "working_dir": "/home/ada/project",
+    });
+    let EventData::BotCreated(created) = EventKind::BotCreated.decode(&created).unwrap() else {
+        panic!("bot_created decodes to its data");
+    };
+    assert_eq!(created.working_dir.as_deref(), Some("/home/ada/project"));
+
+    for refused in [
+        serde_json::json!({
+            "bot": bot,
+            "working_dir": "/home/ada/project",
+            "clear_working_dir": true,
+        }),
+        serde_json::json!({"bot": bot, "working_dir": "  "}),
+        serde_json::json!({"bot": bot, "working_dir": ""}),
+    ] {
+        assert!(EventKind::BotUpdated.decode(&refused).is_err());
+    }
+}
+
+#[test]
+fn a_local_computer_default_working_folder_is_additive() {
+    let computer = Id::new();
+    let old = serde_json::json!({"computer": computer, "sharing": "shared"});
+    let EventData::ComputerUpdated(update) = EventKind::ComputerUpdated.decode(&old).unwrap()
+    else {
+        panic!("computer_updated decodes to its data");
+    };
+    assert_eq!(update.default_working_dir, None);
+    assert!(!update.clear_default_working_dir);
+
+    let set = serde_json::json!({
+        "computer": computer,
+        "sharing": "shared",
+        "default_working_dir": "/home/ada/project",
+    });
+    let EventData::ComputerUpdated(update) = EventKind::ComputerUpdated.decode(&set).unwrap()
+    else {
+        panic!("computer_updated decodes to its data");
+    };
+    assert_eq!(
+        update.default_working_dir.as_deref(),
+        Some("/home/ada/project")
+    );
+    assert_eq!(serde_json::to_value(&update).unwrap(), set);
+
+    let clear = serde_json::json!({
+        "computer": computer,
+        "sharing": "shared",
+        "clear_default_working_dir": true,
+    });
+    let EventData::ComputerUpdated(update) = EventKind::ComputerUpdated.decode(&clear).unwrap()
+    else {
+        panic!("computer_updated decodes to its data");
+    };
+    assert_eq!(update.default_working_dir, None);
+    assert!(update.clear_default_working_dir);
+
+    for refused in [
+        serde_json::json!({
+            "computer": computer,
+            "sharing": "shared",
+            "default_working_dir": "/home/ada/project",
+            "clear_default_working_dir": true,
+        }),
+        serde_json::json!({
+            "computer": computer,
+            "sharing": "shared",
+            "default_working_dir": " ",
+        }),
+    ] {
+        assert!(EventKind::ComputerUpdated.decode(&refused).is_err());
+    }
 }
 
 #[test]

@@ -1798,6 +1798,7 @@ async fn a_page_made_private_during_leave_is_not_transferred() {
             &server,
             &member_local,
             CommandCall::BotCreate(neha::surface::BotCreate {
+                working_dir: None,
                 description: None,
                 name: "Page Bot".to_owned(),
                 computer: Some(neha::surface::BotComputer::Id(computer)),
@@ -1925,6 +1926,7 @@ async fn departure_previews_count_the_members_resources_without_names() {
         &server,
         &member_local,
         CommandCall::BotCreate(neha::surface::BotCreate {
+            working_dir: None,
             description: None,
             name: "Secret Bot".to_owned(),
             computer: Some(neha::surface::BotComputer::Id(computer)),
@@ -2331,6 +2333,7 @@ async fn a_queued_run_ends_instead_of_spinning_after_its_member_leaves() {
             server,
             &local,
             CommandCall::BotCreate(neha::surface::BotCreate {
+                working_dir: None,
                 description: None,
                 name: "Queued".to_owned(),
                 computer: Some(neha::surface::BotComputer::Id(computer)),
@@ -2637,6 +2640,7 @@ async fn leaving_cancels_a_shared_bots_started_run_before_resource_cleanup() {
             server,
             &owner_local,
             CommandCall::BotCreate(neha::surface::BotCreate {
+                working_dir: None,
                 description: None,
                 name: "Shared Run Bot".to_owned(),
                 computer: Some(neha::surface::BotComputer::Id(computer)),

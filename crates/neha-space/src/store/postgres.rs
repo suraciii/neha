@@ -3747,6 +3747,7 @@ mod tests {
         state.bots.insert(
             bot,
             crate::state::BotView {
+                working_dir: None,
                 description: None,
                 id: bot,
                 owner: user,

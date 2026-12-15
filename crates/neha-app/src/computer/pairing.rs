@@ -1626,11 +1626,22 @@ fn workspace_slug(space_key: &str) -> String {
 /// credential in `computer.json`, so neither a Bot's file tools nor its sandbox
 /// may reach it.
 pub(super) fn hidden_roots() -> Result<Vec<PathBuf>> {
-    hidden_roots_for(
+    let mut roots = hidden_roots_for(
         config_directory()?,
         standard_config_from_env(),
         &credential_path()?,
-    )
+    )?;
+    // When this daemon shares its environment with a Space, NEHA_HOME names
+    // that Space's data directory, which holds its record, secrets, and
+    // tickets. A Bot on this machine must not reach it; a missing directory
+    // is not created on the Space's behalf.
+    if let Some(home) = neha_home_root()
+        && let Ok(resolved) = std::fs::canonicalize(&home)
+        && !roots.contains(&resolved)
+    {
+        roots.push(resolved);
+    }
+    Ok(roots)
 }
 
 /// Returns the credential directories a local `stdio` server must not read.
@@ -1643,11 +1654,26 @@ pub(super) fn hidden_roots() -> Result<Vec<PathBuf>> {
 /// a missing standard directory does not drop an explicitly named Computer
 /// directory from the fence; the result says whether the set is complete.
 pub(super) fn private_roots_without_creating() -> neha_space::config::PrivateRoots {
-    private_roots_for(
+    let roots = private_roots_for(
         config_directory().ok(),
         standard_config_from_env(),
         credential_path().ok().as_deref(),
-    )
+    );
+    let mut all = roots.roots().to_vec();
+    if let Some(home) = neha_home_root() {
+        let home = std::fs::canonicalize(&home).unwrap_or(home);
+        if !all.contains(&home) {
+            all.push(home);
+        }
+    }
+    neha_space::config::PrivateRoots::resolved(all, roots.is_complete())
+}
+
+/// Returns the Space home this process's environment names, if any.
+fn neha_home_root() -> Option<PathBuf> {
+    std::env::var_os("NEHA_HOME")
+        .map(PathBuf::from)
+        .filter(|path| !path.as_os_str().is_empty())
 }
 
 /// Returns the private roots for already resolved inputs, without creating

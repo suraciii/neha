@@ -735,6 +735,7 @@ export default function BoardView(props: BoardViewProps) {
                 account={props.account}
                 users={props.users}
                 bots={props.bots}
+                computers={props.computers}
                 commands={props.commands}
                 onRefresh={async () => {
                   await loadBoard();

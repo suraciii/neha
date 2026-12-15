@@ -504,6 +504,7 @@ impl ComputerLink {
                 bot,
                 action,
                 working_dir,
+                false,
                 access,
                 env,
                 secret_files,
@@ -526,6 +527,7 @@ impl ComputerLink {
         bot: Id,
         action: Action,
         working_dir: Option<&str>,
+        working_dir_fallback: bool,
         access: &neha_computer::channel::AccessFrame,
         env: &[(String, String)],
         secret_files: &[(String, String)],
@@ -538,6 +540,7 @@ impl ComputerLink {
                 bot,
                 action,
                 working_dir,
+                working_dir_fallback,
                 access,
                 env,
                 secret_files,
@@ -555,6 +558,7 @@ impl ComputerLink {
         bot: Id,
         action: Action,
         working_dir: Option<&str>,
+        working_dir_fallback: bool,
         access: &neha_computer::channel::AccessFrame,
         env: &[(String, String)],
         secret_files: &[(String, String)],
@@ -565,6 +569,7 @@ impl ComputerLink {
             bot: bot.to_string(),
             action: action.into(),
             working_dir: working_dir.map(ToOwned::to_owned),
+            working_dir_fallback,
             access: access.clone(),
             env: env.to_vec(),
             secret_files: secret_files.to_vec(),
@@ -1675,6 +1680,7 @@ mod tests {
         assert_eq!(
             frame,
             HostFrame::Action {
+                working_dir_fallback: false,
                 id: 1,
                 bot: bot.to_string(),
                 action: neha_computer::channel::WireAction::Shell {

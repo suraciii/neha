@@ -4063,6 +4063,7 @@ mod tests {
     /// One Computer as the live State holds it.
     fn computer_view(id: Id, kind: &str) -> crate::state::ComputerView {
         crate::state::ComputerView {
+            default_working_dir: None,
             id,
             paired: None,
             owner: Id::new(),
@@ -4377,6 +4378,7 @@ mod tests {
                     false,
                     None,
                     None,
+                    None,
                 )
                 .expect("a Local Computer view"),
             );
@@ -4391,6 +4393,7 @@ mod tests {
                     ComputerSharing::Shared,
                     false,
                     Some(ssh_config(false)),
+                    None,
                     None,
                 )
                 .expect("an SSH Computer view"),

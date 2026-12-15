@@ -15,6 +15,7 @@ fn computer(state: &mut State, owner: Id, name: &str) -> Id {
     state.computers.insert(
         id,
         ComputerView {
+            default_working_dir: None,
             id,
             owner,
             kind: "local".to_owned(),

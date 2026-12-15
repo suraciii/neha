@@ -126,6 +126,21 @@ pub const BOT_MANAGEMENT_CAPABILITY: &str = "bot_management";
 /// existed: the event's `instructions` and `clear_instructions` keys are
 /// removed for that reader alone. The recorded event keeps them either way.
 pub const BOT_INSTRUCTIONS_CAPABILITY: &str = "bot_instructions";
+/// The capability a caller names to read a Bot's working folder in Bot event
+/// payloads.
+///
+/// A caller that does not name it receives the shape written before the field
+/// existed: the event's `working_dir` and `clear_working_dir` keys are removed
+/// for that reader alone. The recorded event keeps them either way.
+pub const BOT_WORKING_DIR_CAPABILITY: &str = "bot_working_dir";
+/// The capability a caller names to read a Local Computer's default working
+/// folder in Computer event payloads.
+///
+/// A caller that does not name it receives the shape written before the field
+/// existed: the event's `default_working_dir` and `clear_default_working_dir`
+/// keys are removed for that reader alone. The recorded event keeps them
+/// either way.
+pub const COMPUTER_DEFAULT_WORKING_DIR_CAPABILITY: &str = "computer_default_working_dir";
 /// The capability a caller names to receive the Vault event kinds.
 pub const VAULT_CAPABILITY: &str = "vault";
 
@@ -2460,6 +2475,12 @@ pub struct BotCreate {
     /// A one-line description of what it does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// The folder the Bot works in on its Local Computer.
+    ///
+    /// Allowed only when the Bot's Home Computer is Local; absent uses the
+    /// Bot's own folder on that machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub working_dir: Option<String>,
 }
 
 /// The inclusive bounds of a d20 dice engine result.
@@ -2743,8 +2764,15 @@ pub struct ComputerCreate {
 pub struct ComputerUpdate {
     /// The Computer to change.
     pub computer: Id,
-    /// Who may use it now.
-    pub sharing: ComputerSharing,
+    /// Who may use it now; absent leaves it unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sharing: Option<ComputerSharing>,
+    /// A Local Computer's default working folder; absent leaves it unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_working_dir: Option<String>,
+    /// Whether the Local Computer goes back to having no default working folder.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub clear_default_working_dir: bool,
 }
 
 /// A credential a create, update, or probe command carries. The Record never
@@ -2959,6 +2987,15 @@ pub struct BotUpdate {
     /// Whether it goes back to having no description.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub clear_description: bool,
+    /// Its new working folder; absent leaves it unchanged.
+    ///
+    /// Allowed only on the Bot's Local Home Computer; a value must be an
+    /// absolute folder in that Computer's path style.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub working_dir: Option<String>,
+    /// Whether it goes back to its own folder on its Local Computer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub clear_working_dir: bool,
 }
 
 /// How a Bot answers unaddressed Group Messages.

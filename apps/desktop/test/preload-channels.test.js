@@ -157,6 +157,9 @@ test("the Space bridge maps each method to its own channel", async () => {
   await page.exposed.nehaDesktop.pairLocalComputer();
   await page.exposed.nehaDesktop.retryLocalComputer();
   await page.exposed.nehaDesktop.localComputerStatus();
+  await page.exposed.nehaDesktop.pickLocalFolder();
+  await page.exposed.nehaDesktop.localOnboardingPending();
+  await page.exposed.nehaDesktop.localOnboardingComplete();
   await page.exposed.nehaDesktop.hostedRoot();
   await page.exposed.nehaDesktop.openYourSpaces();
   await page.exposed.nehaDesktop.getPreferences();
@@ -171,6 +174,9 @@ test("the Space bridge maps each method to its own channel", async () => {
       CHANNELS.localComputerConnect,
       CHANNELS.localComputerRetry,
       CHANNELS.localComputerStatus,
+      CHANNELS.pickLocalFolder,
+      CHANNELS.localOnboardingPending,
+      CHANNELS.localOnboardingComplete,
       CHANNELS.hostedRoot,
       CHANNELS.openYourSpaces,
       CHANNELS.getPreferences,

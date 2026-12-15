@@ -135,7 +135,10 @@ own choice for them.
 ## Local Computer
 
 Starting the bundled Local Space starts this computer's Local Computer, which
-asks for the owner's consent before its Bots run commands natively.
+asks for the owner's consent before its Bots run commands natively. On the first
+Local Space start, the Local Space page shows one explicit acknowledgment;
+confirming it sets the Local Computer to Allow and offers an optional default
+project folder, while **Not now** leaves Ask first.
 
 The daemon starts only after the local Space has a signed-in session. The shell
 asks the Space for a one-use ticket with that session and pairs this machine.

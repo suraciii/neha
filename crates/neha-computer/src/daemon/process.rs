@@ -311,6 +311,7 @@ async fn serve(
             command,
             pty,
             working_dir,
+            working_dir_fallback,
             cwd,
             access,
             env,
@@ -377,6 +378,11 @@ async fn serve(
                     Some(WatchRequest::from_secs(secs, watch_max_secs))
                 }
             };
+            let (working_dir, fallback_note) = crate::resident::working_directory_with_fallback(
+                working_dir.as_deref(),
+                working_dir_fallback,
+                context.worker,
+            );
             let runtime = match bot_runtime(
                 &context.config.workspace,
                 &context.hidden,
@@ -421,12 +427,20 @@ async fn serve(
             return match started {
                 // The start committed and owes this answer. The ticket leaves
                 // with it; dropping it unanswered rolls the session back.
-                Ok(reply) => Served {
-                    start_exited: reply.exited,
-                    answer: session_answer(id, Ok(reply)),
-                    start: Some(ticket),
-                    _answer_guard: None,
-                },
+                Ok(mut reply) => {
+                    if let Some(note) = fallback_note {
+                        reply.note = Some(match reply.note.take() {
+                            Some(existing) => format!("{note}\n{existing}"),
+                            None => note,
+                        });
+                    }
+                    Served {
+                        start_exited: reply.exited,
+                        answer: session_answer(id, Ok(reply)),
+                        start: Some(ticket),
+                        _answer_guard: None,
+                    }
+                }
                 Err(message) => Served::answered(DeviceFrame::Failed { id, message }),
             };
         }
@@ -687,6 +701,7 @@ mod tests {
     /// still waiting for its first output when the test cancels it.
     fn waiting_start(bot: &str, run: &str, pid_file: &Path, wait_ms: u64) -> HostFrame {
         HostFrame::ProcessStart {
+            working_dir_fallback: false,
             id: 1,
             bot: bot.to_owned(),
             run: run.to_owned(),
@@ -770,6 +785,7 @@ mod tests {
             &tasks,
         );
         let start = HostFrame::ProcessStart {
+            working_dir_fallback: false,
             id: 1,
             bot: bot.clone(),
             run: run.clone(),
@@ -1061,6 +1077,7 @@ mod tests {
         spawn(
             context(&workspace, &bot, &processes, answers, stop, &tasks),
             HostFrame::ProcessStart {
+                working_dir_fallback: false,
                 id: 1,
                 bot: bot.clone(),
                 run: "run-1".to_owned(),
@@ -1121,6 +1138,7 @@ mod tests {
                 &tasks,
             ),
             HostFrame::ProcessStart {
+                working_dir_fallback: false,
                 id: 1,
                 bot: bot.clone(),
                 run: run.clone(),
@@ -1242,6 +1260,7 @@ mod tests {
         spawn(
             context(&workspace, &bot, &processes, answers, stop, &tasks),
             HostFrame::ProcessStart {
+                working_dir_fallback: false,
                 id: 7,
                 bot: bot.clone(),
                 run: "run-1".to_owned(),
@@ -1275,6 +1294,89 @@ mod tests {
         let reply: crate::ProcessReply = serde_json::from_str(&output.text).expect("a reply");
         assert!(reply.exited, "the answer carries the exit");
         assert_eq!(reply.watch_id, None, "an ended session names no watch");
+        tasks.join_all().await;
+        assert_eq!(processes.shutdown_and_wait().await, 0);
+    }
+}
+
+#[cfg(all(test, unix, feature = "test-support"))]
+mod fallback_tests {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicUsize;
+
+    use tokio::sync::{mpsc, watch};
+
+    use super::{ProcessContext, ProcessTasks, spawn};
+    use crate::channel::AccessFrame;
+    use crate::daemon::test_support::config;
+    use crate::local::ProcessManager;
+    use crate::{DeviceFrame, HostFrame};
+
+    #[tokio::test]
+    async fn a_missing_configured_folder_notes_the_process_reply() {
+        let temp = tempfile::tempdir().unwrap();
+        let workspace = temp.path().join("workspace");
+        let bot = neha::id::Id::new().to_string();
+        let run = neha::id::Id::new().to_string();
+        std::fs::create_dir_all(workspace.join(&bot)).unwrap();
+        let missing = temp.path().join("missing");
+        let missing_text = missing.to_string_lossy().into_owned();
+        let expected = format!(
+            "note: configured working folder \"{missing_text}\" was not found; using Bot workspace"
+        );
+        let processes = Arc::new(ProcessManager::new());
+        let (answers, mut received) = mpsc::channel(8);
+        let (stop, _stop_rx) = watch::channel(false);
+        let tasks = Arc::new(ProcessTasks::default());
+        let context = ProcessContext {
+            config: config(workspace),
+            hidden: Vec::new(),
+            denied: Vec::new(),
+            runtimes: Arc::default(),
+            worker: false,
+            processes: Arc::clone(&processes),
+            answers,
+            outbound_bytes: Arc::new(AtomicUsize::new(0)),
+            stop,
+            cancels: Arc::new(super::super::channel::CancelTracker::default()),
+            tasks: Arc::clone(&tasks),
+        };
+        spawn(
+            context,
+            HostFrame::ProcessStart {
+                id: 1,
+                bot,
+                run,
+                command: "printf 'ok'".to_owned(),
+                pty: false,
+                working_dir: Some(missing_text),
+                working_dir_fallback: true,
+                cwd: None,
+                access: AccessFrame::default(),
+                env: Vec::new(),
+                secret_files: Vec::new(),
+                wait_ms: 500,
+                background: false,
+                owner_key: None,
+                label: None,
+                notify_on_exit: false,
+                watch_idle_secs: None,
+                watch_max_secs: None,
+                max_ttl_secs: None,
+                unwatched_idle_ttl_secs: None,
+            },
+        );
+        let (text, _) = tokio::time::timeout(std::time::Duration::from_secs(10), received.recv())
+            .await
+            .expect("the start answers")
+            .expect("the answer arrives");
+        let DeviceFrame::Result { output, .. } =
+            serde_json::from_str::<DeviceFrame>(&text).unwrap()
+        else {
+            panic!("the start failed: {text}");
+        };
+        let reply: crate::ProcessReply = serde_json::from_str(&output.text).unwrap();
+        assert_eq!(reply.note.as_deref(), Some(expected.as_str()));
         tasks.join_all().await;
         assert_eq!(processes.shutdown_and_wait().await, 0);
     }

@@ -2,7 +2,7 @@ import { cleanup, fireEvent, waitFor, within } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import { space } from "@/test/fakeSpace";
-import { mobile, openSettingsSection, renderApp } from "@/test/view";
+import { mobile, openChat, openSettingsSection, renderApp } from "@/test/view";
 import {
   anyPanelText,
   button,
@@ -256,18 +256,89 @@ describe("App computer management", () => {
     await openComputer(view, "p1");
 
     expect(detailText(view)).toContain("Shell runs as the machine user");
-    // The Bot's own details panel says the same thing about the same Computer.
+    // The Bot's own details panel names the folder it works in and the policy
+    // that decides what asks, not the retired grant and full-access panels.
     flush(() => fireEvent.click(element(view, ".dialog__close")));
     await waitFor(() => expect(view.baseElement.querySelector(".settings")).toBeNull());
     flush(() => fireEvent.click(element(view, ".roster__row")));
     await openBotPanel(view);
     await openBotTab(view, "computer");
+    await waitFor(() => expect(anyPanelText(view, "What it may do")).toContain("Working folder"));
+    const panel = anyPanelText(view, "What it may do");
+    expect(panel).toContain("Execution policy");
+    expect(panel).toContain("Ask once");
+    expect(panel).not.toContain("Read & write folders");
+    expect(panel).not.toContain("Allow writes everywhere");
+    expect(panel).not.toContain("Full access is on.");
+    await drain();
+  });
+
+  it("saves and clears a native Local Bot's working folder and opens Approvals", async () => {
+    space.computer.sandboxed = false;
+    space.computer.supports_grants = false;
+    space.computer.supports_full_access = false;
+    const view = await openChat();
+    await openBotPanel(view);
+    await openBotTab(view, "computer");
+    const panel = element<HTMLElement>(view, ".bot-panel");
+    const input = panel.querySelector<HTMLInputElement>('input[name="bot_working_dir"]');
+    if (!input) throw new Error("no working folder field");
+
+    flush(() => fireEvent.input(input, { target: { value: "/projects/tickets" } }));
+    flush(() => fireEvent.click(within(panel).getByRole("button", { name: "Save folder" })));
     await waitFor(() =>
-      expect(anyPanelText(view, "What it may do")).toContain(
-        "This Bot runs natively on this computer. The execution policy in Settings → Approvals decides what asks.",
+      expect(space.updates.at(-1)).toMatchObject({
+        bot: "b1",
+        working_dir: "/projects/tickets",
+      }),
+    );
+    expect(space.bot.working_dir).toBe("/projects/tickets");
+    await waitFor(() => expect(input.value).toBe("/projects/tickets"));
+
+    // Emptying the folder clears the Bot's own choice so the Computer's default
+    // folder (or the Bot's own folder) applies again.
+    const clear = within(panel).getByRole<HTMLButtonElement>("button", {
+      name: "Use default folder",
+    });
+    await waitFor(() => expect(clear.disabled).toBe(false));
+    flush(() => fireEvent.click(clear));
+    await waitFor(() =>
+      expect(space.updates.at(-1)).toMatchObject({ bot: "b1", clear_working_dir: true }),
+    );
+    expect(space.bot.working_dir).toBeNull();
+    await waitFor(() => expect(input.value).toBe(""));
+
+    // The policy row's link lands on Settings → Approvals over the open Chat.
+    flush(() =>
+      fireEvent.click(
+        within(panel).getByRole("button", { name: "Change in Settings → Approvals" }),
       ),
     );
-    await drain();
+    await waitFor(() => expect(element(view, ".settings")).toBeTruthy());
+    expect(element(view, ".settings__pane").getAttribute("aria-label")).toBe("Approvals");
+  });
+
+  it("keeps a refused native Local working folder typed and says why", async () => {
+    space.computer.sandboxed = false;
+    space.computer.supports_grants = false;
+    space.computer.supports_full_access = false;
+    const view = await openChat();
+    await openBotPanel(view);
+    await openBotTab(view, "computer");
+    const panel = element<HTMLElement>(view, ".bot-panel");
+    const input = panel.querySelector<HTMLInputElement>('input[name="bot_working_dir"]');
+    if (!input) throw new Error("no working folder field");
+    space.refuse.bot_update = new Error("refused");
+
+    flush(() => fireEvent.input(input, { target: { value: "/missing/folder" } }));
+    flush(() => fireEvent.click(within(panel).getByRole("button", { name: "Save folder" })));
+    await waitFor(() =>
+      expect(
+        within(panel).getByText("The working folder was not saved. Check the path and try again."),
+      ).toBeTruthy(),
+    );
+    expect(input.value).toBe("/missing/folder");
+    expect(space.bot.working_dir).toBeUndefined();
   });
 
   it("creates a shared Hosted Computer and opens its details", async () => {

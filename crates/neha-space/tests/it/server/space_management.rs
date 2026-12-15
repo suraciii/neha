@@ -151,6 +151,8 @@ impl Fixture {
             &mut self.socket,
             Id::new(),
             CommandCall::BotUpdate(neha::surface::BotUpdate {
+                working_dir: None,
+                clear_working_dir: false,
                 description: None,
                 clear_description: false,
                 picture: None,
@@ -3512,6 +3514,8 @@ async fn a_group_with_people_always_asks_and_a_rule_cannot_cover_it() {
 /// A `BotUpdate` that only touches the description.
 fn bot_update_call(bot: Id, description: Option<&str>) -> CommandCall {
     CommandCall::BotUpdate(neha::surface::BotUpdate {
+        working_dir: None,
+        clear_working_dir: false,
         description: description.map(str::to_owned),
         clear_description: false,
         picture: None,

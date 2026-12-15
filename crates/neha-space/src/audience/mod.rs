@@ -28,7 +28,8 @@ use neha::record::{
 };
 use neha::surface::{
     BOT_INSTRUCTIONS_CAPABILITY, BOT_MANAGEMENT_CAPABILITY, BOT_PICTURE_CAPABILITY,
-    BOT_PICTURE_UPDATE_CAPABILITY, BOT_RESPONSE_CAPABILITY, ENTITY_DESCRIPTION_CAPABILITY,
+    BOT_PICTURE_UPDATE_CAPABILITY, BOT_RESPONSE_CAPABILITY, BOT_WORKING_DIR_CAPABILITY,
+    COMPUTER_DEFAULT_WORKING_DIR_CAPABILITY, ENTITY_DESCRIPTION_CAPABILITY,
     MODEL_METADATA_CAPABILITY, MODEL_METADATA_FIELDS_CAPABILITY, PROCESS_EVENTS_CAPABILITY,
     THINKING_CAPABILITY, VAULT_SECURE_FORMS_CAPABILITY, VAULT_STRUCTURED_CAPABILITY,
     VAULT_UPDATE_CAPABILITY,
@@ -1924,6 +1925,21 @@ pub(crate) fn project_event(mut event: Event, capabilities: &HashSet<String>) ->
     {
         data.remove("instructions");
         data.remove("clear_instructions");
+    }
+    // A working folder belongs to a Local Computer's machine. A reader that
+    // did not name the capability receives the Bot and Computer shapes written
+    // before the field existed; the recorded event keeps it either way.
+    if matches!(kind, EventKind::BotCreated | EventKind::BotUpdated)
+        && !capabilities.contains(BOT_WORKING_DIR_CAPABILITY)
+    {
+        data.remove("working_dir");
+        data.remove("clear_working_dir");
+    }
+    if kind == EventKind::ComputerUpdated
+        && !capabilities.contains(COMPUTER_DEFAULT_WORKING_DIR_CAPABILITY)
+    {
+        data.remove("default_working_dir");
+        data.remove("clear_default_working_dir");
     }
     // A discovery description is an index an older reader can read past. The
     // same capability also carries `GroupUpdated`, whose kind that reader's

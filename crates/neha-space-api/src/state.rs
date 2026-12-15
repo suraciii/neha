@@ -224,6 +224,10 @@ pub struct BotView {
     /// The lasting instructions its owner gave it; absent means none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instructions: Option<String>,
+    /// The folder it works in on its Local Computer; absent uses its own
+    /// folder on that machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub working_dir: Option<String>,
     /// Its Computer.
     pub computer: Id,
     /// Its Chat with the owner.
@@ -352,6 +356,10 @@ pub struct ComputerView {
     pub online: bool,
     /// The Computer's workspace directory.
     pub workspace: String,
+    /// A Local Computer's default working folder for the Bots it hosts;
+    /// absent uses each Bot's own folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_working_dir: Option<String>,
     /// Its name for its owner.
     pub name: String,
     /// Who may use it.

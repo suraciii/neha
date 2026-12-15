@@ -44,6 +44,11 @@ const CHANNELS = Object.freeze({
   localComputerId: "desktop:local-computer-id",
   localComputerCode: "desktop:local-computer-code",
   localComputerState: "desktop:local-computer-state",
+  // A Space page's native folder picker and the Local Space's first-run
+  // onboarding state. The main process authorizes the Space on every call.
+  pickLocalFolder: "desktop:pick-local-folder",
+  localOnboardingPending: "desktop:local-onboarding-pending",
+  localOnboardingComplete: "desktop:local-onboarding-complete",
   // A Space page's native notification and the shell's open request back.
   spaceNotify: "desktop:space-notify",
   notificationOpen: "desktop:notification-open",

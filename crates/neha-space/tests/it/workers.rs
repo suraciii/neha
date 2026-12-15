@@ -1012,6 +1012,7 @@ async fn a_worker_is_created_and_started_on_demand() {
     let bot = command(
         &mut socket,
         CommandCall::BotCreate(BotCreate {
+            working_dir: None,
             description: None,
             name: "Scout".to_owned(),
             computer: None,
@@ -1417,6 +1418,7 @@ async fn worker_bot_create_failures_leave_the_workspace_parent_absent() {
     std::fs::remove_dir_all(&workspaces).unwrap();
     let create = || {
         CommandCall::BotCreate(BotCreate {
+            working_dir: None,
             description: None,
             name: "Scout".to_owned(),
             computer: Some(BotComputer::Hosted),
@@ -1983,6 +1985,7 @@ async fn the_manager_wakes_a_queued_run_after_reset_recovery() {
     let bot = command(
         &mut socket,
         CommandCall::BotCreate(BotCreate {
+            working_dir: None,
             description: None,
             name: "Scout".to_owned(),
             computer: None,
@@ -2106,6 +2109,7 @@ async fn a_failed_reset_wakes_the_run_it_queued() {
     let bot = command(
         &mut socket,
         CommandCall::BotCreate(BotCreate {
+            working_dir: None,
             description: None,
             name: "Scout".to_owned(),
             computer: None,
@@ -2245,6 +2249,7 @@ async fn a_desktop_with_a_bot_is_not_deleted() {
     command(
         &mut socket,
         CommandCall::BotCreate(BotCreate {
+            working_dir: None,
             description: None,
             name: "Scout".to_owned(),
             computer: Some(BotComputer::Id(computer)),
@@ -2369,6 +2374,7 @@ async fn desktop_quotas_are_a_space_setting() {
     let error = try_command(
         &mut socket,
         CommandCall::BotCreate(BotCreate {
+            working_dir: None,
             description: None,
             name: "Scout".to_owned(),
             computer: Some(BotComputer::Hosted),
@@ -2483,6 +2489,7 @@ async fn admin_inventory_lists_every_managed_computer() {
     let bot = command(
         &mut socket,
         CommandCall::BotCreate(BotCreate {
+            working_dir: None,
             description: None,
             name: "Scout".to_owned(),
             computer: Some(BotComputer::Id(ada_box)),
@@ -2498,6 +2505,7 @@ async fn admin_inventory_lists_every_managed_computer() {
     let bot = command(
         &mut socket,
         CommandCall::BotCreate(BotCreate {
+            working_dir: None,
             description: None,
             name: "Ada Home".to_owned(),
             computer: None,
@@ -2524,6 +2532,7 @@ async fn admin_inventory_lists_every_managed_computer() {
     let bot = command(
         &mut eve,
         CommandCall::BotCreate(BotCreate {
+            working_dir: None,
             description: None,
             name: "Quill".to_owned(),
             computer: Some(BotComputer::Id(eve_box)),
@@ -2548,6 +2557,7 @@ async fn admin_inventory_lists_every_managed_computer() {
         .expect("the Space has an Owner")
         .id;
     let local = neha_space::ComputerView {
+        default_working_dir: None,
         id: Id::new(),
         owner,
         kind: "local".to_owned(),
@@ -2650,6 +2660,7 @@ async fn an_admin_force_stops_another_users_desktop() {
     let bot = command(
         &mut eve,
         CommandCall::BotCreate(BotCreate {
+            working_dir: None,
             description: None,
             name: "Quill".to_owned(),
             computer: Some(BotComputer::Id(computer)),
@@ -2818,6 +2829,7 @@ async fn an_admin_force_stop_is_not_undone_by_a_cancelled_runs_stale_demand() {
     let bot = command(
         &mut socket,
         CommandCall::BotCreate(BotCreate {
+            working_dir: None,
             name: "Held".to_owned(),
             description: None,
             computer: Some(BotComputer::Id(computer)),
@@ -3032,6 +3044,7 @@ async fn desktops_can_be_renamed() {
         .expect("the Space has an Owner")
         .id;
     let local = neha_space::ComputerView {
+        default_working_dir: None,
         id: Id::new(),
         owner,
         kind: "local".to_owned(),
@@ -3085,6 +3098,7 @@ async fn desktops_can_be_renamed() {
     let bot = command(
         &mut socket,
         CommandCall::BotCreate(BotCreate {
+            working_dir: None,
             description: None,
             name: "Scout".to_owned(),
             computer: None,
@@ -3256,6 +3270,7 @@ async fn a_hosted_approval_does_not_start_the_worker_until_allowed() {
     let created = command(
         &mut socket,
         CommandCall::BotCreate(BotCreate {
+            working_dir: None,
             description: None,
             name: "Scout".to_owned(),
             computer: Some(BotComputer::Hosted),
@@ -3566,6 +3581,7 @@ async fn an_unprovisioned_computer_stop_reset_and_delete_succeed() {
 /// projection, as a record written by another process would replay.
 fn hosted_view(computer: Id, owner: Id, name: &str) -> neha_space::ComputerView {
     neha_space::ComputerView {
+        default_working_dir: None,
         id: computer,
         owner,
         kind: "hosted".to_owned(),
@@ -4606,6 +4622,7 @@ async fn a_viewer_that_appears_before_the_idle_stop_keeps_the_worker_up() {
     let bot = command(
         &mut admin,
         CommandCall::BotCreate(BotCreate {
+            working_dir: None,
             description: None,
             name: "Scout".to_owned(),
             computer: Some(BotComputer::Id(computer)),
@@ -4686,6 +4703,7 @@ async fn an_owner_stop_is_refused_when_a_viewer_appears_while_it_waits() {
     let bot = command(
         &mut admin,
         CommandCall::BotCreate(BotCreate {
+            working_dir: None,
             description: None,
             name: "Scout".to_owned(),
             computer: Some(BotComputer::Id(computer)),
@@ -4928,6 +4946,7 @@ async fn a_watch_waiting_for_a_draining_computer_is_refused_at_once() {
     let bot = command(
         &mut socket,
         CommandCall::BotCreate(BotCreate {
+            working_dir: None,
             description: None,
             name: "Watcher".to_owned(),
             computer: None,
@@ -5180,6 +5199,7 @@ async fn a_drained_computer_answers_a_computer_tool_without_starting() {
     let bot = command(
         &mut socket,
         CommandCall::BotCreate(BotCreate {
+            working_dir: None,
             description: None,
             name: "Scout".to_owned(),
             computer: None,
@@ -5303,6 +5323,7 @@ async fn a_draining_computer_waits_for_its_pending_action() {
     let bot = command(
         &mut socket,
         CommandCall::BotCreate(BotCreate {
+            working_dir: None,
             description: None,
             name: "Scout".to_owned(),
             computer: None,
@@ -5786,6 +5807,7 @@ async fn a_waiting_run_releases_the_worker_demand_its_turn_used() {
     let created = command(
         &mut socket,
         CommandCall::BotCreate(BotCreate {
+            working_dir: None,
             description: None,
             name: "Scout".to_owned(),
             computer: Some(BotComputer::Hosted),
@@ -5917,6 +5939,7 @@ async fn a_hosted_watcher_wakes_its_asleep_worker_for_the_quiet_check() {
     let created = command(
         &mut socket,
         CommandCall::BotCreate(BotCreate {
+            working_dir: None,
             description: None,
             name: "Watcher".to_owned(),
             computer: Some(BotComputer::Hosted),
@@ -6080,6 +6103,7 @@ async fn a_draining_hosted_home_does_not_block_a_granted_local_action() {
     let created = command(
         &mut socket,
         CommandCall::BotCreate(BotCreate {
+            working_dir: None,
             description: None,
             name: "Courier".to_owned(),
             computer: Some(BotComputer::Hosted),
@@ -6212,6 +6236,7 @@ async fn a_transfer_wakes_a_sleeping_hosted_destination_with_a_narrow_write() {
     let created = command(
         &mut socket,
         CommandCall::BotCreate(BotCreate {
+            working_dir: None,
             description: None,
             name: "Courier".to_owned(),
             computer: Some(BotComputer::Hosted),

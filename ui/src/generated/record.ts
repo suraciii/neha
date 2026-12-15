@@ -717,7 +717,12 @@ instructions?: string | null,
 /**
  * A one-line description of what it does; absent means none.
  */
-description?: string | null, };
+description?: string | null,
+/**
+ * The folder it works in on its Local Computer; absent uses its own
+ * folder on that machine.
+ */
+working_dir?: string | null, };
 
 /**
  * The data of `neha.bot.deleted`.
@@ -911,7 +916,15 @@ description?: string | null,
 /**
  * Whether it goes back to having no description.
  */
-clear_description?: boolean, };
+clear_description?: boolean,
+/**
+ * Its new working folder; absent leaves it unchanged.
+ */
+working_dir?: string | null,
+/**
+ * Whether it goes back to its own folder on its Local Computer.
+ */
+clear_working_dir?: boolean, };
 
 /**
  * A Card a Message shows after its text.
@@ -1136,7 +1149,16 @@ ssh?: SshComputerConfig | null,
  * The SSH Computer's default remote directory after the change; absent
  * leaves it unchanged.
  */
-workspace?: string | null, };
+workspace?: string | null,
+/**
+ * A Local Computer's default working folder after the change; absent
+ * leaves it unchanged.
+ */
+default_working_dir?: string | null,
+/**
+ * Whether the Local Computer goes back to having no default working folder.
+ */
+clear_default_working_dir?: boolean, };
 
 /**
  * The data of `neha.credential.expired`.

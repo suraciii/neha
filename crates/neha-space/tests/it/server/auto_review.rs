@@ -37,6 +37,7 @@ fn provider_add_review(base_url: String) -> CommandCall {
 /// Creates a Bot that names its Model explicitly.
 fn add_bot_with_model(name: &str, computer: Option<Id>, model: Id) -> CommandCall {
     CommandCall::BotCreate(BotCreate {
+        working_dir: None,
         description: None,
         name: name.to_owned(),
         computer: computer.map(BotComputer::Id),

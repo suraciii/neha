@@ -205,6 +205,7 @@ const app = {
     "This Bot runs on {owner}'s computer. People you share it with can make it act there, approved by them.",
   "bot.access.save": "Save access",
   "bot.access.saving": "Saving…",
+  "bot.access.collaboration": "For collaboration with others, a Hosted Computer is recommended.",
   "bot.activity.computer": "Computer",
   "bot.activity.empty.text": "The Bot shows its work in its Chat while it runs.",
   "bot.activity.failure": "Why it failed",
@@ -275,6 +276,12 @@ const app = {
   "bot.folders.remove": "Remove {path}",
   "bot.folders.removeRead": "Remove read-only access to {path}",
   "bot.folders.title": "Folders",
+  "bot.workingDir.approvals": "Change in Settings → Approvals",
+  "bot.workingDir.clear": "Use default folder",
+  "bot.workingDir.error": "The working folder was not saved. Check the path and try again.",
+  "bot.workingDir.hint":
+    "The Bot starts here on this computer. Empty uses the Computer's default folder, or the Bot's own folder when none is set.",
+  "bot.workingDir.title": "Working folder",
   "bot.fullAccess.confirm": "Turn on full access",
   "bot.fullAccess.hosted":
     "A Hosted Computer works only in its Workspace, so full access does not apply.",
@@ -535,6 +542,8 @@ const app = {
   "bots.new.noProvider":
     "This Space has no Provider yet, so it has no Model for a Bot to work with.",
   "bots.new.title": "Create new Bot",
+  "bots.new.workingDir": "Working folder (optional)",
+  "bots.new.workingDir.hint": "Leave empty to use the Computer's default folder.",
   "browse.category.communication": "Communication",
   "browse.category.design": "Design",
   "browse.category.documentation": "Documentation",
@@ -796,6 +805,8 @@ const app = {
   "chat.waiting.takeover.short": "Take over",
   "common.add": "Add",
   "common.remove": "Remove",
+  "collaboration.localBotNote":
+    "This Bot runs on a local computer; other members' requests won't run there automatically. A Hosted Computer is recommended for collaboration.",
   "computer.appControl.access": "Access",
   "computer.appControl.available": "Available",
   "computer.appControl.ownerOnly": "Owner only",
@@ -973,6 +984,18 @@ const app = {
   "group.waiting.another": "Waiting for another member",
   "group.waiting.other": "Waiting for {name}",
   "group.waiting.you": "Waiting for you",
+  "localOnboarding.allow": "Allow and start",
+  "localOnboarding.body":
+    "Allow your Bots to run commands and read and write files as your system user in private conversations and personal groups. You can change this to Ask once, Ask every time, or pause later in Settings → Approvals.",
+  "localOnboarding.error": "Couldn't finish this step. Try again.",
+  "localOnboarding.folder": "Default project folder (optional)",
+  "localOnboarding.folderHint": "New Runs start here unless the Bot has its own working folder.",
+  "localOnboarding.notNow": "Not now",
+  "localOnboarding.title": "Run Bots on this computer",
+  "localOnboarding.waiting": "Waiting for this computer to finish pairing…",
+  "folder.choose": "Choose folder…",
+  "folder.placeholder": "Folder path",
+  "folder.save": "Save folder",
   "integrations.add": "Add",
   "integrations.address": "Address",
   "integrations.bots": "Bots",
@@ -1793,6 +1816,14 @@ const app = {
   "settings.computers.ssh.workspace": "Default remote directory (optional)",
   "settings.computers.ssh.workspace.hint":
     "An absolute path such as /srv/app. Leave it empty to use the login directory.",
+  "settings.computers.workingDir.clear": "Use each Bot's own folder",
+  "settings.computers.workingDir.cleared": "Default working folder cleared",
+  "settings.computers.workingDir.error":
+    "The default working folder was not saved. Check the path and try again.",
+  "settings.computers.workingDir.hint":
+    "New Runs on this Computer start here unless the Bot has its own working folder.",
+  "settings.computers.workingDir.saved": "Default working folder saved",
+  "settings.computers.workingDir.title": "Default working folder",
   "settings.account.console": "Account & security in Console",
   "settings.general.members.title": "For every Member",
   "settings.general.pause.confirm": "Pause Automations",

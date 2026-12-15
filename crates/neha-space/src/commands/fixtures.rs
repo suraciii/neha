@@ -697,6 +697,7 @@ pub(crate) fn private_chat(bot: &BotView) -> crate::state::ChatView {
 
 pub(crate) fn bot_view() -> BotView {
     BotView {
+        working_dir: None,
         id: Id::new(),
         owner: Id::new(),
         access: neha::record::BotAccess::OwnerOnly,

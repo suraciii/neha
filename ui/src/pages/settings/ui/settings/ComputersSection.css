@@ -303,6 +303,23 @@
     line-height: 1.45;
   }
 
+  /* A Local Computer's default working folder: the same quiet section shape
+     as the execution policy above it. */
+  .computer-working-dir {
+    display: grid;
+    gap: var(--sp-2);
+    min-width: 0;
+    padding-top: var(--sp-3);
+    border-top: 1px solid var(--line);
+  }
+
+  .computer-working-dir__hint {
+    margin: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+  }
+
   .computer-device__permission {
     display: flex;
     align-items: center;

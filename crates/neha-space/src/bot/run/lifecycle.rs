@@ -20,7 +20,7 @@ use crate::conversation::drafts::MessageDraft;
 use crate::error::ApiError;
 use crate::secrets::Secrets;
 use crate::server::FanoutRouter;
-use crate::state::{BotView, ModelView, ProviderView, RunStatus, RunView, State};
+use crate::state::{BotView, ComputerView, ModelView, ProviderView, RunStatus, RunView, State};
 use crate::store::{AppendRequest, ProjectedStore};
 
 /// A run the queue is about to work.
@@ -54,8 +54,12 @@ pub struct PendingRun {
     pub quiet: bool,
     /// The exact Watcher command captured when this quiet check was queued.
     pub standing_command: Option<String>,
-    /// The directory this run works in, when it named one.
+    /// The directory this run works in: the User's named directory, the Bot's
+    /// configured folder, or its Local Computer's default folder.
     pub cwd: Option<String>,
+    /// Whether `cwd` came from the Bot's or Computer's configuration rather
+    /// than from the Message that started the Run.
+    pub cwd_configured: bool,
     /// The access the run's actions carry, fixed when it starts.
     pub access: crate::state::AccessView,
     /// A folder allowed for the next action after a one-time grant.
@@ -309,9 +313,12 @@ pub(crate) async fn resume_pending_with_billing(
     // when the Worker is paused or the credit is spent; the first Computer
     // tool asks the same authority through the lazy bind and answers with the
     // privacy-safe refusal. A pure chat never spends Hosted Compute.
-    let access = {
+    let (access, cwd, cwd_configured) = {
         let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
-        resumed_access_with(&state, run, &bot)?
+        let access = resumed_access_with(&state, run, &bot)?;
+        let computer_view = state.computers.get(&computer);
+        let (cwd, cwd_configured) = resolve_run_cwd(run, &bot, computer_view);
+        (access, cwd, cwd_configured)
     };
 
     Ok(PendingRun {
@@ -329,7 +336,8 @@ pub(crate) async fn resume_pending_with_billing(
         origin: run.origin,
         quiet: run.quiet,
         standing_command: run.standing_command.clone(),
-        cwd: run.cwd.clone(),
+        cwd,
+        cwd_configured,
         access,
         once_grant: run.once_grant.clone(),
         once_read_grant: run.once_read_grant.clone(),
@@ -836,6 +844,32 @@ pub(crate) fn resumed_access(
     Ok(access)
 }
 
+/// Returns the directory a Run works in and whether configuration chose it.
+///
+/// An explicit Run directory wins. Without one, a Bot's configured folder
+/// applies on its Home Computer, then that Computer's default folder. A folder
+/// from configuration is marked so the Computer may fall back when it is
+/// missing and the prompt says it was configured, while the record's explicit
+/// Run directory stays empty.
+pub(crate) fn resolve_run_cwd(
+    run: &RunView,
+    bot: &BotView,
+    computer: Option<&ComputerView>,
+) -> (Option<String>, bool) {
+    if let Some(cwd) = run.cwd.clone() {
+        return (Some(cwd), false);
+    }
+    if computer.is_some_and(|view| view.id == bot.computer)
+        && let Some(working_dir) = bot.working_dir.clone()
+    {
+        return (Some(working_dir), true);
+    }
+    if let Some(default_working_dir) = computer.and_then(|view| view.default_working_dir.clone()) {
+        return (Some(default_working_dir), true);
+    }
+    (None, false)
+}
+
 /// Returns the access a Run starts with, including every Computer it may use.
 ///
 /// A run that has not started snapshots the Bot's current access on its Home
@@ -921,6 +955,7 @@ mod tests {
                 background: None,
             }),
             bot: BotView {
+                working_dir: None,
                 description: None,
                 id: bot,
                 owner: user,
@@ -956,6 +991,7 @@ mod tests {
             quiet: false,
             standing_command: None,
             cwd: None,
+            cwd_configured: false,
             access: AccessView {
                 full_access: false,
                 grants: Vec::new(),
@@ -1154,5 +1190,80 @@ mod tests {
             group.contains("monthly Space Model spending limit"),
             "the refusal still says which limit it hit: {group}"
         );
+    }
+
+    #[test]
+    fn a_run_cwd_comes_from_the_explicit_directory_then_configuration() {
+        let bot_id = Id::new();
+        let computer_id = Id::new();
+        let mut bot = crate::commands::fixtures::bot_view();
+        bot.id = bot_id;
+        bot.computer = computer_id;
+        let mut run = crate::commands::fixtures::run_view(None);
+        run.cwd = None;
+        run.computer = Some(computer_id);
+        let computer = crate::entities::recorded_computer(
+            computer_id,
+            bot.owner,
+            "local".to_owned(),
+            "/home/ada/Neha".to_owned(),
+            "Laptop".to_owned(),
+            neha::record::ComputerSharing::Shared,
+            false,
+            None,
+            None,
+            Some("/home/ada/default".to_owned()),
+        )
+        .unwrap();
+
+        // The Computer's default folder applies when the Bot names none.
+        assert_eq!(
+            resolve_run_cwd(&run, &bot, Some(&computer)),
+            (Some("/home/ada/default".to_owned()), true)
+        );
+        // The Bot's folder wins over the Computer's default.
+        bot.working_dir = Some("/home/ada/bot".to_owned());
+        assert_eq!(
+            resolve_run_cwd(&run, &bot, Some(&computer)),
+            (Some("/home/ada/bot".to_owned()), true)
+        );
+        // The directory the User named wins over both.
+        run.cwd = Some("/home/ada/named".to_owned());
+        assert_eq!(
+            resolve_run_cwd(&run, &bot, Some(&computer)),
+            (Some("/home/ada/named".to_owned()), false)
+        );
+        // The Bot's folder names its Home Computer, not another machine.
+        run.cwd = None;
+        let other = crate::entities::recorded_computer(
+            Id::new(),
+            bot.owner,
+            "local".to_owned(),
+            "/tmp/other".to_owned(),
+            "Other".to_owned(),
+            neha::record::ComputerSharing::Shared,
+            false,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(resolve_run_cwd(&run, &bot, Some(&other)), (None, false));
+        // Without configuration the daemon uses the Bot's own folder.
+        bot.working_dir = None;
+        let bare = crate::entities::recorded_computer(
+            computer_id,
+            bot.owner,
+            "local".to_owned(),
+            "/home/ada/Neha".to_owned(),
+            "Laptop".to_owned(),
+            neha::record::ComputerSharing::Shared,
+            false,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(resolve_run_cwd(&run, &bot, Some(&bare)), (None, false));
     }
 }

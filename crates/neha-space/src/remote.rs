@@ -642,6 +642,8 @@ pub struct RemoteRuntime {
     timeout: Duration,
     /// The directory the run works in.
     working_dir: Option<String>,
+    /// Whether `working_dir` came from the Bot's or Computer's configuration.
+    working_dir_fallback: bool,
     /// The owner-granted write access the run carries.
     access: neha_computer::channel::AccessFrame,
     /// A folder allowed for the next action only.
@@ -685,6 +687,7 @@ impl RemoteRuntime {
             ids,
             timeout,
             working_dir: None,
+            working_dir_fallback: false,
             access: neha_computer::channel::AccessFrame::default(),
             once_grant: std::sync::Mutex::new(None),
             once_read_grant: std::sync::Mutex::new(None),
@@ -722,6 +725,7 @@ impl RemoteRuntime {
             ids,
             timeout,
             working_dir: None,
+            working_dir_fallback: false,
             access: neha_computer::channel::AccessFrame::default(),
             once_grant: std::sync::Mutex::new(None),
             once_read_grant: std::sync::Mutex::new(None),
@@ -892,6 +896,14 @@ impl RemoteRuntime {
     #[must_use]
     pub fn with_working_dir(mut self, working_dir: impl Into<String>) -> Self {
         self.working_dir = Some(working_dir.into());
+        self
+    }
+
+    /// Marks whether the working directory came from configuration, so the
+    /// Computer may fall back to the Bot's folder when it is missing.
+    #[must_use]
+    pub fn with_working_dir_fallback(mut self, fallback: bool) -> Self {
+        self.working_dir_fallback = fallback;
         self
     }
 
@@ -1080,6 +1092,7 @@ impl RemoteRuntime {
                         self.bot,
                         action.clone(),
                         self.working_dir.as_deref(),
+                        self.working_dir_fallback,
                         &access,
                         &env,
                         &secret_files,
@@ -1235,6 +1248,7 @@ impl RemoteRuntime {
                         command,
                         pty,
                         working_dir: self.working_dir.clone(),
+                        working_dir_fallback: self.working_dir_fallback,
                         cwd,
                         access: self.access.clone(),
                         env: self.env.lock().map(|env| env.clone()).unwrap_or_default(),

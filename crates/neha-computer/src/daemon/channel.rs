@@ -1457,6 +1457,7 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
             bot,
             action,
             working_dir,
+            working_dir_fallback,
             access,
             env,
             secret_files,
@@ -1478,6 +1479,11 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
                 activity.finish(None);
                 return result;
             }
+            let (working_dir, fallback_note) = crate::resident::working_directory_with_fallback(
+                working_dir.as_deref(),
+                working_dir_fallback,
+                worker,
+            );
             let runtime = match bot_runtime(
                 &config.workspace,
                 hidden,
@@ -1512,10 +1518,15 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
             let picture = runtime.take_picture().map(|picture| wire_picture(&picture));
             span.in_scope(|| activity.finish(Some(format!("{:?}", result.status))));
             *current.lock().expect("current action lock") = None;
+            let status = result.status;
+            let mut output = result.output;
+            if let Some(note) = &fallback_note {
+                output.text = format!("{note}\n{}", output.text);
+            }
             DeviceFrame::Result {
                 id,
-                status: result.status,
-                output: result.output,
+                status,
+                output,
                 picture,
             }
         }
@@ -1725,6 +1736,7 @@ mod tests {
             &runtimes,
             &current,
             HostFrame::Action {
+                working_dir_fallback: false,
                 id: 7,
                 bot,
                 action: WireAction::ReadFile {
@@ -1914,6 +1926,7 @@ mod background_channel_tests {
     /// One start frame for a long-running session.
     fn start(bot: &str, id: u64, run: &str, background: bool) -> HostFrame {
         HostFrame::ProcessStart {
+            working_dir_fallback: false,
             id,
             bot: bot.to_owned(),
             run: run.to_owned(),
@@ -2293,5 +2306,141 @@ mod background_channel_tests {
         );
         assert!(kinds.contains(&"ended"), "the exit survived: {kinds:?}");
         assert_eq!(processes.shutdown_and_wait().await, 0);
+    }
+}
+
+#[cfg(test)]
+mod working_dir_tests {
+    use std::sync::Mutex;
+
+    use neha::id::Id;
+
+    use crate::channel::{AccessFrame, WireAction};
+    use crate::daemon::test_support::{config, empty_runtimes, execute_frame};
+    use crate::{ActionStatus, DeviceFrame, HostFrame};
+
+    fn read_marker(bot: &str, working_dir: Option<String>, fallback: bool) -> HostFrame {
+        HostFrame::Action {
+            id: 1,
+            bot: bot.to_owned(),
+            action: WireAction::ReadFile {
+                path: "marker.txt".to_owned(),
+            },
+            working_dir,
+            working_dir_fallback: fallback,
+            access: AccessFrame::default(),
+            env: Vec::new(),
+            secret_files: Vec::new(),
+            traceparent: None,
+            screen_generation: None,
+        }
+    }
+
+    fn workspace(temp: &tempfile::TempDir, bot: &str) -> std::path::PathBuf {
+        let workspace = temp.path().join("workspace");
+        std::fs::create_dir_all(workspace.join(bot)).unwrap();
+        workspace
+    }
+
+    #[tokio::test]
+    async fn a_missing_configured_folder_falls_back_to_the_bot_folder_with_a_note() {
+        let temp = tempfile::tempdir().unwrap();
+        let bot = Id::new().to_string();
+        let workspace = workspace(&temp, &bot);
+        std::fs::write(workspace.join(&bot).join("marker.txt"), "bot-marker").unwrap();
+        let missing = temp.path().join("missing");
+        let missing_text = missing.to_string_lossy().into_owned();
+        let config = config(workspace);
+        let runtimes = empty_runtimes();
+        let current = Mutex::new(None);
+
+        let answer = execute_frame(
+            &config,
+            &[],
+            &[],
+            &runtimes,
+            &current,
+            read_marker(&bot, Some(missing_text.clone()), true),
+        )
+        .await;
+        let DeviceFrame::Result { status, output, .. } = answer else {
+            panic!("the configured folder fell back: {answer:?}");
+        };
+        assert_eq!(status, ActionStatus::Succeeded);
+        let expected = format!(
+            "note: configured working folder \"{missing_text}\" was not found; using Bot workspace\n"
+        );
+        assert!(
+            output.text.starts_with(&expected),
+            "the note leads the output: {:?}",
+            output.text
+        );
+        assert!(
+            output.text.contains("bot-marker"),
+            "the action ran in the Bot's folder: {:?}",
+            output.text
+        );
+    }
+
+    #[tokio::test]
+    async fn an_explicit_missing_folder_still_fails() {
+        let temp = tempfile::tempdir().unwrap();
+        let bot = Id::new().to_string();
+        let workspace = workspace(&temp, &bot);
+        let missing = temp.path().join("missing");
+        let config = config(workspace);
+        let runtimes = empty_runtimes();
+        let current = Mutex::new(None);
+
+        let answer = execute_frame(
+            &config,
+            &[],
+            &[],
+            &runtimes,
+            &current,
+            read_marker(&bot, Some(missing.to_string_lossy().into_owned()), false),
+        )
+        .await;
+        assert!(
+            matches!(answer, DeviceFrame::Failed { .. }),
+            "an explicit missing folder is not silently replaced: {answer:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_present_configured_folder_runs_there_without_a_note() {
+        let temp = tempfile::tempdir().unwrap();
+        let bot = Id::new().to_string();
+        let workspace = workspace(&temp, &bot);
+        let project = temp.path().join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(project.join("marker.txt"), "configured-marker").unwrap();
+        let config = config(workspace);
+        let runtimes = empty_runtimes();
+        let current = Mutex::new(None);
+
+        let answer = execute_frame(
+            &config,
+            &[],
+            &[],
+            &runtimes,
+            &current,
+            read_marker(&bot, Some(project.to_string_lossy().into_owned()), true),
+        )
+        .await;
+        let DeviceFrame::Result { status, output, .. } = answer else {
+            panic!("the configured folder is served: {answer:?}");
+        };
+        assert_eq!(status, ActionStatus::Succeeded);
+        assert!(
+            !output.text.starts_with("note:"),
+            "no fallback note when the folder exists: {:?}",
+            output.text
+        );
+        assert!(
+            output.text.contains("configured-marker"),
+            "{:?}",
+            output.text
+        );
     }
 }

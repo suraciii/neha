@@ -363,6 +363,14 @@ pub enum HostFrame {
         /// The directory this run works in; absent means the Bot's folder.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         working_dir: Option<String>,
+        /// Whether `working_dir` came from the Bot's or Computer's
+        /// configuration rather than a directory the User named for this Run.
+        ///
+        /// A Computer that speaks an older version ignores the field and fails
+        /// on a missing folder as before. A Local Computer may fall back to the
+        /// Bot's own folder when a configured folder no longer exists.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        working_dir_fallback: bool,
         /// The owner-granted write access this run carries.
         #[serde(default, skip_serializing_if = "AccessFrame::is_default")]
         access: AccessFrame,
@@ -455,6 +463,10 @@ pub enum HostFrame {
         /// The directory this run works in; absent means the Bot's folder.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         working_dir: Option<String>,
+        /// Whether `working_dir` came from configuration, so a missing folder
+        /// falls back to the Bot's own folder on a Local Computer.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        working_dir_fallback: bool,
         /// Optional working directory requested for this process session,
         /// resolved within the Computer's authorized directories without
         /// widening grants.
@@ -1350,6 +1362,7 @@ mod tests {
             ),
             (
                 HostFrame::Action {
+                    working_dir_fallback: false,
                     id: 7,
                     bot: "bot-1".to_owned(),
                     action: WireAction::Shell {
@@ -1373,6 +1386,7 @@ mod tests {
                 // Version 13: a multi-line credential travels as a file the
                 // Computer writes 0600 for the action.
                 HostFrame::Action {
+                    working_dir_fallback: false,
                     id: 17,
                     bot: "bot-1".to_owned(),
                     action: WireAction::Shell {
@@ -1398,6 +1412,7 @@ mod tests {
             ),
             (
                 HostFrame::Action {
+                    working_dir_fallback: false,
                     id: 8,
                     bot: "bot-1".to_owned(),
                     action: WireAction::ReadFile {
@@ -1419,6 +1434,7 @@ mod tests {
             ),
             (
                 HostFrame::Action {
+                    working_dir_fallback: false,
                     id: 9,
                     bot: "bot-1".to_owned(),
                     action: WireAction::WriteFile {
@@ -1441,6 +1457,7 @@ mod tests {
             ),
             (
                 HostFrame::Action {
+                    working_dir_fallback: false,
                     id: 10,
                     bot: "bot-1".to_owned(),
                     action: WireAction::ListFiles {
@@ -1462,6 +1479,7 @@ mod tests {
             ),
             (
                 HostFrame::Action {
+                    working_dir_fallback: false,
                     id: 15,
                     bot: "bot-1".to_owned(),
                     action: WireAction::RunScript {
@@ -1492,6 +1510,7 @@ mod tests {
                 // A screen-input action names the generation its reply was
                 // decided from, so the Computer can refuse a stale one.
                 HostFrame::Action {
+                    working_dir_fallback: false,
                     id: 16,
                     bot: "bot-1".to_owned(),
                     action: WireAction::Screen {
@@ -1777,6 +1796,7 @@ mod tests {
             ),
             (
                 HostFrame::Action {
+                    working_dir_fallback: false,
                     id: 21,
                     bot: "bot-1".to_owned(),
                     action: WireAction::Screen {
@@ -1811,6 +1831,7 @@ mod tests {
             ),
             (
                 HostFrame::ProcessStart {
+                    working_dir_fallback: false,
                     id: 31,
                     bot: "bot-1".to_owned(),
                     run: "run-1".to_owned(),
@@ -1848,6 +1869,7 @@ mod tests {
                 // Version 18: a background session that outlives its Run,
                 // carries a label and an ownership key, and arms a watch.
                 HostFrame::ProcessStart {
+                    working_dir_fallback: false,
                     id: 37,
                     bot: "bot-1".to_owned(),
                     run: "run-1".to_owned(),
@@ -2328,6 +2350,7 @@ mod tests {
     fn an_action_frame_round_trips_its_trace_context() {
         let traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
         let frame = HostFrame::Action {
+            working_dir_fallback: false,
             id: 1,
             bot: "bot-1".to_owned(),
             action: WireAction::Shell {
@@ -2557,5 +2580,48 @@ mod tests {
         };
         let json = serde_json::to_string(&result).unwrap();
         assert_eq!(serde_json::from_str::<ActionResult>(&json).unwrap(), result);
+    }
+}
+
+#[cfg(test)]
+mod working_dir_fallback_tests {
+    use super::{AccessFrame, HostFrame, WireAction};
+
+    #[test]
+    fn an_action_working_dir_fallback_defaults_off_and_round_trips() {
+        let old: HostFrame = serde_json::from_value(serde_json::json!({
+            "type": "action",
+            "id": 1,
+            "bot": "bot-1",
+            "action": { "kind": "shell", "command": "pwd" },
+            "working_dir": "/tmp/project",
+        }))
+        .unwrap();
+        let HostFrame::Action {
+            working_dir_fallback,
+            ..
+        } = &old
+        else {
+            panic!("an action frame decodes as an action");
+        };
+        assert!(!working_dir_fallback, "an old Space sends no fallback flag");
+
+        let frame = HostFrame::Action {
+            id: 2,
+            bot: "bot-1".to_owned(),
+            action: WireAction::Shell {
+                command: "pwd".to_owned(),
+            },
+            working_dir: Some("/tmp/project".to_owned()),
+            working_dir_fallback: true,
+            access: AccessFrame::default(),
+            env: Vec::new(),
+            secret_files: Vec::new(),
+            traceparent: None,
+            screen_generation: None,
+        };
+        let text = serde_json::to_string(&frame).unwrap();
+        assert!(text.contains("\"working_dir_fallback\":true"), "{text}");
+        assert_eq!(serde_json::from_str::<HostFrame>(&text).unwrap(), frame);
     }
 }

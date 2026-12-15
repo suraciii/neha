@@ -3,7 +3,7 @@
 import { fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Account, Bot, Group, User } from "@/shared/api";
+import type { Account, Bot, Computer, Group, User } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { closeShortcutLayer } from "@/shared/lib/shortcuts";
 import { botUsageOf } from "@/test/fakeSpace";
@@ -23,6 +23,33 @@ const group: Group = {
 
 const users: User[] = [{ id: "u1", display_name: "Ada" } as User];
 const bots: Bot[] = [];
+
+const localComputer: Computer = {
+  id: "p1",
+  owner: "u1",
+  kind: "local",
+  online: true,
+  workspace: "/work",
+  name: "Workstation",
+  sharing: "shared",
+  space: false,
+  screen: false,
+  app_control: false,
+  permissions: [],
+  asleep: false,
+  starting: false,
+  supports_grants: true,
+  supports_full_access: true,
+  supports_cwd: true,
+  path_style: "posix",
+};
+
+const hostedComputer: Computer = {
+  ...localComputer,
+  id: "p5",
+  kind: "hosted",
+  name: "Space Computer",
+};
 
 function botOf(id: string, name: string): Bot {
   return {
@@ -64,6 +91,7 @@ describe("GroupMembers", () => {
         group={group}
         users={users}
         bots={bots}
+        computers={[]}
         onChange={async () => null}
         onChangeGrant={async () => null}
         onChangeSubscription={async () => null}
@@ -104,6 +132,7 @@ describe("GroupMembers", () => {
         group={withBots}
         users={users}
         bots={twins}
+        computers={[]}
         onChange={onChange}
         onChangeGrant={async () => null}
         onChangeSubscription={async () => null}
@@ -154,6 +183,7 @@ describe("GroupMembers", () => {
         group={unlisted}
         users={users}
         bots={[]}
+        computers={[]}
         onChange={async () => null}
         onChangeGrant={onChangeGrant}
         onChangeSubscription={async () => null}
@@ -189,5 +219,93 @@ describe("GroupMembers", () => {
     await waitFor(() =>
       expect(onChangeGrant).toHaveBeenCalledWith({ kind: "bot", id: "bot-b2" }, null),
     );
+  });
+
+  it("warns gently when a Local Bot is about to join a shared Group", () => {
+    const shared: Group = {
+      ...group,
+      members: [
+        { member: { kind: "user", id: "u1" }, role: "manage" },
+        { member: { kind: "user", id: "u2" }, role: "read" },
+      ],
+    } as Group;
+    const localBot = botOf("bot-1", "Scout");
+    const view = render(() => (
+      <GroupMembers
+        account={account}
+        group={shared}
+        users={[...users, { id: "u2", display_name: "Grace" } as User]}
+        bots={[localBot]}
+        computers={[localComputer]}
+        onChange={async () => null}
+        onChangeGrant={async () => null}
+        onChangeSubscription={async () => null}
+        onOpenThreads={() => undefined}
+        onClose={() => {}}
+      />
+    ));
+
+    // Before the Bot is chosen, no note appears.
+    expect(document.querySelector("[data-local-bot-note]")).toBeNull();
+    const add = document.querySelector<HTMLSelectElement>(
+      `select[aria-label="${t("group.members.chooseBot")}"]`,
+    );
+    if (!add) throw new Error("no Bot add picker");
+    flush(() => fireEvent.change(add, { target: { value: "bot-1" } }));
+    expect(document.querySelector("[data-local-bot-note]")?.textContent).toBe(
+      t("collaboration.localBotNote"),
+    );
+    view.unmount();
+  });
+
+  it("keeps the Local Bot note off a private solo Group and off a Hosted Bot", () => {
+    const solo: Group = {
+      ...group,
+      members: [
+        { member: { kind: "user", id: "u1" }, role: "manage" },
+        { member: { kind: "bot", id: "bot-1" }, role: "post" },
+      ],
+    } as Group;
+    const soloView = render(() => (
+      <GroupMembers
+        account={account}
+        group={solo}
+        users={users}
+        bots={[botOf("bot-1", "Scout")]}
+        computers={[localComputer]}
+        onChange={async () => null}
+        onChangeGrant={async () => null}
+        onChangeSubscription={async () => null}
+        onOpenThreads={() => undefined}
+        onClose={() => {}}
+      />
+    ));
+    expect(document.querySelector("[data-local-bot-note]")).toBeNull();
+    soloView.unmount();
+
+    const shared: Group = {
+      ...group,
+      members: [
+        { member: { kind: "user", id: "u1" }, role: "manage" },
+        { member: { kind: "user", id: "u2" }, role: "read" },
+        { member: { kind: "bot", id: "bot-2" }, role: "post" },
+      ],
+    } as Group;
+    const hostedView = render(() => (
+      <GroupMembers
+        account={account}
+        group={shared}
+        users={[...users, { id: "u2", display_name: "Grace" } as User]}
+        bots={[{ ...botOf("bot-2", "Scout"), computer: "p5" }]}
+        computers={[localComputer, hostedComputer]}
+        onChange={async () => null}
+        onChangeGrant={async () => null}
+        onChangeSubscription={async () => null}
+        onOpenThreads={() => undefined}
+        onClose={() => {}}
+      />
+    ));
+    expect(document.querySelector("[data-local-bot-note]")).toBeNull();
+    hostedView.unmount();
   });
 });

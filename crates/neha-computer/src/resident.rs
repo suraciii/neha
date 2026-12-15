@@ -77,6 +77,51 @@ pub fn bot_runtime(
     )
 }
 
+/// Returns the working folder a frame runs in and one note when a configured
+/// folder is missing on a Local machine.
+///
+/// `fallback` marks a folder the Space filled from a Bot's or Computer's
+/// configuration rather than a directory the User named for the Run. A Local
+/// Computer then runs in the Bot's own folder and tells the Model, while an
+/// explicit run directory that does not exist keeps failing. A Hosted worker
+/// keeps its existing behavior.
+pub(crate) fn working_directory_with_fallback(
+    working_dir: Option<&str>,
+    fallback: bool,
+    worker: bool,
+) -> (Option<String>, Option<String>) {
+    let Some(path) = working_dir else {
+        return (None, None);
+    };
+    if !fallback || worker || Path::new(path).is_dir() {
+        return (Some(path.to_owned()), None);
+    }
+    (
+        None,
+        Some(format!(
+            "note: configured working folder \"{}\" was not found; using Bot workspace",
+            visible_folder(path)
+        )),
+    )
+}
+
+/// Makes a folder path printable on one line of Model-visible output.
+fn visible_folder(path: &str) -> String {
+    let mut shown = String::with_capacity(path.len());
+    for ch in path.chars() {
+        match ch {
+            '\n' => shown.push_str("\\n"),
+            '\r' => shown.push_str("\\r"),
+            '\t' => shown.push_str("\\t"),
+            '\u{2028}' => shown.push_str("\\u{2028}"),
+            '\u{2029}' => shown.push_str("\\u{2029}"),
+            ch if ch.is_control() => shown.push_str(&format!("\\u{{{:x}}}", ch as u32)),
+            ch => shown.push(ch),
+        }
+    }
+    shown
+}
+
 /// Returns this Bot's runtime with one request's run directory.
 ///
 /// A Local Computer executes natively, so the frame's access fields change
@@ -228,4 +273,62 @@ pub async fn deliver_file(
         .await
         .map_err(|error| error.to_string())?;
     Ok(length)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_configured_missing_folder_falls_back_only_for_a_local_run() {
+        let temp = tempfile::tempdir().unwrap();
+        let existing = temp.path().join("project");
+        std::fs::create_dir_all(&existing).unwrap();
+        let missing = temp.path().join("missing");
+        let missing_text = missing.to_string_lossy().into_owned();
+        let existing_text = existing.to_string_lossy().into_owned();
+
+        // A configured folder that disappeared falls back to the Bot's folder
+        // with one note naming the folder the frame sent.
+        let (directory, note) = working_directory_with_fallback(Some(&missing_text), true, false);
+        assert_eq!(directory, None);
+        let note = note.expect("a missing configured folder reports a note");
+        assert!(
+            note.starts_with("note: configured working folder \""),
+            "{note}"
+        );
+        assert!(
+            note.ends_with("\" was not found; using Bot workspace"),
+            "{note}"
+        );
+        assert!(note.contains(&missing_text.replace('\n', "\\n")), "{note}");
+
+        // An explicit run directory keeps failing through the runtime.
+        let (directory, note) = working_directory_with_fallback(Some(&missing_text), false, false);
+        assert_eq!(directory.as_deref(), Some(missing_text.as_str()));
+        assert_eq!(note, None);
+
+        // A Hosted worker keeps its existing behavior.
+        let (directory, note) = working_directory_with_fallback(Some(&missing_text), true, true);
+        assert_eq!(directory.as_deref(), Some(missing_text.as_str()));
+        assert_eq!(note, None);
+
+        // A configured folder that exists runs there with no note.
+        let (directory, note) = working_directory_with_fallback(Some(&existing_text), true, false);
+        assert_eq!(directory.as_deref(), Some(existing_text.as_str()));
+        assert_eq!(note, None);
+
+        // No working folder means the Bot's folder with no note.
+        assert_eq!(
+            working_directory_with_fallback(None, true, false),
+            (None, None)
+        );
+
+        // A path with a control character renders on one line.
+        let multiline = temp.path().join("a\nb").to_string_lossy().into_owned();
+        let (_, note) = working_directory_with_fallback(Some(&multiline), true, false);
+        let note = note.expect("a missing configured folder reports a note");
+        assert!(!note.contains('\n'), "{note}");
+        assert!(note.contains("a\\nb"), "{note}");
+    }
 }
