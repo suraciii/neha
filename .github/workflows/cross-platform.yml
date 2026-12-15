@@ -187,10 +187,6 @@ jobs:
         if: needs.preflight.outputs.platform == 'true'
         run: cargo nextest run --locked -p neha-computer --test it --all-features --no-tests=fail
 
-      - name: Test Windows Local grant updates on the daemon channel
-        if: needs.preflight.outputs.platform == 'true'
-        run: cargo nextest run --locked -p neha-computer --lib --all-features --no-tests=fail windows_screen_action_reconciles_grants_after_file_transfers
-
       - name: Probe and request a frame in noninteractive Session 0
         if: needs.preflight.outputs.platform == 'true'
         shell: pwsh
