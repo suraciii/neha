@@ -1981,8 +1981,12 @@ async fn postgres_host_retry_after_the_cold_cursor_is_idempotent() {
         .unwrap()
         .to_owned();
     let (reserved, resume) = first.hosting.pause_default_reservation_for_test();
+    // Concurrent PostgreSQL suites can spend several seconds provisioning a
+    // cold schema. Keep a bounded headroom and surface a setup failure instead
+    // of waiting for the full timeout.
+    let setup_timeout = Duration::from_secs(20);
     let setup_hosting = Arc::clone(&first.hosting);
-    let setup = tokio::spawn(async move {
+    let mut setup = tokio::spawn(async move {
         setup_hosting
             .cp
             .setup_operator(
@@ -1994,16 +1998,30 @@ async fn postgres_host_retry_after_the_cold_cursor_is_idempotent() {
             )
             .await
     });
-    tokio::time::timeout(Duration::from_secs(2), reserved.notified())
-        .await
-        .expect("the default Space reservation commits");
+    let reserved = tokio::time::timeout(setup_timeout, reserved.notified());
+    tokio::pin!(reserved);
+    tokio::select! {
+        result = &mut reserved => {
+            result.expect("the default Space reservation commits");
+        }
+        result = &mut setup => {
+            panic!("the Host setup ended before the default Space reservation: {result:?}");
+        }
+    }
     let space_id = first.hosting.cp.store().all_space_rows().await.unwrap()[0].id;
     let (provisioned, activate) =
         crate::runtime::test_support::pause_cold_provision_for_test(space_id);
     resume.notify_one();
-    tokio::time::timeout(Duration::from_secs(2), provisioned.notified())
-        .await
-        .expect("the cold Record is provisioned");
+    let provisioned = tokio::time::timeout(setup_timeout, provisioned.notified());
+    tokio::pin!(provisioned);
+    tokio::select! {
+        result = &mut provisioned => {
+            result.expect("the cold Record is provisioned");
+        }
+        result = &mut setup => {
+            panic!("the Host setup ended before the cold Record was provisioned: {result:?}");
+        }
+    }
     assert!(
         first
             .hosting
