@@ -168,11 +168,13 @@ pub fn legacy_app_specs() -> Vec<ToolSpec> {
     apps::legacy_specs()
 }
 
-/// Every built-in tool, by its wire name.
+/// Every current built-in tool, by its wire name.
 ///
 /// The screen tools are built in and the loop parses them, but they are
 /// offered only to a run that may work a screen; [`specs`] names the tools
-/// every Bot has.
+/// every Bot has. The version-gated legacy application tools live in
+/// [`LEGACY_APP_NAMES`] and are included by [`is_builtin`] without taking
+/// slots in this current vocabulary.
 pub const NAMES: [&str; 71] = [
     SHELL,
     READ_FILE,
@@ -280,10 +282,12 @@ pub const AUTOMATION_NAMES: [&str; 6] = [
 
 /// Returns whether a tool name is one the loop declares itself.
 ///
-/// A server's tool is named by the server, so it is never built in.
+/// The current vocabulary plus the version-gated legacy application tools
+/// offered to an older Local Computer daemon are built in; a server's tool is
+/// named by the server, so it is never built in.
 #[must_use]
 pub fn is_builtin(name: &str) -> bool {
-    NAMES.contains(&name)
+    NAMES.contains(&name) || LEGACY_APP_NAMES.contains(&name)
 }
 
 /// Returns whether a tool accepts the optional `summary` argument for live

@@ -890,6 +890,8 @@ const app: Record<AppKey, string> = {
   "computer.permissions.opening": "正在打开…",
   "computer.permissions.request": "请求权限",
   "computer.permissions.settingsOpened": "已打开权限设置。请授予权限，然后重新连接这台计算机。",
+  "computer.permissions.windowsHint":
+    "在 Windows 上，请先登录并保持桌面处于活动状态，然后重新连接。",
   "computer.panel.retryWakeAction": "重试唤醒",
   "computer.panel.screen": "打开屏幕",
   "computer.panel.screenNote": "观看不会打断 Bot；接管后 Bot 会暂停，直到你选择“我用完了”。",

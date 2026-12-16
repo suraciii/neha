@@ -601,6 +601,7 @@ describe("ComputersSection confirmations", () => {
     });
     const row = openDetail(view, "Local");
     press(within(row as HTMLElement).getByRole("button", { name: /Device permissions/ }));
+    expect(row.textContent).toContain("On Windows, sign in and keep the desktop active");
     const requestButtons = within(row as HTMLElement).getAllByRole("button", {
       name: "Request permission",
     });

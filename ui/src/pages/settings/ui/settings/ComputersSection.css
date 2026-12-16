@@ -444,6 +444,10 @@
     color: var(--ink-2);
   }
 
+  .computer-device__permission-hint {
+    color: var(--ink-3);
+  }
+
   .computer-device__confirmations {
     display: grid;
   }

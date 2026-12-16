@@ -1098,7 +1098,9 @@ mod tests {
             crate::tools::Call::Space(super::SpaceCall::AppTypeSecret { entry, .. })
                 if entry == "login"
         ));
-        assert!(!crate::tools::is_builtin("app_click"));
+        for name in LEGACY_NAMES {
+            assert!(crate::tools::is_builtin(name), "{name} is a built-in name");
+        }
         assert!(neha::tool::is_screen("app_click"));
         assert!(neha::tool::is_app_tool("app_click"));
         assert!(neha::tool::is_app_read("app_snapshot"));

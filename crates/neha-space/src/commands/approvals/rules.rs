@@ -96,11 +96,7 @@ pub(crate) async fn rule_add(
     // lists nothing. Discovery is bounded per server and runs before this
     // command takes the approvals lock, so no lock is held across the
     // network. A built-in name needs no discovery: the loop always offers it.
-    if rule.server.is_none()
-        && !rule.script_rule
-        && !neha_loop::tools::is_builtin(&rule.tool)
-        && !neha::tool::is_app_tool(&rule.tool)
-    {
+    if rule.server.is_none() && !rule.script_rule && !neha_loop::tools::is_builtin(&rule.tool) {
         discover_unnamed_tool(context, bot, account.id, &rule).await?;
     }
     // A rule that names a server matches only that server's tool, so the
@@ -113,11 +109,7 @@ pub(crate) async fn rule_add(
     // discovery runs before the approvals lock, so the name can reach a
     // different server before the rule is recorded.
     let mut validated_server = None;
-    if rule.server.is_some()
-        && !rule.script_rule
-        && !neha_loop::tools::is_builtin(&rule.tool)
-        && !neha::tool::is_app_tool(&rule.tool)
-    {
+    if rule.server.is_some() && !rule.script_rule && !neha_loop::tools::is_builtin(&rule.tool) {
         validated_server = Some(discover_server_tool(context, bot, account.id, &rule).await?);
     }
 
@@ -600,10 +592,7 @@ fn resolve_rule(
                 // validated above; reaching this arm means the command's
                 // first lookup differed from the write, so the name is not
                 // trusted now.
-                if !rule.script_rule
-                    && !neha_loop::tools::is_builtin(&rule.tool)
-                    && !neha::tool::is_app_tool(&rule.tool)
-                {
+                if !rule.script_rule && !neha_loop::tools::is_builtin(&rule.tool) {
                     return Err(ApiError::invalid_argument(
                         "the MCP server changed while the rule was being checked",
                     ));

@@ -169,3 +169,65 @@ async fn only_a_local_computer_has_an_execution_policy() {
     );
     assert_eq!(error.code(), neha::error::ErrorCode::InvalidArgument);
 }
+
+#[tokio::test]
+async fn permission_guidance_is_owner_only_online_and_local() {
+    let (space, owner, laptop, hosted) = setup().await;
+    let member = account(false);
+    {
+        let mut state = space.plane.state.write().unwrap();
+        state.users.insert(
+            member.id,
+            crate::state::UserView {
+                id: member.id,
+                display_name: "Bob".to_owned(),
+                role: neha::role::Role::Member,
+                authenticator: false,
+            },
+        );
+    }
+    let request = |computer| CommandCall::ComputerPermissionRequest {
+        computer,
+        permission: "accessibility".to_owned(),
+        open_settings: false,
+    };
+
+    // Another Member cannot reach the owner's Local Computer permission guide.
+    let error = refused(
+        execute(
+            &space.context(),
+            &member,
+            &session(),
+            Id::new(),
+            request(laptop),
+        )
+        .await,
+    );
+    assert_eq!(error.code(), neha::error::ErrorCode::NotFound);
+
+    // A Hosted Computer has no native permission guide.
+    let error = refused(
+        execute(
+            &space.context(),
+            &owner,
+            &session(),
+            Id::new(),
+            request(hosted),
+        )
+        .await,
+    );
+    assert_eq!(error.code(), neha::error::ErrorCode::InvalidArgument);
+
+    // An offline Local Computer cannot show the guide.
+    let error = refused(
+        execute(
+            &space.context(),
+            &owner,
+            &session(),
+            Id::new(),
+            request(laptop),
+        )
+        .await,
+    );
+    assert_eq!(error.code(), neha::error::ErrorCode::Unavailable);
+}

@@ -1124,6 +1124,13 @@ export default function ComputerPanel(props: ComputerPanelProps) {
                         }}
                       </For>
                     </dl>
+                    <Show
+                      when={(target().computer.permissions ?? []).some((permission) =>
+                        canGuidePermission(permission),
+                      )}
+                    >
+                      <p class="computer__note">{t("computer.permissions.windowsHint")}</p>
+                    </Show>
                     <Show when={permissionFeedback()}>
                       {(feedback) => (
                         <p class="computer__note" role="status">

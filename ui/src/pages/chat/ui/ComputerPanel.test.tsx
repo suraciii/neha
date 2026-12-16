@@ -415,6 +415,9 @@ describe("ComputerPanel screen capability", () => {
     );
     const rows = [...screen.container.querySelectorAll(".computer__permissions .computer__fact")];
     expect(rows).toHaveLength(3);
+    expect(screen.container.textContent).toContain(
+      "On Windows, sign in and keep the desktop active",
+    );
     expect(rows[0]?.querySelectorAll("button")).toHaveLength(2);
     expect(rows[1]?.querySelectorAll("button")).toHaveLength(2);
     expect(rows[2]?.querySelectorAll("button")).toHaveLength(0);

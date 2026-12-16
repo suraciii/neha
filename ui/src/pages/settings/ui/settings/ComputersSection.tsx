@@ -2090,6 +2090,15 @@ export default function ComputersSection(
                     }}
                   </For>
                 </ul>
+                <Show
+                  when={(computer.permissions ?? []).some((permission) =>
+                    canGuidePermission(computer, permission),
+                  )}
+                >
+                  <p class="computer-device__permission-hint">
+                    {t("computer.permissions.windowsHint")}
+                  </p>
+                </Show>
                 <Show when={permissionFeedback()}>
                   {(feedback) => (
                     <p class="computer-device__permission-feedback" role="status">
