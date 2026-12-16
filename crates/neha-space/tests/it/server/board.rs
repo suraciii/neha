@@ -2200,7 +2200,7 @@ async fn board_results_and_waiting_cards_never_reach_the_one_to_one_channel() {
         .expect("the Chat Run ends");
     let data: RunFinished = serde_json::from_value(finished.data.clone()).unwrap();
     assert_eq!(
-        neha_space::channel::outbound::finished_run_for_test(&server, &data).await,
+        neha_space::commands::channel_outbound::finished_run_for_test(&server, &data).await,
         Some((chat, bot))
     );
 
@@ -2216,7 +2216,7 @@ async fn board_results_and_waiting_cards_never_reach_the_one_to_one_channel() {
         })
         .expect("the Board Task asks a Question");
     assert!(
-        !neha_space::channel::outbound::deliver_waiting_for_test(&server, waiting).await,
+        !neha_space::commands::channel_outbound::deliver_waiting_for_test(&server, waiting).await,
         "the real waiting entry point refuses the Board before any delivery"
     );
 
@@ -2232,7 +2232,7 @@ async fn board_results_and_waiting_cards_never_reach_the_one_to_one_channel() {
         })
         .expect("the Chat Run asks a Question");
     assert!(
-        neha_space::channel::outbound::deliver_waiting_for_test(&server, waiting).await,
+        neha_space::commands::channel_outbound::deliver_waiting_for_test(&server, waiting).await,
         "the gate admits a private Chat"
     );
 
@@ -2245,7 +2245,7 @@ async fn board_results_and_waiting_cards_never_reach_the_one_to_one_channel() {
         .expect("the cancelled Board Run ends");
     let data: RunFinished = serde_json::from_value(finished.data.clone()).unwrap();
     assert!(
-        neha_space::channel::outbound::finished_run_for_test(&server, &data)
+        neha_space::commands::channel_outbound::finished_run_for_test(&server, &data)
             .await
             .is_none(),
         "a Board Run's result never reaches the channel"

@@ -452,7 +452,7 @@ impl ManagerState {
                 // A reset may have been requested before this Computer was
                 // deleted; nothing is left to reconcile then.
                 if computer_exists(&server, computer) {
-                    runtime.reconcile_reset(&server, computer).await;
+                    runtime.reconcile_reset(server.as_ref(), computer).await;
                 }
                 ManagerTask::Reset
             });

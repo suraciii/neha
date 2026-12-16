@@ -22,8 +22,7 @@ use neha_computer::channel::HostFrame;
 use serde_json::json;
 use tokio::sync::Mutex as AsyncMutex;
 
-use crate::screens::{Closed, Inner, ScreenEvent, Screens};
-use crate::server::SpaceServer;
+use crate::screens::{Closed, Inner, ScreenEvent, ScreenHost, Screens};
 use crate::state::{AFTER_CONTROL_NOTE, StateCollections as _};
 use crate::store::{AppendRequest, ProjectedStore, StoreError};
 
@@ -1268,31 +1267,31 @@ pub(crate) async fn resume_if_free(resume: ControlResume<'_>, run: Id) -> Option
 /// The state machine owns no timer: the Space waits out the grace in
 /// [`wait_out_grace`], so a screen whose User never comes back goes to its
 /// Bots without any other request arriving.
-pub(crate) async fn end_session(server: &Arc<SpaceServer>, session: &str) {
-    let Some((computer, bot)) = server.screens.control_target(session) else {
+pub(crate) async fn end_session<S: ScreenHost + 'static>(server: &Arc<S>, session: &str) {
+    let Some((computer, bot)) = server.screens().control_target(session) else {
         return;
     };
-    if server.state.read().is_err() {
+    if server.state().read().is_err() {
         // The Space is closing: drop the registration without reading the
         // poisoned projection or starting a grace nobody can serve.
-        let _ = server.screens.close(session);
+        let _ = server.screens().close(session);
         return;
     }
-    let Ok(ordering) = server.screens.lock_control(computer, bot).await else {
+    let Ok(ordering) = server.screens().lock_control(computer, bot).await else {
         // The Space is closing: drop the registration without starting a
         // grace nobody can serve.
-        let _ = server.screens.close(session);
+        let _ = server.screens().close(session);
         return;
     };
-    let Some(closed) = server.screens.close(session) else {
+    let Some(closed) = server.screens().close(session) else {
         return;
     };
     let grace = closed.grace.inspect(|grace| {
         // The control the session held waits for its account: the Computer is
         // told the screen is held, so its desktop stays up through the grace.
         notify_control_grace(
-            &server.links,
-            &server.state,
+            server.links(),
+            server.state(),
             grace.computer,
             &grace.session,
             grace.bot,
@@ -1341,11 +1340,14 @@ const GRACE_EXPIRY_MAX_BACKOFF: Duration = if cfg!(any(test, feature = "test-sup
 /// The timer holds no reference across its wait, so a Space that stops is not
 /// kept alive by a grace it will not serve: the wait is in the record and the
 /// next process recovers it.
-async fn wait_out_grace(server: std::sync::Weak<SpaceServer>, grace: crate::screens::ControlGrace) {
+async fn wait_out_grace<S: ScreenHost + 'static>(
+    server: std::sync::Weak<S>,
+    grace: crate::screens::ControlGrace,
+) {
     let mut backoff = GRACE_EXPIRY_BACKOFF;
     'grace: loop {
         let deadline = match server.upgrade() {
-            Some(server) => server.screens.grace_deadline(grace.computer, grace.bot),
+            Some(server) => server.screens().grace_deadline(grace.computer, grace.bot),
             None => return,
         };
         let Some(deadline) = deadline else {
@@ -1361,7 +1363,11 @@ async fn wait_out_grace(server: std::sync::Weak<SpaceServer>, grace: crate::scre
             let Some(active) = server.upgrade() else {
                 return;
             };
-            let Ok(ordering) = active.screens.lock_control(grace.computer, grace.bot).await else {
+            let Ok(ordering) = active
+                .screens()
+                .lock_control(grace.computer, grace.bot)
+                .await
+            else {
                 // The Space is closing: the grace stays in the record for the
                 // next process to recover.
                 return;
@@ -1369,13 +1375,13 @@ async fn wait_out_grace(server: std::sync::Weak<SpaceServer>, grace: crate::scre
             let now = std::time::Instant::now();
             let Some(change) =
                 active
-                    .screens
+                    .screens()
                     .expire_intent(grace.computer, grace.bot, grace.controller, now)
             else {
                 // Either the grace was extended by a reconnection or the
                 // control ended some other way; both leave nothing to do.
                 let again = active
-                    .screens
+                    .screens()
                     .grace_deadline(grace.computer, grace.bot)
                     .is_some();
                 drop(ordering);
@@ -1389,7 +1395,7 @@ async fn wait_out_grace(server: std::sync::Weak<SpaceServer>, grace: crate::scre
             // live grace ends or the Computer hears it: a store failure leaves
             // the control held, and a retry records one end.
             let settled = match crate::screens::control_resume_drafts(
-                &active.state,
+                active.state(),
                 change.computer(),
                 change.bot(),
             ) {
@@ -1409,16 +1415,16 @@ async fn wait_out_grace(server: std::sync::Weak<SpaceServer>, grace: crate::scre
                 Ok(resumed) => {
                     let expired =
                         active
-                            .screens
+                            .screens()
                             .expire(grace.computer, grace.bot, grace.controller, now);
                     debug_assert!(
                         expired.is_some(),
                         "the screen's guard holds the grace it planned on"
                     );
-                    notify_control_change(&active.links, &active.state, &change);
+                    notify_control_change(active.links(), active.state(), &change);
                     drop(ordering);
                     for bot in resumed {
-                        active.runs.enqueue_deps(&active.run_deps(), bot);
+                        active.runs().enqueue_deps(&active.run_deps(), bot);
                     }
                     return;
                 }
@@ -1628,32 +1634,34 @@ pub(crate) enum LostInputEnd {
 /// screen paused resume, and the viewer is told its keyboard and mouse no
 /// longer reach the desktop. A store failure records nothing and tells
 /// nothing: a control the record does not hold is not acknowledged.
-pub(crate) async fn end_lost_input(
-    server: &Arc<SpaceServer>,
+pub(crate) async fn end_lost_input<S: ScreenHost + ?Sized>(
+    server: &Arc<S>,
     session: &str,
     computer: Id,
     bot: Id,
 ) -> LostInputEnd {
-    let Ok(ordering) = server.screens.lock_control(computer, bot).await else {
+    let Ok(ordering) = server.screens().lock_control(computer, bot).await else {
         // The Space is closing: the end is neither recorded nor acknowledged.
         return LostInputEnd::Unrecorded;
     };
-    let Some(change) = server.screens.release_intent(session) else {
+    let Some(change) = server.screens().release_intent(session) else {
         drop(ordering);
         return LostInputEnd::AlreadyFree;
     };
     // The record takes the end and the resumes it settles before the live
     // control ends or the Computer hears it.
-    let settled =
-        match crate::screens::control_resume_drafts(&server.state, change.computer(), change.bot())
-        {
-            Ok(settled) => settled,
-            Err(error) => {
-                eprintln!("neha: cannot plan a lost input session: {error}");
-                drop(ordering);
-                return LostInputEnd::Unrecorded;
-            }
-        };
+    let settled = match crate::screens::control_resume_drafts(
+        server.state(),
+        change.computer(),
+        change.bot(),
+    ) {
+        Ok(settled) => settled,
+        Err(error) => {
+            eprintln!("neha: cannot plan a lost input session: {error}");
+            drop(ordering);
+            return LostInputEnd::Unrecorded;
+        }
+    };
     let resumed = match record_control_change(server, &change, settled).await {
         Ok(resumed) => resumed,
         Err(error) => {
@@ -1662,15 +1670,15 @@ pub(crate) async fn end_lost_input(
             return LostInputEnd::Unrecorded;
         }
     };
-    let released = server.screens.release(session);
+    let released = server.screens().release(session);
     debug_assert!(
         released.is_some(),
         "the screen's guard holds the control the loss planned on"
     );
-    notify_control_change(&server.links, &server.state, &change);
+    notify_control_change(server.links(), server.state(), &change);
     drop(ordering);
     for bot in resumed {
-        server.runs.enqueue_deps(&server.run_deps(), bot);
+        server.runs().enqueue_deps(&server.run_deps(), bot);
     }
 
     LostInputEnd::Ended
@@ -1726,8 +1734,8 @@ fn control_draft(session: &str, bot: Id, controller: Id, action: &str) -> EventD
 /// and the runs' waits as they were and a retry records exactly one
 /// transition. Returns whether the append resumed any run, so the caller wakes
 /// its Bot's queue.
-pub(crate) async fn record_control_change(
-    server: &Arc<SpaceServer>,
+pub(crate) async fn record_control_change<S: ScreenHost + ?Sized>(
+    server: &Arc<S>,
     change: &crate::screens::ControlChange,
     settled: Vec<EventDraft>,
 ) -> Result<Vec<Id>, StoreError> {
@@ -1746,8 +1754,8 @@ pub(crate) async fn record_control_change(
 
 /// Appends and applies events that are not a command's answer, and streams
 /// them.
-pub(crate) async fn record_events(
-    server: &Arc<SpaceServer>,
+pub(crate) async fn record_events<S: ScreenHost + ?Sized>(
+    server: &Arc<S>,
     key: String,
     drafts: Vec<EventDraft>,
 ) -> Result<(), StoreError> {
@@ -1755,22 +1763,26 @@ pub(crate) async fn record_events(
         return Ok(());
     }
     server
-        .store
+        .store()
         .append(AppendRequest::new(Id::new(), key, drafts))
         .await?;
 
     Ok(())
 }
 
-pub(crate) fn session_can_control(server: &SpaceServer, session: &str, computer: Id) -> bool {
+pub(crate) fn session_can_control<S: ScreenHost + ?Sized>(
+    server: &Arc<S>,
+    session: &str,
+    computer: Id,
+) -> bool {
     server
-        .screens
+        .screens()
         .inner
         .lock()
         .expect("control state")
         .sessions
         .get(session)
-        .is_some_and(|entry| !entry.shared || server.links.supports_local_control(computer))
+        .is_some_and(|entry| !entry.shared || server.links().supports_local_control(computer))
 }
 
 /// What one viewer's claim settled.
@@ -1794,8 +1806,8 @@ pub(crate) enum ClaimOutcome {
 ///
 /// The screen's guard stays held from the claim's plan through the Computer
 /// notice. The caller maps the outcome to the viewer's frame and pointer state.
-async fn claim_control_with<F, Fut>(
-    server: &Arc<SpaceServer>,
+async fn claim_control_with<S: ScreenHost + ?Sized, F, Fut>(
+    server: &Arc<S>,
     session: &str,
     account: Id,
     pause: Option<F>,
@@ -1804,7 +1816,7 @@ where
     F: FnOnce(Id) -> Fut,
     Fut: std::future::Future<Output = ()>,
 {
-    let Some((held_computer, held_bot)) = server.screens.control_target(session) else {
+    let Some((held_computer, held_bot)) = server.screens().control_target(session) else {
         return ClaimOutcome::Refused(ControlRefusal::Taken);
     };
     // Every change of one screen's control and the Computer notice it sends
@@ -1813,16 +1825,16 @@ where
     // holds the guards of the screens whose control it may move from, in a
     // fixed order, so two opposite moves cannot deadlock over them.
     let guards = loop {
-        let pairs = server.screens.claim_lock_pairs(session);
+        let pairs = server.screens().claim_lock_pairs(session);
         if pairs.is_empty() {
             return ClaimOutcome::Refused(ControlRefusal::Taken);
         }
-        let Ok(guards) = server.screens.lock_screen_pairs(&pairs).await else {
+        let Ok(guards) = server.screens().lock_screen_pairs(&pairs).await else {
             // The Space is closing: a poisoned projection records no claim and
             // moves no live lease.
             return ClaimOutcome::Unrecorded;
         };
-        if server.screens.claim_lock_pairs(session) == pairs {
+        if server.screens().claim_lock_pairs(session) == pairs {
             break guards;
         }
         drop(guards);
@@ -1834,7 +1846,7 @@ where
     if !session_can_control(server, session, held_computer) {
         return ClaimOutcome::ReadOnly;
     }
-    let intent = match server.screens.claim_intent(session) {
+    let intent = match server.screens().claim_intent(session) {
         Ok(intent) => intent,
         Err(refusal) => {
             drop(guards);
@@ -1859,17 +1871,20 @@ where
             // daemon's machine lease drop, and another Space could take the
             // physical machine in the gap before the new claim arrives.
             for release in &releases {
-                let settled =
-                    match control_resume_drafts(&server.state, release.computer(), release.bot()) {
-                        Ok(settled) => settled,
-                        Err(error) => {
-                            eprintln!("neha: cannot plan a screen migration: {error}");
-                            notify_deferred_releases(server, &deferred_releases);
-                            drop(guards);
-                            enqueue_resumed(server, resumed);
-                            return ClaimOutcome::Unrecorded;
-                        }
-                    };
+                let settled = match control_resume_drafts(
+                    server.state(),
+                    release.computer(),
+                    release.bot(),
+                ) {
+                    Ok(settled) => settled,
+                    Err(error) => {
+                        eprintln!("neha: cannot plan a screen migration: {error}");
+                        notify_deferred_releases(server, &deferred_releases);
+                        drop(guards);
+                        enqueue_resumed(server, resumed);
+                        return ClaimOutcome::Unrecorded;
+                    }
+                };
                 match record_control_change(server, release, settled).await {
                     Ok(bots) => resumed.extend(bots),
                     Err(error) => {
@@ -1880,7 +1895,7 @@ where
                         return ClaimOutcome::Unrecorded;
                     }
                 }
-                let applied = server.screens.release_held(
+                let applied = server.screens().release_held(
                     release.computer(),
                     release.bot(),
                     release.controller(),
@@ -1898,7 +1913,7 @@ where
     // The claim takes the screen a User accepted a takeover request for: their
     // wait becomes a wait for control, in the same append as the control change
     // that made it true.
-    let settled = claim_takeover_drafts(&server.state, held_computer, held_bot, account);
+    let settled = claim_takeover_drafts(server.state(), held_computer, held_bot, account);
     match intent {
         crate::screens::ControlClaim::Claimed(change) => {
             match record_control_change(server, &change, settled).await {
@@ -1916,12 +1931,12 @@ where
             }
             // The record holds the change: the live lease moves now, and only
             // now does the Computer hear the hold.
-            let claimed = server.screens.claim(session);
+            let claimed = server.screens().claim(session);
             debug_assert!(
                 claimed.is_ok(),
                 "the screen's guard holds the claim it planned on"
             );
-            notify_control_change(&server.links, &server.state, &change);
+            notify_control_change(server.links(), server.state(), &change);
             // The new screen holds the shared Computer before the old Bot's
             // release reaches it, so its lease never has a gap another Space
             // could claim the machine in.
@@ -1948,15 +1963,15 @@ where
             }
             // The claim takes back a control that waited inside its grace only
             // after the record took what it binds.
-            let held = server.screens.claim(session);
+            let held = server.screens().claim(session);
             debug_assert!(
                 held.is_ok(),
                 "the screen's guard holds the claim it planned on"
             );
-            if server.screens.controls(session) {
+            if server.screens().controls(session) {
                 notify_control_held(
-                    &server.links,
-                    &server.state,
+                    server.links(),
+                    server.state(),
                     held_computer,
                     session,
                     held_bot,
@@ -1981,7 +1996,7 @@ where
                 enqueue_resumed(server, resumed);
                 return ClaimOutcome::Unrecorded;
             }
-            let held = server.screens.claim(session);
+            let held = server.screens().claim(session);
             debug_assert!(
                 matches!(held, Ok(crate::screens::ControlClaim::TakenOver { .. })),
                 "the screen's guard holds the claim it planned on"
@@ -1990,14 +2005,14 @@ where
             // lets go of what the old session held down; the old viewer learns
             // that its keyboard and mouse no longer reach the desktop.
             notify_control_held(
-                &server.links,
-                &server.state,
+                server.links(),
+                server.state(),
                 held_computer,
                 session,
                 held_bot,
             );
             server
-                .screens
+                .screens()
                 .report(&previous, held_computer, ScreenEvent::ControlReleased);
             notify_deferred_releases(server, &deferred_releases);
             mark_screen_interactive(server, held_computer);
@@ -2013,16 +2028,16 @@ where
 
 /// Tells the Computer about the releases a shared-Computer migration held
 /// back until the new screen's claim was stated.
-fn notify_deferred_releases(server: &Arc<SpaceServer>, releases: &[ControlChange]) {
+fn notify_deferred_releases<S: ScreenHost + ?Sized>(server: &Arc<S>, releases: &[ControlChange]) {
     for release in releases {
-        notify_control_change(&server.links, &server.state, release);
+        notify_control_change(server.links(), server.state(), release);
     }
 }
 
 /// Wakes the Bots whose waiting Runs a recorded change resumed.
-fn enqueue_resumed(server: &Arc<SpaceServer>, bots: Vec<Id>) {
+fn enqueue_resumed<S: ScreenHost + ?Sized>(server: &Arc<S>, bots: Vec<Id>) {
     for bot in bots {
-        server.runs.enqueue_deps(&server.run_deps(), bot);
+        server.runs().enqueue_deps(&server.run_deps(), bot);
     }
 }
 
@@ -2030,16 +2045,16 @@ fn enqueue_resumed(server: &Arc<SpaceServer>, bots: Vec<Id>) {
 ///
 /// Screen control is work a person drives, so the Worker keeps the interactive
 /// idle window after it instead of the short one a silent check gets.
-fn mark_screen_interactive(server: &SpaceServer, computer: Id) {
-    if let Some(workers) = &server.worker_runtime {
+fn mark_screen_interactive<S: ScreenHost + ?Sized>(server: &Arc<S>, computer: Id) {
+    if let Some(workers) = server.worker_runtime() {
         workers.mark_interactive(computer);
     }
 }
 
 /// Claims one screen for a viewer and settles the record before the live lease.
 #[cfg(not(any(test, feature = "test-support")))]
-pub(crate) async fn claim_control(
-    server: &Arc<SpaceServer>,
+pub(crate) async fn claim_control<S: ScreenHost + ?Sized>(
+    server: &Arc<S>,
     session: &str,
     account: Id,
 ) -> ClaimOutcome {
@@ -2054,8 +2069,8 @@ pub(crate) async fn claim_control(
 
 /// The claim operation with the test-only pause inside its ordering guard.
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) async fn claim_control_with_pause<F, Fut>(
-    server: &Arc<SpaceServer>,
+pub(crate) async fn claim_control_with_pause<S: ScreenHost + ?Sized, F, Fut>(
+    server: &Arc<S>,
     session: &str,
     account: Id,
     pause: F,
@@ -2069,30 +2084,30 @@ where
 
 /// A permissions change is ordered with claims and input. Losing required
 /// access gives back a live or in-grace Local lease and resumes its Bots.
-pub(crate) async fn update_permissions(
-    server: &Arc<SpaceServer>,
+pub(crate) async fn update_permissions<S: ScreenHost + ?Sized>(
+    server: &Arc<S>,
     link: &Arc<crate::computer_link::ComputerLink>,
     permissions: Vec<neha_computer::channel::PlatformPermission>,
 ) -> Result<(), StoreError> {
     let computer = link.computer;
     let _guard = server
-        .screens
+        .screens()
         .scope_guard((computer, None))
         .lock_owned()
         .await;
     if !server
-        .links
+        .links()
         .link(computer)
         .is_some_and(|live| Arc::ptr_eq(&live, link))
     {
         return Ok(());
     }
-    server.links.update_permissions(link, permissions);
+    server.links().update_permissions(link, permissions);
     if link.supports_local_control() {
         return Ok(());
     }
     let change = {
-        let inner = server.screens.inner.lock().expect("control state");
+        let inner = server.screens().inner.lock().expect("control state");
         inner
             .controls
             .iter()
@@ -2103,15 +2118,15 @@ pub(crate) async fn update_permissions(
             })
     };
     if let Some(change) = change {
-        let drafts = control_resume_drafts(&server.state, computer, change.bot())?;
+        let drafts = control_resume_drafts(server.state(), computer, change.bot())?;
         let bots = record_control_change(server, &change, drafts).await?;
         server
-            .screens
+            .screens()
             .release_held(computer, change.bot(), change.controller());
-        notify_control_change(&server.links, &server.state, &change);
+        notify_control_change(server.links(), server.state(), &change);
         drop(_guard);
         for bot in bots {
-            server.runs.enqueue_deps(&server.run_deps(), bot);
+            server.runs().enqueue_deps(&server.run_deps(), bot);
         }
     }
     Ok(())
@@ -2132,16 +2147,19 @@ pub(crate) enum ReleaseOutcome {
 ///
 /// The screen's guard stays held through the Computer notice. A resumed Bot is
 /// enqueued only after that guard is released.
-pub(crate) async fn release_control(server: &Arc<SpaceServer>, session: &str) -> ReleaseOutcome {
-    let Some((held_computer, held_bot)) = server.screens.control_target(session) else {
+pub(crate) async fn release_control<S: ScreenHost + ?Sized>(
+    server: &Arc<S>,
+    session: &str,
+) -> ReleaseOutcome {
+    let Some((held_computer, held_bot)) = server.screens().control_target(session) else {
         return ReleaseOutcome::AlreadyFree;
     };
-    let Ok(ordering) = server.screens.lock_control(held_computer, held_bot).await else {
+    let Ok(ordering) = server.screens().lock_control(held_computer, held_bot).await else {
         // The Space is closing: nothing is recorded and the control stays as
         // the record has it.
         return ReleaseOutcome::Unrecorded;
     };
-    let Some(change) = server.screens.release_intent(session) else {
+    let Some(change) = server.screens().release_intent(session) else {
         drop(ordering);
         return ReleaseOutcome::AlreadyFree;
     };
@@ -2149,7 +2167,7 @@ pub(crate) async fn release_control(server: &Arc<SpaceServer>, session: &str) ->
     // lease gives the screen back or the Computer hears it. A store failure
     // leaves the screen held, so the retry records one release and wakes the
     // waiting run.
-    let settled = match control_resume_drafts(&server.state, change.computer(), change.bot()) {
+    let settled = match control_resume_drafts(server.state(), change.computer(), change.bot()) {
         Ok(settled) => settled,
         Err(error) => {
             eprintln!("neha: cannot plan a screen release: {error}");
@@ -2159,15 +2177,15 @@ pub(crate) async fn release_control(server: &Arc<SpaceServer>, session: &str) ->
     };
     match record_control_change(server, &change, settled).await {
         Ok(resumed) => {
-            let released = server.screens.release(session);
+            let released = server.screens().release(session);
             debug_assert!(
                 released.is_some(),
                 "the screen's guard holds the control it planned on"
             );
-            notify_control_change(&server.links, &server.state, &change);
+            notify_control_change(server.links(), server.state(), &change);
             drop(ordering);
             for bot in resumed {
-                server.runs.enqueue_deps(&server.run_deps(), bot);
+                server.runs().enqueue_deps(&server.run_deps(), bot);
             }
             ReleaseOutcome::Released
         }
@@ -2193,8 +2211,8 @@ pub(crate) enum InheritOutcome {
 /// The screen's guard stays held from the deadline check through the Computer
 /// notice, so a release that raced the reconnection is ordered before or after
 /// the whole step.
-async fn inherit_control_with<F, Fut>(
-    server: &Arc<SpaceServer>,
+async fn inherit_control_with<S: ScreenHost + ?Sized, F, Fut>(
+    server: &Arc<S>,
     session: &str,
     pause: Option<F>,
 ) -> InheritOutcome
@@ -2202,17 +2220,17 @@ where
     F: FnOnce(Id) -> Fut,
     Fut: std::future::Future<Output = ()>,
 {
-    let Some((held_computer, held_bot)) = server.screens.control_target(session) else {
+    let Some((held_computer, held_bot)) = server.screens().control_target(session) else {
         return InheritOutcome::NotInherited;
     };
-    let Ok(ordering) = server.screens.lock_control(held_computer, held_bot).await else {
+    let Ok(ordering) = server.screens().lock_control(held_computer, held_bot).await else {
         // The Space is closing: the viewer keeps no inherited control.
         return InheritOutcome::NotInherited;
     };
     if !session_can_control(server, session, held_computer) {
         return InheritOutcome::NotInherited;
     }
-    let inherited = server.screens.inherit(session);
+    let inherited = server.screens().inherit(session);
     // The inheritance, the notice the Computer hears, and the answer the viewer
     // reads are one step under the guard.
     if let Some(pause) = pause {
@@ -2220,8 +2238,8 @@ where
     }
     if inherited {
         notify_control_held(
-            &server.links,
-            &server.state,
+            server.links(),
+            server.state(),
             held_computer,
             session,
             held_bot,
@@ -2237,14 +2255,17 @@ where
 
 /// Takes back one account's waiting control for a reconnected viewer.
 #[cfg(not(any(test, feature = "test-support")))]
-pub(crate) async fn inherit_control(server: &Arc<SpaceServer>, session: &str) -> InheritOutcome {
+pub(crate) async fn inherit_control<S: ScreenHost + ?Sized>(
+    server: &Arc<S>,
+    session: &str,
+) -> InheritOutcome {
     inherit_control_with(server, session, None::<fn(Id) -> std::future::Ready<()>>).await
 }
 
 /// The inheritance operation with the test-only pause inside its ordering guard.
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) async fn inherit_control_with_pause<F, Fut>(
-    server: &Arc<SpaceServer>,
+pub(crate) async fn inherit_control_with_pause<S: ScreenHost + ?Sized, F, Fut>(
+    server: &Arc<S>,
     session: &str,
     pause: F,
 ) -> InheritOutcome

@@ -59,7 +59,7 @@ pub struct RemoteConnector {
     links: Arc<ComputerLinks>,
     workers: Option<Arc<WorkerRuntime>>,
     meter: Option<Arc<crate::compute_meter::ComputeMeter>>,
-    runs: Arc<crate::bot::run::RunQueue>,
+    runs: Arc<neha_bot::run::RunQueue>,
     state: crate::state::SharedState,
     stop: watch::Receiver<bool>,
     budget: Option<neha::time::Timestamp>,
@@ -83,7 +83,7 @@ impl RemoteConnector {
         links: Arc<ComputerLinks>,
         workers: Option<Arc<WorkerRuntime>>,
         meter: Option<Arc<crate::compute_meter::ComputeMeter>>,
-        runs: Arc<crate::bot::run::RunQueue>,
+        runs: Arc<neha_bot::run::RunQueue>,
         state: crate::state::SharedState,
         stop: watch::Receiver<bool>,
         budget: Option<neha::time::Timestamp>,
@@ -1103,7 +1103,7 @@ impl RemoteRuntime {
     ///
     /// `owner_key` is the Space-derived ownership key of a background session;
     /// `None` addresses the Run-bound session the Run itself started. The
-    /// model never chooses it: [`crate::bot::process_events::owner_key`] derives
+    /// model never chooses it: [`neha_bot::process_events::owner_key`] derives
     /// it from the Conversation, its Thread, and the acting User.
     pub(crate) async fn process_as(
         &self,

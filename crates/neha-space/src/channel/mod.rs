@@ -3,8 +3,8 @@
 //! A channel is a delivery surface beside the browser Client and the CLI: it
 //! carries Messages, Files, Waiting cards, and proactive results between one
 //! User's Chat and an external messaging account. The iLink protocol client
-//! lives in `neha-channel`; this module owns the Space-side state, the inbound
-//! command routing, and the outbound delivery matrix.
+//! lives in `neha-channel`; this module owns the Space-side state, while the
+//! app-tier command handlers drive inbound routing and outbound delivery.
 //!
 //! The protocol never enters the Record: two auxiliary tables hold the
 //! connection and the Run origins, so replay and the hot-state manifest stay
@@ -13,9 +13,7 @@
 
 pub mod api;
 pub mod http;
-pub mod inbound;
 pub mod offline;
-pub mod outbound;
 pub mod service;
 
 pub use service::{ChannelConnection, ChannelStatus, Channels};

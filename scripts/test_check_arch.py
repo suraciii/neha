@@ -275,6 +275,44 @@ def test_ratchet_allows_known_edge_and_rejects_stale_entry() -> None:
         assert "crates/neha-space/src/store.rs" in problems[0], problems[0]
 
 
+def test_default_layer_allowlists_are_empty_and_reject_new_edges() -> None:
+    assert check_arch.NEHA_SPACE_UPWARD_ALLOWLIST == frozenset()
+    assert check_arch.WORKSPACE_LAYER_ALLOWLIST == frozenset()
+
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        clean_repo(root)
+        # A new upward edge in neha-space must fail under the production
+        # (default) allowlist without passing an explicit empty set.
+        write(root, "crates/neha-space/src/workers.rs", "use crate::commands;\n")
+        problems = check_arch.run_checks(root)
+        assert any(
+            "Tier 2 `workers` must not depend upward on Tier 5 `commands`" in problem
+            for problem in problems
+        ), problems
+
+        # A new workspace layer edge must also fail under the default allowlist.
+        write(root, "crates/neha-space/src/workers.rs", "use crate::billing;\n")
+        write(
+            root,
+            "crates/neha-host/Cargo.toml",
+            '[package]\nname = "neha-host"\n'
+            '[package.metadata.arch]\nlayer = "app"\n',
+        )
+        write(
+            root,
+            "crates/neha-loop/Cargo.toml",
+            '[package]\nname = "neha-loop"\n'
+            '[package.metadata.arch]\nlayer = "domain"\n'
+            '[dependencies]\nneha-host = { path = "../neha-host" }\n',
+        )
+        problems = check_arch.run_checks(root)
+        assert any(
+            "`domain` crate `neha-loop` must not depend on `app` crate `neha-host`" in problem
+            for problem in problems
+        ), problems
+
+
 def test_api_crate_name_and_app_api_metadata_are_equivalent() -> None:
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
@@ -916,6 +954,7 @@ def main() -> int:
         test_control_plane_isolation_including_super_and_group_imports,
         test_board_vault_upward_and_billing_cycle,
         test_ratchet_allows_known_edge_and_rejects_stale_entry,
+        test_default_layer_allowlists_are_empty_and_reject_new_edges,
         test_api_crate_name_and_app_api_metadata_are_equivalent,
         test_neha_forbids_any_sibling_workspace_crate_dependency,
         test_workspace_layer_metadata_naming_and_matrix,

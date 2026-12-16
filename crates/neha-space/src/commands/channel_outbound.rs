@@ -24,9 +24,9 @@ use neha_channel::{ChannelError, MediaKind, OutboundMedia};
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 use tokio::task::JoinHandle;
 
-use super::service::{ChannelConnection, ChannelStatus, SyncMode};
-use super::{LONG_RUN_US, TYPING_INTERVAL, now_micros};
 use crate::blobs::BlobStream;
+use crate::channel::service::{ChannelConnection, ChannelStatus, SyncMode};
+use crate::channel::{LONG_RUN_US, TYPING_INTERVAL, now_micros};
 use crate::error::ApiError;
 use crate::presence::NoticeKind;
 use crate::server::SpaceServer;
@@ -49,7 +49,7 @@ pub fn spawn(server: Arc<SpaceServer>, mut cursor: Seq) -> JoinHandle<()> {
     // A deployment that disabled the channel follows nothing. The task still
     // exists so its owner can track and stop it, but it ends at once: no
     // catch-up, no delivery, and no typing heartbeat.
-    if !super::enabled_from_env() {
+    if !crate::channel::enabled_from_env() {
         return tokio::spawn(async {});
     }
     tokio::spawn(async move {
@@ -221,7 +221,8 @@ pub(crate) async fn send_text(
             Err(ChannelError::RateLimited) => {
                 // Pause the whole connection, not only this notice: the
                 // manager's next poll also backs off instead of hammering.
-                let until = super::now_micros().saturating_add(super::RATE_LIMIT_PAUSE_US);
+                let until = crate::channel::now_micros()
+                    .saturating_add(crate::channel::RATE_LIMIT_PAUSE_US);
                 server
                     .channels
                     .mark_paused(
