@@ -855,6 +855,16 @@ impl VaultSchema {
         public: &BTreeMap<String, serde_json::Value>,
         secrets: &BTreeMap<String, String>,
     ) -> Result<(), VaultError> {
+        self.check_values_clearing(public, secrets)
+    }
+
+    /// The clearing-owner form of [`Self::check_values`] used by fill, scrub,
+    /// and Vault replace paths.
+    pub fn check_values_clearing<S: AsRef<str> + Serialize>(
+        &self,
+        public: &BTreeMap<String, serde_json::Value>,
+        secrets: &BTreeMap<String, S>,
+    ) -> Result<(), VaultError> {
         check_value_keys(self, public.keys(), false)?;
         check_value_keys(self, secrets.keys(), true)?;
         let mut secret_present = false;
@@ -869,18 +879,18 @@ impl VaultSchema {
                     "the Vault field {key:?} is not secret"
                 )));
             }
-            if value.is_empty() {
+            if value.as_ref().is_empty() {
                 continue;
             }
-            check_secret_value(field, value)?;
+            check_secret_value(field, value.as_ref())?;
             secret_present = true;
         }
         // The sealed plaintext is the JSON object that joins the fields, so the
         // bound counts its keys, quotes, and escapes too, not only the bytes a
         // User typed.
-        let encoded = serde_json::to_vec(secrets).map_err(|error| {
+        let encoded = Zeroizing::new(serde_json::to_vec(secrets).map_err(|error| {
             VaultError::Field(format!("cannot encode the Vault values: {error}"))
-        })?;
+        })?);
         if encoded.len() > MAX_ENTRY_SECRET_BYTES {
             return Err(VaultError::Field(format!(
                 "a Vault entry holds at most {MAX_ENTRY_SECRET_BYTES} bytes of encoded secret values"
@@ -905,7 +915,9 @@ impl VaultSchema {
                 ))
             })?;
             let present = if field.secret {
-                secrets.get(key).is_some_and(|value| !value.is_empty())
+                secrets
+                    .get(key)
+                    .is_some_and(|value| !value.as_ref().is_empty())
             } else {
                 public.contains_key(key)
             };
@@ -1225,6 +1237,10 @@ pub fn entry_variables(
 /// A legacy entry holds its single value directly; a structured entry holds a
 /// JSON object of field to secret. A plaintext that is not the shape the
 /// schema names is unreadable, never a value to guess at.
+///
+/// This remains a compatibility facade for tests and callers that need plain
+/// strings; production delivery, scrub, and replace paths use
+/// [`decode_secret_values_clearing`], whose values clear on drop.
 #[must_use]
 pub fn decode_secret_values(
     schema: Option<&VaultSchema>,
@@ -1237,16 +1253,20 @@ pub fn decode_secret_values(
 }
 
 /// Joins one entry's secret fields into the plaintext the Space seals.
+///
+/// The result is a clearing owner: callers pass it to the sealer without
+/// copying it into an ordinary `String`.
 pub fn encode_secret_values(
     schema: Option<&VaultSchema>,
-    secrets: &BTreeMap<String, String>,
-) -> Result<String, VaultError> {
+    secrets: &BTreeMap<String, impl AsRef<str> + Serialize>,
+) -> Result<SecretString, VaultError> {
     match schema {
         None => secrets
             .get("value")
-            .cloned()
+            .map(|value| SecretString::from(value.as_ref()))
             .ok_or_else(|| VaultError::Field("the Vault entry has no value".to_owned())),
         Some(_) => serde_json::to_string(secrets)
+            .map(SecretString::from)
             .map_err(|error| VaultError::Field(format!("cannot encode the Vault values: {error}"))),
     }
 }

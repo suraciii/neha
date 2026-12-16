@@ -3851,7 +3851,7 @@ fn projected_generation(running: &Running, entry: Id) -> Option<Id> {
 }
 
 /// Reads one entry's current stored value.
-async fn projected_vault_value(running: &Running, entry: Id) -> Option<String> {
+async fn projected_vault_value(running: &Running, entry: Id) -> Option<neha::vault::SecretString> {
     let fields = running.test_fields();
     let (owner, sealed) = {
         let state = fields.state.read().unwrap();

@@ -1526,7 +1526,7 @@ async fn a_replaced_vault_value_reaches_the_next_action_and_hides_the_old_one() 
     );
     assert_eq!(
         projected_vault_value(&running, entry).await,
-        Some(new.to_owned()),
+        Some(neha::vault::SecretString::from(new)),
         "the sealed store holds the new value"
     );
     assert_not_on_disk(&running.server_home(), old);
@@ -1657,7 +1657,7 @@ async fn a_restart_reads_the_stored_value_the_record_names() {
     assert_eq!(projected_generation(&restarted, entry), Some(generation));
     assert_eq!(
         projected_vault_value(&restarted, entry).await,
-        Some(value.to_owned())
+        Some(neha::vault::SecretString::from(value))
     );
     assert_eq!(vault_row_count(&restarted, entry).await, 1);
     restarted.shutdown().await;
@@ -1712,7 +1712,7 @@ async fn a_legacy_file_is_ignored_after_a_restart() {
     assert_eq!(projected_vault_value(&restarted, legacy).await, None);
     assert_eq!(
         projected_vault_value(&restarted, current).await,
-        Some("sk-current-value".to_owned())
+        Some(neha::vault::SecretString::from("sk-current-value"))
     );
     assert!(legacy_file.exists(), "the ignored old file is not deleted");
     socket.close(None).await.unwrap();
@@ -2101,7 +2101,7 @@ async fn a_vault_update_and_replace_replay_their_recorded_results() {
     assert_eq!(updates[1].data["sealed"], json!(replaced_generation));
     assert_eq!(
         projected_vault_value(&running, entry).await,
-        Some(new.to_owned())
+        Some(neha::vault::SecretString::from(new))
     );
     assert_not_on_disk(&running.server_home(), old);
     let record: Vec<Value> = events.iter().map(|event| event.data.clone()).collect();
@@ -2186,7 +2186,7 @@ async fn a_vault_replace_repairs_an_unreadable_entry() {
     assert_eq!(listed["entries"][0]["owner"], json!(owner));
     assert_eq!(
         projected_vault_value(&running, entry).await,
-        Some(new.to_owned())
+        Some(neha::vault::SecretString::from(new))
     );
 
     // The next action receives the repaired value, not the old one.

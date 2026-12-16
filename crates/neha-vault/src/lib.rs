@@ -22,7 +22,6 @@ use neha::vault::{
 use neha_record::state::{State, StateRef, VaultView};
 use neha_record::store::{RecordBackend, StoreError, StoredVaultValue};
 use serde_json::{Value, json};
-use zeroize::Zeroizing;
 
 mod collect;
 
@@ -48,7 +47,7 @@ pub trait VaultSealer: Send + Sync {
         owner: Id,
         sealed: Id,
         ciphertext: &[u8],
-    ) -> Result<String, VaultOpenError>;
+    ) -> Result<SecretString, VaultOpenError>;
 }
 
 /// Why one selected Vault value cannot be opened.
@@ -152,7 +151,7 @@ pub struct UnreadableSecret {
 /// nor as unreadable.
 pub enum VaultRead {
     /// The value the record names.
-    Value(Zeroizing<String>),
+    Value(SecretString),
     /// The entry is gone, or this Bot may no longer use it: there is nothing to
     /// deliver and nothing the Space could not read.
     Unavailable,
@@ -459,9 +458,8 @@ pub async fn vault_entry_readable<S: VaultValueSource + ?Sized>(
         // An entry is readable only when its plaintext is the shape its schema
         // names: a sealed row that opens to something else cannot serve a form
         // or an action, so the listing says so too.
-        let readable = open_stored_vault_value(sealer, entry, owner, sealed, values)
-            .map(Zeroizing::new)
-            .is_ok_and(|plaintext| {
+        let readable =
+            open_stored_vault_value(sealer, entry, owner, sealed, values).is_ok_and(|plaintext| {
                 let Some(fields) = decode_secret_values_clearing(schema, &plaintext) else {
                     return false;
                 };
@@ -494,13 +492,17 @@ pub async fn vault_entry_readable<S: VaultValueSource + ?Sized>(
 }
 
 /// Opens a row only when it belongs to the projected owner and generation.
+///
+/// The opened plaintext is returned as a [`SecretString`], so the sealer's
+/// string moves straight into a clearing owner on success; a failed open
+/// leaves no ordinary string here.
 pub fn open_stored_vault_value(
     sealer: &dyn VaultSealer,
     entry: Id,
     owner: Id,
     sealed: Option<Id>,
     values: &HashMap<Id, StoredVaultValue>,
-) -> Result<String, VaultOpenError> {
+) -> Result<SecretString, VaultOpenError> {
     let sealed = sealed.ok_or(VaultOpenError::Mismatch)?;
     let row = values.get(&entry).ok_or(VaultOpenError::Mismatch)?;
     if row.owner != owner || row.sealed != sealed {
@@ -625,17 +627,16 @@ where
     let mut attempted = selected.sealed;
     for _ in 0..attempts {
         attempted = selected.sealed;
-        // A changed projection discards this attempt's plaintext; keep it in a
-        // clearing wrapper so the retry, unavailable, and error paths clear it
-        // on drop just like the returned value.
-        let opened = open_stored_vault_value(
+        // A changed projection discards this attempt's plaintext; the opener
+        // returns a clearing owner so the retry, unavailable, and error paths
+        // clear it on drop just like the returned value.
+        let opened: Result<SecretString, VaultOpenError> = open_stored_vault_value(
             sealer,
             selected.entry,
             selected.owner,
             selected.sealed,
             values,
-        )
-        .map(Zeroizing::new);
+        );
         let Some(current) = current(selected.entry)? else {
             return Ok(VaultRead::Unavailable);
         };
@@ -1328,8 +1329,10 @@ pub async fn ssh_auth_from_credential<S: VaultValueSource + ?Sized>(
         .vault_values_for(&[entry])
         .await
         .map_err(|_| format!("the Vault entry \"{name}\" cannot be read right now"))?;
-    let plaintext = open_stored_vault_value(sealer, entry, entry_owner, sealed, &rows)
-        .map_err(|_| format!("the Vault entry \"{name}\" needs attention and cannot be opened"))?;
+    let plaintext: SecretString =
+        open_stored_vault_value(sealer, entry, entry_owner, sealed, &rows).map_err(|_| {
+            format!("the Vault entry \"{name}\" needs attention and cannot be opened")
+        })?;
     let Some(decoded) =
         decode_secret_values_clearing(Some(&schema), &plaintext).filter(|decoded| {
             decoded
@@ -1672,8 +1675,10 @@ mod tests {
             _owner: Id,
             _sealed: Id,
             ciphertext: &[u8],
-        ) -> Result<String, VaultOpenError> {
-            String::from_utf8(ciphertext.to_vec()).map_err(|_| VaultOpenError::Unreadable)
+        ) -> Result<SecretString, VaultOpenError> {
+            String::from_utf8(ciphertext.to_vec())
+                .map(SecretString::from)
+                .map_err(|_| VaultOpenError::Unreadable)
         }
     }
 
@@ -1812,6 +1817,14 @@ mod tests {
 
     #[test]
     fn a_selected_row_opens_only_for_its_owner_and_generation() {
+        use zeroize::{Zeroize, ZeroizeOnDrop};
+
+        fn clearing<T: Zeroize + ZeroizeOnDrop>() {}
+        clearing::<SecretString>();
+        assert!(
+            std::mem::needs_drop::<neha::surface::SshAuthInput>(),
+            "SSH credentials clear their string fields on drop"
+        );
         let entry = Id::new();
         let owner = Id::new();
         let sealed = Id::new();
@@ -1824,10 +1837,9 @@ mod tests {
             },
         )]);
 
-        assert_eq!(
-            open_stored_vault_value(&PlaintextSealer, entry, owner, Some(sealed), &rows).unwrap(),
-            "plain"
-        );
+        let opened: SecretString =
+            open_stored_vault_value(&PlaintextSealer, entry, owner, Some(sealed), &rows).unwrap();
+        assert_eq!(opened, "plain");
         assert_eq!(
             open_stored_vault_value(&PlaintextSealer, entry, Id::new(), Some(sealed), &rows),
             Err(VaultOpenError::Mismatch)
@@ -2027,6 +2039,52 @@ mod tests {
         .await
         .expect_err("an unknown field is refused");
         assert!(!refused.contains("Secret-Pass-1"), "{refused}");
+    }
+
+    #[tokio::test]
+    async fn ssh_credential_decode_returns_a_clearing_wire_credential() {
+        struct AcceptingValidator;
+        impl SshKeyValidator for AcceptingValidator {
+            fn validate(&self, _auth: &SshAuthInput) -> Result<(), String> {
+                Ok(())
+            }
+        }
+
+        let mut fixture = VaultFixture::new();
+        let owner = fixture.owner;
+        let entry = fixture.record_entry(
+            "ssh",
+            Some(VaultTemplate::Ssh),
+            None,
+            Some(json!({"host": "build.example.test", "username": "deploy"})),
+            &sealed_json(&[("password", "ssh-secret-pass")]),
+        );
+        let auth = ssh_auth_from_credential(
+            &fixture.store,
+            &fixture.state,
+            &PlaintextSealer,
+            &AcceptingValidator,
+            owner,
+            Id::new(),
+            Id::new(),
+            entry,
+        )
+        .await
+        .expect("the SSH credential resolves");
+        assert_eq!(
+            auth,
+            SshAuthInput::Password {
+                password: "ssh-secret-pass".to_owned(),
+            }
+        );
+        assert!(
+            !format!("{auth:?}").contains("ssh-secret-pass"),
+            "the decoded credential redacts its secret"
+        );
+        assert!(
+            std::mem::needs_drop::<SshAuthInput>(),
+            "the decoded credential clears its strings on drop"
+        );
     }
 
     #[test]

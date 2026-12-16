@@ -693,9 +693,9 @@ async fn scrub_app_context(
             }
         };
         for (entry, owner, sealed, schema) in vault_entries {
-            let Ok(plaintext) =
-                crate::vault::open_stored_vault_value(context.secrets, entry, owner, sealed, &rows)
-            else {
+            let opened: Result<crate::vault::SecretString, crate::vault::VaultOpenError> =
+                crate::vault::open_stored_vault_value(context.secrets, entry, owner, sealed, &rows);
+            let Ok(plaintext) = opened else {
                 continue;
             };
             let Some(fields) = crate::vault::scrub_field_values(schema.as_ref(), &plaintext) else {
@@ -1517,4 +1517,25 @@ pub(crate) async fn bot_handoff_message(
         queued: vec![to],
         events: appended.events,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn app_context_vault_fields_are_clearing_owners() {
+        fn clearing<T: zeroize::Zeroize + zeroize::ZeroizeOnDrop>() {}
+        clearing::<crate::vault::SecretString>();
+
+        let fields: Vec<crate::vault::SecretString> =
+            crate::vault::scrub_field_values(None, "app-context-secret")
+                .expect("the legacy value decodes");
+        let mut builder = crate::vault::SecretSet::builder();
+        for value in fields {
+            builder.add_secret(&value);
+        }
+        let scrubber = builder.build();
+        let scrubbed = scrubber.scrub_text("app-context-secret is here");
+        assert!(!scrubbed.contains("app-context-secret"));
+        assert!(scrubbed.contains(crate::vault::REDACTED));
+    }
 }

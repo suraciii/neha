@@ -21,10 +21,12 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use neha::id::Id;
 use neha::record::OAuthTokenAuthMethod;
+use neha::vault::SecretString;
 use rand::Rng as _;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
+use zeroize::Zeroize;
 
 use crate::config::DeploymentMode;
 use crate::crypto::{self, KEY_BYTES};
@@ -908,15 +910,25 @@ impl Secrets {
     }
 
     /// Opens one Vault value only for the identity and generation that sealed it.
+    ///
+    /// The returned [`SecretString`] clears on drop; invalid UTF-8 clears the
+    /// decrypted bytes before answering [`SecretsError::Corrupt`].
     pub fn open_vault_value(
         &self,
         entry: Id,
         owner: Id,
         sealed: Id,
         bytes: &[u8],
-    ) -> Result<String, SecretsError> {
+    ) -> Result<SecretString, SecretsError> {
         let plain = self.open_with_aad(bytes, &vault_aad(entry, owner, sealed))?;
-        String::from_utf8(plain).map_err(|_| SecretsError::Corrupt)
+        match String::from_utf8(plain) {
+            Ok(value) => Ok(SecretString::from(value)),
+            Err(error) => {
+                let mut bytes = error.into_bytes();
+                bytes.zeroize();
+                Err(SecretsError::Corrupt)
+            }
+        }
     }
 
     /// Seals one auxiliary value with its Space and row name authenticated.

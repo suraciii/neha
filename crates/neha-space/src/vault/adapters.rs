@@ -7,6 +7,7 @@
 
 use neha::id::Id;
 use neha::surface::SshAuthInput;
+use neha_vault::SecretString;
 
 use crate::secrets::Secrets;
 
@@ -17,7 +18,7 @@ impl neha_vault::VaultSealer for Secrets {
         owner: Id,
         sealed: Id,
         ciphertext: &[u8],
-    ) -> Result<String, neha_vault::VaultOpenError> {
+    ) -> Result<SecretString, neha_vault::VaultOpenError> {
         Secrets::open_vault_value(self, entry, owner, sealed, ciphertext)
             .map_err(|_| neha_vault::VaultOpenError::Unreadable)
     }

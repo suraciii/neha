@@ -22,6 +22,7 @@ use crate::usage::Usage;
 use std::collections::BTreeMap;
 
 use crate::vault::{VaultBots, VaultKind, VaultSchema, VaultTemplate};
+use zeroize::Zeroize;
 
 /// The protocol version this build speaks.
 pub const PROTOCOL_VERSION: u16 = 38;
@@ -1475,7 +1476,8 @@ pub enum CommandCall {
 /// The bytes are the User's secret, and a command is formatted for logs, panic
 /// messages, and error traces, so [`Debug`] never prints them. The wire shape
 /// stays the plain string: a Space reads the bytes through [`as_str`] and
-/// consumes them through [`into_inner`].
+/// consumes them through [`into_inner`]. The wrapper also clears its string
+/// when dropped.
 ///
 /// [`Debug`]: std::fmt::Debug
 /// [`as_str`]: VaultSecret::as_str
@@ -1493,8 +1495,14 @@ impl VaultSecret {
 
     /// Returns the value, consuming the wrapper.
     #[must_use]
-    pub fn into_inner(self) -> String {
-        self.0
+    pub fn into_inner(mut self) -> String {
+        std::mem::take(&mut self.0)
+    }
+}
+
+impl Drop for VaultSecret {
+    fn drop(&mut self) {
+        self.0.zeroize();
     }
 }
 
@@ -2891,6 +2899,23 @@ impl std::fmt::Debug for SshAuthInput {
             Self::Password { .. } => "Password",
         };
         write!(formatter, "{variant}(<redacted>)")
+    }
+}
+
+impl Drop for SshAuthInput {
+    fn drop(&mut self) {
+        match self {
+            Self::PrivateKey {
+                private_key,
+                passphrase,
+            } => {
+                private_key.zeroize();
+                if let Some(passphrase) = passphrase {
+                    passphrase.zeroize();
+                }
+            }
+            Self::Password { password } => password.zeroize(),
+        }
     }
 }
 

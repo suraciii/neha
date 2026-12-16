@@ -39,6 +39,7 @@ use neha::surface::SshAuthInput;
 use neha_net::net::{OutboundAllowEntry, SecurityPolicy, validate_outbound_host};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use zeroize::Zeroize;
 
 pub use neha::ssh::SshStatus;
 pub use pool::SshPool;
@@ -126,6 +127,23 @@ impl std::fmt::Debug for SshSecret {
         match self {
             Self::PrivateKey { .. } => formatter.write_str("PrivateKey(<redacted>)"),
             Self::Password { .. } => formatter.write_str("Password(<redacted>)"),
+        }
+    }
+}
+
+impl Drop for SshSecret {
+    fn drop(&mut self) {
+        match self {
+            Self::PrivateKey {
+                private_key,
+                passphrase,
+            } => {
+                private_key.zeroize();
+                if let Some(passphrase) = passphrase {
+                    passphrase.zeroize();
+                }
+            }
+            Self::Password { password } => password.zeroize(),
         }
     }
 }

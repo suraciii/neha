@@ -247,7 +247,7 @@ async fn list(space: &TestSpace, viewer: Id, chat: Option<Id>) -> Value {
 
 /// Opens one Vault entry's value through the generation its projection
 /// names, the way delivery does.
-async fn vault_value(space: &TestSpace, entry: Id) -> Option<String> {
+async fn vault_value(space: &TestSpace, entry: Id) -> Option<neha::vault::SecretString> {
     let (owner, sealed) = {
         let state = space.plane.state.read().unwrap();
         let view = state.vault_entry(entry)?;
@@ -1070,6 +1070,35 @@ async fn a_deleted_strict_historical_entry_is_skipped() {
         .historical_values(&space.plane.secrets, vec![historical])
         .await;
     assert_eq!(values, Some(Vec::new()));
+}
+
+#[tokio::test]
+async fn historical_values_are_clearing_owners() {
+    use zeroize::Zeroize as _;
+
+    fn clearing<T: zeroize::Zeroize + zeroize::ZeroizeOnDrop>() {}
+    clearing::<neha::vault::SecretString>();
+
+    let (space, owner, bot, chat, run) = vault_recorder_space().await;
+    let workspace = tempfile::tempdir().unwrap();
+    let entry = Id::new();
+    save_runtime_entry(&space, owner, entry, "site-api-key", "sk-historical-value").await;
+    let sealed = vault_sealed(&space, entry);
+    let runtime = vault_runtime(&space, (owner, bot, chat, run), workspace.path());
+    let historical = super::super::VaultValueRef {
+        entry,
+        owner,
+        sealed,
+        strict: None,
+    };
+    let mut values: Vec<neha::vault::SecretString> = runtime
+        .historical_values(&space.plane.secrets, vec![historical])
+        .await
+        .expect("the historical value resolves");
+    assert_eq!(values.len(), 1);
+    assert_eq!(values[0].as_str(), "sk-historical-value");
+    values[0].zeroize();
+    assert!(values[0].as_str().is_empty());
 }
 
 #[tokio::test]
@@ -5055,9 +5084,9 @@ async fn a_structured_entry_saves_lists_and_replaces_its_fields() {
         .secrets
         .open_vault_value(entry, owner.id, sealed, &ciphertext.ciphertext)
         .unwrap();
-    let decoded =
-        neha::vault::decode_secret_values(Some(&custom_schema()), &plaintext).expect("JSON");
-    assert_eq!(decoded["api_key"], "sk-acme-erp");
+    let decoded = neha::vault::decode_secret_values_clearing(Some(&custom_schema()), &plaintext)
+        .expect("JSON");
+    assert_eq!(decoded["api_key"].as_str(), "sk-acme-erp");
 
     // A patch names only the optional field; the required one stays sealed.
     super::super::vault_replace(
@@ -5081,14 +5110,18 @@ async fn a_structured_entry_saves_lists_and_replaces_its_fields() {
         .secrets
         .open_vault_value(entry, owner.id, sealed, &rows[&entry].ciphertext)
         .unwrap();
-    let decoded =
-        neha::vault::decode_secret_values(Some(&custom_schema()), &plaintext).expect("JSON");
+    let decoded = neha::vault::decode_secret_values_clearing(Some(&custom_schema()), &plaintext)
+        .expect("JSON");
     assert_eq!(
-        decoded.get("passphrase").map(String::as_str),
+        decoded
+            .get("passphrase")
+            .map(neha::vault::SecretString::as_str),
         Some("hunter2-pass")
     );
     assert_eq!(
-        decoded.get("api_key").map(String::as_str),
+        decoded
+            .get("api_key")
+            .map(neha::vault::SecretString::as_str),
         Some("sk-acme-erp"),
         "an absent patch field keeps the stored secret"
     );
@@ -6881,6 +6914,10 @@ async fn an_ssh_vault_entry_yields_only_its_public_endpoint_and_auth_material() 
     )
     .await
     .expect("SSH auth");
+    assert!(
+        std::mem::needs_drop::<SshAuthInput>(),
+        "the SSH credential clears its strings on drop"
+    );
     assert_eq!(
         auth,
         SshAuthInput::Password {

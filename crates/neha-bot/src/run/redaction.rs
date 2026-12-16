@@ -332,7 +332,7 @@ pub async fn historical_values(
     let mut values = Vec::with_capacity(previous.len());
     let sealer: &dyn neha_vault::VaultSealer = secrets;
     for selected in previous.drain(..) {
-        let opened = open_stored_vault_value(
+        let opened: Result<SecretString, neha_vault::VaultOpenError> = open_stored_vault_value(
             sealer,
             selected.entry,
             selected.owner,
