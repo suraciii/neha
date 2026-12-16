@@ -1151,6 +1151,31 @@ async fn postgres_draining_or_fenced_pod_hands_the_channel_lease_to_another_pod(
         Some(second_pod.as_str()),
         "a fenced Pod does not release the poller lease"
     );
+    // The fenced Pod now self-heals under a new identity. Wait for that
+    // rejoin and stop it before the third Pod starts: the stale lease still
+    // belongs to the old identity and must remain until the database clock
+    // expires it.
+    wait_for(
+        || async {
+            match second.pod_id() {
+                Some(current) if current != second_pod => Some(current),
+                _ => None,
+            }
+        },
+        Duration::from_secs(10),
+    )
+    .await
+    .expect("the fenced Pod rejoins under a new identity");
+    second.shutdown().await;
+    let retained = connection_row(&admin, connection)
+        .await
+        .unwrap()
+        .expect("the connection row");
+    assert_eq!(
+        retained.poller_pod_id.as_deref(),
+        Some(second_pod.as_str()),
+        "stopping the rejoined Pod leaves the stale lease to expire"
+    );
 
     // Only the real lease expiry, judged by the database clock, admits the
     // third live Pod.
@@ -1189,7 +1214,6 @@ async fn postgres_draining_or_fenced_pod_hands_the_channel_lease_to_another_pod(
 
     mock_server.abort();
     third.shutdown().await;
-    second.shutdown().await;
     first.shutdown().await;
     host.shutdown().await;
 }
