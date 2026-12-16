@@ -188,7 +188,7 @@ impl Manager {
         let mut desired: HashMap<(Id, Id), DesiredPoll> = HashMap::new();
         for space in &spaces {
             let offline = match tokio::time::timeout(
-                crate::types::BACKGROUND_STEP_TIMEOUT,
+                neha_host::types::BACKGROUND_STEP_TIMEOUT,
                 self.offline_space(hosting, space.id),
             )
             .await
@@ -206,7 +206,7 @@ impl Manager {
                 }
             };
             let rows = match tokio::time::timeout(
-                crate::types::BACKGROUND_STEP_TIMEOUT,
+                neha_host::types::BACKGROUND_STEP_TIMEOUT,
                 offline.connections(),
             )
             .await
@@ -239,7 +239,7 @@ impl Manager {
                     // Resume in the store before claiming: the claim only
                     // accepts an active row.
                     match tokio::time::timeout(
-                        crate::types::BACKGROUND_STEP_TIMEOUT,
+                        neha_host::types::BACKGROUND_STEP_TIMEOUT,
                         offline.resume_inbound(row.id, row.token_generation, now),
                     )
                     .await
@@ -255,7 +255,7 @@ impl Manager {
                     continue;
                 }
                 match tokio::time::timeout(
-                    crate::types::BACKGROUND_STEP_TIMEOUT,
+                    neha_host::types::BACKGROUND_STEP_TIMEOUT,
                     offline.secret(&secret_name(row.id)),
                 )
                 .await
@@ -415,7 +415,7 @@ impl Manager {
     async fn release_poller_leases(&self, pod_id: &str) {
         for (space, offline) in &self.offline {
             let rows = match tokio::time::timeout(
-                crate::types::BACKGROUND_STEP_TIMEOUT,
+                neha_host::types::BACKGROUND_STEP_TIMEOUT,
                 offline.connections(),
             )
             .await
@@ -446,7 +446,7 @@ impl Manager {
                 .filter(|row| row.poller_pod_id.as_deref() == Some(pod_id))
             {
                 match tokio::time::timeout(
-                    crate::types::BACKGROUND_STEP_TIMEOUT,
+                    neha_host::types::BACKGROUND_STEP_TIMEOUT,
                     offline.release_poll(row.id, pod_id, row.token_generation),
                 )
                 .await

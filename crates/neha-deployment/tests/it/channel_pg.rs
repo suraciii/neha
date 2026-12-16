@@ -385,6 +385,8 @@ struct MockIlink {
     base: std::sync::Mutex<String>,
     updates: AtomicU64,
     sends: AtomicU64,
+    completed: AtomicU64,
+    completed_notify: Notify,
     /// When non-zero, an empty long poll waits this long before answering so
     /// a test can fence the poller while its request is in flight.
     longpoll_ms: AtomicU64,
@@ -466,6 +468,8 @@ async fn mock_ilink(
                 let delay = if configured == 0 { 100 } else { configured };
                 tokio::time::sleep(Duration::from_millis(delay)).await;
             }
+            state.completed.fetch_add(1, Ordering::SeqCst);
+            state.completed_notify.notify_waiters();
             Json(json!({
                 "ret": 0,
                 "msgs": batch,
@@ -1239,6 +1243,11 @@ async fn postgres_a_rejoined_space_pod_stops_polling_under_the_old_identity() {
     let connection = bind_channel(&owner, &space, &cookie).await;
     let old_pod = owner.pod_id().expect("the owner Pod id");
     wait_for_updates(&ilink, 0, WAIT).await;
+    let in_flight = ilink.updates.load(Ordering::SeqCst);
+    assert_eq!(
+        in_flight, 1,
+        "the old identity issued one long poll before fencing"
+    );
     let row = wait_for(
         || async {
             connection_row(&admin, connection)
@@ -1267,14 +1276,20 @@ async fn postgres_a_rejoined_space_pod_stops_polling_under_the_old_identity() {
     )
     .await
     .expect("the fenced Pod rejoins under a new identity");
-    let in_flight = ilink.updates.load(Ordering::SeqCst);
-    assert_eq!(
-        in_flight, 1,
-        "the old identity issued one long poll before fencing"
-    );
     // The in-flight long poll returns after the rejoin; the dead identity must
     // not issue another request even though the current Pod is healthy.
-    tokio::time::sleep(Duration::from_millis(2_500)).await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while ilink.completed.load(Ordering::SeqCst) < in_flight {
+            let notified = ilink.completed_notify.notified();
+            if ilink.completed.load(Ordering::SeqCst) >= in_flight {
+                break;
+            }
+            notified.await;
+        }
+    })
+    .await
+    .expect("the pre-fence long poll returns");
+    tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(
         ilink.updates.load(Ordering::SeqCst),
         in_flight,

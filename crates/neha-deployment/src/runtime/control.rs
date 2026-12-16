@@ -530,7 +530,7 @@ impl Hosting {
              WHERE sl.space_id = $1",
             neha::cluster::CLUSTER_LEASE_TTL_SECS,
         );
-        let row = tokio::time::timeout(crate::types::BACKGROUND_STEP_TIMEOUT, async {
+        let row = tokio::time::timeout(neha_host::types::BACKGROUND_STEP_TIMEOUT, async {
             let mut tx = neha_space::db::ScopedPgTx::begin_read(pool, space_id)
                 .await
                 .map_err(|error| {
@@ -884,7 +884,7 @@ impl Hosting {
         }
         let pending = std::mem::take(&mut *self.control_retries.lock().await);
         let mut failed = VecDeque::new();
-        let deadline = tokio::time::Instant::now() + crate::types::BACKGROUND_STEP_TIMEOUT;
+        let deadline = tokio::time::Instant::now() + neha_host::types::BACKGROUND_STEP_TIMEOUT;
         for mut pending in pending {
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
             if remaining.is_zero() {
@@ -931,7 +931,7 @@ impl Hosting {
                 Ok(ControlDelivery::Cold) => {
                     if pending.request.retry_when_cold() {
                         pending.attempts = pending.attempts.saturating_add(1);
-                        if self.retry_remains_pending(&pending).await {
+                        if self.retry_remains_pending(&pending, deadline).await {
                             failed.push_back(pending);
                         }
                     }
@@ -950,7 +950,7 @@ impl Hosting {
                     {
                         pending.target = None;
                     }
-                    if self.retry_remains_pending(&pending).await {
+                    if self.retry_remains_pending(&pending, deadline).await {
                         failed.push_back(pending);
                     }
                 }
@@ -974,7 +974,11 @@ impl Hosting {
     }
 
     #[cfg_attr(not(feature = "postgres"), allow(dead_code))]
-    async fn retry_remains_pending(&self, pending: &PendingControl) -> bool {
+    async fn retry_remains_pending(
+        &self,
+        pending: &PendingControl,
+        deadline: tokio::time::Instant,
+    ) -> bool {
         if pending.attempts < CONTROL_RETRY_MAX_ATTEMPTS
             && pending.expires_at > neha_space::auth_state::unix_micros_now()
         {
@@ -987,7 +991,7 @@ impl Hosting {
         };
         #[cfg(not(feature = "postgres"))]
         {
-            let _ = (space_id, epoch);
+            let _ = (space_id, epoch, deadline);
             false
         }
         #[cfg(feature = "postgres")]
@@ -995,8 +999,12 @@ impl Hosting {
             let Some(pool) = &self.cp.cluster_pool else {
                 return false;
             };
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                return true;
+            }
             match tokio::time::timeout(
-                crate::types::BACKGROUND_STEP_TIMEOUT,
+                remaining,
                 neha_space::postgres::cluster::pending_worker_cleanup(pool, space_id),
             )
             .await

@@ -96,7 +96,7 @@ pub struct DeploymentRuntime {
     pub(crate) spaces: tokio::sync::Mutex<HashMap<Id, Arc<SpaceRuntime>>>,
     /// Per-Space wake activations the cluster task spawned instead of blocking
     /// fencing and maintenance behind a slow cold open.
-    pub(crate) background_wakes: tokio::sync::Mutex<HashMap<Id, JoinHandle<()>>>,
+    pub(crate) background_wakes: tokio::sync::Mutex<HashMap<Id, (String, JoinHandle<()>)>>,
     pub(crate) opening: tokio::sync::Mutex<Opening>,
     pub(crate) shutdowns: tokio::sync::Mutex<HashMap<Id, Arc<tokio::sync::Mutex<()>>>>,
     pub(crate) member_cleanups: MemberCleanupLocks,
@@ -1203,14 +1203,7 @@ impl RunningHosting {
         // serving the Spaces still held below until they are released.
         self.hosting.cp.begin_shutdown();
         self.maintenance.abort();
-        let wakes = {
-            let mut wakes = self.hosting.background_wakes.lock().await;
-            wakes.drain().map(|(_, handle)| handle).collect::<Vec<_>>()
-        };
-        for handle in wakes {
-            handle.abort();
-            let _ = handle.await;
-        }
+        self.hosting.abort_all_background_wakes().await;
         #[cfg(feature = "postgres")]
         if let Some(node) = self.hosting.placement.cluster_node()
             && let Err(error) = node.drain().await
@@ -1362,11 +1355,39 @@ impl DeploymentRuntime {
     pub(crate) async fn wait_for_background_wakes_for_test(&self) {
         let handles = {
             let mut wakes = self.background_wakes.lock().await;
-            wakes.drain().map(|(_, handle)| handle).collect::<Vec<_>>()
+            wakes
+                .drain()
+                .map(|(_, (_, handle))| handle)
+                .collect::<Vec<_>>()
         };
         for handle in handles {
             let _ = handle.await;
         }
+    }
+
+    /// Aborts every in-flight wake activation and waits a bounded time for
+    /// their futures to drop. Cancelling an unpublished open releases its
+    /// resources through the normal drop paths.
+    pub(crate) async fn abort_all_background_wakes(&self) {
+        let mut handles = {
+            let mut wakes = self.background_wakes.lock().await;
+            wakes
+                .drain()
+                .map(|(_, (_, handle))| handle)
+                .collect::<Vec<_>>()
+        };
+        if handles.is_empty() {
+            return;
+        }
+        for handle in &mut handles {
+            handle.abort();
+        }
+        let joined = async {
+            for handle in handles {
+                let _ = handle.await;
+            }
+        };
+        let _ = tokio::time::timeout(Duration::from_secs(2), joined).await;
     }
 
     /// Installs a Cluster placement pinned to `node` for unit tests outside

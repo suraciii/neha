@@ -27,6 +27,16 @@ const OPEN_STORAGE_UNAVAILABLE: &str = "the Space storage is unavailable";
 #[cfg(feature = "postgres")]
 pub(super) const FENCED_UNLOAD_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// How long one background cold-wake activation may run before it is
+/// cancelled; its due wakeup stays pending for the next scanner round.
+#[cfg(feature = "postgres")]
+const WAKE_ACTIVATION_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// How many cold-wake activations may be in flight at once so a PostgreSQL
+/// recovery does not stampede the database, S3, and Worker APIs.
+#[cfg(feature = "postgres")]
+pub(super) const MAX_CONCURRENT_WAKES: usize = 4;
+
 /// The backoff ladder for re-registering a fenced Pod under a new `pod_id`.
 #[cfg(feature = "postgres")]
 const REJOIN_BACKOFF: [Duration; 5] = [
@@ -786,13 +796,14 @@ impl DeploymentRuntime {
         if self.pod_is_fenced() {
             return Err(StatusCode::SERVICE_UNAVAILABLE);
         }
-        let space = self
-            .cp
-            .store
-            .space_by_address(address)
-            .await
-            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
-            .ok_or(StatusCode::NOT_FOUND)?;
+        let space = tokio::time::timeout(
+            BACKGROUND_STEP_TIMEOUT,
+            self.cp.store.space_by_address(address),
+        )
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+        .ok_or(StatusCode::NOT_FOUND)?;
         // A Space in another compute pool is served by that pool's Pods. Refuse
         // it before any lease claim, runtime open, or Supervisor call, and
         // answer the bare 421 that moves the request to its real owner.
@@ -1074,6 +1085,7 @@ impl DeploymentRuntime {
                 );
             }
             let unload = async {
+                self.abort_all_background_wakes().await;
                 self.opening.lock().await.clear();
                 let spaces = self.spaces.lock().await.keys().copied().collect::<Vec<_>>();
                 for id in &spaces {
@@ -1439,27 +1451,60 @@ impl DeploymentRuntime {
             .await
             .map_err(|_| HostingError::Message("the wakeup scan commit timed out".to_owned()))?
             .map_err(|error| HostingError::Message(format!("the wakeup scan failed: {error}")))?;
+        let current_pod_id = self
+            .placement
+            .cluster_node()
+            .map(|node| node.pod_id().to_string())
+            .unwrap_or_default();
         let mut wakes = self.background_wakes.lock().await;
-        wakes.retain(|_, task| !task.is_finished());
+        let mut aborted = Vec::new();
+        for key in wakes.keys().copied().collect::<Vec<_>>() {
+            let Some((pod_id, task)) = wakes.remove(&key) else {
+                continue;
+            };
+            if task.is_finished() {
+                continue;
+            }
+            if pod_id != current_pod_id {
+                task.abort();
+                aborted.push(task);
+            } else {
+                wakes.insert(key, (pod_id, task));
+            }
+        }
         for id in due {
+            if wakes.len() >= MAX_CONCURRENT_WAKES {
+                break;
+            }
             if wakes.contains_key(&id) {
                 continue;
             }
             let hosting = Arc::clone(self);
             let task = tokio::spawn(async move {
-                if let Err(error) = hosting.wake_space(id).await {
-                    tracing::warn!(
+                match tokio::time::timeout(WAKE_ACTIVATION_TIMEOUT, hosting.wake_space(id)).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(error)) => tracing::warn!(
                         target: "neha::cluster",
                         event = "cluster.wake_failed",
                         space = %id,
                         error = %error,
                         "the due Space could not be woken; its deadline remains pending"
-                    );
+                    ),
+                    Err(_) => tracing::warn!(
+                        target: "neha::cluster",
+                        event = "cluster.wake_timeout",
+                        space = %id,
+                        "the due Space wake exceeded its activation budget; \
+                         its deadline remains pending"
+                    ),
                 }
             });
-            wakes.insert(id, task);
+            wakes.insert(id, (current_pod_id.clone(), task));
         }
         drop(wakes);
+        for handle in aborted {
+            let _ = handle.await;
+        }
         if !self.cluster_fenced_or_draining() && self.cluster_drift_reconcile_due() {
             match tokio::time::timeout(
                 BACKGROUND_STEP_TIMEOUT,
