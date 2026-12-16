@@ -1064,10 +1064,13 @@ fn credential_reason(error: McpCredentialError) -> &'static str {
 /// A server a User connected is its owner's: any other reader would find no
 /// credential at all. A credential that is present but refused, and a server
 /// that cannot be reached, are not connected.
-async fn mcp_reader_connection(
+/// Checks the credential and reachability of one server against one Deployment
+/// snapshot.
+async fn mcp_reader_connection_with(
     context: &CommandContext<'_>,
     server: &McpServerView,
     reader: Id,
+    deployment: &[crate::config::OAuthClientConfig],
 ) -> Result<(Option<String>, &'static str, bool, Option<String>), ApiError> {
     let kind = mcp_reader_credential_kind(context.secrets, server.server, reader).await?;
     let restricted = matches!(
@@ -1080,7 +1083,7 @@ async fn mcp_reader_connection(
         match selected_mcp_credential(
             context.secrets,
             context.oauth,
-            &context.config.mcp.oauth_clients,
+            deployment,
             context.config.policy.security.clone(),
             server.server,
             reader,
@@ -1096,7 +1099,7 @@ async fn mcp_reader_connection(
     };
     if resolved.token().is_none()
         && server.transport() == McpTransport::StreamableHttp
-        && crate::mcp::anonymous_requires_sign_in(server, &context.config.mcp.oauth_clients)
+        && crate::mcp::anonymous_requires_sign_in(server, deployment)
     {
         return Ok((None, kind, false, Some("auth_required".to_owned())));
     }
@@ -1127,7 +1130,7 @@ async fn mcp_reader_connection(
                             server.server,
                             reader,
                             context.config.policy.security.clone(),
-                            &context.config.mcp.oauth_clients,
+                            deployment,
                             &resolved,
                         )
                         .await
@@ -1176,7 +1179,12 @@ pub(super) async fn mcp_reader_reachable(
         return Ok(false);
     };
 
-    Ok(mcp_reader_connection(context, &view, reader).await?.2)
+    let deployment = context.deployment_plugins().await?;
+    Ok(
+        mcp_reader_connection_with(context, &view, reader, &deployment.oauth_clients)
+            .await?
+            .2,
+    )
 }
 
 /// Whether one HTTP server publishes authorization metadata.
@@ -1195,12 +1203,25 @@ async fn advertises_authorization(
 }
 
 /// One MCP server as a reader sees it.
+#[cfg(test)]
 pub(super) async fn mcp_view(
     context: &CommandContext<'_>,
     server: McpServerView,
     reader: Id,
 ) -> Result<Value, ApiError> {
-    let (_found, kind, connected, reason) = mcp_reader_connection(context, &server, reader).await?;
+    let deployment = context.deployment_plugins().await?;
+    mcp_view_with(context, server, reader, &deployment.oauth_clients).await
+}
+
+/// [`mcp_view`] against one Deployment snapshot.
+async fn mcp_view_with(
+    context: &CommandContext<'_>,
+    server: McpServerView,
+    reader: Id,
+    deployment: &[crate::config::OAuthClientConfig],
+) -> Result<Value, ApiError> {
+    let (_found, kind, connected, reason) =
+        mcp_reader_connection_with(context, &server, reader, deployment).await?;
     let by_name = context
         .state
         .read()
@@ -1210,7 +1231,7 @@ pub(super) async fn mcp_view(
         .map(|user| user.display_name.clone())
         .unwrap_or_default();
 
-    let oauth_client = effective_oauth_client(&server, &context.config.mcp);
+    let oauth_client = effective_oauth_client(&server, deployment);
     let mut row = json!({
         "server": server.server,
         "name": server.name,
@@ -1252,14 +1273,13 @@ pub(super) async fn mcp_view(
 #[must_use]
 pub(crate) fn effective_oauth_client(
     server: &McpServerView,
-    deployment: &crate::config::McpConfig,
+    deployment: &[crate::config::OAuthClientConfig],
 ) -> Option<McpOAuthClientView> {
     if server.oauth_client.is_some() {
         return server.oauth_client.clone();
     }
     let url = server.url.as_deref()?;
     deployment
-        .oauth_clients
         .iter()
         .find(|client| client.matches(url))
         .map(|client| McpOAuthClientView {
@@ -1402,10 +1422,11 @@ pub(super) async fn mcp_list(
             .cloned()
             .collect()
     };
+    let deployment = context.deployment_plugins().await?;
     let views = futures_util::future::join_all(
         servers
             .into_iter()
-            .map(|server| mcp_view(context, server, account.id)),
+            .map(|server| mcp_view_with(context, server, account.id, &deployment.oauth_clients)),
     )
     .await;
     let servers = views.into_iter().collect::<Result<Vec<_>, ApiError>>()?;

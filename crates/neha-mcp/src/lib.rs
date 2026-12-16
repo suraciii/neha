@@ -3,7 +3,6 @@
 //! redaction.
 
 pub mod auth_state;
-pub mod builtin_plugins;
 pub mod local;
 pub mod mcp;
 pub mod net;
@@ -15,4 +14,8 @@ pub mod skills;
 pub mod stdio;
 pub mod telemetry;
 
+pub use neha::builtin_plugins;
 pub use net::{OutboundAllowEntry, SecurityPolicy};
+
+#[cfg(test)]
+mod builtin_plugins_tests;

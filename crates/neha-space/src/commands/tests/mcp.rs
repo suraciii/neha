@@ -5777,19 +5777,19 @@ async fn poisoned_app_context_is_scrubbed_or_dropped_without_rejecting_send() {
     ensure_user(&space, &owner).await;
     ensure_user(&space, &member).await;
     let deployment_secret = "deploy/secret+delta-93";
-    space.update_config(|config| {
-        config
-            .mcp
-            .oauth_clients
-            .push(crate::config::OAuthClientConfig {
+    space.set_deployment_plugins(std::sync::Arc::new(TestDeploymentPlugins::new(
+        crate::seam::DeploymentPluginSnapshot {
+            plugins: PluginsConfig::default(),
+            oauth_clients: vec![crate::config::OAuthClientConfig {
                 url: "https://docs.example/mcp".to_owned(),
                 client_id: "deploy-client".to_owned(),
                 client_secret: Some(deployment_secret.to_owned()),
                 auth_method: neha::record::OAuthTokenAuthMethod::ClientSecretBasic,
                 scopes: None,
                 send_resource: true,
-            });
-    });
+            }],
+        },
+    )));
 
     let server_ok = space
         .connect_server(owner.id, "docs", "https://docs.example/mcp")

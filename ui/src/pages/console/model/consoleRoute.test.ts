@@ -38,6 +38,13 @@ describe("consoleRoute", () => {
       canonical: null,
     });
 
+    at("/console/admin/plugins");
+    expect(readConsoleAddress()).toEqual({
+      section: "admin",
+      adminTab: "plugins",
+      canonical: null,
+    });
+
     at("/console/admin/unknown");
     expect(readConsoleAddress()).toEqual({ section: "admin", adminTab: null, canonical: null });
   });

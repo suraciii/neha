@@ -27,6 +27,7 @@ rand.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 thiserror.workspace = true
+url.workspace = true
 uuid = { workspace = true, features = ["serde", "v7"] }
 hmac = { workspace = true, optional = true }
 sha2.workspace = true

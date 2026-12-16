@@ -1,6 +1,6 @@
 //! Canonical SQLite Control Plane schema and authoritative Host table catalog.
 //!
-//! All 23 Control Plane business tables and 17 indexes use identical names and
+//! All 25 Control Plane business tables and 17 indexes use identical names and
 //! column contracts across SQLite and PostgreSQL.
 
 use std::path::Path;
@@ -11,12 +11,12 @@ use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, S
 
 use super::{DATABASE_FILE, HostError, SCHEMA_VERSION};
 
-/// The 23 shared Control Plane tables present in both SQLite and PostgreSQL.
+/// The 25 shared Control Plane tables present in both SQLite and PostgreSQL.
 ///
 /// Used as the single authoritative catalog by offline SQLite-to-PostgreSQL
 /// migration (`migrate.rs`) and dual-backend schema parity/contract tests.
 #[cfg(any(feature = "postgres", test))]
-pub const HOST_SHARED_TABLES: [&str; 23] = [
+pub const HOST_SHARED_TABLES: [&str; 25] = [
     "host_accounts",
     "host_sessions",
     "host_spaces",
@@ -40,10 +40,12 @@ pub const HOST_SHARED_TABLES: [&str; 23] = [
     "host_deployment_usage",
     "host_deployment_compute_usage",
     "host_account_identities",
+    "host_plugin_settings",
+    "host_mcp_oauth_clients",
 ];
 
 /// Canonical SQLite schema baseline matching PostgreSQL `HOST_SCHEMA` + `HOST_V12_DIRECTORY_INDEXES`.
-const SQLITE_HOST_SCHEMA: [&str; 40] = [
+const SQLITE_HOST_SCHEMA: [&str; 42] = [
     "CREATE TABLE IF NOT EXISTS host_accounts (\
         id TEXT PRIMARY KEY, email TEXT UNIQUE, username TEXT, \
         display_name TEXT NOT NULL, password_hash TEXT NOT NULL, \
@@ -188,6 +190,29 @@ const SQLITE_HOST_SCHEMA: [&str; 40] = [
         UNIQUE (provider_id, subject))",
     "CREATE INDEX IF NOT EXISTS host_account_identities_account \
      ON host_account_identities(account_id)",
+    "CREATE TABLE IF NOT EXISTS host_plugin_settings (\
+        config_key TEXT PRIMARY KEY, \
+        configured INTEGER NOT NULL DEFAULT 0, \
+        builtin_index INTEGER NOT NULL DEFAULT 1, \
+        hidden_builtins_json TEXT NOT NULL DEFAULT '[]', \
+        indexes_json TEXT NOT NULL DEFAULT '[]', \
+        sources_json TEXT NOT NULL DEFAULT '[]', \
+        public_directory_kind TEXT, \
+        public_directory_url TEXT, \
+        allow_custom_mcp_urls INTEGER NOT NULL DEFAULT 1, \
+        oauth_clients_configured INTEGER NOT NULL DEFAULT 0, \
+        updated_at INTEGER NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS host_mcp_oauth_clients (\
+        id TEXT PRIMARY KEY, \
+        url TEXT NOT NULL UNIQUE, \
+        label TEXT, \
+        client_id TEXT NOT NULL, \
+        sealed_client_secret BLOB, \
+        auth_method TEXT NOT NULL, \
+        scopes TEXT, \
+        send_resource INTEGER NOT NULL DEFAULT 1, \
+        created_at INTEGER NOT NULL, \
+        updated_at INTEGER NOT NULL)",
 ];
 
 /// Opens and initializes the SQLite Control Plane database under `root/host`.
@@ -561,9 +586,14 @@ mod tests {
             .expect("the previous baseline");
         // The v13 build wrote the unified layout without the recipient
         // targeting columns or their partial index, and predates the v15
-        // compute pool column.
+        // compute pool column and the v16 plugin tables.
         for statement in super::SQLITE_HOST_SCHEMA {
             if statement.contains("space_invitations_recipient") {
+                continue;
+            }
+            if statement.starts_with("CREATE TABLE IF NOT EXISTS host_plugin_settings")
+                || statement.starts_with("CREATE TABLE IF NOT EXISTS host_mcp_oauth_clients")
+            {
                 continue;
             }
             if statement.starts_with("CREATE TABLE IF NOT EXISTS host_spaces") {
@@ -615,7 +645,7 @@ mod tests {
             .expect("a kept Space");
         sqlx::query(sqlx::AssertSqlSafe(format!(
             "PRAGMA user_version = {}",
-            SCHEMA_VERSION - 2
+            SCHEMA_VERSION - 3
         )))
         .execute(&pool)
         .await
@@ -693,8 +723,13 @@ mod tests {
             .await
             .expect("the previous baseline");
         // The v14 build wrote every current table except the v15 compute pool
-        // column on `host_spaces`.
+        // column on `host_spaces` and the v16 plugin tables.
         for statement in super::SQLITE_HOST_SCHEMA {
+            if statement.starts_with("CREATE TABLE IF NOT EXISTS host_plugin_settings")
+                || statement.starts_with("CREATE TABLE IF NOT EXISTS host_mcp_oauth_clients")
+            {
+                continue;
+            }
             if statement.starts_with("CREATE TABLE IF NOT EXISTS host_spaces") {
                 sqlx::query(
                     "CREATE TABLE IF NOT EXISTS host_spaces (\
@@ -719,7 +754,7 @@ mod tests {
             .expect("a kept Space");
         sqlx::query(sqlx::AssertSqlSafe(format!(
             "PRAGMA user_version = {}",
-            SCHEMA_VERSION - 1
+            SCHEMA_VERSION - 2
         )))
         .execute(&pool)
         .await
@@ -740,6 +775,65 @@ mod tests {
                 .await
                 .expect("the upgraded version");
             assert_eq!(compute_pool, "default");
+            assert_eq!(version, SCHEMA_VERSION);
+            upgraded.close().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_unified_v15_host_database_adds_plugin_tables_in_place() {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let host = directory.path().join("host");
+        std::fs::create_dir_all(&host).expect("a host directory");
+        let database = host.join(DATABASE_FILE);
+        let options = SqliteConnectOptions::new()
+            .filename(&database)
+            .create_if_missing(true);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .expect("the previous baseline");
+        // The v15 build wrote every current table except the two Host schema
+        // 16 plugin tables.
+        for statement in super::SQLITE_HOST_SCHEMA {
+            if statement.starts_with("CREATE TABLE IF NOT EXISTS host_plugin_settings")
+                || statement.starts_with("CREATE TABLE IF NOT EXISTS host_mcp_oauth_clients")
+            {
+                continue;
+            }
+            sqlx::query(statement)
+                .execute(&pool)
+                .await
+                .expect("the previous baseline schema");
+        }
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "PRAGMA user_version = {}",
+            SCHEMA_VERSION - 1
+        )))
+        .execute(&pool)
+        .await
+        .expect("the previous version");
+        pool.close().await;
+
+        for _ in 0..2 {
+            let upgraded = open_sqlite(directory.path())
+                .await
+                .expect("the upgraded database");
+            for table in ["host_plugin_settings", "host_mcp_oauth_clients"] {
+                let present: Option<String> = sqlx::query_scalar(
+                    "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?",
+                )
+                .bind(table)
+                .fetch_optional(&upgraded)
+                .await
+                .expect("the plugin table");
+                assert_eq!(present.as_deref(), Some(table));
+            }
+            let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+                .fetch_one(&upgraded)
+                .await
+                .expect("the upgraded version");
             assert_eq!(version, SCHEMA_VERSION);
             upgraded.close().await;
         }

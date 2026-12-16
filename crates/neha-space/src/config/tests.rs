@@ -2,11 +2,12 @@ use std::path::Path;
 use std::time::Duration;
 
 use neha::id::Id;
+use neha::record::OAuthTokenAuthMethod;
 
 use super::{
     ApprovalsConfig, AuthConfig, Config, ConfigError, DeploymentPolicy, ExternalProvider,
-    ExternalProviderKind, MicrosoftTenantMode, PluginsConfig, S3Storage, Storage, StorageSettings,
-    deployment_storage_lookup, host_config_storage,
+    ExternalProviderKind, MicrosoftTenantMode, OAuthClientConfig, PluginsConfig, S3Storage,
+    Storage, StorageSettings, deployment_storage_lookup, host_config_storage,
 };
 use crate::home::Home;
 
@@ -269,6 +270,11 @@ fn absent_config_uses_defaults() {
     assert_eq!(config.catalog.refresh_hours, 24);
     assert!(config.plugins.indexes.is_empty());
     assert!(config.plugins.builtin_index);
+    assert!(config.plugins.hidden_builtins.is_empty());
+    assert!(config.plugins.trusted_indexes.is_empty());
+    assert_eq!(config.plugins.public_directory_kind, None);
+    assert_eq!(config.plugins.public_directory_url, None);
+    assert!(config.plugins.allow_custom_mcp_urls);
 
     let root = auth_root("# the deployment root\n");
     let auth = auth_with(root.path(), &[]).unwrap();
@@ -1223,6 +1229,161 @@ fn a_trailing_slash_is_trimmed_from_a_plugins_index() {
             "https://index.example.com"
         ]
     );
+}
+
+#[test]
+fn deployment_plugin_seed_reads_plugins_and_oauth_clients_from_the_root() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(
+        root.path().join("config.toml"),
+        "[catalog]\n\
+         [plugins]\n\
+         builtin_index = false\n\
+         hidden_builtins = [\"linear\", \"notion\"]\n\
+         indexes = [\"https://index.example.com/\"]\n\
+         trusted_indexes = [\"https://index.example.com\"]\n\
+         sources = [\"https://git.example.com/\"]\n\
+         public_directory_kind = \"integrations_sh\"\n\
+         public_directory_url = \"https://integrations.example.com\"\n\
+         allow_custom_mcp_urls = false\n\
+         [[mcp.oauth_clients]]\n\
+         url = \"https://MCP.Example.com:443/mcp/\"\n\
+         client_id = \"public-client\"\n\
+         auth_method = \"none\"\n",
+    )
+    .unwrap();
+
+    let seed = crate::config::deployment_plugin_seed(root.path()).unwrap();
+
+    assert!(!seed.plugins.builtin_index);
+    assert_eq!(seed.plugins.hidden_builtins, ["linear", "notion"]);
+    assert_eq!(seed.plugins.indexes, ["https://index.example.com"]);
+    assert_eq!(seed.plugins.trusted_indexes, ["https://index.example.com"]);
+    assert_eq!(seed.plugins.sources, ["https://git.example.com/"]);
+    assert_eq!(
+        seed.plugins.public_directory_kind,
+        Some(crate::config::PublicDirectoryKind::IntegrationsSh)
+    );
+    assert_eq!(
+        seed.plugins.public_directory_url.as_deref(),
+        Some("https://integrations.example.com")
+    );
+    assert!(!seed.plugins.allow_custom_mcp_urls);
+    assert_eq!(seed.oauth_clients.len(), 1);
+    assert_eq!(seed.oauth_clients[0].url, "https://mcp.example.com/mcp");
+    assert_eq!(seed.oauth_clients[0].client_id, "public-client");
+    assert_eq!(
+        seed.oauth_clients[0].auth_method,
+        OAuthTokenAuthMethod::None
+    );
+}
+
+#[test]
+fn the_host_config_seed_wins_over_the_legacy_root_seed() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(
+        root.path().join("config.toml"),
+        "[plugins]\nbuiltin_index = false\nhidden_builtins = [\"linear\"]\n",
+    )
+    .unwrap();
+    std::fs::create_dir(root.path().join("host")).unwrap();
+    std::fs::write(
+        root.path().join("host").join("config.toml"),
+        "[plugins]\nbuiltin_index = true\nhidden_builtins = [\"notion\"]\n",
+    )
+    .unwrap();
+
+    let seed = crate::config::deployment_plugin_seed(root.path()).unwrap();
+
+    assert!(seed.plugins.builtin_index);
+    assert_eq!(seed.plugins.hidden_builtins, ["notion"]);
+
+    // An absent deployment seed keeps the defaults and no OAuth clients.
+    let empty = tempfile::tempdir().unwrap();
+    let seed = crate::config::deployment_plugin_seed(empty.path()).unwrap();
+    assert_eq!(seed.plugins, crate::config::PluginsConfig::default());
+    assert!(seed.oauth_clients.is_empty());
+}
+
+#[test]
+fn plugin_validation_checks_the_deployment_extension_fields() {
+    for (document, missing) in [
+        (
+            "[plugins]\nindexes = [\"https://index.example.com\"]\n\
+             trusted_indexes = [\"https://other.example.com\"]\n",
+            "trusted_indexes",
+        ),
+        (
+            "[plugins]\npublic_directory_kind = \"bogus\"\n",
+            "public_directory_kind",
+        ),
+        (
+            "[plugins]\npublic_directory_url = \"https://integrations.example.com\"\n",
+            "public_directory_url",
+        ),
+        (
+            "[plugins]\nhidden_builtins = [\"linear\", \"linear\"]\n",
+            "hidden_builtins",
+        ),
+    ] {
+        let (_dir, home) = home_with(document);
+
+        let error = load_without_env(&home).unwrap_err();
+
+        assert!(
+            matches!(error, ConfigError::Invalid(_)),
+            "{document}: {error}"
+        );
+        assert!(error.to_string().contains(missing), "{document}: {error}");
+    }
+}
+
+#[test]
+fn an_oauth_client_url_is_matched_by_its_canonical_spelling() {
+    let client = OAuthClientConfig {
+        url: "https://MCP.Gmail.Example:443/mcp/".to_owned(),
+        client_id: "id".to_owned(),
+        client_secret: None,
+        auth_method: OAuthTokenAuthMethod::None,
+        scopes: None,
+        send_resource: true,
+    }
+    .validated()
+    .unwrap();
+
+    assert_eq!(client.url, "https://mcp.gmail.example/mcp");
+    assert!(client.matches("https://mcp.gmail.example/mcp"));
+    assert!(client.matches("https://MCP.GMAIL.EXAMPLE:443/mcp/"));
+    assert!(client.matches("https://mcp.gmail.example/mcp//"));
+    assert!(!client.matches("https://mcp.gmail.example/mcp/v1"));
+    assert!(!client.matches("https://mcp.gmail.example/other"));
+
+    let root = OAuthClientConfig {
+        url: "https://mcp.example.com/".to_owned(),
+        ..client
+    }
+    .validated()
+    .unwrap();
+    assert_eq!(root.url, "https://mcp.example.com");
+    assert!(root.matches("https://mcp.example.com"));
+
+    let public_with_secret = OAuthClientConfig {
+        client_secret: Some("secret".to_owned()),
+        ..root
+    };
+    assert!(public_with_secret.validated().is_err());
+    let confidential_without_secret = OAuthClientConfig {
+        auth_method: OAuthTokenAuthMethod::ClientSecretBasic,
+        ..crate::config::OAuthClientConfig {
+            url: "https://mcp.example.com/mcp".to_owned(),
+            client_id: "id".to_owned(),
+            client_secret: None,
+            auth_method: OAuthTokenAuthMethod::None,
+            scopes: None,
+            send_resource: true,
+        }
+    };
+    assert!(confidential_without_secret.validated().is_err());
 }
 
 /// Writes a deployment root configuration and returns its temporary root.

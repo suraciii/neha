@@ -261,6 +261,7 @@ export default function ConsoleApp() {
               account_invitations: !single,
               spaces: !single,
               models: !single,
+              plugins: false,
               credits: !single,
               hosted_compute: !single,
               system: true,
@@ -580,6 +581,9 @@ export default function ConsoleApp() {
         break;
       case "models":
         if (administration.models) requests.push(adminBilling.loadAdminModels());
+        break;
+      case "plugins":
+        // The Plugins tab loads its own catalog settings and OAuth clients.
         break;
       case "credits":
         if (administration.credits) {

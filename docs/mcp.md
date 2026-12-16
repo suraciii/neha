@@ -76,7 +76,11 @@ to register at the provider. The client secret comes from
 `NEHA_MCP_OAUTH_SECRET` or a hidden prompt, never from the command line, and the
 Space never shows it again.
 
-A Deployment Operator configures a client for every Space in
+A Deployment Operator configures a client once for every Space in the
+Deployment: in **Console → Administration → Plugins**, with
+`neha operator oauth-client`, or as the startup seed in
+`<root>/host/config.toml` (falling back to `<root>/config.toml`) for a
+Deployment; a Space opened without a Control Plane reads its own
 `<home>/config.toml`:
 
 ```toml
@@ -86,6 +90,31 @@ client_id = "…apps.googleusercontent.com"
 client_secret_env = "NEHA_OAUTH_GMAIL_CLIENT_SECRET"
 scopes = "https://www.googleapis.com/auth/gmail.readonly"
 ```
+
+The Console or CLI override applies to every Space without reopening it, and
+`neha operator oauth-client reset` clears the override back to the startup
+seed. Removing the last Console-managed client leaves no Deployment client for
+new sign-ins until a reset, and a Space's own client still wins. Matching
+compares canonical server URLs: the host is lowercased, a default port is
+dropped, and trailing slashes are ignored.
+
+```bash
+neha operator oauth-client list [--json]
+neha operator oauth-client set https://mcp.slack.com/mcp --client-id <id> \
+  --auth-method client-secret-basic --client-secret-env SLACK_CLIENT_SECRET
+neha operator oauth-client remove <id>
+neha operator oauth-client reset [--json]
+```
+
+The client secret is write-only. `set` reads it from `--client-secret-env
+<VAR>`, `--client-secret-stdin`, or a hidden terminal prompt; no command takes
+the value as an argument. The Control Plane seals it with the Deployment key
+and a per-client binding, and it never enters a Space database, Vault, Record,
+or Space backup, nor a log or API response. `list` shows only whether a secret exists, and
+an update that omits the secret keeps the stored one. Switching the
+authentication method to `none` clears it. Editing a startup seed client in the
+Console or CLI first copies the seed clients into the override, so one edit
+does not drop the rest.
 
 Neha uses a Space's client first, then the Operator's client for the same
 server URL, then dynamic registration. A public client needs no

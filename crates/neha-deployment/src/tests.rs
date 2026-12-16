@@ -40,6 +40,7 @@ mod invitations;
 mod mail_smtp;
 mod mail_test;
 mod membership;
+mod plugins;
 #[cfg(feature = "postgres")]
 mod postgres_tests;
 mod security;

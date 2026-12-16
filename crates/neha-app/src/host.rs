@@ -19,7 +19,10 @@ pub use neha_host::{
     DeviceApprovalResponse, HostAccount, HostInvitation, HostMe, HostSpace, InvitationsResponse,
     MailTestResponse, SessionView, SpaceInvitationInfo, SpaceView, SpacesResponse, UrlResponse,
 };
-pub use neha_host_api::{ReceivedSpaceInvitationAccepted, ReceivedSpaceInvitationsResponse};
+pub use neha_host_api::{
+    AdminMcpOAuthClientInput, AdminMcpOAuthClientView, AdminPluginIndex, AdminPluginSettings,
+    AdminPluginSettingsView, ReceivedSpaceInvitationAccepted, ReceivedSpaceInvitationsResponse,
+};
 pub use neha_space::commands::plane::DepartureImpact;
 use neha_space::server::{
     SpaceDirectoryInvitation, SpaceDirectoryInvitationCreated, SpaceDirectoryMember,
@@ -1358,6 +1361,173 @@ pub async fn admin_credits(credential: &HostCredential) -> Result<AdminCreditsOv
         .context("the deployment did not answer with JSON")
 }
 
+/// Reads the Deployment's plugin catalog settings and built-in plugins (Operator only).
+pub async fn admin_plugin_settings(credential: &HostCredential) -> Result<AdminPluginSettingsView> {
+    let response = client()
+        .get(format!("{}/api/host/admin/plugins", credential.url))
+        .bearer_auth(&credential.token)
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    accepted(response)
+        .await?
+        .json()
+        .await
+        .context("the deployment did not answer with JSON")
+}
+
+/// Replaces the Deployment's plugin catalog settings (Operator only).
+pub async fn admin_update_plugin_settings(
+    credential: &HostCredential,
+    settings: &AdminPluginSettings,
+) -> Result<AdminPluginSettingsView> {
+    let origin = origin(&credential.url)?;
+    let response = client()
+        .patch(format!("{}/api/host/admin/plugins", credential.url))
+        .header(ORIGIN, origin)
+        .bearer_auth(&credential.token)
+        .json(settings)
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    accepted(response)
+        .await?
+        .json()
+        .await
+        .context("the deployment did not answer with JSON")
+}
+
+/// Clears the Console plugin catalog override back to the deployment config (Operator only).
+pub async fn admin_reset_plugin_settings(
+    credential: &HostCredential,
+) -> Result<AdminPluginSettingsView> {
+    let origin = origin(&credential.url)?;
+    let response = client()
+        .post(format!("{}/api/host/admin/plugins/reset", credential.url))
+        .header(ORIGIN, origin)
+        .bearer_auth(&credential.token)
+        .json(&serde_json::json!({}))
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    accepted(response)
+        .await?
+        .json()
+        .await
+        .context("the deployment did not answer with JSON")
+}
+
+/// Lists the Deployment's official MCP OAuth clients without their secrets (Operator only).
+pub async fn admin_oauth_clients(
+    credential: &HostCredential,
+) -> Result<Vec<AdminMcpOAuthClientView>> {
+    let response = client()
+        .get(format!("{}/api/host/admin/oauth-clients", credential.url))
+        .bearer_auth(&credential.token)
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    accepted(response)
+        .await?
+        .json()
+        .await
+        .context("the deployment did not answer with JSON")
+}
+
+/// Creates one Deployment-wide MCP OAuth client (Operator only).
+pub async fn admin_add_oauth_client(
+    credential: &HostCredential,
+    input: &AdminMcpOAuthClientInput,
+) -> Result<AdminMcpOAuthClientView> {
+    let origin = origin(&credential.url)?;
+    let response = client()
+        .post(format!("{}/api/host/admin/oauth-clients", credential.url))
+        .header(ORIGIN, origin)
+        .bearer_auth(&credential.token)
+        .json(input)
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    accepted(response)
+        .await?
+        .json()
+        .await
+        .context("the deployment did not answer with JSON")
+}
+
+/// Updates one Deployment-wide MCP OAuth client (Operator only).
+pub async fn admin_update_oauth_client(
+    credential: &HostCredential,
+    id: &str,
+    input: &AdminMcpOAuthClientInput,
+) -> Result<AdminMcpOAuthClientView> {
+    let origin = origin(&credential.url)?;
+    let response = client()
+        .patch(format!(
+            "{}/api/host/admin/oauth-clients/{id}",
+            credential.url
+        ))
+        .header(ORIGIN, origin)
+        .bearer_auth(&credential.token)
+        .json(input)
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    accepted(response)
+        .await?
+        .json()
+        .await
+        .context("the deployment did not answer with JSON")
+}
+
+/// Removes one Deployment-wide MCP OAuth client (Operator only).
+pub async fn admin_delete_oauth_client(credential: &HostCredential, id: &str) -> Result<()> {
+    let origin = origin(&credential.url)?;
+    let response = client()
+        .delete(format!(
+            "{}/api/host/admin/oauth-clients/{id}",
+            credential.url
+        ))
+        .header(ORIGIN, origin)
+        .bearer_auth(&credential.token)
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    accepted(response).await?;
+    Ok(())
+}
+
+/// Clears the Console MCP OAuth client override back to the deployment config (Operator only).
+pub async fn admin_reset_oauth_clients(
+    credential: &HostCredential,
+) -> Result<Vec<AdminMcpOAuthClientView>> {
+    let origin = origin(&credential.url)?;
+    let response = client()
+        .post(format!(
+            "{}/api/host/admin/oauth-clients/reset",
+            credential.url
+        ))
+        .header(ORIGIN, origin)
+        .bearer_auth(&credential.token)
+        .json(&serde_json::json!({}))
+        .send()
+        .await
+        .map_err(reqwest::Error::without_url)
+        .context("the deployment could not be reached")?;
+    accepted(response)
+        .await?
+        .json()
+        .await
+        .context("the deployment did not answer with JSON")
+}
+
 /// Returns one Space's credit balance and grant ledger (Operator only).
 pub async fn admin_credit_detail(
     credential: &HostCredential,
@@ -2195,6 +2365,217 @@ mod tests {
             seen.lock().unwrap().as_slice(),
             [json!({"amount_usd": "5.00", "note": "Launch credit"})]
         );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn plugin_and_oauth_admin_calls_send_bearer_origin_and_typed_bodies() {
+        use std::sync::{Arc, Mutex};
+
+        use axum::http::StatusCode;
+        use axum::response::IntoResponse as _;
+
+        type Call = (
+            String,
+            String,
+            Option<String>,
+            Option<String>,
+            serde_json::Value,
+        );
+        let calls = Arc::new(Mutex::new(Vec::<Call>::new()));
+        let recorder = calls.clone();
+        let plugin_view = json!({
+            "source": "console",
+            "effective": {
+                "builtin_index": true,
+                "hidden_builtins": [],
+                "indexes": [],
+                "sources": [],
+                "public_directory_kind": null,
+                "public_directory_url": null,
+                "allow_custom_mcp_urls": true,
+            },
+            "builtins": [],
+        });
+        let client_view = json!({
+            "id": "client-1",
+            "url": "https://mcp.example.com/mcp",
+            "label": "Example",
+            "client_id": "client-123",
+            "has_secret": true,
+            "auth_method": "client_secret_basic",
+            "scopes": "read",
+            "send_resource": true,
+            "source": "console",
+            "created_at": 1,
+            "updated_at": 2,
+        });
+        let app = axum::Router::new().fallback(
+            move |method: axum::http::Method,
+                  uri: axum::http::Uri,
+                  headers: axum::http::HeaderMap,
+                  body: axum::body::Bytes| {
+                let recorder = recorder.clone();
+                let plugin_view = plugin_view.clone();
+                let client_view = client_view.clone();
+                async move {
+                    let body = serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null);
+                    let header = |name: &str| {
+                        headers
+                            .get(name)
+                            .and_then(|value| value.to_str().ok())
+                            .map(str::to_owned)
+                    };
+                    recorder.lock().unwrap().push((
+                        method.to_string(),
+                        uri.path().to_owned(),
+                        header("origin"),
+                        header("authorization"),
+                        body,
+                    ));
+                    if method == axum::http::Method::DELETE {
+                        return StatusCode::NO_CONTENT.into_response();
+                    }
+                    let (status, answer) = match (method.as_str(), uri.path()) {
+                        ("GET", "/api/host/admin/plugins") => (StatusCode::OK, plugin_view),
+                        ("PATCH", "/api/host/admin/plugins") => (StatusCode::OK, plugin_view),
+                        ("POST", "/api/host/admin/plugins/reset") => (StatusCode::OK, plugin_view),
+                        ("GET", "/api/host/admin/oauth-clients") => {
+                            (StatusCode::OK, json!([client_view]))
+                        }
+                        ("POST", "/api/host/admin/oauth-clients") => (StatusCode::OK, client_view),
+                        ("PATCH", "/api/host/admin/oauth-clients/client-1") => {
+                            (StatusCode::OK, client_view)
+                        }
+                        ("POST", "/api/host/admin/oauth-clients/reset") => {
+                            (StatusCode::OK, json!([client_view]))
+                        }
+                        _ => (
+                            StatusCode::NOT_FOUND,
+                            json!({"code": "not_found", "message": "unexpected route"}),
+                        ),
+                    };
+                    (status, axum::Json(answer)).into_response()
+                }
+            },
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a listener");
+        let address = listener.local_addr().expect("an address");
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let credential = HostCredential {
+            version: 1,
+            kind: HostCredentialKind::Host,
+            url: format!("http://{address}"),
+            token: "root-token".to_owned(),
+            account: serde_json::from_value(json!({
+                "id": "01890a5d-ac96-774b-bcce-b302099a8060",
+                "email": "owner@example.com",
+                "email_verified": true,
+                "display_name": "Owner",
+                "is_operator": true,
+                "space_quota": 1,
+            }))
+            .expect("an Account"),
+            space_id: None,
+            spaces: Vec::new(),
+        };
+
+        let view = admin_plugin_settings(&credential)
+            .await
+            .expect("plugin settings");
+        assert_eq!(view.source, "console");
+        let mut settings = view.effective.clone();
+        settings.allow_custom_mcp_urls = false;
+        let updated = admin_update_plugin_settings(&credential, &settings)
+            .await
+            .expect("plugin update");
+        assert_eq!(updated.source, "console");
+        assert_eq!(
+            admin_reset_plugin_settings(&credential)
+                .await
+                .expect("plugin reset")
+                .source,
+            "console"
+        );
+
+        let clients = admin_oauth_clients(&credential)
+            .await
+            .expect("oauth clients");
+        assert_eq!(clients.len(), 1);
+        assert_eq!(clients[0].id, "client-1");
+        let input = AdminMcpOAuthClientInput {
+            url: "https://mcp.example.com/mcp".to_owned(),
+            label: Some("Example".to_owned()),
+            client_id: "client-123".to_owned(),
+            client_secret: Some("shh".to_owned()),
+            auth_method: "client_secret_basic".to_owned(),
+            scopes: Some("read".to_owned()),
+            send_resource: true,
+        };
+        assert_eq!(
+            admin_add_oauth_client(&credential, &input)
+                .await
+                .expect("add client")
+                .id,
+            "client-1"
+        );
+        assert!(
+            admin_update_oauth_client(&credential, "client-1", &input)
+                .await
+                .expect("update client")
+                .has_secret
+        );
+        admin_delete_oauth_client(&credential, "client-1")
+            .await
+            .expect("delete client");
+        assert_eq!(
+            admin_reset_oauth_clients(&credential)
+                .await
+                .expect("reset clients")
+                .len(),
+            1
+        );
+
+        let calls = calls.lock().unwrap().clone();
+        assert_eq!(
+            calls
+                .iter()
+                .map(|call| format!("{} {}", call.0, call.1))
+                .collect::<Vec<_>>(),
+            [
+                "GET /api/host/admin/plugins",
+                "PATCH /api/host/admin/plugins",
+                "POST /api/host/admin/plugins/reset",
+                "GET /api/host/admin/oauth-clients",
+                "POST /api/host/admin/oauth-clients",
+                "PATCH /api/host/admin/oauth-clients/client-1",
+                "DELETE /api/host/admin/oauth-clients/client-1",
+                "POST /api/host/admin/oauth-clients/reset",
+            ]
+        );
+        let origin = format!("http://{address}");
+        for call in &calls {
+            assert_eq!(call.3.as_deref(), Some("Bearer root-token"));
+            if call.0 == "GET" {
+                assert_eq!(call.2, None, "GET {} sends no Origin", call.1);
+            } else {
+                assert_eq!(
+                    call.2.as_deref(),
+                    Some(origin.as_str()),
+                    "{} {} sends Origin",
+                    call.0,
+                    call.1
+                );
+            }
+        }
+        assert_eq!(calls[1].4, serde_json::to_value(&settings).unwrap());
+        assert_eq!(calls[4].4, serde_json::to_value(&input).unwrap());
+        assert_eq!(calls[5].4, serde_json::to_value(&input).unwrap());
+        assert_eq!(calls[6].4, serde_json::Value::Null);
         server.abort();
     }
 }

@@ -393,6 +393,7 @@ async fn discover_unnamed_tool(
     let offered = if servers == 0 {
         None
     } else {
+        let deployment = context.deployment_plugins().await?;
         Some(
             offered_tools(
                 context.state,
@@ -400,7 +401,7 @@ async fn discover_unnamed_tool(
                 context.blobs,
                 context.config.policy.security.clone(),
                 context.oauth,
-                &context.config.mcp.oauth_clients,
+                &deployment.oauth_clients,
                 context.secrets,
                 bot,
                 account,
@@ -472,13 +473,14 @@ async fn discover_server_tool(
             "the Bot cannot call this server, so a rule about it would never match",
         ));
     }
+    let deployment = context.deployment_plugins().await?;
     let offered = offered_tools(
         context.state,
         context.local_plugins,
         context.blobs,
         context.config.policy.security.clone(),
         context.oauth,
-        &context.config.mcp.oauth_clients,
+        &deployment.oauth_clients,
         context.secrets,
         bot,
         account,

@@ -38,10 +38,16 @@ use neha_space::schema::SCHEMA_VERSION;
 ///
 /// A source database written before Hosted Compute exists has no
 /// `host_deployment_compute_usage`, and one written before external sign-in
-/// exists has no `host_account_identities`. The target starts each empty
-/// instead of refusing the migration.
-const OPTIONAL_HOST_SOURCE_TABLES: [&str; 2] =
-    ["host_deployment_compute_usage", "host_account_identities"];
+/// exists has no `host_account_identities`. One written before the Deployment
+/// plugin directory exists has neither `host_plugin_settings` nor
+/// `host_mcp_oauth_clients`. The target starts each empty instead of refusing
+/// the migration.
+const OPTIONAL_HOST_SOURCE_TABLES: [&str; 4] = [
+    "host_deployment_compute_usage",
+    "host_account_identities",
+    "host_plugin_settings",
+    "host_mcp_oauth_clients",
+];
 
 /// Migrates a stopped SQLite Home or deployment into PostgreSQL.
 ///
@@ -667,7 +673,8 @@ async fn verify_target_versions(
     let host_schema_ready = host_previous_ready
         && crate::postgres::host_v13_schema_present(connection).await?
         && crate::postgres::host_v14_schema_present(connection).await?
-        && crate::postgres::host_v15_schema_present(connection).await?;
+        && crate::postgres::host_v15_schema_present(connection).await?
+        && crate::postgres::host_v16_schema_present(connection).await?;
     let host_supported = host_schema_ready
         && ((host_version == HOST_SCHEMA_VERSION && host_minimum == Some(HOST_SCHEMA_VERSION))
             || (host_version == HOST_SCHEMA_VERSION - 1
@@ -676,7 +683,7 @@ async fn verify_target_versions(
                 && host_minimum == Some(HOST_SCHEMA_VERSION - 2)));
     require(space_supported && host_supported, || {
         format!(
-            "unsupported PostgreSQL target schema versions: Space {}/{}, Host {}/{}; expected Space {}/{} or expanded {}/{} with schema 45 and 46 objects, and Host {}/{} or expanded {}/{} or {}/{} with Host schema 12, 13, 14, and 15 objects; run migrate-schema --expand before migration",
+            "unsupported PostgreSQL target schema versions: Space {}/{}, Host {}/{}; expected Space {}/{} or expanded {}/{} with schema 45 and 46 objects, and Host {}/{} or expanded {}/{} or {}/{} with Host schema 12, 13, 14, 15, and 16 objects; run migrate-schema --expand before migration",
             space_version,
             version_label(space_minimum),
             host_version,

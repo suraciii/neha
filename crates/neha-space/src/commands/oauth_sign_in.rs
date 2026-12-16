@@ -988,9 +988,8 @@ pub(super) async fn sign_in_client(
             }),
         });
     }
-    if let Some(client) = context
-        .config
-        .mcp
+    let deployment = context.deployment_plugins().await?;
+    if let Some(client) = deployment
         .oauth_clients
         .iter()
         .find(|client| client.matches(url))

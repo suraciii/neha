@@ -76,8 +76,10 @@ pub(super) async fn mcp_app_call(
     account: &Account,
     arguments: McpAppCall,
 ) -> Result<Outcome, ApiError> {
+    let deployment = context.deployment_plugins().await?;
+    let deployment = deployment.oauth_clients.as_slice();
     let view = app_server(context, account, arguments.message).await?;
-    let (tools, credential) = match app_tools(context, account, &view).await? {
+    let (tools, credential) = match app_tools(context, account, &view, deployment).await? {
         AppTools::Ready { tools, credential } => (tools, credential),
         AppTools::AuthRequired => return Ok(auth_required(&view)),
     };
@@ -130,6 +132,7 @@ pub(super) async fn mcp_app_call(
         account.id,
         &tool.name,
         &arguments.arguments,
+        deployment,
     )
     .await
     {
@@ -173,11 +176,13 @@ pub(super) async fn mcp_app_resource(
     account: &Account,
     arguments: McpAppResource,
 ) -> Result<Outcome, ApiError> {
+    let deployment = context.deployment_plugins().await?;
+    let deployment = deployment.oauth_clients.as_slice();
     let view = app_server(context, account, arguments.message).await?;
     // The shared steps discover the server before either relaying command
     // reads it; a resource read tells the app whether its account is
     // connected just as a tool call does.
-    let credential = match app_tools(context, account, &view).await? {
+    let credential = match app_tools(context, account, &view, deployment).await? {
         AppTools::Ready { credential, .. } => credential,
         AppTools::AuthRequired => return Ok(auth_required(&view)),
     };
@@ -188,16 +193,24 @@ pub(super) async fn mcp_app_resource(
             "an app reads only a ui:// resource of a bounded length",
         ));
     }
-    let (resource, credential) =
-        match relay_resource(context, &view, &credential, account.id, &arguments.uri).await {
-            Ok((resource, credential)) => (resource, credential),
-            Err(RelayFailure::AuthRequired | RelayFailure::Forbidden) => {
-                return Ok(auth_required(&view));
-            }
-            Err(RelayFailure::Unavailable) => {
-                return Err(ApiError::unavailable(MCP_APP_UNAVAILABLE));
-            }
-        };
+    let (resource, credential) = match relay_resource(
+        context,
+        &view,
+        &credential,
+        account.id,
+        &arguments.uri,
+        deployment,
+    )
+    .await
+    {
+        Ok((resource, credential)) => (resource, credential),
+        Err(RelayFailure::AuthRequired | RelayFailure::Forbidden) => {
+            return Ok(auth_required(&view));
+        }
+        Err(RelayFailure::Unavailable) => {
+            return Err(ApiError::unavailable(MCP_APP_UNAVAILABLE));
+        }
+    };
     // A refreshed token is what the server saw; scrub with it.
     let secrets = server_secret_set(&credential, &view);
     // The app renders text; a resource of another encoding is no document it
@@ -293,6 +306,7 @@ async fn app_tools(
     context: &CommandContext<'_>,
     account: &Account,
     view: &McpServerView,
+    deployment: &[crate::config::OAuthClientConfig],
 ) -> Result<AppTools, ApiError> {
     let key = (view.server, account.id);
     // Capture first: a credential or configuration change after this point
@@ -306,7 +320,7 @@ async fn app_tools(
         let credential = match selected_mcp_credential(
             context.secrets,
             context.oauth,
-            &context.config.mcp.oauth_clients,
+            deployment,
             context.config.policy.security.clone(),
             view.server,
             account.id,
@@ -342,7 +356,7 @@ async fn app_tools(
             blobs: context.blobs,
             security: context.config.policy.security.clone(),
             oauth: context.oauth,
-            deployment: &context.config.mcp.oauth_clients,
+            deployment,
         },
     )
     .await;
@@ -382,6 +396,7 @@ async fn relay_call(
     acting: Id,
     tool: &str,
     arguments: &Value,
+    deployment: &[crate::config::OAuthClientConfig],
 ) -> Result<(McpAnswer, ResolvedMcpCredential), RelayFailure> {
     match view.transport() {
         McpTransport::StreamableHttp => {
@@ -394,7 +409,7 @@ async fn relay_call(
                         view.server,
                         acting,
                         context.config.policy.security.clone(),
-                        &context.config.mcp.oauth_clients,
+                        deployment,
                         credential,
                     )
                     .await
@@ -436,6 +451,7 @@ async fn relay_resource(
     credential: &ResolvedMcpCredential,
     acting: Id,
     uri: &str,
+    deployment: &[crate::config::OAuthClientConfig],
 ) -> Result<(McpResource, ResolvedMcpCredential), RelayFailure> {
     match view.transport() {
         McpTransport::StreamableHttp => {
@@ -448,7 +464,7 @@ async fn relay_resource(
                         view.server,
                         acting,
                         context.config.policy.security.clone(),
-                        &context.config.mcp.oauth_clients,
+                        deployment,
                         credential,
                     )
                     .await

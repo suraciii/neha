@@ -1,5 +1,7 @@
 //! Deployment Operators manage Accounts, Spaces, and Account invitations.
 
+use std::io::{BufRead as _, IsTerminal as _};
+
 use anyhow::{Context as _, Result, bail};
 use clap::Subcommand;
 use neha::id::Id;
@@ -14,7 +16,10 @@ use serde_json::{Value, json};
 use crate::cli::providers::{parse_protocol, provider_key};
 use crate::cli::usage::UsageKind;
 use crate::cli::{compute_usage_text, escape_text, format_compute_price, format_duration};
-use crate::host::{self, HostCredential, HostInvitation};
+use crate::host::{
+    self, AdminMcpOAuthClientInput, AdminMcpOAuthClientView, AdminPluginIndex, AdminPluginSettings,
+    AdminPluginSettingsView, HostCredential, HostInvitation,
+};
 
 #[derive(Subcommand)]
 pub(super) enum OperatorCommand {
@@ -106,6 +111,17 @@ pub(super) enum OperatorCommand {
         /// Print raw JSON instead of tables.
         #[arg(long)]
         json: bool,
+    },
+    /// Show or override the Deployment plugin catalog and discovery policy.
+    Plugins {
+        #[command(subcommand)]
+        command: OperatorPluginsCommand,
+    },
+    /// Manage Deployment-wide official MCP OAuth clients (Connectors).
+    #[command(name = "oauth-client")]
+    OAuthClient {
+        #[command(subcommand)]
+        command: OperatorOAuthClientCommand,
     },
 }
 
@@ -276,6 +292,193 @@ pub(super) enum OperatorComputeCommand {
     Unpause,
 }
 
+/// Which public MCP directory a Deployment may query on demand.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub(super) enum PublicDirectoryFlag {
+    /// Disable every public directory.
+    Off,
+    /// Offer the first-party integrations.sh directory.
+    IntegrationsSh,
+    /// Offer the official MCP Registry.
+    McpRegistry,
+}
+
+impl PublicDirectoryFlag {
+    /// The wire value stored in `AdminPluginSettings::public_directory_kind`.
+    fn wire(self) -> Option<&'static str> {
+        match self {
+            Self::Off => None,
+            Self::IntegrationsSh => Some("integrations_sh"),
+            Self::McpRegistry => Some("mcp_registry"),
+        }
+    }
+}
+
+/// The flags one `operator plugins set` carries; omitted flags keep the
+/// effective value the Deployment already enforces.
+#[derive(clap::Args)]
+pub(super) struct OperatorPluginSetFlags {
+    /// Enable or disable the built-in plugin catalog (`true` or `false`).
+    #[arg(long, value_name = "BOOL", value_parser = parse_bool_flag)]
+    pub(super) builtin_index: Option<bool>,
+    /// Hide one built-in plugin from discovery (repeat for more).
+    #[arg(long = "hide-builtin", value_name = "NAME")]
+    pub(super) hide_builtins: Vec<String>,
+    /// Show one hidden built-in plugin again (repeat for more).
+    #[arg(long = "show-builtin", value_name = "NAME")]
+    pub(super) show_builtins: Vec<String>,
+    /// Add one external plugin index URL (repeat for more).
+    #[arg(long = "add-index", value_name = "URL")]
+    pub(super) add_indexes: Vec<String>,
+    /// Mark indexes added in this command as trusted official Connectors catalogs.
+    #[arg(long)]
+    pub(super) trusted: bool,
+    /// Label for indexes added in this command.
+    #[arg(long, value_name = "LABEL", requires = "add_indexes")]
+    pub(super) label: Option<String>,
+    /// Remove one configured external plugin index (repeat for more).
+    #[arg(long = "remove-index", value_name = "URL")]
+    pub(super) remove_indexes: Vec<String>,
+    /// Mark one configured external plugin index trusted (repeat for more).
+    #[arg(long = "trust-index", value_name = "URL")]
+    pub(super) trust_indexes: Vec<String>,
+    /// Mark one configured external plugin index untrusted (repeat for more).
+    #[arg(long = "untrust-index", value_name = "URL")]
+    pub(super) untrust_indexes: Vec<String>,
+    /// Allow one external source prefix (repeat for more).
+    #[arg(long = "add-source", value_name = "PREFIX")]
+    pub(super) add_sources: Vec<String>,
+    /// Remove one allowed external source prefix (repeat for more).
+    #[arg(long = "remove-source", value_name = "PREFIX")]
+    pub(super) remove_sources: Vec<String>,
+    /// Public directory: off, integrations-sh, or mcp-registry.
+    #[arg(long, value_enum, value_name = "DIRECTORY")]
+    pub(super) public_directory: Option<PublicDirectoryFlag>,
+    /// Public directory URL (pass an empty string to clear it).
+    #[arg(long, value_name = "URL")]
+    pub(super) public_directory_url: Option<String>,
+    /// Whether Spaces may install from custom MCP URLs (`true` or `false`).
+    #[arg(long, value_name = "BOOL", value_parser = parse_bool_flag)]
+    pub(super) allow_custom_mcp_urls: Option<bool>,
+}
+
+#[derive(Subcommand)]
+pub(super) enum OperatorPluginsCommand {
+    /// Show effective plugin catalog settings and where they come from.
+    Show {
+        /// Print raw JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Update plugin catalog settings; only the flags you pass change.
+    Set {
+        #[command(flatten)]
+        flags: Box<OperatorPluginSetFlags>,
+        /// Print raw JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Clear the Console override and fall back to the deployment config.
+    Reset {
+        /// Print raw JSON.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+/// How a Deployment MCP OAuth client authenticates at its token endpoint.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub(super) enum OAuthClientAuthMethod {
+    /// Public client that authenticates with its client id alone.
+    None,
+    /// HTTP Basic authentication with the client secret.
+    ClientSecretBasic,
+    /// Client id and secret in the token request form body.
+    ClientSecretPost,
+}
+
+impl OAuthClientAuthMethod {
+    /// The wire spelling stored in `auth_method`.
+    fn wire(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::ClientSecretBasic => "client_secret_basic",
+            Self::ClientSecretPost => "client_secret_post",
+        }
+    }
+
+    /// Parses one stored wire spelling.
+    fn from_wire(value: &str) -> Result<Self> {
+        match value {
+            "none" => Ok(Self::None),
+            "client_secret_basic" => Ok(Self::ClientSecretBasic),
+            "client_secret_post" => Ok(Self::ClientSecretPost),
+            other => bail!("unknown Deployment OAuth client auth method {other:?}"),
+        }
+    }
+
+    /// Whether the method sends a client secret.
+    fn is_confidential(self) -> bool {
+        !matches!(self, Self::None)
+    }
+}
+
+#[derive(Subcommand)]
+pub(super) enum OperatorOAuthClientCommand {
+    /// List the Deployment's official MCP OAuth clients (secrets are never shown).
+    List {
+        /// Print raw JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Create or update a Deployment-wide MCP OAuth client.
+    Set {
+        /// The MCP server URL the client is registered for.
+        url: String,
+        /// Update the client with this id instead of matching the normalized URL.
+        #[arg(long)]
+        id: Option<String>,
+        /// The OAuth client id.
+        #[arg(long)]
+        client_id: String,
+        /// A display label for the client (empty string clears it).
+        #[arg(long)]
+        label: Option<String>,
+        /// Token endpoint authentication: none, client-secret-basic, or
+        /// client-secret-post. Defaults to the stored method on update, to
+        /// client-secret-basic when a secret is supplied on create, else none.
+        #[arg(long, value_enum, value_name = "METHOD")]
+        auth_method: Option<OAuthClientAuthMethod>,
+        /// OAuth scopes to request (empty string restores the discovery default).
+        #[arg(long)]
+        scopes: Option<String>,
+        /// Whether to send the protected resource indicator (true or false).
+        #[arg(long, value_name = "BOOL", value_parser = parse_bool_flag)]
+        send_resource: Option<bool>,
+        /// Read the client secret from this environment variable (empty means none).
+        #[arg(
+            long = "client-secret-env",
+            value_name = "VAR",
+            conflicts_with = "client_secret_stdin"
+        )]
+        client_secret_env: Option<String>,
+        /// Read the client secret as one line from standard input.
+        #[arg(long = "client-secret-stdin", conflicts_with = "client_secret_env")]
+        client_secret_stdin: bool,
+    },
+    /// Remove one Deployment-wide MCP OAuth client.
+    Remove {
+        /// The OAuth client identifier.
+        id: String,
+    },
+    /// Clear the Console OAuth client override and fall back to the deployment config.
+    Reset {
+        /// Print raw JSON.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
 #[derive(Subcommand)]
 pub(super) enum AccountCommand {
     /// Remove another Account's Authenticator under Operator authority.
@@ -362,6 +565,8 @@ pub(super) async fn run(command: OperatorCommand) -> Result<()> {
             kind,
             json,
         } => operator_usage(space, &period, kind, json).await,
+        OperatorCommand::Plugins { command } => operator_plugins(command).await,
+        OperatorCommand::OAuthClient { command } => operator_oauth_client(command).await,
     }
 }
 
@@ -1305,6 +1510,668 @@ async fn operator_admission(
     Ok(())
 }
 
+/// Parses an explicit `true` or `false` command-line value.
+fn parse_bool_flag(raw: &str) -> Result<bool, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "true" => Ok(true),
+        "false" => Ok(false),
+        _ => Err(format!("expected `true` or `false`, got {raw:?}")),
+    }
+}
+
+/// The `operator plugins set` flags, ready to apply to an effective settings
+/// value.
+#[derive(Default)]
+struct PluginSettingsUpdate {
+    builtin_index: Option<bool>,
+    hide_builtins: Vec<String>,
+    show_builtins: Vec<String>,
+    add_indexes: Vec<String>,
+    trusted: bool,
+    label: Option<String>,
+    remove_indexes: Vec<String>,
+    trust_indexes: Vec<String>,
+    untrust_indexes: Vec<String>,
+    add_sources: Vec<String>,
+    remove_sources: Vec<String>,
+    public_directory: Option<PublicDirectoryFlag>,
+    public_directory_url: Option<String>,
+    allow_custom_mcp_urls: Option<bool>,
+}
+
+impl From<OperatorPluginSetFlags> for PluginSettingsUpdate {
+    fn from(flags: OperatorPluginSetFlags) -> Self {
+        Self {
+            builtin_index: flags.builtin_index,
+            hide_builtins: flags.hide_builtins,
+            show_builtins: flags.show_builtins,
+            add_indexes: flags.add_indexes,
+            trusted: flags.trusted,
+            label: flags.label,
+            remove_indexes: flags.remove_indexes,
+            trust_indexes: flags.trust_indexes,
+            untrust_indexes: flags.untrust_indexes,
+            add_sources: flags.add_sources,
+            remove_sources: flags.remove_sources,
+            public_directory: flags.public_directory,
+            public_directory_url: flags.public_directory_url,
+            allow_custom_mcp_urls: flags.allow_custom_mcp_urls,
+        }
+    }
+}
+
+/// Whether two plugin index URLs name the same index, ignoring a trailing
+/// slash. The Deployment normalizes index URLs when it stores them.
+fn same_index_url(left: &str, right: &str) -> bool {
+    left.trim().trim_end_matches('/') == right.trim().trim_end_matches('/')
+}
+
+/// Applies one `plugins set` invocation to the effective settings. Only the
+/// flags that were passed change a value; the result is the full settings
+/// body the Deployment PATCHes.
+fn apply_plugin_settings_update(
+    effective: &AdminPluginSettings,
+    update: PluginSettingsUpdate,
+) -> Result<AdminPluginSettings> {
+    let mut settings = effective.clone();
+    if let Some(builtin_index) = update.builtin_index {
+        settings.builtin_index = builtin_index;
+    }
+    for raw in update.show_builtins {
+        let name = raw.trim();
+        if !name.is_empty() {
+            settings.hidden_builtins.retain(|hidden| hidden != name);
+        }
+    }
+    for raw in update.hide_builtins {
+        let name = raw.trim();
+        if !name.is_empty() && !settings.hidden_builtins.iter().any(|hidden| hidden == name) {
+            settings.hidden_builtins.push(name.to_owned());
+        }
+    }
+    for raw in &update.remove_indexes {
+        let url = raw.trim();
+        if !settings
+            .indexes
+            .iter()
+            .any(|index| same_index_url(&index.base, url))
+        {
+            bail!("no configured plugin index matches {url:?}");
+        }
+    }
+    if !update.remove_indexes.is_empty() {
+        settings.indexes.retain(|index| {
+            !update
+                .remove_indexes
+                .iter()
+                .any(|raw| same_index_url(&index.base, raw))
+        });
+    }
+    let label = update
+        .label
+        .map(|label| label.trim().to_owned())
+        .filter(|label| !label.is_empty());
+    for raw in update.add_indexes {
+        let url = raw.trim();
+        if url.is_empty() {
+            bail!("a plugin index URL is not empty");
+        }
+        if let Some(index) = settings
+            .indexes
+            .iter_mut()
+            .find(|index| same_index_url(&index.base, url))
+        {
+            if update.trusted {
+                index.trusted = true;
+            }
+            if let Some(label) = label.clone() {
+                index.label = Some(label);
+            }
+        } else {
+            settings.indexes.push(AdminPluginIndex {
+                base: url.to_owned(),
+                label: label.clone(),
+                trusted: update.trusted,
+            });
+        }
+    }
+    for raw in update.trust_indexes {
+        let url = raw.trim();
+        let index = settings
+            .indexes
+            .iter_mut()
+            .find(|index| same_index_url(&index.base, url))
+            .with_context(|| format!("no configured plugin index matches {url:?}"))?;
+        index.trusted = true;
+    }
+    for raw in update.untrust_indexes {
+        let url = raw.trim();
+        let index = settings
+            .indexes
+            .iter_mut()
+            .find(|index| same_index_url(&index.base, url))
+            .with_context(|| format!("no configured plugin index matches {url:?}"))?;
+        index.trusted = false;
+    }
+    for raw in update.add_sources {
+        let source = raw.trim();
+        if source.is_empty() {
+            bail!("a source prefix is not empty");
+        }
+        if !settings.sources.iter().any(|existing| existing == source) {
+            settings.sources.push(source.to_owned());
+        }
+    }
+    for raw in update.remove_sources {
+        let source = raw.trim();
+        settings.sources.retain(|existing| existing != source);
+    }
+    if let Some(directory) = update.public_directory {
+        settings.public_directory_kind = directory.wire().map(str::to_owned);
+        // Turning public discovery off drops a custom base URL unless this
+        // command explicitly supplies a new one: a URL without a kind is not
+        // a valid Deployment setting.
+        if directory == PublicDirectoryFlag::Off && update.public_directory_url.is_none() {
+            settings.public_directory_url = None;
+        }
+    }
+    if let Some(url) = update.public_directory_url {
+        let url = url.trim();
+        settings.public_directory_url = (!url.is_empty()).then(|| url.to_owned());
+    }
+    if let Some(allow) = update.allow_custom_mcp_urls {
+        settings.allow_custom_mcp_urls = allow;
+    }
+    Ok(settings)
+}
+
+/// Renders where the effective plugin catalog settings came from.
+fn plugin_source_label(source: &str) -> &'static str {
+    if source == "console" {
+        "Console override"
+    } else {
+        "deployment config"
+    }
+}
+
+/// Renders one plugin catalog view as lines.
+fn plugin_settings_lines(view: &AdminPluginSettingsView) -> Vec<String> {
+    let settings = &view.effective;
+    let mut lines = vec![format!(
+        "Plugin catalog (source: {})",
+        plugin_source_label(&view.source)
+    )];
+    lines.push(format!(
+        "  builtin catalog: {}",
+        if settings.builtin_index {
+            "enabled"
+        } else {
+            "disabled"
+        }
+    ));
+    if view.builtins.is_empty() {
+        lines.push("  built-ins: none".to_owned());
+    } else {
+        let builtins = view
+            .builtins
+            .iter()
+            .map(|builtin| {
+                let hidden = settings
+                    .hidden_builtins
+                    .iter()
+                    .any(|name| name == &builtin.name);
+                format!(
+                    "{} ({})",
+                    escape_text(&builtin.name),
+                    if hidden { "hidden" } else { "visible" }
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        lines.push(format!("  built-ins: {builtins}"));
+    }
+    if settings.hidden_builtins.is_empty() {
+        lines.push("  hidden built-ins: none".to_owned());
+    } else {
+        let hidden = settings
+            .hidden_builtins
+            .iter()
+            .map(|name| escape_text(name))
+            .collect::<Vec<_>>()
+            .join(", ");
+        lines.push(format!("  hidden built-ins: {hidden}"));
+    }
+    if settings.indexes.is_empty() {
+        lines.push("  indexes: none".to_owned());
+    } else {
+        lines.push("  indexes:".to_owned());
+        for index in &settings.indexes {
+            let label = index
+                .label
+                .as_deref()
+                .map(escape_text)
+                .unwrap_or_else(|| "-".to_owned());
+            lines.push(format!(
+                "    {} (label: {label}, trusted: {})",
+                escape_text(&index.base),
+                if index.trusted { "yes" } else { "no" }
+            ));
+        }
+    }
+    if settings.sources.is_empty() {
+        lines.push("  sources: none".to_owned());
+    } else {
+        let sources = settings
+            .sources
+            .iter()
+            .map(|source| escape_text(source))
+            .collect::<Vec<_>>()
+            .join(", ");
+        lines.push(format!("  sources: {sources}"));
+    }
+    let public_directory = match settings.public_directory_kind.as_deref() {
+        Some("integrations_sh") => "integrations.sh",
+        Some("mcp_registry") => "mcp registry",
+        Some(other) => other,
+        None => "off",
+    };
+    lines.push(format!("  public directory: {public_directory}"));
+    lines.push(format!(
+        "  public directory URL: {}",
+        settings
+            .public_directory_url
+            .as_deref()
+            .map_or_else(|| "default".to_owned(), escape_text)
+    ));
+    lines.push(format!(
+        "  allow custom MCP URLs: {}",
+        if settings.allow_custom_mcp_urls {
+            "yes"
+        } else {
+            "no"
+        }
+    ));
+    lines
+}
+
+/// Prints one plugin catalog view as text lines or raw JSON.
+fn print_plugin_settings(view: &AdminPluginSettingsView, json: bool) -> Result<()> {
+    if json {
+        println!("{}", serde_json::to_string_pretty(view)?);
+    } else {
+        for line in plugin_settings_lines(view) {
+            println!("{line}");
+        }
+    }
+    Ok(())
+}
+
+async fn operator_plugins(command: OperatorPluginsCommand) -> Result<()> {
+    let credential = load_operator().await?;
+    match command {
+        OperatorPluginsCommand::Show { json } => {
+            let view = host::admin_plugin_settings(&credential).await?;
+            print_plugin_settings(&view, json)?;
+        }
+        OperatorPluginsCommand::Set { flags, json } => {
+            let view = host::admin_plugin_settings(&credential).await?;
+            let settings =
+                apply_plugin_settings_update(&view.effective, PluginSettingsUpdate::from(*flags))?;
+            let updated = host::admin_update_plugin_settings(&credential, &settings).await?;
+            print_plugin_settings(&updated, json)?;
+        }
+        OperatorPluginsCommand::Reset { json } => {
+            let view = host::admin_reset_plugin_settings(&credential).await?;
+            print_plugin_settings(&view, json)?;
+        }
+    }
+    Ok(())
+}
+
+/// Normalizes one MCP server URL for matching a configured OAuth client:
+/// scheme and host compare case-insensitively, default ports drop, and a
+/// trailing slash does not matter.
+fn normalized_client_url(url: &str) -> String {
+    let trimmed = url.trim();
+    match reqwest::Url::parse(trimmed) {
+        Ok(parsed) => parsed.as_str().trim_end_matches('/').to_owned(),
+        Err(_) => trimmed.trim_end_matches('/').to_owned(),
+    }
+}
+
+/// Finds the existing OAuth client one `oauth-client set` updates, matching an
+/// explicit id or the normalized MCP server URL.
+fn find_oauth_client<'a>(
+    clients: &'a [AdminMcpOAuthClientView],
+    id: Option<&str>,
+    url: &str,
+) -> Result<Option<&'a AdminMcpOAuthClientView>> {
+    if let Some(id) = id.map(str::trim).filter(|id| !id.is_empty()) {
+        return clients
+            .iter()
+            .find(|client| client.id == id)
+            .map(Some)
+            .ok_or_else(|| anyhow::anyhow!("no Deployment OAuth client has id {id:?}"));
+    }
+    let target = normalized_client_url(url);
+    Ok(clients
+        .iter()
+        .find(|client| normalized_client_url(&client.url) == target))
+}
+
+/// Where `oauth-client set` takes the client secret from.
+#[derive(Debug, PartialEq, Eq)]
+enum OAuthSecretChoice {
+    /// Send no secret: a public client, or an update keeping the stored secret.
+    Omit,
+    /// Send this explicit secret.
+    Send(String),
+    /// Ask for the secret with a hidden prompt; an empty answer keeps the
+    /// stored secret only when `keep_existing` is true.
+    Prompt { keep_existing: bool },
+}
+
+/// Decides how one `oauth-client set` obtains its client secret without
+/// touching the terminal. `existing_has_secret` is `None` when creating a
+/// client, or `Some(has_secret)` for an update.
+fn oauth_secret_choice(
+    existing_has_secret: Option<bool>,
+    auth_method: OAuthClientAuthMethod,
+    explicit_secret: Option<String>,
+    stdin_is_terminal: bool,
+) -> Result<OAuthSecretChoice> {
+    if !auth_method.is_confidential() {
+        return Ok(OAuthSecretChoice::Omit);
+    }
+    let keep_existing = existing_has_secret == Some(true);
+    if let Some(secret) = explicit_secret {
+        if !secret.is_empty() {
+            return Ok(OAuthSecretChoice::Send(secret));
+        }
+        if keep_existing {
+            return Ok(OAuthSecretChoice::Omit);
+        }
+        bail!(
+            "a {} client without a stored secret needs a non-empty client secret; pass \
+             --client-secret-env or --client-secret-stdin, or omit --auth-method for a public \
+             client",
+            auth_method.wire()
+        );
+    }
+    if keep_existing {
+        if stdin_is_terminal {
+            Ok(OAuthSecretChoice::Prompt {
+                keep_existing: true,
+            })
+        } else {
+            Ok(OAuthSecretChoice::Omit)
+        }
+    } else if stdin_is_terminal {
+        Ok(OAuthSecretChoice::Prompt {
+            keep_existing: false,
+        })
+    } else {
+        bail!(
+            "auth method {} needs a client secret; pass --client-secret-env or \
+             --client-secret-stdin when stdin is not a terminal",
+            auth_method.wire()
+        );
+    }
+}
+
+/// Reads a client secret from an environment variable; an empty value means
+/// no secret was supplied.
+fn read_client_secret_env(variable: &str) -> Result<String> {
+    match std::env::var(variable) {
+        Ok(value) => Ok(value),
+        Err(std::env::VarError::NotPresent) => {
+            bail!("environment variable {variable} is not set")
+        }
+        Err(error) => bail!("environment variable {variable} is not usable: {error}"),
+    }
+}
+
+/// Strips one line terminator from a secret read on standard input.
+fn client_secret_line(raw: &str) -> String {
+    let line = raw.strip_suffix('\n').unwrap_or(raw);
+    line.strip_suffix('\r').unwrap_or(line).to_owned()
+}
+
+/// Reads one line of a client secret from standard input; an empty line means
+/// no secret was supplied.
+fn read_client_secret_stdin() -> Result<String> {
+    let mut line = String::new();
+    std::io::stdin()
+        .lock()
+        .read_line(&mut line)
+        .context("cannot read the OAuth client secret from stdin")?;
+    Ok(client_secret_line(&line))
+}
+
+/// Normalizes one optional text field: whitespace is trimmed and an empty
+/// value becomes `None`.
+fn clean_optional(value: &str) -> Option<String> {
+    let value = value.trim();
+    (!value.is_empty()).then(|| value.to_owned())
+}
+
+/// Builds the full input one `oauth-client set` sends, keeping the existing
+/// client's label, scopes, resource flag, and auth method where the caller did
+/// not pass an override.
+#[allow(clippy::too_many_arguments)]
+fn build_oauth_client_input(
+    existing: Option<&AdminMcpOAuthClientView>,
+    url: &str,
+    client_id: &str,
+    label: Option<&str>,
+    auth_method: OAuthClientAuthMethod,
+    scopes: Option<&str>,
+    send_resource: Option<bool>,
+    client_secret: Option<String>,
+) -> Result<AdminMcpOAuthClientInput> {
+    let url = url.trim();
+    if url.is_empty() {
+        bail!("an MCP OAuth client URL is not empty");
+    }
+    let client_id = client_id.trim();
+    if client_id.is_empty() {
+        bail!("a client id is not empty");
+    }
+    let label = match label {
+        Some(value) => clean_optional(value),
+        None => existing.and_then(|client| client.label.clone()),
+    };
+    let scopes = match scopes {
+        Some(value) => clean_optional(value),
+        None => existing.and_then(|client| client.scopes.clone()),
+    };
+    let send_resource =
+        send_resource.unwrap_or_else(|| existing.is_none_or(|client| client.send_resource));
+    Ok(AdminMcpOAuthClientInput {
+        url: url.to_owned(),
+        label,
+        client_id: client_id.to_owned(),
+        client_secret,
+        auth_method: auth_method.wire().to_owned(),
+        scopes,
+        send_resource,
+    })
+}
+
+/// Renders one Deployment OAuth client as lines. The client secret is never
+/// part of the view, so it can never be printed.
+fn oauth_client_lines(client: &AdminMcpOAuthClientView) -> Vec<String> {
+    let label = client
+        .label
+        .as_deref()
+        .map_or_else(|| "-".to_owned(), escape_text);
+    let scopes = client
+        .scopes
+        .as_deref()
+        .map_or_else(|| "discovery default".to_owned(), escape_text);
+    vec![
+        format!("  url: {}", escape_text(&client.url)),
+        format!("  label: {label}"),
+        format!("  client_id: {}", escape_text(&client.client_id)),
+        format!("  auth_method: {}", escape_text(&client.auth_method)),
+        format!(
+            "  has_secret: {}",
+            if client.has_secret { "yes" } else { "no" }
+        ),
+        format!("  scopes: {scopes}"),
+        format!(
+            "  send_resource: {}",
+            if client.send_resource { "yes" } else { "no" }
+        ),
+        format!("  source: {}", escape_text(&client.source)),
+    ]
+}
+
+/// Prints Deployment OAuth clients as blocks or raw JSON.
+fn print_oauth_clients(clients: &[AdminMcpOAuthClientView], json: bool) -> Result<()> {
+    if json {
+        println!("{}", serde_json::to_string_pretty(clients)?);
+        return Ok(());
+    }
+    if clients.is_empty() {
+        println!("No Deployment OAuth clients.");
+        return Ok(());
+    }
+    for (index, client) in clients.iter().enumerate() {
+        if index > 0 {
+            println!();
+        }
+        println!("OAuth client {}", escape_text(&client.id));
+        for line in oauth_client_lines(client) {
+            println!("{line}");
+        }
+    }
+    Ok(())
+}
+
+async fn operator_oauth_client(command: OperatorOAuthClientCommand) -> Result<()> {
+    let credential = load_operator().await?;
+    match command {
+        OperatorOAuthClientCommand::List { json } => {
+            let clients = host::admin_oauth_clients(&credential).await?;
+            print_oauth_clients(&clients, json)?;
+        }
+        OperatorOAuthClientCommand::Set {
+            url,
+            id,
+            client_id,
+            label,
+            auth_method,
+            scopes,
+            send_resource,
+            client_secret_env,
+            client_secret_stdin,
+        } => {
+            let clients = host::admin_oauth_clients(&credential).await?;
+            let existing = find_oauth_client(&clients, id.as_deref(), &url)?;
+            let stored_method = match existing {
+                Some(client) => Some(OAuthClientAuthMethod::from_wire(&client.auth_method)?),
+                None => None,
+            };
+            let requested_method = auth_method.or(stored_method);
+            let explicit_source = client_secret_env.is_some() || client_secret_stdin;
+            if requested_method == Some(OAuthClientAuthMethod::None) && explicit_source {
+                bail!("auth method `none` does not use a client secret");
+            }
+            let explicit_secret = if requested_method == Some(OAuthClientAuthMethod::None) {
+                None
+            } else if let Some(variable) = client_secret_env.as_deref() {
+                Some(read_client_secret_env(variable)?)
+            } else if client_secret_stdin {
+                Some(read_client_secret_stdin()?)
+            } else {
+                None
+            };
+            let method = match requested_method {
+                Some(method) => method,
+                None => {
+                    if explicit_secret
+                        .as_deref()
+                        .is_some_and(|secret| !secret.is_empty())
+                    {
+                        OAuthClientAuthMethod::ClientSecretBasic
+                    } else {
+                        OAuthClientAuthMethod::None
+                    }
+                }
+            };
+            let choice = oauth_secret_choice(
+                existing.map(|client| client.has_secret),
+                method,
+                explicit_secret,
+                std::io::stdin().is_terminal(),
+            )?;
+            let client_secret = match choice {
+                OAuthSecretChoice::Omit => None,
+                OAuthSecretChoice::Send(secret) => Some(secret),
+                OAuthSecretChoice::Prompt { keep_existing } => {
+                    let prompt = if keep_existing {
+                        "OAuth client secret (leave empty to keep the stored secret): "
+                    } else {
+                        "OAuth client secret: "
+                    };
+                    let answer = rpassword::prompt_password(prompt)
+                        .context("cannot read the OAuth client secret")?;
+                    if answer.is_empty() {
+                        if keep_existing {
+                            None
+                        } else {
+                            bail!(
+                                "a {} client without a stored secret needs a non-empty client \
+                                 secret",
+                                method.wire()
+                            );
+                        }
+                    } else {
+                        Some(answer)
+                    }
+                }
+            };
+            let input = build_oauth_client_input(
+                existing,
+                &url,
+                &client_id,
+                label.as_deref(),
+                method,
+                scopes.as_deref(),
+                send_resource,
+                client_secret,
+            )?;
+            let saved = match existing {
+                Some(client) => {
+                    host::admin_update_oauth_client(&credential, &client.id, &input).await?
+                }
+                None => host::admin_add_oauth_client(&credential, &input).await?,
+            };
+            if existing.is_some() {
+                println!(
+                    "Updated Deployment OAuth client {}.",
+                    escape_text(&saved.id)
+                );
+            } else {
+                println!("Added Deployment OAuth client {}.", escape_text(&saved.id));
+            }
+            for line in oauth_client_lines(&saved) {
+                println!("{line}");
+            }
+        }
+        OperatorOAuthClientCommand::Remove { id } => {
+            host::admin_delete_oauth_client(&credential, &id).await?;
+            println!("Removed Deployment OAuth client {}.", escape_text(&id));
+        }
+        OperatorOAuthClientCommand::Reset { json } => {
+            let clients = host::admin_reset_oauth_clients(&credential).await?;
+            print_oauth_clients(&clients, json)?;
+        }
+    }
+    Ok(())
+}
+
 /// Reads the bearer token from a raw token or an invitation URL.
 fn invitation_token(link_or_token: &str, deployment: &str) -> Result<String> {
     if !link_or_token.contains('#') && !link_or_token.contains("://") {
@@ -1360,13 +2227,19 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        AccountCommand, AddressCommand, OperatorCommand, OperatorComputeCommand,
-        OperatorMailCommand, SpaceCommand, credit_grant_row, hosted_compute_text,
-        invitation_status, invitation_token, operator_usage_text,
+        AccountCommand, AddressCommand, OAuthClientAuthMethod, OAuthSecretChoice, OperatorCommand,
+        OperatorComputeCommand, OperatorMailCommand, OperatorOAuthClientCommand,
+        OperatorPluginsCommand, PluginSettingsUpdate, PublicDirectoryFlag, SpaceCommand,
+        apply_plugin_settings_update, build_oauth_client_input, client_secret_line,
+        credit_grant_row, find_oauth_client, hosted_compute_text, invitation_status,
+        invitation_token, normalized_client_url, oauth_client_lines, oauth_secret_choice,
+        operator_usage_text, parse_bool_flag, plugin_settings_lines,
     };
     use crate::cli::usage::UsageKind;
     use crate::cli::{Cli, Top};
-    use crate::host::HostInvitation;
+    use crate::host::{
+        AdminMcpOAuthClientView, AdminPluginSettings, AdminPluginSettingsView, HostInvitation,
+    };
     use neha::id::Id;
     use neha_host::HostSpaceCreditGrant;
     use neha_host::{AdminCreditsOverview, AdminUsageSummary};
@@ -1827,5 +2700,747 @@ mod tests {
         );
         assert!(!models.contains("Hosted Compute:"), "{models}");
         assert!(models.contains("By Model:"), "{models}");
+    }
+
+    fn plugin_settings_fixture() -> AdminPluginSettings {
+        serde_json::from_value(json!({
+            "builtin_index": true,
+            "hidden_builtins": ["linear"],
+            "indexes": [
+                {
+                    "base": "https://plugins.example.com/index.json",
+                    "label": "Official",
+                    "trusted": true,
+                },
+                {
+                    "base": "https://community.example.com/index.json",
+                    "trusted": false,
+                },
+            ],
+            "sources": ["https://github.com/acme/"],
+            "public_directory_kind": "integrations_sh",
+            "public_directory_url": "https://integrations.sh",
+            "allow_custom_mcp_urls": true,
+        }))
+        .expect("plugin settings")
+    }
+
+    fn oauth_client_fixture() -> AdminMcpOAuthClientView {
+        serde_json::from_value(json!({
+            "id": "client-1",
+            "url": "https://mcp.example.com/mcp",
+            "label": "Example",
+            "client_id": "client-123",
+            "has_secret": true,
+            "auth_method": "client_secret_basic",
+            "scopes": "read",
+            "send_resource": true,
+            "source": "console",
+            "created_at": 1,
+            "updated_at": 2,
+        }))
+        .expect("an OAuth client")
+    }
+
+    #[test]
+    fn plugin_and_oauth_commands_parse() {
+        assert!(parse_bool_flag("true").unwrap());
+        assert!(!parse_bool_flag("FALSE").unwrap());
+        assert!(parse_bool_flag("maybe").is_err());
+
+        let command = Cli::try_parse_from(["neha", "operator", "plugins", "show", "--json"])
+            .unwrap()
+            .command;
+        assert!(matches!(
+            command,
+            Top::Operator {
+                command: OperatorCommand::Plugins {
+                    command: OperatorPluginsCommand::Show { json: true }
+                }
+            }
+        ));
+
+        let command = Cli::try_parse_from([
+            "neha",
+            "operator",
+            "plugins",
+            "set",
+            "--builtin-index",
+            "false",
+            "--hide-builtin",
+            "excalidraw",
+            "--show-builtin",
+            "linear",
+            "--add-index",
+            "https://plugins.example.com/index.json",
+            "--label",
+            "Official",
+            "--trusted",
+            "--remove-index",
+            "https://old.example.com/index.json",
+            "--trust-index",
+            "https://community.example.com/index.json",
+            "--untrust-index",
+            "https://plugins.example.com/index.json",
+            "--add-source",
+            "https://github.com/acme/",
+            "--remove-source",
+            "https://github.com/old/",
+            "--public-directory",
+            "integrations-sh",
+            "--public-directory-url",
+            "https://integrations.example.com",
+            "--allow-custom-mcp-urls",
+            "false",
+        ])
+        .unwrap()
+        .command;
+        let Top::Operator {
+            command:
+                OperatorCommand::Plugins {
+                    command: OperatorPluginsCommand::Set { flags, json: false },
+                },
+        } = command
+        else {
+            panic!("expected plugins set");
+        };
+        assert_eq!(flags.builtin_index, Some(false));
+        assert_eq!(flags.hide_builtins, ["excalidraw"]);
+        assert_eq!(flags.show_builtins, ["linear"]);
+        assert_eq!(
+            flags.add_indexes,
+            ["https://plugins.example.com/index.json"]
+        );
+        assert_eq!(flags.label.as_deref(), Some("Official"));
+        assert!(flags.trusted);
+        assert_eq!(flags.remove_indexes, ["https://old.example.com/index.json"]);
+        assert_eq!(
+            flags.trust_indexes,
+            ["https://community.example.com/index.json"]
+        );
+        assert_eq!(
+            flags.untrust_indexes,
+            ["https://plugins.example.com/index.json"]
+        );
+        assert_eq!(flags.add_sources, ["https://github.com/acme/"]);
+        assert_eq!(flags.remove_sources, ["https://github.com/old/"]);
+        assert_eq!(
+            flags.public_directory,
+            Some(PublicDirectoryFlag::IntegrationsSh)
+        );
+        assert_eq!(
+            flags.public_directory_url.as_deref(),
+            Some("https://integrations.example.com")
+        );
+        assert_eq!(flags.allow_custom_mcp_urls, Some(false));
+
+        let command = Cli::try_parse_from([
+            "neha",
+            "operator",
+            "plugins",
+            "set",
+            "--public-directory",
+            "off",
+        ])
+        .unwrap()
+        .command;
+        assert!(matches!(
+            command,
+            Top::Operator {
+                command: OperatorCommand::Plugins {
+                    command: OperatorPluginsCommand::Set { flags, .. }
+                }
+            } if flags.public_directory == Some(PublicDirectoryFlag::Off)
+        ));
+
+        let command = Cli::try_parse_from(["neha", "operator", "plugins", "reset"])
+            .unwrap()
+            .command;
+        assert!(matches!(
+            command,
+            Top::Operator {
+                command: OperatorCommand::Plugins {
+                    command: OperatorPluginsCommand::Reset { json: false }
+                }
+            }
+        ));
+
+        assert!(
+            Cli::try_parse_from([
+                "neha",
+                "operator",
+                "plugins",
+                "set",
+                "--builtin-index",
+                "maybe"
+            ])
+            .is_err()
+        );
+        assert!(
+            Cli::try_parse_from([
+                "neha",
+                "operator",
+                "plugins",
+                "set",
+                "--public-directory",
+                "unknown",
+            ])
+            .is_err()
+        );
+        assert!(
+            Cli::try_parse_from(["neha", "operator", "plugins", "set", "--label", "Official"])
+                .is_err()
+        );
+
+        let command = Cli::try_parse_from([
+            "neha",
+            "operator",
+            "oauth-client",
+            "set",
+            "https://mcp.example.com/mcp",
+            "--client-id",
+            "client-123",
+            "--auth-method",
+            "none",
+        ])
+        .unwrap()
+        .command;
+        let Top::Operator {
+            command:
+                OperatorCommand::OAuthClient {
+                    command:
+                        OperatorOAuthClientCommand::Set {
+                            url,
+                            id,
+                            client_id,
+                            auth_method,
+                            client_secret_env,
+                            client_secret_stdin,
+                            ..
+                        },
+                },
+        } = command
+        else {
+            panic!("expected oauth-client set");
+        };
+        assert_eq!(url, "https://mcp.example.com/mcp");
+        assert_eq!(id, None);
+        assert_eq!(client_id, "client-123");
+        assert_eq!(auth_method, Some(OAuthClientAuthMethod::None));
+        assert_eq!(client_secret_env, None);
+        assert!(!client_secret_stdin);
+
+        let command = Cli::try_parse_from([
+            "neha",
+            "operator",
+            "oauth-client",
+            "set",
+            "https://mcp.example.com/mcp",
+            "--client-id",
+            "client-123",
+            "--client-secret-env",
+            "SLACK_CLIENT_SECRET",
+        ])
+        .unwrap()
+        .command;
+        assert!(matches!(
+            command,
+            Top::Operator {
+                command: OperatorCommand::OAuthClient {
+                    command: OperatorOAuthClientCommand::Set {
+                        client_secret_env: Some(variable),
+                        client_secret_stdin: false,
+                        ..
+                    }
+                }
+            } if variable == "SLACK_CLIENT_SECRET"
+        ));
+
+        let command = Cli::try_parse_from([
+            "neha",
+            "operator",
+            "oauth-client",
+            "set",
+            "https://mcp.example.com/mcp",
+            "--client-id",
+            "client-123",
+            "--client-secret-stdin",
+        ])
+        .unwrap()
+        .command;
+        assert!(matches!(
+            command,
+            Top::Operator {
+                command: OperatorCommand::OAuthClient {
+                    command: OperatorOAuthClientCommand::Set {
+                        client_secret_env: None,
+                        client_secret_stdin: true,
+                        ..
+                    }
+                }
+            }
+        ));
+
+        assert!(
+            Cli::try_parse_from([
+                "neha",
+                "operator",
+                "oauth-client",
+                "set",
+                "https://mcp.example.com/mcp",
+                "--client-id",
+                "client-123",
+                "--client-secret-env",
+                "VAR",
+                "--client-secret-stdin",
+            ])
+            .is_err()
+        );
+        assert!(
+            Cli::try_parse_from([
+                "neha",
+                "operator",
+                "oauth-client",
+                "set",
+                "https://mcp.example.com/mcp",
+                "--client-id",
+                "client-123",
+                "--client-secret",
+                "hunter2",
+            ])
+            .is_err()
+        );
+
+        assert!(matches!(
+            Cli::try_parse_from(["neha", "operator", "oauth-client", "list", "--json"])
+                .unwrap()
+                .command,
+            Top::Operator {
+                command: OperatorCommand::OAuthClient {
+                    command: OperatorOAuthClientCommand::List { json: true }
+                }
+            }
+        ));
+        assert!(matches!(
+            Cli::try_parse_from(["neha", "operator", "oauth-client", "remove", "client-1"])
+                .unwrap()
+                .command,
+            Top::Operator {
+                command: OperatorCommand::OAuthClient {
+                    command: OperatorOAuthClientCommand::Remove { id }
+                }
+            } if id == "client-1"
+        ));
+        assert!(matches!(
+            Cli::try_parse_from(["neha", "operator", "oauth-client", "reset"])
+                .unwrap()
+                .command,
+            Top::Operator {
+                command: OperatorCommand::OAuthClient {
+                    command: OperatorOAuthClientCommand::Reset { json: false }
+                }
+            }
+        ));
+    }
+
+    #[test]
+    fn plugin_settings_update_changes_only_the_flags_it_was_given() {
+        let effective = plugin_settings_fixture();
+
+        let unchanged =
+            apply_plugin_settings_update(&effective, PluginSettingsUpdate::default()).unwrap();
+        assert_eq!(
+            serde_json::to_value(&unchanged).unwrap(),
+            serde_json::to_value(&effective).unwrap()
+        );
+
+        let off = apply_plugin_settings_update(
+            &effective,
+            PluginSettingsUpdate {
+                public_directory: Some(PublicDirectoryFlag::Off),
+                ..PluginSettingsUpdate::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(off.public_directory_kind, None);
+        assert_eq!(
+            off.public_directory_url, None,
+            "turning public discovery off clears a custom URL"
+        );
+
+        let update = PluginSettingsUpdate {
+            builtin_index: Some(false),
+            show_builtins: vec!["linear".to_owned()],
+            hide_builtins: vec!["excalidraw".to_owned()],
+            remove_indexes: vec!["https://community.example.com/index.json/".to_owned()],
+            add_indexes: vec!["https://new.example.com/index.json".to_owned()],
+            label: Some("Internal".to_owned()),
+            trusted: true,
+            add_sources: vec!["https://git.internal.example/".to_owned()],
+            remove_sources: vec!["https://github.com/acme/".to_owned()],
+            public_directory: Some(PublicDirectoryFlag::Off),
+            public_directory_url: Some(String::new()),
+            allow_custom_mcp_urls: Some(false),
+            ..PluginSettingsUpdate::default()
+        };
+        let updated = apply_plugin_settings_update(&effective, update).unwrap();
+        assert!(!updated.builtin_index);
+        assert_eq!(updated.hidden_builtins, ["excalidraw"]);
+        assert_eq!(updated.indexes.len(), 2);
+        assert_eq!(
+            updated.indexes[0].base,
+            "https://plugins.example.com/index.json"
+        );
+        assert_eq!(updated.indexes[0].label.as_deref(), Some("Official"));
+        assert!(updated.indexes[0].trusted);
+        assert_eq!(
+            updated.indexes[1].base,
+            "https://new.example.com/index.json"
+        );
+        assert_eq!(updated.indexes[1].label.as_deref(), Some("Internal"));
+        assert!(updated.indexes[1].trusted);
+        assert_eq!(updated.sources, ["https://git.internal.example/"]);
+        assert_eq!(updated.public_directory_kind, None);
+        assert_eq!(updated.public_directory_url, None);
+        assert!(!updated.allow_custom_mcp_urls);
+
+        let update = PluginSettingsUpdate {
+            untrust_indexes: vec!["https://plugins.example.com/index.json/".to_owned()],
+            ..PluginSettingsUpdate::default()
+        };
+        let updated = apply_plugin_settings_update(&effective, update).unwrap();
+        assert!(!updated.indexes[0].trusted);
+        assert_eq!(
+            updated.public_directory_kind.as_deref(),
+            Some("integrations_sh")
+        );
+
+        let update = PluginSettingsUpdate {
+            trust_indexes: vec!["https://community.example.com/index.json".to_owned()],
+            public_directory: Some(PublicDirectoryFlag::McpRegistry),
+            ..PluginSettingsUpdate::default()
+        };
+        let updated = apply_plugin_settings_update(&effective, update).unwrap();
+        assert!(updated.indexes[1].trusted);
+        assert_eq!(
+            updated.public_directory_kind.as_deref(),
+            Some("mcp_registry")
+        );
+
+        let update = PluginSettingsUpdate {
+            remove_indexes: vec!["https://missing.example.com/index.json".to_owned()],
+            ..PluginSettingsUpdate::default()
+        };
+        assert!(apply_plugin_settings_update(&effective, update).is_err());
+
+        let update = PluginSettingsUpdate {
+            trust_indexes: vec!["https://missing.example.com/index.json".to_owned()],
+            ..PluginSettingsUpdate::default()
+        };
+        assert!(apply_plugin_settings_update(&effective, update).is_err());
+    }
+
+    #[test]
+    fn plugin_settings_lines_name_the_source_and_every_field() {
+        let view: AdminPluginSettingsView = serde_json::from_value(json!({
+            "source": "console",
+            "effective": {
+                "builtin_index": false,
+                "hidden_builtins": ["excalidraw"],
+                "indexes": [{
+                    "base": "https://plugins.example.com/index.json",
+                    "label": "Official",
+                    "trusted": true,
+                }],
+                "sources": ["https://github.com/acme/"],
+                "public_directory_kind": "mcp_registry",
+                "public_directory_url": "https://registry.example.com",
+                "allow_custom_mcp_urls": false,
+            },
+            "builtins": [
+                {
+                    "name": "coding",
+                    "description": "Coding",
+                    "category": "coding",
+                    "hidden": false,
+                },
+                {
+                    "name": "excalidraw",
+                    "description": "Diagrams",
+                    "category": "design",
+                    "hidden": true,
+                },
+            ],
+        }))
+        .expect("a plugin settings view");
+        let text = plugin_settings_lines(&view).join("\n");
+        assert!(text.contains("source: Console override"), "{text}");
+        assert!(text.contains("builtin catalog: disabled"), "{text}");
+        assert!(text.contains("coding (visible)"), "{text}");
+        assert!(text.contains("excalidraw (hidden)"), "{text}");
+        assert!(text.contains("hidden built-ins: excalidraw"), "{text}");
+        assert!(
+            text.contains("https://plugins.example.com/index.json (label: Official, trusted: yes)"),
+            "{text}"
+        );
+        assert!(text.contains("sources: https://github.com/acme/"), "{text}");
+        assert!(text.contains("public directory: mcp registry"), "{text}");
+        assert!(
+            text.contains("public directory URL: https://registry.example.com"),
+            "{text}"
+        );
+        assert!(text.contains("allow custom MCP URLs: no"), "{text}");
+
+        let mut config_view = view;
+        config_view.source = "config".to_owned();
+        config_view.effective.public_directory_kind = None;
+        config_view.effective.public_directory_url = None;
+        let text = plugin_settings_lines(&config_view).join("\n");
+        assert!(text.contains("source: deployment config"), "{text}");
+        assert!(text.contains("public directory: off"), "{text}");
+        assert!(text.contains("public directory URL: default"), "{text}");
+    }
+
+    #[test]
+    fn oauth_client_set_matches_by_normalized_url_or_id() {
+        let clients = vec![oauth_client_fixture()];
+        assert_eq!(
+            normalized_client_url("HTTPS://MCP.Example.com:443/mcp/"),
+            "https://mcp.example.com/mcp"
+        );
+        assert_eq!(
+            find_oauth_client(&clients, None, "HTTPS://MCP.Example.com:443/mcp/")
+                .unwrap()
+                .map(|client| client.id.as_str()),
+            Some("client-1")
+        );
+        assert!(
+            find_oauth_client(&clients, None, "https://other.example.com/mcp")
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            find_oauth_client(&clients, Some("client-1"), "https://other.example.com/mcp")
+                .unwrap()
+                .map(|client| client.id.as_str()),
+            Some("client-1")
+        );
+        let error = find_oauth_client(&clients, Some("missing"), "https://mcp.example.com/mcp")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("missing"), "{error}");
+    }
+
+    #[test]
+    fn oauth_client_input_creates_with_defaults_and_merges_updates() {
+        let created = build_oauth_client_input(
+            None,
+            "https://mcp.example.com/mcp",
+            "client-123",
+            Some("Slack"),
+            OAuthClientAuthMethod::None,
+            Some("channels:read"),
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(created.url, "https://mcp.example.com/mcp");
+        assert_eq!(created.label.as_deref(), Some("Slack"));
+        assert_eq!(created.client_id, "client-123");
+        assert_eq!(created.auth_method, "none");
+        assert_eq!(created.scopes.as_deref(), Some("channels:read"));
+        assert!(created.send_resource);
+        assert_eq!(created.client_secret, None);
+
+        let mut existing = oauth_client_fixture();
+        existing.send_resource = false;
+        let updated = build_oauth_client_input(
+            Some(&existing),
+            "https://mcp.example.com/mcp",
+            "new-client",
+            None,
+            OAuthClientAuthMethod::ClientSecretPost,
+            None,
+            None,
+            Some("shh".to_owned()),
+        )
+        .unwrap();
+        assert_eq!(updated.client_id, "new-client");
+        assert_eq!(updated.label.as_deref(), Some("Example"));
+        assert_eq!(updated.scopes.as_deref(), Some("read"));
+        assert_eq!(updated.auth_method, "client_secret_post");
+        assert_eq!(updated.client_secret.as_deref(), Some("shh"));
+        assert!(!updated.send_resource);
+
+        let cleared = build_oauth_client_input(
+            Some(&existing),
+            "https://mcp.example.com/mcp",
+            "client-123",
+            Some(""),
+            OAuthClientAuthMethod::None,
+            Some(""),
+            Some(true),
+            None,
+        )
+        .unwrap();
+        assert_eq!(cleared.label, None);
+        assert_eq!(cleared.scopes, None);
+        assert_eq!(cleared.client_secret, None);
+        assert!(cleared.send_resource);
+        assert_eq!(cleared.auth_method, "none");
+
+        assert!(
+            build_oauth_client_input(
+                None,
+                " ",
+                "client-123",
+                None,
+                OAuthClientAuthMethod::None,
+                None,
+                None,
+                None,
+            )
+            .is_err()
+        );
+        assert!(
+            build_oauth_client_input(
+                None,
+                "https://mcp.example.com/mcp",
+                "",
+                None,
+                OAuthClientAuthMethod::None,
+                None,
+                None,
+                None,
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn oauth_secret_choice_keeps_stored_secrets_and_never_invents_one() {
+        use OAuthSecretChoice::{Omit, Prompt, Send};
+        assert_eq!(
+            oauth_secret_choice(None, OAuthClientAuthMethod::None, None, true).unwrap(),
+            Omit
+        );
+        assert!(
+            oauth_secret_choice(None, OAuthClientAuthMethod::ClientSecretBasic, None, false)
+                .is_err()
+        );
+        assert_eq!(
+            oauth_secret_choice(None, OAuthClientAuthMethod::ClientSecretBasic, None, true)
+                .unwrap(),
+            Prompt {
+                keep_existing: false
+            }
+        );
+        // An update without a stored secret cannot invent one either.
+        assert!(
+            oauth_secret_choice(
+                Some(false),
+                OAuthClientAuthMethod::ClientSecretBasic,
+                None,
+                false
+            )
+            .is_err()
+        );
+        assert_eq!(
+            oauth_secret_choice(
+                Some(false),
+                OAuthClientAuthMethod::ClientSecretBasic,
+                None,
+                true
+            )
+            .unwrap(),
+            Prompt {
+                keep_existing: false
+            }
+        );
+        assert_eq!(
+            oauth_secret_choice(
+                Some(true),
+                OAuthClientAuthMethod::ClientSecretBasic,
+                None,
+                false
+            )
+            .unwrap(),
+            Omit
+        );
+        assert_eq!(
+            oauth_secret_choice(
+                Some(true),
+                OAuthClientAuthMethod::ClientSecretPost,
+                None,
+                true
+            )
+            .unwrap(),
+            Prompt {
+                keep_existing: true
+            }
+        );
+        assert_eq!(
+            oauth_secret_choice(
+                None,
+                OAuthClientAuthMethod::ClientSecretBasic,
+                Some("hunter2".to_owned()),
+                false
+            )
+            .unwrap(),
+            Send("hunter2".to_owned())
+        );
+        assert_eq!(
+            oauth_secret_choice(
+                Some(true),
+                OAuthClientAuthMethod::ClientSecretBasic,
+                Some(String::new()),
+                false
+            )
+            .unwrap(),
+            Omit
+        );
+        assert!(
+            oauth_secret_choice(
+                None,
+                OAuthClientAuthMethod::ClientSecretBasic,
+                Some(String::new()),
+                false
+            )
+            .is_err()
+        );
+
+        assert_eq!(client_secret_line("s3cret\n"), "s3cret");
+        assert_eq!(client_secret_line("s3cret\r\n"), "s3cret");
+        assert_eq!(client_secret_line(""), "");
+        assert_eq!(client_secret_line(" spaced "), " spaced ");
+    }
+
+    #[test]
+    fn oauth_client_lines_show_public_fields_only() {
+        let text = oauth_client_lines(&oauth_client_fixture()).join("\n");
+        for needle in [
+            "https://mcp.example.com/mcp",
+            "label: Example",
+            "client_id: client-123",
+            "auth_method: client_secret_basic",
+            "has_secret: yes",
+            "scopes: read",
+            "send_resource: yes",
+            "source: console",
+        ] {
+            assert!(text.contains(needle), "missing {needle:?} in {text}");
+        }
+
+        let mut public = oauth_client_fixture();
+        public.has_secret = false;
+        public.label = None;
+        public.scopes = None;
+        public.auth_method = "none".to_owned();
+        public.send_resource = false;
+        let text = oauth_client_lines(&public).join("\n");
+        assert!(text.contains("has_secret: no"), "{text}");
+        assert!(text.contains("label: -"), "{text}");
+        assert!(text.contains("scopes: discovery default"), "{text}");
+        assert!(text.contains("send_resource: no"), "{text}");
     }
 }

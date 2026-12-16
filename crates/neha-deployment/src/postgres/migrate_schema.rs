@@ -22,6 +22,7 @@ use super::schema::{
     OLDEST_SUPPORTED_HOST_VERSION, ensure_host_cluster_schema, ensure_host_schema,
     grant_gateway_host_role, host_v11_schema_present, host_v12_schema_present,
     host_v13_schema_present, host_v14_schema_present, host_v15_schema_present,
+    host_v16_schema_present,
 };
 
 /// The rollout phase to run.
@@ -198,7 +199,7 @@ async fn apply(
                 )));
             }
             if host_version == HOST_SCHEMA_VERSION - 2
-                && !host_v14_schema_present(connection).await?
+                && !host_v15_schema_present(connection).await?
             {
                 return Err(PostgresError::Config(format!(
                     "the PostgreSQL Host schema {} baseline has no schema {} objects; upgrade through Host {} (with its schema {} objects) before expanding to Host {}",
@@ -344,9 +345,10 @@ async fn verify_contract_objects_present(
         || !host_v13_schema_present(connection).await?
         || !host_v14_schema_present(connection).await?
         || !host_v15_schema_present(connection).await?
+        || !host_v16_schema_present(connection).await?
     {
         return Err(PostgresError::Config(
-            "contract requires schema 37, 38, 40, 42, 44, 45, 46, and Host schema 11/12/13/14/15 objects; run migrate-schema --expand first"
+            "contract requires schema 37, 38, 40, 42, 44, 45, 46, and Host schema 11/12/13/14/15/16 objects; run migrate-schema --expand first"
                 .to_owned(),
         ));
     }
@@ -739,17 +741,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn postgres_expand_refuses_host_thirteen_without_host_fourteen_objects() {
+    async fn postgres_expand_refuses_host_fourteen_without_host_fifteen_objects() {
         let Some(url) = test_database_url() else {
             return;
         };
         let (_runtime, schema) = test_pool(&url).await.unwrap();
         let admin = test_admin_pool(&url, &schema).await.unwrap();
         for statement in [
-            "DROP INDEX IF EXISTS space_invitations_recipient",
-            "ALTER TABLE space_invitations DROP COLUMN IF EXISTS recipient_identifier",
-            "ALTER TABLE space_invitations DROP COLUMN IF EXISTS declined_at",
             "ALTER TABLE host_spaces DROP COLUMN IF EXISTS compute_pool",
+            "DROP TABLE IF EXISTS host_plugin_settings",
+            "DROP TABLE IF EXISTS host_mcp_oauth_clients",
         ] {
             sqlx::query(sqlx::AssertSqlSafe(statement))
                 .execute(&admin)
@@ -1564,6 +1565,29 @@ mod tests {
             "{incomplete_host_pool_contract}"
         );
         sqlx::query("ROLLBACK TO SAVEPOINT missing_v15_object_check")
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+
+        // 2d) A missing schema 16 Host object is refused before any change.
+        sqlx::query("SAVEPOINT missing_v16_object_check")
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        sqlx::query("DROP TABLE host_plugin_settings")
+            .execute(&mut *transaction)
+            .await
+            .unwrap();
+        let incomplete_host_plugins_contract = apply(&mut transaction, SchemaMigration::Contract)
+            .await
+            .unwrap_err();
+        assert!(
+            incomplete_host_plugins_contract
+                .to_string()
+                .contains("migrate-schema --expand"),
+            "{incomplete_host_plugins_contract}"
+        );
+        sqlx::query("ROLLBACK TO SAVEPOINT missing_v16_object_check")
             .execute(&mut *transaction)
             .await
             .unwrap();

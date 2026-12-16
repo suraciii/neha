@@ -12,6 +12,7 @@ use std::time::Duration;
 use futures_util::StreamExt as _;
 use sha2::{Digest, Sha256};
 
+use crate::net::{apply_outbound_policy, endpoint_is_allowed, find_policy_error, url_is_loopback};
 use crate::plugins::PluginError;
 
 /// The most regular files one package carries.
@@ -238,25 +239,36 @@ pub fn repository_archive_url(source: &Source) -> Result<reqwest::Url, PluginErr
 /// The source, the archive address, and every redirect on the way must be an
 /// address the Admin allows (see [`authorize_source`]) and one the Space
 /// fetches from — HTTPS anywhere, or HTTP on a loopback address, with no user
-/// information, query string, or fragment. At most three redirects are
-/// followed, and a non-2xx answer or a body past [`MAX_PACKAGE_BYTES`] refuses
-/// the fetch. A [`Source::Directory`] is not fetched;
-/// [`read_authorized_directory`] is the caller's path for it.
+/// information, query string, or fragment. Every address the request reaches
+/// is also checked against the deployment's [`crate::SecurityPolicy`]: a private or
+/// loopback destination is refused where the policy admits only public
+/// addresses, the configured outbound proxy is honoured, ambient proxy
+/// environment variables never apply, and DNS answers are filtered as the
+/// policy demands. At most three redirects are followed, and a non-2xx answer
+/// or a body past [`MAX_PACKAGE_BYTES`] refuses the fetch. A
+/// [`Source::Directory`] is not fetched; [`read_authorized_directory`] is the
+/// caller's path for it.
 ///
 /// # Errors
 ///
 /// Returns [`PluginError::NotFetched`] for a directory source,
 /// [`PluginError::NotAllowed`] for a source or redirect the Admin does not
 /// allow, and [`PluginError::Fetch`] or [`PluginError::TooLarge`] for a fetch
-/// the Space refuses.
-pub async fn fetch_archive(source: &Source, allowed: &[String]) -> Result<Vec<u8>, PluginError> {
-    fetch_archive_within(source, allowed, REQUEST_TIMEOUT).await
+/// the Space refuses, including an address the deployment's outbound policy
+/// does not admit.
+pub async fn fetch_archive(
+    source: &Source,
+    allowed: &[String],
+    security: &crate::SecurityPolicy,
+) -> Result<Vec<u8>, PluginError> {
+    fetch_archive_within(source, allowed, security, REQUEST_TIMEOUT).await
 }
 
 /// Fetches one archive with a caller-chosen total timeout.
 async fn fetch_archive_within(
     source: &Source,
     allowed: &[String],
+    security: &crate::SecurityPolicy,
     timeout: Duration,
 ) -> Result<Vec<u8>, PluginError> {
     let Source::Repository { .. } = source else {
@@ -265,15 +277,20 @@ async fn fetch_archive_within(
     // The source the Admin allowed is checked before an address is built, so a
     // refused source costs no network request.
     authorize_source(source, allowed)?;
-    let client = reqwest::Client::builder()
+    let builder = reqwest::Client::builder()
         .connect_timeout(CONNECT_TIMEOUT)
         // A fetch is one answer from one server; a slow server cannot hold the
         // install open past this.
         .timeout(timeout)
+        // Ambient proxy environment variables never steer a tenant fetch: only
+        // the deployment's configured outbound proxy may, and it is applied
+        // below.
+        .no_proxy()
         // Every redirect is checked against the address rule here, so the
         // client itself never follows one.
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
+        .redirect(reqwest::redirect::Policy::none());
+    let client = apply_outbound_policy(builder, security, false)
+        .and_then(reqwest::ClientBuilder::build)
         .map_err(|_| {
             PluginError::Fetch("the package archive fetch client could not be built".to_owned())
         })?;
@@ -282,11 +299,16 @@ async fn fetch_archive_within(
     loop {
         authorize_address(&address, allowed)?;
         require_addressable(&address)?;
-        let response = client
-            .get(address.clone())
-            .send()
-            .await
-            .map_err(fetch_error)?;
+        require_policy_allowed(&address, security)?;
+        let response = client.get(address.clone()).send().await.map_err(|error| {
+            if find_policy_error(&error).is_some() {
+                PluginError::Fetch(
+                    "the package archive names an address the Space will not reach".to_owned(),
+                )
+            } else {
+                fetch_error(error)
+            }
+        })?;
         if response.status().is_success() {
             return read_body(response).await;
         }
@@ -303,14 +325,34 @@ async fn fetch_archive_within(
             )));
         }
         // The redirect is checked before it is followed: the initial address
-        // and every `Location` answer the same rule.
+        // and every `Location` answer the same rule, including the deployment
+        // outbound policy.
         let next = response.url().join(location).map_err(|_| {
             PluginError::Fetch("a package archive redirect is not a URL".to_owned())
         })?;
         authorize_address(&next, allowed)?;
         require_addressable(&next)?;
+        require_policy_allowed(&next, security)?;
         address = next;
     }
+}
+
+/// Refuses an archive address the deployment's outbound policy does not reach.
+///
+/// `reqwest` connects IP literals without calling its DNS resolver, so the
+/// literal check happens here before the request; the resolver installed by
+/// [`apply_outbound_policy`] applies the same policy to a host name's answers.
+fn require_policy_allowed(
+    address: &reqwest::Url,
+    security: &crate::SecurityPolicy,
+) -> Result<(), PluginError> {
+    if endpoint_is_allowed(security, address.host_str().unwrap_or_default(), false) {
+        return Ok(());
+    }
+
+    Err(PluginError::Fetch(
+        "the package archive names an address the Space will not reach".to_owned(),
+    ))
 }
 
 /// Returns whether one archive address is at or below an allowed URL.
@@ -1103,7 +1145,7 @@ fn hex(bytes: &[u8]) -> String {
 pub(super) fn addressable(address: &reqwest::Url) -> bool {
     let transport = match address.scheme() {
         "https" => address.has_host(),
-        "http" => is_loopback(address),
+        "http" => url_is_loopback(address),
         _ => false,
     };
 
@@ -1112,19 +1154,6 @@ pub(super) fn addressable(address: &reqwest::Url) -> bool {
         && address.password().is_none()
         && address.query().is_none()
         && address.fragment().is_none()
-}
-
-/// Whether the address is on this machine, so HTTP needs no certificate.
-fn is_loopback(address: &reqwest::Url) -> bool {
-    match address.host_str() {
-        Some("localhost") => true,
-        Some(host) => host
-            .trim_start_matches('[')
-            .trim_end_matches(']')
-            .parse::<std::net::IpAddr>()
-            .is_ok_and(|address| address.is_loopback()),
-        None => false,
-    }
 }
 
 /// Refuses an address the Space does not fetch a package from: HTTPS anywhere,

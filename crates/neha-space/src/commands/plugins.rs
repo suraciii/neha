@@ -432,21 +432,21 @@ async fn read_package(context: &CommandContext<'_>, source: &str) -> Result<Read
         ));
     }
     let parsed = parse_source(&source).map_err(plugin_error)?;
+    let deployment = context.deployment_plugins().await?;
+    let sources = &deployment.plugins.sources;
     let mut skipped = Vec::new();
     let files = match &parsed {
         // A directory source is authorized and read as one decision: the bytes
         // that are read are the bytes the allow list decided about.
         Source::Directory { path } => {
-            read_authorized_directory(path, &context.config.plugins.sources, &mut skipped)
-                .map_err(plugin_error)?
+            read_authorized_directory(path, sources, &mut skipped).map_err(plugin_error)?
         }
         Source::Repository { .. } => {
             // What the Space may install from is the loader's one decision, and
             // it is checked before anything is fetched: a refused source costs
             // no request.
-            crate::plugins::authorize_source(&parsed, &context.config.plugins.sources)
-                .map_err(plugin_error)?;
-            let bytes = fetch_archive(&parsed, &context.config.plugins.sources)
+            crate::plugins::authorize_source(&parsed, sources).map_err(plugin_error)?;
+            let bytes = fetch_archive(&parsed, sources, &context.config.policy.security)
                 .await
                 .map_err(plugin_error)?;
             extract_archive(&bytes, &mut skipped).map_err(plugin_error)?
@@ -508,20 +508,16 @@ pub(super) async fn read_index_package(
     name: &str,
     pin: Option<PackagePin<'_>>,
 ) -> Result<ReadPackage, ApiError> {
+    let deployment = context.deployment_plugins().await?;
+    let plugins = &deployment.plugins;
     let builtin = index == crate::builtin_plugins::OFFICIAL;
     if builtin {
-        if !context.config.plugins.builtin_index {
+        if !plugins.builtin_index {
             return Err(ApiError::invalid_argument(
                 "the index is not one an Admin allows",
             ));
         }
-    } else if !context
-        .config
-        .plugins
-        .indexes
-        .iter()
-        .any(|allowed| allowed == index)
-    {
+    } else if !plugins.indexes.iter().any(|allowed| allowed == index) {
         return Err(ApiError::invalid_argument(
             "the index is not one an Admin allows",
         ));
@@ -532,6 +528,9 @@ pub(super) async fn read_index_package(
         ));
     }
     if builtin {
+        if plugins.hidden_builtins.iter().any(|hidden| hidden == name) {
+            return Err(ApiError::not_found("the index offers no such package"));
+        }
         let Some(builtin) = crate::builtin_plugins::find(name) else {
             return Err(ApiError::not_found("the index offers no such package"));
         };
@@ -2005,6 +2004,8 @@ pub(super) async fn plugin_browse(
     _account: &Account,
     refresh: bool,
 ) -> Result<Outcome, ApiError> {
+    let deployment = context.deployment_plugins().await?;
+    let plugins = &deployment.plugins;
     let installed: Vec<InstalledPackage> = {
         let state = context
             .state
@@ -2023,10 +2024,11 @@ pub(super) async fn plugin_browse(
             .collect()
     };
     let mut view = crate::package_index::browse(
-        &context.config.plugins.indexes,
+        &plugins.indexes,
         context.plugin_indexes,
         &installed,
-        context.config.plugins.builtin_index,
+        plugins.builtin_index,
+        &plugins.hidden_builtins,
         refresh,
         context.config.policy.security.clone(),
     )

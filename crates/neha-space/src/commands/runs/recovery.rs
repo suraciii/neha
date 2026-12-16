@@ -122,6 +122,7 @@ pub(crate) async fn resume_run(
         };
         return finish_quiet_run(deps, pending).await;
     }
+    let deployment = plane.deployment_plugins().await?;
     let resume_kind = {
         let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
         state.resume_kind(run)
@@ -164,7 +165,7 @@ pub(crate) async fn resume_run(
             blobs,
             plane.config.policy.security.clone(),
             &plane.oauth,
-            &plane.config.mcp.oauth_clients,
+            &deployment.oauth_clients,
             secrets,
             run.bot,
             run.acting,
@@ -252,7 +253,7 @@ pub(crate) async fn resume_run(
         blobs,
         plane.config.policy.security.clone(),
         &plane.oauth,
-        &plane.config.mcp.oauth_clients,
+        &deployment.oauth_clients,
         secrets,
         run.bot,
         run.acting,

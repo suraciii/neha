@@ -408,10 +408,14 @@ impl RedactingRuntime<'_> {
         server: Id,
     ) -> Result<ResolvedMcpCredential, McpCredentialError> {
         if let Some(plane) = self.plane.as_ref() {
+            let deployment = plane
+                .deployment_plugins()
+                .await
+                .map_err(|_| McpCredentialError::Failed)?;
             return selected_mcp_credential(
                 secrets,
                 &plane.oauth,
-                &plane.config.mcp.oauth_clients,
+                &deployment.oauth_clients,
                 self.security(),
                 server,
                 self.acting,
@@ -445,13 +449,17 @@ impl RedactingRuntime<'_> {
     ) -> Result<ResolvedMcpCredential, McpCredentialError> {
         let plane = self.plane.as_ref().ok_or(McpCredentialError::Failed)?;
         let secrets = self.secrets.ok_or(McpCredentialError::Failed)?;
+        let deployment = plane
+            .deployment_plugins()
+            .await
+            .map_err(|_| McpCredentialError::Failed)?;
         refresh_after_rejection(
             secrets,
             &plane.oauth,
             server,
             self.acting,
             self.security(),
-            &plane.config.mcp.oauth_clients,
+            &deployment.oauth_clients,
             stale,
         )
         .await

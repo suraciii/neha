@@ -5,6 +5,7 @@
 //! Plane, CLI/clients, and the TypeScript wire generator (`neha-wire`).
 
 pub mod credits;
+pub mod plugins;
 pub mod providers;
 pub mod routes;
 pub mod store;
@@ -16,6 +17,10 @@ pub use credits::{
     AdminBillingConfigPatch, AdminComputerUsageRow, AdminCreditAdjustmentResponse,
     AdminCreditBalanceView, AdminCreditsOverview, AdminDailyUsage, AdminModelUsageRow,
     AdminSpaceCreditDetail, AdminSpaceCreditRow, AdminSpaceUsageRow, AdminUsageSummary,
+};
+pub use plugins::{
+    AdminMcpOAuthClientInput, AdminMcpOAuthClientView, AdminPluginBuiltinView, AdminPluginIndex,
+    AdminPluginSettings, AdminPluginSettingsView,
 };
 pub use providers::{
     AdminAddProviderRequest, AdminCatalogVendor, AdminModelDeclaration, AdminModelView,

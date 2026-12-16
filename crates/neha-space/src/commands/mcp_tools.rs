@@ -292,6 +292,7 @@ pub(super) async fn mcp_tools(
     if let Some(result) = context.mcp_tools.get(key) {
         return Ok(read_outcome(result));
     }
+    let deployment = context.deployment_plugins().await?;
     let discovered = discover_server_tools(
         context.state,
         context.local_plugins,
@@ -303,7 +304,7 @@ pub(super) async fn mcp_tools(
             blobs: context.blobs,
             security: context.config.policy.security.clone(),
             oauth: context.oauth,
-            deployment: &context.config.mcp.oauth_clients,
+            deployment: &deployment.oauth_clients,
         },
     )
     .await;

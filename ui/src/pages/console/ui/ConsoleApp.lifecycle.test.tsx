@@ -94,6 +94,7 @@ function capabilitiesFor(account: HostAccount | null, pendingCount: number) {
             account_invitations: true,
             spaces: true,
             models: true,
+            plugins: false,
             credits: true,
             hosted_compute: true,
             system: true,

@@ -17,9 +17,12 @@ use super::pg_test;
 use super::support::{Process, cli, cli_stdout, process_log};
 use super::{BINARY, cluster_env, database_url};
 
-// The real N-1 binary selected by NEHA_TEST_OLD_REF is one Host schema behind
-// this build, so its fixture pins the version it writes.
-const OLD_HOST_SCHEMA_VERSION: i64 = HOST_SCHEMA_VERSION - 1;
+// The real N-1 binary selected by NEHA_TEST_OLD_REF is the pinned schema 45
+// baseline, which writes Host schema 14: two Host versions behind this build.
+// The fixture represents that N-2 Host baseline after the Host 15 expand Job
+// added the Host 15 objects (it is not a fresh Host 14 baseline, which the
+// Host 16 expand gate refuses until it has upgraded through Host 15).
+const OLD_HOST_SCHEMA_VERSION: i64 = HOST_SCHEMA_VERSION - 2;
 
 const CREATE_RETIRED_V39_SQL: &str = "\
     CREATE TABLE IF NOT EXISTS tokens (space_id UUID NOT NULL, token_hash BYTEA NOT NULL, account_id TEXT NOT NULL, created_at BIGINT NOT NULL, PRIMARY KEY(space_id, token_hash));\n\
@@ -78,8 +81,8 @@ impl Rollout {
         let runtime_url = database_url(&base_url, &schema, "neha_runtime", "neha_runtime");
         let admin_url = database_url(&base_url, &schema, "", "");
 
-        // The fixture starts from the current full v39 baseline (which already
-        // contains V37/V38 Space tables and Host v14 tables). Re-create the 7
+        // The fixture starts from the current full baseline (which already
+        // contains V37/V38 Space tables and the current Host tables). Re-create the 7
         // retired v38 Space identity tables with forced RLS and runtime grants
         // so the database matches a real pre-contract v38 baseline. For an N-2
         // (v37) fixture, also re-create transitional `space_snapshots`.
@@ -101,9 +104,9 @@ impl Rollout {
         sqlx::raw_sql(sqlx::AssertSqlSafe(setup_sql))
             .execute(&admin)
             .await?;
-        // The old binary is the schema N-1 (Host 14) build. Its fresh baseline
-        // is Space/Host N-1; an N-2 fixture with preserved v37/v38 objects is
-        // the baseline left by the previous release's expand Job.
+        // The old binary is the pinned Space 45 / Host 14 baseline. A 45/45
+        // fixture is its fresh baseline; 44/44 with preserved v37/v38 objects
+        // is the baseline left by the previous release's expand Job.
         sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
             .bind(space_version)
             .execute(&admin)
@@ -112,16 +115,22 @@ impl Rollout {
             .bind(OLD_HOST_SCHEMA_VERSION)
             .execute(&admin)
             .await?;
-        // The N-1 baseline predates the schema 46 Cluster node compute pool
-        // column/index and the Host 15 Space compute pool column; only the
-        // expand step may add them while the old binary keeps serving.
+        // The Space N-1 baseline predates the schema 46 Cluster node compute
+        // pool column/index and the Host schema 16 plugin tables; only the
+        // expand step may add them while the old binary keeps serving. The
+        // Host 14 row already carries the Host 15 compute-pool column because
+        // this is the expanded N-2 Host baseline (a fresh Host 14 baseline
+        // must upgrade through Host 15 before a Host 16 expand accepts it).
         sqlx::query("DROP INDEX IF EXISTS cluster_nodes_compute_pool")
             .execute(&admin)
             .await?;
         sqlx::query("ALTER TABLE cluster_nodes DROP COLUMN IF EXISTS compute_pool")
             .execute(&admin)
             .await?;
-        sqlx::query("ALTER TABLE host_spaces DROP COLUMN IF EXISTS compute_pool")
+        sqlx::query("DROP TABLE IF EXISTS host_plugin_settings")
+            .execute(&admin)
+            .await?;
+        sqlx::query("DROP TABLE IF EXISTS host_mcp_oauth_clients")
             .execute(&admin)
             .await?;
 
@@ -326,6 +335,19 @@ impl Rollout {
         .await?)
     }
 
+    async fn host_plugin_tables_present(&self) -> Result<bool> {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM pg_catalog.pg_class c \
+             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+             WHERE n.nspname = current_schema() \
+               AND c.relname IN ('host_plugin_settings', 'host_mcp_oauth_clients') \
+               AND c.relkind IN ('r', 'p', 'v', 'f')",
+        )
+        .fetch_one(&self.admin)
+        .await?;
+        Ok(count == 2)
+    }
+
     async fn cluster_compute_pool_present(&self) -> Result<bool> {
         let column: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM information_schema.columns \
@@ -369,8 +391,12 @@ async fn expand_keeps_physical_n_minus_one_and_real_old_binary_starts() -> Resul
         "the N-1 fixture must predate the schema 46 Cluster compute pool column and index"
     );
     assert!(
-        !rollout.host_compute_pool_present().await?,
-        "the N-1 fixture must predate the Host 15 Space compute pool column"
+        rollout.host_compute_pool_present().await?,
+        "the expanded Host 14 baseline already carries the Host 15 compute pool column"
+    );
+    assert!(
+        !rollout.host_plugin_tables_present().await?,
+        "the fixture must predate the Host 16 plugin tables"
     );
     let output = cli_stdout(&rollout.migrate("--expand").await?)?;
     assert!(
@@ -378,6 +404,12 @@ async fn expand_keeps_physical_n_minus_one_and_real_old_binary_starts() -> Resul
             "Space schema: {}; minimum reader: {}",
             SCHEMA_VERSION - 1,
             SCHEMA_VERSION - 1
+        )),
+        "{output}"
+    );
+    assert!(
+        output.contains(&format!(
+            "Host schema: {OLD_HOST_SCHEMA_VERSION}; minimum reader: {OLD_HOST_SCHEMA_VERSION}"
         )),
         "{output}"
     );
@@ -402,8 +434,8 @@ async fn expand_keeps_physical_n_minus_one_and_real_old_binary_starts() -> Resul
         "expand must add the schema 46 Cluster compute pool column and index"
     );
     assert!(
-        rollout.host_compute_pool_present().await?,
-        "expand must add the Host 15 Space compute pool column"
+        rollout.host_plugin_tables_present().await?,
+        "expand must add the Host 16 plugin tables"
     );
     let mut old = rollout
         .start_space(&rollout.old_binary, "old-after-expand")
@@ -635,6 +667,12 @@ async fn new_binary_completes_expand_and_contract_drops_retired_tables_and_block
     assert!(
         output.contains(&format!(
             "Space schema: {SCHEMA_VERSION}; minimum reader: {SCHEMA_VERSION}"
+        )),
+        "{output}"
+    );
+    assert!(
+        output.contains(&format!(
+            "Host schema: {HOST_SCHEMA_VERSION}; minimum reader: {HOST_SCHEMA_VERSION}"
         )),
         "{output}"
     );

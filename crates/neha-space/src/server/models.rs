@@ -8,5 +8,5 @@
 
 pub use crate::seam::{
     ComputeUsageDebit, DelegatedModels, DeploymentModelCatalog, DeploymentModelRuntime,
-    DeploymentUsageDebit, HostedComputePricing,
+    DeploymentPluginSnapshot, DeploymentPlugins, DeploymentUsageDebit, HostedComputePricing,
 };

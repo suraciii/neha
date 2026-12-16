@@ -664,6 +664,7 @@ pub(crate) async fn finish_run(deps: &RunDeps, pending: PendingRun) -> Result<Fi
     };
     let history_cursors =
         crate::bot::run::history_cursors_from_snapshot(&history_snapshot, Some(pending.message));
+    let deployment = plane.deployment_plugins().await?;
     // The tools and skills one run offers are read once: the estimate reads
     // the prompt they shape, and the run itself uses the same offer.
     let mut offered = offered_tools(
@@ -672,7 +673,7 @@ pub(crate) async fn finish_run(deps: &RunDeps, pending: PendingRun) -> Result<Fi
         blobs,
         plane.config.policy.security.clone(),
         &plane.oauth,
-        &plane.config.mcp.oauth_clients,
+        &deployment.oauth_clients,
         secrets,
         pending.bot.id,
         pending.acting,

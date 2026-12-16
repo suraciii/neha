@@ -487,6 +487,7 @@ async fn scrub_app_context(
     use neha::usage::ProviderScope;
     use neha::vault::{MIN_SCRUB_BYTES, VaultKind};
 
+    let deployment = context.deployment_plugins().await?;
     let mut projected_entry_servers = Vec::with_capacity(entries.len());
     let reader = context.store.reader();
     for entry in entries {
@@ -668,7 +669,7 @@ async fn scrub_app_context(
     }
     // A Deployment preconfigured client secret never reaches the MCP server,
     // but it is still a credential in scope for an app Card's answer.
-    for client in &context.config.mcp.oauth_clients {
+    for client in &deployment.oauth_clients {
         if let Some(secret) = &client.client_secret {
             builder.add_secret(secret);
         }

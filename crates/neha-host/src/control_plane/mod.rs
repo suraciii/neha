@@ -29,6 +29,7 @@ pub mod handoff;
 pub mod identity;
 pub mod key;
 pub mod mail;
+pub mod plugins;
 pub mod providers;
 pub mod recovery;
 pub mod routes;
@@ -101,6 +102,9 @@ pub struct ControlPlane {
     pub space_backend: Arc<dyn SpaceBackend>,
     /// The Deployment key that seals collection tokens and member subjects.
     pub key: [u8; 32],
+    /// The Deployment plugin settings and OAuth clients this process started
+    /// with, used whenever the Console has not overridden them.
+    pub plugin_seed: neha::config::DeploymentPluginSeed,
     /// Sign-in budget, email-code, and WebAuthn state.
     pub auth_state: Arc<dyn AuthStateBackend>,
     /// Whether this process reads the direct-invitation capability a Host Pod

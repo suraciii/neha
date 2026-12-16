@@ -23,6 +23,7 @@ const ADMIN_TABS: ReadonlySet<string> = new Set([
   "accounts",
   "spaces",
   "models",
+  "plugins",
   "credits",
   "system",
 ]);

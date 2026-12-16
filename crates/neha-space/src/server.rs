@@ -86,7 +86,7 @@ pub use guard::lock_order_root;
 use guard::{guard, matched_route, trace_request};
 pub use models::{
     ComputeUsageDebit, DelegatedModels, DeploymentModelCatalog, DeploymentModelRuntime,
-    DeploymentUsageDebit, HostedComputePricing,
+    DeploymentPluginSnapshot, DeploymentPlugins, DeploymentUsageDebit, HostedComputePricing,
 };
 pub(crate) use origin::{OriginKind, ResolvedOrigin};
 pub(crate) use origin::{browser_origin, request_origin, resolve, resolve_headers};

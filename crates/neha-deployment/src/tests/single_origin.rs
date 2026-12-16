@@ -3814,11 +3814,46 @@ async fn standalone_console_serves_console_shell_and_system_config_while_local_s
             "account_invitations": false,
             "spaces": false,
             "models": false,
+            "plugins": true,
             "credits": false,
             "hosted_compute": false,
             "system": true,
         })
     );
+    // A SingleOrigin Standalone Operator manages Deployment plugins: the
+    // capability is offered and the admin route reaches the Control Plane.
+    let plugins = hosted
+        .get("/api/host/admin/plugins", Some(&owner_cookie))
+        .await;
+    assert_eq!(plugins.status(), StatusCode::OK);
+    let plugins: Value = plugins.json().await.expect("admin plugin settings");
+    assert_eq!(plugins["source"], json!("config"));
+    let updated = hosted
+        .patch(
+            "/api/host/admin/plugins",
+            &owner_cookie,
+            json!({
+                "builtin_index": true,
+                "hidden_builtins": ["notion"],
+                "indexes": [],
+                "sources": [],
+                "allow_custom_mcp_urls": true,
+            }),
+        )
+        .await;
+    assert_eq!(updated.status(), StatusCode::OK);
+    let updated: Value = updated.json().await.expect("updated plugin settings");
+    assert_eq!(updated["source"], json!("console"));
+    let reset = hosted
+        .post(
+            "/api/host/admin/plugins/reset",
+            Some(&owner_cookie),
+            json!({}),
+        )
+        .await;
+    assert_eq!(reset.status(), StatusCode::OK);
+    let reset: Value = reset.json().await.expect("reset plugin settings");
+    assert_eq!(reset["source"], json!("config"));
 
     // Invite a regular Member and confirm they are refused Operator endpoints and Space rename.
     let invite = hosted
