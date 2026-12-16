@@ -1167,7 +1167,6 @@ impl ScopedPgTx {
     /// Space UUID, and the optional fairness permit to this constructor. A
     /// `Some` permit keeps the per-Space fairness capacity held until the
     /// transaction commits, rolls back, or is dropped.
-    #[doc(hidden)]
     pub fn from_parts(
         tx: sqlx::Transaction<'static, sqlx::Postgres>,
         space_id: Uuid,
@@ -1348,7 +1347,6 @@ pub fn batch_chunks<T>(dialect: Dialect, items: &[T]) -> impl Iterator<Item = &[
 /// fenced lease-checked transaction) use this so the RLS session parameter is
 /// set exactly once at transaction start.
 #[cfg(feature = "postgres")]
-#[doc(hidden)]
 pub async fn set_space_config(conn: &mut PgConnection, space_id: Uuid) -> Result<(), sqlx::Error> {
     sqlx::query("SELECT set_config('neha.space_id', $1, true)")
         .bind(space_id.to_string())

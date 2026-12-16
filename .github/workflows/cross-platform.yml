@@ -283,8 +283,7 @@ jobs:
 
   # The workspace promises rust-version 1.94 in Cargo.toml. This job checks that
   # promise with the oldest toolchain the manifest names, on main, pull
-  # requests, and merge-queue groups whose changed paths select the platform
-  # domain.
+  # requests, and merge-queue groups whose changed paths set `rust` to true.
   msrv:
     name: Minimum supported Rust
     needs: preflight

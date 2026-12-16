@@ -2063,6 +2063,9 @@ impl RecordBackend for PostgresStore {
     ) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
             (async move {
+                if !archive::tracking_active(self.archive_policy()) {
+                    return Ok(());
+                }
                 if !self.archive_gate().await? {
                     return Ok(());
                 }
@@ -2096,6 +2099,9 @@ impl RecordBackend for PostgresStore {
     ) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
             (async move {
+                if !archive::tracking_active(self.archive_policy()) {
+                    return Ok(());
+                }
                 if !self.archive_gate().await? {
                     return Ok(());
                 }
@@ -2129,6 +2135,9 @@ impl RecordBackend for PostgresStore {
     ) -> BoxFuture<'_, Result<(), StoreError>> {
         Box::pin(async move {
             (async move {
+                if !archive::tracking_active(self.archive_policy()) {
+                    return Ok(());
+                }
                 if !self.archive_gate().await? {
                     return Ok(());
                 }
@@ -2162,7 +2171,7 @@ impl RecordBackend for PostgresStore {
     ) -> BoxFuture<'_, Result<bool, StoreError>> {
         Box::pin(async move {
             (async move {
-                if !self.archive_policy().is_active() || !self.archive_gate().await? {
+                if !archive::tracking_active(self.archive_policy()) || !self.archive_gate().await? {
                     return Ok(false);
                 }
                 let context = self.wakeup_context();
@@ -2200,6 +2209,7 @@ impl RecordBackend for PostgresStore {
     ) -> BoxFuture<'_, Result<Option<i64>, StoreError>> {
         Box::pin(async move {
             (async move {
+                archive::validate_object_key(&object_key)?;
                 if !self.archive_gate().await? {
                     return Ok(None);
                 }
@@ -2235,7 +2245,7 @@ impl RecordBackend for PostgresStore {
     ) -> BoxFuture<'_, Result<bool, StoreError>> {
         Box::pin(async move {
             (async move {
-                if !self.archive_policy().is_active() || !self.archive_gate().await? {
+                if !archive::tracking_active(self.archive_policy()) || !self.archive_gate().await? {
                     return Ok(false);
                 }
                 let context = self.wakeup_context();
@@ -6871,6 +6881,147 @@ mod tests {
             assert!(response.is_err());
         }
         pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn archive_tracking_and_begin_enforce_the_shared_invariants_directly() {
+        use crate::store::archive::WorkspaceArchiveState;
+
+        let Some(url) = crate::postgres::test_database_url() else {
+            eprintln!(
+                "skipping PostgreSQL workspace-archive invariant test: \
+                 NEHA_TEST_DATABASE_URL is not set"
+            );
+            return;
+        };
+        let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
+        let space = Id::new();
+        let record = open_record((*pool).clone(), space).await;
+        let computer = Id::new();
+
+        // The default policy is inactive: the three tracking writers are
+        // no-ops and create no archive row.
+        record
+            .record_workspace_awake(computer, 1_000)
+            .await
+            .unwrap();
+        record
+            .record_computer_unassigned(computer, 2_000)
+            .await
+            .unwrap();
+        record
+            .clear_computer_unassigned(computer, 3_000)
+            .await
+            .unwrap();
+        assert_eq!(
+            record.computer_workspace_archive(computer).await.unwrap(),
+            None,
+            "an inactive policy writes no archive row"
+        );
+
+        // An active policy records tracking writes normally.
+        record.set_workspace_archive_idle_days(7);
+        record
+            .record_workspace_awake(computer, 4_000)
+            .await
+            .unwrap();
+        let row = record
+            .computer_workspace_archive(computer)
+            .await
+            .unwrap()
+            .expect("an active policy records the wake");
+        assert_eq!(row.state, WorkspaceArchiveState::Active);
+        assert_eq!(row.last_awake_at, 4_000);
+        assert_eq!(row.unassigned_since, None);
+        assert_eq!(row.updated_at, 4_000);
+
+        record
+            .record_computer_unassigned(computer, 5_000)
+            .await
+            .unwrap();
+        let row = record
+            .computer_workspace_archive(computer)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.unassigned_since, Some(5_000));
+        assert_eq!(row.updated_at, 5_000);
+
+        record
+            .clear_computer_unassigned(computer, 6_000)
+            .await
+            .unwrap();
+        let cleared = record
+            .computer_workspace_archive(computer)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(cleared.unassigned_since, None);
+        assert_eq!(cleared.updated_at, 6_000);
+
+        // The always-on switch disables tracking writes again.
+        record.set_workspace_archive_enabled(false);
+        record
+            .record_workspace_awake(computer, 7_000)
+            .await
+            .unwrap();
+        record
+            .record_computer_unassigned(computer, 8_000)
+            .await
+            .unwrap();
+        record
+            .clear_computer_unassigned(computer, 9_000)
+            .await
+            .unwrap();
+        assert_eq!(
+            record
+                .computer_workspace_archive(computer)
+                .await
+                .unwrap()
+                .unwrap(),
+            cleared,
+            "an inactive policy leaves the archive row untouched"
+        );
+        record.set_workspace_archive_enabled(true);
+
+        // An empty pending key is refused before touching the row, while a
+        // valid key still starts the archive transition.
+        let error = record
+            .begin_workspace_archive(computer, 10_000, String::new())
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            StoreError::Corrupt(ref message)
+                if message == "a Workspace archive object key must not be empty"
+        ));
+        assert_eq!(
+            record
+                .computer_workspace_archive(computer)
+                .await
+                .unwrap()
+                .unwrap(),
+            cleared,
+            "an empty key never transitions the archive row"
+        );
+
+        let key = "spaces/s/workspaces/c/gen-1-nonce.tar.gz";
+        assert_eq!(
+            record
+                .begin_workspace_archive(computer, 11_000, key.to_owned())
+                .await
+                .unwrap(),
+            Some(1)
+        );
+        let row = record
+            .computer_workspace_archive(computer)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.state, WorkspaceArchiveState::Archiving);
+        assert_eq!(row.archive_generation, 1);
+        assert_eq!(row.object_key.as_deref(), Some(key));
+        record.close().await.unwrap();
     }
 }
 

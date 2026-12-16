@@ -63,7 +63,8 @@ impl TestSpace {
             .unwrap();
         let state = store.shared_state();
         let runtime = SharedRuntime::default();
-        runtime
+        let bot_runtime = crate::bot::runtime::SharedRuntime::default();
+        bot_runtime
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .process_sessions
@@ -72,7 +73,7 @@ impl TestSpace {
             ));
         store.set_commit_reactor(crate::board::commit_reactor());
         store.add_commit_observer({
-            let runtime = Arc::clone(&runtime);
+            let runtime = Arc::clone(&bot_runtime);
             Arc::new(move |events| {
                 if let Ok(mut runtime) = runtime.lock() {
                     runtime.observe_events(events);
@@ -103,6 +104,7 @@ impl TestSpace {
             store,
             state,
             runtime,
+            bot_runtime,
             closed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             config: Arc::new(config),
             local_hosted: Some(LocalSandboxRoot::from_home(&home)),
@@ -277,7 +279,11 @@ impl TestSpace {
 
     /// Issues one process-local Bot token for a command test.
     pub(crate) fn issue_bot_token_for_test(&self, binding: crate::state::BotToken) -> String {
-        self.plane.runtime.lock().unwrap().issue_bot_token(binding)
+        self.plane
+            .bot_runtime
+            .lock()
+            .unwrap()
+            .issue_bot_token(binding)
     }
 
     /// Records the installation of one package and projects it.

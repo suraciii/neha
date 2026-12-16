@@ -106,7 +106,7 @@ pub(crate) fn plane_holder(plane: &Arc<CommandPlane>) -> Arc<PlaneHolder> {
         plane.expiry.clone(),
         Arc::clone(&plane.standing),
         Arc::clone(&plane.closed),
-        plane.runtime.clone(),
+        plane.bot_runtime.clone(),
         process_sessions,
         plane.config.limits,
         plane.config.approvals.clone(),
@@ -273,7 +273,8 @@ impl BotHost for PlaneHost {
             BotToolFailureStatus::TimedOut => crate::metrics::ToolFailureStatus::TimedOut,
             BotToolFailureStatus::Unknown => crate::metrics::ToolFailureStatus::Unknown,
         };
-        crate::metrics::install().tool_failure(tool, server, status);
+        let builtin = neha_loop::tools::is_builtin(tool);
+        crate::metrics::install().tool_failure(tool, builtin, server, status);
     }
 
     fn resume_if_free<'a>(&'a self, run: Id) -> BoxFuture<'a, Vec<Id>> {
@@ -368,8 +369,8 @@ impl BotHost for PlaneHost {
         })
     }
 
-    fn runtime(&self) -> Option<crate::state::SharedRuntime> {
-        Some(self.upgrade()?.runtime.clone())
+    fn runtime(&self) -> Option<crate::bot::runtime::SharedRuntime> {
+        Some(self.upgrade()?.bot_runtime.clone())
     }
 }
 
@@ -444,6 +445,14 @@ impl BotLinksPort for PlaneLinks {
     fn supports_local_control(&self, computer: Id) -> bool {
         self.plane.links.supports_local_control(computer)
     }
+
+    fn computer_resetting(&self, computer: Id) -> bool {
+        self.plane
+            .runtime
+            .lock()
+            .ok()
+            .is_some_and(|runtime| runtime.is_resetting(computer))
+    }
 }
 
 /// Returns one Computer's access capabilities in the Bot's own shape.
@@ -474,9 +483,6 @@ fn notify_stop_scope(
     let Some(link) = links.link(computer) else {
         return;
     };
-    let _ = bot;
-    let _ = owner_key;
-    let _ = session;
     if link.channel_version() < neha_computer::channel::PROCESS_BACKGROUND_VERSION {
         return;
     }
@@ -552,6 +558,12 @@ impl BotLinksPort for crate::computer_link::ComputerLinks {
 
     fn supports_local_control(&self, computer: Id) -> bool {
         ComputerLinks::supports_local_control(self, computer)
+    }
+
+    fn computer_resetting(&self, _computer: Id) -> bool {
+        // The reset mark lives on the Space's command plane, not in the link
+        // table; this adapter is used for tool offering, never the Run queue.
+        false
     }
 }
 
@@ -922,9 +934,10 @@ impl BotWriteGate for crate::commands::CommandContext<'_> {
 
 /// A bare Model client wrapped so it fits the port for tests that exercise
 /// private Model calls without a command plane.
-#[allow(dead_code)]
+#[cfg(test)]
 pub(crate) struct BareModelClient(pub(crate) ModelClient);
 
+#[cfg(test)]
 impl BotModelPort for BareModelClient {
     fn complete<'a>(
         &'a self,
@@ -1489,7 +1502,8 @@ impl BotHost for crate::server::SpaceServer {
             BotToolFailureStatus::TimedOut => crate::metrics::ToolFailureStatus::TimedOut,
             BotToolFailureStatus::Unknown => crate::metrics::ToolFailureStatus::Unknown,
         };
-        crate::metrics::install().tool_failure(tool, server, status);
+        let builtin = neha_loop::tools::is_builtin(tool);
+        crate::metrics::install().tool_failure(tool, builtin, server, status);
     }
 
     fn resume_if_free<'a>(&'a self, run: Id) -> BoxFuture<'a, Vec<Id>> {
@@ -1570,8 +1584,8 @@ impl BotHost for crate::server::SpaceServer {
         })
     }
 
-    fn runtime(&self) -> Option<crate::state::SharedRuntime> {
-        Some(self.plane.runtime.clone())
+    fn runtime(&self) -> Option<crate::bot::runtime::SharedRuntime> {
+        Some(self.plane.bot_runtime.clone())
     }
 }
 

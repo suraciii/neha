@@ -59,7 +59,7 @@ pub struct RemoteConnector {
     links: Arc<ComputerLinks>,
     workers: Option<Arc<WorkerRuntime>>,
     meter: Option<Arc<crate::compute_meter::ComputeMeter>>,
-    runs: Arc<neha_bot::run::RunQueue>,
+    drain: watch::Receiver<bool>,
     state: crate::state::SharedState,
     stop: watch::Receiver<bool>,
     budget: Option<neha::time::Timestamp>,
@@ -83,7 +83,7 @@ impl RemoteConnector {
         links: Arc<ComputerLinks>,
         workers: Option<Arc<WorkerRuntime>>,
         meter: Option<Arc<crate::compute_meter::ComputeMeter>>,
-        runs: Arc<neha_bot::run::RunQueue>,
+        drain: watch::Receiver<bool>,
         state: crate::state::SharedState,
         stop: watch::Receiver<bool>,
         budget: Option<neha::time::Timestamp>,
@@ -98,7 +98,7 @@ impl RemoteConnector {
             links,
             workers,
             meter,
-            runs,
+            drain,
             state,
             stop,
             budget,
@@ -174,7 +174,7 @@ impl RemoteConnector {
 
         let started = std::time::Instant::now();
         let mut stop = self.stop.clone();
-        let mut runs_drain = self.runs.drain_changes();
+        let mut runs_drain = self.drain.clone();
         // Subscribe before reading a generation or checking a value: a mark
         // between the two would otherwise be treated as already seen.
         let mut admission_drain = worker.drain_changes();
@@ -421,7 +421,7 @@ impl RemoteConnector {
         if *self.stop.borrow() {
             return Some(("cancelled", "the run was stopped".to_owned()));
         }
-        if self.runs.draining() {
+        if *self.drain.borrow() {
             return Some((
                 "pod_draining",
                 "this Space is moving to another host".to_owned(),
@@ -1103,8 +1103,8 @@ impl RemoteRuntime {
     ///
     /// `owner_key` is the Space-derived ownership key of a background session;
     /// `None` addresses the Run-bound session the Run itself started. The
-    /// model never chooses it: [`neha_bot::process_events::owner_key`] derives
-    /// it from the Conversation, its Thread, and the acting User.
+    /// model never chooses it: the Bot domain's `owner_key` derives it from
+    /// the Conversation, its Thread, and the acting User.
     pub(crate) async fn process_as(
         &self,
         run: Id,

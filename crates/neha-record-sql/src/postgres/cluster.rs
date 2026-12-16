@@ -422,7 +422,6 @@ pub async fn bump_fencing_token(pool: &PgPool, space_id: Id) -> Result<u64, Stor
 }
 
 /// Bumps the fencing epoch and durably records its Worker cleanup intent.
-#[doc(hidden)]
 pub async fn bump_fencing_token_with_worker_cleanup(
     pool: &PgPool,
     space_id: Id,
@@ -456,7 +455,6 @@ pub async fn bump_fencing_token_in(
 }
 
 /// Records the Worker cleanup that must follow one fencing epoch.
-#[doc(hidden)]
 pub async fn record_worker_cleanup_in(
     transaction: &mut PgConnection,
     space_id: Id,
@@ -481,7 +479,6 @@ pub async fn record_worker_cleanup_in(
 }
 
 /// Confirms a Worker cleanup only for the epoch that produced it.
-#[doc(hidden)]
 pub async fn clear_worker_cleanup(
     pool: &PgPool,
     space_id: Id,
@@ -498,7 +495,6 @@ pub async fn clear_worker_cleanup(
 }
 
 /// Returns the current Worker cleanup intent, discarding a superseded epoch.
-#[doc(hidden)]
 pub async fn pending_worker_cleanup(
     pool: &PgPool,
     space_id: Id,

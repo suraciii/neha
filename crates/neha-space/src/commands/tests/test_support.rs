@@ -300,7 +300,7 @@ pub(super) fn vault_runtime<'a>(
             skills: String::new(),
             unavailable_mcps: Vec::new(),
             prerequisite_evidence: std::collections::HashMap::new(),
-            runtime: space.plane.runtime.clone(),
+            runtime: space.plane.bot_runtime.clone(),
         },
         history_cursors: Vec::new(),
     };
@@ -487,7 +487,7 @@ pub(super) fn vault_recorder<'a>(
             skills: String::new(),
             unavailable_mcps: Vec::new(),
             prerequisite_evidence: std::collections::HashMap::new(),
-            runtime: space.plane.runtime.clone(),
+            runtime: space.plane.bot_runtime.clone(),
         },
         history_cursors: Vec::new(),
     };

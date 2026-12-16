@@ -6,14 +6,12 @@ use http::header::AUTHORIZATION;
 
 /// A request carried an `Authorization` header that is not a valid bearer token.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[doc(hidden)]
 pub struct InvalidAuthorization;
 
 /// Selects the bearer credential a request explicitly carries.
 ///
 /// Header presence is authoritative: a malformed or unsupported Authorization
 /// header never falls back to a cookie. The scheme is case-insensitive.
-#[doc(hidden)]
 pub fn request_credential(headers: &HeaderMap) -> Result<Option<&str>, InvalidAuthorization> {
     if !headers.contains_key(AUTHORIZATION) {
         return Ok(None);

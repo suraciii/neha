@@ -44,6 +44,7 @@ pub(crate) use crate::bot::memory::{memory_entry_json, memory_limits_json, memor
 pub(crate) use crate::bot::run::memory_pause;
 #[cfg(test)]
 use crate::bot::run::{MAX_TOOL_NAME_BYTES, mcp_call_identity_matches, plan_credential_request};
+use crate::bot::runtime::SharedRuntime as BotRuntime;
 use crate::catalog::CatalogStore;
 use crate::computer_link::ComputerLinks;
 use crate::config::SpaceConfig;
@@ -1744,7 +1745,7 @@ pub(crate) fn can_use_bot_or_not_found(
 
 pub(crate) fn ensure_bot_token_live(
     state: crate::state::StateRef<'_>,
-    runtime: &SharedRuntime,
+    runtime: &BotRuntime,
     token: &crate::state::BotToken,
 ) -> Result<(), ApiError> {
     let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
@@ -1845,7 +1846,7 @@ async fn pause_hosted_create_before_append(command: Id) {
 pub(crate) async fn bot_page_save(
     store: &ProjectedStore,
     state: crate::state::StateRef<'_>,
-    runtime: &SharedRuntime,
+    runtime: &BotRuntime,
     blobs: &Blobs,
     token: &crate::state::BotToken,
     save: PageSave,
@@ -2059,7 +2060,7 @@ fn check_page_replay(result: &Value, token: &crate::state::BotToken) -> Result<(
 pub(crate) async fn bot_message(
     store: &ProjectedStore,
     state: crate::state::StateRef<'_>,
-    runtime: &SharedRuntime,
+    runtime: &BotRuntime,
     token: &crate::state::BotToken,
     chat: Id,
     text: String,

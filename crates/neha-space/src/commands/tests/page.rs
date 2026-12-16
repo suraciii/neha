@@ -73,7 +73,7 @@ async fn a_bot_page_save_writes_versions_and_one_card() {
     let first = super::super::bot_page_save(
         space.plane.store.as_ref(),
         &space.plane.state,
-        &space.plane.runtime,
+        &space.plane.bot_runtime,
         &space.plane.blobs,
         &token,
         super::super::PageSave {
@@ -110,7 +110,7 @@ async fn a_bot_page_save_writes_versions_and_one_card() {
     let retried = super::super::bot_page_save(
         space.plane.store.as_ref(),
         &space.plane.state,
-        &space.plane.runtime,
+        &space.plane.bot_runtime,
         &space.plane.blobs,
         &token,
         super::super::PageSave {
@@ -138,7 +138,7 @@ async fn a_bot_page_save_writes_versions_and_one_card() {
     let updated = super::super::bot_page_save(
         space.plane.store.as_ref(),
         &space.plane.state,
-        &space.plane.runtime,
+        &space.plane.bot_runtime,
         &space.plane.blobs,
         &token,
         super::super::PageSave {
@@ -391,7 +391,7 @@ async fn a_read_only_page_rejects_bot_saves_and_replay() {
     let error = match super::super::bot_page_save(
         space.plane.store.as_ref(),
         &space.plane.state,
-        &space.plane.runtime,
+        &space.plane.bot_runtime,
         &space.plane.blobs,
         &token,
         super::super::PageSave {

@@ -22,8 +22,8 @@ pub const MODEL_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(120);
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use neha::error::ErrorCode;
+use neha::model::ReasoningCapture;
 use neha::surface::{ProviderProtocol, Thinking, ThinkingApi, ThinkingLevel};
-use neha_loop::model::ReasoningCapture;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
@@ -187,7 +187,7 @@ pub struct ChatReply {
     /// Exact call cost natively reported by a compatible Provider/gateway, in micro-USD.
     pub reported_cost_micro_usd: Option<u64>,
     /// Provider-native state the next step may need.
-    pub continuation: Option<neha_loop::Continuation>,
+    pub continuation: Option<neha::Continuation>,
 }
 
 /// A request to a Provider.
@@ -219,7 +219,7 @@ pub struct ChatRequest<'a> {
     /// then stands in for it.
     pub thinking_map: Option<&'a Thinking>,
     /// Provider-native state from the previous step.
-    pub continuation: Option<neha_loop::Continuation>,
+    pub continuation: Option<neha::Continuation>,
     /// Whether an empty reply is valid.
     pub allow_empty: bool,
     /// The stable cache-affinity key this Conversation sends, when a Protocol

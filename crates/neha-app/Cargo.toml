@@ -37,8 +37,8 @@ axum = { workspace = true, features = ["http1", "json", "tokio", "ws"] }
 base64.workspace = true
 clap.workspace = true
 futures-util.workspace = true
-hyper = { version = "1", default-features = false, features = ["http1", "server"] }
-hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
+hyper = { workspace = true, features = ["http1", "server"] }
+hyper-util = { workspace = true, features = ["tokio"] }
 jiff.workspace = true
 libc.workspace = true
 neha = { path = "../neha" }

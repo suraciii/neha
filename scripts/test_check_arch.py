@@ -220,6 +220,100 @@ def test_host_is_pure_control_plane_and_space_cannot_depend_on_deployment() -> N
         ), joined
 
 
+def test_forbidden_crate_deps_are_transitive_in_metadata() -> None:
+    arch = {
+        "neha-record-sql": ("infra", False, False),
+        "neha-telemetry": ("infra", False, True),
+        "neha-loop": ("domain", False, False),
+        "neha-ssh": ("infra", False, False),
+        "neha-relay": ("app", False, False),
+        "neha-space": ("app", False, False),
+        "neha-host": ("app", False, False),
+        "neha-app": ("app", False, False),
+        "neha-deployment": ("app", False, False),
+    }
+    packages = [
+        {"id": f"ws:{name}", "name": name} for name in sorted(arch)
+    ] + [
+        {"id": "ext:helper", "name": "helper"},
+        {"id": "ext:mirror", "name": "mirror"},
+        {"id": "ext:sqlx", "name": "sqlx"},
+        {"id": "ext:russh", "name": "russh"},
+        {"id": "ext:ssh-key", "name": "ssh-key"},
+        {"id": "ext:argon2", "name": "argon2"},
+        {"id": "ext:kube", "name": "kube"},
+    ]
+
+    def dep(pkg: str, kind: object = None) -> dict[str, object]:
+        return {"pkg": pkg, "dep_kinds": [{"kind": kind}]}
+
+    def node(name: str, deps: list[dict[str, object]]) -> dict[str, object]:
+        return {"id": f"ws:{name}", "deps": deps}
+
+    metadata = {
+        "workspace_members": [f"ws:{name}" for name in sorted(arch)],
+        "packages": packages,
+        "resolve": {
+            "nodes": [
+                # The dev-only edge to neha-loop must not count, so the report
+                # must use the normal path through neha-telemetry.
+                node(
+                    "neha-record-sql",
+                    [dep("ws:neha-telemetry"), dep("ws:neha-loop", "dev")],
+                ),
+                node("neha-telemetry", [dep("ws:neha-loop")]),
+                node("neha-loop", []),
+                # Two normal paths reach the external sqlx; report one chain.
+                node("neha-relay", [dep("ext:helper"), dep("ext:mirror")]),
+                {"id": "ext:helper", "deps": [dep("ext:sqlx"), dep("ext:kube")]},
+                {"id": "ext:mirror", "deps": [dep("ext:sqlx")]},
+                {"id": "ext:sqlx", "deps": []},
+                # App shells without `api = true` are sources too. The dev-only
+                # edge to neha-deployment must not count. kube is reachable
+                # through the infra adapter neha-ssh (encapsulated) and through
+                # the non-infra neha-app -> helper route (still forbidden).
+                # argon2 is reachable only through the infra adapter chain.
+                node(
+                    "neha-space",
+                    [
+                        dep("ws:neha-app"),
+                        dep("ws:neha-ssh"),
+                        dep("ws:neha-deployment", "dev"),
+                    ],
+                ),
+                node("neha-ssh", [dep("ext:russh"), dep("ext:kube")]),
+                {"id": "ext:russh", "deps": [dep("ext:ssh-key")]},
+                {"id": "ext:ssh-key", "deps": [dep("ext:argon2")]},
+                {"id": "ext:argon2", "deps": []},
+                {"id": "ext:kube", "deps": []},
+                node("neha-host", [dep("ws:neha-app")]),
+                node("neha-app", [dep("ws:neha-relay"), dep("ext:helper")]),
+                node("neha-deployment", []),
+            ]
+        },
+    }
+    problems = check_arch.check_metadata_graph(metadata, arch, frozenset())
+    joined = "\n".join(problems)
+    assert len(problems) == 5, problems
+    assert (
+        "crates/neha-record-sql/Cargo.toml: forbidden transitive dependency `neha-loop`"
+        in joined
+    ), joined
+    assert "via neha-record-sql -> neha-telemetry -> neha-loop" in joined, joined
+    assert "via neha-record-sql -> neha-loop" not in joined, joined
+    assert joined.count("forbidden transitive dependency `sqlx`") == 1, joined
+    assert "via neha-relay -> helper -> sqlx" in joined, joined
+    assert "via neha-space -> neha-app -> neha-relay" in joined, joined
+    assert "via neha-space -> neha-app -> helper -> kube" in joined, joined
+    assert "via neha-host -> neha-app -> neha-relay" in joined, joined
+    assert "transitive dependency `neha-deployment`" not in joined, joined
+    assert "neha-space -> neha-deployment" not in joined, joined
+    # The infra-adapter path to argon2 (and the shorter infra path to kube) is
+    # encapsulated and must not be reported.
+    assert "argon2" not in joined, joined
+    assert "via neha-space -> neha-ssh" not in joined, joined
+
+
 def test_control_plane_isolation_including_super_and_group_imports() -> None:
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
@@ -853,6 +947,145 @@ def test_vault_domain_and_space_external_import_boundaries() -> None:
         assert "crates/neha-space/src/commands.rs" not in joined, joined
 
 
+def test_space_external_bot_and_vault_alias_scanning() -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        clean_repo(root)
+        write(
+            root,
+            "Cargo.toml",
+            "[workspace.dependencies]\n"
+            'bot_ws = { package = "neha-bot", path = "crates/neha-bot" }\n',
+        )
+        write(
+            root,
+            "crates/neha-space/Cargo.toml",
+            '[package]\nname = "neha-space"\n'
+            '[package.metadata.arch]\nlayer = "app"\n'
+            "[dependencies]\n"
+            'neha = { path = "../neha" }\n'
+            'bot-alias = { package = "neha-bot", path = "../neha-bot" }\n'
+            'vault-alias = { package = "neha-vault", path = "../neha-vault" }\n'
+            "bot_ws.workspace = true\n"
+            "[dev-dependencies]\n"
+            'bot-dev-alias = { package = "neha-bot", path = "../neha-bot" }\n',
+        )
+        write(
+            root,
+            "crates/neha-space/src/store.rs",
+            "use bot_alias::run::RunQueue;\n"
+            "use vault_alias::VaultSelection;\n"
+            "use bot_ws::task;\n"
+            "use neha_bot::process;\n"
+            "use neha_vault::VaultSelection;\n"
+            "#[cfg(test)]\n"
+            "mod inline_tests {\n"
+            "    use bot_dev_alias::test_helper;\n"
+            "    use neha_bot::test_only;\n"
+            "    use vault_alias::test_vault;\n"
+            "}\n",
+        )
+        write(
+            root,
+            "crates/neha-space/src/workers.rs",
+            "use neha_bot::run::RunQueue;\n"
+            "use crate::billing;\n",
+        )
+        write(
+            root,
+            "crates/neha-space/src/ssh.rs",
+            "use vault_alias::VaultSelection;\n"
+            "#[cfg(test)]\n"
+            "mod tests {\n"
+            "    use bot_dev_alias::test_helper;\n"
+            "    use neha_bot::test_only;\n"
+            "}\n",
+        )
+        write(
+            root,
+            "crates/neha-space/src/bot.rs",
+            "use crate::vault;\n"
+            "use neha_bot::runtime::X;\n"
+            "use bot_alias::y;\n"
+            "use vault_alias::VaultSelection;\n",
+        )
+        write(
+            root,
+            "crates/neha-space/src/board.rs",
+            "use crate::bot;\n"
+            "use neha_bot::x;\n"
+            "use bot_alias::y;\n",
+        )
+        write(
+            root,
+            "crates/neha-space/src/commands.rs",
+            "use crate::board;\n"
+            "use neha_bot::x;\n"
+            "use bot_alias::y;\n"
+            "use vault_alias::VaultSelection;\n"
+            "use neha_vault::z;\n",
+        )
+        problems = check_arch.run_checks(root, frozenset(), frozenset())
+        assert len(problems) == 7, problems
+        joined = "\n".join(problems)
+        for expected in (
+            "crates/neha-space/src/store.rs:1: `store` must not import `neha_bot`",
+            "crates/neha-space/src/store.rs:2: `store` must not import `neha_vault`",
+            "crates/neha-space/src/store.rs:3: `store` must not import `neha_bot`",
+            "crates/neha-space/src/store.rs:4: `store` must not import `neha_bot`",
+            "crates/neha-space/src/store.rs:5: `store` must not import `neha_vault`",
+            "crates/neha-space/src/workers.rs:1: `workers` must not import `neha_bot`",
+            "crates/neha-space/src/ssh.rs:1: `ssh` must not import `neha_vault`",
+        ):
+            assert expected in joined, joined
+        for allowed in (
+            "crates/neha-space/src/bot.rs",
+            "crates/neha-space/src/board.rs",
+            "crates/neha-space/src/commands.rs",
+            "store.rs:8",
+            "store.rs:9",
+            "store.rs:10",
+            "ssh.rs:4",
+            "ssh.rs:5",
+        ):
+            assert allowed not in joined, joined
+
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        clean_repo(root)
+        # An alias that takes the other package's canonical crate name resolves
+        # to the aliased package only; it must not report both crates.
+        write(
+            root,
+            "crates/neha-space/Cargo.toml",
+            '[package]\nname = "neha-space"\n'
+            '[package.metadata.arch]\nlayer = "app"\n'
+            "[dependencies]\n"
+            'neha = { path = "../neha" }\n'
+            'neha_vault = { package = "neha-bot", path = "../neha-bot" }\n'
+            'bot_kit = { package = "neha-vault", path = "../neha-vault" }\n',
+        )
+        write(
+            root,
+            "crates/neha-space/src/store.rs",
+            "use neha_vault::VaultSelection;\n"
+            "use bot_kit::VaultSelection;\n",
+        )
+        problems = check_arch.run_checks(root, frozenset(), frozenset())
+        assert len(problems) == 2, problems
+        joined = "\n".join(problems)
+        assert (
+            "crates/neha-space/src/store.rs:1: `store` must not import `neha_bot`"
+            in joined
+        ), joined
+        assert (
+            "crates/neha-space/src/store.rs:2: `store` must not import `neha_vault`"
+            in joined
+        ), joined
+        assert "store.rs:1: `store` must not import `neha_vault`" not in joined, joined
+        assert "store.rs:2: `store` must not import `neha_bot`" not in joined, joined
+
+
 def test_cli_entry_passes_on_real_repo() -> None:
     result = subprocess.run(
         [sys.executable, str(CHECKER)],
@@ -1047,12 +1280,101 @@ def test_bot_domain_dependency_boundaries() -> None:
         ), joined
 
 
+def test_relay_dependency_boundaries() -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        clean_repo(root)
+        write(
+            root,
+            "crates/neha-relay/Cargo.toml",
+            '[package]\nname = "neha-relay"\n'
+            '[package.metadata.arch]\nlayer = "app"\n'
+            "[dependencies]\n"
+            'neha-space = { path = "../neha-space" }\n'
+            'neha-host = { path = "../neha-host" }\n'
+            'neha-host-api = { path = "../neha-host-api" }\n'
+            'neha-gateway = { path = "../neha-gateway" }\n'
+            'neha-deployment = { path = "../neha-deployment" }\n'
+            'neha-space-api = { path = "../neha-space-api" }\n'
+            'neha-sql = { path = "../neha-sql" }\n'
+            'neha-record-sql = { path = "../neha-record-sql" }\n'
+            'sqlx = "0.9"\n',
+        )
+        write(
+            root,
+            "crates/neha-space/Cargo.toml",
+            '[package]\nname = "neha-space"\n'
+            '[package.metadata.arch]\nlayer = "app"\n'
+            "[dependencies]\n"
+            'neha = { path = "../neha" }\n'
+            'neha-relay = { path = "../neha-relay" }\n',
+        )
+        write(
+            root,
+            "crates/neha-host/Cargo.toml",
+            '[package]\nname = "neha-host"\n'
+            '[package.metadata.arch]\nlayer = "app"\n'
+            '[dependencies]\nneha-relay = { path = "../neha-relay" }\n',
+        )
+        write(
+            root,
+            "crates/neha-app/Cargo.toml",
+            '[package]\nname = "neha-app"\n'
+            '[package.metadata.arch]\nlayer = "app"\n'
+            '[dependencies]\nneha-relay = { path = "../neha-relay" }\n',
+        )
+        problems = check_arch.run_checks(root, frozenset(), frozenset())
+        joined = "\n".join(problems)
+        for bad in (
+            "neha-space",
+            "neha-host",
+            "neha-host-api",
+            "neha-gateway",
+            "neha-deployment",
+            "neha-space-api",
+            "neha-sql",
+            "neha-record-sql",
+            "sqlx",
+        ):
+            assert (
+                f"crates/neha-relay/Cargo.toml: forbidden dependency `{bad}`" in joined
+            ), joined
+        assert (
+            "crates/neha-space/Cargo.toml: forbidden dependency `neha-relay`" in joined
+        ), joined
+        assert (
+            "crates/neha-host/Cargo.toml: forbidden dependency `neha-relay`" in joined
+        ), joined
+        assert "crates/neha-app/Cargo.toml" not in joined, joined
+
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        clean_repo(root)
+        write(
+            root,
+            "crates/neha-relay/Cargo.toml",
+            '[package]\nname = "neha-relay"\n'
+            '[package.metadata.arch]\nlayer = "app"\n'
+            '[dependencies]\nserde = "1"\n',
+        )
+        write(
+            root,
+            "crates/neha-app/Cargo.toml",
+            '[package]\nname = "neha-app"\n'
+            '[package.metadata.arch]\nlayer = "app"\n'
+            '[dependencies]\nneha-relay = { path = "../neha-relay" }\n',
+        )
+        assert check_arch.run_checks(root, frozenset(), frozenset()) == []
+
+
 def main() -> int:
     tests = (
         test_clean_repo_and_ignores_tests_comments_strings,
         test_cfg_test_field_never_blanks_following_production_code,
         test_multiline_nested_groups_mod_rs_super_and_char_literals,
         test_forbidden_crate_dependencies_including_renamed_packages,
+        test_host_is_pure_control_plane_and_space_cannot_depend_on_deployment,
+        test_forbidden_crate_deps_are_transitive_in_metadata,
         test_control_plane_isolation_including_super_and_group_imports,
         test_board_vault_upward_and_billing_cycle,
         test_ratchet_allows_known_edge_and_rejects_stale_entry,
@@ -1063,10 +1385,12 @@ def main() -> int:
         test_workspace_layer_ratchet_and_transitive_metadata_graph,
         test_record_domain_and_sql_adapter_dependency_boundaries,
         test_vault_domain_and_space_external_import_boundaries,
+        test_space_external_bot_and_vault_alias_scanning,
         test_bot_domain_dependency_boundaries,
         test_information_schema_guard_rejects_production_sql,
         test_information_schema_guard_ignores_comments_and_test_only_files,
         test_information_schema_allowlist_ratchet,
+        test_relay_dependency_boundaries,
         test_cli_entry_passes_on_real_repo,
     )
     for test in tests:

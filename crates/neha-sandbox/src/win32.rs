@@ -4,6 +4,9 @@
 //! that started them exits. Closing a job created with
 //! `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` ends every process still in it.
 
+// FFI: the Job Object and thread-snapshot calls below are Windows kernel APIs.
+#![allow(unsafe_code)]
+
 use std::os::windows::io::RawHandle;
 use std::sync::{Arc, Mutex};
 

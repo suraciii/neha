@@ -7,28 +7,23 @@
 //! cursor a reader resumes from.
 
 // Tier 1 (shared): storage, projections, seams, locks, observability, and Space infrastructure.
-mod approval_text;
 mod audience;
 pub mod auth_state;
-#[doc(hidden)]
-pub mod authority;
+pub(crate) mod authority;
 pub mod blobs;
 #[doc(hidden)]
 pub mod clock;
 pub(crate) mod commit;
 pub mod config;
-#[doc(hidden)]
-pub mod credentials;
+pub(crate) mod credentials;
 #[doc(hidden)]
 pub mod crypto;
 #[doc(hidden)]
 pub mod db;
-#[doc(hidden)]
-pub mod deployment;
+pub(crate) mod deployment;
 pub mod diagnostics;
 pub(crate) mod entities;
-#[doc(hidden)]
-pub mod error;
+pub(crate) mod error;
 pub mod home;
 pub mod identity;
 pub mod kek;
@@ -46,7 +41,6 @@ pub(crate) mod projection;
 #[doc(hidden)]
 pub mod proxy;
 pub(crate) mod push;
-mod redaction;
 pub mod schema;
 pub mod seam;
 mod search;
@@ -87,10 +81,9 @@ pub mod migration;
 pub mod model;
 pub use model::catalog;
 pub use neha_mcp::oauth;
-pub use neha_mcp::package_index;
+pub(crate) use neha_mcp::package_index;
 pub use neha_mcp::plugins;
-#[doc(hidden)]
-pub use neha_net::net;
+pub(crate) use neha_net::net;
 pub mod remote;
 pub mod screens;
 pub(crate) mod ssh;
@@ -112,9 +105,6 @@ mod dispatch;
 pub mod server;
 mod space;
 
-pub use neha_space_api::with_command_results;
-
-pub use blobs::{Blobs, BlobsError};
 pub use config::{
     AddressMode, AuthConfig, Config, ConfigError, DatabasePlan, DeploymentMode, DeploymentPlan,
     DeploymentPolicy, ExternalProvider, ExternalProviderKind, PrivateRoots, S3Storage,
@@ -128,8 +118,6 @@ pub use home::{
     DATABASE_FILE as SPACE_DATABASE_FILE, Home, HomeError, HomeLock, HomeLockError, SCHEMA_VERSION,
 };
 pub use identity::{Account, Identity, IdentityError};
-pub use model::{ChatMessage, ChatReply, ChatRole, ModelClient, ModelError, Usage};
-pub use net::OutboundAllowEntry;
 pub use secrets::{Secrets, SecretsError};
 pub use server::{
     ServerError, SpaceServer, Startup, prepare_start, start, start_with_ui, start_with_ui_prepared,
@@ -137,7 +125,6 @@ pub use server::{
 };
 #[cfg(feature = "test-support")]
 pub use server::{start_with_clock, start_with_worker_config};
-pub use skills::{SkillDocument, SkillError};
 pub use space::{HostedSpace, OpeningSpace, Running, UnloadMode, UnloadOutcome};
 pub use state::{
     BotUsage, BotView, ChatListEntry, ChatStatus, ChatView, ComputerView, FileView,
@@ -296,7 +283,7 @@ pub mod test_support {
         pub fn model_post(
             transport: &crate::transport::SharedTransport,
             url: &str,
-        ) -> Result<reqwest::RequestBuilder, crate::ModelError> {
+        ) -> Result<reqwest::RequestBuilder, crate::model::ModelError> {
             transport.model_client().post(url)
         }
     }

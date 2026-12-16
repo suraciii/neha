@@ -11,7 +11,6 @@ pub const KEY_BYTES: usize = 32;
 pub const NONCE_BYTES: usize = 12;
 
 #[derive(Clone, Copy, Debug)]
-#[doc(hidden)]
 pub enum CryptoError {
     Key,
     Encrypt,
@@ -19,7 +18,6 @@ pub enum CryptoError {
 }
 
 /// Seals `plaintext` as `nonce || ciphertext || tag`.
-#[doc(hidden)]
 pub fn seal(key: &[u8; KEY_BYTES], plaintext: &[u8], aad: &[u8]) -> Result<Vec<u8>, CryptoError> {
     let cipher = Aes256Gcm::new_from_slice(key).map_err(|_| CryptoError::Key)?;
     let mut nonce = [0_u8; NONCE_BYTES];
@@ -40,7 +38,6 @@ pub fn seal(key: &[u8; KEY_BYTES], plaintext: &[u8], aad: &[u8]) -> Result<Vec<u
 }
 
 /// Opens `nonce || ciphertext || tag` only for the same key and associated data.
-#[doc(hidden)]
 pub fn open(key: &[u8; KEY_BYTES], sealed: &[u8], aad: &[u8]) -> Result<Vec<u8>, CryptoError> {
     if sealed.len() <= NONCE_BYTES {
         return Err(CryptoError::Decrypt);

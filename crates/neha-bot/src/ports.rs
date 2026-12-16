@@ -227,6 +227,11 @@ pub trait BotLinksPort: Send + Sync {
     fn offers_apps(&self, computer: &neha_record::state::ComputerView, acting: Id) -> bool;
     /// Returns whether a Local Computer supports local screen control.
     fn supports_local_control(&self, computer: Id) -> bool;
+    /// Returns whether the Space holds this Computer out for a Workspace reset.
+    ///
+    /// The reset mark is process-local Space state: a reset holds every Run
+    /// on its Computer until the Workspace is ready again.
+    fn computer_resetting(&self, computer: Id) -> bool;
 }
 
 /// The SSH capabilities a Bot's approval and management flows ask for.

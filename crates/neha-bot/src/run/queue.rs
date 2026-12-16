@@ -1608,18 +1608,17 @@ async fn fail_queued_run_retrying(
 fn next_work(
     state: &neha_record::state::State,
     links: &dyn BotLinksPort,
-    runtime: &crate::runtime::RuntimeEphemeralState,
     bot: Id,
     lane: Lane,
     lane_runs: &LaneRuns,
 ) -> Option<Work> {
-    if let Some(run) = next_resumable(state, links, runtime, bot, lane) {
+    if let Some(run) = next_resumable(state, links, bot, lane) {
         return Some(Work::Resume(run));
     }
     if let Some(run) = state.denied_run_in(bot, |run| lane.holds(run)) {
         return Some(Work::Deny(run.clone()));
     }
-    next_queued(state, runtime, bot, links, lane, lane_runs).map(Work::Queued)
+    next_queued(state, bot, links, lane, lane_runs).map(Work::Queued)
 }
 
 /// Why a Run cannot work in the directory it names, or `None` when it can.
@@ -1776,15 +1775,7 @@ async fn work_inner(
             };
             let admit = deps.plane.runs.admit(bot).await;
             let work = deps.plane.state.read().ok().and_then(|state| {
-                let runtime = deps.plane.runtime.lock().ok()?;
-                next_work(
-                    &state,
-                    deps.plane.links.as_ref(),
-                    &runtime,
-                    bot,
-                    lane,
-                    &lane_runs,
-                )
+                next_work(&state, deps.plane.links.as_ref(), bot, lane, &lane_runs)
             });
             let Some(work) = work else {
                 let stale_lane = deps.plane.state.read().ok().is_some_and(|state| {
@@ -1909,27 +1900,15 @@ async fn work_inner(
                         continue;
                     };
                     // The target can leave between `next_resumable` and this
-                    // point. Re-read the newest state and runtime before the
-                    // Run holds the Bot's execution place, so an approval is
-                    // not spent on an Action that would answer offline.
-                    let can_start = {
-                        let state = deps.plane.state.read();
-                        let runtime = deps.plane.runtime.lock();
-                        match (state, runtime) {
-                            (Ok(state), Ok(runtime)) => {
-                                state.runs.get(&run.id).is_some_and(|current| {
-                                    state.ready_to_resume(current)
-                                        && resumable_can_start(
-                                            &state,
-                                            deps.plane.links.as_ref(),
-                                            &runtime,
-                                            current,
-                                        )
-                                })
-                            }
-                            _ => false,
-                        }
-                    };
+                    // point. Re-read the newest state before the Run holds
+                    // the Bot's execution place, so an approval is not spent
+                    // on an Action that would answer offline.
+                    let can_start = deps.plane.state.read().is_ok_and(|state| {
+                        state.runs.get(&run.id).is_some_and(|current| {
+                            state.ready_to_resume(current)
+                                && resumable_can_start(&state, deps.plane.links.as_ref(), current)
+                        })
+                    });
                     if !can_start {
                         continue;
                     }
@@ -1948,24 +1927,16 @@ async fn work_inner(
                         // The gate can wait behind a command; the target may
                         // have left while it was held. Check once more before
                         // this Run takes the execution place.
-                        let still_startable = {
-                            let state = deps.plane.state.read();
-                            let runtime = deps.plane.runtime.lock();
-                            match (state, runtime) {
-                                (Ok(state), Ok(runtime)) => {
-                                    state.runs.get(&run.id).is_some_and(|current| {
-                                        state.ready_to_resume(current)
-                                            && resumable_can_start(
-                                                &state,
-                                                deps.plane.links.as_ref(),
-                                                &runtime,
-                                                current,
-                                            )
-                                    })
-                                }
-                                _ => false,
-                            }
-                        };
+                        let still_startable = deps.plane.state.read().is_ok_and(|state| {
+                            state.runs.get(&run.id).is_some_and(|current| {
+                                state.ready_to_resume(current)
+                                    && resumable_can_start(
+                                        &state,
+                                        deps.plane.links.as_ref(),
+                                        current,
+                                    )
+                            })
+                        });
                         if !still_startable {
                             continue;
                         }
@@ -2267,15 +2238,12 @@ async fn work_inner(
                     // after the owner already saw success.
                     let revoking = deps.plane.links.lock_revocations().await;
                     let still_online = deps.plane.state.read().is_ok_and(|state| {
-                        deps.plane.runtime.lock().is_ok_and(|runtime| {
-                            queued_run_can_start(
-                                &state,
-                                deps.plane.links.as_ref(),
-                                &runtime,
-                                &run,
-                                pending.bot.id,
-                            )
-                        })
+                        queued_run_can_start(
+                            &state,
+                            deps.plane.links.as_ref(),
+                            &run,
+                            pending.bot.id,
+                        )
                     });
                     if !still_online {
                         drop(commit);
@@ -2593,7 +2561,6 @@ enum Work {
 fn next_resumable(
     state: &neha_record::state::State,
     links: &dyn BotLinksPort,
-    runtime: &crate::runtime::RuntimeEphemeralState,
     bot: Id,
     lane: Lane,
 ) -> Option<RunView> {
@@ -2601,7 +2568,7 @@ fn next_resumable(
         .runs
         .values()
         .filter(|run| run.bot == bot && lane.holds(run) && state.ready_to_resume(run))
-        .filter(|run| resumable_can_start(state, links, runtime, run))
+        .filter(|run| resumable_can_start(state, links, run))
         .min_by_key(|run| run.seq)
         .cloned()
 }
@@ -2613,10 +2580,9 @@ fn next_resumable(
 pub fn computer_ready(
     state: &neha_record::state::State,
     links: &dyn BotLinksPort,
-    runtime: &crate::runtime::RuntimeEphemeralState,
     computer: Id,
 ) -> bool {
-    if runtime.is_resetting(computer) {
+    if links.computer_resetting(computer) {
         return false;
     }
     !state
@@ -2635,7 +2601,6 @@ pub fn computer_ready(
 fn queued_run_can_start(
     state: &neha_record::state::State,
     links: &dyn BotLinksPort,
-    runtime: &crate::runtime::RuntimeEphemeralState,
     run: &RunView,
     bot: Id,
 ) -> bool {
@@ -2645,11 +2610,10 @@ fn queued_run_can_start(
     else {
         return false;
     };
-    if runtime.is_resetting(home) {
+    if links.computer_resetting(home) {
         return false;
     }
-    run.origin != neha::record::RunOrigin::StandingWork
-        || computer_ready(state, links, runtime, home)
+    run.origin != neha::record::RunOrigin::StandingWork || computer_ready(state, links, home)
 }
 
 /// Whether a resumable Run must wait for its offline Local Computer.
@@ -2662,7 +2626,6 @@ fn queued_run_can_start(
 fn resumable_can_start(
     state: &neha_record::state::State,
     links: &dyn BotLinksPort,
-    runtime: &crate::runtime::RuntimeEphemeralState,
     run: &RunView,
 ) -> bool {
     if state.is_final_recovered(run.id) {
@@ -2672,7 +2635,7 @@ fn resumable_can_start(
         return true;
     };
     let home = run.computer.unwrap_or(bot.computer);
-    if runtime.is_resetting(home) {
+    if links.computer_resetting(home) {
         return false;
     }
     if run.origin == neha::record::RunOrigin::StandingWork
@@ -2746,7 +2709,7 @@ fn resumable_can_start(
     }
     targets
         .into_iter()
-        .all(|target| computer_ready(state, links, runtime, target))
+        .all(|target| computer_ready(state, links, target))
 }
 
 /// Returns whether the earliest queued run may start now.
@@ -2761,7 +2724,6 @@ fn resumable_can_start(
 /// this pass skip work that the next wake heals.
 fn next_queued(
     state: &neha_record::state::State,
-    runtime: &crate::runtime::RuntimeEphemeralState,
     bot: Id,
     links: &dyn BotLinksPort,
     lane: Lane,
@@ -2787,7 +2749,7 @@ fn next_queued(
         return None;
     }
     let run = run.clone();
-    if !queued_run_can_start(state, links, runtime, &run, bot) {
+    if !queued_run_can_start(state, links, &run, bot) {
         return None;
     }
 
@@ -3267,17 +3229,28 @@ mod tests {
     /// A Bot boundary whose live Computers a test connects explicitly.
     struct FakeLinks {
         online: std::sync::Mutex<std::collections::HashSet<neha::id::Id>>,
+        resetting: std::sync::Mutex<std::collections::HashSet<neha::id::Id>>,
     }
 
     impl FakeLinks {
         fn new() -> Self {
             Self {
                 online: std::sync::Mutex::new(std::collections::HashSet::new()),
+                resetting: std::sync::Mutex::new(std::collections::HashSet::new()),
             }
         }
 
         fn connect(&self, computer: neha::id::Id) {
             self.online.lock().unwrap().insert(computer);
+        }
+
+        fn set_resetting(&self, computer: neha::id::Id, resetting: bool) {
+            let mut set = self.resetting.lock().unwrap();
+            if resetting {
+                set.insert(computer);
+            } else {
+                set.remove(&computer);
+            }
         }
     }
 
@@ -3353,6 +3326,10 @@ mod tests {
 
         fn supports_local_control(&self, _computer: neha::id::Id) -> bool {
             false
+        }
+
+        fn computer_resetting(&self, computer: neha::id::Id) -> bool {
+            self.resetting.lock().unwrap().contains(&computer)
         }
     }
 
@@ -3492,14 +3469,11 @@ mod tests {
             .unwrap(),
         );
         let links = FakeLinks::new();
-        let runtime = crate::runtime::SharedRuntime::default();
-        let mut process = runtime.lock().unwrap();
-
-        process.begin_reset(computer);
         let computer = state.bots[&bot].computer;
-        assert!(!computer_ready(&state, &links, &process, computer));
-        process.end_reset(computer);
-        assert!(computer_ready(&state, &links, &process, computer));
+        links.set_resetting(computer, true);
+        assert!(!computer_ready(&state, &links, computer));
+        links.set_resetting(computer, false);
+        assert!(computer_ready(&state, &links, computer));
     }
 
     #[test]
@@ -3589,10 +3563,8 @@ mod tests {
         };
         state.approvals.push(approval_view.clone());
         let links = FakeLinks::new();
-        let runtime = crate::runtime::SharedRuntime::default();
-        let runtime = runtime.lock().unwrap();
         assert!(
-            !resumable_can_start(&state, &links, &runtime, &run),
+            !resumable_can_start(&state, &links, &run),
             "a granted Local target is offline even though Home is online"
         );
         for skip in [
@@ -3615,7 +3587,7 @@ mod tests {
         ] {
             state.approvals[0] = skip;
             assert!(
-                resumable_can_start(&state, &links, &runtime, &run),
+                resumable_can_start(&state, &links, &run),
                 "a skipped card or an MCP call never waits for a Computer"
             );
         }
@@ -3723,16 +3695,14 @@ mod tests {
         });
 
         let links = FakeLinks::new();
-        let runtime = crate::runtime::SharedRuntime::default();
-        let runtime = runtime.lock().unwrap();
         assert!(
-            !resumable_can_start(&state, &links, &runtime, &run),
+            !resumable_can_start(&state, &links, &run),
             "an approved shell call after an answered Question still waits for its offline Local Computer"
         );
 
         links.connect(computer);
         assert!(
-            resumable_can_start(&state, &links, &runtime, &run),
+            resumable_can_start(&state, &links, &run),
             "once the Local Computer is online the mixed step may resume"
         );
     }
@@ -3873,10 +3843,8 @@ mod tests {
             "Remote (old name)",
         ));
         let links = FakeLinks::new();
-        let runtime = crate::runtime::SharedRuntime::default();
-        let runtime = runtime.lock().unwrap();
         assert!(
-            !resumable_can_start(&state, &links, &runtime, &run),
+            !resumable_can_start(&state, &links, &run),
             "an offline destination waits even when the source name is gone"
         );
 
@@ -3884,7 +3852,7 @@ mod tests {
         // answer: an unresolvable name is left to the resume path.
         state.approvals[0] = transfer_card(approval, &run, bot, beta, None, "Remote (old name)");
         assert!(
-            resumable_can_start(&state, &links, &runtime, &run),
+            resumable_can_start(&state, &links, &run),
             "a legacy card leaves an unknown source to the resume path"
         );
 
@@ -3898,7 +3866,7 @@ mod tests {
             "Remote",
         );
         assert!(
-            resumable_can_start(&state, &links, &runtime, &run),
+            resumable_can_start(&state, &links, &run),
             "a vanished source is answered, not waited for"
         );
     }
@@ -3941,10 +3909,8 @@ mod tests {
             "Alpha",
         ));
         let links = FakeLinks::new();
-        let runtime = crate::runtime::SharedRuntime::default();
-        let runtime = runtime.lock().unwrap();
         assert!(
-            resumable_can_start(&state, &links, &runtime, &run),
+            resumable_can_start(&state, &links, &run),
             "an offline Computer that took the old name must not stall the copy"
         );
     }
@@ -3972,10 +3938,8 @@ mod tests {
             "Laptop",
         ));
         let links = FakeLinks::new();
-        let runtime = crate::runtime::SharedRuntime::default();
-        let runtime = runtime.lock().unwrap();
         assert!(
-            !resumable_can_start(&state, &links, &runtime, &run),
+            !resumable_can_start(&state, &links, &run),
             "a granted Local source waits for its channel"
         );
 
@@ -3984,7 +3948,7 @@ mod tests {
         // that will never come back.
         state.computer_grants.remove(&(laptop, bot));
         assert!(
-            resumable_can_start(&state, &links, &runtime, &run),
+            resumable_can_start(&state, &links, &run),
             "a revoked source is answered by the resume path"
         );
     }

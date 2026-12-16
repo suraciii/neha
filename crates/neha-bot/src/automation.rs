@@ -595,24 +595,10 @@ impl<'a> StandingOps<'a> {
                 .state
                 .read()
                 .map_err(|_| BotError::internal("state lock"))?;
-            if let Some(server) = self.server {
-                server.runtime().is_some_and(|runtime| {
-                    runtime.lock().is_ok_and(|runtime| {
-                        state.bots.get(&work.bot).is_some_and(|bot| {
-                            crate::run::computer_ready(&state, self.links, &runtime, bot.computer)
-                        })
-                    })
-                })
-            } else {
-                state.bots.get(&work.bot).is_some_and(|bot| {
-                    crate::run::computer_ready(
-                        &state,
-                        self.links,
-                        &crate::runtime::RuntimeEphemeralState::default(),
-                        bot.computer,
-                    )
-                })
-            }
+            state
+                .bots
+                .get(&work.bot)
+                .is_some_and(|bot| crate::run::computer_ready(&state, self.links, bot.computer))
         };
         let superseded = if manual || bot_online {
             None

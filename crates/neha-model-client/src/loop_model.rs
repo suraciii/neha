@@ -139,14 +139,15 @@ fn is_safe_deployment_model_error(error: &ModelError) -> bool {
     }
 }
 
-impl neha_loop::Model for SpaceModel<'_> {
+impl neha::model::Model for SpaceModel<'_> {
     // The trait promises a `Send` future; `async fn` would not state that.
     #[allow(clippy::manual_async_fn)]
     fn complete(
         &self,
-        request: neha_loop::ModelRequest,
-    ) -> impl std::future::Future<Output = Result<neha_loop::ModelReply, neha_loop::ModelFailure>> + Send
-    {
+        request: neha::model::ModelRequest,
+    ) -> impl std::future::Future<
+        Output = Result<neha::model::ModelReply, neha::model::ModelFailure>,
+    > + Send {
         async move {
             let messages = request
                 .messages
@@ -162,10 +163,10 @@ impl neha_loop::Model for SpaceModel<'_> {
                         })
                         .collect();
                     let role = match message.role {
-                        neha_loop::Role::System => ChatRole::System,
-                        neha_loop::Role::User => ChatRole::User,
-                        neha_loop::Role::Assistant => ChatRole::Assistant,
-                        neha_loop::Role::Tool => ChatRole::Tool,
+                        neha::model::Role::System => ChatRole::System,
+                        neha::model::Role::User => ChatRole::User,
+                        neha::model::Role::Assistant => ChatRole::Assistant,
+                        neha::model::Role::Tool => ChatRole::Tool,
                     };
                     let (content, image) = match (message.content, message.picture) {
                         (content, Some(picture)) if self.reads_images => (
@@ -266,7 +267,7 @@ impl neha_loop::Model for SpaceModel<'_> {
                     } else {
                         (error.code(), scrubbed_detail)
                     };
-                    return Err(neha_loop::ModelFailure {
+                    return Err(neha::model::ModelFailure {
                         code,
                         detail,
                         usage: failure_usage,
@@ -276,7 +277,7 @@ impl neha_loop::Model for SpaceModel<'_> {
                 }
             };
 
-            Ok(neha_loop::ModelReply {
+            Ok(neha::model::ModelReply {
                 content: if reply.text.is_empty() {
                     None
                 } else {
@@ -286,7 +287,7 @@ impl neha_loop::Model for SpaceModel<'_> {
                 tool_calls: reply
                     .tool_calls
                     .into_iter()
-                    .map(|call| neha_loop::ToolCall {
+                    .map(|call| neha::model::ToolCall {
                         id: call.id,
                         name: call.name,
                         arguments: call.arguments,
@@ -307,7 +308,7 @@ mod tests {
     use axum::body::Bytes;
     use axum::routing::post;
     use neha::computer::Picture;
-    use neha_loop::model::{Message, ModelRequest, ToolCall};
+    use neha::model::{Message, ModelRequest, ToolCall};
 
     use super::SpaceModel;
     use crate::tests::{bodies, event_stream, provider, record, recorder};
@@ -379,7 +380,9 @@ mod tests {
                 None,
             )
             .with_reads_images(reads_images);
-            neha_loop::Model::complete(&model, request()).await.unwrap();
+            neha::model::Model::complete(&model, request())
+                .await
+                .unwrap();
         }
 
         let requests = bodies(&recorded);
@@ -428,7 +431,9 @@ mod tests {
             None,
         );
 
-        let reply = neha_loop::Model::complete(&model, request()).await.unwrap();
+        let reply = neha::model::Model::complete(&model, request())
+            .await
+            .unwrap();
 
         assert_eq!(reply.content.as_deref(), Some("ok"));
         let reasoning = reply.reasoning.expect("reasoning is mapped");
@@ -513,7 +518,7 @@ mod tests {
             None,
         );
 
-        let failure = neha_loop::Model::complete(&model, request())
+        let failure = neha::model::Model::complete(&model, request())
             .await
             .expect_err("HTTP 400 fails the Model call");
         assert!(!failure.detail.contains(api_key), "{}", failure.detail);
@@ -618,7 +623,7 @@ mod tests {
         let subscriber = tracing_subscriber::registry().with(CaptureLayer(Arc::clone(&captured)));
         let _guard = tracing::subscriber::set_default(subscriber);
 
-        let failure = neha_loop::Model::complete(&model, request())
+        let failure = neha::model::Model::complete(&model, request())
             .await
             .expect_err("HTTP 400 fails the Model call");
         assert_eq!(

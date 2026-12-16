@@ -73,11 +73,9 @@ pub fn space_semaphore(space_id: Id) -> Arc<tokio::sync::Semaphore> {
 }
 
 /// The default number of connections in a PostgreSQL pool.
-#[doc(hidden)]
 pub const DEFAULT_POOL_MAX_CONNECTIONS: u32 = 10;
 
 /// Returns the configured PostgreSQL pool size.
-#[doc(hidden)]
 pub fn pool_max_connections() -> u32 {
     std::env::var("NEHA_PG_MAX_CONNECTIONS")
         .ok()
@@ -95,7 +93,6 @@ pub enum Database {
 }
 
 /// Physically separated business and control-plane connection pools.
-#[doc(hidden)]
 pub struct PgPools {
     /// The pool used by foreground queries.
     pub business: Arc<PgPool>,
@@ -187,7 +184,6 @@ async fn shared_pool_with(
 }
 
 /// Returns the process-wide business and control pools for a URL.
-#[doc(hidden)]
 pub async fn shared_pools_with(
     url: &str,
     max_connections: u32,
@@ -289,7 +285,6 @@ async fn build_runtime_pool(
 
 /// Builds a PostgreSQL pool from `NEHA_PG_MAX_CONNECTIONS` and
 /// `NEHA_PG_STATEMENT_CACHE`.
-#[doc(hidden)]
 pub async fn build_pool(url: &str, options: Option<PgConnectOptions>) -> Result<PgPool, PgError> {
     let max_connections = max_connections_from_env()?;
     let statement_cache_capacity = statement_cache_from_env()?;
@@ -317,7 +312,6 @@ fn statement_cache_from_env() -> Result<usize, PgError> {
 }
 
 /// Builds a PostgreSQL pool with explicit size and statement-cache settings.
-#[doc(hidden)]
 pub async fn build_pool_with(
     url: &str,
     options: Option<PgConnectOptions>,

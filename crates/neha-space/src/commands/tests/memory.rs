@@ -2324,7 +2324,7 @@ async fn a_flush_note_lands_in_the_groups_scope_and_replaces_its_target() {
             skills: String::new(),
             unavailable_mcps: Vec::new(),
             prerequisite_evidence: std::collections::HashMap::new(),
-            runtime: space.plane.runtime.clone(),
+            runtime: space.plane.bot_runtime.clone(),
         },
         history_cursors: Vec::new(),
     };

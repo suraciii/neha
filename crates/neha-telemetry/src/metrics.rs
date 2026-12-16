@@ -5,7 +5,8 @@
 //! instruments are process-wide: a Space process serves one Space, so the
 //! registry a scrape reads is that Space's. Labels are fixed enums; an
 //! identifier, a path, or an error string is never a label. The tool-failure
-//! counter uses only fixed built-in names, `mcp`, and `other`.
+//! counter labels a caller-classified built-in tool name, `mcp` for an MCP
+//! server tool, or `other`.
 //!
 //! `NEHA_METRICS_TOKEN` disables the endpoint when unset and must name a
 //! 32-character-or-longer value without whitespace when set; a malformed value
@@ -579,8 +580,11 @@ impl Metrics {
 
     /// Records one failed action without making an MCP server's user-controlled
     /// tool name a label.
-    pub fn tool_failure(&self, tool: &str, mcp: bool, status: ToolFailureStatus) {
-        let tool = if neha_loop::tools::is_builtin(tool) {
+    ///
+    /// `builtin` is the caller's classification of `tool` as a built-in tool
+    /// name; only a built-in name becomes the `tool` label.
+    pub fn tool_failure(&self, tool: &str, builtin: bool, mcp: bool, status: ToolFailureStatus) {
+        let tool = if builtin {
             tool
         } else if mcp {
             "mcp"
@@ -788,8 +792,13 @@ mod tests {
     #[test]
     fn tool_failures_render_with_bounded_labels() {
         let metrics = install();
-        metrics.tool_failure("shell", false, ToolFailureStatus::Failed);
-        metrics.tool_failure("server-chosen-name", true, ToolFailureStatus::Unknown);
+        metrics.tool_failure("shell", true, false, ToolFailureStatus::Failed);
+        metrics.tool_failure(
+            "server-chosen-name",
+            false,
+            true,
+            ToolFailureStatus::Unknown,
+        );
         let output = String::from_utf8(metrics.render().expect("the metrics registry")).unwrap();
         assert!(
             output.contains("neha_tool_failures_total{status=\"failed\",tool=\"shell\"}"),

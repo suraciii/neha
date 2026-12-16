@@ -156,7 +156,7 @@ fn log(space: &CanvasSpace) -> crate::bot::run::RunLog<'_> {
             skills: String::new(),
             unavailable_mcps: Vec::new(),
             prerequisite_evidence: Default::default(),
-            runtime: space.space.plane.runtime.clone(),
+            runtime: space.space.plane.bot_runtime.clone(),
         },
         history_cursors: Vec::new(),
     }

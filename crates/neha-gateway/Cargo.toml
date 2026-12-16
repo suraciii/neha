@@ -19,11 +19,11 @@ postgres = ["dep:sqlx"]
 axum = { workspace = true, features = ["http1", "tokio", "ws"] }
 bytes.workspace = true
 futures-util.workspace = true
-http-body = "1"
+http-body.workspace = true
 http-body-util.workspace = true
-hyper = { version = "1", default-features = false, features = ["client", "http1"] }
+hyper = { workspace = true, features = ["client", "http1"] }
 hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "native-tokio", "aws-lc-rs", "tls12", "logging"] }
-hyper-util = { version = "0.1", default-features = false, features = ["client-legacy", "tokio"] }
+hyper-util = { workspace = true, features = ["client-legacy", "tokio"] }
 ipnet = "2"
 neha = { path = "../neha", features = ["cluster"] }
 rustls = { workspace = true, features = ["aws-lc-rs", "std", "tls12"] }

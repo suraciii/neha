@@ -7,15 +7,12 @@
 //! PgBouncer transaction pooling can reuse any connection.
 //!
 //! The generic pool, role, RLS, and advisory-lock primitives live in
-//! `neha-sql`; this module re-exports them under their historical
-//! `neha_space::postgres` paths and keeps the Space-specific database startup,
-//! schema admission, and test fixtures.
+//! `neha-sql`; this module re-exports them alongside this crate's PostgreSQL
+//! startup, schema admission, and test fixtures. `neha-space` keeps a
+//! compatibility facade that forwards to this module.
 
-#[doc(hidden)]
 pub mod cluster;
-#[doc(hidden)]
 pub mod lease;
-#[doc(hidden)]
 pub mod schema;
 
 use std::sync::Arc;
@@ -28,7 +25,6 @@ use thiserror::Error;
 
 use neha_sql::postgres::{DEFAULT_POOL_MAX_CONNECTIONS, build_pool_with, shared_pools_with};
 
-#[doc(hidden)]
 pub use schema::initialize;
 pub use schema::{RETIRED_SPACE_TABLES, SPACE_TABLES, existing_tables};
 pub use schema::{
@@ -39,7 +35,6 @@ pub use schema::{
 #[cfg(any(test, feature = "test-support"))]
 pub use neha_sql::postgres::test_database_url;
 pub use neha_sql::postgres::{Database, space_semaphore};
-#[doc(hidden)]
 pub use neha_sql::postgres::{PgPools, pool_max_connections};
 
 /// PostgreSQL startup or configuration failed.
@@ -72,7 +67,6 @@ impl From<neha_sql::postgres::PgError> for PostgresError {
 /// running `init_owner` when an owner-role initialization URL is configured.
 ///
 /// This never reads process environment variables.
-#[doc(hidden)]
 pub async fn open_database_with_init<F, Fut>(
     plan: &neha::config::DatabasePlan,
     init_owner: F,
@@ -111,7 +105,6 @@ pub async fn open_database(plan: &neha::config::DatabasePlan) -> Result<Database
 
 /// Reads and validates `NEHA_DATABASE_URL` for the selected topology, running
 /// `init_owner` when `NEHA_PG_INIT_DATABASE_URL` is configured.
-#[doc(hidden)]
 pub async fn database_from_env_with_init<F, Fut>(
     deployment: DeploymentMode,
     init_owner: F,
@@ -141,7 +134,6 @@ pub async fn startup_database_from_plan(
 }
 
 /// Verifies one baseline schema version table and its `min_reader_version` gate.
-#[doc(hidden)]
 pub async fn verify_version_table(
     connection: &mut sqlx::PgConnection,
     table: &'static str,
@@ -325,7 +317,6 @@ pub async fn heartbeat_pool_from(pool: &PgPool) -> Result<PgPool, PostgresError>
 }
 
 /// Builds a PostgreSQL pool from the process environment settings.
-#[doc(hidden)]
 pub async fn build_pool(
     url: &str,
     options: Option<PgConnectOptions>,

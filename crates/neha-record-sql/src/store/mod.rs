@@ -21,6 +21,8 @@ pub mod reads;
 pub mod rows;
 pub mod sql_error;
 pub mod sqlite;
+#[cfg(test)]
+mod sqlite_history_test;
 
 pub use sql_error::{SqlError, sql_error};
 

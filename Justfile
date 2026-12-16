@@ -323,10 +323,20 @@ bench-replay:
     cargo bench --locked -p neha-record-sql --bench replay
 
 # Run the machine-side tests with the fence switched on; needs bubblewrap (docs/building.md).
+# The app's Local-Computer cases and the MCP stdio sandbox cases wait on the
+# same environment, so this recipe runs them instead of letting them skip.
 [group('test')]
 test-bwrap:
-    RUST_MIN_STACK=8388608 cargo test --locked -p neha-computer --all-features
-    RUST_MIN_STACK=8388608 cargo test --locked -p neha-sandbox --all-features
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export NEHA_TEST_BWRAP=1
+    export RUST_MIN_STACK=8388608
+    cargo test --locked -p neha-computer --all-features
+    cargo test --locked -p neha-sandbox --all-features
+    cargo test --locked -p neha-app --all-features --test it -- \
+        cli::local_computers cli::approvals cli::groups cli::files_access cli::local_stop \
+        an_owner_revokes_a_local_computer_and_its_daemon_stops
+    cargo test --locked -p neha-mcp --all-features --lib -- mcp::stdio
 
 # Build the Android APK; a release APK is signed when NEHA_ANDROID_* names a keystore.
 [group('test')]

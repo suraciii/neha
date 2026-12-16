@@ -123,7 +123,7 @@ the existing draft release `v<version>` with `gh` (the merged dual-architecture
 
 ## S3 test store
 
-The `neha-space` and `neha-host` tests include S3 tests that need a local SeaweedFS container; [Storage](storage.md#run-the-s3-tests-locally) gives the store, the variables, and the command.
+The `neha-blob`, `neha-space`, and `neha-deployment` tests include S3 tests that need a local SeaweedFS container; [Storage](storage.md#run-the-s3-tests-locally) gives the store, the variables, and the command.
 
 ## A Computer sandbox
 
@@ -135,7 +135,7 @@ sudo dnf install bubblewrap      # Fedora
 sudo pacman -S bubblewrap        # Arch Linux
 ```
 
-The runtime's sandbox tests skip when the machine cannot start one. Set `NEHA_TEST_BWRAP=1` to make a missing sandbox fail them; CI sets it after installing the package.
+The runtime's sandbox tests skip when the machine cannot start one. Set `NEHA_TEST_BWRAP=1` (or run `just test-bwrap`, which exports it) to make a missing sandbox fail them; CI sets it after installing the package.
 
 ## Evidence
 

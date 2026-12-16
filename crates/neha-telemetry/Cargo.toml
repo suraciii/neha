@@ -17,7 +17,6 @@ test-support = []
 [dependencies]
 http = { workspace = true }
 neha = { path = "../neha" }
-neha-loop = { path = "../neha-loop" }
 opentelemetry.workspace = true
 opentelemetry-prometheus = "0.33"
 opentelemetry_sdk.workspace = true

@@ -1714,7 +1714,7 @@ async fn revoke_channel_target(
 pub(crate) fn background_cleanup<'a>(
     context: &'a CommandContext<'a>,
 ) -> Option<crate::bot::process_events::Cleanup<'a>> {
-    let sessions = std::sync::Arc::clone(&context.runtime.lock().ok()?.process_sessions);
+    let sessions = std::sync::Arc::clone(&context.processes);
     Some(crate::bot::process_events::Cleanup::from_parts(
         context.store,
         context.secrets,
