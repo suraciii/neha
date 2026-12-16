@@ -12,12 +12,11 @@ use neha_loop::Resume;
 use serde_json::json;
 
 use crate::bot::automation::StandingControl;
+use crate::bot::error::BotError;
 use crate::bot::expiry::Expiry;
 use crate::bot::run::RunQueue;
-use crate::commit::{append, append_request};
 use crate::config::LimitsConfig;
 use crate::conversation::drafts::MessageDraft;
-use crate::error::ApiError;
 use crate::secrets::Secrets;
 use crate::server::FanoutRouter;
 use crate::state::{BotView, ComputerView, ModelView, ProviderView, RunStatus, RunView, State};
@@ -154,12 +153,12 @@ pub(crate) async fn start_run(
     runs: &RunQueue,
     expiry: &Expiry,
     standing: &StandingControl,
-) -> Result<bool, ApiError> {
+) -> Result<bool, BotError> {
     // The start is recorded under the Bot's gate, so it cannot land after the
     // stop that ended the run it selected.
     let _gate = runs.gate(pending.bot.id).await;
     let (queued, has_recorded_cwd) = {
-        let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+        let state = state.read().map_err(|_| BotError::internal("state lock"))?;
         state.runs.get(&pending.run).map_or((false, false), |run| {
             (run.status == RunStatus::Queued, run.cwd.is_some())
         })
@@ -223,7 +222,7 @@ pub(crate) async fn start_run(
         .acting(pending.acting),
     );
     let command = Id::new();
-    match append_request(
+    match BotError::append_request(
         store,
         AppendRequest::new(command, format!("run.start:{}", pending.run), drafts).with_at(now),
     )
@@ -250,10 +249,10 @@ pub(crate) async fn resume_pending_with_billing(
     worker_runtime: Option<&crate::workers::WorkerRuntime>,
     now: neha::time::Timestamp,
     run: &RunView,
-) -> Result<PendingRun, ApiError> {
+) -> Result<PendingRun, BotError> {
     let (bot, chat, default_thinking) = {
         use crate::state::{ContainerKind, ConversationView, StateAccess};
-        let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+        let state = state.read().map_err(|_| BotError::internal("state lock"))?;
         // A queued Thread can lose its Grant before the Bot gets its turn.
         let (bot_id, view) = match state.container_kind(run.chat) {
             Some(ContainerKind::Chat) => {
@@ -263,7 +262,7 @@ pub(crate) async fn resume_pending_with_billing(
             Some(ContainerKind::Group | ContainerKind::Board)
                 if !state.can_act_in_conversation(run.chat, run.bot, run.acting) =>
             {
-                return Err(ApiError::not_found("no such Conversation"));
+                return Err(BotError::not_found("no such Conversation"));
             }
             Some(ContainerKind::Group) => (
                 run.bot,
@@ -273,13 +272,13 @@ pub(crate) async fn resume_pending_with_billing(
                 run.bot,
                 ConversationView::Board(state.boards[&run.chat].clone()),
             ),
-            None => return Err(ApiError::not_found("no such Conversation")),
+            None => return Err(BotError::not_found("no such Conversation")),
         };
         let bot = state
             .bots
             .get(&bot_id)
             .cloned()
-            .ok_or_else(|| ApiError::not_found("no such Bot"))?;
+            .ok_or_else(|| BotError::not_found("no such Bot"))?;
         (bot, view, state.default_thinking)
     };
     let is_group = chat.is_threaded();
@@ -321,7 +320,7 @@ pub(crate) async fn resume_pending_with_billing(
             })
             .await
         {
-            return Err(ApiError::invalid_argument(quota_refusal_text(
+            return Err(BotError::invalid_argument(quota_refusal_text(
                 refusal, is_group,
             )));
         }
@@ -333,7 +332,7 @@ pub(crate) async fn resume_pending_with_billing(
     // tool asks the same authority through the lazy bind and answers with the
     // privacy-safe refusal. A pure chat never spends Hosted Compute.
     let (access, cwd, cwd_configured) = {
-        let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+        let state = state.read().map_err(|_| BotError::internal("state lock"))?;
         let access = resumed_access_with(&state, run, &bot)?;
         let computer_view = state.computers.get(&computer);
         let (cwd, cwd_configured) = resolve_run_cwd(run, &bot, computer_view);
@@ -381,16 +380,16 @@ pub(crate) fn quota_refusal_text(refusal: crate::billing::QuotaRefusal, in_group
 }
 
 /// Maps a Personal Model refusal to the Run-start answer.
-fn personal_refusal(refusal: crate::model::personal::Refusal) -> ApiError {
+fn personal_refusal(refusal: crate::model::personal::Refusal) -> BotError {
     use crate::model::personal::Refusal;
     match refusal {
-        Refusal::Disabled => ApiError::invalid_argument(
+        Refusal::Disabled => BotError::invalid_argument(
             "Personal Providers are disabled in this Space; switch this Bot to a Space or Deployment Model",
         ),
-        Refusal::NotOwner => ApiError::invalid_argument(
+        Refusal::NotOwner => BotError::invalid_argument(
             "this Bot uses a Personal Model that is only usable by its owner",
         ),
-        Refusal::NotPrivate => ApiError::invalid_argument(
+        Refusal::NotPrivate => BotError::invalid_argument(
             "a Personal Model can only run on a private Bot outside Groups; switch this Bot to a Space or Deployment Model",
         ),
     }
@@ -405,9 +404,9 @@ async fn resolve_run_model(
     bot: &BotView,
     acting: Id,
     default_thinking: Option<ThinkingLevel>,
-) -> Result<(ModelView, ProviderView, String, Option<ThinkingLevel>), ApiError> {
-    let local_lookup = |selected: Id| -> Result<Option<(ModelView, ProviderView)>, ApiError> {
-        let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+) -> Result<(ModelView, ProviderView, String, Option<ThinkingLevel>), BotError> {
+    let local_lookup = |selected: Id| -> Result<Option<(ModelView, ProviderView)>, BotError> {
+        let state = state.read().map_err(|_| BotError::internal("state lock"))?;
         let Some(model) = state.models.get(&selected).cloned() else {
             return Ok(None);
         };
@@ -416,7 +415,7 @@ async fn resolve_run_model(
             .get(&model.provider)
             .cloned()
             .ok_or_else(|| {
-                ApiError::invalid_argument("the Bot's Model has no Provider; choose another Model")
+                BotError::invalid_argument("the Bot's Model has no Provider; choose another Model")
             })?;
         crate::model::personal::admit(&state, bot, acting).map_err(personal_refusal)?;
         Ok(Some((model, provider)))
@@ -425,7 +424,7 @@ async fn resolve_run_model(
     let (model, provider, api_key) = if let Some(selected) = bot.model {
         if let Some((model, provider)) = local_lookup(selected)? {
             let api_key = secrets.provider_key(provider.id).await.map_err(|_| {
-                ApiError::invalid_argument(
+                BotError::invalid_argument(
                     "the Provider key is missing; connect the Provider again",
                 )
             })?;
@@ -435,7 +434,7 @@ async fn resolve_run_model(
                 .resolve_runtime(space_id, selected)
                 .await
                 .map_err(|_| {
-                    ApiError::unavailable(
+                    BotError::unavailable(
                         "the Deployment's hosted Model service is temporarily unavailable; try again later",
                     )
                 })?
@@ -464,7 +463,7 @@ async fn resolve_run_model(
             dep
         } else {
             let space_default = {
-                let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+                let state = state.read().map_err(|_| BotError::internal("state lock"))?;
                 state
                     .default_model()
                     .filter(|model| {
@@ -486,12 +485,12 @@ async fn resolve_run_model(
             };
             if let Some((model, provider)) = space_default {
                 let provider = provider.ok_or_else(|| {
-                    ApiError::invalid_argument(
+                    BotError::invalid_argument(
                         "the Space's default Model has no Provider; ask an Admin to connect a Provider",
                     )
                 })?;
                 let api_key = secrets.provider_key(provider.id).await.map_err(|_| {
-                    ApiError::invalid_argument(
+                    BotError::invalid_argument(
                         "the Provider key is missing; connect the Provider again",
                     )
                 })?;
@@ -506,13 +505,13 @@ async fn resolve_run_model(
                     None => None,
                 }
                 .ok_or_else(|| {
-                    ApiError::invalid_argument(
+                    BotError::invalid_argument(
                         "the Space has no default Model; ask an Admin to connect a Provider",
                     )
                 })?;
                 (runtime.model, runtime.provider, runtime.api_key)
             } else {
-                return Err(ApiError::invalid_argument(
+                return Err(BotError::invalid_argument(
                     "the Space has no default Model; ask an Admin to connect a Provider",
                 ));
             }
@@ -520,7 +519,7 @@ async fn resolve_run_model(
     };
 
     if provider.enabled == Some(false) {
-        return Err(ApiError::invalid_argument(
+        return Err(BotError::invalid_argument(
             "the Bot's Provider is disabled; enable it or choose another Model",
         ));
     }
@@ -530,36 +529,36 @@ async fn resolve_run_model(
         .and_then(|overrides| overrides.enabled)
         == Some(false)
     {
-        return Err(ApiError::invalid_argument(
+        return Err(BotError::invalid_argument(
             "the Bot's Model is disabled; choose another Model",
         ));
     }
     if !model.tools {
-        return Err(ApiError::invalid_argument(
+        return Err(BotError::invalid_argument(
             "the Bot's Model cannot call tools",
         ));
     }
     let thinking = match bot.thinking {
         Some(level) => {
-            crate::commands::check_thinking_capability(&model, level)?;
+            crate::bot::run::check_thinking_capability(&model, level)?;
             Some(level)
         }
         None if model.thinks => {
-            crate::commands::selected_default_thinking(&model, default_thinking)
+            crate::bot::run::selected_default_thinking(&model, default_thinking)
         }
         None => None,
     };
     Ok((model, provider, api_key, thinking))
 }
 
-fn missing_bot_model_error(bot: &BotView) -> ApiError {
+fn missing_bot_model_error(bot: &BotView) -> BotError {
     let message = match bot.model_name.as_deref() {
         Some(name) => {
             format!("the Bot's Model \"{name}\" is no longer available; choose another Model")
         }
         None => "the Bot's Model is no longer available; choose another Model".to_owned(),
     };
-    ApiError::invalid_argument(message)
+    BotError::invalid_argument(message)
 }
 
 /// Records a queued run that cannot start as failed, confirming its command.
@@ -574,7 +573,7 @@ pub async fn fail_queued_run(
     run: &RunView,
     reason: &str,
     runs: &RunQueue,
-) -> Result<(), ApiError> {
+) -> Result<(), BotError> {
     // A stop already recorded the end: the failure writes nothing.
     let _gate = runs.gate(run.bot).await;
     if !run_is_active(state, run.id)? {
@@ -621,13 +620,13 @@ pub async fn fail_queued_run(
         "text": text,
         "usage": usage,
     });
-    append(
+    BotError::append(
         store,
         Id::new(),
         format!("run.fail:{}", run.id),
         drafts,
         None,
-        crate::commands::maybe_settle_legacy_command(run.settles_command, run.command, result),
+        crate::bot::run::maybe_settle_legacy_command(run.settles_command, run.command, result),
     )
     .await?;
     Ok(())
@@ -641,7 +640,7 @@ pub async fn fail_denied_run(
     state: crate::state::StateRef<'_>,
     run: &RunView,
     runs: &RunQueue,
-) -> Result<Vec<Event>, ApiError> {
+) -> Result<Vec<Event>, BotError> {
     if run.quiet || run.subagent.is_some() {
         let error = if run.subagent.is_some() {
             "You denied the action, so I stopped."
@@ -663,7 +662,7 @@ pub async fn fail_denied_run(
             run.tainted,
             false,
         )];
-        let appended = append(
+        let appended = BotError::append(
             store,
             Id::new(),
             format!("quiet.denied:{}", run.id),
@@ -693,7 +692,7 @@ pub(crate) async fn fail_resume(
     state: crate::state::StateRef<'_>,
     run: &RunView,
     runs: &RunQueue,
-) -> Result<Vec<Event>, ApiError> {
+) -> Result<Vec<Event>, BotError> {
     fail_run(
         store,
         state,
@@ -715,7 +714,7 @@ pub(crate) async fn fail_run(
     text: &str,
     error: &str,
     runs: &RunQueue,
-) -> Result<Vec<Event>, ApiError> {
+) -> Result<Vec<Event>, BotError> {
     let _gate = runs.gate(run.bot).await;
     fail_run_locked(store, state, run, text, error).await
 }
@@ -730,7 +729,7 @@ pub(crate) async fn fail_run_locked(
     run: &RunView,
     text: &str,
     error: &str,
-) -> Result<Vec<Event>, ApiError> {
+) -> Result<Vec<Event>, BotError> {
     // A stop recorded the end while this failure was on its way: the run has
     // nothing left to write and the record already says how it ended.
     if !run_is_active(state, run.id)? {
@@ -780,13 +779,13 @@ pub(crate) async fn fail_run_locked(
         run.tainted,
         false,
     ));
-    let appended = append(
+    let appended = BotError::append(
         store,
         Id::new(),
         format!("run.fail:{}", run.id),
         drafts,
         None,
-        crate::commands::maybe_settle_legacy_command(run.settles_command, run.command, result),
+        crate::bot::run::maybe_settle_legacy_command(run.settles_command, run.command, result),
     )
     .await?;
     Ok(appended.events)
@@ -796,8 +795,8 @@ pub(crate) async fn fail_run_locked(
 ///
 /// A run whose end is recorded is finished or stopped: a late reply, failure,
 /// or end must not be written after that event.
-pub(crate) fn run_is_active(state: crate::state::StateRef<'_>, run: Id) -> Result<bool, ApiError> {
-    let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+pub(crate) fn run_is_active(state: crate::state::StateRef<'_>, run: Id) -> Result<bool, BotError> {
+    let state = state.read().map_err(|_| BotError::internal("state lock"))?;
 
     Ok(state
         .runs
@@ -843,7 +842,7 @@ pub(crate) fn pinned_access(run: &RunView) -> crate::state::AccessView {
 pub(crate) fn resumed_access(
     run: &RunView,
     bot: &BotView,
-) -> Result<crate::state::AccessView, ApiError> {
+) -> Result<crate::state::AccessView, BotError> {
     let access = if run.started.is_none() {
         crate::state::AccessView {
             full_access: bot.full_access,
@@ -856,7 +855,7 @@ pub(crate) fn resumed_access(
         pinned_access(run)
     };
     if run.cwd.is_some() && !run.cwd_configured && !access.cwd_writable {
-        return Err(ApiError::conflict(
+        return Err(BotError::conflict(
             "this run was recorded before Neha marked its directory writable; send the message again",
         ));
     }
@@ -905,7 +904,7 @@ pub(crate) fn resumed_access_with(
     state: &State,
     run: &RunView,
     bot: &BotView,
-) -> Result<crate::state::AccessView, ApiError> {
+) -> Result<crate::state::AccessView, BotError> {
     let mut access = resumed_access(run, bot)?;
     if run.started.is_some() {
         // A started Run keeps what it pinned; a record written before the

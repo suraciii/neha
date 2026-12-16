@@ -237,7 +237,6 @@ NEHA_SPACE_UPWARD_ALLOWLIST: frozenset[tuple[str, str]] = frozenset({
     ("crates/neha-space/src/bot/run/execute.rs", "server"),
     ("crates/neha-space/src/bot/run/journal.rs", "commands"),
     ("crates/neha-space/src/bot/run/journal.rs", "server"),
-    ("crates/neha-space/src/bot/run/lifecycle.rs", "commands"),
     ("crates/neha-space/src/bot/run/lifecycle.rs", "server"),
     ("crates/neha-space/src/bot/run/queue.rs", "commands"),
     ("crates/neha-space/src/channel/api.rs", "server"),

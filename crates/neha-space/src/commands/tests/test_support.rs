@@ -3,7 +3,7 @@
 pub(super) use super::super::fixtures::*;
 use super::super::*;
 pub(super) use crate::config::PluginsConfig;
-pub(super) use crate::state::{AccessView, VaultView};
+pub(super) use crate::state::{AccessView, ModelView, ProviderView, VaultView};
 pub(super) use crate::store::AppendRequest;
 pub(super) use neha::error::ErrorCode;
 pub(super) use neha::id::Id;
@@ -507,7 +507,7 @@ pub(super) fn vault_recorder<'a>(
         compactor: super::super::Compactor::new(
             model,
             &request,
-            super::super::provider_protocol(&request.provider).unwrap(),
+            crate::bot::run::provider_protocol(&request.provider).unwrap(),
         ),
         trusted_mcp: crate::bot::run::TrustedMcp::default(),
         tainted: false,

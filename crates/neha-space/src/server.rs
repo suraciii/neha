@@ -1713,7 +1713,7 @@ pub mod test_support {
         prompt: String,
         time_zone: String,
     ) -> Result<neha::id::Id, ApiError> {
-        server
+        Ok(server
             .standing_ops()
             .create(
                 command,
@@ -1726,8 +1726,8 @@ pub mod test_support {
                 prompt,
                 time_zone,
             )
-            .await
-            .map(|view| view.work)
+            .await?
+            .work)
     }
 
     /// Fires one Standing Work item and returns the recorded outcome (or `None`

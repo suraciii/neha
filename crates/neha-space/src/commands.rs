@@ -38,6 +38,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::blobs::Blobs;
+use crate::bot::error::BotError;
 pub(crate) use crate::bot::memory::{memory_entry_json, memory_limits_json, memory_used_json};
 #[cfg(test)]
 use crate::bot::run::{MAX_TOOL_NAME_BYTES, mcp_call_identity_matches, plan_credential_request};
@@ -58,15 +59,13 @@ pub(crate) use crate::bot::run::memory_pause;
 use crate::error::ApiError;
 use crate::secrets::Secrets;
 use crate::server::PairingAttempts;
-use crate::state::{
-    BotView, ComputerView, ModelView, ProviderView, RuleView, SharedRuntime, State, StateAccess,
-};
+use crate::state::{BotView, ComputerView, RuleView, SharedRuntime, State, StateAccess};
 use crate::store::{CommandRecord, ProjectedStore};
 use crate::workers::WorkerRuntime;
 
 pub(crate) use crate::commit::append;
 pub(crate) use crate::commit::{
-    append_confirming, append_request, append_with_secrets, append_with_vault, apply, store_error,
+    append_confirming, append_request, append_with_secrets, append_with_vault, store_error,
 };
 pub(crate) use board::{
     BoardRun, BoardWrite, board_archive, board_canvas_save, board_create, board_delete,
@@ -499,6 +498,47 @@ impl From<crate::conversation::Error> for ApiError {
             crate::conversation::Error::InvalidArgument(message) => {
                 ApiError::invalid_argument(message)
             }
+        }
+    }
+}
+
+impl From<BotError> for ApiError {
+    fn from(error: BotError) -> Self {
+        match error {
+            BotError::Internal => ApiError::internal(""),
+            BotError::InvalidArgument(message) => ApiError::invalid_argument(message),
+            BotError::NotFound(message) => ApiError::not_found(message),
+            BotError::Forbidden(message) => ApiError::forbidden(message),
+            BotError::Conflict(message) => ApiError::conflict(message),
+            BotError::Unavailable(message) => ApiError::unavailable(message),
+            BotError::IdempotencyConflict(message) => ApiError::idempotency_conflict(message),
+            BotError::UnsupportedVersion(message) => ApiError::unsupported_version(message),
+        }
+    }
+}
+
+/// Bridges the remaining command-plane calls a Bot run still makes until its
+/// ports replace them. The Bot domain itself never names `ApiError`.
+impl From<ApiError> for BotError {
+    fn from(error: ApiError) -> Self {
+        match error.code() {
+            neha::error::ErrorCode::Internal => BotError::Internal,
+            neha::error::ErrorCode::InvalidArgument => {
+                BotError::InvalidArgument(error.message().to_owned())
+            }
+            neha::error::ErrorCode::NotFound => BotError::NotFound(error.message().to_owned()),
+            neha::error::ErrorCode::Forbidden => BotError::Forbidden(error.message().to_owned()),
+            neha::error::ErrorCode::Conflict => BotError::Conflict(error.message().to_owned()),
+            neha::error::ErrorCode::Unavailable => {
+                BotError::Unavailable(error.message().to_owned())
+            }
+            neha::error::ErrorCode::IdempotencyConflict => {
+                BotError::IdempotencyConflict(error.message().to_owned())
+            }
+            neha::error::ErrorCode::UnsupportedVersion => {
+                BotError::UnsupportedVersion(error.message().to_owned())
+            }
+            _ => BotError::Internal,
         }
     }
 }
@@ -2130,42 +2170,6 @@ pub(crate) async fn pause_after_screen_check(bot: Id) {
         release.notified().await;
     }
 }
-/// Checks that a Model accepts a thinking level.
-pub(crate) fn check_thinking_capability(
-    model: &ModelView,
-    level: ThinkingLevel,
-) -> Result<(), ApiError> {
-    if !model.thinks {
-        return Err(ApiError::invalid_argument(
-            "the Bot asks for thinking but its Model cannot think",
-        ));
-    }
-    if !model.accepted_thinking().contains(&level) {
-        return Err(ApiError::invalid_argument(
-            "the Model does not support that thinking level",
-        ));
-    }
-
-    Ok(())
-}
-
-/// Picks the closest level a Model accepts.
-fn closest_thinking(model: &ModelView, wanted: ThinkingLevel) -> Option<ThinkingLevel> {
-    model
-        .accepted_thinking()
-        .into_iter()
-        .min_by_key(|level| i32::from(*level as u8).abs_diff(i32::from(wanted as u8)))
-}
-
-/// Uses the Space default when the Model accepts it, else the closest level.
-pub(super) fn selected_default_thinking(
-    model: &ModelView,
-    default: Option<ThinkingLevel>,
-) -> Option<ThinkingLevel> {
-    let wanted = default.unwrap_or(ThinkingLevel::Medium);
-    Some(closest_thinking(model, wanted).unwrap_or(wanted))
-}
-
 pub(crate) fn message_bot(
     state: crate::state::StateRef<'_>,
     chat: Id,
@@ -2188,11 +2192,6 @@ pub(crate) fn message_bot(
         .get(&chat_view.bot)
         .cloned()
         .ok_or_else(|| ApiError::internal("the Chat has no Bot"))
-}
-
-pub(crate) fn provider_protocol(provider: &ProviderView) -> Result<ProviderProtocol, ApiError> {
-    serde_json::from_value(serde_json::Value::String(provider.protocol.clone()))
-        .map_err(|_| ApiError::internal("the Provider records an unknown protocol"))
 }
 
 pub(crate) fn read(
@@ -3141,7 +3140,7 @@ pub mod test_support {
                 .downcast_ref::<crate::store::ProjectedStore>()
                 .is_none()
         {
-            super::apply(state, &appended.events)?;
+            crate::bot::error::BotError::apply(state, &appended.events)?;
         }
         Ok(())
     }
@@ -3344,7 +3343,7 @@ pub mod test_support {
         run: Id,
         resume: &mut Option<neha_loop::Resume>,
     ) -> Result<(), ApiError> {
-        super::load_resume_continuation(store, run, resume).await
+        Ok(super::load_resume_continuation(store, run, resume).await?)
     }
 
     /// Verifies one action that started before the Space stopped.

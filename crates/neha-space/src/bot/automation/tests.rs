@@ -370,7 +370,7 @@ async fn a_completed_one_time_update_is_refused_before_it_writes() {
         )
         .await
         .unwrap();
-    crate::commands::apply(&state, &appended.events).unwrap();
+    crate::bot::error::BotError::apply(&state, &appended.events).unwrap();
     assert!(ops.view(work.work).unwrap().done);
     let before = store.last_seq().await.unwrap();
     let refused = ops
@@ -491,7 +491,7 @@ async fn a_historical_pause_of_completed_work_still_replays() {
         )
         .await
         .unwrap();
-    crate::commands::apply(&state, &appended.events).unwrap();
+    crate::bot::error::BotError::apply(&state, &appended.events).unwrap();
     let historical = EventDraft::new(
         EventKind::StandingWorkUpdated,
         Author::Bot(bot),
@@ -505,7 +505,7 @@ async fn a_historical_pause_of_completed_work_still_replays() {
         )
         .await
         .unwrap();
-    crate::commands::apply(&state, &appended.events).unwrap();
+    crate::bot::error::BotError::apply(&state, &appended.events).unwrap();
     let mut replayed = State::default();
     store.replay(&mut replayed).await.unwrap();
     let replayed = replayed.standing_work.get(&work.work).unwrap();

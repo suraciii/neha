@@ -492,7 +492,7 @@ pub(crate) async fn prepare_resume(
         .cloned()
         .ok_or_else(|| ApiError::internal("the Run is gone"))?;
     let input = recovery_input_from_snapshot(snapshot, &state, &run, mcp, &prerequisite_evidence);
-    plan_resume(&state, &run, input, pictures)
+    Ok(plan_resume(&state, &run, input, pictures)?)
 }
 
 /// Plans how one run this Space start found interrupted continues.
@@ -529,9 +529,11 @@ pub(crate) fn prepare_resume_for_test(
         Resume,
         neha::usage::Usage,
     ),
-    ApiError,
+    crate::bot::error::BotError,
 > {
-    let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+    let state = state
+        .read()
+        .map_err(|_| crate::bot::error::BotError::internal("state lock"))?;
     let snapshot = HistorySnapshot::from_state(HistoryRequest::for_run(run, &state), &state);
     let input = recovery_input_from_snapshot(snapshot, &state, run, mcp, &HashMap::new());
     plan_resume(&state, run, input, pictures)
@@ -564,7 +566,7 @@ pub(crate) async fn record_recovered_action(
     error: Option<String>,
     status: RecordedActionStatus,
     scrubbed: Scrubbed,
-) -> Result<(), ApiError> {
+) -> Result<(), crate::bot::error::BotError> {
     record_recovered_action_with(
         store, state, events, fanout, pending, action, output, error, status, scrubbed,
     )

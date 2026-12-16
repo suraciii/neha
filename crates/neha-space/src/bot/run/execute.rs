@@ -22,11 +22,10 @@ use neha_loop::{Continuation, LoopError, Resume, RunOutcome, RunRequest, Yield};
 use serde_json::{Value, json};
 
 use crate::blobs::Blobs;
-use crate::commit::{append, store_error};
+use crate::bot::error::BotError;
 use crate::computer_link::ComputerLinks;
 use crate::conversation::drafts::MessageDraft;
 use crate::conversation::route::resolve_message_mentions;
-use crate::error::ApiError;
 use crate::local::LocalPluginRoot;
 use crate::model::{ModelClient, SpaceModel};
 use crate::remote::RemoteRuntime;
@@ -147,7 +146,7 @@ pub(crate) struct RunExecution<'a, R> {
     pub(crate) reasoning_redactor: &'a dyn ReasoningRedactor,
     pub(crate) runtime: R,
     pub(crate) planner: &'a dyn RunRecoveryPlanner,
-    pub(crate) provider_protocol: fn(&ProviderView) -> Result<ProviderProtocol, ApiError>,
+    pub(crate) provider_protocol: fn(&ProviderView) -> Result<ProviderProtocol, BotError>,
     pub(crate) meter: Option<Arc<crate::billing::RunUsageMeter>>,
 }
 
@@ -342,7 +341,7 @@ pub(crate) async fn finish_recovered_final(
     record_step: Option<u32>,
     reply_usage: neha::usage::Usage,
     runs: &RunQueue,
-) -> Result<Finished, ApiError> {
+) -> Result<Finished, BotError> {
     // The recovered answer ends a Run whose recorder never ran in this
     // process, so the record rebuilds the taint the end persists.
     let tainted = super::auto_review::run_tainted(store, state, run.id).await;
@@ -351,7 +350,7 @@ pub(crate) async fn finish_recovered_final(
     // since. The record under the gate decides which of the three it is.
     let current = state
         .read()
-        .map_err(|_| ApiError::internal("state lock"))?
+        .map_err(|_| BotError::internal("state lock"))?
         .runs
         .get(&run.id)
         .cloned();
@@ -365,7 +364,7 @@ pub(crate) async fn finish_recovered_final(
     if succeeded {
         let can_finish = state
             .read()
-            .map_err(|_| ApiError::internal("state lock"))?
+            .map_err(|_| BotError::internal("state lock"))?
             .can_finish_run(run.id);
         if !can_finish {
             // Keep the Bot's execution place: the caller replans and reads
@@ -389,7 +388,7 @@ pub(crate) async fn finish_recovered_final(
     }
     let usage = state
         .read()
-        .map_err(|_| ApiError::internal("state lock"))?
+        .map_err(|_| BotError::internal("state lock"))?
         .finished_usage(run.id, Some(usage));
     let (text, silent) = settle_completion(state, run.id, run.allow_silent, text, succeeded)?;
     let silent = silent || run.subagent.is_some();
@@ -442,7 +441,10 @@ pub(crate) async fn finish_recovered_final(
     {
         request = request.with_confirmation(command, confirmation);
     }
-    store.append(request).await.map_err(store_error)?;
+    store
+        .append(request)
+        .await
+        .map_err(BotError::from_store_error)?;
     runs.clear_active_run(run.bot, run.id, run.subagent);
     Ok(Finished::Completed(Vec::new()))
 }
@@ -460,7 +462,7 @@ pub(crate) async fn record_standing_aside(
     pending: &PendingRun,
     reason: &Yield,
     skipped: &[neha::record::SkippedCall],
-) -> Result<(), ApiError> {
+) -> Result<(), BotError> {
     let (wait_reason, text) = match reason {
         Yield::Control => (neha::record::RunWaitReason::Control, Value::Null),
         Yield::Takeover { reason } => {
@@ -500,7 +502,7 @@ pub(crate) async fn record_standing_aside(
             drafts,
         ))
         .await
-        .map_err(store_error)?;
+        .map_err(BotError::from_store_error)?;
     Ok(())
 }
 
@@ -512,7 +514,7 @@ pub(crate) async fn finish_completion(
     outcome: RunOutcome,
     runs: &RunQueue,
     tainted: Option<bool>,
-) -> Result<Finished, ApiError> {
+) -> Result<Finished, BotError> {
     let (text, usage, succeeded) = match outcome {
         RunOutcome::Reply {
             text,
@@ -549,7 +551,7 @@ pub(crate) async fn finish_completion(
     // the next step with it.
     if succeeded {
         let can_finish = {
-            let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+            let state = state.read().map_err(|_| BotError::internal("state lock"))?;
             state.can_finish_run(pending.run)
         };
         if !can_finish {
@@ -581,7 +583,7 @@ pub(crate) async fn finish_completion(
         tainted,
         subagents_pending,
     )?;
-    let completion = append(
+    let completion = BotError::append(
         store,
         Id::new(),
         format!("run.finish:{}", pending.run),
@@ -612,11 +614,11 @@ fn settle_completion(
     allow_silent: bool,
     text: String,
     succeeded: bool,
-) -> Result<(String, bool), ApiError> {
+) -> Result<(String, bool), BotError> {
     if !succeeded {
         return Ok((text, false));
     }
-    let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+    let state = state.read().map_err(|_| BotError::internal("state lock"))?;
     if state.run_handed_off_without_later_steer(run) {
         return Ok((String::new(), true));
     }
@@ -630,7 +632,7 @@ fn settle_completion(
         if may_end_silently {
             return Ok((String::new(), true));
         }
-        return Err(ApiError::invalid_argument(
+        return Err(BotError::invalid_argument(
             "the Model returned an empty reply",
         ));
     }
@@ -653,10 +655,10 @@ fn completion_drafts(
     silent: bool,
     tainted: Option<bool>,
     subagents_pending: bool,
-) -> Result<(Vec<EventDraft>, Value), ApiError> {
+) -> Result<(Vec<EventDraft>, Value), BotError> {
     let usage = state
         .read()
-        .map_err(|_| ApiError::internal("state lock"))?
+        .map_err(|_| BotError::internal("state lock"))?
         .finished_usage(pending.run, Some(usage));
     let status = if succeeded {
         RunStatus::Succeeded
@@ -713,10 +715,10 @@ fn final_message_draft(
     acting: Id,
     run: Id,
     text: &str,
-) -> Result<(Id, EventDraft), ApiError> {
+) -> Result<(Id, EventDraft), BotError> {
     let message = Id::new();
     let (mentions, automation) = {
-        let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+        let state = state.read().map_err(|_| BotError::internal("state lock"))?;
         let viewed = state.runs.get(&run);
         let standing =
             viewed.is_some_and(|run| run.origin == neha::record::RunOrigin::StandingWork);
@@ -746,8 +748,8 @@ pub(crate) fn bot_environment(
     pending: &PendingRun,
     workers: bool,
     links: &ComputerLinks,
-) -> Result<Vec<(String, String)>, ApiError> {
-    let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+) -> Result<Vec<(String, String)>, BotError> {
+    let state = state.read().map_err(|_| BotError::internal("state lock"))?;
     // An SSH Computer runs commands on a host outside the Space. That host
     // never receives the run token, the Space's origin, or the Chat identifier:
     // nothing in its environment could be fenced or removed afterwards.
@@ -760,7 +762,7 @@ pub(crate) fn bot_environment(
     }
     let Some(url) = runtime
         .lock()
-        .map_err(|_| ApiError::internal("runtime state lock"))?
+        .map_err(|_| BotError::internal("runtime state lock"))?
         .url
         .clone()
     else {
@@ -770,7 +772,7 @@ pub(crate) fn bot_environment(
     // here, so a stopped run never hands its shell a credential.
     let Some(token) = runtime
         .lock()
-        .map_err(|_| ApiError::internal("runtime state lock"))?
+        .map_err(|_| BotError::internal("runtime state lock"))?
         .issue_run_token(
             &state,
             crate::state::BotToken {
@@ -860,10 +862,10 @@ pub(crate) async fn record_recovered_step(
     run: Id,
     step: u32,
     usage: neha::usage::Usage,
-) -> Result<(), ApiError> {
+) -> Result<(), BotError> {
     let already = state
         .read()
-        .map_err(|_| ApiError::internal("state lock"))?
+        .map_err(|_| BotError::internal("state lock"))?
         .runs
         .get(&run)
         .is_some_and(|view| view.steps.iter().any(|step_view| step_view.index == step));
@@ -890,7 +892,7 @@ pub(crate) async fn record_recovered_step(
             drafts,
         ))
         .await
-        .map_err(store_error)?;
+        .map_err(BotError::from_store_error)?;
     Ok(())
 }
 
@@ -949,7 +951,7 @@ pub(crate) async fn record_recovered_action<S: ActionScrubber + Send>(
     error: Option<String>,
     status: RecordedActionStatus,
     scrubbed: S,
-) -> Result<(), ApiError> {
+) -> Result<(), BotError> {
     let drafts = vec![
         EventDraft::new(
             EventKind::ActionFinished,
@@ -975,7 +977,7 @@ pub(crate) async fn record_recovered_action<S: ActionScrubber + Send>(
             drafts,
         ))
         .await
-        .map_err(store_error)?;
+        .map_err(BotError::from_store_error)?;
     Ok(())
 }
 
@@ -984,14 +986,14 @@ pub(crate) async fn load_resume_continuation(
     store: &dyn crate::store::RecordBackend,
     run: Id,
     resume: &mut Option<Resume>,
-) -> Result<(), ApiError> {
+) -> Result<(), BotError> {
     let Some(waiting) = resume.as_mut() else {
         return Ok(());
     };
     waiting.continuation = store
         .continuation(run, waiting.step)
         .await
-        .map_err(store_error)?;
+        .map_err(BotError::from_store_error)?;
 
     Ok(())
 }
@@ -1023,10 +1025,10 @@ async fn steered_continuation(
     pending: &PendingRun,
     mcp: &McpCatalog,
     planner: &dyn RunRecoveryPlanner,
-) -> Result<Option<SteeredContinuation>, ApiError> {
+) -> Result<Option<SteeredContinuation>, BotError> {
     let current = state
         .read()
-        .map_err(|_| ApiError::internal("state lock"))?
+        .map_err(|_| BotError::internal("state lock"))?
         .runs
         .get(&pending.run)
         .cloned();
@@ -1040,9 +1042,9 @@ async fn steered_continuation(
     let plan = planner
         .prepare_recovery(store, state, &current, mcp, &pictures)
         .await
-        .map_err(ApiError::internal)?;
+        .map_err(BotError::internal)?;
     let RecoveryPlan::Continue(plan) = plan else {
-        return Err(ApiError::internal(
+        return Err(BotError::internal(
             "a steered run was not planned to continue",
         ));
     };
@@ -1055,7 +1057,7 @@ async fn steered_continuation(
         unknown,
     } = *plan;
     if unknown.is_some() {
-        return Err(ApiError::internal(
+        return Err(BotError::internal(
             "a steered run planned an unknown action",
         ));
     }
@@ -2077,7 +2079,7 @@ async fn finish_failed_completion(
     text: String,
     usage: neha::usage::Usage,
     runs: &RunQueue,
-) -> Result<Finished, ApiError> {
+) -> Result<Finished, BotError> {
     // The Run ends before its recorder rebuilt the live flag; the record is the
     // one source that cannot launder a tainted Run.
     let tainted = super::auto_review::run_tainted(store, state, pending.run).await;
@@ -2095,7 +2097,7 @@ async fn finish_failed_completion(
     ))
     .await?
     {
-        Finished::SteersPending => Err(ApiError::internal(
+        Finished::SteersPending => Err(BotError::internal(
             "a failed run deferred its end for a steer",
         )),
         finished => Ok(finished),
@@ -2105,7 +2107,7 @@ async fn finish_failed_completion(
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn execute_run<R: RunActionRuntime>(
     execution: RunExecution<'_, R>,
-) -> Result<Finished, ApiError> {
+) -> Result<Finished, BotError> {
     let RunExecution {
         store,
         state,
@@ -2176,11 +2178,11 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
                         }
                         let current = state
                             .read()
-                            .map_err(|_| ApiError::internal("state lock"))?
+                            .map_err(|_| BotError::internal("state lock"))?
                             .runs
                             .get(&pending.run)
                             .cloned()
-                            .ok_or_else(|| ApiError::internal("the run is gone"))?;
+                            .ok_or_else(|| BotError::internal("the run is gone"))?;
                         let pictures = replay_pictures(blobs, &current).await;
                         match planner
                             .prepare_recovery(store, state, &current, &offered.mcp, &pictures)

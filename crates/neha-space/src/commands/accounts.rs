@@ -435,7 +435,9 @@ pub(super) async fn space_settings(context: &CommandContext<'_>) -> Result<Outco
         });
         let default_thinking = default_model
             .filter(|model| model.thinks)
-            .and_then(|model| super::selected_default_thinking(model, state.default_thinking));
+            .and_then(|model| {
+                crate::bot::run::selected_default_thinking(model, state.default_thinking)
+            });
         Ok(json!({
             "welcome_bot": state.welcome_bot(),
             "standing_work_paused": state.standing_work_paused,

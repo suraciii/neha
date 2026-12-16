@@ -37,7 +37,7 @@ async fn members_list_installed_packages() {
     );
     let page = space.plane.store.events_from(Seq::ZERO, 100).await.unwrap();
     let replayed = crate::state::SharedState::from_state(crate::state::HotControlState::default());
-    super::super::apply(&replayed, &page.events).unwrap();
+    crate::bot::error::BotError::apply(&replayed, &page.events).unwrap();
     assert_eq!(replayed.read().unwrap().plugins[0].source_identity, None);
 }
 
@@ -5625,7 +5625,7 @@ async fn members_read_the_official_directory_and_the_admin_installs_context7() {
         json!(official)
     );
     let replayed = crate::state::SharedState::from_state(crate::state::HotControlState::default());
-    super::super::apply(&replayed, &page.events).unwrap();
+    crate::bot::error::BotError::apply(&replayed, &page.events).unwrap();
     assert_eq!(
         replayed.read().unwrap().plugins[0]
             .source_identity

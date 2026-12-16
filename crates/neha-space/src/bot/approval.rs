@@ -17,7 +17,7 @@ use neha_loop::tools::SCREEN_NAMES;
 use neha_loop::{Decision, RecordedCall as LoopCall};
 use serde_json::Value;
 
-use crate::error::ApiError;
+use crate::bot::error::BotError;
 use crate::state::{ApprovalView, RuleView, State};
 
 /// Returns the rules a lasting answer to a first screen use records.
@@ -143,7 +143,7 @@ pub(crate) fn derived_rule(
     view: &ApprovalView,
     cwd: Option<&str>,
     style: PathStyle,
-) -> Result<DerivedRule, ApiError> {
+) -> Result<DerivedRule, BotError> {
     let tool = view.tool.clone();
     // A card made for a server's tool names that server and the tool's
     // original name, so the rule that Always allow writes is exact.
@@ -168,7 +168,7 @@ pub(crate) fn derived_rule(
     match view.tool.as_str() {
         neha_loop::tools::RUN_SKILL_SCRIPT => {
             let (Some(skill), Some(script)) = (view.skill, view.script.as_deref()) else {
-                return Err(ApiError::invalid_argument(
+                return Err(BotError::invalid_argument(
                     "the action names no skill and script to make a rule from",
                 ));
             };
@@ -188,7 +188,7 @@ pub(crate) fn derived_rule(
                 .and_then(Value::as_str)
                 .unwrap_or_default();
             let word = command.split_whitespace().next().ok_or_else(|| {
-                ApiError::invalid_argument("the action has no command to make a rule from")
+                BotError::invalid_argument("the action has no command to make a rule from")
             })?;
 
             // A managed start is the same command under the same fence, so its
@@ -212,7 +212,7 @@ pub(crate) fn derived_rule(
                 .filter(|path| !path.is_empty())
                 .is_none()
             {
-                return Err(ApiError::invalid_argument(
+                return Err(BotError::invalid_argument(
                     "the action has no path to make a rule from",
                 ));
             }
@@ -221,7 +221,7 @@ pub(crate) fn derived_rule(
             let scope = lasting_rule_path_at_for(&view.arguments, cwd, style).ok_or_else(|| {
                 // A frightening path may be answered once, but it cannot
                 // become a lasting scope: its parent is not meaningful.
-                ApiError::invalid_argument("the action path cannot make a lasting rule")
+                BotError::invalid_argument("the action path cannot make a lasting rule")
             })?;
 
             Ok(plain(None, Some(scope)))
@@ -235,7 +235,7 @@ pub(crate) fn derived_rule(
 pub(crate) fn recorded_derived_rule(
     view: &ApprovalView,
     style: PathStyle,
-) -> Result<DerivedRule, ApiError> {
+) -> Result<DerivedRule, BotError> {
     use neha::record::ApprovalScope;
     if let Some(server) = view.server {
         return Ok(DerivedRule {
@@ -257,7 +257,7 @@ pub(crate) fn recorded_derived_rule(
                 skill: None,
                 script: None,
             }),
-            _ => Err(ApiError::invalid_argument(
+            _ => Err(BotError::invalid_argument(
                 "this approval cannot make a lasting rule",
             )),
         };
@@ -270,7 +270,7 @@ pub(crate) fn recorded_derived_rule(
             Some(ApprovalScope::Root {}) => ".".to_owned(),
             Some(ApprovalScope::Files { path }) => path.clone(),
             _ => {
-                return Err(ApiError::invalid_argument(
+                return Err(BotError::invalid_argument(
                     "the approval records no path scope to make a rule from",
                 ));
             }

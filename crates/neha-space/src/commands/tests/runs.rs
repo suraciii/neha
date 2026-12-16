@@ -1,6 +1,6 @@
 use super::super::*;
 use super::test_support::*;
-use crate::state::RunStatus;
+use crate::state::{ModelView, RunStatus};
 use crate::store::Projection as _;
 
 fn empty_history_snapshot() -> crate::store::read::HistorySnapshot {

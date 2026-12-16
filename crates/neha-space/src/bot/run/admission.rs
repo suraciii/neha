@@ -12,7 +12,7 @@ use neha::id::Id;
 use neha::record::{Author, EventDraft, EventKind};
 use serde_json::json;
 
-use crate::error::ApiError;
+use crate::bot::error::BotError;
 
 /// The Run a Message queued, as the record names it.
 pub(crate) struct NewRun {
@@ -90,9 +90,9 @@ pub(crate) fn context_draft(
 pub(crate) fn working_directory(
     cwd: &str,
     style: neha::folder::PathStyle,
-) -> Result<String, ApiError> {
+) -> Result<String, BotError> {
     neha::folder::normalize_folder_for(cwd, style).map_err(|error| {
-        ApiError::invalid_argument(format!("a working directory {}", error.reason()))
+        BotError::invalid_argument(format!("a working directory {}", error.reason()))
     })
 }
 

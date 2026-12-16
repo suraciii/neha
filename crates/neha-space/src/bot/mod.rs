@@ -12,6 +12,7 @@
 pub(crate) mod approval;
 pub(crate) mod automation;
 pub(crate) mod computer_access;
+pub(crate) mod error;
 pub(crate) mod expiry;
 pub(crate) mod memory;
 pub(crate) mod process_events;

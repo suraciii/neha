@@ -17,6 +17,7 @@ use neha::surface::{
 use rand::RngExt as _;
 use serde_json::{Value, json};
 
+use crate::bot::run::check_thinking_capability;
 use crate::computer_link::AccessCapabilities;
 use crate::error::ApiError;
 use crate::identity::Account;
@@ -24,12 +25,11 @@ use crate::seam::DeploymentModelCatalog;
 use crate::state::{BotUsage, BotView, ModelView, State, primary_bot_offer_command};
 
 use crate::commands::{
-    CommandContext, Outcome, append, append_confirming, check_thinking_capability, checked_grant,
-    computer_users, discard_hosted_workspace, effective_space_default_model_id,
-    ensure_space_computer, existing, existing_outcome, fresh_hosted, hosted_workspace, json_error,
-    load_deployment_catalog, local_computer, normalized_grants_for, offer_computer, read,
-    recorded_outcome, replay_owned, stop_end_events, store_error, viewed_computer,
-    viewed_computer_for,
+    CommandContext, Outcome, append, append_confirming, checked_grant, computer_users,
+    discard_hosted_workspace, effective_space_default_model_id, ensure_space_computer, existing,
+    existing_outcome, fresh_hosted, hosted_workspace, json_error, load_deployment_catalog,
+    local_computer, normalized_grants_for, offer_computer, read, recorded_outcome, replay_owned,
+    stop_end_events, store_error, viewed_computer, viewed_computer_for,
 };
 
 /// Notes that a Bot was assigned to a Hosted Computer.

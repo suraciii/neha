@@ -20,6 +20,7 @@ use serde_json::json;
 use crate::blobs::Blobs;
 use crate::bot::expiry::Expiry;
 use crate::bot::run::RunDeps;
+use crate::bot::run::provider_protocol;
 use crate::bot::run::{
     CallIndex, Compactor, Finished, InstructionState, McpCatalog, McpCredentialFuture,
     OfferedTools, PendingRun, PromptParts, RunExecution, RunLog, RunMcpCapabilities, RunQueue,
@@ -28,7 +29,6 @@ use crate::bot::run::{
     exceeded_budget, execute_run, finish_completion, load_history_snapshot, run_access,
     run_is_active, screens_offered,
 };
-use crate::commands::provider_protocol;
 use crate::commands::{selected_mcp_credential, stdio_spec};
 use crate::computer_link::ComputerLinks;
 use crate::error::ApiError;
@@ -855,7 +855,8 @@ pub(crate) async fn finish_run_with(
                     return Box::pin(finish_completion(
                         store, state, &pending, outcome, runs, None,
                     ))
-                    .await;
+                    .await
+                    .map_err(ApiError::from);
                 }
             }
         }
@@ -870,7 +871,8 @@ pub(crate) async fn finish_run_with(
                 return Box::pin(finish_completion(
                     store, state, &pending, outcome, runs, None,
                 ))
-                .await;
+                .await
+                .map_err(ApiError::from);
             }
             let hosted = kind.as_deref() == Some("hosted");
             let owner = computer_view
@@ -911,7 +913,8 @@ pub(crate) async fn finish_run_with(
                 return Box::pin(finish_completion(
                     store, state, &pending, outcome, runs, None,
                 ))
-                .await;
+                .await
+                .map_err(ApiError::from);
             }
             // The sandbox sees the whole Computer Workspace at /workspace,
             // so Bots on the same Computer share its files. The run starts in
@@ -926,7 +929,8 @@ pub(crate) async fn finish_run_with(
                 return Box::pin(finish_completion(
                     store, state, &pending, outcome, runs, None,
                 ))
-                .await;
+                .await
+                .map_err(ApiError::from);
             };
             let workspace = plane
                 .runtime
@@ -966,7 +970,8 @@ pub(crate) async fn finish_run_with(
                     return Box::pin(finish_completion(
                         store, state, &pending, outcome, runs, None,
                     ))
-                    .await;
+                    .await
+                    .map_err(ApiError::from);
                 }
             }
         }
@@ -1056,6 +1061,7 @@ pub(crate) async fn finish_run_with(
         meter: Some(meter),
     }))
     .await
+    .map_err(ApiError::from)
 }
 
 /// Builds the tools one run offers through the command surface's MCP capabilities.

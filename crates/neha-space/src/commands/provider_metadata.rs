@@ -37,9 +37,9 @@ use super::providers::{
 };
 use super::{
     CommandContext, Outcome, alternate_provider_add_fingerprint, append, append_request, existing,
-    existing_compatible, existing_outcome, json_error, provider_protocol, recorded_outcome,
-    store_error,
+    existing_compatible, existing_outcome, json_error, recorded_outcome, store_error,
 };
+use crate::bot::run::provider_protocol;
 
 /// The context window a Model gets when no source names one.
 const FALLBACK_CONTEXT_LIMIT: u32 = 128_000;

@@ -10,7 +10,7 @@ use neha::id::Id;
 use neha::record::ComputerSharing;
 use neha_loop::tools::AddSshComputerArguments;
 
-use crate::error::ApiError;
+use crate::bot::error::BotError;
 
 /// The resolved endpoint and settings one SSH Computer create was planned for.
 #[derive(Clone, Debug)]
@@ -63,16 +63,16 @@ pub(crate) fn ssh_create_target(
     bot: Id,
     run: Id,
     arguments: &AddSshComputerArguments,
-) -> Result<SshCreateTarget, ApiError> {
+) -> Result<SshCreateTarget, BotError> {
     let credential =
         crate::vault::usable_ssh_credential(state, acting, bot, run, &arguments.credential)
-            .map_err(ApiError::invalid_argument)?;
+            .map_err(BotError::invalid_argument)?;
     let name = arguments.name.trim().to_owned();
     if name.is_empty() {
-        return Err(ApiError::invalid_argument("a Computer needs a name"));
+        return Err(BotError::invalid_argument("a Computer needs a name"));
     }
     if name.chars().count() > 64 {
-        return Err(ApiError::invalid_argument(
+        return Err(BotError::invalid_argument(
             "a Computer name is at most 64 characters",
         ));
     }
@@ -91,7 +91,7 @@ pub(crate) fn ssh_create_target(
     )?;
     let port = match (arguments.port, credential.port) {
         (Some(port), Some(stored)) if port != stored => {
-            return Err(ApiError::invalid_argument(format!(
+            return Err(BotError::invalid_argument(format!(
                 "the Vault entry {:?} is for port {stored}; omit port or pass the same value",
                 arguments.credential
             )));
@@ -101,7 +101,7 @@ pub(crate) fn ssh_create_target(
         (None, None) => 22,
     };
     if port == 0 {
-        return Err(ApiError::invalid_argument(
+        return Err(BotError::invalid_argument(
             "the port must be between 1 and 65535",
         ));
     }
@@ -125,31 +125,31 @@ fn resolve_ssh_endpoint(
     explicit: Option<&str>,
     stored: Option<&str>,
     entry_name: &str,
-) -> Result<String, ApiError> {
+) -> Result<String, BotError> {
     let explicit = explicit.map(str::trim).filter(|value| !value.is_empty());
     match (explicit, stored) {
         (Some(declared), Some(stored)) if declared != stored => {
-            Err(ApiError::invalid_argument(format!(
+            Err(BotError::invalid_argument(format!(
                 "the Vault entry {entry_name:?} is for {what} {stored:?}; omit {what} or pass the same value"
             )))
         }
         (Some(declared), _) => Ok(declared.to_owned()),
         (None, Some(stored)) => Ok(stored.to_owned()),
-        (None, None) => Err(ApiError::invalid_argument(format!(
+        (None, None) => Err(BotError::invalid_argument(format!(
             "the Vault entry {entry_name:?} names no {what}; give {what} with the call"
         ))),
     }
 }
 
 /// Normalizes the default remote directory an SSH Computer records.
-pub(crate) fn normalize_ssh_workspace(workspace: &str) -> Result<String, ApiError> {
+pub(crate) fn normalize_ssh_workspace(workspace: &str) -> Result<String, BotError> {
     if workspace.len() > 4096 {
-        return Err(ApiError::invalid_argument(
+        return Err(BotError::invalid_argument(
             "the default remote directory must be at most 4096 bytes",
         ));
     }
     if workspace.chars().any(char::is_control) {
-        return Err(ApiError::invalid_argument(
+        return Err(BotError::invalid_argument(
             "the default remote directory cannot contain control characters",
         ));
     }
@@ -158,7 +158,7 @@ pub(crate) fn normalize_ssh_workspace(workspace: &str) -> Result<String, ApiErro
         return Ok(String::new());
     }
     neha::folder::normalize_folder_for(workspace, neha::folder::PathStyle::Posix).map_err(|error| {
-        ApiError::invalid_argument(format!("the default remote directory {}", error.reason()))
+        BotError::invalid_argument(format!("the default remote directory {}", error.reason()))
     })
 }
 
@@ -186,9 +186,9 @@ pub(crate) async fn preflight_ssh_create(
     ssh: &crate::ssh::SshPool,
     security: &crate::net::SecurityPolicy,
     target: &SshCreateTarget,
-) -> Result<SshCreatePlan, ApiError> {
+) -> Result<SshCreatePlan, BotError> {
     if let Some(refusal) = ssh.dial_refusal() {
-        return Err(ApiError::invalid_argument(refusal));
+        return Err(BotError::invalid_argument(refusal));
     }
     crate::net::resolve_outbound_tcp(
         &target.host,
@@ -197,7 +197,7 @@ pub(crate) async fn preflight_ssh_create(
         &security.outbound_allowlist,
     )
     .await
-    .map_err(|error| ApiError::invalid_argument(error.to_string()))?;
+    .map_err(|error| BotError::invalid_argument(error.to_string()))?;
     let probe = ssh
         .probe(
             None,
@@ -211,18 +211,18 @@ pub(crate) async fn preflight_ssh_create(
             },
         )
         .await
-        .map_err(ApiError::invalid_argument)?;
+        .map_err(BotError::invalid_argument)?;
     if !probe.reachable {
         let reason = probe
             .error
             .unwrap_or_else(|| format!("cannot reach {}:{}", target.host, target.port));
-        return Err(ApiError::invalid_argument(reason));
+        return Err(BotError::invalid_argument(reason));
     }
     if let Some(error) = probe.error {
-        return Err(ApiError::invalid_argument(error));
+        return Err(BotError::invalid_argument(error));
     }
     let Some(host_key_fingerprint) = probe.host_key_fingerprint else {
-        return Err(ApiError::invalid_argument(format!(
+        return Err(BotError::invalid_argument(format!(
             "{}:{} presented no host key fingerprint",
             target.host, target.port
         )));
@@ -233,7 +233,7 @@ pub(crate) async fn preflight_ssh_create(
         &target.username,
         &host_key_fingerprint,
     )
-    .map_err(ApiError::invalid_argument)?;
+    .map_err(BotError::invalid_argument)?;
     let settings_digest = planned_digest(target, &host_key_fingerprint);
     Ok(SshCreatePlan {
         target: target.clone(),

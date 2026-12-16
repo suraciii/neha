@@ -20,6 +20,7 @@ mod execute;
 pub(crate) mod journal;
 mod lifecycle;
 pub(crate) mod management_call;
+pub(crate) mod model;
 pub(crate) mod naming;
 pub(crate) mod process_wake;
 mod prompt;
@@ -30,6 +31,8 @@ pub(crate) mod redaction;
 pub(crate) mod ssh_plan;
 
 pub(crate) use execute::{McpDiscoveryFailure, ScreenOffer, UnavailableMcp, discover_server_tools};
+
+pub(crate) use model::{check_thinking_capability, provider_protocol, selected_default_thinking};
 
 pub(crate) use execute::Finished;
 pub(crate) use execute::{

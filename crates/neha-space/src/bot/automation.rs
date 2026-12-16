@@ -22,10 +22,9 @@ use serde_json::{Value, json};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::task::JoinHandle;
 
+use crate::bot::error::BotError;
 use crate::bot::expiry::Expiry;
-use crate::commands::apply;
 use crate::config::LimitsConfig;
-use crate::error::ApiError;
 use crate::server::{FanoutRouter, SpaceServer};
 use crate::state::{RunStatus, StandingWorkView};
 #[cfg(any(test, feature = "test-support"))]
@@ -226,7 +225,7 @@ impl<'a> StandingOps<'a> {
         trigger: StandingTrigger,
         prompt: String,
         time_zone: String,
-    ) -> Result<StandingWorkView, ApiError> {
+    ) -> Result<StandingWorkView, BotError> {
         let _decision = self.control.lock.lock().await;
         let data = StandingWorkAdded {
             work: Id::new(),
@@ -243,13 +242,13 @@ impl<'a> StandingOps<'a> {
         let count = self
             .state
             .read()
-            .map_err(|_| ApiError::internal("state lock"))?
+            .map_err(|_| BotError::internal("state lock"))?
             .standing_work
             .values()
             .filter(|work| work.bot == bot && !work.done)
             .count();
         if count >= self.control.limits.standing_work_per_bot as usize {
-            return Err(ApiError::invalid_argument(format!(
+            return Err(BotError::invalid_argument(format!(
                 "a Bot holds at most {} Standing Work items",
                 self.control.limits.standing_work_per_bot
             )));
@@ -257,7 +256,7 @@ impl<'a> StandingOps<'a> {
         let draft = EventDraft::new(
             EventKind::StandingWorkAdded,
             Author::Bot(bot),
-            serde_json::to_value(&data).map_err(crate::commands::json_error)?,
+            serde_json::to_value(&data).map_err(BotError::json)?,
         )
         .acting(creator);
         draft.validate().map_err(invalid_event)?;
@@ -329,18 +328,18 @@ impl<'a> StandingOps<'a> {
         command: Id,
         fingerprint: String,
         data: StandingWorkUpdate,
-    ) -> Result<StandingWorkView, ApiError> {
+    ) -> Result<StandingWorkView, BotError> {
         let _decision = self.control.lock.lock().await;
         let work = self.manageable(account, data.work)?;
         if work.done {
-            return Err(ApiError::invalid_argument(
+            return Err(BotError::invalid_argument(
                 "a completed one-time Standing Work cannot be paused or changed",
             ));
         }
         let draft = EventDraft::new(
             EventKind::StandingWorkUpdated,
             Author::Bot(work.bot),
-            serde_json::to_value(&data).map_err(crate::commands::json_error)?,
+            serde_json::to_value(&data).map_err(BotError::json)?,
         )
         .acting(account);
         draft.validate().map_err(invalid_event)?;
@@ -364,7 +363,7 @@ impl<'a> StandingOps<'a> {
         command: Id,
         fingerprint: String,
         work: Id,
-    ) -> Result<(), ApiError> {
+    ) -> Result<(), BotError> {
         let _decision = self.control.lock.lock().await;
         let view = self.manageable(account, work)?;
         let _gate = self.runs.gate(view.bot).await;
@@ -407,8 +406,7 @@ impl<'a> StandingOps<'a> {
             EventDraft::new(
                 EventKind::StandingWorkRemoved,
                 Author::Bot(view.bot),
-                serde_json::to_value(&StandingWorkRemoved { work })
-                    .map_err(crate::commands::json_error)?,
+                serde_json::to_value(&StandingWorkRemoved { work }).map_err(BotError::json)?,
             )
             .acting(account),
         );
@@ -429,7 +427,7 @@ impl<'a> StandingOps<'a> {
         command: Id,
         fingerprint: String,
         work: Id,
-    ) -> Result<Value, ApiError> {
+    ) -> Result<Value, BotError> {
         let _decision = self.control.lock.lock().await;
         self.manageable(account, work)?;
         let now = self.expiry.clock().now();
@@ -447,30 +445,30 @@ impl<'a> StandingOps<'a> {
     }
 
     /// Returns a view after an append.
-    pub fn view(&self, work: Id) -> Result<StandingWorkView, ApiError> {
+    pub fn view(&self, work: Id) -> Result<StandingWorkView, BotError> {
         self.state
             .read()
-            .map_err(|_| ApiError::internal("state lock"))?
+            .map_err(|_| BotError::internal("state lock"))?
             .standing_work
             .get(&work)
             .cloned()
-            .ok_or_else(|| ApiError::not_found("no such Standing Work"))
+            .ok_or_else(|| BotError::not_found("no such Standing Work"))
     }
 
     /// Checks the creator-or-Bot-owner permission shared by mutations.
-    pub fn manageable(&self, account: Id, work: Id) -> Result<StandingWorkView, ApiError> {
+    pub fn manageable(&self, account: Id, work: Id) -> Result<StandingWorkView, BotError> {
         let state = self
             .state
             .read()
-            .map_err(|_| ApiError::internal("state lock"))?;
+            .map_err(|_| BotError::internal("state lock"))?;
         let view = state
             .standing_work
             .get(&work)
             .cloned()
-            .ok_or_else(|| ApiError::not_found("no such Standing Work"))?;
+            .ok_or_else(|| BotError::not_found("no such Standing Work"))?;
         let owner = state.bots.get(&view.bot).map(|bot| bot.owner);
         if view.creator != account && owner != Some(account) {
-            return Err(ApiError::forbidden(
+            return Err(BotError::forbidden(
                 "only the Standing Work creator or the Bot owner may change it",
             ));
         }
@@ -483,7 +481,7 @@ impl<'a> StandingOps<'a> {
         command: Id,
         fingerprint: String,
         drafts: Vec<EventDraft>,
-    ) -> Result<(), ApiError> {
+    ) -> Result<(), BotError> {
         self.append_with_result(command, fingerprint, drafts, None)
             .await
     }
@@ -495,7 +493,7 @@ impl<'a> StandingOps<'a> {
         fingerprint: String,
         drafts: Vec<EventDraft>,
         result: Option<Value>,
-    ) -> Result<(), ApiError> {
+    ) -> Result<(), BotError> {
         self.append_with_result_at(
             command,
             fingerprint,
@@ -514,7 +512,7 @@ impl<'a> StandingOps<'a> {
         drafts: Vec<EventDraft>,
         result: Option<Value>,
         at: Timestamp,
-    ) -> Result<(), ApiError> {
+    ) -> Result<(), BotError> {
         let mut request = AppendRequest::new(command, fingerprint, drafts).with_at(at);
         if let Some(result) = result {
             request = request.with_result(result);
@@ -523,10 +521,10 @@ impl<'a> StandingOps<'a> {
             .store
             .append_for_standing(request)
             .await
-            .map_err(crate::commands::store_error)?;
+            .map_err(BotError::from_store_error)?;
         if !applied {
             if !appended.existing {
-                apply(self.state, &appended.events)?;
+                BotError::apply(self.state, &appended.events)?;
             }
             crate::server::fanout::publish(
                 self.events,
@@ -547,21 +545,21 @@ impl<'a> StandingOps<'a> {
         command: Id,
         fingerprint: Option<String>,
         result_user: Option<Id>,
-    ) -> Result<FireResult, ApiError> {
+    ) -> Result<FireResult, BotError> {
         let fingerprint = fingerprint.unwrap_or_else(|| format!("standing-fire:{command}"));
         let work = {
             let state = self
                 .state
                 .read()
-                .map_err(|_| ApiError::internal("state lock"))?;
+                .map_err(|_| BotError::internal("state lock"))?;
             state
                 .standing_work
                 .get(&work_id)
                 .cloned()
-                .ok_or_else(|| ApiError::not_found("no such Standing Work"))?
+                .ok_or_else(|| BotError::not_found("no such Standing Work"))?
         };
         if work.done {
-            return Err(ApiError::invalid_argument(
+            return Err(BotError::invalid_argument(
                 "the Standing Work already finished",
             ));
         }
@@ -581,7 +579,7 @@ impl<'a> StandingOps<'a> {
             let owner = self
                 .state
                 .read()
-                .map_err(|_| ApiError::internal("state lock"))?
+                .map_err(|_| BotError::internal("state lock"))?
                 .bots
                 .get(&work.bot)
                 .map(|bot| bot.owner);
@@ -621,7 +619,7 @@ impl<'a> StandingOps<'a> {
             let state = self
                 .state
                 .read()
-                .map_err(|_| ApiError::internal("state lock"))?;
+                .map_err(|_| BotError::internal("state lock"))?;
             if let Some(server) = self.server {
                 server.runtime.lock().is_ok_and(|runtime| {
                     state.bots.get(&work.bot).is_some_and(|bot| {
@@ -709,11 +707,11 @@ impl<'a> StandingOps<'a> {
     }
 
     /// Cancels an older queued occurrence before admitting a newer one.
-    async fn cancel_superseded(&self, run: &crate::state::RunView) -> Result<(), ApiError> {
+    async fn cancel_superseded(&self, run: &crate::state::RunView) -> Result<(), BotError> {
         if !self
             .state
             .read()
-            .map_err(|_| ApiError::internal("state lock"))?
+            .map_err(|_| BotError::internal("state lock"))?
             .runs
             .get(&run.id)
             .is_some_and(|current| current.status == RunStatus::Queued && current.started.is_none())
@@ -751,7 +749,7 @@ impl<'a> StandingOps<'a> {
         command: Id,
         fingerprint: String,
         result_user: Option<Id>,
-    ) -> Result<FireResult, ApiError> {
+    ) -> Result<FireResult, BotError> {
         let work = self.view(work_id)?;
         let outcome = StandingOutcome::Skipped { reason, detail };
         let result =
@@ -773,7 +771,7 @@ impl<'a> StandingOps<'a> {
         check_active: bool,
         excluded: Option<Id>,
         check_quota: bool,
-    ) -> Result<Admission, ApiError> {
+    ) -> Result<Admission, BotError> {
         // A Group records its firings for every member to read: an owner's
         // exact monthly amounts must not reach one through them.
         let in_group = self
@@ -789,7 +787,7 @@ impl<'a> StandingOps<'a> {
             let state = self
                 .state
                 .read()
-                .map_err(|_| ApiError::internal("state lock"))?;
+                .map_err(|_| BotError::internal("state lock"))?;
             if state.standing_work_paused
                 || state
                     .standing_work
@@ -853,7 +851,7 @@ impl<'a> StandingOps<'a> {
                         let state = self
                             .state
                             .read()
-                            .map_err(|_| ApiError::internal("state lock"))?;
+                            .map_err(|_| BotError::internal("state lock"))?;
                         let effective = crate::commands::effective_space_default_model_id(
                             &state,
                             &policy,
@@ -944,7 +942,7 @@ impl<'a> StandingOps<'a> {
         fingerprint: String,
         result_user: Option<Id>,
         admission: Admission,
-    ) -> Result<FireResult, ApiError> {
+    ) -> Result<FireResult, BotError> {
         let (reason, detail, pause) = match admission {
             Admission::Ready => {
                 let outcome = self
@@ -952,7 +950,7 @@ impl<'a> StandingOps<'a> {
                     .await?
                     .firing
                     .map(|firing| firing.outcome)
-                    .ok_or_else(|| ApiError::internal("the Standing Work firing vanished"))?;
+                    .ok_or_else(|| BotError::internal("the Standing Work firing vanished"))?;
                 return Ok(FireResult::Fired(outcome));
             }
             Admission::Skip(reason, detail) => (reason, detail, false),
@@ -1009,7 +1007,7 @@ impl<'a> StandingOps<'a> {
         scheduled_at: Timestamp,
         manual: bool,
         outcome: StandingOutcome,
-    ) -> Result<EventDraft, ApiError> {
+    ) -> Result<EventDraft, BotError> {
         Ok(EventDraft::new(
             EventKind::StandingWorkFired,
             Author::Bot(work.bot),
@@ -1019,7 +1017,7 @@ impl<'a> StandingOps<'a> {
                 manual,
                 outcome,
             })
-            .map_err(crate::commands::json_error)?,
+            .map_err(BotError::json)?,
         )
         .acting(work.creator))
     }
@@ -1034,7 +1032,7 @@ impl<'a> StandingOps<'a> {
         manual: bool,
         quiet: bool,
         command: Id,
-    ) -> Result<EventDraft, ApiError> {
+    ) -> Result<EventDraft, BotError> {
         let instruction = standing_instruction(
             work,
             scheduled_at,
@@ -1085,7 +1083,7 @@ impl<'a> StandingOps<'a> {
         Ok(EventDraft::new(
             EventKind::RunQueued,
             Author::Bot(work.bot),
-            serde_json::to_value(data).map_err(crate::commands::json_error)?,
+            serde_json::to_value(data).map_err(BotError::json)?,
         )
         .acting(work.creator))
     }
@@ -1095,16 +1093,16 @@ impl<'a> StandingOps<'a> {
     async fn active_runs_for(
         &self,
         work: Option<Id>,
-    ) -> Result<Vec<crate::state::RunView>, ApiError> {
+    ) -> Result<Vec<crate::state::RunView>, BotError> {
         if let Some(reader) = self.store.standing_reader() {
             let ids = reader
                 .standing_active_runs(work)
                 .await
-                .map_err(crate::commands::store_error)?;
+                .map_err(BotError::from_store_error)?;
             let state = self
                 .state
                 .read()
-                .map_err(|_| ApiError::internal("state lock"))?;
+                .map_err(|_| BotError::internal("state lock"))?;
             return Ok(ids
                 .into_iter()
                 .filter_map(|id| state.runs.get(&id))
@@ -1119,7 +1117,7 @@ impl<'a> StandingOps<'a> {
         let state = self
             .state
             .read()
-            .map_err(|_| ApiError::internal("state lock"))?;
+            .map_err(|_| BotError::internal("state lock"))?;
         Ok(match work {
             Some(work) => state
                 .standing_active_runs(work)
@@ -1146,17 +1144,17 @@ impl<'a> StandingOps<'a> {
         &self,
         work: Id,
         scheduled_at: Timestamp,
-    ) -> Result<crate::store::read::StandingOccurrence, ApiError> {
+    ) -> Result<crate::store::read::StandingOccurrence, BotError> {
         if let Some(reader) = self.store.standing_reader() {
             return reader
                 .standing_occurrence(work, scheduled_at)
                 .await
-                .map_err(crate::commands::store_error);
+                .map_err(BotError::from_store_error);
         }
         let state = self
             .state
             .read()
-            .map_err(|_| ApiError::internal("state lock"))?;
+            .map_err(|_| BotError::internal("state lock"))?;
         let firing = state.standing_firings.get(&work).and_then(|history| {
             history
                 .iter()
@@ -1181,12 +1179,12 @@ impl<'a> StandingOps<'a> {
     /// The previous quiet run, not the mutable fingerprint field, is the
     /// comparison baseline. A crash between the fingerprint append and the
     /// firing append therefore cannot turn a real change into a silent check.
-    pub async fn complete_check(&self, check: Id) -> Result<(), ApiError> {
+    pub async fn complete_check(&self, check: Id) -> Result<(), BotError> {
         let hot_run = {
             let state = self
                 .state
                 .read()
-                .map_err(|_| ApiError::internal("state lock"))?;
+                .map_err(|_| BotError::internal("state lock"))?;
             state.runs.get(&check).cloned()
         };
         let run = match hot_run {
@@ -1195,23 +1193,23 @@ impl<'a> StandingOps<'a> {
                 Some(reader) => reader
                     .run_snapshot(check)
                     .await
-                    .map_err(crate::commands::store_error)?
+                    .map_err(BotError::from_store_error)?
                     .map(|snapshot| snapshot.run),
                 None => None,
             }
-            .ok_or_else(|| ApiError::internal("the Standing Work check is gone"))?,
+            .ok_or_else(|| BotError::internal("the Standing Work check is gone"))?,
         };
         let (work_id, bot, scheduled_at, manual, current, run, baseline_request) = {
             let state = self
                 .state
                 .read()
-                .map_err(|_| ApiError::internal("state lock"))?;
+                .map_err(|_| BotError::internal("state lock"))?;
             let work_id = run
                 .standing_work
-                .ok_or_else(|| ApiError::internal("the check has no Standing Work"))?;
+                .ok_or_else(|| BotError::internal("the check has no Standing Work"))?;
             let scheduled_at = run
                 .standing_scheduled_at
-                .ok_or_else(|| ApiError::internal("the check has no scheduled time"))?;
+                .ok_or_else(|| BotError::internal("the check has no scheduled time"))?;
             if !state.standing_work.contains_key(&work_id) {
                 return Ok(());
             }
@@ -1221,7 +1219,7 @@ impl<'a> StandingOps<'a> {
                 .and_then(|action| action.shell.as_deref())
                 .cloned();
             let baseline_request = StandingBaselineRequest::for_run(work_id, &run)
-                .ok_or_else(|| ApiError::internal("the check has no scheduled time"))?;
+                .ok_or_else(|| BotError::internal("the check has no scheduled time"))?;
             (
                 work_id,
                 run.bot,
@@ -1246,7 +1244,7 @@ impl<'a> StandingOps<'a> {
             self.store
                 .standing_baseline(baseline_request)
                 .await
-                .map_err(crate::commands::store_error)?
+                .map_err(BotError::from_store_error)?
         } else {
             None
         };
@@ -1254,7 +1252,7 @@ impl<'a> StandingOps<'a> {
             let state = self
                 .state
                 .read()
-                .map_err(|_| ApiError::internal("state lock"))?;
+                .map_err(|_| BotError::internal("state lock"))?;
             state
                 .runs
                 .values()
@@ -1289,7 +1287,7 @@ impl<'a> StandingOps<'a> {
             let owner = self
                 .state
                 .read()
-                .map_err(|_| ApiError::internal("state lock"))?
+                .map_err(|_| BotError::internal("state lock"))?
                 .bots
                 .get(&work.bot)
                 .map(|bot| bot.owner);
@@ -1428,7 +1426,7 @@ impl<'a> StandingOps<'a> {
         manual: bool,
         instruction: String,
         command: Id,
-    ) -> Result<EventDraft, ApiError> {
+    ) -> Result<EventDraft, BotError> {
         let data = RunQueued {
             run,
             chat: work.conversation,
@@ -1455,13 +1453,13 @@ impl<'a> StandingOps<'a> {
         Ok(EventDraft::new(
             EventKind::RunQueued,
             Author::Bot(work.bot),
-            serde_json::to_value(data).map_err(crate::commands::json_error)?,
+            serde_json::to_value(data).map_err(BotError::json)?,
         )
         .acting(work.creator))
     }
 
     /// Ends queued Standing Work that never started within 24 hours.
-    pub async fn scan_stale(&self) -> Result<(), ApiError> {
+    pub async fn scan_stale(&self) -> Result<(), BotError> {
         type StaleRun = (Id, Id, Id, Option<Timestamp>, bool, Option<bool>);
         let now = self.expiry.clock().now();
         let active_runs = self.active_runs_for(None).await?;
@@ -1469,7 +1467,7 @@ impl<'a> StandingOps<'a> {
             let state = self
                 .state
                 .read()
-                .map_err(|_| ApiError::internal("state lock"))?;
+                .map_err(|_| BotError::internal("state lock"))?;
             active_runs
                 .into_iter()
                 .filter(|run| {
@@ -1499,7 +1497,7 @@ impl<'a> StandingOps<'a> {
             if !self
                 .state
                 .read()
-                .map_err(|_| ApiError::internal("state lock"))?
+                .map_err(|_| BotError::internal("state lock"))?
                 .runs
                 .get(&run)
                 .is_some_and(|run| run.status == RunStatus::Queued && run.started.is_none())
@@ -1558,12 +1556,12 @@ impl<'a> StandingOps<'a> {
     }
 
     /// Writes the five-failure auto-pause and its Conversation explanation.
-    pub async fn maybe_auto_pause(&self, work_id: Id) -> Result<(), ApiError> {
+    pub async fn maybe_auto_pause(&self, work_id: Id) -> Result<(), BotError> {
         let work = {
             let state = self
                 .state
                 .read()
-                .map_err(|_| ApiError::internal("state lock"))?;
+                .map_err(|_| BotError::internal("state lock"))?;
             let Some(work) = state.standing_work.get(&work_id).cloned() else {
                 return Ok(());
             };
@@ -1581,7 +1579,7 @@ impl<'a> StandingOps<'a> {
                     work: work_id,
                     failures: work.failures,
                 })
-                .map_err(crate::commands::json_error)?,
+                .map_err(BotError::json)?,
             )
             .acting(work.creator),
             EventDraft::new(
@@ -1634,8 +1632,8 @@ enum Admission {
     PauseAndSkip,
 }
 
-fn invalid_event(error: neha::record::EventDataError) -> ApiError {
-    ApiError::invalid_argument(error.to_string())
+fn invalid_event(error: neha::record::EventDataError) -> BotError {
+    BotError::invalid_argument(error.to_string())
 }
 
 fn shell_fingerprint(shell: &neha::record::ShellOutput) -> String {

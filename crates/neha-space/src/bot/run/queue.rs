@@ -30,8 +30,8 @@ use tracing::Instrument as _;
 
 use super::lifecycle::{fail_denied_run, fail_queued_run, resume_pending_with_billing, start_run};
 
+use crate::bot::error::BotError;
 use crate::commands;
-use crate::error::ApiError;
 use crate::model::ModelClient;
 use crate::state::{RunStatus, RunView};
 use crate::store::AppendRequest;
@@ -2509,9 +2509,9 @@ pub(crate) async fn subagents_pending(
     store: &crate::store::ProjectedStore,
     state: crate::state::StateRef<'_>,
     run: Id,
-) -> Result<bool, ApiError> {
+) -> Result<bool, BotError> {
     let task = {
-        let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+        let state = state.read().map_err(|_| BotError::internal("state lock"))?;
         let Some(view) = state.runs.get(&run) else {
             return Ok(false);
         };
@@ -2529,9 +2529,9 @@ pub(crate) async fn subagents_pending(
     };
     let chain = crate::state::task_chain::resolve(&store.reader(), state, &task)
         .await
-        .map_err(|error| ApiError::internal(error.to_string()))?;
+        .map_err(|error| BotError::internal(error.to_string()))?;
     {
-        let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+        let state = state.read().map_err(|_| BotError::internal("state lock"))?;
         if chain.children.iter().any(|child| {
             state
                 .runs
@@ -2553,7 +2553,7 @@ pub(crate) async fn subagents_pending(
             cancelled: false,
         })
         .await
-        .map_err(crate::commit::store_error)?;
+        .map_err(BotError::from_store_error)?;
     Ok(pending.iter().any(|child| {
         !child.delivered
             && child
@@ -2571,7 +2571,7 @@ pub(crate) async fn subagents_pending(
 ///
 /// The pump calls this on every main-lane pass; a crash between a child's end
 /// and its delivery append is healed by the next start's wake.
-async fn reconcile_deliveries(deps: &RunDeps, bot: Id) -> Result<(), ApiError> {
+async fn reconcile_deliveries(deps: &RunDeps, bot: Id) -> Result<(), BotError> {
     let children = deps
         .plane
         .store
@@ -2583,7 +2583,7 @@ async fn reconcile_deliveries(deps: &RunDeps, bot: Id) -> Result<(), ApiError> {
             cancelled: false,
         })
         .await
-        .map_err(crate::commit::store_error)?;
+        .map_err(BotError::from_store_error)?;
     let mut candidates = Vec::new();
     for child in children {
         // Prefer Hot if resident; terminal Subagent Runs leave Hot on eviction
@@ -2593,7 +2593,7 @@ async fn reconcile_deliveries(deps: &RunDeps, bot: Id) -> Result<(), ApiError> {
                 .plane
                 .state
                 .read()
-                .map_err(|_| ApiError::internal("state lock"))?;
+                .map_err(|_| BotError::internal("state lock"))?;
             let child = match state.runs.get(&child.id) {
                 Some(hot) => hot.clone(),
                 None => {
@@ -2643,12 +2643,12 @@ fn waking_deliveries(children: impl IntoIterator<Item = (RunView, Option<Id>)>) 
         .collect()
 }
 
-async fn load_delivery_child_raw(deps: &RunDeps, run_id: Id) -> Result<Option<RunView>, ApiError> {
+async fn load_delivery_child_raw(deps: &RunDeps, run_id: Id) -> Result<Option<RunView>, BotError> {
     if let Some(hot) = deps
         .plane
         .state
         .read()
-        .map_err(|_| ApiError::internal("state lock"))?
+        .map_err(|_| BotError::internal("state lock"))?
         .runs
         .get(&run_id)
         .cloned()
@@ -2660,10 +2660,10 @@ async fn load_delivery_child_raw(deps: &RunDeps, run_id: Id) -> Result<Option<Ru
         .reader()
         .run_by_id(run_id)
         .await
-        .map_err(crate::commit::store_error)
+        .map_err(BotError::from_store_error)
 }
 
-async fn load_delivery_child(deps: &RunDeps, run_id: Id) -> Result<Option<RunView>, ApiError> {
+async fn load_delivery_child(deps: &RunDeps, run_id: Id) -> Result<Option<RunView>, BotError> {
     let Some(run) = load_delivery_child_raw(deps, run_id).await? else {
         return Ok(None);
     };
@@ -2671,7 +2671,7 @@ async fn load_delivery_child(deps: &RunDeps, run_id: Id) -> Result<Option<RunVie
         .plane
         .state
         .read()
-        .map_err(|_| ApiError::internal("state lock"))?;
+        .map_err(|_| BotError::internal("state lock"))?;
     // A delivery targets only a live, unarchived Container whose Bot still exists.
     if !state.bots.contains_key(&run.bot)
         || crate::state::StateAccess::container_kind(&*state, run.chat).is_none()
@@ -2682,7 +2682,7 @@ async fn load_delivery_child(deps: &RunDeps, run_id: Id) -> Result<Option<RunVie
     Ok(Some(run))
 }
 
-async fn enqueue_delivery(deps: &RunDeps, bot: Id, child: &RunView) -> Result<(), ApiError> {
+async fn enqueue_delivery(deps: &RunDeps, bot: Id, child: &RunView) -> Result<(), BotError> {
     // The pump selected this Run before it worked it, so its local view still
     // says what it said then. The record holds how it ended.
     let Some(child) = load_delivery_child_raw(deps, child.id).await? else {
@@ -2723,7 +2723,7 @@ async fn enqueue_delivery(deps: &RunDeps, bot: Id, child: &RunView) -> Result<()
                     .plane
                     .state
                     .read()
-                    .map_err(|_| ApiError::internal("state lock"))?;
+                    .map_err(|_| BotError::internal("state lock"))?;
                 delivery_needed(&state, bot, &current, &context.active_runs)
             };
             if !needs {
@@ -2766,7 +2766,7 @@ async fn enqueue_delivery(deps: &RunDeps, bot: Id, child: &RunView) -> Result<()
         subagent_parent: parent,
         input: None,
     };
-    let data = serde_json::to_value(data).map_err(|error| ApiError::internal(error.to_string()))?;
+    let data = serde_json::to_value(data).map_err(|error| BotError::internal(error.to_string()))?;
     let draft =
         EventDraft::new(EventKind::RunQueued, Author::Bot(bot), data).acting(current.acting);
     // The commit reactor binds the Task to this Run in the same transaction,
@@ -2779,7 +2779,7 @@ async fn enqueue_delivery(deps: &RunDeps, bot: Id, child: &RunView) -> Result<()
             vec![draft],
         ))
         .await
-        .map_err(|error| ApiError::internal(error.to_string()))?;
+        .map_err(|error| BotError::internal(error.to_string()))?;
     deps.plane.runs.wake_main(deps, bot);
     deps.plane.runs.wake_queued_subagents(deps, bot, None);
     Ok(())
@@ -2797,13 +2797,13 @@ async fn delivery_context(
     bot: Id,
     child: &RunView,
     include_budget: bool,
-) -> Result<DeliveryContext, ApiError> {
+) -> Result<DeliveryContext, BotError> {
     let thread = {
         let state = deps
             .plane
             .state
             .read()
-            .map_err(|_| ApiError::internal("state lock"))?;
+            .map_err(|_| BotError::internal("state lock"))?;
         state.run_thread_id(child)
     };
     deps.plane
@@ -2821,7 +2821,7 @@ async fn delivery_context(
             claim_deliveries_only: false,
         })
         .await
-        .map_err(crate::commit::store_error)
+        .map_err(BotError::from_store_error)
 }
 
 /// Whether this Conversation has used its automatic wake-ups since the last
