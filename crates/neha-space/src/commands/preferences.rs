@@ -32,7 +32,7 @@ pub(super) async fn preference_list(
             state.approval_mode(account.id),
         )
     };
-    let resolution = crate::bot::run::auto_review::ReviewSource {
+    let resolution = crate::commands::bot_ports::ReviewSource {
         state: context.state,
         approvals: &context.config.approvals,
         secrets: context.secrets,

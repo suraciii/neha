@@ -18,6 +18,7 @@ use neha_loop::tools::{CanvasEditCall, MemoryCall};
 use serde::Serialize;
 use serde_json::json;
 
+use crate::bot::ports::BotWriteGate;
 use crate::bot::run::action::HistoryScope;
 use crate::bot::run::journal::RunLog;
 use crate::state::{CanvasView, ContainerKind, State, StateAccess};
@@ -25,7 +26,7 @@ use crate::state::{CanvasView, ContainerKind, State, StateAccess};
 /// Answers one Canvas tool call from the record.
 pub(crate) async fn answer(
     log: &RunLog<'_>,
-    admission: Option<&crate::commands::CommandContext<'_>>,
+    admission: Option<&dyn BotWriteGate>,
     step: u32,
     call: &LoopCall,
     request: &MemoryCall,
@@ -72,7 +73,7 @@ async fn read(log: &RunLog<'_>, step: u32, call: &LoopCall) -> Result<ToolOutput
 /// answer and writes nothing.
 async fn edit(
     log: &RunLog<'_>,
-    admission: Option<&crate::commands::CommandContext<'_>>,
+    admission: Option<&dyn BotWriteGate>,
     step: u32,
     call: &LoopCall,
     request: &CanvasEditCall,
@@ -86,8 +87,8 @@ async fn edit(
     }
     // This call records a save but never passes `action_started`, so it owns
     // both first-layer checks: the acting Member and the write freeze.
-    if let Some(context) = admission {
-        crate::commands::admit_write_gate(context, log.acting, true, true)
+    if let Some(gate) = admission {
+        gate.gate_write(log.acting, true, true)
             .await
             .map_err(|error| LoopError::Record(error.to_string()))?;
     }

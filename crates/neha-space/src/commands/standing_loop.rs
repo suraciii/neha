@@ -13,7 +13,7 @@ use neha::time::Timestamp;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::task::JoinHandle;
 
-use crate::bot::automation::{StandingOps, StandingQuota, fire_command, latest_due_with};
+use crate::bot::automation::{StandingOps, fire_command, latest_due_with};
 use crate::server::SpaceServer;
 use crate::state::{RunStatus, StandingWorkView};
 
@@ -492,16 +492,11 @@ impl SpaceServer {
             state: &self.state,
             events: &self.events,
             runs: &self.runs,
-            links: &self.links,
+            links: self.links.as_ref(),
             expiry: &self.expiry,
             control: &self.standing,
             server: Some(self),
-            quota: Some(StandingQuota {
-                store: &self.store,
-                delegated_models: self.plane.delegated_models(),
-                reservations: &self.plane.quota_reservations,
-                compute_meter: self.plane.compute_meter.as_ref(),
-            }),
+            quota: Some(self.plane.as_ref()),
         }
     }
 }

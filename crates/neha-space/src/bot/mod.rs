@@ -15,6 +15,7 @@ pub(crate) mod computer_access;
 pub(crate) mod error;
 pub(crate) mod expiry;
 pub(crate) mod memory;
+pub(crate) mod ports;
 pub(crate) mod process_events;
 pub(crate) mod process_sessions;
 pub(crate) mod run;

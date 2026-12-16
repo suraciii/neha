@@ -20,7 +20,7 @@ async fn a_drain_while_the_bot_gate_is_held_refuses_the_action_start() {
         .runs
         .insert(run_id, run);
     let log = RunLog {
-        plane: space.plane.as_ref(),
+        plane: space.deps().plane.as_ref(),
         deps: space.deps(),
         bot,
         acting,
@@ -146,19 +146,20 @@ fn a_draining_computer_names_the_reason_its_run_must_stop() {
     state.write().unwrap().runs.insert(run.id, run.clone());
 
     assert_eq!(
-        super::draining_refusal(Some(worker.as_ref()), &state, run.id),
+        super::draining_refusal(|computer| worker.draining_reason(computer), &state, run.id),
         None,
         "a Computer that is not draining admits its Run"
     );
     worker.mark_draining(computer, "Hosted Computers are paused");
     assert_eq!(
-        super::draining_refusal(Some(worker.as_ref()), &state, run.id).as_deref(),
+        super::draining_refusal(|computer| worker.draining_reason(computer), &state, run.id)
+            .as_deref(),
         Some("Hosted Computers are paused"),
         "the refusal the Computer entered drains every Run bound to it"
     );
     worker.clear_draining(computer);
     assert_eq!(
-        super::draining_refusal(Some(worker.as_ref()), &state, run.id),
+        super::draining_refusal(|computer| worker.draining_reason(computer), &state, run.id),
         None
     );
 }
@@ -457,7 +458,7 @@ async fn a_successful_library_page_read_taints_the_live_run() {
         .runs
         .insert(run_id, run);
     let log = RunLog {
-        plane: space.plane.as_ref(),
+        plane: space.deps().plane.as_ref(),
         deps: space.deps(),
         bot,
         acting,
@@ -499,7 +500,7 @@ async fn a_successful_library_page_read_taints_the_live_run() {
         recorded_takeover_wait: false,
         meter: None,
         compactor: Compactor {
-            client: &model,
+            model_port: &model,
             base_url: "http://127.0.0.1:1/v1".to_owned(),
             api_key: String::new(),
             model: "test-model".to_owned(),

@@ -85,6 +85,7 @@ mod billing;
 mod board;
 pub(crate) mod bots;
 pub(crate) use board::{DeliveryDecision, claim_cascade_drafts, resolve_claim};
+pub(crate) mod bot_ports;
 mod chats;
 pub(crate) mod computers;
 pub(crate) mod expiry_loop;
@@ -104,13 +105,13 @@ pub mod responses;
 pub(crate) mod runs;
 #[cfg(test)]
 use crate::commands::runs::offered_tools;
+pub(crate) use crate::locks::GroupLocks;
 pub(crate) use crate::locks::Locks;
 pub use crate::locks::OwnedLockGuard;
 #[doc(hidden)]
 pub use crate::locks::command_root;
 #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
 pub(crate) use crate::locks::in_lock_order_root;
-pub(crate) use crate::locks::{GroupLocks, LockKey, Rank, pump_root};
 pub(crate) use admission::{admit_write_gate, spec};
 #[cfg(test)]
 pub(crate) use computers::computer_delete_for_member_leave;
@@ -148,7 +149,6 @@ mod takeover;
 mod vault;
 #[cfg(test)]
 use crate::bot::run::ExposedMcpTool;
-pub(crate) use crate::bot::run::Finished;
 pub(crate) use crate::bot::run::McpCatalog;
 #[cfg(test)]
 use crate::bot::run::RunLog;
@@ -225,7 +225,6 @@ use crate::commands::runs::{distinct_forms, percent_encoded, redaction_spans};
 use crate::commands::runs::{
     fill_run_summaries, run_item_detail, run_list, run_show, run_stop, run_trace,
 };
-pub(crate) use crate::commands::runs::{finish_quiet_run, finish_run};
 #[cfg(test)]
 use crate::commands::runs::{history_messages, memory_prompt, system_prompt};
 #[cfg(test)]
@@ -516,32 +515,6 @@ impl From<BotError> for ApiError {
             BotError::Unavailable(message) => ApiError::unavailable(message),
             BotError::IdempotencyConflict(message) => ApiError::idempotency_conflict(message),
             BotError::UnsupportedVersion(message) => ApiError::unsupported_version(message),
-        }
-    }
-}
-
-/// Bridges the remaining command-plane calls a Bot run still makes until its
-/// ports replace them. The Bot domain itself never names `ApiError`.
-impl From<ApiError> for BotError {
-    fn from(error: ApiError) -> Self {
-        match error.code() {
-            neha::error::ErrorCode::Internal => BotError::Internal,
-            neha::error::ErrorCode::InvalidArgument => {
-                BotError::InvalidArgument(error.message().to_owned())
-            }
-            neha::error::ErrorCode::NotFound => BotError::NotFound(error.message().to_owned()),
-            neha::error::ErrorCode::Forbidden => BotError::Forbidden(error.message().to_owned()),
-            neha::error::ErrorCode::Conflict => BotError::Conflict(error.message().to_owned()),
-            neha::error::ErrorCode::Unavailable => {
-                BotError::Unavailable(error.message().to_owned())
-            }
-            neha::error::ErrorCode::IdempotencyConflict => {
-                BotError::IdempotencyConflict(error.message().to_owned())
-            }
-            neha::error::ErrorCode::UnsupportedVersion => {
-                BotError::UnsupportedVersion(error.message().to_owned())
-            }
-            _ => BotError::Internal,
         }
     }
 }

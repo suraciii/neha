@@ -23,6 +23,7 @@ pub(crate) fn spawn(
     mut stopping: broadcast::Receiver<()>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
+        let holder = plane.plane_holder();
         let mut events = plane.events.subscribe();
         let interval = if cfg!(any(test, feature = "test-support")) {
             std::time::Duration::from_millis(250)
@@ -49,7 +50,7 @@ pub(crate) fn spawn(
                     // Hosted lifetimes and exited tombstones are enforced here
                     // as well as on the Computer: a Worker this Space failed to
                     // stop must not keep billing for a forgotten process.
-                    tokio::spawn(crate::bot::process_events::sweep(Arc::clone(&plane)));
+                    tokio::spawn(crate::bot::process_events::sweep(Arc::clone(&holder)));
                 }
                 event = events.recv() => match event {
                     Ok(event) => {

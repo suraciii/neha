@@ -3825,7 +3825,7 @@ async fn a_finished_actions_picture_is_stored_and_named_by_its_digest() {
         }
     }
     let log = super::super::RunLog {
-        plane: &space.plane,
+        plane: space.deps().plane.as_ref(),
         deps: space.deps(),
         bot,
         acting: owner,
@@ -3867,7 +3867,7 @@ async fn a_finished_actions_picture_is_stored_and_named_by_its_digest() {
         recorded_takeover_wait: false,
         meter: None,
         compactor: super::super::Compactor {
-            client: &model,
+            model_port: &model,
             base_url: "http://127.0.0.1:1/v1".to_owned(),
             api_key: String::new(),
             model: "test-model".to_owned(),
@@ -4491,7 +4491,6 @@ async fn a_failed_subagent_does_not_write_to_the_chat() {
         space.plane.store.as_ref(),
         &space.plane.state,
         &space.plane.events,
-        &space.plane.fanout,
         &child_view,
         "the Machine is offline",
         &space.plane.runs,

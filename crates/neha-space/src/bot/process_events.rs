@@ -24,15 +24,15 @@ use neha::id::Id;
 use neha::time::Timestamp;
 use neha_computer::channel::PROCESS_BACKGROUND_VERSION;
 use neha_computer::local::ProcessInfo;
-use neha_computer::{HostFrame, SessionEnded, SessionEvent, SyncedProcessSession};
+use neha_computer::{SessionEnded, SessionEvent, SyncedProcessSession};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::sync::mpsc::Receiver;
 use tokio::sync::mpsc::UnboundedReceiver;
 
-use crate::bot::process_sessions::{EventPlane, LaunchSecrets, ProcessSessions};
+use crate::bot::ports::{BotLinksPort, PlaneHolder};
+use crate::bot::process_sessions::{LaunchSecrets, ProcessSessions};
 use crate::bot::run::process_wake::{EndStage, WakeOutcome, has_final_output};
-use crate::computer_link::ComputerLinks;
 use crate::secrets::Secrets;
 use crate::store::background::{BackgroundProcessRow, BackgroundProcessStatus};
 
@@ -101,9 +101,9 @@ impl From<SessionEvent> for PendingEvent {
 /// only while the Space is alive and fail closed after it closes.
 #[derive(Clone)]
 pub(crate) struct EventScope {
-    plane: Weak<EventPlane>,
-    home_lock: Weak<crate::home::HomeLock>,
-    model: Weak<crate::model::ModelClient>,
+    plane: Weak<PlaneHolder>,
+    home_lock: Weak<dyn std::any::Any + Send + Sync>,
+    model: Weak<dyn crate::bot::ports::BotModelPort>,
     tool_timeout: std::time::Duration,
 }
 
@@ -610,7 +610,7 @@ async fn on_watch_fired(
 /// recorded generation, then the wake is enqueued exactly as a live frame's
 /// would be. A fired watch with no live Run dependencies stays spent: the
 /// Computer disarmed it, and leaving the row armed would be a lie.
-pub(crate) async fn flush_early_watch(plane: &EventPlane, computer: Id, session: &str) {
+pub(crate) async fn flush_early_watch(plane: &PlaneHolder, computer: Id, session: &str) {
     let Some((watch_id, reason, snapshot)) =
         plane.process_sessions().take_early_watch(computer, session)
     else {
@@ -625,7 +625,11 @@ pub(crate) async fn flush_early_watch(plane: &EventPlane, computer: Id, session:
 /// can insert and flush in between. This second look closes that window: when
 /// the row exists the notice is delivered now; when it does not, the notice
 /// stays for the start's flush.
-pub(crate) async fn flush_early_watch_if_recorded(plane: &EventPlane, computer: Id, session: &str) {
+pub(crate) async fn flush_early_watch_if_recorded(
+    plane: &PlaneHolder,
+    computer: Id,
+    session: &str,
+) {
     if let Ok(Some(_)) = plane
         .store
         .background_process(computer, session.to_owned())
@@ -637,7 +641,7 @@ pub(crate) async fn flush_early_watch_if_recorded(plane: &EventPlane, computer: 
 
 /// Delivers one taken early watch and clears its spent generation.
 async fn deliver_early_watch(
-    plane: &EventPlane,
+    plane: &PlaneHolder,
     computer: Id,
     session: &str,
     watch_id: u64,
@@ -1078,7 +1082,7 @@ async fn finish_reconciled_end(
 /// launch rules have no further reader: keeping them would only leave a
 /// tombstone a later restart could mistake for a resumable session.
 pub(crate) async fn stop_background(
-    plane: &EventPlane,
+    plane: &PlaneHolder,
     computer: Id,
     session: &str,
     owner_key: Option<&str>,
@@ -1110,18 +1114,20 @@ pub(crate) async fn stop_background(
 }
 
 /// Ends one synced session the Space cannot attribute to a recorded owner.
-fn stop_orphan(plane: &EventPlane, computer: Id, sync: &SyncedProcessSession) {
-    let Some(link) = plane.links.link(computer) else {
-        return;
-    };
-    if link.channel_version() < PROCESS_BACKGROUND_VERSION {
+fn stop_orphan(plane: &PlaneHolder, computer: Id, sync: &SyncedProcessSession) {
+    if plane
+        .links
+        .channel_version(computer)
+        .is_none_or(|version| version < PROCESS_BACKGROUND_VERSION)
+    {
         return;
     }
-    link.notify_reliably(HostFrame::ProcessStopScope {
-        bot: sync.bot.clone(),
-        owner_key: Some(sync.owner_key.clone()),
-        session: Some(sync.session.clone()),
-    });
+    plane.links.stop_background_scope(
+        computer,
+        &sync.bot,
+        Some(&sync.owner_key),
+        Some(&sync.session),
+    );
 }
 
 /// Rehydrates every running background process from the record at startup.
@@ -1132,10 +1138,10 @@ fn stop_orphan(plane: &EventPlane, computer: Id, sync: &SyncedProcessSession) {
 /// `ProcessSync` that can never come. A row on a channel Computer stays for the
 /// reconnect's sync to reconcile.
 pub(crate) async fn startup_reconcile(
-    plane: &Arc<EventPlane>,
+    plane: &Arc<PlaneHolder>,
 ) -> Result<(), crate::store::StoreError> {
     let rows = plane.store.background_processes_all().await?;
-    let local_hosted = plane.local_hosted.is_some() && plane.worker_runtime.is_none();
+    let local_hosted = plane.local_hosted && !plane.workers;
     let sessions = plane.process_sessions();
     for row in rows {
         if row.status == BackgroundProcessStatus::Exited {
@@ -1190,7 +1196,7 @@ pub(crate) async fn startup_reconcile(
 pub(crate) struct Cleanup<'a> {
     store: &'a dyn crate::store::RecordBackend,
     secrets: &'a Secrets,
-    links: &'a ComputerLinks,
+    links: &'a dyn BotLinksPort,
     sessions: Arc<ProcessSessions>,
 }
 
@@ -1199,7 +1205,7 @@ impl<'a> Cleanup<'a> {
     pub(crate) fn from_parts(
         store: &'a dyn crate::store::RecordBackend,
         secrets: &'a Secrets,
-        links: &'a ComputerLinks,
+        links: &'a dyn BotLinksPort,
         sessions: Arc<ProcessSessions>,
     ) -> Self {
         Self {
@@ -1372,17 +1378,15 @@ impl<'a> Cleanup<'a> {
             manager.stop_scope(&bot.to_string(), owner_key, session);
             return;
         }
-        let Some(link) = self.links.link(computer) else {
-            return;
-        };
-        if link.channel_version() < PROCESS_BACKGROUND_VERSION {
+        if self
+            .links
+            .channel_version(computer)
+            .is_none_or(|version| version < PROCESS_BACKGROUND_VERSION)
+        {
             return;
         }
-        link.notify_reliably(HostFrame::ProcessStopScope {
-            bot: bot.to_string(),
-            owner_key: owner_key.map(ToOwned::to_owned),
-            session: session.map(ToOwned::to_owned),
-        });
+        self.links
+            .stop_background_scope(computer, &bot.to_string(), owner_key, session);
     }
 }
 
@@ -1428,7 +1432,7 @@ pub(crate) async fn reap_computer(deps: &crate::bot::run::RunDeps, computer: Id,
 /// deadline passed is stopped and forgotten, and a wake is sent once when the
 /// process asked for one. An exited tombstone is removed after the same
 /// retention the Computer gives its own record.
-pub(crate) async fn sweep(plane: Arc<EventPlane>) {
+pub(crate) async fn sweep(plane: Arc<PlaneHolder>) {
     // A Space that never installed Run dependencies (a unit test) still reaps
     // expired rows; it just cannot append the terminal wake.
     let deps = plane
@@ -1486,7 +1490,7 @@ pub(crate) async fn sweep(plane: Arc<EventPlane>) {
 /// are deleted without another wake.
 async fn stop_and_forget(
     deps: Option<&crate::bot::run::RunDeps>,
-    plane: &EventPlane,
+    plane: &PlaneHolder,
     rows: Vec<BackgroundProcessRow>,
     reason: Option<&str>,
 ) {
@@ -1496,7 +1500,7 @@ async fn stop_and_forget(
     let cleanup = Cleanup {
         store: plane.store.as_ref(),
         secrets: &plane.secrets,
-        links: &plane.links,
+        links: plane.links.as_ref(),
         sessions: plane.process_sessions(),
     };
     // Stop the computers first; the rows are still readable for the wake text.
@@ -1568,7 +1572,7 @@ async fn stop_and_forget(
 /// The Computer echoes the generation it armed on the start/read/write answer;
 /// the Space stores it so a late fired frame can only clear its own watch.
 pub(crate) async fn record_watch_request(
-    plane: &EventPlane,
+    plane: &PlaneHolder,
     computer: Id,
     session: &str,
     watch_id: Option<u64>,
@@ -1711,14 +1715,14 @@ mod tests {
     async fn space() -> (
         tempfile::TempDir,
         crate::Running,
-        Arc<crate::bot::process_sessions::EventPlane>,
+        Arc<crate::bot::ports::PlaneHolder>,
     ) {
         let dir = tempfile::tempdir().unwrap();
         let home =
             crate::home::Home::open_with_ticket_directory(dir.path(), dir.path().join("tickets"))
                 .unwrap();
         let running = crate::server::start(home, 0).await.unwrap();
-        let plane = Arc::clone(&running.server.plane);
+        let plane = running.server.plane.plane_holder();
         (dir, running, plane)
     }
 
@@ -1759,11 +1763,11 @@ mod tests {
     }
 
     /// Builds the cleanup handles for one test Space.
-    fn cleanup<'a>(plane: &'a Arc<crate::bot::process_sessions::EventPlane>) -> Cleanup<'a> {
+    fn cleanup<'a>(plane: &'a Arc<crate::bot::ports::PlaneHolder>) -> Cleanup<'a> {
         Cleanup {
             store: plane.store.as_ref(),
             secrets: &plane.secrets,
-            links: &plane.links,
+            links: plane.links.as_ref(),
             sessions: plane.process_sessions(),
         }
     }
@@ -1934,7 +1938,7 @@ mod tests {
     async fn startup_tombstones_in_process_hosted_rows_and_keeps_channel_rows() {
         let (_dir, running, plane) = space().await;
         assert!(
-            plane.local_hosted.is_some() && plane.worker_runtime.is_none(),
+            plane.local_hosted && !plane.workers,
             "the test Space runs its Hosted sandboxes in process"
         );
         let hosted = Id::new();
@@ -2137,7 +2141,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_user_stop_reaches_the_exit_wake_as_a_user_stop() {
         let fixture = WakeFixture::open(true).await;
-        let plane = Arc::clone(&fixture.space.plane);
+        let plane = fixture.space.deps().plane.clone();
         plane.process_sessions().opened_background(
             fixture.computer,
             fixture.bot,
@@ -2200,7 +2204,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_user_stop_mark_is_consumed_without_an_exit_wake() {
         let fixture = WakeFixture::open(false).await;
-        let plane = Arc::clone(&fixture.space.plane);
+        let plane = fixture.space.deps().plane.clone();
         plane
             .process_sessions()
             .mark_user_stopped(fixture.computer, "bg-1");
@@ -2243,7 +2247,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_user_stop_keeps_an_existing_computer_stop_reason() {
         let fixture = WakeFixture::open(true).await;
-        let plane = Arc::clone(&fixture.space.plane);
+        let plane = fixture.space.deps().plane.clone();
         plane.process_sessions().opened_background(
             fixture.computer,
             fixture.bot,
@@ -2290,7 +2294,7 @@ mod tests {
     async fn a_sync_with_a_pending_exit_keeps_the_user_stop_mark() {
         let space = TestSpace::open().await;
         space.plane.runs.stop();
-        let plane = Arc::clone(&space.plane);
+        let plane = space.deps().plane.clone();
         let computer = Id::new();
         let bot = Id::new();
         let chat = Id::new();
@@ -2381,7 +2385,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_reconciled_wake_reports_a_user_stop_without_promising_missing_output() {
         let fixture = WakeFixture::open(true).await;
-        let plane = Arc::clone(&fixture.space.plane);
+        let plane = fixture.space.deps().plane.clone();
         plane
             .process_sessions()
             .set_reconcile_exit_grace(Duration::from_millis(1));
@@ -2438,7 +2442,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_reconciled_end_yields_to_the_computers_exit_notice() {
         let fixture = WakeFixture::open(true).await;
-        let plane = Arc::clone(&fixture.space.plane);
+        let plane = fixture.space.deps().plane.clone();
         // Hold the deferred reconciler back so the Computer's notice arrives
         // first without racing a wall clock.
         plane
@@ -2533,7 +2537,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_late_exit_appends_final_output_after_a_reconciled_end() {
         let fixture = WakeFixture::open(true).await;
-        let plane = Arc::clone(&fixture.space.plane);
+        let plane = fixture.space.deps().plane.clone();
         plane
             .process_sessions()
             .set_reconcile_exit_grace(Duration::from_millis(1));
@@ -2619,7 +2623,7 @@ mod tests {
     /// first (`on_ended_first == false`) or `on_ended` polled first.
     async fn confirmed_reconciler_race(on_ended_first: bool) {
         let fixture = WakeFixture::open(true).await;
-        let plane = Arc::clone(&fixture.space.plane);
+        let plane = fixture.space.deps().plane.clone();
         plane.process_sessions().opened_background(
             fixture.computer,
             fixture.bot,
@@ -2735,7 +2739,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn an_exit_notice_that_claims_the_gate_first_leaves_the_reconciler_nothing() {
         let fixture = WakeFixture::open(true).await;
-        let plane = Arc::clone(&fixture.space.plane);
+        let plane = fixture.space.deps().plane.clone();
         plane.process_sessions().opened_background(
             fixture.computer,
             fixture.bot,
@@ -2806,7 +2810,7 @@ mod tests {
     /// (`on_ended_first == false`) or `on_ended` polled first.
     async fn reconnect_sync_ended_race(on_ended_first: bool) {
         let fixture = WakeFixture::open(true).await;
-        let plane = Arc::clone(&fixture.space.plane);
+        let plane = fixture.space.deps().plane.clone();
         plane.process_sessions().opened_background(
             fixture.computer,
             fixture.bot,
@@ -2916,7 +2920,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_sync_reconciled_end_keeps_the_stop_mark_for_the_late_confirmed_exit() {
         let fixture = WakeFixture::open(true).await;
-        let plane = Arc::clone(&fixture.space.plane);
+        let plane = fixture.space.deps().plane.clone();
         plane.process_sessions().opened_background(
             fixture.computer,
             fixture.bot,
@@ -3019,7 +3023,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_closed_plane_never_records_a_reconciled_end() {
         let fixture = WakeFixture::open(true).await;
-        let plane = Arc::clone(&fixture.space.plane);
+        let plane = fixture.space.deps().plane.clone();
         plane.process_sessions().opened_background(
             fixture.computer,
             fixture.bot,
@@ -3073,7 +3077,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_closed_plane_drops_exit_notices_without_writing() {
         let fixture = WakeFixture::open(true).await;
-        let plane = Arc::clone(&fixture.space.plane);
+        let plane = fixture.space.deps().plane.clone();
         plane.process_sessions().opened_background(
             fixture.computer,
             fixture.bot,
@@ -3194,7 +3198,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_late_exit_backfills_its_exit_code_and_keeps_the_recorded_exit_instant() {
         let fixture = WakeFixture::open(true).await;
-        let plane = Arc::clone(&fixture.space.plane);
+        let plane = fixture.space.deps().plane.clone();
         plane.process_sessions().opened_background(
             fixture.computer,
             fixture.bot,
@@ -3242,7 +3246,7 @@ mod tests {
                 .user_stop_reported(fixture.computer, "bg-1"),
             "the reconciled wake that reported the user stop is remembered"
         );
-        let mut changes = plane.links.background_changes();
+        let mut changes = fixture.space.plane.links.background_changes();
         super::on_ended(
             fixture.space.deps(),
             fixture.computer,
@@ -3293,7 +3297,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_generic_reconciled_wake_is_followed_by_a_user_stop_wake_for_a_late_mark() {
         let fixture = WakeFixture::open(true).await;
-        let plane = Arc::clone(&fixture.space.plane);
+        let plane = fixture.space.deps().plane.clone();
         plane.process_sessions().opened_background(
             fixture.computer,
             fixture.bot,
@@ -3411,7 +3415,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_failed_wake_append_keeps_the_user_stop_mark() {
         let fixture = WakeFixture::open(true).await;
-        let plane = Arc::clone(&fixture.space.plane);
+        let plane = fixture.space.deps().plane.clone();
         plane.process_sessions().opened_background(
             fixture.computer,
             fixture.bot,
@@ -3503,7 +3507,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_late_empty_exit_records_a_missing_terminal_wake_before_consuming_the_mark() {
         let fixture = WakeFixture::open(true).await;
-        let plane = Arc::clone(&fixture.space.plane);
+        let plane = fixture.space.deps().plane.clone();
         plane.process_sessions().opened_background(
             fixture.computer,
             fixture.bot,
@@ -3609,7 +3613,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_duplicate_confirmed_exit_reuses_the_ended_wake_and_keeps_the_stop_cause() {
         let fixture = WakeFixture::open(true).await;
-        let plane = Arc::clone(&fixture.space.plane);
+        let plane = fixture.space.deps().plane.clone();
         plane.process_sessions().opened_background(
             fixture.computer,
             fixture.bot,
@@ -3685,7 +3689,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn concurrent_duplicate_confirmed_exits_share_one_user_stop_wake() {
         let fixture = WakeFixture::open(true).await;
-        let plane = Arc::clone(&fixture.space.plane);
+        let plane = fixture.space.deps().plane.clone();
         plane.process_sessions().opened_background(
             fixture.computer,
             fixture.bot,
@@ -3743,7 +3747,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_finished_reconcile_releases_its_token() {
         let fixture = WakeFixture::open(true).await;
-        let plane = Arc::clone(&fixture.space.plane);
+        let plane = fixture.space.deps().plane.clone();
         let sessions = plane.process_sessions();
         sessions.opened_background(
             fixture.computer,
@@ -3787,7 +3791,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_late_natural_exit_wakes_with_late_output_language() {
         let fixture = WakeFixture::open(true).await;
-        let plane = Arc::clone(&fixture.space.plane);
+        let plane = fixture.space.deps().plane.clone();
         plane.process_sessions().opened_background(
             fixture.computer,
             fixture.bot,
@@ -3861,7 +3865,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn only_a_late_output_wake_may_follow_a_reconciled_wake_at_the_budget_edge() {
         let fixture = WakeFixture::open(true).await;
-        let plane = Arc::clone(&fixture.space.plane);
+        let plane = fixture.space.deps().plane.clone();
         for _ in 0..MAX_PROCESS_AUTO_WAKES {
             plane
                 .store
@@ -3917,7 +3921,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn wake_unregistered_exit_reports_the_user_stop_for_an_early_exit() {
         let fixture = WakeFixture::open(true).await;
-        let plane = Arc::clone(&fixture.space.plane);
+        let plane = fixture.space.deps().plane.clone();
         plane
             .process_sessions()
             .background_ended(fixture.computer, "bg-1");
@@ -3985,7 +3989,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn wake_unregistered_exit_reports_its_reason_without_a_stop_mark() {
         let fixture = WakeFixture::open(true).await;
-        let plane = Arc::clone(&fixture.space.plane);
+        let plane = fixture.space.deps().plane.clone();
         plane
             .store
             .mark_background_process_exited(
@@ -4030,7 +4034,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_sync_missing_end_clears_active_state_before_the_grace_expires() {
         let fixture = WakeFixture::open(true).await;
-        let plane = Arc::clone(&fixture.space.plane);
+        let plane = fixture.space.deps().plane.clone();
         plane
             .process_sessions()
             .set_reconcile_exit_grace(Duration::from_millis(1));
@@ -4078,7 +4082,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_running_sync_cancels_a_pending_reconcile_before_the_grace_expires() {
         let fixture = WakeFixture::open(true).await;
-        let plane = Arc::clone(&fixture.space.plane);
+        let plane = fixture.space.deps().plane.clone();
         let sessions = plane.process_sessions();
         sessions.set_reconcile_exit_grace(Duration::from_millis(60));
         sessions.opened_background(
@@ -4248,7 +4252,7 @@ mod tests {
                 .unwrap();
         }
         let (frames, mut outgoing) = tokio::sync::mpsc::channel(8);
-        plane.links.connect_with_version(
+        running.server.plane.links.connect_with_version(
             computer,
             frames,
             crate::computer_link::AccessCapabilities::UNSUPPORTED,
@@ -4769,13 +4773,13 @@ mod tests {
                 row(c2, b2, ch1, u1, &o1, "s3", BackgroundProcessStatus::Running),
             ]
         };
-        let remaining = |plane: Arc<crate::bot::process_sessions::EventPlane>| async move {
+        let remaining = |plane: Arc<crate::bot::ports::PlaneHolder>| async move {
             let all = plane.store.background_processes_all().await.unwrap();
             all.into_iter()
                 .map(|row| row.session_id)
                 .collect::<Vec<_>>()
         };
-        let insert = |plane: Arc<crate::bot::process_sessions::EventPlane>,
+        let insert = |plane: Arc<crate::bot::ports::PlaneHolder>,
                       rows: Vec<BackgroundProcessRow>| async move {
             for row in rows {
                 plane.store.insert_background_process(row).await.unwrap();
@@ -4825,7 +4829,7 @@ mod tests {
         // stores its secrets, leaving them behind. Exercise the same plane
         // stores through the command fixture, without the periodic sweeper.
         let space = TestSpace::open().await;
-        let plane = Arc::clone(&space.plane);
+        let plane = space.deps().plane.clone();
         let computer = Id::new();
         let bot = Id::new();
         let chat = Id::new();

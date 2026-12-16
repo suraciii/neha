@@ -3858,8 +3858,6 @@ async fn a_recovered_action_records_a_value_free_failure_when_the_vault_cannot_b
     super::super::record_recovered_action(
         space.plane.store.as_ref(),
         &space.plane.state,
-        &space.plane.events,
-        &space.plane.fanout,
         &request,
         &action,
         String::new(),
@@ -4011,8 +4009,6 @@ async fn a_recovered_read_error_never_enters_the_recorded_failure() {
     super::super::record_recovered_action(
         space.plane.store.as_ref(),
         &space.plane.state,
-        &space.plane.events,
-        &space.plane.fanout,
         &request,
         &action,
         String::new(),
@@ -7525,7 +7521,7 @@ async fn ssh_create_preflight_refuses_restricted_egress_before_any_card() {
             space.plane.secrets.clone(),
             crate::ssh::SshEgress::of(&context.config.policy.security),
         );
-        crate::bot::run::ssh_plan::preflight_ssh_create(
+        crate::commands::bot_ports::preflight_ssh_create(
             &ssh,
             &context.config.policy.security,
             &target,
@@ -7549,7 +7545,7 @@ async fn ssh_create_preflight_refuses_restricted_egress_before_any_card() {
                 proxy_delegated: true,
             },
         );
-        crate::bot::run::ssh_plan::preflight_ssh_create(
+        crate::commands::bot_ports::preflight_ssh_create(
             &ssh,
             &context.config.policy.security,
             &target,

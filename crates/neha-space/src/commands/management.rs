@@ -14,7 +14,8 @@ use serde_json::{Value, json};
 
 use crate::bot::run::RunLog;
 use crate::bot::run::management_call::tool_fingerprint;
-use crate::bot::run::ssh_plan::{SshCreateTarget, planned_digest, ssh_create_target};
+use crate::bot::run::ssh_plan::{SshCreateTarget, ssh_create_target};
+use crate::commands::bot_ports::planned_digest;
 use crate::commands::plane::CommandPlane;
 use crate::commands::responses::BoardLibraryResult;
 use crate::error::ApiError;

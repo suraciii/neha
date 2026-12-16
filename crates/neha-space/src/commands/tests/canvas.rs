@@ -131,7 +131,7 @@ fn call(call: &str, tool: &str) -> neha_loop::RecordedCall {
 /// The run's recorder log, built the way a live run builds it.
 fn log(space: &CanvasSpace) -> crate::bot::run::RunLog<'_> {
     crate::bot::run::RunLog {
-        plane: &space.space.plane,
+        plane: space.space.deps().plane.as_ref(),
         deps: space.space.deps(),
         bot: space.bot,
         acting: space.owner,

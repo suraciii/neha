@@ -229,15 +229,6 @@ VAULT_FORBIDDEN_T2_MODULES = {
 # `billing -> workers` cycle) in `crates/neha-space/src/`. Never add new entries
 # here; remove an entry in the same PR that removes the edge (stale entries fail).
 NEHA_SPACE_UPWARD_ALLOWLIST: frozenset[tuple[str, str]] = frozenset({
-    ("crates/neha-space/src/bot/automation.rs", "commands"),
-    ("crates/neha-space/src/bot/automation.rs", "server"),
-    ("crates/neha-space/src/bot/process_sessions.rs", "commands"),
-    ("crates/neha-space/src/bot/run/canvas.rs", "commands"),
-    ("crates/neha-space/src/bot/run/execute.rs", "server"),
-    ("crates/neha-space/src/bot/run/journal.rs", "commands"),
-    ("crates/neha-space/src/bot/run/journal.rs", "server"),
-    ("crates/neha-space/src/bot/run/lifecycle.rs", "server"),
-    ("crates/neha-space/src/bot/run/queue.rs", "commands"),
     ("crates/neha-space/src/channel/api.rs", "server"),
     ("crates/neha-space/src/channel/inbound.rs", "commands"),
     ("crates/neha-space/src/channel/inbound.rs", "server"),

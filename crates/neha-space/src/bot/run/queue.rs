@@ -31,8 +31,7 @@ use tracing::Instrument as _;
 use super::lifecycle::{fail_denied_run, fail_queued_run, resume_pending_with_billing, start_run};
 
 use crate::bot::error::BotError;
-use crate::commands;
-use crate::model::ModelClient;
+use crate::bot::ports::{BotDeliveryDecision, BotLinksPort, BotModelPort, PlaneHolder};
 use crate::state::{RunStatus, RunView};
 use crate::store::AppendRequest;
 use crate::store::read::{
@@ -50,13 +49,12 @@ const START_RETRY_BACKOFF: Duration = Duration::from_secs(1);
 /// only the record, Model execution, and home-lock capabilities it uses remain.
 #[derive(Clone)]
 pub(crate) struct RunDeps {
-    /// Every shared handle a Run pump uses: the record, projection, locks,
-    /// queue, and the command surface it wakes.
-    pub(crate) plane: Arc<crate::commands::plane::CommandPlane>,
+    /// Every shared domain handle and port a Run pump uses.
+    pub(crate) plane: Arc<PlaneHolder>,
     /// Keeps the home exclusive until the last pump ends.
-    pub(crate) _home_lock: Arc<crate::home::HomeLock>,
+    pub(crate) _home_lock: Arc<dyn std::any::Any + Send + Sync>,
     /// The Model adapter a Run and its Auto review call.
-    pub(crate) model: Arc<ModelClient>,
+    pub(crate) model: Arc<dyn BotModelPort>,
     /// The per-action Computer deadline.
     pub(crate) tool_timeout: Duration,
 }
@@ -532,15 +530,15 @@ impl RunQueue {
     ///
     /// Global lock order: this Bot admit lock comes before the command plane's
     /// computer-assignment lock.
-    pub async fn admit(&self, bot: Id) -> crate::commands::OwnedLockGuard<()> {
+    pub async fn admit(&self, bot: Id) -> crate::locks::OwnedLockGuard<()> {
         let admit = {
             let mut bots = self.bots.lock().expect("run queue lock");
             Arc::clone(&bots.entry(bot).or_insert_with(Pump::new).admit)
         };
         #[cfg(feature = "test-support")]
         let waiting = AdmitWaiter::new(bot);
-        let admit = crate::commands::OwnedLockGuard::acquire(
-            crate::commands::LockKey::keyed(crate::commands::Rank::Admit, bot),
+        let admit = crate::locks::OwnedLockGuard::acquire(
+            crate::locks::LockKey::keyed(crate::locks::Rank::Admit, bot),
             admit,
         )
         .await;
@@ -556,7 +554,7 @@ impl RunQueue {
     /// status and records its events: the run's own loop, a stop, a start, and
     /// a run's end. The record therefore never holds an event a run wrote after
     /// it ended, and a stop is never overwritten by the step it interrupted.
-    pub async fn gate(&self, bot: Id) -> crate::commands::OwnedLockGuard<()> {
+    pub async fn gate(&self, bot: Id) -> crate::locks::OwnedLockGuard<()> {
         let gate = {
             let mut bots = self.bots.lock().expect("run queue lock");
             Arc::clone(&bots.entry(bot).or_insert_with(Pump::new).gate)
@@ -564,8 +562,8 @@ impl RunQueue {
 
         #[cfg(feature = "test-support")]
         let waiting = GateWaiter::new(bot);
-        let gate = crate::commands::OwnedLockGuard::acquire(
-            crate::commands::LockKey::keyed(crate::commands::Rank::Gate, bot),
+        let gate = crate::locks::OwnedLockGuard::acquire(
+            crate::locks::LockKey::keyed(crate::locks::Rank::Gate, bot),
             gate,
         )
         .await;
@@ -834,7 +832,7 @@ impl RunQueue {
                     if *deps.plane.runs.stop.borrow() || deps.is_closed() {
                         return;
                     }
-                    crate::metrics::install().store_error("active_subagent_runs");
+                    deps.plane.host.store_error("active_subagent_runs");
                     tracing::warn!(
                         target: "neha::store",
                         event = "store.fail",
@@ -1263,7 +1261,7 @@ async fn fail_queued_runs_without_their_members(deps: &RunDeps, bot: Id) -> Queu
     };
     let mut sweep = QueuedSweep::default();
     for run in queued {
-        let reason = match deps.plane.delegated_member_active(run.acting).await {
+        let reason = match deps.plane.host.delegated_member_active(run.acting).await {
             Ok(true) => {
                 let owner = deps
                     .plane
@@ -1274,7 +1272,7 @@ async fn fail_queued_runs_without_their_members(deps: &RunDeps, bot: Id) -> Queu
                 let Some(owner) = owner.filter(|owner| *owner != run.acting) else {
                     continue;
                 };
-                match deps.plane.delegated_member_active(owner).await {
+                match deps.plane.host.delegated_member_active(owner).await {
                     Ok(true) => continue,
                     Ok(false) => "the Bot owner's Account is disabled or has left the Space",
                     Err(error) => {
@@ -1307,14 +1305,13 @@ async fn fail_queued_runs_without_their_members(deps: &RunDeps, bot: Id) -> Queu
             &deps.plane.store,
             &deps.plane.state,
             &deps.plane.events,
-            &deps.plane.fanout,
             &run,
             reason,
             &deps.plane.runs,
         )
         .await
         {
-            crate::metrics::install().store_error("fail_queued_run");
+            deps.plane.host.store_error("fail_queued_run");
             tracing::error!(
                 target: "neha::store",
                 event = "store.fail",
@@ -1347,7 +1344,7 @@ struct QueuedSweep {
 /// Computer reconnects, because the run keeps the Computer it began with.
 fn next_work(
     state: &crate::state::State,
-    links: &crate::computer_link::ComputerLinks,
+    links: &dyn BotLinksPort,
     runtime: &crate::state::runtime::RuntimeEphemeralState,
     bot: Id,
     lane: Lane,
@@ -1368,7 +1365,7 @@ fn next_work(
 /// the directory itself is checked in the Computer's path style.
 fn working_directory_refusal(
     state: crate::state::StateRef<'_>,
-    links: &crate::computer_link::ComputerLinks,
+    links: &dyn BotLinksPort,
     computer: Id,
     cwd: Option<&str>,
 ) -> Option<String> {
@@ -1384,9 +1381,7 @@ fn working_directory_refusal(
     let (supports_cwd, path_style) = match ssh {
         Some(view) => (view.supports_cwd, view.path_style),
         None => {
-            let access = links
-                .access_capabilities(computer)
-                .unwrap_or(crate::computer_link::AccessCapabilities::UNSUPPORTED);
+            let access = links.access_capabilities(computer);
             (access.supports_cwd, access.path_style)
         }
     };
@@ -1427,7 +1422,7 @@ fn wake_child_slot(deps: &RunDeps, bot: Id, lane: Lane) {
 async fn work(deps: RunDeps, bot: Id, lane: Lane, wake: Arc<Notify>, stop: watch::Receiver<bool>) {
     // `tokio::spawn` does not inherit task-locals, so the pump enters its own
     // lock-order root here before it can take an admit lock or a gate.
-    crate::commands::pump_root(work_inner(deps, bot, lane, wake, stop)).await;
+    crate::locks::pump_root(work_inner(deps, bot, lane, wake, stop)).await;
 }
 
 async fn work_inner(
@@ -1496,7 +1491,7 @@ async fn work_inner(
             {
                 Ok(lane) => lane,
                 Err(error) => {
-                    crate::metrics::install().store_error("lane_runs");
+                    deps.plane.host.store_error("lane_runs");
                     tracing::warn!(
                         target: "neha::store",
                         event = "store.fail",
@@ -1514,7 +1509,14 @@ async fn work_inner(
             let admit = deps.plane.runs.admit(bot).await;
             let work = deps.plane.state.read().ok().and_then(|state| {
                 let runtime = deps.plane.runtime.lock().ok()?;
-                next_work(&state, &deps.plane.links, &runtime, bot, lane, &lane_runs)
+                next_work(
+                    &state,
+                    deps.plane.links.as_ref(),
+                    &runtime,
+                    bot,
+                    lane,
+                    &lane_runs,
+                )
             });
             let Some(work) = work else {
                 let stale_lane = deps.plane.state.read().ok().is_some_and(|state| {
@@ -1581,7 +1583,7 @@ async fn work_inner(
                     )
                     .await
                     {
-                        crate::metrics::install().store_error("fail_denied_run");
+                        deps.plane.host.store_error("fail_denied_run");
                         tracing::error!(
                             target: "neha::store",
                             event = "store.fail",
@@ -1624,7 +1626,7 @@ async fn work_inner(
                                     state.ready_to_resume(current)
                                         && resumable_can_start(
                                             &state,
-                                            &deps.plane.links,
+                                            deps.plane.links.as_ref(),
                                             &runtime,
                                             current,
                                         )
@@ -1660,7 +1662,7 @@ async fn work_inner(
                                         state.ready_to_resume(current)
                                             && resumable_can_start(
                                                 &state,
-                                                &deps.plane.links,
+                                                deps.plane.links.as_ref(),
                                                 &runtime,
                                                 current,
                                             )
@@ -1700,34 +1702,34 @@ async fn work_inner(
                     });
                     // The resume's future holds a finished Run's record
                     // reads; boxing it keeps the pump's poll frame small.
-                    match Box::pin(commands::resume_run(&deps, &run, recovering))
+                    match Box::pin(deps.plane.executor.resume_run(&deps, &run, recovering))
                         .instrument(run_span.clone())
                         .await
                     {
-                        Ok(commands::Finished::Completed(_)) => {
+                        Ok(crate::bot::run::Finished::Completed(_)) => {
                             log_run_finish(&deps, &run, started_at, &run_span);
                         }
                         // The run may wait again on a later action. A screen
                         // that was given back while the wait was recorded
                         // resumes the run instead of stranding it.
-                        Ok(commands::Finished::Waiting) => {
+                        Ok(crate::bot::run::Finished::Waiting) => {
                             resume_if_free(&deps, run.id).await;
                             log_run_finish(&deps, &run, started_at, &run_span);
                         }
                         // The stop command already recorded the end.
-                        Ok(commands::Finished::Cancelled) => {
+                        Ok(crate::bot::run::Finished::Cancelled) => {
                             log_run_finish(&deps, &run, started_at, &run_span);
                         }
                         // The Pod is draining: the Run keeps its place in the
                         // record, and its new owner resumes it.
-                        Ok(commands::Finished::Draining) => {
+                        Ok(crate::bot::run::Finished::Draining) => {
                             log_run_finish(&deps, &run, started_at, &run_span);
                         }
                         // The execution loop continues a run that raced a
                         // steer, so this never leaves it. If it does, the Run
                         // must not be stranded: mark it recovered and wake the
                         // pump so the next pass replans it and reads the steer.
-                        Ok(commands::Finished::SteersPending) => {
+                        Ok(crate::bot::run::Finished::SteersPending) => {
                             run_span.in_scope(|| {
                                 tracing::error!(
                                     target: "neha::runs",
@@ -1784,7 +1786,7 @@ async fn work_inner(
                     }
                 }
                 Work::Queued(run) => {
-                    let active = match deps.plane.delegated_member_active(run.acting).await {
+                    let active = match deps.plane.host.delegated_member_active(run.acting).await {
                         Ok(active) => active,
                         Err(error) => {
                             drop(admit);
@@ -1805,14 +1807,13 @@ async fn work_inner(
                             &deps.plane.store,
                             &deps.plane.state,
                             &deps.plane.events,
-                            &deps.plane.fanout,
                             &run,
                             "the acting User is no longer active in this Space",
                             &deps.plane.runs,
                         )
                         .await
                         {
-                            crate::metrics::install().store_error("fail_queued_run");
+                            deps.plane.host.store_error("fail_queued_run");
                             tracing::error!(
                                 target: "neha::store",
                                 event = "store.fail",
@@ -1832,7 +1833,7 @@ async fn work_inner(
                         .ok()
                         .and_then(|state| state.bots.get(&run.bot).map(|bot| bot.owner));
                     if let Some(owner) = owner.filter(|owner| *owner != run.acting) {
-                        let active = match deps.plane.delegated_member_active(owner).await {
+                        let active = match deps.plane.host.delegated_member_active(owner).await {
                             Ok(active) => active,
                             Err(error) => {
                                 drop(admit);
@@ -1853,14 +1854,13 @@ async fn work_inner(
                                 &deps.plane.store,
                                 &deps.plane.state,
                                 &deps.plane.events,
-                                &deps.plane.fanout,
                                 &run,
                                 "the Bot owner's Account is disabled or has left the Space",
                                 &deps.plane.runs,
                             )
                             .await
                             {
-                                crate::metrics::install().store_error("fail_queued_run");
+                                deps.plane.host.store_error("fail_queued_run");
                                 tracing::error!(
                                     target: "neha::store",
                                     event = "store.fail",
@@ -1880,7 +1880,7 @@ async fn work_inner(
                             match deps.plane.store.reader().active_subagent_runs(bot).await {
                                 Ok(rows) => rows,
                                 Err(error) => {
-                                    crate::metrics::install().store_error("active_subagent_runs");
+                                    deps.plane.host.store_error("active_subagent_runs");
                                     tracing::warn!(
                                         target: "neha::store",
                                         event = "store.fail",
@@ -1928,9 +1928,8 @@ async fn work_inner(
                         Some(record.as_ref()),
                         &deps.plane.state,
                         &deps.plane.secrets,
-                        deps.plane.delegated_models(),
-                        Some(&deps.plane.quota_reservations),
-                        deps.plane.worker_runtime.as_deref(),
+                        deps.model.as_ref(),
+                        deps.plane.quota.as_ref(),
                         deps.plane.expiry.clock().now(),
                         &run,
                     )
@@ -1945,14 +1944,13 @@ async fn work_inner(
                                 &deps.plane.store,
                                 &deps.plane.state,
                                 &deps.plane.events,
-                                &deps.plane.fanout,
                                 &run,
                                 &reason,
                                 &deps.plane.runs,
                             )
                             .await
                             {
-                                crate::metrics::install().store_error("fail_queued_run");
+                                deps.plane.host.store_error("fail_queued_run");
                                 tracing::error!(
                                     target: "neha::store",
                                     event = "store.fail",
@@ -1977,7 +1975,7 @@ async fn work_inner(
                         deps.plane.runtime.lock().is_ok_and(|runtime| {
                             queued_run_can_start(
                                 &state,
-                                &deps.plane.links,
+                                deps.plane.links.as_ref(),
                                 &runtime,
                                 &run,
                                 pending.bot.id,
@@ -1990,7 +1988,12 @@ async fn work_inner(
                         drop(admit);
                         continue;
                     }
-                    let active = match deps.plane.delegated_member_active(pending.acting).await {
+                    let active = match deps
+                        .plane
+                        .host
+                        .delegated_member_active(pending.acting)
+                        .await
+                    {
                         Ok(active) => active,
                         Err(error) => {
                             drop(commit);
@@ -2015,14 +2018,13 @@ async fn work_inner(
                             &deps.plane.store,
                             &deps.plane.state,
                             &deps.plane.events,
-                            &deps.plane.fanout,
                             &run,
                             "the acting User is no longer active in this Space",
                             &deps.plane.runs,
                         )
                         .await
                         {
-                            crate::metrics::install().store_error("fail_queued_run");
+                            deps.plane.host.store_error("fail_queued_run");
                             return;
                         }
                         wake_child_slot(&deps, bot, lane);
@@ -2037,7 +2039,7 @@ async fn work_inner(
                     } else {
                         working_directory_refusal(
                             &deps.plane.state,
-                            &deps.plane.links,
+                            deps.plane.links.as_ref(),
                             pending.computer,
                             pending.cwd.as_deref(),
                         )
@@ -2050,14 +2052,13 @@ async fn work_inner(
                             &deps.plane.store,
                             &deps.plane.state,
                             &deps.plane.events,
-                            &deps.plane.fanout,
                             &run,
                             &reason,
                             &deps.plane.runs,
                         )
                         .await
                         {
-                            crate::metrics::install().store_error("fail_queued_run");
+                            deps.plane.host.store_error("fail_queued_run");
                             return;
                         }
                         wake_child_slot(&deps, bot, lane);
@@ -2075,7 +2076,6 @@ async fn work_inner(
                         &deps.plane.store,
                         &deps.plane.state,
                         &deps.plane.events,
-                        &deps.plane.fanout,
                         &pending,
                         &deps.plane.runs,
                         &deps.plane.expiry,
@@ -2132,35 +2132,39 @@ async fn work_inner(
                         );
                     });
                     let outcome = if pending.quiet {
-                        commands::finish_quiet_run(&deps, pending)
+                        deps.plane
+                            .executor
+                            .finish_quiet_run(&deps, pending)
                             .instrument(run_span.clone())
                             .await
                     } else {
-                        commands::finish_run(&deps, pending)
+                        deps.plane
+                            .executor
+                            .finish_run(&deps, pending)
                             .instrument(run_span.clone())
                             .await
                     };
                     match outcome {
-                        Ok(commands::Finished::Completed(_)) => {
+                        Ok(crate::bot::run::Finished::Completed(_)) => {
                             log_run_finish(&deps, &run, started_at, &run_span);
                         }
-                        Ok(commands::Finished::Waiting) => {
+                        Ok(crate::bot::run::Finished::Waiting) => {
                             resume_if_free(&deps, run.id).await;
                             log_run_finish(&deps, &run, started_at, &run_span);
                         }
                         // The stop command already recorded the end.
-                        Ok(commands::Finished::Cancelled) => {
+                        Ok(crate::bot::run::Finished::Cancelled) => {
                             log_run_finish(&deps, &run, started_at, &run_span);
                         }
                         // The Pod is draining: the Run keeps its place in the
                         // record, and its new owner resumes it.
-                        Ok(commands::Finished::Draining) => {
+                        Ok(crate::bot::run::Finished::Draining) => {
                             log_run_finish(&deps, &run, started_at, &run_span);
                         }
                         // The execution loop continues a steered run before
                         // returning; recover it here rather than leave a live
                         // Run with no pump working it.
-                        Ok(commands::Finished::SteersPending) => {
+                        Ok(crate::bot::run::Finished::SteersPending) => {
                             run_span.in_scope(|| {
                                 tracing::error!(
                                     target: "neha::runs",
@@ -2294,7 +2298,7 @@ enum Work {
 /// online.
 fn next_resumable(
     state: &crate::state::State,
-    links: &crate::computer_link::ComputerLinks,
+    links: &dyn BotLinksPort,
     runtime: &crate::state::runtime::RuntimeEphemeralState,
     bot: Id,
     lane: Lane,
@@ -2314,7 +2318,7 @@ fn next_resumable(
 /// work that needs its channel; a purely textual Run never asks here.
 pub(crate) fn computer_ready(
     state: &crate::state::State,
-    links: &crate::computer_link::ComputerLinks,
+    links: &dyn BotLinksPort,
     runtime: &crate::state::runtime::RuntimeEphemeralState,
     computer: Id,
 ) -> bool {
@@ -2336,7 +2340,7 @@ pub(crate) fn computer_ready(
 /// turn without a Computer.
 fn queued_run_can_start(
     state: &crate::state::State,
-    links: &crate::computer_link::ComputerLinks,
+    links: &dyn BotLinksPort,
     runtime: &crate::state::runtime::RuntimeEphemeralState,
     run: &RunView,
     bot: Id,
@@ -2363,7 +2367,7 @@ fn queued_run_can_start(
 /// `shell` or `write_file`.
 fn resumable_can_start(
     state: &crate::state::State,
-    links: &crate::computer_link::ComputerLinks,
+    links: &dyn BotLinksPort,
     runtime: &crate::state::runtime::RuntimeEphemeralState,
     run: &RunView,
 ) -> bool {
@@ -2467,7 +2471,7 @@ fn next_queued(
     state: &crate::state::State,
     runtime: &crate::state::runtime::RuntimeEphemeralState,
     bot: Id,
-    links: &crate::computer_link::ComputerLinks,
+    links: &dyn BotLinksPort,
     lane: Lane,
     lane_runs: &LaneRuns,
 ) -> Option<RunView> {
@@ -2707,16 +2711,16 @@ async fn enqueue_delivery(deps: &RunDeps, bot: Id, child: &RunView) -> Result<()
     // The Board owns the decision for a Task's claim; an ordinary Chat or
     // Group Thread keeps the queue's own rule. The decision is asked under the
     // Bot's gate, so the claim it reads cannot move before the write below.
-    let parent = match deps.plane.board_delivery_locked(bot, &current).await? {
-        crate::commands::DeliveryDecision::Wait => return Ok(()),
-        crate::commands::DeliveryDecision::Settled { chat } => {
+    let parent = match deps.plane.host.board_delivery(bot, &current).await? {
+        BotDeliveryDecision::Wait => return Ok(()),
+        BotDeliveryDecision::Settled { chat } => {
             drop(_gate);
             drop(_admit);
             schedule_after_settlement(deps, chat).await;
             return Ok(());
         }
-        crate::commands::DeliveryDecision::Continue { parent } => Some(parent),
-        crate::commands::DeliveryDecision::Ordinary => {
+        BotDeliveryDecision::Continue { parent } => Some(parent),
+        BotDeliveryDecision::Ordinary => {
             let context = delivery_context(deps, bot, &current, true).await?;
             let needs = {
                 let state = deps
@@ -2845,15 +2849,7 @@ async fn schedule_after_settlement(deps: &RunDeps, chat: Id) {
     if !threaded {
         return;
     }
-    match commands::schedule_container(
-        &deps.plane.store,
-        &deps.plane.state,
-        deps.plane.locks.groups(),
-        &deps.plane.runs,
-        chat,
-    )
-    .await
-    {
+    match deps.plane.host.schedule_container(chat).await {
         Ok(queued) => {
             for bot in queued {
                 deps.plane.runs.enqueue_deps(deps, bot);
@@ -2966,16 +2962,7 @@ fn delivery_needed(
 /// while the wait was recorded resumes the run instead of stranding it. The
 /// screen control owns the settlement; the pump only wakes what it settled.
 async fn resume_if_free(deps: &RunDeps, run: Id) {
-    let settled = crate::screens::resume_if_free(
-        crate::screens::ControlResume {
-            state: &deps.plane.state,
-            screens: &deps.plane.screens,
-            store: &deps.plane.store,
-        },
-        run,
-    )
-    .await;
-    for bot in settled.into_iter().flatten() {
+    for bot in deps.plane.host.resume_if_free(run).await {
         deps.plane.runs.enqueue_deps(deps, bot);
     }
 }

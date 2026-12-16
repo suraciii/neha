@@ -35,8 +35,6 @@ use crate::computer_link::ComputerLinks;
 use crate::error::ApiError;
 use crate::local::LocalPluginRoot;
 use crate::secrets::Secrets;
-#[cfg(test)]
-use crate::server::FanoutRouter;
 use crate::state::State;
 use crate::state::waits::ResumeKind;
 use crate::store::ProjectedStore;
@@ -61,14 +59,14 @@ pub(crate) async fn resume_run(
     run: &crate::state::RunView,
     recovered_at_takeover: bool,
 ) -> Result<Finished, ApiError> {
-    let plane = &deps.plane;
+    let plane = crate::commands::bot_ports::command_plane(deps);
     let store: &ProjectedStore = plane.store.as_ref();
     let state: crate::state::StateRef<'_> = &plane.state;
     let blobs: &Blobs = &plane.blobs;
     let local_plugins: Option<&LocalPluginRoot> = plane.local_plugins.as_ref();
     let instructions_only: bool = plane.config.skills.instructions_only;
     let secrets: &Secrets = &plane.secrets;
-    let events: &tokio::sync::broadcast::Sender<Event> = &plane.events;
+    let _events: &tokio::sync::broadcast::Sender<Event> = &plane.events;
     let links: &ComputerLinks = &plane.links;
     let locks: &crate::commands::Locks = &plane.locks;
     let runs: &RunQueue = &plane.runs;
@@ -96,9 +94,8 @@ pub(crate) async fn resume_run(
             Some(record.as_ref()),
             state,
             secrets,
-            plane.delegated_models(),
-            Some(&plane.quota_reservations),
-            plane.worker_runtime.as_deref(),
+            deps.model.as_ref(),
+            deps.plane.quota.as_ref(),
             deps.plane.expiry.clock().now(),
             run,
         )
@@ -138,9 +135,8 @@ pub(crate) async fn resume_run(
                 Some(record.as_ref()),
                 state,
                 secrets,
-                plane.delegated_models(),
-                Some(&plane.quota_reservations),
-                plane.worker_runtime.as_deref(),
+                deps.model.as_ref(),
+                deps.plane.quota.as_ref(),
                 deps.plane.expiry.clock().now(),
                 run,
             )
@@ -238,9 +234,8 @@ pub(crate) async fn resume_run(
             Some(record.as_ref()),
             state,
             secrets,
-            plane.delegated_models(),
-            Some(&plane.quota_reservations),
-            plane.worker_runtime.as_deref(),
+            deps.model.as_ref(),
+            deps.plane.quota.as_ref(),
             deps.plane.expiry.clock().now(),
             run,
         )
@@ -313,8 +308,6 @@ pub(crate) async fn resume_run(
                 match finish_recovered_final(
                     store,
                     state,
-                    events,
-                    &plane.fanout,
                     run,
                     text,
                     succeeded,
@@ -558,8 +551,6 @@ pub(crate) fn prepare_recovery_for_test(
 pub(crate) async fn record_recovered_action(
     store: &ProjectedStore,
     state: crate::state::StateRef<'_>,
-    events: &tokio::sync::broadcast::Sender<Event>,
-    fanout: &FanoutRouter,
     pending: &PendingRun,
     action: &crate::state::ActionView,
     output: String,
@@ -568,7 +559,7 @@ pub(crate) async fn record_recovered_action(
     scrubbed: Scrubbed,
 ) -> Result<(), crate::bot::error::BotError> {
     record_recovered_action_with(
-        store, state, events, fanout, pending, action, output, error, status, scrubbed,
+        store, state, pending, action, output, error, status, scrubbed,
     )
     .await
 }

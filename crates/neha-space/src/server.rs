@@ -167,6 +167,9 @@ pub struct SpaceServer {
     /// Built once from this server's handles: every field is shared, and a
     /// command only needs it while it runs.
     run_wake: std::sync::OnceLock<Arc<crate::bot::run::RunDeps>>,
+    /// The one Run dependency bundle this server shares, kept alive so an
+    /// event scope's weak handles outlive each temporary clone.
+    run_deps: std::sync::OnceLock<crate::bot::run::RunDeps>,
     storage: Storage,
     pub(crate) model: Arc<ModelClient>,
     /// The sessions a command or a sign-out just ended, so a socket holding one

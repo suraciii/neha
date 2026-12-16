@@ -23,8 +23,8 @@ use serde_json::{Value, json};
 
 use crate::bot::error::BotError;
 use crate::bot::expiry::Expiry;
+use crate::bot::ports::{BotHost, BotLinksPort, BotQuotaPort};
 use crate::config::LimitsConfig;
-use crate::server::{FanoutRouter, SpaceServer};
 use crate::state::{RunStatus, StandingWorkView};
 #[cfg(any(test, feature = "test-support"))]
 use crate::store::Store;
@@ -118,24 +118,31 @@ pub(crate) struct StandingControl {
     pub limits: LimitsConfig,
     /// Serializes create, update, remove, Run now, and scheduler decisions.
     pub lock: tokio::sync::Mutex<()>,
-    /// The live WebSocket queues this control publishes to.
-    fanout: Arc<FanoutRouter>,
+    /// The host that publishes committed Standing Work events.
+    host: std::sync::OnceLock<Arc<dyn BotHost>>,
 }
 
 impl StandingControl {
     /// Builds the control from a Space's limits.
-    #[cfg(test)]
+    ///
+    /// A control built without a host publishes no events; tests use that
+    /// when they read the record directly instead of observing the fanout.
     pub(crate) fn new(limits: LimitsConfig) -> Self {
-        Self::with_fanout(limits, Arc::new(FanoutRouter::default()))
-    }
-
-    /// Builds the control with the Space's shared fanout router.
-    pub(crate) fn with_fanout(limits: LimitsConfig, fanout: Arc<FanoutRouter>) -> Self {
         Self {
             limits,
             lock: tokio::sync::Mutex::new(()),
-            fanout,
+            host: std::sync::OnceLock::new(),
         }
+    }
+
+    /// Installs the host once the composition root has built its handle.
+    pub(crate) fn install_host(&self, host: Arc<dyn BotHost>) {
+        let _ = self.host.set(host);
+    }
+
+    /// Returns the installed host, when one exists.
+    fn host(&self) -> Option<&Arc<dyn BotHost>> {
+        self.host.get()
     }
 }
 
@@ -175,19 +182,6 @@ async fn check_handoff_pause(check: Id) {
     }
 }
 
-/// The billing and quota seams used when gating Standing Work runs.
-pub(crate) struct StandingQuota<'a> {
-    /// The projected store used for local usage and quota policy lookups.
-    pub store: &'a crate::store::ProjectedStore,
-    /// Deployment Models and credit accounting when hosted under a Control Plane.
-    pub delegated_models: Option<(Id, &'a Arc<dyn crate::seam::DelegatedModels>)>,
-    /// Per-Space in-memory in-flight Model call reservations.
-    pub reservations: &'a Arc<crate::billing::QuotaReservations>,
-    /// Hosted Compute admission for the Bot's Computer, when this Space bills
-    /// worker-backed Desktops.
-    pub compute_meter: Option<&'a Arc<crate::compute_meter::ComputeMeter>>,
-}
-
 /// The record seams Standing Work operations share.
 pub(crate) struct StandingOps<'a> {
     /// The append-only record.
@@ -199,15 +193,15 @@ pub(crate) struct StandingOps<'a> {
     /// The run queue whose Bot gates serialize a stale end with a start.
     pub runs: &'a crate::bot::run::RunQueue,
     /// The live Computer channels, used to distinguish offline from a busy Bot.
-    pub links: &'a crate::computer_link::ComputerLinks,
+    pub links: &'a dyn BotLinksPort,
     /// The injected clock.
     pub expiry: &'a Expiry,
     /// Limits and decision lock.
     pub control: &'a StandingControl,
-    /// The Space whose delegated Account status gates Firing.
-    pub server: Option<&'a SpaceServer>,
-    /// Billing and quota seam used during admission on both scheduled ticks and manual runs.
-    pub quota: Option<StandingQuota<'a>>,
+    /// The Space host whose delegated Account status gates Firing.
+    pub server: Option<&'a dyn BotHost>,
+    /// Billing and quota port used during admission on both scheduled ticks and manual runs.
+    pub quota: Option<&'a dyn BotQuotaPort>,
 }
 
 impl<'a> StandingOps<'a> {
@@ -310,8 +304,7 @@ impl<'a> StandingOps<'a> {
         if !hosted {
             return None;
         }
-        let meter = self.quota.as_ref()?.compute_meter?;
-        if meter.policy().await.rate_micro_usd_per_hour == 0 {
+        if !self.quota.as_ref()?.hosted_compute_billed().await {
             return None;
         }
         Some(
@@ -525,12 +518,14 @@ impl<'a> StandingOps<'a> {
             if !appended.existing {
                 BotError::apply(self.state, &appended.events)?;
             }
-            crate::server::fanout::publish(
-                self.events,
-                self.state,
-                &self.control.fanout,
-                &appended.events,
-            );
+            match self.control.host() {
+                Some(host) => host.publish(&appended.events),
+                None => {
+                    for event in &appended.events {
+                        let _ = self.events.send(event.clone());
+                    }
+                }
+            }
         }
         Ok(())
     }
@@ -620,9 +615,16 @@ impl<'a> StandingOps<'a> {
                 .read()
                 .map_err(|_| BotError::internal("state lock"))?;
             if let Some(server) = self.server {
-                server.runtime.lock().is_ok_and(|runtime| {
-                    state.bots.get(&work.bot).is_some_and(|bot| {
-                        crate::bot::run::computer_ready(&state, self.links, &runtime, bot.computer)
+                server.runtime().is_some_and(|runtime| {
+                    runtime.lock().is_ok_and(|runtime| {
+                        state.bots.get(&work.bot).is_some_and(|bot| {
+                            crate::bot::run::computer_ready(
+                                &state,
+                                self.links,
+                                &runtime,
+                                bot.computer,
+                            )
+                        })
                     })
                 })
             } else {
@@ -782,7 +784,7 @@ impl<'a> StandingOps<'a> {
             .iter()
             .any(|run| run.standing_work == Some(work.work));
         let active_count = active_all.len();
-        let bot_model = {
+        {
             let state = self
                 .state
                 .read()
@@ -813,119 +815,17 @@ impl<'a> StandingOps<'a> {
             {
                 return Ok(Admission::Skip(StandingSkipReason::Throttled, None));
             }
-            let bot_model_id = state.bots.get(&work.bot).and_then(|bot| bot.model);
-            let local_model = bot_model_id.and_then(|model_id| {
-                let model = state.models.get(&model_id)?;
-                let provider = state.providers.get(&model.provider)?;
-                Some((provider.scope, model.name.clone(), model.pricing.is_some()))
-            });
-            (bot_model_id, local_model)
-        };
-        if check_quota && let Some(quota) = &self.quota {
-            let (bot_model_id, local_model) = bot_model;
-            let target: Option<(neha::usage::ProviderScope, String, bool)> =
-                if let Some(local) = local_model {
-                    Some(local)
-                } else if let Some(selected_id) = bot_model_id {
-                    let deployment =
-                        crate::commands::load_deployment_catalog(quota.delegated_models).await;
-                    deployment.as_ref().and_then(|catalog| {
-                        catalog
-                            .models
-                            .iter()
-                            .find(|model| model.id == selected_id)
-                            .map(|model| {
-                                (
-                                    neha::usage::ProviderScope::Deployment,
-                                    model.name.clone(),
-                                    model.pricing.is_some(),
-                                )
-                            })
-                    })
-                } else {
-                    let deployment =
-                        crate::commands::load_deployment_catalog(quota.delegated_models).await;
-                    let policy = quota.store.quota_policy().await.unwrap_or_default();
-                    let (effective_default, local_default, has_space_default) = {
-                        let state = self
-                            .state
-                            .read()
-                            .map_err(|_| BotError::internal("state lock"))?;
-                        let effective = crate::commands::effective_space_default_model_id(
-                            &state,
-                            &policy,
-                            deployment.as_ref(),
-                        );
-                        let local = effective.and_then(|id| {
-                            let model = state.models.get(&id)?;
-                            let provider = state.providers.get(&model.provider)?;
-                            Some((provider.scope, model.name.clone(), model.pricing.is_some()))
-                        });
-                        (effective, local, state.default_model().is_some())
-                    };
-                    if let Some(local) = local_default {
-                        Some(local)
-                    } else if let Some(default_id) = effective_default
-                        && let Some(model) = deployment
-                            .as_ref()
-                            .and_then(|catalog| catalog.models.iter().find(|m| m.id == default_id))
-                    {
-                        Some((
-                            neha::usage::ProviderScope::Deployment,
-                            model.name.clone(),
-                            model.pricing.is_some(),
-                        ))
-                    } else if effective_default.is_none()
-                        && !has_space_default
-                        && let Some(catalog) = deployment.as_ref()
-                        && catalog.default_model_id.is_some()
-                        && catalog.ever_funded
-                    {
-                        let model = catalog
-                            .default_model_id
-                            .and_then(|id| catalog.models.iter().find(|m| m.id == id));
-                        Some((
-                            neha::usage::ProviderScope::Deployment,
-                            model.map_or_else(String::new, |m| m.name.clone()),
-                            model.is_none_or(|m| m.pricing.is_some()),
-                        ))
-                    } else {
-                        None
-                    }
-                };
-            if let Some((scope, model_name, model_priced)) = target {
-                let (space_id, delegated) = match quota.delegated_models {
-                    Some((space_id, delegated)) => (Some(space_id), Some(delegated)),
-                    None => (None, None),
-                };
-                let record = quota.store.record();
-                let meter_worker = quota.compute_meter.and_then(|meter| meter.worker_runtime());
-                let worker_runtime = self
-                    .server
-                    .and_then(|server| server.plane.worker_runtime.as_deref())
-                    .or(meter_worker.as_deref())
-                    .map(|worker| worker as &dyn crate::billing::BillingNotifier);
-                if let Err(refusal) =
-                    crate::billing::check_quota_allowed(crate::billing::QuotaCheckContext {
-                        store: record.as_ref(),
-                        delegated_models: delegated,
-                        space_id,
-                        reservations: Some(quota.reservations),
-                        worker_runtime,
-                        scope,
-                        model_name: &model_name,
-                        model_priced,
-                        acting_user: work.creator,
-                        now: self.expiry.clock().now(),
-                    })
-                    .await
-                {
-                    return Ok(Admission::Skip(
-                        StandingSkipReason::QuotaExceeded,
-                        Some(crate::bot::run::quota_refusal_text(refusal, in_group)),
-                    ));
-                }
-            }
+        }
+        if check_quota
+            && let Some(quota) = self.quota
+            && let Some(detail) = quota
+                .standing_quota_refusal(self.state, work, in_group, self.expiry.clock().now())
+                .await
+        {
+            return Ok(Admission::Skip(
+                StandingSkipReason::QuotaExceeded,
+                Some(detail),
+            ));
         }
         Ok(Admission::Ready)
     }

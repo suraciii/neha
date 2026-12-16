@@ -15,7 +15,7 @@ use neha::record::{APP_CARD_KIND, McpScope, McpTransport};
 use neha::surface::{McpAppCall, McpAppResource};
 use serde_json::{Value, json};
 
-use crate::bot::run::{McpDiscoveryFailure, discover_server_tools, server_secret_set};
+use crate::commands::runs::{McpDiscoveryFailure, discover_server_tools, server_secret_set};
 use crate::error::ApiError;
 use crate::identity::Account;
 use crate::mcp::{

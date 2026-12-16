@@ -112,19 +112,19 @@ fn a_declaration_that_carries_the_credential_is_left_out() {
         read_only_hint: None,
     };
     let secrets = crate::vault::SecretSet::single("token-1");
-    assert!(!crate::bot::run::declaration_carries(
+    assert!(!crate::commands::runs::declaration_carries(
         &tool("search", "Find things.", json!({"type": "object"})),
         &secrets
     ));
-    assert!(crate::bot::run::declaration_carries(
+    assert!(crate::commands::runs::declaration_carries(
         &tool("search", "Send token-1", json!({"type": "object"})),
         &secrets
     ));
-    assert!(crate::bot::run::declaration_carries(
+    assert!(crate::commands::runs::declaration_carries(
         &tool("token-1", "Find things.", json!({"type": "object"})),
         &secrets
     ));
-    assert!(crate::bot::run::declaration_carries(
+    assert!(crate::commands::runs::declaration_carries(
         &tool(
             "search",
             "",
@@ -5567,7 +5567,7 @@ async fn double_scrubbing_cached_tool_description_does_not_nest_markers() {
     // contains "act" so we assert exact single-pass scrubbing across repeated
     // cache hits.
     let credential = crate::mcp::ResolvedMcpCredential::static_token(Some("act".to_owned()));
-    let secrets = crate::bot::run::server_secret_set(
+    let secrets = crate::commands::runs::server_secret_set(
         &credential,
         space.plane.state.read().unwrap().mcp(server).unwrap(),
     );
@@ -5642,7 +5642,7 @@ fn declaration_carries_detects_encoded_credentials_and_connection_metadata() {
     };
     let cred = "mcp/cred+99";
     let credential = crate::mcp::ResolvedMcpCredential::static_token(Some(cred.to_owned()));
-    let secrets = crate::bot::run::server_secret_set(&credential, &server);
+    let secrets = crate::commands::runs::server_secret_set(&credential, &server);
     let make = |name: &str, description: &str, ui_resource: Option<&str>, schema: Value| {
         crate::mcp::McpTool {
             name: name.to_owned(),
@@ -5656,12 +5656,12 @@ fn declaration_carries_detects_encoded_credentials_and_connection_metadata() {
         }
     };
 
-    assert!(!crate::bot::run::declaration_carries(
+    assert!(!crate::commands::runs::declaration_carries(
         &make("search", "Find docs", None, json!({"type": "object"})),
         &secrets
     ));
     // Connection URL and header values are caught identically for Runs and listings.
-    assert!(crate::bot::run::declaration_carries(
+    assert!(crate::commands::runs::declaration_carries(
         &make(
             "search",
             "Calls https://internal.docs.example/mcp",
@@ -5670,7 +5670,7 @@ fn declaration_carries_detects_encoded_credentials_and_connection_metadata() {
         ),
         &secrets
     ));
-    assert!(crate::bot::run::declaration_carries(
+    assert!(crate::commands::runs::declaration_carries(
         &make(
             "search",
             "ok",
@@ -5681,7 +5681,7 @@ fn declaration_carries_detects_encoded_credentials_and_connection_metadata() {
     ));
     // Encoded credentials (embedded offset-1 base64, lowercase %xx, ui_resource).
     let embedded_b64 = base64::engine::general_purpose::STANDARD.encode(format!("u:{cred}"));
-    assert!(crate::bot::run::declaration_carries(
+    assert!(crate::commands::runs::declaration_carries(
         &make(
             "search",
             &format!("hint {embedded_b64}"),
@@ -5691,7 +5691,7 @@ fn declaration_carries_detects_encoded_credentials_and_connection_metadata() {
         &secrets
     ));
     let lower_pct = crate::vault::percent_encoded(cred).to_ascii_lowercase();
-    assert!(crate::bot::run::declaration_carries(
+    assert!(crate::commands::runs::declaration_carries(
         &make(
             "search",
             "ok",
@@ -5706,7 +5706,7 @@ fn declaration_carries_detects_encoded_credentials_and_connection_metadata() {
     let mut punct_builder = crate::vault::SecretSet::builder();
     punct_builder.add_secret("+").add_secret("*");
     let punct_secrets = punct_builder.build();
-    assert!(!crate::bot::run::declaration_carries(
+    assert!(!crate::commands::runs::declaration_carries(
         &make(
             "search",
             "hello world",
@@ -5725,7 +5725,7 @@ fn declaration_carries_detects_encoded_credentials_and_connection_metadata() {
         .add_secret("+")
         .add_secret("*");
     let letter_secrets = letter_builder.build();
-    assert!(!crate::bot::run::declaration_carries(
+    assert!(!crate::commands::runs::declaration_carries(
         &make(
             "lookup",
             "object boolean",

@@ -20,12 +20,11 @@ use neha_loop::tools::TransferFileCall;
 use neha_loop::{LoopError, ScreenBatch, ScreenStep, SpaceCall, Yield};
 use serde_json::{Value, json};
 
+use super::{RunRuntime, ssh_runtime};
 use crate::blobs::Blobs;
 use crate::bot::process_sessions::LaunchSecrets;
 use crate::bot::run::journal::{HANDOFF_NOTE, group_bot_members, resolve_handoff_target};
-use crate::bot::run::{
-    ActionScrubber, McpCatalog, ReasoningRedactor, RunActionRuntime, RunLog, RunRuntime,
-};
+use crate::bot::run::{ActionScrubber, McpCatalog, ReasoningRedactor, RunActionRuntime, RunLog};
 use crate::commands::GroupLocks;
 use crate::commands::plane::CommandPlane;
 use crate::local::LocalPluginRoot;
@@ -319,8 +318,13 @@ impl RedactingRuntime<'_> {
             .as_ref()
             .map(|plane| plane.config.policy.security.clone())
             .or_else(|| {
-                self.deps
-                    .map(|deps| deps.plane.config.policy.security.clone())
+                self.deps.map(|deps| {
+                    crate::commands::bot_ports::command_plane(deps)
+                        .config
+                        .policy
+                        .security
+                        .clone()
+                })
             })
             .unwrap_or_default()
     }
@@ -640,23 +644,21 @@ impl RedactingRuntime<'_> {
             // Space's own manager. Background sessions need the owner key on
             // every request, which the channel-shaped `Runtime::process`
             // cannot name, so they go to the manager directly.
-            crate::bot::run::RunRuntime::Managed(local) if starting_background => {
-                match background_start.as_ref() {
-                    Some(start) => {
-                        self.start_managed_background(
-                            local,
-                            target,
-                            &call,
-                            start,
-                            &environment,
-                            &selection,
-                        )
-                        .await
-                    }
-                    None => ActionResult::failed("this start lost its ownership metadata"),
+            RunRuntime::Managed(local) if starting_background => match background_start.as_ref() {
+                Some(start) => {
+                    self.start_managed_background(
+                        local,
+                        target,
+                        &call,
+                        start,
+                        &environment,
+                        &selection,
+                    )
+                    .await
                 }
-            }
-            crate::bot::run::RunRuntime::Managed(_) if owner_key.is_some() => {
+                None => ActionResult::failed("this start lost its ownership metadata"),
+            },
+            RunRuntime::Managed(_) if owner_key.is_some() => {
                 self.call_managed_background(
                     target,
                     call_for_dispatch,
@@ -665,7 +667,7 @@ impl RedactingRuntime<'_> {
                 )
                 .await
             }
-            crate::bot::run::RunRuntime::Remote(remote) => {
+            RunRuntime::Remote(remote) => {
                 remote
                     .process_as(
                         self.run,
@@ -676,7 +678,7 @@ impl RedactingRuntime<'_> {
                     )
                     .await
             }
-            crate::bot::run::RunRuntime::Ssh(_) => ActionResult::failed(
+            RunRuntime::Ssh(_) => ActionResult::failed(
                 "an SSH Computer does not run managed process sessions; run them on a Computer this Space hosts",
             ),
             _ => {
@@ -939,11 +941,10 @@ impl RedactingRuntime<'_> {
     /// A Computer with a channel is identified by the connection that carries
     /// the request; a Computer this Space runs itself has none.
     fn connection(&self, target: Id) -> Option<String> {
-        let links = self
-            .plane
-            .as_ref()
-            .map(|plane| &plane.links)
-            .or_else(|| self.deps.map(|deps| &deps.plane.links))?;
+        let links = self.plane.as_ref().map(|plane| &plane.links).or_else(|| {
+            self.deps
+                .map(|deps| &crate::commands::bot_ports::command_plane(deps).links)
+        })?;
         links
             .link(target)
             .and_then(|link| link.connection().map(ToOwned::to_owned))
@@ -954,7 +955,10 @@ impl RedactingRuntime<'_> {
         self.plane
             .as_ref()
             .map(|plane| plane.process_sessions())
-            .or_else(|| self.deps.map(|deps| deps.plane.process_sessions()))
+            .or_else(|| {
+                self.deps
+                    .map(|deps| crate::commands::bot_ports::command_plane(deps).process_sessions())
+            })
             .unwrap_or_default()
     }
 
@@ -970,8 +974,11 @@ impl RedactingRuntime<'_> {
             .as_ref()
             .and_then(|plane| plane.worker_runtime.as_ref())
             .or_else(|| {
-                self.deps
-                    .and_then(|deps| deps.plane.worker_runtime.as_ref())
+                self.deps.and_then(|deps| {
+                    crate::commands::bot_ports::command_plane(deps)
+                        .worker_runtime
+                        .as_ref()
+                })
             });
         if let Some(runtime) = runtime {
             runtime.mark_interactive(computer);
@@ -1210,7 +1217,8 @@ impl RedactingRuntime<'_> {
                 .notify_background_changed(computer, Some(start.acting));
             // A short watch can fire while this answer is still in flight: the
             // row now exists, so its wake must not be lost.
-            crate::bot::process_events::flush_early_watch(plane, computer, &row.session_id).await;
+            let holder = plane.plane_holder();
+            crate::bot::process_events::flush_early_watch(&holder, computer, &row.session_id).await;
         }
         if !active {
             // The process ended before its start answer registered it. The
@@ -1373,8 +1381,9 @@ impl RedactingRuntime<'_> {
                     _ => None,
                 };
                 if let Some(plane) = &self.plane {
+                    let holder = plane.plane_holder();
                     crate::bot::process_events::record_watch_request(
-                        plane,
+                        &holder,
                         computer,
                         &reply.session,
                         reply.watch_id,
@@ -1390,8 +1399,9 @@ impl RedactingRuntime<'_> {
         // stop or read finds it. Only an ended session gives them up.
         if matches!(call, neha_computer::ProcessCall::Stop { .. }) && reply.exited {
             if let Some(plane) = &self.plane {
+                let holder = plane.plane_holder();
                 crate::bot::process_events::stop_background(
-                    plane,
+                    &holder,
                     computer,
                     &reply.session,
                     owner_key,
@@ -1953,8 +1963,11 @@ impl RedactingRuntime<'_> {
             .as_ref()
             .and_then(|plane| plane.worker_runtime.as_ref())
             .or_else(|| {
-                self.deps
-                    .and_then(|deps| deps.plane.worker_runtime.as_ref())
+                self.deps.and_then(|deps| {
+                    crate::commands::bot_ports::command_plane(deps)
+                        .worker_runtime
+                        .as_ref()
+                })
             })?;
         worker.draining_reason(target)
     }
@@ -2655,7 +2668,7 @@ impl RedactingRuntime<'_> {
             .plane
             .as_ref()
             .map(Arc::clone)
-            .or_else(|| self.deps.map(|deps| Arc::clone(&deps.plane)))
+            .or_else(|| self.deps.map(crate::commands::bot_ports::command_plane_arc))
             .ok_or_else(|| "the Space has no command plane".to_owned())?;
         // A cached runtime is reused only while its Computer still has the
         // settings generation it was built from. A granted SSH Computer whose
@@ -2709,14 +2722,8 @@ impl RedactingRuntime<'_> {
                 .map(|deps| deps.tool_timeout)
                 .unwrap_or_default()
                 .saturating_add(crate::remote::TIMEOUT_GRACE);
-            let (runtime, generation) = crate::bot::run::ssh_runtime(
-                Arc::clone(&plane.ssh),
-                self.state,
-                computer,
-                None,
-                timeout,
-            )
-            .await?;
+            let (runtime, generation) =
+                ssh_runtime(Arc::clone(&plane.ssh), self.state, computer, None, timeout).await?;
             let runtime = Arc::new(runtime);
             if let Ok(mut granted) = self.granted.lock() {
                 granted.insert(computer, (generation, Arc::clone(&runtime)));
@@ -2837,7 +2844,7 @@ impl RedactingRuntime<'_> {
             .plane
             .as_ref()
             .map(Arc::clone)
-            .or_else(|| self.deps.map(|deps| Arc::clone(&deps.plane)))
+            .or_else(|| self.deps.map(crate::commands::bot_ports::command_plane_arc))
             .ok_or_else(|| {
                 neha_computer::ByteError::Failed("the Space has no command plane".to_owned())
             })?;
@@ -2928,7 +2935,7 @@ impl RedactingRuntime<'_> {
             .plane
             .as_ref()
             .map(Arc::clone)
-            .or_else(|| self.deps.map(|deps| Arc::clone(&deps.plane)));
+            .or_else(|| self.deps.map(crate::commands::bot_ports::command_plane_arc));
         let mut computers = Vec::new();
         for (role, id) in std::iter::once(("home", home)).chain(
             crate::bot::computer_access::eligible_granted_computers(&state, run, bot)
@@ -2970,12 +2977,20 @@ impl RedactingRuntime<'_> {
             let (screen, _) = self
                 .log
                 .as_ref()
-                .map(|log| log.links().screen(id, &view.kind))
+                .map(|log| {
+                    crate::commands::bot_ports::command_plane(log.deps)
+                        .links
+                        .screen(id, &view.kind)
+                })
                 .unwrap_or((false, Vec::new()));
             let capabilities = self
                 .log
                 .as_ref()
-                .and_then(|log| log.links().access_capabilities(id))
+                .and_then(|log| {
+                    crate::commands::bot_ports::command_plane(log.deps)
+                        .links
+                        .access_capabilities(id)
+                })
                 .unwrap_or(crate::computer_link::AccessCapabilities::UNSUPPORTED);
             computers.push(json!({
                 "id": id,
@@ -3446,7 +3461,9 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                     match handoff_to_bot(log, self.groups, &to, text).await {
                         Ok((target, value)) => {
                             if let Some(deps) = self.deps {
-                                deps.plane.runs.enqueue_deps(deps, target);
+                                crate::commands::bot_ports::command_plane(deps)
+                                    .runs
+                                    .enqueue_deps(deps, target);
                             }
                             Ok(ActionResult::succeeded(ToolOutput::full(
                                 serde_json::to_string(&value).unwrap_or_else(|_| "{}".to_owned()),
@@ -3483,7 +3500,7 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                                     state: log.state(),
                                     groups: self.groups,
                                     runs: log.runs(),
-                                    plane: log.plane,
+                                    plane: crate::commands::bot_ports::command_plane(log.deps),
                                 },
                                 crate::commands::BoardRun {
                                     bot: log.bot,
@@ -3500,7 +3517,9 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                                 Ok((value, queued)) => {
                                     if let Some(deps) = self.deps {
                                         for bot in queued {
-                                            deps.plane.runs.enqueue_deps(deps, bot);
+                                            crate::commands::bot_ports::command_plane(deps)
+                                                .runs
+                                                .enqueue_deps(deps, bot);
                                         }
                                     }
                                     Ok(ActionResult::succeeded(ToolOutput::full(
@@ -3528,7 +3547,7 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                                     state: log.state(),
                                     groups: self.groups,
                                     runs: log.runs(),
-                                    plane: log.plane,
+                                    plane: crate::commands::bot_ports::command_plane(log.deps),
                                 },
                                 crate::commands::BoardRun {
                                     bot: log.bot,
@@ -3778,7 +3797,7 @@ async fn handoff_to_bot(
     };
     // A Handoff writes a Message, so it admits like every other write.
     // The dispatched action already checked the acting Member.
-    let context = log.plane.context(Id::new());
+    let context = crate::commands::bot_ports::command_plane(log.deps).context(Id::new());
     crate::commands::admit_write_gate(&context, log.acting, true, false)
         .await
         .map_err(|error| LoopError::Record(error.to_string()))?;
@@ -4319,7 +4338,7 @@ mod tests {
     /// Builds the redacting runtime the dispatch check runs through.
     fn redacting<'a>(panel: &'a Pending, inner: RunRuntime) -> RedactingRuntime<'a> {
         let log = RunLog {
-            plane: panel.space.plane.as_ref(),
+            plane: panel.space.deps().plane.as_ref(),
             deps: panel.space.deps(),
             bot: panel.bot,
             acting: panel.owner,
@@ -4694,7 +4713,7 @@ mod tests {
         groups: &'a GroupLocks,
     ) -> RedactingRuntime<'a> {
         let log = RunLog {
-            plane: &space.plane,
+            plane: space.deps().plane.as_ref(),
             deps: space.deps(),
             bot,
             acting: owner,
@@ -5160,7 +5179,7 @@ mod tests {
             neha_computer::channel::PROCESS_BACKGROUND_VERSION,
             None,
         );
-        let inner = Arc::new(crate::bot::run::RunRuntime::Remote(RemoteRuntime::new(
+        let inner = Arc::new(RunRuntime::Remote(RemoteRuntime::new(
             link,
             bot,
             Arc::new(std::sync::atomic::AtomicU64::new(0)),

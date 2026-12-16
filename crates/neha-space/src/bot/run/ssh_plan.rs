@@ -2,9 +2,9 @@
 //! management delivery layer.
 //!
 //! Resolving a call against its Vault entry's public metadata, normalizing its
-//! workspace, and pinning the host key before a card is offered are all rules
-//! of the call itself; they read state or probe through the SSH adapter and
-//! never touch a command plane.
+//! workspace, and describing the host key a card pins are all rules of the
+//! call itself; they read state and never touch a command plane. The SSH probe
+//! that pins the key and the settings digests live in the app adapter.
 
 use neha::id::Id;
 use neha::record::ComputerSharing;
@@ -159,85 +159,5 @@ pub(crate) fn normalize_ssh_workspace(workspace: &str) -> Result<String, BotErro
     }
     neha::folder::normalize_folder_for(workspace, neha::folder::PathStyle::Posix).map_err(|error| {
         BotError::invalid_argument(format!("the default remote directory {}", error.reason()))
-    })
-}
-
-/// Returns the planned-settings digest for one resolved target and pinned key.
-pub(crate) fn planned_digest(target: &SshCreateTarget, host_key_fingerprint: &str) -> String {
-    crate::ssh::planned_settings_digest(&crate::ssh::PlannedSshSettings {
-        entry: target.entry,
-        sealed: target.sealed,
-        host: &target.host,
-        port: target.port,
-        username: &target.username,
-        host_key_fingerprint,
-        workspace: &target.workspace,
-        sharing: target.sharing,
-        read_only: target.read_only,
-    })
-}
-
-/// Probes an SSH host without a credential and pins the host key it presents.
-///
-/// The deployment's SSH egress policy and outbound address resolution run
-/// before the probe so an unreachable or forbidden address refuses the card
-/// with the same sentence the create command answers. No secret is read.
-pub(crate) async fn preflight_ssh_create(
-    ssh: &crate::ssh::SshPool,
-    security: &crate::net::SecurityPolicy,
-    target: &SshCreateTarget,
-) -> Result<SshCreatePlan, BotError> {
-    if let Some(refusal) = ssh.dial_refusal() {
-        return Err(BotError::invalid_argument(refusal));
-    }
-    crate::net::resolve_outbound_tcp(
-        &target.host,
-        target.port,
-        security.allow_private_endpoints,
-        &security.outbound_allowlist,
-    )
-    .await
-    .map_err(|error| BotError::invalid_argument(error.to_string()))?;
-    let probe = ssh
-        .probe(
-            None,
-            None,
-            crate::ssh::SshProbeInput {
-                host: &target.host,
-                port: target.port,
-                username: &target.username,
-                auth: None,
-                host_key_fingerprint: None,
-            },
-        )
-        .await
-        .map_err(BotError::invalid_argument)?;
-    if !probe.reachable {
-        let reason = probe
-            .error
-            .unwrap_or_else(|| format!("cannot reach {}:{}", target.host, target.port));
-        return Err(BotError::invalid_argument(reason));
-    }
-    if let Some(error) = probe.error {
-        return Err(BotError::invalid_argument(error));
-    }
-    let Some(host_key_fingerprint) = probe.host_key_fingerprint else {
-        return Err(BotError::invalid_argument(format!(
-            "{}:{} presented no host key fingerprint",
-            target.host, target.port
-        )));
-    };
-    crate::ssh::validate_settings(
-        &target.host,
-        target.port,
-        &target.username,
-        &host_key_fingerprint,
-    )
-    .map_err(BotError::invalid_argument)?;
-    let settings_digest = planned_digest(target, &host_key_fingerprint);
-    Ok(SshCreatePlan {
-        target: target.clone(),
-        host_key_fingerprint,
-        settings_digest,
     })
 }

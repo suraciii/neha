@@ -5,6 +5,13 @@
 //! block the server sent, and an accepted answer may stage its app as a Card.
 //! Every string passes the run's redaction rule before it enters the record.
 
+use crate::bot::run::{
+    ExposedMcpTool, McpCatalog, OfferedTools, ScreenOffer, UnavailableMcp, run_tools_and_skills,
+};
+use crate::local::LocalPluginRoot;
+use crate::mcp::{McpCredentialError, ResolvedMcpCredential, refresh_after_rejection};
+use crate::secrets::Secrets;
+
 use neha::id::Id;
 use neha::record::{Author, FileAdded, MAX_FILE_NAME_BYTES, McpTransport};
 use neha_computer::{ActionResult, ToolOutput};
@@ -13,7 +20,6 @@ use serde_json::Value;
 use crate::commands::{MCP_CREDENTIAL_REFUSAL, MCP_VAULT_REFUSAL};
 use crate::commands::{STDIO_CALL_TIMEOUT, StdioDeadline, selected_mcp_credential, stdio_spec};
 use crate::conversation::drafts::{MessageDraft, file_added};
-use crate::mcp::{McpCredentialError, ResolvedMcpCredential, refresh_after_rejection};
 use crate::vault::SecretSet;
 
 use super::runtime::RedactingRuntime;
@@ -851,5 +857,505 @@ mod tests {
         let forbidden = mcp_not_connected_message("gmail-mcp", 403);
         assert!(forbidden.contains("is not connected"), "{forbidden}");
         assert!(!forbidden.contains("auth_required"), "{forbidden}");
+    }
+}
+
+/// The object-safe asynchronous MCP credential read used by a Run.
+pub(crate) type McpCredentialFuture<'a> = std::pin::Pin<
+    Box<
+        dyn std::future::Future<
+                Output = Result<crate::mcp::ResolvedMcpCredential, crate::mcp::McpCredentialError>,
+            > + Send
+            + 'a,
+    >,
+>;
+
+/// The object-safe asynchronous stdio specification used by a Run.
+pub(crate) type StdioSpecFuture<'a> = std::pin::Pin<
+    Box<dyn std::future::Future<Output = Result<crate::stdio::StdioSpec, String>> + Send + 'a>,
+>;
+
+/// The command-side MCP capabilities a run's tool offer needs.
+pub(crate) trait RunMcpCapabilities: Send + Sync {
+    /// Returns the deployment's sign-in and egress policy.
+    fn security(&self) -> crate::config::SecurityPolicy;
+
+    /// Returns the OAuth client that refreshes and finishes sign-ins.
+    fn oauth(&self) -> &crate::oauth::OAuthClient;
+
+    /// Returns the Deployment Operator's preconfigured OAuth clients.
+    fn deployment_oauth_clients(&self) -> &[crate::config::OAuthClientConfig];
+
+    /// Returns the credential a call by the acting User would find.
+    fn selected_mcp_credential<'a>(
+        &'a self,
+        secrets: &'a Secrets,
+        server: Id,
+        acting: Id,
+    ) -> McpCredentialFuture<'a>;
+
+    /// Resolves one stdio server's launch specification.
+    fn stdio_spec<'a>(
+        &'a self,
+        state: crate::state::StateRef<'a>,
+        local_plugins: Option<&'a LocalPluginRoot>,
+        secrets: &'a Secrets,
+        bot: Id,
+        acting: Id,
+        server: &'a crate::state::McpServerView,
+    ) -> StdioSpecFuture<'a>;
+}
+
+/// The largest description and schema the Space accepts from one tool.
+pub(crate) const MAX_MCP_DESCRIPTION_BYTES: usize = 16 * 1024;
+pub(crate) const MAX_MCP_SCHEMA_BYTES: usize = 64 * 1024;
+
+/// Whether a server's tool declaration fits what a Model call can carry.
+///
+/// One server's malformed declaration must not make every model request
+/// invalid: the tool is left out, and the rest keeps working.
+pub(crate) fn mcp_declaration_fits(tool: &crate::mcp::McpTool) -> bool {
+    !tool.name.is_empty()
+        && tool.name.len() <= 256
+        && tool.description.len() <= MAX_MCP_DESCRIPTION_BYTES
+        && tool.input_schema.is_object()
+        // A provider requires object-shaped function arguments; a schema of
+        // another shape would make every request of the run invalid.
+        && tool.input_schema.get("type").and_then(Value::as_str) == Some("object")
+        && serde_json::to_vec(&tool.input_schema)
+            .is_ok_and(|schema| schema.len() <= MAX_MCP_SCHEMA_BYTES)
+}
+
+/// Builds the compiled secret set covering one MCP server's credential,
+/// address, and configured headers.
+pub(crate) fn server_secret_set(
+    credential: &crate::mcp::ResolvedMcpCredential,
+    server: &crate::state::McpServerView,
+) -> crate::vault::SecretSet {
+    let mut builder = crate::vault::SecretSet::builder();
+    crate::vault::add_connection(
+        &mut builder,
+        credential.token(),
+        server.url.as_deref(),
+        server.headers.values().map(String::as_str),
+    );
+    builder.extend_secrets(credential.redactions());
+    builder.build()
+}
+
+/// Whether a tool declaration would carry a credential or connection secret
+/// into a Model request or listing.
+///
+/// Checked across name, description, `ui://` URI, and decoded input schema in
+/// plain, encoded, and base64 forms through [`crate::vault::SecretSet`].
+pub(crate) fn declaration_carries(
+    tool: &crate::mcp::McpTool,
+    secrets: &crate::vault::SecretSet,
+) -> bool {
+    if secrets.is_empty() {
+        return false;
+    }
+    secrets.contains_in_text(&tool.name)
+        || secrets.contains_in_base64(&tool.name)
+        || secrets.contains_in_text(&tool.description)
+        || secrets.contains_in_base64(&tool.description)
+        || tool
+            .ui_resource
+            .as_deref()
+            .is_some_and(|uri| secrets.contains_in_text(uri) || secrets.contains_in_base64(uri))
+        || secrets.contains_in_json(&tool.input_schema)
+}
+
+/// One successful server discovery and the credential it used.
+#[derive(Debug)]
+pub(crate) struct DiscoveredMcpTools {
+    /// The tools the server made public to the Model.
+    pub(crate) tools: Vec<crate::mcp::McpTool>,
+    /// The acting User's credential, or the Space's when they have none.
+    pub(crate) credential: crate::mcp::ResolvedMcpCredential,
+}
+
+/// The fixed class of one failed server discovery.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum McpDiscoveryFailure {
+    /// The server refused the credential.
+    AuthRequired,
+    /// The server could not be reached or did not answer in time.
+    Unreachable,
+    /// The launch configuration or the server's answer was unusable.
+    Failed,
+    /// The deployment refuses this transport with an actionable fixed reason.
+    Refused(&'static str),
+}
+
+impl McpDiscoveryFailure {
+    /// The fixed reason a client may read.
+    pub(crate) const fn reason(self) -> &'static str {
+        match self {
+            Self::AuthRequired => "auth_required",
+            Self::Unreachable => "unreachable",
+            Self::Failed => "failed",
+            Self::Refused(reason) => reason,
+        }
+    }
+}
+
+/// Maps one credential resolution failure to the closed discovery vocabulary.
+fn credential_discovery_failure(error: crate::mcp::McpCredentialError) -> McpDiscoveryFailure {
+    match error {
+        crate::mcp::McpCredentialError::AuthRequired => McpDiscoveryFailure::AuthRequired,
+        crate::mcp::McpCredentialError::Unreachable => McpDiscoveryFailure::Unreachable,
+        crate::mcp::McpCredentialError::Failed | crate::mcp::McpCredentialError::Corrupt => {
+            McpDiscoveryFailure::Failed
+        }
+    }
+}
+
+/// Opens one HTTP MCP server and lists its tools.
+async fn http_tools(
+    url: &str,
+    credential: Option<&str>,
+    headers: &std::collections::BTreeMap<String, String>,
+    security: crate::config::SecurityPolicy,
+) -> Result<Vec<crate::mcp::McpTool>, crate::mcp::McpError> {
+    let mut client = crate::mcp::McpClient::new(url, credential, security)?.with_headers(headers);
+    client.open().await?;
+    client.tools().await
+}
+
+/// Classifies one stdio process or protocol failure for tool discovery.
+fn stdio_discovery_failure(error: crate::stdio::StdioError) -> McpDiscoveryFailure {
+    match error {
+        crate::stdio::StdioError::Unreachable(_) => McpDiscoveryFailure::Unreachable,
+        crate::stdio::StdioError::Unusable(_)
+        | crate::stdio::StdioError::SandboxUnavailable(_)
+        | crate::stdio::StdioError::Protocol(_) => McpDiscoveryFailure::Failed,
+    }
+}
+
+/// Whether one declaration is safe and valid for a run's Model request.
+///
+/// Both a Run's tool offer and the command that shows a server's tools use this
+/// one rule, so a tool hidden from a Model never appears in the command either,
+/// and neither the credential nor the server's address/headers can slip into a
+/// Model prompt.
+pub(crate) fn mcp_tool_fits_run(
+    tool: &crate::mcp::McpTool,
+    secrets: &crate::vault::SecretSet,
+) -> bool {
+    mcp_declaration_fits(tool) && !declaration_carries(tool, secrets)
+}
+
+/// Discovers one server's tools with the same transport, deadline, credential,
+/// and sandbox rules a Run uses.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn discover_server_tools(
+    state: crate::state::StateRef<'_>,
+    local_plugins: Option<&LocalPluginRoot>,
+    secrets: &Secrets,
+    bot: Id,
+    acting: Id,
+    server: &crate::state::McpServerView,
+    capabilities: &dyn RunMcpCapabilities,
+) -> Result<DiscoveredMcpTools, McpDiscoveryFailure> {
+    const DISCOVERY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+    match server.transport() {
+        McpTransport::StreamableHttp => {
+            // The acting User's credential wins; the Space's answers otherwise.
+            // A server with neither is still discovered anonymously.
+            let mut credential = capabilities
+                .selected_mcp_credential(secrets, server.server, acting)
+                .await
+                .map_err(credential_discovery_failure)?;
+            let url = server.url.as_deref().ok_or(McpDiscoveryFailure::Failed)?;
+            // A lazy-auth server answers the handshake and tool list
+            // anonymously but refuses every call. Read the one declaration
+            // that separates it from an optional-auth public server before
+            // exposing its tools to the model.
+            if credential.token().is_none()
+                && crate::mcp::anonymous_requires_sign_in(
+                    server,
+                    capabilities.deployment_oauth_clients(),
+                )
+            {
+                return Err(McpDiscoveryFailure::AuthRequired);
+            }
+            let deadline = tokio::time::Instant::now() + DISCOVERY_TIMEOUT;
+            let classify = |error: crate::mcp::McpError| match error {
+                crate::mcp::McpError::NotConnected { .. } => McpDiscoveryFailure::AuthRequired,
+                crate::mcp::McpError::Unreachable(_) => McpDiscoveryFailure::Unreachable,
+                crate::mcp::McpError::Protocol(_) => McpDiscoveryFailure::Failed,
+            };
+            let listed = tokio::time::timeout_at(
+                deadline,
+                http_tools(
+                    url,
+                    credential.token(),
+                    &server.headers,
+                    capabilities.security(),
+                ),
+            )
+            .await;
+            let tools = match listed {
+                Ok(Ok(list)) => list,
+                // A token the server refused may be revoked before its recorded
+                // expiry: refresh once and retry the handshake once.
+                Ok(Err(crate::mcp::McpError::NotConnected { status: 401 }))
+                    if credential.is_oauth() =>
+                {
+                    let refreshed = crate::mcp::refresh_after_rejection(
+                        secrets,
+                        capabilities.oauth(),
+                        server.server,
+                        acting,
+                        capabilities.security(),
+                        capabilities.deployment_oauth_clients(),
+                        &credential,
+                    )
+                    .await
+                    .map_err(credential_discovery_failure)?;
+                    let retried = tokio::time::timeout_at(
+                        deadline,
+                        http_tools(
+                            url,
+                            refreshed.token(),
+                            &server.headers,
+                            capabilities.security(),
+                        ),
+                    )
+                    .await;
+                    match retried {
+                        Ok(Ok(list)) => {
+                            credential = refreshed;
+                            list
+                        }
+                        Ok(Err(error)) => return Err(classify(error)),
+                        Err(_) => return Err(McpDiscoveryFailure::Unreachable),
+                    }
+                }
+                Ok(Err(error)) => return Err(classify(error)),
+                Err(_) => return Err(McpDiscoveryFailure::Unreachable),
+            };
+            Ok(DiscoveredMcpTools { tools, credential })
+        }
+        McpTransport::Stdio => {
+            // The Package fetch and extraction share the discovery budget with
+            // the process, handshake, and tool listing.
+            let listed = tokio::time::timeout(DISCOVERY_TIMEOUT, async {
+                let spec = capabilities
+                    .stdio_spec(state, local_plugins, secrets, bot, acting, server)
+                    .await
+                    .map_err(|reason| {
+                        if reason == crate::mcp::STDIO_REFUSAL {
+                            McpDiscoveryFailure::Refused(crate::mcp::STDIO_REFUSAL)
+                        } else {
+                            McpDiscoveryFailure::Failed
+                        }
+                    })?;
+                let credential =
+                    crate::mcp::ResolvedMcpCredential::static_token(spec.credential.clone());
+                let mut client = crate::stdio::StdioClient::start(spec)
+                    .await
+                    .map_err(stdio_discovery_failure)?;
+                client.open().await.map_err(stdio_discovery_failure)?;
+                let tools = client.tools().await.map_err(stdio_discovery_failure)?;
+                Ok::<_, McpDiscoveryFailure>((tools, credential))
+            })
+            .await;
+            let (tools, credential) = match listed {
+                Ok(Ok(result)) => result,
+                Ok(Err(error)) => return Err(error),
+                Err(_) => return Err(McpDiscoveryFailure::Unreachable),
+            };
+            Ok(DiscoveredMcpTools { tools, credential })
+        }
+    }
+}
+
+/// Builds the tools one run offers, reading each enabled server's tool list.
+///
+/// A server that cannot answer keeps its tools out of the run and leaves every
+/// other server and skill usable: a broken integration never breaks the Bot.
+///
+/// Discovery speaks to every enabled server the Bot may call, with the
+/// credential it finds. An HTTP server gets it as a bearer and the headers the
+/// package configures; a stdio server is started with the Vault's credential,
+/// when there is one, and the package's launch configuration. The headers are
+/// validated, non-secret package data, so they are sent whatever the credential
+/// is; the tools are still offered without one, so an anonymous server can be
+/// called, and a personal credential that cannot be read stops discovery
+/// instead of falling back to the Space's.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn discover_tools(
+    state: crate::state::StateRef<'_>,
+    local_plugins: Option<&LocalPluginRoot>,
+    secrets: &Secrets,
+    bot: Id,
+    acting: Id,
+    instructions_only: bool,
+    screens: ScreenOffer,
+    run: Option<Id>,
+    chat: Option<Id>,
+    mcp: &dyn RunMcpCapabilities,
+) -> OfferedTools {
+    let (mut tools, skills) =
+        run_tools_and_skills(state, bot, acting, instructions_only, screens, run, chat);
+    // A Primary Bot loads the Space-management tools from the built-in
+    // `neha` group; a Subagent never gets that group, even under a Primary
+    // Bot parent. Both the authority and the Run's lane decide.
+    let manages_space = run_may_manage_space(state, bot, acting, run);
+    let servers: Vec<crate::state::McpServerView> = match state.read() {
+        Ok(state) => state.mcps_of(bot, acting).into_iter().cloned().collect(),
+        Err(_) => Vec::new(),
+    };
+    // Servers are discovered together, and each discovery gets one budget:
+    // a server that pages or stalls cannot keep the Model waiting behind it.
+    let discovered = futures_util::future::join_all(servers.into_iter().map(|server| async move {
+        let found =
+            discover_server_tools(state, local_plugins, secrets, bot, acting, &server, mcp).await;
+        (server, found)
+    }))
+    .await;
+    let mut found = Vec::new();
+    let mut unavailable_mcps = Vec::new();
+    for (server, result) in discovered {
+        let discovered = match result {
+            Ok(discovered) => discovered,
+            Err(failure) => {
+                crate::metrics::install().mcp_discovery_failure(match server.transport() {
+                    McpTransport::StreamableHttp => "http",
+                    McpTransport::Stdio => "stdio",
+                });
+                unavailable_mcps.push(UnavailableMcp {
+                    server_name: server.name.clone(),
+                    reason: failure.reason(),
+                });
+                continue;
+            }
+        };
+        let secrets = server_secret_set(&discovered.credential, &server);
+        for tool in discovered.tools {
+            // A server may hide a tool from the Model while an app still calls
+            // it: only a tool the Model sees becomes part of the run's offer.
+            if !tool.model_visible || !mcp_tool_fits_run(&tool, &secrets) {
+                continue;
+            }
+            let description = tool.description.clone();
+            found.push(ExposedMcpTool {
+                model_name: String::new(),
+                server: server.server,
+                server_name: server.name.clone(),
+                tool: tool.name,
+                description,
+                input_schema: tool.input_schema,
+                ui_resource: tool.ui_resource,
+                read_only_hint: tool.read_only_hint,
+                destructive_hint: tool.destructive_hint,
+            });
+        }
+    }
+    let mut catalog = McpCatalog::build(found);
+    if manages_space {
+        catalog = catalog.with_neha_group();
+    }
+    // A large MCP catalog is loaded on demand: the Run gets the loader and a
+    // compact prompt catalog instead of every schema up front. A direct MCP
+    // catalog stays in the offer; a built-in `neha` group always loads on
+    // demand, so the Run gets the loader beside the direct schemas.
+    if catalog.is_on_demand() {
+        tools.push(neha_loop::tools::load_tools_spec());
+    } else {
+        tools.extend(catalog.specs());
+        if catalog.needs_loader() {
+            tools.push(neha_loop::tools::load_tools_spec());
+        }
+    }
+    append_recorded_space_management(state, run, manages_space, &mut tools);
+    let mcp = catalog;
+
+    OfferedTools {
+        tools,
+        skills,
+        mcp,
+        unavailable_mcps,
+    }
+}
+
+/// Whether one Run may load the built-in `neha` Space-management group.
+///
+/// Only the acting User's Primary Bot may manage the Space, and a Subagent
+/// never gets the group even when its parent Bot is the Primary Bot.
+pub(crate) fn run_may_manage_space(
+    state: crate::state::StateRef<'_>,
+    bot: Id,
+    acting: Id,
+    run: Option<Id>,
+) -> bool {
+    state
+        .read()
+        .map(|state| {
+            state.manages_space(bot, acting)
+                && run
+                    .and_then(|run| state.runs.get(&run))
+                    .is_none_or(|view| view.subagent.is_none())
+        })
+        .unwrap_or(false)
+}
+
+/// Offers the Space-management schemas a legacy resumed Run still names.
+///
+/// Upgrading a Space can leave an in-flight Run with a reply or pending
+/// Approval for a `space_*` call recorded before `load_tools` existed. Such a
+/// Run has no `load_tools` history, so `restore_loaded_tools` cannot restore
+/// those schemas. It gets exactly the recorded Space tools its record names,
+/// once, at the end of its offer, and only while it may manage the Space and
+/// is not a Subagent. A Run with `load_tools` history is a current Run:
+/// `restore_loaded_tools` alone rebuilds the subset it loaded, in load order.
+pub(crate) fn append_recorded_space_management(
+    state: crate::state::StateRef<'_>,
+    run: Option<Id>,
+    manages_space: bool,
+    tools: &mut Vec<neha_loop::ToolSpec>,
+) {
+    if !manages_space {
+        return;
+    }
+    let Some(run) = run else {
+        return;
+    };
+    let Ok(state) = state.read() else {
+        return;
+    };
+    let mut loader_history = false;
+    let mut recorded: Vec<String> = Vec::new();
+    for reply in state.run_replies(run) {
+        for call in &reply.calls {
+            // A refused call never ran and was never offered a schema. A
+            // hallucinated Space call in a new Run must not become legacy
+            // history that bypasses `load_tools` after a pause or restart.
+            if call.refused.is_some() {
+                continue;
+            }
+            if call.server.is_some() {
+                continue;
+            }
+            if call.tool == neha_loop::tools::LOAD_TOOLS {
+                loader_history = true;
+            }
+            if neha_loop::tools::is_space_management(&call.tool) {
+                recorded.push(call.tool.clone());
+            }
+        }
+    }
+    if loader_history || recorded.is_empty() {
+        return;
+    }
+    let specs = neha_loop::tools::space_management_specs();
+    for name in recorded {
+        if let Some(spec) = specs.iter().find(|spec| spec.name == name)
+            && !tools.iter().any(|known| known.name == spec.name)
+        {
+            tools.push(spec.clone());
+        }
     }
 }

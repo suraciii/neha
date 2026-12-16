@@ -281,7 +281,7 @@ pub(super) fn vault_runtime<'a>(
         )
     };
     let log = super::super::RunLog {
-        plane: &space.plane,
+        plane: space.deps().plane.as_ref(),
         deps: space.deps(),
         bot,
         acting: owner,
@@ -459,7 +459,7 @@ pub(super) fn push_plan(
 
 pub(super) fn vault_recorder<'a>(
     space: &'a TestSpace,
-    model: &'a crate::model::ModelClient,
+    model: &'a dyn crate::bot::ports::BotModelPort,
     (owner, bot, chat, run): (Id, Id, Id, Id),
     calls: Vec<LoopCall>,
 ) -> super::super::RunRecorder<'a> {
@@ -468,7 +468,7 @@ pub(super) fn vault_recorder<'a>(
         pending(&state, bot, chat, owner)
     };
     let log = super::super::RunLog {
-        plane: &space.plane,
+        plane: space.deps().plane.as_ref(),
         deps: space.deps(),
         bot,
         acting: owner,

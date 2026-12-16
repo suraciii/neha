@@ -34,18 +34,13 @@ pub(crate) async fn admit_write_gate(
     write: bool,
     check_member: bool,
 ) -> Result<(), ApiError> {
-    if check_member && !context.delegated_member_active(acting).await? {
-        return Err(ApiError::forbidden(
-            "the acting User is no longer a Member of this Space",
-        ));
-    }
-    if write && context.secrets.legacy_import_pending() {
-        return Err(ApiError::unavailable(
-            "a legacy secret import is pending; repair or remove the unreadable file and restart",
-        ));
-    }
-
-    Ok(())
+    let member_active = if check_member {
+        context.delegated_member_active(acting).await?
+    } else {
+        true
+    };
+    crate::bot::run::admission::write_gate(member_active, write, context.secrets)
+        .map_err(ApiError::from)
 }
 
 /// Admits one command and returns the caller's recorded role with its

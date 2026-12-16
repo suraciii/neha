@@ -12,26 +12,18 @@ use std::sync::atomic::Ordering;
 
 use futures_util::future::BoxFuture;
 use neha::id::Id;
-use neha::record::{
-    ActionStatus as RecordedActionStatus, Author, Event, EventDraft, EventKind, McpTransport,
-};
+use neha::record::{ActionStatus as RecordedActionStatus, Author, Event, EventDraft, EventKind};
 use neha::surface::ProviderProtocol;
-use neha_computer::{Action, ActionResult, ByteError, ComputerRuntime, LocalRuntime, Picture};
+use neha_computer::{Action, ComputerRuntime, Picture};
 use neha_loop::model::Message as LoopMessage;
 use neha_loop::{Continuation, LoopError, Resume, RunOutcome, RunRequest, Yield};
 use serde_json::{Value, json};
 
 use crate::blobs::Blobs;
 use crate::bot::error::BotError;
-use crate::computer_link::ComputerLinks;
+use crate::bot::ports::{BotLinksPort, BotModelPort, PrivateModelCall};
 use crate::conversation::drafts::MessageDraft;
 use crate::conversation::route::resolve_message_mentions;
-use crate::local::LocalPluginRoot;
-use crate::model::{ModelClient, SpaceModel};
-use crate::remote::RemoteRuntime;
-use crate::secrets::Secrets;
-use crate::server::FanoutRouter;
-use crate::ssh::{SshPool, SshRuntime, SshTarget};
 use crate::state::{
     ActionView, ComputerView, ModelView, ProviderView, RunStatus, RunView, SharedRuntime,
 };
@@ -40,60 +32,14 @@ use neha::diagnostics::scrub_error;
 
 use super::RunQueue;
 use super::journal::{
-    CallIndex, Compactor, ExposedMcpTool, InstructionState, McpCatalog, ReasoningRedactor, RunLog,
-    RunRecorder, ToolCatalog, TrustedMcp,
+    CallIndex, Compactor, InstructionState, McpCatalog, ReasoningRedactor, RunLog, RunRecorder,
+    ToolCatalog, TrustedMcp,
 };
 use super::lifecycle::{ContinuePlan, PendingRun, RecoveryPlan, known_usage, run_is_active};
 use super::prompt::{
     compaction_span_from_snapshot, history_messages_from_snapshot, load_history_snapshot,
-    prompt_for_with_previews, run_tools_and_skills,
+    prompt_for_with_previews,
 };
-
-/// The object-safe asynchronous MCP credential read used by a Run.
-pub(crate) type McpCredentialFuture<'a> = std::pin::Pin<
-    Box<
-        dyn std::future::Future<
-                Output = Result<crate::mcp::ResolvedMcpCredential, crate::mcp::McpCredentialError>,
-            > + Send
-            + 'a,
-    >,
->;
-
-/// The object-safe asynchronous stdio specification used by a Run.
-pub(crate) type StdioSpecFuture<'a> = std::pin::Pin<
-    Box<dyn std::future::Future<Output = Result<crate::stdio::StdioSpec, String>> + Send + 'a>,
->;
-
-/// The command-side MCP capabilities a run's tool offer needs.
-pub(crate) trait RunMcpCapabilities: Send + Sync {
-    /// Returns the deployment's sign-in and egress policy.
-    fn security(&self) -> crate::config::SecurityPolicy;
-
-    /// Returns the OAuth client that refreshes and finishes sign-ins.
-    fn oauth(&self) -> &crate::oauth::OAuthClient;
-
-    /// Returns the Deployment Operator's preconfigured OAuth clients.
-    fn deployment_oauth_clients(&self) -> &[crate::config::OAuthClientConfig];
-
-    /// Returns the credential a call by the acting User would find.
-    fn selected_mcp_credential<'a>(
-        &'a self,
-        secrets: &'a Secrets,
-        server: Id,
-        acting: Id,
-    ) -> McpCredentialFuture<'a>;
-
-    /// Resolves one stdio server's launch specification.
-    fn stdio_spec<'a>(
-        &'a self,
-        state: crate::state::StateRef<'a>,
-        local_plugins: Option<&'a LocalPluginRoot>,
-        secrets: &'a Secrets,
-        bot: Id,
-        acting: Id,
-        server: &'a crate::state::McpServerView,
-    ) -> StdioSpecFuture<'a>;
-}
 
 /// The recovery replanning a run needs after verifying an unknown action.
 pub(crate) trait RunRecoveryPlanner: Send + Sync {
@@ -131,7 +77,7 @@ pub(crate) trait ActionScrubber {
 pub(crate) struct RunExecution<'a, R> {
     pub(crate) store: &'a ProjectedStore,
     pub(crate) state: crate::state::StateRef<'a>,
-    pub(crate) model: &'a ModelClient,
+    pub(crate) model: &'a dyn BotModelPort,
     pub(crate) events: &'a tokio::sync::broadcast::Sender<Event>,
     pub(crate) blobs: &'a Blobs,
     pub(crate) pending: PendingRun,
@@ -147,7 +93,7 @@ pub(crate) struct RunExecution<'a, R> {
     pub(crate) runtime: R,
     pub(crate) planner: &'a dyn RunRecoveryPlanner,
     pub(crate) provider_protocol: fn(&ProviderView) -> Result<ProviderProtocol, BotError>,
-    pub(crate) meter: Option<Arc<crate::billing::RunUsageMeter>>,
+    pub(crate) meter: Option<Arc<neha_record::billing::RunUsageMeter>>,
 }
 
 /// What a finished entry point left for the pump.
@@ -332,8 +278,6 @@ pub(crate) async fn compact_history(
 pub(crate) async fn finish_recovered_final(
     store: &ProjectedStore,
     state: crate::state::StateRef<'_>,
-    events: &tokio::sync::broadcast::Sender<Event>,
-    fanout: &FanoutRouter,
     run: &crate::state::RunView,
     text: String,
     succeeded: bool,
@@ -373,18 +317,7 @@ pub(crate) async fn finish_recovered_final(
         }
     }
     if let Some(step) = record_step {
-        record_recovered_step(
-            store,
-            state,
-            events,
-            fanout,
-            run.bot,
-            run.acting,
-            run.id,
-            step,
-            reply_usage,
-        )
-        .await?;
+        record_recovered_step(store, state, run.bot, run.acting, run.id, step, reply_usage).await?;
     }
     let usage = state
         .read()
@@ -457,8 +390,6 @@ pub(crate) async fn finish_recovered_final(
 pub(crate) async fn record_standing_aside(
     store: &ProjectedStore,
     state: crate::state::StateRef<'_>,
-    _events: &tokio::sync::broadcast::Sender<Event>,
-    _fanout: &FanoutRouter,
     pending: &PendingRun,
     reason: &Yield,
     skipped: &[neha::record::SkippedCall],
@@ -747,7 +678,7 @@ pub(crate) fn bot_environment(
     runtime: &SharedRuntime,
     pending: &PendingRun,
     workers: bool,
-    links: &ComputerLinks,
+    links: &dyn BotLinksPort,
 ) -> Result<Vec<(String, String)>, BotError> {
     let state = state.read().map_err(|_| BotError::internal("state lock"))?;
     // An SSH Computer runs commands on a host outside the Space. That host
@@ -855,8 +786,6 @@ pub(crate) fn run_access(
 pub(crate) async fn record_recovered_step(
     store: &ProjectedStore,
     state: crate::state::StateRef<'_>,
-    _events: &tokio::sync::broadcast::Sender<Event>,
-    _fanout: &FanoutRouter,
     bot: Id,
     acting: Id,
     run: Id,
@@ -943,8 +872,6 @@ pub(crate) fn unrecoverable_action_reply(detail: &str) -> String {
 pub(crate) async fn record_recovered_action<S: ActionScrubber + Send>(
     store: &ProjectedStore,
     _state: crate::state::StateRef<'_>,
-    _events: &tokio::sync::broadcast::Sender<Event>,
-    _fanout: &FanoutRouter,
     pending: &PendingRun,
     action: &crate::state::ActionView,
     output: String,
@@ -1129,66 +1056,6 @@ pub(crate) async fn replay_pictures(
     recorded_pictures(blobs, run).await
 }
 
-/// The largest description and schema the Space accepts from one tool.
-pub(crate) const MAX_MCP_DESCRIPTION_BYTES: usize = 16 * 1024;
-pub(crate) const MAX_MCP_SCHEMA_BYTES: usize = 64 * 1024;
-
-/// Whether a server's tool declaration fits what a Model call can carry.
-///
-/// One server's malformed declaration must not make every model request
-/// invalid: the tool is left out, and the rest keeps working.
-pub(crate) fn mcp_declaration_fits(tool: &crate::mcp::McpTool) -> bool {
-    !tool.name.is_empty()
-        && tool.name.len() <= 256
-        && tool.description.len() <= MAX_MCP_DESCRIPTION_BYTES
-        && tool.input_schema.is_object()
-        // A provider requires object-shaped function arguments; a schema of
-        // another shape would make every request of the run invalid.
-        && tool.input_schema.get("type").and_then(Value::as_str) == Some("object")
-        && serde_json::to_vec(&tool.input_schema)
-            .is_ok_and(|schema| schema.len() <= MAX_MCP_SCHEMA_BYTES)
-}
-
-/// Builds the compiled secret set covering one MCP server's credential,
-/// address, and configured headers.
-pub(crate) fn server_secret_set(
-    credential: &crate::mcp::ResolvedMcpCredential,
-    server: &crate::state::McpServerView,
-) -> crate::vault::SecretSet {
-    let mut builder = crate::vault::SecretSet::builder();
-    crate::vault::add_connection(
-        &mut builder,
-        credential.token(),
-        server.url.as_deref(),
-        server.headers.values().map(String::as_str),
-    );
-    builder.extend_secrets(credential.redactions());
-    builder.build()
-}
-
-/// Whether a tool declaration would carry a credential or connection secret
-/// into a Model request or listing.
-///
-/// Checked across name, description, `ui://` URI, and decoded input schema in
-/// plain, encoded, and base64 forms through [`crate::vault::SecretSet`].
-pub(crate) fn declaration_carries(
-    tool: &crate::mcp::McpTool,
-    secrets: &crate::vault::SecretSet,
-) -> bool {
-    if secrets.is_empty() {
-        return false;
-    }
-    secrets.contains_in_text(&tool.name)
-        || secrets.contains_in_base64(&tool.name)
-        || secrets.contains_in_text(&tool.description)
-        || secrets.contains_in_base64(&tool.description)
-        || tool
-            .ui_resource
-            .as_deref()
-            .is_some_and(|uri| secrets.contains_in_text(uri) || secrets.contains_in_base64(uri))
-        || secrets.contains_in_json(&tool.input_schema)
-}
-
 /// Whether one run offers the screen tools.
 ///
 /// A Bot drives an isolated Hosted desktop. Its Model must read images.
@@ -1199,7 +1066,7 @@ pub(crate) fn declaration_carries(
 pub(crate) fn screens_offered_in(
     model: &ModelView,
     computer: &ComputerView,
-    links: &ComputerLinks,
+    links: &dyn BotLinksPort,
 ) -> bool {
     links.offers_screen(computer.id, &computer.kind) && model.reads_images
 }
@@ -1221,7 +1088,7 @@ pub(crate) enum ScreenOffer {
 pub(crate) fn screens_offered(
     state: crate::state::StateRef<'_>,
     pending: &crate::bot::run::PendingRun,
-    links: &ComputerLinks,
+    links: &dyn BotLinksPort,
 ) -> ScreenOffer {
     let Ok(state) = state.read() else {
         return ScreenOffer::None;
@@ -1261,400 +1128,6 @@ pub(crate) struct UnavailableMcp {
     pub(crate) server_name: String,
     /// `auth_required`, `unreachable`, `failed`, or a deployment refusal.
     pub(crate) reason: &'static str,
-}
-
-/// One successful server discovery and the credential it used.
-#[derive(Debug)]
-pub(crate) struct DiscoveredMcpTools {
-    /// The tools the server made public to the Model.
-    pub(crate) tools: Vec<crate::mcp::McpTool>,
-    /// The acting User's credential, or the Space's when they have none.
-    pub(crate) credential: crate::mcp::ResolvedMcpCredential,
-}
-
-/// The fixed class of one failed server discovery.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum McpDiscoveryFailure {
-    /// The server refused the credential.
-    AuthRequired,
-    /// The server could not be reached or did not answer in time.
-    Unreachable,
-    /// The launch configuration or the server's answer was unusable.
-    Failed,
-    /// The deployment refuses this transport with an actionable fixed reason.
-    Refused(&'static str),
-}
-
-impl McpDiscoveryFailure {
-    /// The fixed reason a client may read.
-    pub(crate) const fn reason(self) -> &'static str {
-        match self {
-            Self::AuthRequired => "auth_required",
-            Self::Unreachable => "unreachable",
-            Self::Failed => "failed",
-            Self::Refused(reason) => reason,
-        }
-    }
-}
-
-/// Maps one credential resolution failure to the closed discovery vocabulary.
-fn credential_discovery_failure(error: crate::mcp::McpCredentialError) -> McpDiscoveryFailure {
-    match error {
-        crate::mcp::McpCredentialError::AuthRequired => McpDiscoveryFailure::AuthRequired,
-        crate::mcp::McpCredentialError::Unreachable => McpDiscoveryFailure::Unreachable,
-        crate::mcp::McpCredentialError::Failed | crate::mcp::McpCredentialError::Corrupt => {
-            McpDiscoveryFailure::Failed
-        }
-    }
-}
-
-/// Opens one HTTP MCP server and lists its tools.
-async fn http_tools(
-    url: &str,
-    credential: Option<&str>,
-    headers: &std::collections::BTreeMap<String, String>,
-    security: crate::config::SecurityPolicy,
-) -> Result<Vec<crate::mcp::McpTool>, crate::mcp::McpError> {
-    let mut client = crate::mcp::McpClient::new(url, credential, security)?.with_headers(headers);
-    client.open().await?;
-    client.tools().await
-}
-
-/// Classifies one stdio process or protocol failure for tool discovery.
-fn stdio_discovery_failure(error: crate::stdio::StdioError) -> McpDiscoveryFailure {
-    match error {
-        crate::stdio::StdioError::Unreachable(_) => McpDiscoveryFailure::Unreachable,
-        crate::stdio::StdioError::Unusable(_)
-        | crate::stdio::StdioError::SandboxUnavailable(_)
-        | crate::stdio::StdioError::Protocol(_) => McpDiscoveryFailure::Failed,
-    }
-}
-
-/// Whether one declaration is safe and valid for a run's Model request.
-///
-/// Both a Run's tool offer and the command that shows a server's tools use this
-/// one rule, so a tool hidden from a Model never appears in the command either,
-/// and neither the credential nor the server's address/headers can slip into a
-/// Model prompt.
-pub(crate) fn mcp_tool_fits_run(
-    tool: &crate::mcp::McpTool,
-    secrets: &crate::vault::SecretSet,
-) -> bool {
-    mcp_declaration_fits(tool) && !declaration_carries(tool, secrets)
-}
-
-/// Discovers one server's tools with the same transport, deadline, credential,
-/// and sandbox rules a Run uses.
-#[allow(clippy::too_many_arguments)]
-pub(crate) async fn discover_server_tools(
-    state: crate::state::StateRef<'_>,
-    local_plugins: Option<&LocalPluginRoot>,
-    secrets: &Secrets,
-    bot: Id,
-    acting: Id,
-    server: &crate::state::McpServerView,
-    capabilities: &dyn RunMcpCapabilities,
-) -> Result<DiscoveredMcpTools, McpDiscoveryFailure> {
-    const DISCOVERY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
-    match server.transport() {
-        McpTransport::StreamableHttp => {
-            // The acting User's credential wins; the Space's answers otherwise.
-            // A server with neither is still discovered anonymously.
-            let mut credential = capabilities
-                .selected_mcp_credential(secrets, server.server, acting)
-                .await
-                .map_err(credential_discovery_failure)?;
-            let url = server.url.as_deref().ok_or(McpDiscoveryFailure::Failed)?;
-            // A lazy-auth server answers the handshake and tool list
-            // anonymously but refuses every call. Read the one declaration
-            // that separates it from an optional-auth public server before
-            // exposing its tools to the model.
-            if credential.token().is_none()
-                && crate::mcp::anonymous_requires_sign_in(
-                    server,
-                    capabilities.deployment_oauth_clients(),
-                )
-            {
-                return Err(McpDiscoveryFailure::AuthRequired);
-            }
-            let deadline = tokio::time::Instant::now() + DISCOVERY_TIMEOUT;
-            let classify = |error: crate::mcp::McpError| match error {
-                crate::mcp::McpError::NotConnected { .. } => McpDiscoveryFailure::AuthRequired,
-                crate::mcp::McpError::Unreachable(_) => McpDiscoveryFailure::Unreachable,
-                crate::mcp::McpError::Protocol(_) => McpDiscoveryFailure::Failed,
-            };
-            let listed = tokio::time::timeout_at(
-                deadline,
-                http_tools(
-                    url,
-                    credential.token(),
-                    &server.headers,
-                    capabilities.security(),
-                ),
-            )
-            .await;
-            let tools = match listed {
-                Ok(Ok(list)) => list,
-                // A token the server refused may be revoked before its recorded
-                // expiry: refresh once and retry the handshake once.
-                Ok(Err(crate::mcp::McpError::NotConnected { status: 401 }))
-                    if credential.is_oauth() =>
-                {
-                    let refreshed = crate::mcp::refresh_after_rejection(
-                        secrets,
-                        capabilities.oauth(),
-                        server.server,
-                        acting,
-                        capabilities.security(),
-                        capabilities.deployment_oauth_clients(),
-                        &credential,
-                    )
-                    .await
-                    .map_err(credential_discovery_failure)?;
-                    let retried = tokio::time::timeout_at(
-                        deadline,
-                        http_tools(
-                            url,
-                            refreshed.token(),
-                            &server.headers,
-                            capabilities.security(),
-                        ),
-                    )
-                    .await;
-                    match retried {
-                        Ok(Ok(list)) => {
-                            credential = refreshed;
-                            list
-                        }
-                        Ok(Err(error)) => return Err(classify(error)),
-                        Err(_) => return Err(McpDiscoveryFailure::Unreachable),
-                    }
-                }
-                Ok(Err(error)) => return Err(classify(error)),
-                Err(_) => return Err(McpDiscoveryFailure::Unreachable),
-            };
-            Ok(DiscoveredMcpTools { tools, credential })
-        }
-        McpTransport::Stdio => {
-            // The Package fetch and extraction share the discovery budget with
-            // the process, handshake, and tool listing.
-            let listed = tokio::time::timeout(DISCOVERY_TIMEOUT, async {
-                let spec = capabilities
-                    .stdio_spec(state, local_plugins, secrets, bot, acting, server)
-                    .await
-                    .map_err(|reason| {
-                        if reason == crate::mcp::STDIO_REFUSAL {
-                            McpDiscoveryFailure::Refused(crate::mcp::STDIO_REFUSAL)
-                        } else {
-                            McpDiscoveryFailure::Failed
-                        }
-                    })?;
-                let credential =
-                    crate::mcp::ResolvedMcpCredential::static_token(spec.credential.clone());
-                let mut client = crate::stdio::StdioClient::start(spec)
-                    .await
-                    .map_err(stdio_discovery_failure)?;
-                client.open().await.map_err(stdio_discovery_failure)?;
-                let tools = client.tools().await.map_err(stdio_discovery_failure)?;
-                Ok::<_, McpDiscoveryFailure>((tools, credential))
-            })
-            .await;
-            let (tools, credential) = match listed {
-                Ok(Ok(result)) => result,
-                Ok(Err(error)) => return Err(error),
-                Err(_) => return Err(McpDiscoveryFailure::Unreachable),
-            };
-            Ok(DiscoveredMcpTools { tools, credential })
-        }
-    }
-}
-
-/// Builds the tools one run offers, reading each enabled server's tool list.
-///
-/// A server that cannot answer keeps its tools out of the run and leaves every
-/// other server and skill usable: a broken integration never breaks the Bot.
-///
-/// Discovery speaks to every enabled server the Bot may call, with the
-/// credential it finds. An HTTP server gets it as a bearer and the headers the
-/// package configures; a stdio server is started with the Vault's credential,
-/// when there is one, and the package's launch configuration. The headers are
-/// validated, non-secret package data, so they are sent whatever the credential
-/// is; the tools are still offered without one, so an anonymous server can be
-/// called, and a personal credential that cannot be read stops discovery
-/// instead of falling back to the Space's.
-#[allow(clippy::too_many_arguments)]
-pub(crate) async fn discover_tools(
-    state: crate::state::StateRef<'_>,
-    local_plugins: Option<&LocalPluginRoot>,
-    secrets: &Secrets,
-    bot: Id,
-    acting: Id,
-    instructions_only: bool,
-    screens: ScreenOffer,
-    run: Option<Id>,
-    chat: Option<Id>,
-    mcp: &dyn RunMcpCapabilities,
-) -> OfferedTools {
-    let (mut tools, skills) =
-        run_tools_and_skills(state, bot, acting, instructions_only, screens, run, chat);
-    // A Primary Bot loads the Space-management tools from the built-in
-    // `neha` group; a Subagent never gets that group, even under a Primary
-    // Bot parent. Both the authority and the Run's lane decide.
-    let manages_space = run_may_manage_space(state, bot, acting, run);
-    let servers: Vec<crate::state::McpServerView> = match state.read() {
-        Ok(state) => state.mcps_of(bot, acting).into_iter().cloned().collect(),
-        Err(_) => Vec::new(),
-    };
-    // Servers are discovered together, and each discovery gets one budget:
-    // a server that pages or stalls cannot keep the Model waiting behind it.
-    let discovered = futures_util::future::join_all(servers.into_iter().map(|server| async move {
-        let found =
-            discover_server_tools(state, local_plugins, secrets, bot, acting, &server, mcp).await;
-        (server, found)
-    }))
-    .await;
-    let mut found = Vec::new();
-    let mut unavailable_mcps = Vec::new();
-    for (server, result) in discovered {
-        let discovered = match result {
-            Ok(discovered) => discovered,
-            Err(failure) => {
-                crate::metrics::install().mcp_discovery_failure(match server.transport() {
-                    McpTransport::StreamableHttp => "http",
-                    McpTransport::Stdio => "stdio",
-                });
-                unavailable_mcps.push(UnavailableMcp {
-                    server_name: server.name.clone(),
-                    reason: failure.reason(),
-                });
-                continue;
-            }
-        };
-        let secrets = server_secret_set(&discovered.credential, &server);
-        for tool in discovered.tools {
-            // A server may hide a tool from the Model while an app still calls
-            // it: only a tool the Model sees becomes part of the run's offer.
-            if !tool.model_visible || !mcp_tool_fits_run(&tool, &secrets) {
-                continue;
-            }
-            let description = tool.description.clone();
-            found.push(ExposedMcpTool {
-                model_name: String::new(),
-                server: server.server,
-                server_name: server.name.clone(),
-                tool: tool.name,
-                description,
-                input_schema: tool.input_schema,
-                ui_resource: tool.ui_resource,
-                read_only_hint: tool.read_only_hint,
-                destructive_hint: tool.destructive_hint,
-            });
-        }
-    }
-    let mut catalog = McpCatalog::build(found);
-    if manages_space {
-        catalog = catalog.with_neha_group();
-    }
-    // A large MCP catalog is loaded on demand: the Run gets the loader and a
-    // compact prompt catalog instead of every schema up front. A direct MCP
-    // catalog stays in the offer; a built-in `neha` group always loads on
-    // demand, so the Run gets the loader beside the direct schemas.
-    if catalog.is_on_demand() {
-        tools.push(neha_loop::tools::load_tools_spec());
-    } else {
-        tools.extend(catalog.specs());
-        if catalog.needs_loader() {
-            tools.push(neha_loop::tools::load_tools_spec());
-        }
-    }
-    append_recorded_space_management(state, run, manages_space, &mut tools);
-    let mcp = catalog;
-
-    OfferedTools {
-        tools,
-        skills,
-        mcp,
-        unavailable_mcps,
-    }
-}
-
-/// Whether one Run may load the built-in `neha` Space-management group.
-///
-/// Only the acting User's Primary Bot may manage the Space, and a Subagent
-/// never gets the group even when its parent Bot is the Primary Bot.
-fn run_may_manage_space(
-    state: crate::state::StateRef<'_>,
-    bot: Id,
-    acting: Id,
-    run: Option<Id>,
-) -> bool {
-    state
-        .read()
-        .map(|state| {
-            state.manages_space(bot, acting)
-                && run
-                    .and_then(|run| state.runs.get(&run))
-                    .is_none_or(|view| view.subagent.is_none())
-        })
-        .unwrap_or(false)
-}
-
-/// Offers the Space-management schemas a legacy resumed Run still names.
-///
-/// Upgrading a Space can leave an in-flight Run with a reply or pending
-/// Approval for a `space_*` call recorded before `load_tools` existed. Such a
-/// Run has no `load_tools` history, so `restore_loaded_tools` cannot restore
-/// those schemas. It gets exactly the recorded Space tools its record names,
-/// once, at the end of its offer, and only while it may manage the Space and
-/// is not a Subagent. A Run with `load_tools` history is a current Run:
-/// `restore_loaded_tools` alone rebuilds the subset it loaded, in load order.
-fn append_recorded_space_management(
-    state: crate::state::StateRef<'_>,
-    run: Option<Id>,
-    manages_space: bool,
-    tools: &mut Vec<neha_loop::ToolSpec>,
-) {
-    if !manages_space {
-        return;
-    }
-    let Some(run) = run else {
-        return;
-    };
-    let Ok(state) = state.read() else {
-        return;
-    };
-    let mut loader_history = false;
-    let mut recorded: Vec<String> = Vec::new();
-    for reply in state.run_replies(run) {
-        for call in &reply.calls {
-            // A refused call never ran and was never offered a schema. A
-            // hallucinated Space call in a new Run must not become legacy
-            // history that bypasses `load_tools` after a pause or restart.
-            if call.refused.is_some() {
-                continue;
-            }
-            if call.server.is_some() {
-                continue;
-            }
-            if call.tool == neha_loop::tools::LOAD_TOOLS {
-                loader_history = true;
-            }
-            if neha_loop::tools::is_space_management(&call.tool) {
-                recorded.push(call.tool.clone());
-            }
-        }
-    }
-    if loader_history || recorded.is_empty() {
-        return;
-    }
-    let specs = neha_loop::tools::space_management_specs();
-    for name in recorded {
-        if let Some(spec) = specs.iter().find(|spec| spec.name == name)
-            && !tools.iter().any(|known| known.name == spec.name)
-        {
-            tools.push(spec.clone());
-        }
-    }
 }
 
 /// Appends the tools a Run loaded before a wait or a restart.
@@ -1721,260 +1194,6 @@ pub(crate) fn restore_loaded_tools(
                 continue;
             }
             tools.push(spec);
-        }
-    }
-}
-
-/// The runtime a run works on.
-///
-/// The loop needs one type whatever the Computer is, so this enum forwards to
-/// the managed runtime, the real Computer's channel, or the Space's own SSH
-/// client.
-pub(crate) enum RunRuntime {
-    /// A workspace inside the Space.
-    Managed(LocalRuntime),
-    /// A Bot's folder on a real Computer, across its channel.
-    Remote(RemoteRuntime),
-    /// An SSH Computer, dialed by this process and never through a channel.
-    Ssh(SshRuntime),
-}
-
-/// Builds the runtime one Run's actions use on an SSH Computer.
-///
-/// The Run's working directory, when it names one, is the remote base
-/// directory; otherwise the Computer's recorded workspace is. A Computer whose
-/// recorded settings cannot be read fails here, before any action reaches a
-/// host this process cannot identify.
-///
-/// The settings and the generation come from one
-/// [`SshPool::consistent`](crate::ssh::SshPool::consistent) snapshot: taking
-/// them in two steps would let a settings change land between them and leave a
-/// runtime that believes the old settings are current. The returned generation
-/// is the one the runtime holds, for a caller that caches the runtime by
-/// generation.
-pub(crate) async fn ssh_runtime(
-    pool: Arc<SshPool>,
-    state: crate::state::StateRef<'_>,
-    computer: Id,
-    cwd: Option<&str>,
-    timeout: std::time::Duration,
-) -> Result<(RunRuntime, u64), String> {
-    // The settings and the credential a dial reads must belong to the same
-    // moment, and this snapshot's generation must be that moment's: otherwise
-    // an update could land between the two reads and the runtime would hold
-    // the old settings while claiming the new generation.
-    let ((config, workspace), generation) = pool
-        .consistent(computer, || async {
-            let view = state
-                .read()
-                .map_err(|_| "the Space state is locked".to_owned())?
-                .computers
-                .get(&computer)
-                .cloned()
-                .ok_or_else(|| "the SSH Computer does not exist".to_owned())?;
-            let config = view
-                .ssh
-                .ok_or_else(|| "the SSH Computer's connection settings are missing".to_owned())?;
-
-            Ok((config, view.workspace))
-        })
-        .await?;
-    let target = SshTarget {
-        computer,
-        config,
-        workspace,
-    };
-    let runtime = SshRuntime::new(
-        pool,
-        target,
-        generation,
-        timeout,
-        neha_computer::picture::encode_image,
-    );
-    let runtime = match cwd {
-        Some(cwd) => runtime.with_working_dir(cwd),
-        None => runtime,
-    };
-
-    Ok((RunRuntime::Ssh(runtime), generation))
-}
-
-impl RunRuntime {
-    /// Returns why nothing more may run on this Run's Computer.
-    ///
-    /// An SSH Computer keeps the settings and credential its Run started with,
-    /// but the owner may change them while the Run works. The pool's generation
-    /// then moved past the runtime's snapshot, and an action dispatched now
-    /// would reach a host under settings this Run never agreed to. The dispatch
-    /// checks here before it sends anything, so the refusal never dials.
-    pub(crate) fn stale_reason(&self) -> Option<String> {
-        match self {
-            Self::Ssh(runtime) => runtime
-                .is_stale()
-                .then(|| crate::ssh::CHANGED_AFTER_START.to_owned()),
-            Self::Managed(_) | Self::Remote(_) => None,
-        }
-    }
-
-    /// The digest of the SSH settings this runtime holds, when it acts on an
-    /// SSH Computer.
-    ///
-    /// An approval card records the digest of each SSH Computer it was
-    /// written for. Dispatch compares that record with the runtime it bound —
-    /// the one the action will actually use — so a card whose Computer changed
-    /// while it waited cannot read from or write to another machine. A Local
-    /// or Hosted Computer has its own fence and no digest.
-    pub(crate) fn ssh_settings_digest(&self) -> Option<String> {
-        match self {
-            Self::Ssh(runtime) => Some(runtime.settings_digest()),
-            Self::Managed(_) | Self::Remote(_) => None,
-        }
-    }
-
-    /// Binds this runtime's Computer before a caller re-checks the Run.
-    ///
-    /// A Managed Computer already runs in this process. A Remote one may bind
-    /// its channel lazily, so the checks that decide whether a frame may leave
-    /// run after this and name the machine that will receive it.
-    pub(crate) async fn bind(&self) -> Result<(), String> {
-        match self {
-            Self::Managed(_) => Ok(()),
-            Self::Remote(runtime) => runtime.bind().await,
-            // An SSH Computer is dialed as the frame is sent, not bound ahead.
-            Self::Ssh(_) => Ok(()),
-        }
-    }
-
-    /// Serves one managed process call on this Computer.
-    ///
-    /// A managed Computer runs its sessions inside this process; a real one
-    /// sends the call over its channel. The stop carries the Computer cursors
-    /// the Space stopped reading at, so a session's last output still reaches
-    /// the Model.
-    ///
-    /// `authorize` has the last word before a frame enters the channel's
-    /// queue. A managed Computer queues nothing: its call follows the
-    /// caller's own check with nothing awaiting in between.
-    pub(crate) async fn process(
-        &self,
-        bot: Id,
-        run: Id,
-        call: neha_computer::ProcessCall,
-        cursors: neha_computer::local::ProcessCursors,
-        authorize: impl FnMut() -> Option<String> + Send,
-    ) -> neha_computer::ActionResult {
-        match self {
-            Self::Managed(runtime) => runtime.process(bot, run, call, cursors).await,
-            Self::Remote(runtime) => runtime.process(run, call, cursors, authorize).await,
-            Self::Ssh(_) => neha_computer::ActionResult::failed(
-                "an SSH Computer does not run managed process sessions; run them on a Computer this Space hosts"
-                    .to_owned(),
-            ),
-        }
-    }
-
-    /// Replaces the environment the next action sees.
-    ///
-    /// The Vault is resolved per action, so an entry the User removes while the
-    /// Bot works stops arriving at the next one. An SSH Computer receives no
-    /// environment at all: its host never holds the Space's token, and a
-    /// credential is never handed to a machine the Space cannot fence.
-    pub(crate) fn set_env(&self, env: Vec<(String, String)>) {
-        match self {
-            Self::Managed(runtime) => runtime.set_env(env),
-            Self::Remote(runtime) => runtime.set_env(env),
-            Self::Ssh(_) => {}
-        }
-    }
-
-    /// Replaces the secret files the next action receives.
-    ///
-    /// The Space never writes these bytes itself: the Computer receives them
-    /// with the action and lands them in its own sandbox, then removes them when
-    /// the action ends. An SSH Computer receives none: there is no sandbox on
-    /// its host that could remove them after the action.
-    pub(crate) fn set_secret_files(&self, files: Vec<(String, String)>) {
-        match self {
-            Self::Managed(runtime) => runtime.set_secret_files(files),
-            Self::Remote(runtime) => runtime.set_secret_files(files),
-            Self::Ssh(_) => {}
-        }
-    }
-}
-
-impl RunRuntime {
-    /// Runs one action, naming the screen generation a screen-input action was
-    /// decided from.
-    ///
-    /// The generation reaches a real Computer's channel; a Computer the Space
-    /// runs in its own process has no screen to judge it against.
-    #[allow(clippy::manual_async_fn)]
-    pub(crate) fn execute_screen(
-        &self,
-        action: Action,
-        screen_generation: Option<u64>,
-    ) -> impl std::future::Future<Output = ActionResult> + Send {
-        async move {
-            let started = std::time::Instant::now();
-            let result = match self {
-                Self::Managed(runtime) => runtime.execute(action).await,
-                Self::Remote(runtime) => runtime.execute_at(action, screen_generation).await,
-                // An SSH Computer has no screen, so no generation can judge
-                // its actions: the runtime refuses every screen action.
-                Self::Ssh(runtime) => runtime.execute(action).await,
-            };
-            crate::metrics::install().action(
-                &format!("{:?}", result.status).to_lowercase(),
-                started.elapsed().as_secs_f64(),
-            );
-            result
-        }
-    }
-}
-
-impl ComputerRuntime for RunRuntime {
-    // The trait promises a `Send` future; `async fn` would not state that.
-    #[allow(clippy::manual_async_fn)]
-    fn execute(&self, action: Action) -> impl std::future::Future<Output = ActionResult> + Send {
-        self.execute_screen(action, None)
-    }
-
-    fn take_picture(&self) -> Option<neha_computer::Picture> {
-        match self {
-            Self::Managed(runtime) => runtime.take_picture(),
-            Self::Remote(runtime) => runtime.take_picture(),
-            Self::Ssh(runtime) => runtime.take_picture(),
-        }
-    }
-
-    #[allow(clippy::manual_async_fn)]
-    fn read_bytes(
-        &self,
-        path: &str,
-    ) -> impl std::future::Future<Output = Result<Vec<u8>, ByteError>> + Send {
-        let path = path.to_owned();
-        async move {
-            match self {
-                Self::Managed(runtime) => runtime.read_bytes(&path).await,
-                Self::Remote(runtime) => runtime.read_bytes(&path).await,
-                Self::Ssh(runtime) => runtime.read_bytes(&path).await,
-            }
-        }
-    }
-
-    #[allow(clippy::manual_async_fn)]
-    fn write_bytes(
-        &self,
-        path: &str,
-        bytes: Vec<u8>,
-    ) -> impl std::future::Future<Output = Result<(), ByteError>> + Send {
-        let path = path.to_owned();
-        async move {
-            match self {
-                Self::Managed(runtime) => runtime.write_bytes(&path, bytes).await,
-                Self::Remote(runtime) => runtime.write_bytes(&path, bytes).await,
-                Self::Ssh(runtime) => runtime.write_bytes(&path, bytes).await,
-            }
         }
     }
 }
@@ -2104,6 +1323,24 @@ async fn finish_failed_completion(
     }
 }
 
+/// The loop's Model seam over the Bot Model port.
+struct PortedModel<'a> {
+    port: &'a dyn BotModelPort,
+    call: &'a PrivateModelCall<'a>,
+}
+
+impl neha_loop::Model for PortedModel<'_> {
+    fn complete(
+        &self,
+        request: neha_loop::ModelRequest,
+    ) -> impl std::future::Future<Output = Result<neha_loop::ModelReply, neha_loop::ModelFailure>> + Send
+    {
+        let port = self.port;
+        let call = self.call;
+        async move { port.complete(call, request).await }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn execute_run<R: RunActionRuntime>(
     execution: RunExecution<'_, R>,
@@ -2112,7 +1349,7 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
         store,
         state,
         model,
-        events,
+        events: _events,
         blobs,
         pending,
         mut history,
@@ -2149,8 +1386,6 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
                                 record_recovered_action(
                                     store,
                                     state,
-                                    events,
-                                    log.fanout(),
                                     &pending,
                                     &action,
                                     output,
@@ -2164,8 +1399,6 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
                                 record_recovered_action(
                                     store,
                                     state,
-                                    events,
-                                    log.fanout(),
                                     &pending,
                                     &action,
                                     String::new(),
@@ -2221,8 +1454,6 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
                                 match finish_recovered_final(
                                     store,
                                     state,
-                                    events,
-                                    log.fanout(),
                                     &current,
                                     text,
                                     succeeded,
@@ -2318,28 +1549,36 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
             None => Ok(()),
         }
     };
-    let mut space_model = SpaceModel::new(
-        model,
-        &pending.provider.base_url,
-        &pending.api_key,
-        &pending.model.name,
-        &provider_id,
+    let (step_meter, compaction_meter, review_meter) = match meter {
+        Some(meter) => {
+            let compaction: Arc<dyn neha_record::billing::UsageMeter> = meter.for_compaction();
+            let step: Arc<dyn neha_record::billing::UsageMeter> = meter.clone();
+            (Some(step), Some(compaction), Some(meter))
+        }
+        None => (None, None, None),
+    };
+    let step_call = PrivateModelCall {
+        base_url: &pending.provider.base_url,
+        api_key: &pending.api_key,
+        model: &pending.model.name,
+        provider: &provider_id,
+        provider_scope: pending.provider.scope,
         protocol,
-        pending.model.thinking.clone(),
-    )
-    .with_provider_scope(pending.provider.scope)
-    .with_reads_images(pending.model.reads_images)
-    .with_budget_guard(&budget)
-    .with_cache_key(cache_key.clone());
+        thinking: pending.model.thinking.clone(),
+        reads_images: pending.model.reads_images,
+        cache_key: cache_key.clone(),
+        budget: Some(&budget),
+        meter: step_meter,
+    };
+    let space_model = PortedModel {
+        port: model,
+        call: &step_call,
+    };
     let mut compactor = Compactor::new(model, &pending, provider_protocol(&pending.provider)?)
         .with_budget_guard(&budget)
         .with_cache_key(cache_key);
-    let review_meter = meter.clone();
-    if let Some(meter) = meter {
-        let compaction_meter: Arc<dyn crate::billing::UsageMeter> = meter.for_compaction();
-        let step_meter: Arc<dyn crate::billing::UsageMeter> = meter;
-        space_model = space_model.with_usage_meter(step_meter);
-        compactor = compactor.with_usage_meter(compaction_meter);
+    if let Some(meter) = compaction_meter {
+        compactor = compactor.with_usage_meter(meter);
     }
     // A resumed Run rebuilds its taint from the record, so a restart cannot
     // launder a Run that already read untrusted text.
@@ -2439,16 +1678,7 @@ pub(crate) async fn execute_run<R: RunActionRuntime>(
                 // recorded here, with the calls the step already skipped, so
                 // the resume reads them at their call positions.
                 if !recorder.recorded_takeover_wait {
-                    record_standing_aside(
-                        store,
-                        state,
-                        events,
-                        log.fanout(),
-                        &pending,
-                        &reason,
-                        &skipped,
-                    )
-                    .await?;
+                    record_standing_aside(store, state, &pending, &reason, &skipped).await?;
                 }
                 runs.clear_active_run(pending.bot.id, pending.run, pending.subagent);
                 return Ok(Finished::Waiting);
@@ -2711,7 +1941,12 @@ mod tests {
         let shared = SharedState::from_state(state);
 
         let mut tools = Vec::new();
-        super::append_recorded_space_management(&shared, Some(run), true, &mut tools);
+        crate::commands::runs::append_recorded_space_management(
+            &shared,
+            Some(run),
+            true,
+            &mut tools,
+        );
         assert_eq!(
             tools
                 .iter()
@@ -2721,15 +1956,30 @@ mod tests {
             "a legacy recorded Space call brings only its schema back once"
         );
         // A second pass appends nothing.
-        super::append_recorded_space_management(&shared, Some(run), true, &mut tools);
+        crate::commands::runs::append_recorded_space_management(
+            &shared,
+            Some(run),
+            true,
+            &mut tools,
+        );
         assert_eq!(tools.len(), 1);
 
         // Authority and the Subagent lane still decide.
         let mut unauthorized = Vec::new();
-        super::append_recorded_space_management(&shared, Some(run), false, &mut unauthorized);
+        crate::commands::runs::append_recorded_space_management(
+            &shared,
+            Some(run),
+            false,
+            &mut unauthorized,
+        );
         assert!(unauthorized.is_empty());
         let mut subagent = Vec::new();
-        super::append_recorded_space_management(&shared, Some(run), false, &mut subagent);
+        crate::commands::runs::append_recorded_space_management(
+            &shared,
+            Some(run),
+            false,
+            &mut subagent,
+        );
         assert!(subagent.is_empty());
 
         // A server's tool with a built-in name is not the Space's own call.
@@ -2740,7 +1990,12 @@ mod tests {
         );
         let other = SharedState::from_state(other);
         let mut tools = Vec::new();
-        super::append_recorded_space_management(&other, Some(run), true, &mut tools);
+        crate::commands::runs::append_recorded_space_management(
+            &other,
+            Some(run),
+            true,
+            &mut tools,
+        );
         assert!(tools.is_empty());
     }
 
@@ -2775,7 +2030,12 @@ mod tests {
             state.replies.insert(run, replies);
             let shared = SharedState::from_state(state);
             let mut tools = Vec::new();
-            super::append_recorded_space_management(&shared, Some(run), true, &mut tools);
+            crate::commands::runs::append_recorded_space_management(
+                &shared,
+                Some(run),
+                true,
+                &mut tools,
+            );
             tools.into_iter().map(|tool| tool.name).collect::<Vec<_>>()
         };
 
@@ -2843,7 +2103,12 @@ mod tests {
         );
         let shared = SharedState::from_state(state);
         let mut tools = Vec::new();
-        super::append_recorded_space_management(&shared, Some(run), true, &mut tools);
+        crate::commands::runs::append_recorded_space_management(
+            &shared,
+            Some(run),
+            true,
+            &mut tools,
+        );
         assert!(
             tools.is_empty(),
             "a current Run does not get the legacy direct offer beside its loader"
@@ -2886,22 +2151,22 @@ mod tests {
 
         let shared = SharedState::from_state(state.clone());
         assert!(
-            super::run_may_manage_space(&shared, bot, owner, Some(run)),
+            crate::commands::runs::run_may_manage_space(&shared, bot, owner, Some(run)),
             "the Primary Bot's parent Run manages the Space"
         );
         assert!(
-            super::run_may_manage_space(&shared, bot, owner, None),
+            crate::commands::runs::run_may_manage_space(&shared, bot, owner, None),
             "a Bot-level check with no Run reads only the authority"
         );
         assert!(
-            !super::run_may_manage_space(&shared, bot, Id::new(), Some(run)),
+            !crate::commands::runs::run_may_manage_space(&shared, bot, Id::new(), Some(run)),
             "another acting User never manages this Space"
         );
 
         state.runs.get_mut(&run).unwrap().subagent = Some(Id::new());
         let subagent = SharedState::from_state(state);
         assert!(
-            !super::run_may_manage_space(&subagent, bot, owner, Some(run)),
+            !crate::commands::runs::run_may_manage_space(&subagent, bot, owner, Some(run)),
             "a Subagent never gets the group under a Primary Bot parent"
         );
     }
@@ -3143,7 +2408,7 @@ mod tests {
         let secrets = std::sync::Arc::new(crate::secrets::Secrets::for_test(&home).await.unwrap());
         let pool = crate::ssh::SshPool::new(secrets, crate::ssh::SshEgress::private_for_test());
         let computer = Id::new();
-        let ssh = super::RunRuntime::Ssh(crate::ssh::SshRuntime::new(
+        let ssh = crate::commands::runs::RunRuntime::Ssh(crate::ssh::SshRuntime::new(
             std::sync::Arc::clone(&pool),
             crate::ssh::SshTarget {
                 computer,
@@ -3176,8 +2441,9 @@ mod tests {
             "a stale snapshot names the change in the pool's words"
         );
 
-        let managed =
-            super::RunRuntime::Managed(neha_computer::LocalRuntime::new(directory.path()).unwrap());
+        let managed = crate::commands::runs::RunRuntime::Managed(
+            neha_computer::LocalRuntime::new(directory.path()).unwrap(),
+        );
         assert!(
             managed.stale_reason().is_none(),
             "a Computer inside this process has no settings snapshot to outlive"

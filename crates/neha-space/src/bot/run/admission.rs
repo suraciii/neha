@@ -13,6 +13,7 @@ use neha::record::{Author, EventDraft, EventKind};
 use serde_json::json;
 
 use crate::bot::error::BotError;
+use crate::secrets::Secrets;
 
 /// The Run a Message queued, as the record names it.
 pub(crate) struct NewRun {
@@ -94,6 +95,32 @@ pub(crate) fn working_directory(
     neha::folder::normalize_folder_for(cwd, style).map_err(|error| {
         BotError::invalid_argument(format!("a working directory {}", error.reason()))
     })
+}
+
+/// Admits the first layer of one Bot-originated write.
+///
+/// `member_active` is the answer of the caller's Membership check, or `true`
+/// where the caller already owns that check. `write` is false only for a call
+/// classified as a read. The two refusals are the ones the command surface has
+/// always answered with; the Bot domain owns the rule and the delivery layer
+/// maps its error.
+pub(crate) fn write_gate(
+    member_active: bool,
+    write: bool,
+    secrets: &Secrets,
+) -> Result<(), BotError> {
+    if !member_active {
+        return Err(BotError::forbidden(
+            "the acting User is no longer a Member of this Space",
+        ));
+    }
+    if write && secrets.legacy_import_pending() {
+        return Err(BotError::unavailable(
+            "a legacy secret import is pending; repair or remove the unreadable file and restart",
+        ));
+    }
+
+    Ok(())
 }
 
 #[cfg(test)]

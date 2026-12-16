@@ -26,15 +26,6 @@ use std::time::{Duration, Instant};
 use neha::id::Id;
 use neha_computer::{ProcessManager, ProcessReply, SyncedProcessSession};
 
-use crate::commands::CommandPlane;
-
-/// The command authority as the session event layer names it.
-///
-/// The event layer is Tier 3 and may not name Tier 5 directly. This alias
-/// lives beside the one allowlisted dependency (`bot::process_sessions` ->
-/// `commands`), so the consumer and cascade code can hold the authority while
-/// the architecture checker still sees the edge only here.
-pub(crate) type EventPlane = CommandPlane;
 use crate::store::background::{BackgroundProcessRow, BackgroundProcessStatus};
 
 /// Which of one session's two streams a withheld tail belongs to.

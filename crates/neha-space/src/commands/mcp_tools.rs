@@ -12,7 +12,7 @@ use neha::id::Id;
 use neha::record::McpScope;
 use serde_json::{Value, json};
 
-use crate::bot::run::{discover_server_tools, mcp_tool_fits_run, server_secret_set};
+use crate::commands::runs::{discover_server_tools, mcp_tool_fits_run, server_secret_set};
 use crate::error::ApiError;
 use crate::identity::Account;
 use crate::mcp::McpTool;

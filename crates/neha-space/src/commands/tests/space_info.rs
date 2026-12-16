@@ -143,7 +143,7 @@ async fn the_management_tool_reads_the_same_summary() {
         pending(&state, bot, chat, owner)
     };
     let log = crate::bot::run::RunLog {
-        plane: &space.plane,
+        plane: space.deps().plane.as_ref(),
         deps: space.deps(),
         bot,
         acting: owner,

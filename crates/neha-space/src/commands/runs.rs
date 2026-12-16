@@ -7,6 +7,7 @@
 //! The redaction rule and the early-end draft builders live in
 //! [`crate::bot::run::redaction`] and [`crate::bot::run::drafts`].
 
+mod computer;
 mod execution;
 mod mcp;
 mod read;
@@ -19,6 +20,15 @@ pub(crate) use self::execution::offered_tools;
 pub(crate) use self::execution::{CommandMcp, finish_quiet_run, finish_run};
 #[cfg(test)]
 pub(crate) use self::mcp::McpCallClient;
+#[cfg(test)]
+pub(crate) use self::mcp::{
+    MAX_MCP_DESCRIPTION_BYTES, MAX_MCP_SCHEMA_BYTES, append_recorded_space_management,
+    declaration_carries, mcp_declaration_fits, run_may_manage_space,
+};
+pub(crate) use self::mcp::{
+    McpCredentialFuture, McpDiscoveryFailure, RunMcpCapabilities, StdioSpecFuture,
+    discover_server_tools, discover_tools, mcp_tool_fits_run, server_secret_set,
+};
 pub(crate) use self::read::{fill_run_summaries, run_item_detail, run_list, run_trace};
 #[cfg(not(test))]
 pub(crate) use self::recovery::prepare_recovery;
@@ -46,6 +56,7 @@ pub(crate) use crate::bot::run::redaction::{
 #[cfg(test)]
 pub(crate) use crate::vault::{distinct_forms, percent_encoded, redaction_spans};
 
+pub(crate) use self::computer::{RunRuntime, ssh_runtime};
 #[cfg(test)]
 pub(crate) use crate::bot::approval::{
     ScriptCall, grant_folder, persistable_grant, resolve_action_path, rule_matches_at,
@@ -57,8 +68,6 @@ pub(crate) use crate::bot::approval::{
 };
 #[cfg(test)]
 pub(crate) use crate::bot::memory::{MemoryWrite, plan_memory};
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) use crate::bot::run::RunRuntime;
 #[cfg(test)]
 pub(crate) use crate::bot::run::finish_completion;
 #[cfg(test)]
@@ -71,9 +80,8 @@ pub(crate) use crate::bot::run::run_access;
 pub(crate) use crate::bot::run::verify_recovered_action;
 #[cfg(test)]
 pub(crate) use crate::bot::run::{
-    MAX_MCP_DESCRIPTION_BYTES, MAX_MCP_SCHEMA_BYTES, compaction_span, history_messages,
-    mcp_declaration_fits, memory_prompt, model_message, recorded_pictures, screens_offered_in,
-    system_prompt, unrecoverable_action_reply,
+    compaction_span, history_messages, memory_prompt, model_message, recorded_pictures,
+    screens_offered_in, system_prompt, unrecoverable_action_reply,
 };
 #[cfg(test)]
 pub(crate) use crate::vault::{

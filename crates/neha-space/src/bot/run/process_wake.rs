@@ -19,8 +19,8 @@
 use neha::id::Id;
 use neha::record::{Author, EventDraft, EventKind, RunOrigin, RunQueued, RunStatus};
 
+use crate::bot::ports::PlaneHolder;
 use crate::bot::process_events::USER_STOPPED_REASON;
-use crate::bot::process_sessions::EventPlane;
 use crate::state::{ContainerKind, StateAccess as _};
 use crate::store::AppendRequest;
 use crate::store::background::{BackgroundProcessRow, BackgroundProcessStatus};
@@ -163,7 +163,7 @@ pub(crate) fn wake_command(computer: Id, session: &str, tag: &str) -> (Id, Strin
 /// stored command must carry this wake's fingerprint; an unrelated command on
 /// the deterministic id is not a recorded wake.
 pub(crate) async fn terminal_wake_recorded(
-    plane: &EventPlane,
+    plane: &PlaneHolder,
     computer: Id,
     session: &str,
 ) -> Result<bool, crate::store::StoreError> {
@@ -187,7 +187,7 @@ pub(crate) async fn terminal_wake_recorded(
 /// so a caller holding a user-stop mark can keep it for a later exit notice;
 /// it still says nothing to a Computer channel.
 pub(crate) async fn enqueue(
-    plane: &EventPlane,
+    plane: &PlaneHolder,
     computer: Id,
     session: &str,
     kind: WakeKind<'_>,
@@ -1035,14 +1035,14 @@ mod tests {
             snapshot: "$ ",
         };
         assert_eq!(
-            super::enqueue(&space.plane, computer, "process-1", watch())
+            super::enqueue(space.deps().plane.as_ref(), computer, "process-1", watch())
                 .await
                 .queued_bot(),
             Some(bot),
             "the first fired watch queues its Run"
         );
         assert_eq!(
-            super::enqueue(&space.plane, computer, "process-1", watch()).await,
+            super::enqueue(space.deps().plane.as_ref(), computer, "process-1", watch()).await,
             WakeOutcome::Refused,
             "a second fired watch joins the Run already queued"
         );
@@ -1090,7 +1090,7 @@ mod tests {
             input.push_str("\nLast output:\n[background process process-2]\n");
         }
         assert_eq!(
-            super::enqueue(&space.plane, computer, "process-2", watch())
+            super::enqueue(space.deps().plane.as_ref(), computer, "process-2", watch())
                 .await
                 .queued_bot(),
             Some(bot),
@@ -1123,7 +1123,7 @@ mod tests {
             run.input = Some("[background process process-3]\n".to_owned());
         }
         assert_eq!(
-            super::enqueue(&space.plane, computer, "process-3", watch())
+            super::enqueue(space.deps().plane.as_ref(), computer, "process-3", watch())
                 .await
                 .queued_bot(),
             Some(bot),
