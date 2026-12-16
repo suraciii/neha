@@ -16,18 +16,17 @@ use std::sync::Arc;
 
 use neha::id::Id;
 
-pub use neha_space::seam::{ComputeUsageDebit, UsageDebit};
+pub use neha::seam::{ComputeUsageDebit, UsageDebit};
 
 use super::store::{HostModelRecord, HostProviderRecord, SessionRevocation};
 use super::{HostAccount, HostSession, HostSpace, HostingError};
 
 /// A boxed, sendable future, as the seam needs for object-safe async methods.
-pub(crate) type BoxFuture<'a, T> =
-    std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
+pub type BoxFuture<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
 
 /// One published Deployment catalog plus the credit gate the Space applies.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct DeploymentCatalog {
+pub struct DeploymentCatalog {
     /// Enabled Deployment Providers with at least one published Model.
     pub providers: Vec<HostProviderRecord>,
     /// Published Deployment Models available to this Space.
@@ -42,7 +41,7 @@ pub(crate) struct DeploymentCatalog {
 
 /// One resolved Deployment Model with its transiently unsealed upstream key.
 #[derive(Clone, Debug)]
-pub(crate) struct ResolvedDeploymentModel {
+pub struct ResolvedDeploymentModel {
     /// The Provider the Model belongs to.
     pub provider: HostProviderRecord,
     /// The resolved Model.
@@ -56,7 +55,7 @@ pub(crate) struct ResolvedDeploymentModel {
 /// The deployment runtime installs itself behind this trait once it exists; the
 /// Control Plane calls it for the few identity and directory decisions whose
 /// authority comes from a Space Record. No method names a server type.
-pub(crate) trait SpaceControl: Send + Sync {
+pub trait SpaceControl: Send + Sync {
     /// Reconciles one Space directory from its live Record or durable backend.
     fn sync_space_id(&self, space_id: Id) -> BoxFuture<'_, Result<(), HostingError>>;
 

@@ -20,7 +20,6 @@ use neha::role::Role;
 use neha::seq::Seq;
 use sqlx::sqlite::SqliteConnectOptions;
 use sqlx::{Connection as _, Row as _, SqliteConnection};
-use thiserror::Error;
 
 use crate::entities::{EntityKindName, EntityPayload};
 use crate::home::Home;
@@ -29,23 +28,34 @@ use crate::projection::{ProjectionMetadata, StoredEntityRow};
 use crate::state::{GroupMemberView, State};
 use crate::store::Store;
 
+pub use neha::space_backend::{DepartureImpact, OfflineDirectory, SpaceBackend, SpaceBackendError};
+
+impl From<crate::home::HomeError> for SpaceBackendError {
+    fn from(error: crate::home::HomeError) -> Self {
+        Self::Home(error.to_string())
+    }
+}
+
+/// Maps a SQL backend failure into the pure Space backend error.
+#[cfg(feature = "postgres")]
+pub(crate) fn database<E: std::fmt::Display>(error: E) -> SpaceBackendError {
+    SpaceBackendError::Database(error.to_string())
+}
+
+/// Maps a Record store failure into the pure Space backend error.
+pub(crate) fn store<E: std::fmt::Display>(error: E) -> SpaceBackendError {
+    SpaceBackendError::Store(error.to_string())
+}
+
+/// Maps a SQL-layer error through the Record store error it becomes.
+#[cfg(feature = "postgres")]
+pub(crate) fn sql<E: Into<crate::store::StoreError>>(error: E) -> SpaceBackendError {
+    SpaceBackendError::Store(error.into().to_string())
+}
+
 #[cfg(feature = "postgres")]
 #[doc(hidden)]
 pub mod postgres;
-
-/// The offline directory facts the hosting layer reconciles.
-#[derive(Clone, Debug)]
-#[doc(hidden)]
-pub struct OfflineDirectory {
-    /// Local Account ids and the roles the Record gives them.
-    pub roles: Vec<(Id, Role)>,
-    /// Delegated subject to local Account id for the hosting issuer.
-    pub accounts: HashMap<String, Id>,
-    /// The certified roster watermark read atomically with `roles`, when
-    /// `space_entities` is current and trusted.
-    #[doc(hidden)]
-    pub roster_seq: Option<Seq>,
-}
 
 /// Decoded offline roster built from `space_entities` (`user` + `space_settings`).
 #[derive(Default)]
@@ -179,96 +189,6 @@ pub(crate) fn offline_marker_seq(metadata: &ProjectionMetadata) -> Option<Seq> {
     at_marker
         .needs_cache_validation(crate::schema::build_schema_version())
         .then_some(projection_seq)
-}
-
-/// Offline Space access failed.
-#[derive(Debug, Error)]
-#[doc(hidden)]
-pub enum SpaceBackendError {
-    /// The Space has no local directory.
-    #[error("the Space directory is unavailable")]
-    DirectoryUnavailable,
-    /// The Space home cannot be used.
-    #[error(transparent)]
-    Home(#[from] crate::home::HomeError),
-    /// The Record cannot be opened or replayed.
-    #[error(transparent)]
-    Store(#[from] crate::store::StoreError),
-    /// The Identity tables cannot be read.
-    #[error(transparent)]
-    Identity(#[from] crate::identity::IdentityError),
-    /// A PostgreSQL transaction failed.
-    #[error(transparent)]
-    Database(#[from] sqlx::Error),
-    /// Legacy Worker state cannot be removed.
-    #[error(transparent)]
-    Io(#[from] io::Error),
-}
-impl From<crate::store::sql_error::SqlError> for SpaceBackendError {
-    fn from(error: crate::store::sql_error::SqlError) -> Self {
-        Self::Store(error.into())
-    }
-}
-
-/// The operations hosting needs without opening a Space runtime.
-#[doc(hidden)]
-pub trait SpaceBackend: Send + Sync {
-    /// Returns whether one Space has a usable local directory.
-    fn directory_available(
-        &self,
-        space_id: Id,
-    ) -> BoxFuture<'static, Result<bool, SpaceBackendError>>;
-
-    /// Reads the roles and delegated Memberships of one cold Space.
-    fn read_directory(
-        &self,
-        space_id: Id,
-    ) -> BoxFuture<'static, Result<OfflineDirectory, SpaceBackendError>>;
-
-    /// Returns the Space's latest roster sequence when its entity projection
-    /// is current and trusted, or `None` when a full directory read is needed.
-    fn roster_watermark(
-        &self,
-        _space_id: Id,
-    ) -> BoxFuture<'static, Result<Option<Seq>, SpaceBackendError>> {
-        Box::pin(async { Ok(None) })
-    }
-
-    /// Returns certified roster watermarks for a batch of cold Spaces. Spaces
-    /// whose projection is missing, stale, or unavailable are omitted so
-    /// callers fall through to a full directory sync.
-    fn roster_watermarks(
-        &self,
-        _spaces: &[Id],
-    ) -> BoxFuture<'static, Result<HashMap<Id, Seq>, SpaceBackendError>> {
-        Box::pin(async { Ok(HashMap::new()) })
-    }
-
-    /// Counts one delegated Member's departure effects without a runtime.
-    fn departure_impact(
-        &self,
-        space_id: Id,
-        subject: &str,
-    ) -> BoxFuture<'static, Result<DepartureImpact, SpaceBackendError>>;
-
-    /// Clears credentials that must not survive an offline restore.
-    fn prepare_restore(&self, space_id: Id) -> BoxFuture<'static, Result<u64, SpaceBackendError>>;
-
-    /// Removes persistent Space state before the hosting row is purged.
-    fn purge(&self, _space_id: Id) -> BoxFuture<'static, Result<(), SpaceBackendError>> {
-        Box::pin(async { Ok(()) })
-    }
-
-    /// Creates a cold Space Record and its delegated Owner without a runtime.
-    fn provision_cold(
-        &self,
-        _space_id: Id,
-        _subject: &str,
-        _display_name: &str,
-        _compute_pool: &str,
-    ) -> BoxFuture<'static, Result<(), SpaceBackendError>> {
-        Box::pin(async { Err(SpaceBackendError::DirectoryUnavailable) })
-    }
 }
 
 /// The SQLite implementation of offline Space access.
@@ -543,9 +463,14 @@ impl SpaceBackend for SqliteSpaceBackend {
                 return Err(SpaceBackendError::DirectoryUnavailable);
             }
             let home = Home::resolve(path)?;
-            let store = Store::open_with_space(&home, Some(&space_id.to_string())).await?;
+            let store = Store::open_with_space(&home, Some(&space_id.to_string()))
+                .await
+                .map_err(crate::space_backend::store)?;
             let mut state = State::default();
-            store.replay(&mut state).await?;
+            store
+                .replay(&mut state)
+                .await
+                .map_err(crate::space_backend::store)?;
             let roles = state
                 .users
                 .values()
@@ -607,9 +532,14 @@ impl SpaceBackend for SqliteSpaceBackend {
         let subject = subject.to_owned();
         Box::pin(async move {
             let home = Home::resolve(path)?;
-            let store = Store::open_with_space(&home, Some(&space_id.to_string())).await?;
+            let store = Store::open_with_space(&home, Some(&space_id.to_string()))
+                .await
+                .map_err(crate::space_backend::store)?;
             let mut state = State::default();
-            store.replay(&mut state).await?;
+            store
+                .replay(&mut state)
+                .await
+                .map_err(crate::space_backend::store)?;
             let identity = Identity::open(&home).await?;
             let Some(account) = identity
                 .delegated_account(crate::seam::DELEGATED_ISSUER, &subject)
@@ -639,7 +569,8 @@ impl SpaceBackend for SqliteSpaceBackend {
                 home.root(),
                 Some(&space_id.to_string()),
             )
-            .await?;
+            .await
+            .map_err(crate::space_backend::store)?;
             remove_worker_tokens(home.root()).await?;
             Ok(0)
         })
@@ -652,10 +583,11 @@ async fn remove_worker_tokens(root: &Path) -> Result<(), SpaceBackendError> {
     match tokio::fs::symlink_metadata(&state).await {
         Ok(metadata) if metadata.file_type().is_dir() => {}
         Ok(_) => {
-            return Err(crate::store::StoreError::Corrupt(
-                "the restored Space Worker state is not a real directory".to_owned(),
-            )
-            .into());
+            return Err(crate::space_backend::store(
+                crate::store::StoreError::Corrupt(
+                    "the restored Space Worker state is not a real directory".to_owned(),
+                ),
+            ));
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error.into()),
@@ -667,10 +599,11 @@ async fn remove_worker_tokens(root: &Path) -> Result<(), SpaceBackendError> {
         Err(error) => return Err(error.into()),
     };
     if !metadata.file_type().is_dir() || metadata.file_type().is_symlink() {
-        return Err(crate::store::StoreError::Corrupt(
-            "the restored Space Worker state is not a real directory".to_owned(),
-        )
-        .into());
+        return Err(crate::space_backend::store(
+            crate::store::StoreError::Corrupt(
+                "the restored Space Worker state is not a real directory".to_owned(),
+            ),
+        ));
     }
     let mut entries = tokio::fs::read_dir(&directory).await?;
     while let Some(entry) = entries.next_entry().await? {
@@ -684,8 +617,6 @@ async fn remove_worker_tokens(root: &Path) -> Result<(), SpaceBackendError> {
     }
     Ok(())
 }
-
-pub use neha_space_api::directory::DepartureImpact;
 
 pub(crate) struct DepartureBotRow<'a> {
     pub id: Id,

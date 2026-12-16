@@ -13,7 +13,7 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use neha_space::config::{ExternalProvider, ExternalProviderKind};
+use neha::config::{ExternalProvider, ExternalProviderKind};
 use subtle::ConstantTimeEq as _;
 
 use std::time::Duration;
@@ -44,17 +44,17 @@ const REDACTED: &str = "<redacted>";
 
 /// The browser's query when it starts an external sign-in.
 #[derive(Clone, Default)]
-pub(crate) struct ExternalStart {
+pub struct ExternalStart {
     /// The same-origin path to land on after a successful sign-in.
-    pub(crate) return_to: Option<String>,
+    pub return_to: Option<String>,
     /// An Account invitation token to redeem with a new Account.
-    pub(crate) invite: Option<String>,
+    pub invite: Option<String>,
     /// A Space invitation token to redeem with a new Account.
-    pub(crate) space_invite: Option<String>,
+    pub space_invite: Option<String>,
     /// The Account a link ceremony belongs to; a sign-in leaves it unset.
-    pub(crate) link_account: Option<Id>,
+    pub link_account: Option<Id>,
     /// The Session that Account held when it started the link.
-    pub(crate) link_session: Option<Id>,
+    pub link_session: Option<Id>,
 }
 
 impl std::fmt::Debug for ExternalStart {
@@ -77,13 +77,13 @@ impl std::fmt::Debug for ExternalStart {
 
 /// The browser's query when the provider returns.
 #[derive(Clone, Default)]
-pub(crate) struct ExternalCallback {
+pub struct ExternalCallback {
     /// The one-time value this deployment issued.
-    pub(crate) state: Option<String>,
+    pub state: Option<String>,
     /// The authorization code the provider issued.
-    pub(crate) code: Option<String>,
+    pub code: Option<String>,
     /// The error the provider reported, when it refused.
-    pub(crate) error: Option<String>,
+    pub error: Option<String>,
 }
 
 impl std::fmt::Debug for ExternalCallback {
@@ -99,11 +99,11 @@ impl std::fmt::Debug for ExternalCallback {
 
 /// Where the browser goes next, and the cookies that answer it.
 #[derive(Clone)]
-pub(crate) struct ExternalStep {
+pub struct ExternalStep {
     /// One same-origin path, or one absolute provider or Space URL.
-    pub(crate) location: String,
+    pub location: String,
     /// The `Set-Cookie` values the response carries.
-    pub(crate) cookies: Vec<String>,
+    pub cookies: Vec<String>,
 }
 
 impl std::fmt::Debug for ExternalStep {
@@ -190,7 +190,7 @@ impl ControlPlane {
     /// `invalid_argument` every other Local-only refusal carries rather than
     /// claiming the provider does not exist.
     fn require_external_sign_in_supported(&self) -> Result<(), HostingError> {
-        if self.proxy.deployment() == neha_space::config::DeploymentMode::Local {
+        if self.proxy.deployment() == neha::deployment::DeploymentMode::Local {
             return Err(HostingError::Message(
                 "a Local deployment does not offer external sign-in".to_owned(),
             ));
@@ -199,12 +199,12 @@ impl ControlPlane {
     }
 
     /// Whether the deployment admits a password sign-in.
-    pub(crate) fn password_login(&self) -> bool {
+    pub fn password_login(&self) -> bool {
         self.auth.password_login
     }
 
     /// The providers the sign-in page offers, in display order.
-    pub(crate) fn external_providers(&self) -> &[ExternalProvider] {
+    pub fn external_providers(&self) -> &[ExternalProvider] {
         &self.auth.providers
     }
 
@@ -214,7 +214,7 @@ impl ControlPlane {
     /// provider that cannot be reached answers a refusal the sign-in page can
     /// explain, because the caller is a browser navigation rather than a
     /// script that reads status codes.
-    pub(crate) async fn external_start(
+    pub async fn external_start(
         &self,
         provider_id: &str,
         headers: &axum::http::HeaderMap,
@@ -332,7 +332,7 @@ impl ControlPlane {
     }
 
     /// Finishes one external sign-in the provider just answered.
-    pub(crate) async fn external_callback(
+    pub async fn external_callback(
         &self,
         provider_id: &str,
         headers: &axum::http::HeaderMap,
@@ -683,7 +683,7 @@ impl ControlPlane {
     /// This runs same-origin, where the `SameSite=Strict` Session cookie is
     /// sent, so the Account and Session the ceremony started with are the ones
     /// that finish it.
-    pub(crate) async fn complete_identity_link(
+    pub async fn complete_identity_link(
         &self,
         account: &HostAccount,
         session: &HostSession,
@@ -747,7 +747,7 @@ impl ControlPlane {
             return Err("unverified");
         }
         let email_verified_by_provider = identity.email_verified == Some(true);
-        let client = neha_space::identity::SessionClient::new(BROWSER_CLIENT_KIND, "");
+        let client = neha::seam::SessionClient::new(BROWSER_CLIENT_KIND, "");
         let store = &self.store;
         let kind = client.kind.as_str();
         let name = client.name.as_str();
@@ -1039,7 +1039,7 @@ fn new_account_display_name(identity: &Identity, email: &str) -> String {
     candidate
         .chars()
         .filter(|character| !character.is_control())
-        .take(neha_space::identity::MAX_DISPLAY_NAME_CHARS)
+        .take(neha::identity::MAX_DISPLAY_NAME_CHARS)
         .collect::<String>()
         .trim()
         .to_owned()
@@ -1146,5 +1146,5 @@ fn decode_binding(encoded: &str) -> [u8; 32] {
 
 /// The deployment's wall clock in Unix microseconds.
 fn auth_state_now() -> i64 {
-    neha_space::auth_state::unix_micros_now()
+    neha::auth_state::unix_micros_now()
 }

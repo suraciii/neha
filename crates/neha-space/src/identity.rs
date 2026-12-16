@@ -7,17 +7,13 @@
 use std::collections::HashSet;
 use std::time::Duration;
 
-use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use neha::id::Id;
 use neha::time::Timestamp;
-use rand::{Rng as _, RngExt as _};
 use sha2::{Digest, Sha256};
 use sqlx::Connection as _;
 use sqlx::sqlite::{
     SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions, SqliteSynchronous,
 };
-use thiserror::Error;
 
 use crate::db::{DbRead, DbTx};
 use crate::home::Home;
@@ -34,11 +30,20 @@ pub(crate) mod pairing;
 pub(crate) mod ticket;
 
 pub use crate::seam::{Authenticated, DelegatedCredentialSource, Session, SessionClient};
-pub use account::{Account, MAX_DISPLAY_NAME_CHARS};
-pub use pairing::{
-    MAX_CODE_TRIES, MAX_PENDING_PAIRINGS, MAX_PENDING_PER_SOURCE, PAIRING_POLL_SECS,
-    PAIRING_TTL_SECS, PairingAttempts, PairingClaim, PairingRequest, PairingStart, PairingState,
+pub use account::Account;
+pub use neha::identity::{
+    IdentityError, MAX_DISPLAY_NAME_CHARS, MAX_PAIR_ATTEMPTS, MAX_PENDING_PAIRINGS,
+    MAX_PENDING_PER_SOURCE, PAIRING_POLL_SECS, PAIRING_TTL_SECS, display_code, normalize_code,
+    random_base64, random_code,
 };
+pub use pairing::{
+    MAX_CODE_TRIES, PairingAttempts, PairingClaim, PairingRequest, PairingStart, PairingState,
+};
+
+/// Maps a SQL backend failure into the pure identity error.
+pub(crate) fn database<E: std::fmt::Display>(error: E) -> IdentityError {
+    IdentityError::Database(error.to_string())
+}
 
 /// One claimed local ticket and the User it admits.
 pub type LocalTicketClaim = (Id, [u8; 32]);
@@ -48,12 +53,6 @@ pub const MAX_LOCAL_TICKETS_PER_OWNER: i64 = 8;
 
 /// The bytes of a random pairing device identifier.
 const DEVICE_BYTES: usize = 16;
-
-/// The characters of a pairing code.
-const CODE_CHARS: usize = 8;
-
-/// Base32 without the characters that look alike: `I` and `O`, `0` and `1`.
-const CODE_ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
 enum IdentityPool {
     Sqlite(SqlitePool),
@@ -111,14 +110,17 @@ impl Identity {
             // starting at once). Wait for the other side like the record store
             // does instead of surfacing SQLITE_BUSY as a 500.
             .busy_timeout(Duration::from_secs(5));
-        let mut connection = sqlx::SqliteConnection::connect_with(&options).await?;
+        let mut connection = sqlx::SqliteConnection::connect_with(&options)
+            .await
+            .map_err(crate::identity::database)?;
         schema::migrate(&mut connection).await?;
         drop(connection);
 
         let pool = SqlitePoolOptions::new()
             .max_connections(2)
             .connect_with(options)
-            .await?;
+            .await
+            .map_err(crate::identity::database)?;
 
         Ok(Self {
             pool: IdentityPool::Sqlite(pool),
@@ -127,17 +129,23 @@ impl Identity {
 
     pub(super) async fn begin_read(&self) -> Result<DbRead, IdentityError> {
         match &self.pool {
-            IdentityPool::Sqlite(pool) => Ok(DbRead::acquire_sqlite(pool).await?),
+            IdentityPool::Sqlite(pool) => Ok(DbRead::acquire_sqlite(pool)
+                .await
+                .map_err(crate::identity::database)?),
             #[cfg(feature = "postgres")]
             IdentityPool::Postgres { pool, space_id, .. } => {
-                Ok(DbRead::begin_space_postgres(pool, *space_id).await?)
+                Ok(DbRead::begin_space_postgres(pool, *space_id)
+                    .await
+                    .map_err(crate::identity::database)?)
             }
         }
     }
 
     pub(super) async fn begin_write(&self) -> Result<DbTx, IdentityError> {
         match &self.pool {
-            IdentityPool::Sqlite(pool) => Ok(DbTx::begin_sqlite_immediate(pool).await?),
+            IdentityPool::Sqlite(pool) => Ok(DbTx::begin_sqlite_immediate(pool)
+                .await
+                .map_err(crate::identity::database)?),
             #[cfg(feature = "postgres")]
             IdentityPool::Postgres {
                 pool,
@@ -170,9 +178,9 @@ impl Identity {
             let mut exec = tx.exec();
             let mut q = exec.sql();
             q.push("DELETE FROM computer_tickets").where_space_only();
-            exec.execute(q).await?;
+            exec.execute(q).await.map_err(crate::identity::database)?;
         }
-        tx.commit().await?;
+        tx.commit().await.map_err(crate::identity::database)?;
         Ok(())
     }
 
@@ -202,7 +210,9 @@ impl Identity {
                 .where_space()
                 .push("expires_at <= ")
                 .bind(now);
-            exec.execute(sweep).await?;
+            exec.execute(sweep)
+                .await
+                .map_err(crate::identity::database)?;
 
             let mut count_q = exec.sql();
             count_q
@@ -210,7 +220,10 @@ impl Identity {
                 .where_space()
                 .push("owner = ")
                 .bind(&owner_bytes);
-            let held = exec.fetch_i64(count_q).await?;
+            let held = exec
+                .fetch_i64(count_q)
+                .await
+                .map_err(crate::identity::database)?;
             if held >= MAX_LOCAL_TICKETS_PER_OWNER {
                 let excess = held - (MAX_LOCAL_TICKETS_PER_OWNER - 1);
                 let mut evict = exec.sql();
@@ -227,7 +240,9 @@ impl Identity {
                     evict.push(" ORDER BY created_at ASC, rowid ASC LIMIT ");
                 }
                 evict.bind(excess).push(")");
-                exec.execute(evict).await?;
+                exec.execute(evict)
+                    .await
+                    .map_err(crate::identity::database)?;
             }
 
             let mut insert = exec.sql();
@@ -238,9 +253,11 @@ impl Identity {
                 .col("created_at", now)
                 .col("expires_at", expires_at)
                 .finish();
-            exec.execute(insert).await?;
+            exec.execute(insert)
+                .await
+                .map_err(crate::identity::database)?;
         }
-        tx.commit().await?;
+        tx.commit().await.map_err(crate::identity::database)?;
         Ok(ticket_hash)
     }
 
@@ -264,7 +281,9 @@ impl Identity {
                 .where_space()
                 .push("expires_at <= ")
                 .bind(now);
-            exec.execute(sweep).await?;
+            exec.execute(sweep)
+                .await
+                .map_err(crate::identity::database)?;
 
             let mut select = exec.sql();
             select
@@ -272,8 +291,12 @@ impl Identity {
                 .where_space()
                 .push("ticket_hash = ")
                 .bind(&ticket_hash);
-            let Some(owner) = exec.fetch_opt_bytes(select).await? else {
-                tx.commit().await?;
+            let Some(owner) = exec
+                .fetch_opt_bytes(select)
+                .await
+                .map_err(crate::identity::database)?
+            else {
+                tx.commit().await.map_err(crate::identity::database)?;
                 return Ok(None);
             };
             let owner = String::from_utf8(owner).map_err(|_| IdentityError::Corrupt)?;
@@ -284,14 +307,19 @@ impl Identity {
                 .where_space()
                 .push("ticket_hash = ")
                 .bind(&ticket_hash);
-            if exec.execute(delete).await? != 1 {
-                tx.commit().await?;
+            if exec
+                .execute(delete)
+                .await
+                .map_err(crate::identity::database)?
+                != 1
+            {
+                tx.commit().await.map_err(crate::identity::database)?;
                 return Ok(None);
             }
             let owner = owner.parse::<Id>().map_err(|_| IdentityError::Corrupt)?;
             Some((owner, ticket_hash))
         };
-        tx.commit().await?;
+        tx.commit().await.map_err(crate::identity::database)?;
         Ok(claim)
     }
 
@@ -314,10 +342,13 @@ impl Identity {
             select
                 .push("SELECT DISTINCT computer_id FROM computer_tokens")
                 .where_space_only();
-            let rows = exec.fetch_all(select).await?;
+            let rows = exec
+                .fetch_all(select)
+                .await
+                .map_err(crate::identity::database)?;
             let mut removed = 0;
             for row in rows {
-                let computer = row.col_str(0)?;
+                let computer = row.col_str(0).map_err(crate::identity::database)?;
                 if !recorded.contains(&computer) {
                     let mut delete = exec.sql();
                     delete
@@ -325,12 +356,15 @@ impl Identity {
                         .where_space()
                         .push("computer_id = ")
                         .bind(computer.as_str());
-                    removed += exec.execute(delete).await? as usize;
+                    removed +=
+                        exec.execute(delete)
+                            .await
+                            .map_err(crate::identity::database)? as usize;
                 }
             }
             removed
         };
-        tx.commit().await?;
+        tx.commit().await.map_err(crate::identity::database)?;
         Ok(removed)
     }
 
@@ -354,9 +388,9 @@ impl Identity {
                 .col("created_at", now())
                 .col("finalized", 1_i64)
                 .finish();
-            exec.execute(q).await?;
+            exec.execute(q).await.map_err(crate::identity::database)?;
         }
-        tx.commit().await?;
+        tx.commit().await.map_err(crate::identity::database)?;
         Ok(())
     }
 
@@ -400,9 +434,9 @@ impl Identity {
                 .col("finalized", 1_i64)
                 .finish()
                 .on_conflict_do_nothing();
-            exec.execute(q).await?;
+            exec.execute(q).await.map_err(crate::identity::database)?;
         }
-        tx.commit().await?;
+        tx.commit().await.map_err(crate::identity::database)?;
         Ok(())
     }
 
@@ -417,9 +451,9 @@ impl Identity {
                 .where_space()
                 .push("token_hash = ")
                 .bind(&token_hash);
-            exec.execute(q).await?;
+            exec.execute(q).await.map_err(crate::identity::database)?;
         }
-        tx.commit().await?;
+        tx.commit().await.map_err(crate::identity::database)?;
         Ok(())
     }
 
@@ -453,10 +487,13 @@ impl Identity {
                 .where_space()
                 .push("computer_id = ")
                 .bind(computer_str.as_str());
-            let hash_rows = exec.fetch_all(hashes_q).await?;
+            let hash_rows = exec
+                .fetch_all(hashes_q)
+                .await
+                .map_err(crate::identity::database)?;
             let mut hashes = Vec::with_capacity(hash_rows.len());
             for row in hash_rows {
-                hashes.push(row.col_bytes(0)?);
+                hashes.push(row.col_bytes(0).map_err(crate::identity::database)?);
             }
 
             let mut del_tokens = exec.sql();
@@ -465,7 +502,11 @@ impl Identity {
                 .where_space()
                 .push("computer_id = ")
                 .bind(computer_str.as_str());
-            let removed_token = exec.execute(del_tokens).await? > 0;
+            let removed_token = exec
+                .execute(del_tokens)
+                .await
+                .map_err(crate::identity::database)?
+                > 0;
 
             let mut del_codes = exec.sql();
             del_codes
@@ -473,7 +514,9 @@ impl Identity {
                 .where_space()
                 .push("computer = ")
                 .bind(computer_str.as_str());
-            exec.execute(del_codes).await?;
+            exec.execute(del_codes)
+                .await
+                .map_err(crate::identity::database)?;
 
             // A pairing started by the same machine but not approved yet
             // holds the same token hash; approving it after the revoke would
@@ -485,7 +528,9 @@ impl Identity {
                     .where_space()
                     .push("token_hash = ")
                     .bind(&hash);
-                exec.execute(del_hash).await?;
+                exec.execute(del_hash)
+                    .await
+                    .map_err(crate::identity::database)?;
             }
 
             if let Some(credential) = replacement {
@@ -498,11 +543,13 @@ impl Identity {
                     .col("created_at", now())
                     .col("finalized", 1_i64)
                     .finish();
-                exec.execute(insert).await?;
+                exec.execute(insert)
+                    .await
+                    .map_err(crate::identity::database)?;
             }
             removed_token
         };
-        tx.commit().await?;
+        tx.commit().await.map_err(crate::identity::database)?;
         Ok(removed_token)
     }
 
@@ -518,7 +565,8 @@ impl Identity {
             .bind(&token_hash)
             .push(" AND finalized = 1");
         exec.fetch_opt_str(q)
-            .await?
+            .await
+            .map_err(crate::identity::database)?
             .map(|computer| computer.parse().map_err(|_| IdentityError::Corrupt))
             .transpose()
     }
@@ -528,7 +576,7 @@ impl Identity {
 fn identity_lease_error(error: StoreError) -> IdentityError {
     match error {
         StoreError::AlreadyOwned => IdentityError::Fenced,
-        StoreError::Database(message) => IdentityError::Database(sqlx::Error::Protocol(message)),
+        StoreError::Database(message) => IdentityError::Database(message),
         _ => IdentityError::Corrupt,
     }
 }
@@ -541,76 +589,6 @@ pub(crate) fn now() -> i64 {
     Timestamp::now().as_microseconds()
 }
 
-#[doc(hidden)]
-pub fn normalize_code(code: &str) -> String {
-    code.chars()
-        .filter(|character| *character != '-' && !character.is_ascii_whitespace())
-        .collect::<String>()
-        .to_ascii_uppercase()
-}
-
-/// Returns a code the way a User types it, with its hyphen after four
-/// characters. A value of another length is returned normalized and ungrouped.
-#[doc(hidden)]
-pub fn display_code(code: &str) -> String {
-    let normalized = normalize_code(code);
-    if normalized.len() == CODE_CHARS && normalized.is_ascii() {
-        format!("{}-{}", &normalized[..4], &normalized[4..])
-    } else {
-        normalized
-    }
-}
-
-#[doc(hidden)]
-pub fn random_code() -> String {
-    let mut rng = rand::rng();
-    (0..CODE_CHARS)
-        .map(|_| CODE_ALPHABET[rng.random_range(0..CODE_ALPHABET.len())] as char)
-        .collect()
-}
-
-#[doc(hidden)]
-pub fn random_base64(bytes: usize) -> String {
-    let mut value = vec![0_u8; bytes];
-    rand::rng().fill_bytes(&mut value);
-    URL_SAFE_NO_PAD.encode(value)
-}
-
-/// Membership or pairing storage failed.
-#[derive(Debug, Error)]
-pub enum IdentityError {
-    /// Another Pod acquired a newer fencing token.
-    #[error("this process no longer owns this Space")]
-    Fenced,
-    /// The database failed.
-    #[error("database error: {0}")]
-    Database(#[from] sqlx::Error),
-    /// The schema could not be created.
-    #[error("schema error: {0}")]
-    Schema(#[from] schema::SchemaError),
-    /// The name is empty or too long.
-    #[error("display name is empty or too long")]
-    InvalidName,
-    /// Another Account already uses the name.
-    #[error("display name is taken")]
-    NameTaken,
-    /// The Space already has its first Account.
-    #[error("the Space already has its Space Owner")]
-    AlreadyInitialized,
-    /// A stored value does not decode.
-    #[error("identity record is corrupt")]
-    Corrupt,
-    /// A pairing claim cannot be finished.
-    #[error("the pairing claim cannot be finished")]
-    ClaimNotFinishable,
-    /// The machine's token already belongs to another claim or Computer.
-    #[error("the machine token is already in use")]
-    TokenTaken,
-    /// Too many pairings are waiting for a User.
-    #[error("too many pairings are waiting for a User")]
-    TooManyPending,
-}
-
 /// What the integration tests need from inside this module.
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
@@ -620,7 +598,7 @@ pub mod test_support {
     use crate::identity::{Identity, IdentityError, IdentityPool, PairingStart};
 
     /// The characters a pairing code is drawn from.
-    pub const CODE_ALPHABET: &[u8] = super::CODE_ALPHABET;
+    pub const CODE_ALPHABET: &[u8] = neha::identity::CODE_ALPHABET;
 
     /// The statements that create a version-one record.
     pub const VERSION_ONE_STATEMENTS: [&str; 6] = crate::schema::VERSION_ONE_STATEMENTS;

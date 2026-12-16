@@ -23,8 +23,8 @@ use webauthn_rs::prelude::{
     WebauthnBuilder,
 };
 
-use neha_space::auth_state::{self, AuthStateBackend, unix_micros_now};
-use neha_space::identity::SessionClient;
+use neha::auth_state::{self, AuthStateBackend, unix_micros_now};
+use neha::seam::SessionClient;
 
 /// The origin a browser performs a ceremony on: the Space's public HTTPS
 /// origin, scheme, host, and port.
@@ -92,7 +92,7 @@ pub fn ceremony_origin(origin: &Url) -> bool {
 /// synced passkey), and is accepted. Any other credential must move past the
 /// counter the record already holds; an equal or lower one is a replay or a
 /// clone.
-pub(crate) fn counter_moved(stored: u64, seen: u64) -> bool {
+pub fn counter_moved(stored: u64, seen: u64) -> bool {
     stored == 0 && seen == 0 || seen > stored
 }
 
@@ -106,12 +106,10 @@ pub const MAX_PASSKEY_NAME_CHARS: usize = 64;
 
 /// A passkey name cannot be shown unambiguously.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct InvalidPasskeyName;
+pub struct InvalidPasskeyName;
 
 /// Trims an optional passkey name and rejects text a credential list cannot show.
-pub(crate) fn normalize_passkey_name(
-    name: Option<&str>,
-) -> Result<Option<String>, InvalidPasskeyName> {
+pub fn normalize_passkey_name(name: Option<&str>) -> Result<Option<String>, InvalidPasskeyName> {
     let Some(name) = name else {
         return Ok(None);
     };
@@ -138,7 +136,7 @@ pub(crate) fn normalize_passkey_name(
 
 /// Applies one verified assertion to the stored credential, answering the
 /// state to keep, or `None` when the record already holds it.
-pub(crate) fn settle_passkey(
+pub fn settle_passkey(
     stored: &str,
     result: &webauthn_rs::prelude::AuthenticationResult,
 ) -> Result<Option<String>, HostError> {
@@ -217,7 +215,7 @@ impl Passkeys {
     }
 
     /// Builds ceremonies over one authentication state backend.
-    pub(crate) fn with_backend(
+    pub fn with_backend(
         origin: &Url,
         state: Arc<dyn AuthStateBackend>,
         scope: impl Into<String>,
@@ -451,7 +449,7 @@ impl Passkeys {
 mod tests {
     use super::{MAX_CEREMONIES_PER_ACCOUNT, Principal, ceremony_origin};
     use neha::id::Id;
-    use neha_space::identity::SessionClient;
+    use neha::seam::SessionClient;
     use webauthn_rs::prelude::Url;
 
     fn origin(value: &str) -> Url {

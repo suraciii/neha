@@ -3,5 +3,6 @@
 
 pub mod authenticator;
 pub mod passkey;
-pub(crate) mod password;
+#[doc(hidden)]
+pub mod password;
 pub mod state;

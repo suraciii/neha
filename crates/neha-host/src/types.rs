@@ -4,10 +4,9 @@
 use std::path::{Path, PathBuf};
 use tokio::time::Duration;
 
-use neha_space::config::Storage;
-use neha_space::identity::MAX_DISPLAY_NAME_CHARS;
-use neha_space::server::ServerError;
-use neha_space::space_backend::SpaceBackendError;
+use neha::config::Storage;
+use neha::identity::MAX_DISPLAY_NAME_CHARS;
+use neha::space_backend::SpaceBackendError;
 
 use crate::control_plane::mail;
 use crate::store::{HostAccount, HostError};
@@ -79,22 +78,22 @@ pub fn reject_legacy_home(root: &Path) -> Result<(), HostingError> {
 }
 
 /// How long one handoff code lives.
-pub(crate) const HANDOFF_TTL: Duration = Duration::from_secs(120);
+pub const HANDOFF_TTL: Duration = Duration::from_secs(120);
 /// How long the first Operator's initialization token lives.
-pub(crate) const OPERATOR_TOKEN_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+pub const OPERATOR_TOKEN_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 /// How long one Account invitation lives.
 pub(crate) const INVITATION_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// How long one Space invitation lives.
 pub(crate) const SPACE_INVITATION_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// How often a long-running deployment checks for expired deleted Spaces.
-pub(crate) const SPACE_PURGE_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+pub const SPACE_PURGE_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 /// Minimum interval between Cluster directory drift sweeps on the wakeup loop.
 #[cfg(feature = "postgres")]
-pub(crate) const DIRECTORY_DRIFT_CLUSTER_INTERVAL: Duration = Duration::from_secs(60);
+pub const DIRECTORY_DRIFT_CLUSTER_INTERVAL: Duration = Duration::from_secs(60);
 /// Maximum active Spaces scanned per directory drift recovery round.
-pub(crate) const DIRECTORY_DRIFT_SCAN_LIMIT: usize = 128;
+pub const DIRECTORY_DRIFT_SCAN_LIMIT: usize = 128;
 /// Maximum drifted Spaces reconciled per directory drift recovery round.
-pub(crate) const DIRECTORY_DRIFT_SYNC_LIMIT: usize = 16;
+pub const DIRECTORY_DRIFT_SYNC_LIMIT: usize = 16;
 /// How long one email verification or password-reset code lives.
 pub(crate) const EMAIL_CODE_TTL: Duration = Duration::from_secs(5 * 60);
 /// The shared `email_codes` purpose for passwordless sign-in and open sign-up codes.
@@ -105,7 +104,7 @@ pub(crate) const EMAIL_UNCONFIGURED: &str = "email delivery is not configured";
 pub(crate) const EMAIL_INVITATIONS_UNAVAILABLE: &str =
     "email invitation registration is unavailable for this deployment";
 /// The file the first Operator's token waits in.
-pub(crate) const OPERATOR_TOKEN_FILE: &str = "operator-token";
+pub const OPERATOR_TOKEN_FILE: &str = "operator-token";
 
 /// The request planes one Hosting listener serves.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -218,7 +217,7 @@ impl ComputePoolConfig {
 /// gateway origin but not a path prefix. A trailing `/` is the origin's usual
 /// spelling and is accepted; any other path, query, fragment, or credential is
 /// a configuration error rather than something silently stripped.
-pub(crate) fn gateway_origin(value: &str) -> Result<String, String> {
+pub fn gateway_origin(value: &str) -> Result<String, String> {
     let url =
         reqwest::Url::parse(value.trim()).map_err(|error| format!("the Gateway URL: {error}"))?;
     if !matches!(url.scheme(), "http" | "https") {
@@ -366,7 +365,7 @@ impl Mailer {
 
     /// The secret no log line or Operator answer may carry: the HTTP gateway
     /// Bearer token, or the SMTP relay password.
-    pub(crate) fn secret(&self) -> Option<&str> {
+    pub fn secret(&self) -> Option<&str> {
         match &self.transport {
             MailTransport::Http { token, .. } => token.as_deref(),
             MailTransport::Smtp(relay) => relay.password.as_deref(),
@@ -580,7 +579,7 @@ pub struct OpenRegistration {
 
 /// The outcome of requesting an Account email change.
 #[derive(Clone, Debug)]
-pub(crate) enum EmailChangeOutcome {
+pub enum EmailChangeOutcome {
     /// The Deployment sent a six-digit code to the new address and changed
     /// nothing yet.
     CodeSent,
@@ -596,10 +595,10 @@ pub enum HostingError {
     Host(#[from] HostError),
     /// A Space could not open.
     #[error("{0}")]
-    Server(#[from] ServerError),
+    Server(String),
     /// Identity helpers failed.
     #[error("{0}")]
-    Identity(#[from] neha_space::identity::IdentityError),
+    Identity(#[from] neha::identity::IdentityError),
     /// Password hashing failed.
     #[error("{0}")]
     PasswordHash(#[from] crate::auth::password::PasswordHashError),
@@ -608,10 +607,10 @@ pub enum HostingError {
     Io(#[from] std::io::Error),
     /// The Space home could not be opened.
     #[error("{0}")]
-    Home(#[from] neha_space::home::HomeError),
+    Home(String),
     /// The Space record could not be read.
     #[error("{0}")]
-    Store(#[from] neha_space::store::StoreError),
+    Store(String),
     /// A background task could not start.
     #[error("{0}")]
     Task(String),
@@ -737,18 +736,6 @@ pub(crate) fn dummy_hash() -> &'static str {
     })
 }
 
-impl From<neha_space::error::ApiError> for HostingError {
-    fn from(error: neha_space::error::ApiError) -> Self {
-        Self::Message(error.to_string())
-    }
-}
-
-impl From<neha_space::store::SqlError> for HostingError {
-    fn from(error: neha_space::store::SqlError) -> Self {
-        Self::Store(error.into())
-    }
-}
-
 impl From<SpaceBackendError> for HostingError {
     fn from(error: SpaceBackendError) -> Self {
         match error {
@@ -756,15 +743,13 @@ impl From<SpaceBackendError> for HostingError {
             SpaceBackendError::Home(error) => Self::Home(error),
             SpaceBackendError::Store(error) => Self::Store(error),
             SpaceBackendError::Identity(error) => Self::Identity(error),
-            SpaceBackendError::Database(error) => {
-                Self::Store(neha_space::store::StoreError::Database(error.to_string()))
-            }
+            SpaceBackendError::Database(error) => Self::Store(format!("database error: {error}")),
             SpaceBackendError::Io(error) => Self::Io(error),
         }
     }
 }
 
-pub(crate) fn cookie_token<'a>(headers: &'a axum::http::HeaderMap, name: &str) -> Option<&'a str> {
+pub fn cookie_token<'a>(headers: &'a axum::http::HeaderMap, name: &str) -> Option<&'a str> {
     let cookies = headers.get(axum::http::header::COOKIE)?.to_str().ok()?;
     cookies.split(';').find_map(|cookie| {
         let (cookie_name, value) = cookie.trim().split_once('=')?;
@@ -794,7 +779,7 @@ pub(crate) fn derive_display_name(explicit: Option<&str>, email: &str) -> String
 }
 
 /// Appends a short numeric suffix while keeping the display name within `MAX_DISPLAY_NAME_CHARS`.
-pub(crate) fn disambiguate_name(base: &str, suffix: usize) -> String {
+pub fn disambiguate_name(base: &str, suffix: usize) -> String {
     let tag = format!(" {suffix}");
     let max_base = MAX_DISPLAY_NAME_CHARS.saturating_sub(tag.chars().count());
     let prefix: String = base.trim().chars().take(max_base).collect();
@@ -802,7 +787,7 @@ pub(crate) fn disambiguate_name(base: &str, suffix: usize) -> String {
 }
 
 /// Derives a default personal Space name for a newly self-registered Account.
-pub(crate) fn personal_space_name(display_name: &str) -> String {
+pub fn personal_space_name(display_name: &str) -> String {
     let trimmed = display_name.trim();
     if trimmed.is_empty() {
         return "Personal".to_owned();
@@ -961,5 +946,17 @@ mod gateway_url_tests {
                 "{value:?} is not an internal Gateway origin"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::HostingError;
+    use neha::space_backend::SpaceBackendError;
+
+    #[test]
+    fn space_backend_database_errors_keep_their_display_prefix() {
+        let error = HostingError::from(SpaceBackendError::Database("boom".to_owned()));
+        assert_eq!(error.to_string(), "database error: boom");
     }
 }

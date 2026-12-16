@@ -268,6 +268,7 @@ test-s3:
     cargo test --locked -p neha-blob --all-features
     cargo test --locked -p neha-space --all-features
     cargo test --locked -p neha-host --all-features
+    cargo test --locked -p neha-deployment --all-features
 
 # Run the tests that need a real PostgreSQL, against a throwaway container.
 #
@@ -303,7 +304,9 @@ test-pg:
     cargo test --locked -p neha-sql --all-features --lib -- --test-threads=8
     cargo test --locked -p neha-record-sql --all-features --lib -- --test-threads=8
     cargo test --locked -p neha-host --all-features --lib -- --test-threads=8
-    cargo test --locked -p neha-host --all-features --test it -- --test-threads=8 postgres
+    cargo test --locked -p neha-deployment --all-features --lib -- --test-threads=8
+    cargo test --locked -p neha-deployment --all-features --test it -- --test-threads=8 postgres
+    cargo test --locked -p neha-deployment --all-features --test host_contract -- --test-threads=8
     cargo test --locked -p neha-app --all-features --test it -- --test-threads=8 migrate_db
     cargo test --locked -p neha-app --all-features --test it -- --test-threads=8 gateway
     cargo test --locked -p neha-app --all-features --test it -- --test-threads=8 \

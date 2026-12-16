@@ -1,7 +1,7 @@
 //! Unified Host row decoding and billing/security validation helpers.
 //!
 //! SQLite and PostgreSQL execute the same Host queries and return the same
-//! column names through [`neha_space::db::DbRow`]; every Host row type is
+//! column names through [`neha_sql::db::DbRow`]; every Host row type is
 //! decoded once here with zero dialect duplication.
 
 use base64::Engine as _;
@@ -9,7 +9,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use neha::id::Id;
 use neha::seq::Seq;
 use neha::usage::Usage;
-use neha_space::db::DbRow;
+use neha_sql::db::DbRow;
 
 use crate::store::{
     HostAccount, HostAuthenticator, HostComputeUsageRow, HostDeploymentConfig,
@@ -98,7 +98,7 @@ pub(crate) fn space_invitation_from_row(row: &DbRow) -> Result<HostSpaceInvitati
 }
 
 /// One received direct invitation with its Space and inviter facts.
-pub(crate) struct ReceivedSpaceInvitationRow {
+pub struct ReceivedSpaceInvitationRow {
     /// The invitation itself.
     pub invitation: HostSpaceInvitation,
     /// The Space's readable name.

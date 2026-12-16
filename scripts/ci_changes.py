@@ -105,6 +105,7 @@ PLATFORM_RUNTIME_CRATE_PREFIXES = (
 # Ordinary Rust edits still run Tests (including PostgreSQL) on pull requests
 # and Cluster chaos on every main push and merge-queue group.
 CHAOS_CRATE_PREFIXES = (
+    "crates/neha-deployment/",
     "crates/neha-gateway/",
     "crates/neha-host/",
     "crates/neha-app/tests/chaos/",
@@ -119,6 +120,7 @@ CHAOS_CRATE_FILES = {
     "crates/neha-app/src/cli/migrate_schema.rs",
     "crates/neha-app/src/host.rs",
     "crates/neha-space/src/deployment.rs",
+    "crates/neha/src/schema.rs",
     "crates/neha-space/src/migration.rs",
     "crates/neha-space/src/ownership.rs",
     "crates/neha-space/src/server/startup.rs",

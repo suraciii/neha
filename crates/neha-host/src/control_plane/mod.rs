@@ -6,65 +6,66 @@
 //! Deployment is the narrow [`seam::SpaceControl`] it installs once the
 //! deployment runtime exists; every adapter points Runtime → Control Plane.
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use neha::config::{AddressMode, AuthConfig, DeploymentPolicy, Storage};
 use neha::id::Id;
+use neha::identity::MAX_DISPLAY_NAME_CHARS;
+use neha::seam::SessionClient;
 use neha::seq::Seq;
+use neha::space_backend::{SpaceBackend, SpaceBackendError};
 use neha::time::Timestamp;
-use neha_space::config::{AddressMode, AuthConfig, DeploymentPolicy, Storage};
-use neha_space::identity::{MAX_DISPLAY_NAME_CHARS, SessionClient};
-use neha_space::proxy::ProxyConfig;
-use neha_space::space_backend::{SpaceBackend, SpaceBackendError};
+use neha_net::proxy::ProxyConfig;
 
 pub mod address;
-pub(crate) mod connect;
-pub(crate) mod credits;
-pub(crate) mod directory;
-pub(crate) mod external;
-pub(crate) mod handoff;
-pub(crate) mod identity;
-pub(crate) mod key;
-pub(crate) mod mail;
-pub(crate) mod providers;
-pub(crate) mod recovery;
-pub(crate) mod routes;
-pub(crate) mod seam;
-pub(crate) mod security;
+pub mod connect;
+pub mod credits;
+pub mod directory;
+pub mod external;
+pub mod handoff;
+pub mod identity;
+pub mod key;
+pub mod mail;
+pub mod providers;
+pub mod recovery;
+pub mod routes;
+pub mod seam;
+pub mod security;
 
-pub(crate) use crate::auth::state::{self as auth_state, AuthStateBackend};
-pub(crate) use crate::store::{
+pub use crate::auth::state::{self as auth_state, AuthStateBackend};
+pub use crate::store::{
     self, DeviceApproval, DeviceLoginPreview, DeviceLoginStart, DeviceLoginState,
     DevicePreviewSpace, HostAccount, HostError, HostInvitation, HostSession, HostSpace,
     HostSpaceInvitation, HostSpaceInvitationSummary, HostStore,
     SCHEMA_VERSION as HOST_SCHEMA_VERSION,
 };
-pub(crate) use crate::types::*;
+pub use crate::types::*;
 #[allow(unused_imports)]
-pub(in crate::control_plane) use address::validate;
+pub use address::validate;
 #[allow(unused_imports)]
-pub(in crate::control_plane) use credits::{
+pub use credits::{
     AdminBillingConfigPatch, AdminCreditAdjustmentResponse, AdminCreditsOverview,
     AdminSpaceCreditDetail,
 };
 #[allow(unused_imports)]
-pub(in crate::control_plane) use providers::{
+pub use providers::{
     AdminAddProviderRequest, AdminPreviewProviderRequest, AdminUpdateModelRequest,
 };
 use seam::SpaceControl;
 #[allow(unused_imports)]
-pub(in crate::control_plane) use security::HostLogin;
+pub use security::HostLogin;
 
-pub(crate) use external::{ExternalCallback, ExternalStart, ExternalStep};
+pub use external::{ExternalCallback, ExternalStart, ExternalStep};
 
 #[cfg(test)]
 mod tests;
 
 /// Which deployment origin a Control Plane request addressed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum HostOriginKind {
+pub enum HostOriginKind {
     /// The deployment's canonical root or Local browser origin.
     Local,
     /// The external HTTPS origin a Local Space additionally serves.
@@ -73,7 +74,7 @@ pub(crate) enum HostOriginKind {
 
 /// One Control Plane request's resolved origin and cookie policy.
 #[derive(Clone, Debug)]
-pub(crate) struct HostOrigin {
+pub struct HostOrigin {
     /// Which origin shape the request named.
     pub kind: HostOriginKind,
     /// The canonical origin, with no trailing slash.
@@ -85,23 +86,23 @@ pub(crate) struct HostOrigin {
 }
 
 /// The deployment-wide data and identity state one Control Plane owns.
-pub(crate) struct ControlPlane {
+pub struct ControlPlane {
     /// The deployment root, origin, domain, mailer, and UI location.
-    pub(crate) config: Config,
+    pub config: Config,
     /// The resolved deployment policy.
-    pub(crate) policy: DeploymentPolicy,
+    pub policy: DeploymentPolicy,
     /// Where Space File bytes live.
-    pub(crate) storage: Storage,
+    pub storage: Storage,
     /// The deployment database.
-    pub(crate) store: HostStore,
+    pub store: HostStore,
     /// The schema version this build expects.
-    pub(crate) host_schema_version: i64,
+    pub host_schema_version: i64,
     /// Offline Space reads for the directory and lifecycle decisions.
-    pub(crate) space_backend: Arc<dyn SpaceBackend>,
+    pub space_backend: Arc<dyn SpaceBackend>,
     /// The Deployment key that seals collection tokens and member subjects.
-    pub(crate) key: [u8; 32],
+    pub key: [u8; 32],
     /// Sign-in budget, email-code, and WebAuthn state.
-    pub(crate) auth_state: Arc<dyn AuthStateBackend>,
+    pub auth_state: Arc<dyn AuthStateBackend>,
     /// Whether this process reads the direct-invitation capability a Host Pod
     /// publishes to shared auth state.
     ///
@@ -109,46 +110,46 @@ pub(crate) struct ControlPlane {
     /// identity-provider secrets, reads the shared value. A Host or All
     /// process owns the authoritative configuration and answers from its own
     /// answer, so a stale shared value can never turn its capability on.
-    pub(crate) reads_shared_direct_invitations: bool,
+    pub reads_shared_direct_invitations: bool,
     /// The sign-in methods this deployment offers, from `[auth]`.
-    pub(crate) auth: AuthConfig,
+    pub auth: AuthConfig,
     /// The transport external sign-in uses, present only when `auth` names a
     /// provider, so a deployment without one keeps no outbound client.
-    pub(crate) external: Option<crate::oauth::ExternalSignIn>,
+    pub external: Option<crate::oauth::ExternalSignIn>,
     /// The deployment's Passkey configuration for its canonical origin.
-    pub(crate) passkeys: Option<crate::auth::passkey::Passkeys>,
+    pub passkeys: Option<crate::auth::passkey::Passkeys>,
     /// The Passkey configuration for the external HTTPS origin a Local Space
     /// also serves. Its RP ID is that host, so a credential registered there
     /// would not verify under the loopback RP ID, and vice versa.
-    pub(crate) external_passkeys: Option<crate::auth::passkey::Passkeys>,
+    pub external_passkeys: Option<crate::auth::passkey::Passkeys>,
     /// Authenticator enrollment challenges.
-    pub(crate) authenticators: crate::auth::authenticator::Challenges,
+    pub authenticators: crate::auth::authenticator::Challenges,
     /// The proxy policy every Space inherits.
-    pub(crate) proxy: ProxyConfig,
+    pub proxy: ProxyConfig,
     /// The bounded password-hashing pool.
-    pub(crate) password_work: Arc<tokio::sync::Semaphore>,
+    pub password_work: Arc<tokio::sync::Semaphore>,
     /// Serializes Account freeze and resume decisions.
-    pub(crate) account_changes: tokio::sync::Mutex<()>,
+    pub account_changes: tokio::sync::Mutex<()>,
     /// The HTTP client that delivers email.
-    pub(crate) mail_http: reqwest::Client,
+    pub mail_http: reqwest::Client,
     /// Deployment Model catalog metadata.
-    pub(crate) catalog: neha_model_client::CatalogStore,
+    pub catalog: neha_model_client::CatalogStore,
     /// How open registration is gated.
-    pub(crate) env_registration_mode: crate::RegistrationMode,
+    pub env_registration_mode: crate::RegistrationMode,
     /// The default Space quota per Account.
-    pub(crate) env_default_space_quota: u32,
+    pub env_default_space_quota: u32,
     #[cfg(feature = "postgres")]
     /// The Cluster business database pool for advisory locks and directory reads.
-    pub(crate) cluster_pool: Option<sqlx::PgPool>,
+    pub cluster_pool: Option<sqlx::PgPool>,
     /// The deployment runtime installed behind the seam, once it exists.
-    pub(crate) space_control: std::sync::Mutex<Option<Arc<dyn SpaceControl>>>,
+    pub space_control: std::sync::Mutex<Option<Arc<dyn SpaceControl>>>,
     /// Whether this deployment started shutting down its listener and Spaces.
     ///
     /// Readiness answers `503` from the first stop request on, so a Service
     /// removes this Pod before its Spaces release their leases.
-    pub(crate) draining: std::sync::atomic::AtomicBool,
+    pub draining: std::sync::atomic::AtomicBool,
     /// The listener's graceful-shutdown signal, installed once it starts.
-    pub(crate) shutdown: std::sync::Mutex<Option<tokio::sync::watch::Sender<bool>>>,
+    pub shutdown: std::sync::Mutex<Option<tokio::sync::watch::Sender<bool>>>,
 }
 
 impl ControlPlane {
@@ -156,7 +157,7 @@ impl ControlPlane {
     ///
     /// The start path calls this once before the listener accepts requests, so
     /// the stop can end it without dropping in-flight HTTP connections.
-    pub(crate) fn install_shutdown_signal(&self) -> tokio::sync::watch::Receiver<bool> {
+    pub fn install_shutdown_signal(&self) -> tokio::sync::watch::Receiver<bool> {
         let (sender, receiver) = tokio::sync::watch::channel(false);
         *self
             .shutdown
@@ -170,13 +171,13 @@ impl ControlPlane {
     /// Idempotent, and deliberately separate from the listener stop: readiness
     /// must answer `503` for the whole drain, while the listener keeps serving
     /// the Spaces this Pod still holds until they are released.
-    pub(crate) fn begin_shutdown(&self) {
+    pub fn begin_shutdown(&self) {
         self.draining
             .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// Returns whether this deployment stopped taking new work.
-    pub(crate) fn is_shutting_down(&self) -> bool {
+    pub fn is_shutting_down(&self) -> bool {
         self.draining.load(std::sync::atomic::Ordering::SeqCst)
     }
 
@@ -184,7 +185,7 @@ impl ControlPlane {
     ///
     /// Called once every Space is released, so the last in-flight HTTP request
     /// finishes instead of being reset by an abort.
-    pub(crate) fn stop_listener(&self) {
+    pub fn stop_listener(&self) {
         let sender = self
             .shutdown
             .lock()
@@ -195,7 +196,7 @@ impl ControlPlane {
     }
 
     /// Installs the running Deployment behind the Control Plane seam.
-    pub(crate) fn install_space_control(&self, control: Arc<dyn SpaceControl>) {
+    pub fn install_space_control(&self, control: Arc<dyn SpaceControl>) {
         *self
             .space_control
             .lock()
@@ -206,7 +207,7 @@ impl ControlPlane {
     ///
     /// Every caller runs inside a started Deployment except a few state-only
     /// backend tests, which never reach these paths.
-    pub(crate) fn space_control(&self) -> Result<Arc<dyn SpaceControl>, HostingError> {
+    pub fn space_control(&self) -> Result<Arc<dyn SpaceControl>, HostingError> {
         self.space_control
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -221,16 +222,16 @@ impl ControlPlane {
     /// Returns the Account that must be the only Operator after reconciling a
     /// single-Space Owner. Multi-Space Deployments keep Operator authority
     /// independent of any one Space Owner.
-    pub(crate) fn directory_operator_owner(&self, owner: Id) -> Option<Id> {
+    pub fn directory_operator_owner(&self, owner: Id) -> Option<Id> {
         matches!(
             self.policy.address_mode,
-            neha_space::config::AddressMode::SingleOrigin { .. }
+            neha::config::AddressMode::SingleOrigin { .. }
         )
         .then_some(owner)
     }
 
     /// Returns the deployment's data root.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     #[must_use]
     pub fn root(&self) -> &Path {
         &self.config.root
@@ -304,7 +305,7 @@ impl ControlPlane {
             .get(axum::http::header::HOST)
             .and_then(|value| value.to_str().ok())?;
         if let Some(external) = self.external_origin()
-            && neha_space::authority::same_authority(external, host, "https")
+            && neha_net::authority::same_authority(external, host, "https")
         {
             return Some(HostOrigin {
                 kind: HostOriginKind::External,
@@ -319,8 +320,8 @@ impl ControlPlane {
         } else {
             "http"
         };
-        let ours = neha_space::authority::same_authority(origin, host, scheme)
-            || neha_space::authority::same_host_name(origin, host);
+        let ours = neha_net::authority::same_authority(origin, host, scheme)
+            || neha_net::authority::same_host_name(origin, host);
         ours.then(|| HostOrigin {
             kind: HostOriginKind::Local,
             origin: origin.to_owned(),
@@ -346,7 +347,7 @@ impl ControlPlane {
     /// and reads the Host Pod's answer from shared auth state.
     #[must_use]
     pub fn local_direct_space_invitations_enabled(&self) -> bool {
-        if self.proxy.deployment() == neha_space::config::DeploymentMode::Local {
+        if self.proxy.deployment() == neha::deployment::DeploymentMode::Local {
             return false;
         }
         if !self.policy.security.require_email {
@@ -368,7 +369,7 @@ impl ControlPlane {
     /// or anything other than `1`.
     #[must_use]
     pub async fn direct_space_invitations_enabled(&self) -> bool {
-        if self.proxy.deployment() == neha_space::config::DeploymentMode::Local
+        if self.proxy.deployment() == neha::deployment::DeploymentMode::Local
             || !self.policy.security.require_email
         {
             return false;
@@ -463,18 +464,18 @@ impl ControlPlane {
     }
 
     /// Returns the pairwise subject one Account has in one Space.
-    pub(crate) fn subject(&self, space: Id, account: Id) -> String {
+    pub fn subject(&self, space: Id, account: Id) -> String {
         store::pairwise_subject(&self.key, space, account)
     }
 
     /// Returns whether this deployment serves one default Space on its root origin.
-    pub(crate) fn single_origin(&self) -> bool {
+    pub fn single_origin(&self) -> bool {
         matches!(self.policy.address_mode, AddressMode::SingleOrigin { .. })
     }
 
     /// Refuses lifecycle mutations that would violate the one-default-Space
     /// layout. Bootstrap uses the internal creator instead.
-    pub(crate) fn reject_single_origin_mutation(&self) -> Result<(), HostingError> {
+    pub fn reject_single_origin_mutation(&self) -> Result<(), HostingError> {
         if self.single_origin() {
             return Err(HostingError::Message(
                 "a single-Space deployment hosts its default Space only".to_owned(),
@@ -486,9 +487,7 @@ impl ControlPlane {
 
 /// Reads the Host-published direct-invitation capability from shared auth
 /// state, failing closed on a missing, unreadable, or unrecognized value.
-pub(crate) async fn read_shared_direct_space_invitations(
-    auth_state: &dyn AuthStateBackend,
-) -> bool {
+pub async fn read_shared_direct_space_invitations(auth_state: &dyn AuthStateBackend) -> bool {
     matches!(
         auth_state
             .get("deployment_capability", "direct_space_invitations")
@@ -498,7 +497,7 @@ pub(crate) async fn read_shared_direct_space_invitations(
 }
 
 /// A transaction-scoped cross-Pod lifecycle lock.
-pub(crate) enum ChangeLock {
+pub enum ChangeLock {
     /// The local backend has no second process to serialize with.
     Local,
     /// PostgreSQL holds the lock until this transaction drops.
@@ -510,15 +509,12 @@ pub(crate) enum ChangeLock {
 
 impl ControlPlane {
     /// Serializes Account freeze and resume across Host replicas.
-    pub(crate) async fn account_change_lock(
-        &self,
-        account: Id,
-    ) -> Result<ChangeLock, HostingError> {
+    pub async fn account_change_lock(&self, account: Id) -> Result<ChangeLock, HostingError> {
         self.change_lock(734_220_102, &account.to_string()).await
     }
 
     /// Serializes one Space's lifecycle transitions across Host replicas.
-    pub(crate) async fn space_change_lock(&self, space: Id) -> Result<ChangeLock, HostingError> {
+    pub async fn space_change_lock(&self, space: Id) -> Result<ChangeLock, HostingError> {
         self.change_lock(734_220_103, &space.to_string()).await
     }
 
@@ -544,7 +540,7 @@ impl ControlPlane {
         Ok(ChangeLock::Local)
     }
 
-    pub(crate) async fn account_space_ids(&self, account: Id) -> Result<Vec<Id>, HostingError> {
+    pub async fn account_space_ids(&self, account: Id) -> Result<Vec<Id>, HostingError> {
         Ok(self
             .store
             .spaces_for_account(account)

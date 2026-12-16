@@ -5,7 +5,7 @@ use neha::id::Id;
 use super::{DeviceLoginState, HostError, HostStore};
 
 /// Exercises passkey storage, live Session counts, and revocation atomically.
-pub(crate) async fn passkey_contract(store: &HostStore) {
+pub async fn passkey_contract(store: &HostStore) {
     let account = store
         .create_local_account("alice", "Alice", "hash", false, 2)
         .await
@@ -99,7 +99,7 @@ pub(crate) async fn passkey_contract(store: &HostStore) {
 }
 
 /// Exercises sealed Authenticator storage and monotonic step consumption.
-pub(crate) async fn authenticator_contract(store: &HostStore) {
+pub async fn authenticator_contract(store: &HostStore) {
     let account = store
         .create_local_account("totpuser", "TOTP User", "hash", false, 1)
         .await
@@ -255,7 +255,7 @@ pub(crate) async fn authenticator_contract(store: &HostStore) {
 }
 
 /// Exercises the complete CLI device-code lifecycle and expiry.
-pub(crate) async fn device_login_contract(store: &HostStore) {
+pub async fn device_login_contract(store: &HostStore) {
     let account = store
         .create_local_account("deviceuser", "Device User", "hash", false, 1)
         .await
@@ -376,8 +376,8 @@ pub(crate) async fn device_login_contract(store: &HostStore) {
 
 /// Exercises Hosted Compute pricing config, idempotent slice debits, the
 /// Model/Hosted-Compute split of one credit balance, and usage listing.
-pub(crate) async fn compute_billing_contract(store: &HostStore) {
-    use neha_space::server::{ComputeUsageDebit, DeploymentUsageDebit};
+pub async fn compute_billing_contract(store: &HostStore) {
+    use neha::seam::{ComputeUsageDebit, DeploymentUsageDebit};
 
     let mut config = store.deployment_config().await.expect("the config");
     assert_eq!(config.hosted_compute_rate_micro_usd_per_hour, 0);

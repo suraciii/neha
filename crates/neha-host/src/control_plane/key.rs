@@ -5,11 +5,11 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use super::HostingError;
-use neha_space::config::DeploymentMode;
+use neha::deployment::DeploymentMode;
 
 /// Where Hosting reads its 32-byte `host.key`.
 #[derive(Clone)]
-pub(crate) enum HostKeyStore {
+pub enum HostKeyStore {
     /// The default local file under the hosting root.
     File(PathBuf),
     /// A cluster Secret injected as 64 hexadecimal characters.
@@ -31,7 +31,7 @@ impl std::fmt::Debug for HostKeyStore {
 
 impl HostKeyStore {
     /// Selects the environment store when `NEHA_HOST_KEY` is present.
-    pub(crate) fn from_env(root: &Path, deployment: DeploymentMode) -> Result<Self, HostingError> {
+    pub fn from_env(root: &Path, deployment: DeploymentMode) -> Result<Self, HostingError> {
         Self::from_value(root, deployment, std::env::var_os("NEHA_HOST_KEY"))
     }
 
@@ -50,7 +50,7 @@ impl HostKeyStore {
     }
 
     /// Decodes an environment value without touching the filesystem.
-    pub(crate) fn environment(value: OsString) -> Result<Self, HostingError> {
+    pub fn environment(value: OsString) -> Result<Self, HostingError> {
         let value = value
             .to_str()
             .ok_or_else(|| HostingError::Message("NEHA_HOST_KEY is not UTF-8".to_owned()))?;
@@ -76,7 +76,7 @@ impl HostKeyStore {
     }
 
     /// Loads the file key, creating it when absent, or returns the Secret key.
-    pub(crate) fn load_or_create(&self) -> Result<[u8; 32], HostingError> {
+    pub fn load_or_create(&self) -> Result<[u8; 32], HostingError> {
         match self {
             Self::File(path) => {
                 if let Ok(bytes) = std::fs::read(path) {
@@ -105,7 +105,7 @@ fn hex_digit(byte: u8) -> Option<u8> {
 }
 
 /// Writes one private file atomically with mode 0600 on Unix.
-pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> Result<(), io::Error> {
+pub fn write_private(path: &Path, bytes: &[u8]) -> Result<(), io::Error> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }

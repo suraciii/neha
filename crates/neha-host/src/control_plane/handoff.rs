@@ -14,13 +14,13 @@ use neha::id::Id;
 use serde::{Deserialize, Serialize};
 
 use super::{ControlPlane, HostAccount, HostingError, store};
-use neha_space::auth_state;
+use neha::auth_state;
 
 /// The transient-state kind one Desktop handoff code lives under.
-pub(crate) const HANDOFF_KIND: &str = "hosting-desktop-handoff";
+pub const HANDOFF_KIND: &str = "hosting-desktop-handoff";
 
 /// How long a Desktop handoff code stays redeemable, in seconds.
-pub(crate) const HANDOFF_TTL_SECS: i64 = 600;
+pub const HANDOFF_TTL_SECS: i64 = 600;
 
 /// The Session kind a redeemed Desktop Session carries.
 const DESKTOP_SESSION_KIND: &str = "desktop";
@@ -39,11 +39,11 @@ struct HandoffState {
 }
 
 /// One issued handoff code and its remaining lifetime.
-pub(crate) struct DesktopHandoff {
+pub struct DesktopHandoff {
     /// The plaintext code. It leaves the deployment only in the response.
-    pub(crate) code: String,
+    pub code: String,
     /// The remaining lifetime in seconds.
-    pub(crate) expires_in: u64,
+    pub expires_in: u64,
 }
 
 impl std::fmt::Debug for DesktopHandoff {
@@ -56,12 +56,12 @@ impl std::fmt::Debug for DesktopHandoff {
 }
 
 /// One redeemed handoff: the Desktop Session and the Space URL to open.
-pub(crate) struct DesktopRedeem {
+pub struct DesktopRedeem {
     /// The plaintext Host Session token. It leaves only in the response cookie.
-    pub(crate) session_token: String,
+    pub session_token: String,
     /// The Space's canonical address. The Desktop saves it and opens it with
     /// the root Session the same response delivers.
-    pub(crate) url: String,
+    pub url: String,
 }
 
 impl std::fmt::Debug for DesktopRedeem {
@@ -103,7 +103,7 @@ impl ControlPlane {
     /// Account. An invitation this Account already spent still looks up
     /// (the idempotent retry the acceptance itself promises), so a Desktop
     /// retry never has to reopen the browser.
-    pub(crate) async fn create_desktop_handoff(
+    pub async fn create_desktop_handoff(
         &self,
         account: &HostAccount,
         invitation: &str,
@@ -143,7 +143,7 @@ impl ControlPlane {
     /// redemptions cannot both win and a refusal never spends another code.
     /// The Session belongs to the Account the browser bound at creation, not
     /// to whoever is signed in on the computer that redeems it.
-    pub(crate) async fn redeem_desktop_handoff(
+    pub async fn redeem_desktop_handoff(
         self: &Arc<Self>,
         code: &str,
     ) -> Result<DesktopRedeem, HostingError> {

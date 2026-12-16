@@ -17,10 +17,12 @@ import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-# The schema moved from the Space crate into the Record SQL adapter. Prefer
-# the new path; historical baseline commits still carry the old one, so every
-# git lookup falls back to it.
+# The schema constant moved from the Space crate into the Record SQL adapter
+# and then into the domain crate. Prefer the newest path; historical baseline
+# commits still carry the older one, so every lookup falls back through the
+# list.
 SCHEMA_PATHS = (
+    Path("crates/neha/src/schema.rs"),
     Path("crates/neha-record-sql/src/schema.rs"),
     Path("crates/neha-space/src/schema.rs"),
 )
@@ -56,11 +58,14 @@ def schema_from(text: str, path: Path = SCHEMA_PATH) -> int:
 def current_schema() -> int:
     for path in SCHEMA_PATHS:
         candidate = ROOT / path
-        if candidate.is_file():
-            try:
-                return schema_from(candidate.read_text(encoding="utf-8"), path)
-            except OSError as error:
-                raise BaselineError(f"cannot read {path}: {error}") from error
+        if not candidate.is_file():
+            continue
+        try:
+            text = candidate.read_text(encoding="utf-8")
+        except OSError as error:
+            raise BaselineError(f"cannot read {path}: {error}") from error
+        if SCHEMA_RE.search(text) is not None:
+            return schema_from(text, path)
     raise BaselineError(
         "cannot read SCHEMA_VERSION from " + " or ".join(str(path) for path in SCHEMA_PATHS)
     )
@@ -69,8 +74,11 @@ def current_schema() -> int:
 def _schema_at_ref(rev: str) -> tuple[int, Path] | None:
     for path in SCHEMA_PATHS:
         show = run_git("show", f"{rev}:{path.as_posix()}")
-        if show.returncode == 0:
-            return schema_from(show.stdout, path), path
+        if show.returncode != 0:
+            continue
+        if SCHEMA_RE.search(show.stdout) is None:
+            continue
+        return schema_from(show.stdout, path), path
     return None
 
 

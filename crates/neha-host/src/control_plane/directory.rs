@@ -13,7 +13,7 @@ use neha_host_api::routes::{
 use super::*;
 
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) type DirectoryPause = (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
+pub type DirectoryPause = (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
 
 #[cfg(any(test, feature = "test-support"))]
 static DIRECTORY_SYNC_FAILURES: std::sync::Mutex<Option<HashSet<Id>>> = std::sync::Mutex::new(None);
@@ -23,14 +23,14 @@ static OFFLINE_DIRECTORY_PAUSES: std::sync::Mutex<Option<HashMap<Id, DirectoryPa
     std::sync::Mutex::new(None);
 
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) fn fail_next_directory_sync_for_test(space_id: Id) {
+pub fn fail_next_directory_sync_for_test(space_id: Id) {
     if let Ok(mut failures) = DIRECTORY_SYNC_FAILURES.lock() {
         failures.get_or_insert_with(HashSet::new).insert(space_id);
     }
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) fn pause_offline_directory_for_test(space_id: Id) -> DirectoryPause {
+pub fn pause_offline_directory_for_test(space_id: Id) -> DirectoryPause {
     let pause = (
         Arc::new(tokio::sync::Notify::new()),
         Arc::new(tokio::sync::Notify::new()),
@@ -44,7 +44,7 @@ pub(crate) fn pause_offline_directory_for_test(space_id: Id) -> DirectoryPause {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) fn take_directory_sync_failure(id: Id) -> bool {
+pub fn take_directory_sync_failure(id: Id) -> bool {
     DIRECTORY_SYNC_FAILURES
         .lock()
         .ok()
@@ -52,7 +52,7 @@ pub(crate) fn take_directory_sync_failure(id: Id) -> bool {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) fn has_directory_sync_failure(id: Id) -> bool {
+pub fn has_directory_sync_failure(id: Id) -> bool {
     DIRECTORY_SYNC_FAILURES
         .lock()
         .ok()
@@ -61,7 +61,7 @@ pub(crate) fn has_directory_sync_failure(id: Id) -> bool {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) fn has_offline_directory_pause(id: Id) -> bool {
+pub fn has_offline_directory_pause(id: Id) -> bool {
     OFFLINE_DIRECTORY_PAUSES
         .lock()
         .ok()
@@ -70,7 +70,7 @@ pub(crate) fn has_offline_directory_pause(id: Id) -> bool {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) async fn pause_offline_directory(id: Id) {
+pub async fn pause_offline_directory(id: Id) {
     let pause = OFFLINE_DIRECTORY_PAUSES
         .lock()
         .ok()
@@ -84,10 +84,7 @@ pub(crate) async fn pause_offline_directory(id: Id) {
 impl ControlPlane {
     /// Lazily populates `space_members.subject` for any pre-upgrade rows in
     /// one Space whose `subject` is still `NULL`.
-    pub(crate) async fn ensure_space_member_subjects(
-        &self,
-        space_id: Id,
-    ) -> Result<usize, HostError> {
+    pub async fn ensure_space_member_subjects(&self, space_id: Id) -> Result<usize, HostError> {
         let missing = self
             .store
             .unbackfilled_space_member_accounts(space_id)
@@ -104,7 +101,7 @@ impl ControlPlane {
 
     /// Resolves an active Member's Host Account id by indexed `(space_id, subject)`,
     /// backfilling pre-upgrade `NULL` subjects for that Space on a miss.
-    pub(crate) async fn resolve_active_member_account(
+    pub async fn resolve_active_member_account(
         &self,
         space_id: Id,
         subject: &str,
@@ -138,7 +135,7 @@ impl ControlPlane {
     /// Matches Space-local roles against delegated host Account subjects using
     /// the indexed `space_members.subject` column (after lazily backfilling any
     /// `NULL` subjects for this Space). Never scans deployment-wide Accounts.
-    pub(crate) async fn resolve_space_directory(
+    pub async fn resolve_space_directory(
         &self,
         space: Id,
         space_owner: Option<Id>,
@@ -199,7 +196,7 @@ impl ControlPlane {
 
     /// Reads and resolves one cold Space's offline directory while the caller
     /// already holds its per-Space ordering lock.
-    pub(crate) async fn read_and_resolve_offline_directory(
+    pub async fn read_and_resolve_offline_directory(
         &self,
         space: &HostSpace,
     ) -> Result<Option<(Id, Vec<(Id, &'static str)>, Option<Seq>)>, HostingError> {
@@ -246,7 +243,7 @@ impl ControlPlane {
     /// Rebuilds one Space's directory from its durable Record without opening
     /// the Space. This covers a cold or disabled Space after a role change or
     /// transfer, where no runtime is available to reconcile from.
-    pub(crate) async fn sync_directory_offline_inner(
+    pub async fn sync_directory_offline_inner(
         &self,
         space: &HostSpace,
         transfer_lock: Option<store::HostSpaceTransferLock>,
@@ -336,7 +333,7 @@ impl ControlPlane {
     }
 
     /// Creates an invitation for a Settings request id. A replay returns no URL.
-    pub(crate) async fn create_space_invitation_idempotent(
+    pub async fn create_space_invitation_idempotent(
         &self,
         account: &HostAccount,
         space_id: Id,
@@ -387,7 +384,7 @@ impl ControlPlane {
     /// conflict; whether any other Account exists never shows in the answer or
     /// its timing. A replayed request id returns the stored row without naming
     /// the recipient again.
-    pub(crate) async fn create_direct_space_invitation_idempotent(
+    pub async fn create_direct_space_invitation_idempotent(
         &self,
         account: &HostAccount,
         space_id: Id,
@@ -560,7 +557,7 @@ impl ControlPlane {
     /// Counts pending direct invitations addressed to the signed-in Account.
     ///
     /// A gate refusal or store failure reads as zero: the badge is a hint.
-    pub(crate) async fn received_space_invitation_count(&self, account: &HostAccount) -> u32 {
+    pub async fn received_space_invitation_count(&self, account: &HostAccount) -> u32 {
         if !self.direct_space_invitations_enabled().await {
             return 0;
         }
@@ -604,7 +601,7 @@ impl ControlPlane {
 
     /// Projects one Space and the signed-in Account's role into the listing
     /// view shared by the Space listing and an accepted invitation.
-    pub(crate) fn space_view(&self, space: HostSpace, role: Option<String>) -> SpaceView {
+    pub fn space_view(&self, space: HostSpace, role: Option<String>) -> SpaceView {
         SpaceView {
             url: self.shared_space_origin(&space.address),
             role,
@@ -825,7 +822,7 @@ impl ControlPlane {
     /// The Desktop handoff state carries the identifier instead of the token,
     /// so this repeats the checks of [`Self::accept_space_invitation`] on the
     /// stored row and then runs the same acceptance.
-    pub(crate) async fn accept_space_invitation_by_id(
+    pub async fn accept_space_invitation_by_id(
         &self,
         account: &HostAccount,
         session: &HostSession,

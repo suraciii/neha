@@ -9,7 +9,7 @@ use neha::time::Timestamp;
 use neha::usage::{ComputePolicy, Usage, UsageKindFilter};
 
 use super::seam::{ComputeUsageDebit, UsageDebit};
-use neha_space::billing::{build_credit_summary_with_compute, period_start_micros};
+use neha_record::billing::{build_credit_summary_with_compute, period_start_micros};
 
 use super::store::{HostDeploymentConfig, HostError, HostSpaceCreditRecord};
 use super::{ControlPlane, HostAccount, HostingError};
@@ -632,7 +632,7 @@ fn explicit_rate_changes(effective_rate: u64, explicit_rate: Option<u64>) -> boo
 
 impl ControlPlane {
     /// Reads this Space's current Deployment credit balance for the delegated seam.
-    pub(crate) async fn delegated_space_credit(
+    pub async fn delegated_space_credit(
         &self,
         space_id: Id,
     ) -> Result<Option<SpaceCreditSummary>, String> {
@@ -671,10 +671,7 @@ impl ControlPlane {
     }
 
     /// Reads this Space's effective Hosted Compute rate and global pause state.
-    pub(crate) async fn delegated_compute_policy(
-        &self,
-        _space_id: Id,
-    ) -> Result<ComputePolicy, String> {
+    pub async fn delegated_compute_policy(&self, _space_id: Id) -> Result<ComputePolicy, String> {
         self.store
             .deployment_config()
             .await
@@ -686,7 +683,7 @@ impl ControlPlane {
     }
 
     /// Records one idempotent Deployment Model debit in the Control Plane ledger.
-    pub(crate) async fn delegated_record_debit(&self, debit: &UsageDebit) -> Result<(), String> {
+    pub async fn delegated_record_debit(&self, debit: &UsageDebit) -> Result<(), String> {
         self.store
             .record_deployment_usage(debit)
             .await
@@ -698,7 +695,7 @@ impl ControlPlane {
     }
 
     /// Records one idempotent Hosted Compute slice and returns the balance after it.
-    pub(crate) async fn delegated_record_compute_debit(
+    pub async fn delegated_record_compute_debit(
         &self,
         debit: &ComputeUsageDebit,
     ) -> Result<SpaceCreditSummary, String> {

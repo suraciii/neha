@@ -432,7 +432,7 @@ static V37_STATIC_SQL: LazyLock<String> = LazyLock::new(|| {
 /// Checks whether a table or view visible to `current_user` exists in
 /// `current_schema()`, matching `information_schema.tables` privilege rules.
 pub async fn table_exists(connection: &mut PgConnection, table: &str) -> Result<bool, SchemaError> {
-    Ok(sqlx::query_scalar(
+    sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 \
          FROM pg_catalog.pg_class c \
          JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
@@ -445,7 +445,7 @@ pub async fn table_exists(connection: &mut PgConnection, table: &str) -> Result<
     )
     .bind(table)
     .fetch_one(&mut *connection)
-    .await?)
+    .await.map_err(crate::schema::schema_database)
 }
 
 /// Returns which tables in `tables` exist and are visible to `current_user` in
@@ -454,7 +454,7 @@ pub async fn existing_tables(
     connection: &mut PgConnection,
     tables: &[&str],
 ) -> Result<Vec<String>, SchemaError> {
-    Ok(sqlx::query_scalar(
+    sqlx::query_scalar(
         "SELECT c.relname::text \
          FROM pg_catalog.pg_class c \
          JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
@@ -467,7 +467,7 @@ pub async fn existing_tables(
     )
     .bind(tables)
     .fetch_all(&mut *connection)
-    .await?)
+    .await.map_err(crate::schema::schema_database)
 }
 
 async fn existing_table_count(
@@ -487,7 +487,7 @@ async fn existing_table_count(
     )
     .bind(tables)
     .fetch_one(&mut *connection)
-    .await?;
+    .await.map_err(crate::schema::schema_database)?;
     Ok(count.max(0) as usize)
 }
 
@@ -498,7 +498,7 @@ pub async fn column_exists(
     table: &str,
     column: &str,
 ) -> Result<bool, SchemaError> {
-    Ok(sqlx::query_scalar(
+    sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 \
          FROM pg_catalog.pg_attribute a \
          JOIN pg_catalog.pg_class c ON c.oid = a.attrelid \
@@ -515,7 +515,7 @@ pub async fn column_exists(
     .bind(table)
     .bind(column)
     .fetch_one(&mut *connection)
-    .await?)
+    .await.map_err(crate::schema::schema_database)
 }
 
 async fn existing_column_count(
@@ -540,7 +540,7 @@ async fn existing_column_count(
     .bind(table)
     .bind(columns)
     .fetch_one(&mut *connection)
-    .await?;
+    .await.map_err(crate::schema::schema_database)?;
     Ok(count.max(0) as usize)
 }
 
@@ -559,13 +559,14 @@ pub async fn acquire_init_lock(connection: &mut PgConnection) -> Result<(), Sche
          END $$",
     )
     .execute(&mut *connection)
-    .await?;
+    .await
+    .map_err(crate::schema::schema_database)?;
     Ok(())
 }
 
 /// Returns whether the active PostgreSQL schema has no tables or views yet.
 pub async fn schema_is_empty(connection: &mut PgConnection) -> Result<bool, SchemaError> {
-    Ok(sqlx::query_scalar(
+    sqlx::query_scalar(
         "SELECT NOT EXISTS(SELECT 1 \
          FROM pg_catalog.pg_class c \
          JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
@@ -573,7 +574,8 @@ pub async fn schema_is_empty(connection: &mut PgConnection) -> Result<bool, Sche
            AND c.relkind IN ('r', 'p', 'v', 'f'))",
     )
     .fetch_one(&mut *connection)
-    .await?)
+    .await
+    .map_err(crate::schema::schema_database)
 }
 
 /// Installs the fresh Space baseline DDL, version row, and RLS policies inside
@@ -583,7 +585,8 @@ pub async fn install_fresh_space_tables_in_tx(
 ) -> Result<(), SchemaError> {
     sqlx::raw_sql(sqlx::AssertSqlSafe(FRESH_BASELINE_SQL.as_str()))
         .execute(&mut *connection)
-        .await?;
+        .await
+        .map_err(crate::schema::schema_database)?;
     Ok(())
 }
 
@@ -607,9 +610,12 @@ pub async fn verify_existing_space_objects_in_tx(
     space: i64,
 ) -> Result<(), SchemaError> {
     if !space_tables_present(connection).await? {
-        return Err(SchemaError::Database(sqlx::Error::Configuration(
-            format!("the PostgreSQL schema {space} baseline is incomplete").into(),
-        )));
+        return Err(SchemaError::Database(
+            sqlx::Error::Configuration(
+                format!("the PostgreSQL schema {space} baseline is incomplete").into(),
+            )
+            .to_string(),
+        ));
     }
     if !v37_tables_present(connection).await?
         || !v38_tables_present(connection).await?
@@ -622,7 +628,7 @@ pub async fn verify_existing_space_objects_in_tx(
         return Err(SchemaError::Database(sqlx::Error::Configuration(
             "the PostgreSQL schema has no schema 37, 38, 40, 42, 44, 45, or 46 objects; run migrate-schema --expand before startup"
                 .into(),
-        )));
+        ).to_string()));
     }
     Ok(())
 }
@@ -632,7 +638,8 @@ pub async fn verify_existing_space_objects_in_tx(
 pub async fn upgrade_space_tables_in_tx(connection: &mut PgConnection) -> Result<(), SchemaError> {
     sqlx::query(CREATE_SPACE_MASTER_KEYS)
         .execute(&mut *connection)
-        .await?;
+        .await
+        .map_err(crate::schema::schema_database)?;
     ensure_cluster_schema(connection).await?;
     ensure_v37_schema(connection).await?;
     ensure_v38_schema(connection).await?;
@@ -666,7 +673,10 @@ pub async fn expand_space_in_tx(connection: &mut PgConnection) -> Result<(), Sch
 /// inside an existing owner transaction.
 pub async fn converge_space_tables_in_tx(connection: &mut PgConnection) -> Result<(), SchemaError> {
     for statement in SPACE_SCHEMA.iter().chain(V37_SCHEMA) {
-        sqlx::query(*statement).execute(&mut *connection).await?;
+        sqlx::query(*statement)
+            .execute(&mut *connection)
+            .await
+            .map_err(crate::schema::schema_database)?;
     }
     ensure_v37_event_index(connection).await?;
     ensure_v37_search_index(connection).await?;
@@ -686,19 +696,28 @@ pub async fn converge_space_tables_in_tx(connection: &mut PgConnection) -> Resul
 
 /// Creates or verifies the Space baseline schema in one transaction.
 pub async fn initialize(pool: &PgPool) -> Result<(), SchemaError> {
-    let mut connection = pool.acquire().await?;
+    let mut connection = pool
+        .acquire()
+        .await
+        .map_err(crate::schema::schema_database)?;
     initialize_connection(&mut connection).await
 }
 
 pub(super) async fn initialize_connection(
     connection: &mut PgConnection,
 ) -> Result<(), SchemaError> {
-    let mut transaction = connection.begin().await?;
+    let mut transaction = connection
+        .begin()
+        .await
+        .map_err(crate::schema::schema_database)?;
     acquire_init_lock(&mut transaction).await?;
     if schema_is_empty(&mut transaction).await? {
         install_fresh_space_tables_in_tx(&mut transaction).await?;
         finalize_fresh_space_in_tx(&mut transaction).await?;
-        transaction.commit().await?;
+        transaction
+            .commit()
+            .await
+            .map_err(crate::schema::schema_database)?;
         return Ok(());
     }
     if let Some(space) = table_version(&mut transaction, "neha_schema").await? {
@@ -716,7 +735,7 @@ pub(super) async fn initialize_connection(
                     SCHEMA_VERSION,
                 )
                 .into(),
-            )));
+            ).to_string()));
         }
         if space < SCHEMA_VERSION {
             verify_existing_space_objects_in_tx(&mut transaction, space).await?;
@@ -728,12 +747,18 @@ pub(super) async fn initialize_connection(
             // A shared schema 39 is not proof that contract finalized the
             // event ACL; only the durable marker is.
             preserve_finalized_event_delete_guard(&mut transaction).await?;
-            transaction.commit().await?;
+            transaction
+                .commit()
+                .await
+                .map_err(crate::schema::schema_database)?;
             return Ok(());
         }
     }
     initialize_convergence(&mut transaction).await?;
-    transaction.commit().await?;
+    transaction
+        .commit()
+        .await
+        .map_err(crate::schema::schema_database)?;
     Ok(())
 }
 
@@ -748,7 +773,8 @@ async fn initialize_convergence(connection: &mut PgConnection) -> Result<(), Sch
 pub async fn ensure_v37_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
     sqlx::raw_sql(sqlx::AssertSqlSafe(V37_STATIC_SQL.as_str()))
         .execute(&mut *connection)
-        .await?;
+        .await
+        .map_err(crate::schema::schema_database)?;
     ensure_v37_event_index(connection).await?;
     ensure_v37_search_index(connection).await?;
     ensure_v37_entity_index(connection).await?;
@@ -760,7 +786,10 @@ pub async fn ensure_v38_schema(connection: &mut PgConnection) -> Result<(), Sche
     let file_scopes_present = table_exists(connection, "proj_file_scopes").await?;
     let message_cursors_present = table_exists(connection, "proj_message_cursors").await?;
     for statement in V38_SCHEMA {
-        sqlx::query(*statement).execute(&mut *connection).await?;
+        sqlx::query(*statement)
+            .execute(&mut *connection)
+            .await
+            .map_err(crate::schema::schema_database)?;
     }
     // The Automation attribution is an additive projection column: a baseline
     // created before it gains it in place, and an N-1 reader names its own
@@ -768,7 +797,8 @@ pub async fn ensure_v38_schema(connection: &mut PgConnection) -> Result<(), Sche
     if table_exists(connection, "proj_messages").await? {
         sqlx::query("ALTER TABLE proj_messages ADD COLUMN IF NOT EXISTS automation_json TEXT")
             .execute(&mut *connection)
-            .await?;
+            .await
+            .map_err(crate::schema::schema_database)?;
     }
     if !file_scopes_present || !message_cursors_present {
         // A projection marker signed before one of these tables existed cannot
@@ -783,7 +813,8 @@ pub async fn ensure_v38_schema(connection: &mut PgConnection) -> Result<(), Sche
     if column_exists(connection, "proj_runs", "seq").await? {
         sqlx::query(V38_RUN_SEQ_INDEX)
             .execute(&mut *connection)
-            .await?;
+            .await
+            .map_err(crate::schema::schema_database)?;
     }
     if existing_column_count(
         connection,
@@ -795,7 +826,8 @@ pub async fn ensure_v38_schema(connection: &mut PgConnection) -> Result<(), Sche
     {
         sqlx::query(V38_SUBAGENT_HISTORY_INDEX)
             .execute(&mut *connection)
-            .await?;
+            .await
+            .map_err(crate::schema::schema_database)?;
     }
     if existing_column_count(
         connection,
@@ -807,7 +839,8 @@ pub async fn ensure_v38_schema(connection: &mut PgConnection) -> Result<(), Sche
     {
         sqlx::query(V38_RUN_HISTORY_INDEX)
             .execute(&mut *connection)
-            .await?;
+            .await
+            .map_err(crate::schema::schema_database)?;
     }
     if existing_column_count(
         connection,
@@ -826,7 +859,8 @@ pub async fn ensure_v38_schema(connection: &mut PgConnection) -> Result<(), Sche
     {
         sqlx::query(V38_SUBAGENT_THREAD_INDEX)
             .execute(&mut *connection)
-            .await?;
+            .await
+            .map_err(crate::schema::schema_database)?;
     }
     ensure_v38_columns(connection).await?;
     if existing_column_count(
@@ -839,13 +873,16 @@ pub async fn ensure_v38_schema(connection: &mut PgConnection) -> Result<(), Sche
     {
         sqlx::query(V38_ACTIVE_BOT_INDEX)
             .execute(&mut *connection)
-            .await?;
+            .await
+            .map_err(crate::schema::schema_database)?;
         sqlx::query(V38_PENDING_DELIVERY_INDEX)
             .execute(&mut *connection)
-            .await?;
+            .await
+            .map_err(crate::schema::schema_database)?;
         sqlx::query(V38_ACTIVE_SUBAGENT_INDEX)
             .execute(&mut *connection)
-            .await?;
+            .await
+            .map_err(crate::schema::schema_database)?;
     }
     if existing_column_count(
         connection,
@@ -864,10 +901,12 @@ pub async fn ensure_v38_schema(connection: &mut PgConnection) -> Result<(), Sche
     {
         sqlx::query(V38_STANDING_ACTIVE_INDEX)
             .execute(&mut *connection)
-            .await?;
+            .await
+            .map_err(crate::schema::schema_database)?;
         sqlx::query(V38_STANDING_QUIET_INDEX)
             .execute(&mut *connection)
-            .await?;
+            .await
+            .map_err(crate::schema::schema_database)?;
     }
     ensure_v38_standing_history_column(connection).await?;
     Ok(())
@@ -884,7 +923,10 @@ pub async fn ensure_v40_schema(connection: &mut PgConnection) -> Result<(), Sche
         return Ok(());
     }
     for statement in V40_SCHEMA {
-        sqlx::query(*statement).execute(&mut *connection).await?;
+        sqlx::query(*statement)
+            .execute(&mut *connection)
+            .await
+            .map_err(crate::schema::schema_database)?;
     }
     // An unshipped draft of schema 40 created these columns as `INTEGER`.
     // Widening them is idempotent and keeps a database expanded by that draft
@@ -907,7 +949,8 @@ pub async fn ensure_v40_schema(connection: &mut PgConnection) -> Result<(), Sche
         )
         .bind(column)
         .fetch_optional(&mut *connection)
-        .await?;
+        .await
+        .map_err(crate::schema::schema_database)?;
         if data_type
             .as_deref()
             .is_none_or(|data_type| data_type == "bigint")
@@ -918,7 +961,8 @@ pub async fn ensure_v40_schema(connection: &mut PgConnection) -> Result<(), Sche
             "ALTER TABLE compute_usage_records ALTER COLUMN {column} TYPE BIGINT"
         )))
         .execute(&mut *connection)
-        .await?;
+        .await
+        .map_err(crate::schema::schema_database)?;
     }
     Ok(())
 }
@@ -935,7 +979,10 @@ pub(super) async fn ensure_v42_schema(connection: &mut PgConnection) -> Result<(
         return Ok(());
     }
     for statement in V42_SCHEMA {
-        sqlx::query(*statement).execute(&mut *connection).await?;
+        sqlx::query(*statement)
+            .execute(&mut *connection)
+            .await
+            .map_err(crate::schema::schema_database)?;
     }
     Ok(())
 }
@@ -951,7 +998,10 @@ pub(super) async fn ensure_v44_schema(connection: &mut PgConnection) -> Result<(
         return Ok(());
     }
     for statement in V44_SCHEMA {
-        sqlx::query(*statement).execute(&mut *connection).await?;
+        sqlx::query(*statement)
+            .execute(&mut *connection)
+            .await
+            .map_err(crate::schema::schema_database)?;
     }
     Ok(())
 }
@@ -968,7 +1018,10 @@ pub(super) async fn ensure_v45_schema(connection: &mut PgConnection) -> Result<(
         return Ok(());
     }
     for statement in V45_SCHEMA {
-        sqlx::query(*statement).execute(&mut *connection).await?;
+        sqlx::query(*statement)
+            .execute(&mut *connection)
+            .await
+            .map_err(crate::schema::schema_database)?;
     }
     Ok(())
 }
@@ -994,14 +1047,16 @@ async fn reset_stale_manifest_markers(
     }
     let owner: String = sqlx::query_scalar("SELECT current_user")
         .fetch_one(&mut *connection)
-        .await?;
+        .await
+        .map_err(crate::schema::schema_database)?;
     let owner = quote_pg_identifier(&owner);
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "CREATE POLICY neha_projection_marker_reset ON meta FOR ALL TO {owner} \
          USING (true) WITH CHECK (true)"
     )))
     .execute(&mut *connection)
-    .await?;
+    .await
+    .map_err(crate::schema::schema_database)?;
     let current: u16 = crate::projection::HOT_STATE_MANIFEST_VERSION
         .parse()
         .expect("the projection manifest version is a number");
@@ -1030,10 +1085,12 @@ async fn reset_stale_manifest_markers(
         stale.join(", ")
     )))
     .execute(&mut *connection)
-    .await?;
+    .await
+    .map_err(crate::schema::schema_database)?;
     sqlx::query("DROP POLICY neha_projection_marker_reset ON meta")
         .execute(&mut *connection)
-        .await?;
+        .await
+        .map_err(crate::schema::schema_database)?;
     Ok(())
 }
 
@@ -1044,7 +1101,8 @@ async fn ensure_v38_standing_history_column(
     if table_exists(connection, "proj_standing_firings").await? {
         sqlx::query("ALTER TABLE proj_standing_firings ADD COLUMN IF NOT EXISTS seq BIGINT")
             .execute(&mut *connection)
-            .await?;
+            .await
+            .map_err(crate::schema::schema_database)?;
     }
     Ok(())
 }
@@ -1061,7 +1119,8 @@ async fn ensure_v38_task_index(connection: &mut PgConnection) -> Result<(), Sche
     {
         sqlx::query(V38_TASK_READY_INDEX)
             .execute(&mut *connection)
-            .await?;
+            .await
+            .map_err(crate::schema::schema_database)?;
     }
     Ok(())
 }
@@ -1079,7 +1138,8 @@ async fn ensure_v38_columns(connection: &mut PgConnection) -> Result<(), SchemaE
     }
     sqlx::raw_sql(sqlx::AssertSqlSafe(alters))
         .execute(&mut *connection)
-        .await?;
+        .await
+        .map_err(crate::schema::schema_database)?;
     if existing_column_count(
         connection,
         "proj_runs",
@@ -1096,7 +1156,8 @@ async fn ensure_v38_columns(connection: &mut PgConnection) -> Result<(), SchemaE
     {
         sqlx::query(V38_STANDING_BASELINE_INDEX)
             .execute(&mut *connection)
-            .await?;
+            .await
+            .map_err(crate::schema::schema_database)?;
     }
     Ok(())
 }
@@ -1108,7 +1169,8 @@ async fn ensure_v37_event_index(connection: &mut PgConnection) -> Result<(), Sch
     if column_exists(connection, "events", "kind").await? {
         sqlx::query(V37_EVENT_INDEX)
             .execute(&mut *connection)
-            .await?;
+            .await
+            .map_err(crate::schema::schema_database)?;
     }
     Ok(())
 }
@@ -1128,15 +1190,18 @@ async fn ensure_v37_search_index(connection: &mut PgConnection) -> Result<(), Sc
                AND c.relkind IN ('i', 'I')",
         )
         .fetch_optional(&mut *connection)
-        .await?;
+        .await
+        .map_err(crate::schema::schema_database)?;
         if definition.is_some_and(|sql| !sql.to_ascii_uppercase().contains("FILE_ID IS NOT NULL")) {
             sqlx::query("DROP INDEX proj_messages_chat_file_seq")
                 .execute(&mut *connection)
-                .await?;
+                .await
+                .map_err(crate::schema::schema_database)?;
         }
         sqlx::query(V37_SEARCH_INDEX)
             .execute(&mut *connection)
-            .await?;
+            .await
+            .map_err(crate::schema::schema_database)?;
     }
     Ok(())
 }
@@ -1149,7 +1214,8 @@ pub(super) async fn ensure_v37_entity_index(
 ) -> Result<(), SchemaError> {
     sqlx::query(V37_ENTITY_INDEX)
         .execute(&mut *connection)
-        .await?;
+        .await
+        .map_err(crate::schema::schema_database)?;
     Ok(())
 }
 
@@ -1173,7 +1239,7 @@ pub async fn ensure_cluster_schema(connection: &mut PgConnection) -> Result<(), 
          CREATE INDEX IF NOT EXISTS cluster_nodes_compute_pool ON cluster_nodes(compute_pool);\n",
     )
     .execute(&mut *connection)
-    .await?;
+    .await.map_err(crate::schema::schema_database)?;
     ensure_cluster_compute_pool_index(connection).await?;
     Ok(())
 }
@@ -1198,18 +1264,21 @@ async fn ensure_cluster_compute_pool_index(
 ) -> Result<(), SchemaError> {
     let correct: bool = sqlx::query_scalar(CLUSTER_COMPUTE_POOL_INDEX_PRESENT)
         .fetch_one(&mut *connection)
-        .await?;
+        .await
+        .map_err(crate::schema::schema_database)?;
     if correct {
         return Ok(());
     }
     sqlx::query("DROP INDEX IF EXISTS cluster_nodes_compute_pool")
         .execute(&mut *connection)
-        .await?;
+        .await
+        .map_err(crate::schema::schema_database)?;
     sqlx::query(
         "CREATE INDEX IF NOT EXISTS cluster_nodes_compute_pool ON cluster_nodes(compute_pool)",
     )
     .execute(&mut *connection)
-    .await?;
+    .await
+    .map_err(crate::schema::schema_database)?;
     Ok(())
 }
 
@@ -1226,7 +1295,8 @@ pub async fn ensure_migrate_reader(connection: &mut PgConnection) -> Result<(), 
     )
     .bind(MIGRATE_READER_ROLE)
     .fetch_optional(&mut *connection)
-    .await?;
+    .await
+    .map_err(crate::schema::schema_database)?;
     let Some((login, bypass, superuser, createdb, createrole)) = role else {
         tracing::warn!(
             target: "neha::postgres",
@@ -1245,7 +1315,8 @@ pub async fn ensure_migrate_reader(connection: &mut PgConnection) -> Result<(), 
     }
     let schema: String = sqlx::query_scalar("SELECT current_schema()")
         .fetch_one(&mut *connection)
-        .await?;
+        .await
+        .map_err(crate::schema::schema_database)?;
     let schema = quote_pg_identifier(&schema);
     let mut script = format!("GRANT USAGE ON SCHEMA {schema} TO {MIGRATE_READER_ROLE};\n");
     let has_legacy_snapshots = table_exists(connection, "space_snapshots").await?;
@@ -1268,7 +1339,8 @@ pub async fn ensure_migrate_reader(connection: &mut PgConnection) -> Result<(), 
     }
     sqlx::raw_sql(sqlx::AssertSqlSafe(script))
         .execute(&mut *connection)
-        .await?;
+        .await
+        .map_err(crate::schema::schema_database)?;
     Ok(())
 }
 
@@ -1282,9 +1354,12 @@ pub fn configured_runtime_role() -> Result<Option<String>, SchemaError> {
         return Ok(None);
     };
     if !valid_role(&role) {
-        return Err(SchemaError::Database(sqlx::Error::Configuration(
-            "NEHA_PG_RUNTIME_ROLE must be a simple SQL identifier".into(),
-        )));
+        return Err(SchemaError::Database(
+            sqlx::Error::Configuration(
+                "NEHA_PG_RUNTIME_ROLE must be a simple SQL identifier".into(),
+            )
+            .to_string(),
+        ));
     }
     Ok(Some(role))
 }
@@ -1296,7 +1371,8 @@ pub async fn grant_runtime_role(connection: &mut PgConnection) -> Result<(), Sch
     };
     let current_schema: String = sqlx::query_scalar("SELECT current_schema()")
         .fetch_one(&mut *connection)
-        .await?;
+        .await
+        .map_err(crate::schema::schema_database)?;
     let current_schema = quote_pg_identifier(&current_schema);
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "GRANT USAGE ON SCHEMA {current_schema} TO {role};\n\
@@ -1306,7 +1382,8 @@ pub async fn grant_runtime_role(connection: &mut PgConnection) -> Result<(), Sch
          GRANT EXECUTE ON FUNCTION {current_schema}.neha_purge_space_events(UUID) TO {role};\n"
     )))
     .execute(&mut *connection)
-    .await?;
+    .await
+    .map_err(crate::schema::schema_database)?;
     Ok(())
 }
 
@@ -1324,7 +1401,8 @@ async fn ensure_event_guard_marker_column(
              ADD COLUMN IF NOT EXISTS event_guard_finalized BOOLEAN NOT NULL DEFAULT false",
         )
         .execute(&mut *connection)
-        .await?;
+        .await
+        .map_err(crate::schema::schema_database)?;
     }
     Ok(())
 }
@@ -1334,7 +1412,8 @@ pub async fn event_guard_finalized(connection: &mut PgConnection) -> Result<bool
     let finalized: Option<bool> =
         sqlx::query_scalar("SELECT event_guard_finalized FROM neha_schema")
             .fetch_optional(&mut *connection)
-            .await?;
+            .await
+            .map_err(crate::schema::schema_database)?;
     Ok(finalized.unwrap_or(false))
 }
 
@@ -1342,7 +1421,8 @@ async fn mark_event_guard_finalized(connection: &mut PgConnection) -> Result<(),
     ensure_event_guard_marker_column(connection).await?;
     sqlx::query("UPDATE neha_schema SET event_guard_finalized = true")
         .execute(&mut *connection)
-        .await?;
+        .await
+        .map_err(crate::schema::schema_database)?;
     Ok(())
 }
 
@@ -1364,7 +1444,8 @@ pub async fn finalize_event_delete_guard(
 ) -> Result<(), SchemaError> {
     let current_schema: String = sqlx::query_scalar("SELECT current_schema()")
         .fetch_one(&mut *connection)
-        .await?;
+        .await
+        .map_err(crate::schema::schema_database)?;
     let current_schema = quote_pg_identifier(&current_schema);
     // PUBLIC never keeps direct event mutation, even when this owner
     // connection names no runtime role.
@@ -1372,13 +1453,14 @@ pub async fn finalize_event_delete_guard(
         "REVOKE UPDATE, DELETE ON {current_schema}.events FROM PUBLIC;"
     )))
     .execute(&mut *connection)
-    .await?;
+    .await
+    .map_err(crate::schema::schema_database)?;
     let role = configured_runtime_role()?;
     if require_runtime_role && role.is_none() {
         return Err(SchemaError::Database(sqlx::Error::Configuration(
             "finalizing the event-delete guard requires NEHA_PG_RUNTIME_ROLE; the runtime role's direct UPDATE/DELETE on events cannot be revoked without it"
                 .into(),
-        )));
+        ).to_string()));
     }
     if let Some(role) = role {
         revoke_runtime_event_mutation(connection, &current_schema, &role).await?;
@@ -1398,13 +1480,15 @@ pub async fn preserve_finalized_event_delete_guard(
     }
     let current_schema: String = sqlx::query_scalar("SELECT current_schema()")
         .fetch_one(&mut *connection)
-        .await?;
+        .await
+        .map_err(crate::schema::schema_database)?;
     let current_schema = quote_pg_identifier(&current_schema);
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "REVOKE UPDATE, DELETE ON {current_schema}.events FROM PUBLIC;"
     )))
     .execute(&mut *connection)
-    .await?;
+    .await
+    .map_err(crate::schema::schema_database)?;
     if let Some(role) = configured_runtime_role()? {
         revoke_runtime_event_mutation(connection, &current_schema, &role).await?;
     }
@@ -1421,7 +1505,8 @@ async fn revoke_runtime_event_mutation(
          GRANT EXECUTE ON FUNCTION {current_schema}.neha_purge_space_events(UUID) TO {role};\n"
     )))
     .execute(&mut *connection)
-    .await?;
+    .await
+    .map_err(crate::schema::schema_database)?;
     Ok(())
 }
 
@@ -1441,7 +1526,8 @@ async fn revoke_runtime_event_mutation(
 pub async fn ensure_event_delete_guard(connection: &mut PgConnection) -> Result<(), SchemaError> {
     let schema: String = sqlx::query_scalar("SELECT current_schema()")
         .fetch_one(&mut *connection)
-        .await?;
+        .await
+        .map_err(crate::schema::schema_database)?;
     let schema = quote_pg_identifier(&schema);
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "CREATE OR REPLACE FUNCTION {schema}.neha_purge_space_events(target_space UUID) \
@@ -1471,7 +1557,7 @@ pub async fn ensure_event_delete_guard(connection: &mut PgConnection) -> Result<
          REVOKE ALL ON FUNCTION {schema}.neha_purge_space_events(UUID) FROM PUBLIC;"
     )))
     .execute(&mut *connection)
-    .await?;
+    .await.map_err(crate::schema::schema_database)?;
     Ok(())
 }
 
@@ -1481,15 +1567,19 @@ pub async fn configured_gateway_role_if_exists(
 ) -> Result<Option<String>, SchemaError> {
     let role = std::env::var("NEHA_PG_GATEWAY_ROLE").unwrap_or_else(|_| "neha_gateway".to_owned());
     if !valid_role(&role) {
-        return Err(SchemaError::Database(sqlx::Error::Configuration(
-            "NEHA_PG_GATEWAY_ROLE must be a simple SQL identifier".into(),
-        )));
+        return Err(SchemaError::Database(
+            sqlx::Error::Configuration(
+                "NEHA_PG_GATEWAY_ROLE must be a simple SQL identifier".into(),
+            )
+            .to_string(),
+        ));
     }
     let exists: bool =
         sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_roles WHERE rolname = $1)")
             .bind(&role)
             .fetch_one(&mut *connection)
-            .await?;
+            .await
+            .map_err(crate::schema::schema_database)?;
     Ok(exists.then_some(role))
 }
 
@@ -1500,7 +1590,8 @@ async fn grant_gateway_role(connection: &mut PgConnection) -> Result<(), SchemaE
     };
     let current_schema: String = sqlx::query_scalar("SELECT current_schema()")
         .fetch_one(&mut *connection)
-        .await?;
+        .await
+        .map_err(crate::schema::schema_database)?;
     let current_schema = quote_pg_identifier(&current_schema);
     sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
         "GRANT USAGE ON SCHEMA {current_schema} TO {role};\n\
@@ -1509,7 +1600,8 @@ async fn grant_gateway_role(connection: &mut PgConnection) -> Result<(), SchemaE
          CREATE POLICY neha_gateway_routing ON space_leases FOR SELECT TO {role} USING (true);\n"
     )))
     .execute(&mut *connection)
-    .await?;
+    .await
+    .map_err(crate::schema::schema_database)?;
     Ok(())
 }
 
@@ -1539,14 +1631,16 @@ pub async fn table_version(
     )
     .bind(table)
     .fetch_one(&mut *connection)
-    .await?;
+    .await
+    .map_err(crate::schema::schema_database)?;
     if !present {
         return Ok(None);
     }
     let version: i64 =
         sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT version FROM {table}")))
             .fetch_one(&mut *connection)
-            .await?;
+            .await
+            .map_err(crate::schema::schema_database)?;
     Ok(Some(version))
 }
 
@@ -1690,13 +1784,15 @@ pub async fn v46_schema_present(connection: &mut PgConnection) -> Result<bool, S
                          AND column_default = '''default''::text')",
     )
     .fetch_one(&mut *connection)
-    .await?;
+    .await
+    .map_err(crate::schema::schema_database)?;
     if !column {
         return Ok(false);
     }
-    Ok(sqlx::query_scalar(CLUSTER_COMPUTE_POOL_INDEX_PRESENT)
+    sqlx::query_scalar(CLUSTER_COMPUTE_POOL_INDEX_PRESENT)
         .fetch_one(&mut *connection)
-        .await?)
+        .await
+        .map_err(crate::schema::schema_database)
 }
 
 pub async fn check_version(
@@ -1707,7 +1803,8 @@ pub async fn check_version(
     let stored: Option<i64> =
         sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT version FROM {table}")))
             .fetch_optional(&mut *connection)
-            .await?;
+            .await
+            .map_err(crate::schema::schema_database)?;
     if let Some(found) = stored {
         if found > supported {
             return Err(SchemaError::TooNew { found, supported });
@@ -1722,7 +1819,8 @@ pub async fn check_version(
         .bind(supported)
         .bind(supported)
         .execute(&mut *connection)
-        .await?;
+        .await
+        .map_err(crate::schema::schema_database)?;
     }
     Ok(())
 }
@@ -1749,11 +1847,13 @@ pub async fn enable_space_security(connection: &mut PgConnection) -> Result<(), 
         }
         sqlx::raw_sql(sqlx::AssertSqlSafe(retired_sql))
             .execute(&mut *connection)
-            .await?;
+            .await
+            .map_err(crate::schema::schema_database)?;
     }
     sqlx::raw_sql(sqlx::AssertSqlSafe(SPACE_SECURITY_SQL.as_str()))
         .execute(&mut *connection)
-        .await?;
+        .await
+        .map_err(crate::schema::schema_database)?;
     Ok(())
 }
 
@@ -2816,8 +2916,8 @@ mod tests {
         assert!(
             matches!(
                 &error,
-                super::SchemaError::Database(sqlx::Error::Configuration(message))
-                    if message.to_string().contains("migrate-schema --expand")
+                super::SchemaError::Database(message)
+                    if message.contains("migrate-schema --expand")
             ),
             "{error}"
         );

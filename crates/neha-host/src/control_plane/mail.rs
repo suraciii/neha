@@ -31,7 +31,7 @@ const MAX_DETAIL_CHARS: usize = 200;
 /// A User-Agent is required because Resend-style gateways behind Cloudflare
 /// answer 403 without one. Redirects stay unfollowed so a gateway cannot replay
 /// a message, its bearer token, or a recipient to another host.
-pub(crate) fn build_http_client() -> reqwest::Result<reqwest::Client> {
+pub fn build_http_client() -> reqwest::Result<reqwest::Client> {
     reqwest::Client::builder()
         .user_agent(concat!("neha/", env!("CARGO_PKG_VERSION")))
         .timeout(MAIL_TIMEOUT)
@@ -40,7 +40,7 @@ pub(crate) fn build_http_client() -> reqwest::Result<reqwest::Client> {
 }
 
 /// Why one delivery attempt sequence failed.
-pub(crate) enum MailFailure {
+pub enum MailFailure {
     /// No answered reply arrived: DNS, connect, TLS, timeout, or local setup.
     Transport {
         /// A one-line diagnostic.
@@ -61,7 +61,7 @@ pub(crate) enum MailFailure {
 
 impl MailFailure {
     /// The answered status or reply code, or `None` when none arrived.
-    pub(crate) fn status(&self) -> Option<u16> {
+    pub fn status(&self) -> Option<u16> {
         match self {
             Self::Transport { .. } => None,
             Self::Status { status, .. } => Some(*status),
@@ -69,7 +69,7 @@ impl MailFailure {
     }
 
     /// The diagnostic fit for a log line or an Operator's test answer.
-    pub(crate) fn detail(&self) -> &str {
+    pub fn detail(&self) -> &str {
         match self {
             Self::Transport { detail, .. } | Self::Status { detail, .. } => detail,
         }
@@ -85,7 +85,7 @@ impl MailFailure {
 
 /// Why an Operator's mail-delivery test failed.
 #[derive(Debug)]
-pub(crate) enum MailTestError {
+pub enum MailTestError {
     /// No mail gateway is configured.
     Unconfigured,
     /// The gateway or the network failed one delivery.
@@ -126,7 +126,7 @@ impl std::error::Error for MailTestError {}
 /// 4xx) is retried once after a short delay; terminal replies (HTTP 3xx/4xx,
 /// SMTP 5xx) and local setup errors are not retried. The caller owns logging,
 /// so the same failure is recorded exactly once whichever path raised it.
-pub(crate) async fn deliver(
+pub async fn deliver(
     http: &reqwest::Client,
     mailer: &super::Mailer,
     to: &str,
@@ -238,7 +238,7 @@ async fn deliver_smtp(
 ///
 /// The HTTP gateway accepts the raw string; SMTP needs one mailbox, so a
 /// display name, an address, and no CR/LF character are required.
-pub(crate) fn smtp_from(from: &str) -> Result<Mailbox, String> {
+pub fn smtp_from(from: &str) -> Result<Mailbox, String> {
     let from = from.trim();
     if from.is_empty()
         || from
@@ -368,7 +368,7 @@ fn smtp_failure_class(error: &SmtpError) -> &'static str {
 /// `code` and `token` are the request's own secrets: a gateway that echoes the
 /// rejected request must not put them into a log line. For SMTP, `token` is the
 /// relay password (`Mailer::secret`).
-pub(crate) fn log_failure(
+pub fn log_failure(
     purpose: MailPurpose,
     to: &str,
     code: Option<&str>,
@@ -393,12 +393,7 @@ fn recipient_domain(to: &str) -> &str {
 
 /// Removes the request's secrets from a diagnostic, longest first so a token
 /// that contains the code cannot leave the token's tail behind.
-pub(crate) fn redact_secrets(
-    detail: &str,
-    to: &str,
-    code: Option<&str>,
-    token: Option<&str>,
-) -> String {
+pub fn redact_secrets(detail: &str, to: &str, code: Option<&str>, token: Option<&str>) -> String {
     let mut secrets: Vec<(&str, &str)> = Vec::new();
     if let Some(token) = token.filter(|token| !token.is_empty()) {
         secrets.push((token, "[token]"));
@@ -511,7 +506,7 @@ fn truncate_detail(detail: &str) -> String {
 
 /// The language one Account email is written in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum MailLocale {
+pub enum MailLocale {
     /// English.
     En,
     /// Simplified Chinese.
@@ -520,7 +515,7 @@ pub(crate) enum MailLocale {
 
 impl MailLocale {
     /// Reads the first Accept-Language tag; a tag starting with `zh` selects Chinese.
-    pub(crate) fn from_accept_language(value: Option<&str>) -> Self {
+    pub fn from_accept_language(value: Option<&str>) -> Self {
         let tag = value
             .and_then(|value| value.split(',').next())
             .map(|tag| tag.split(';').next().unwrap_or_default().trim())
@@ -535,7 +530,7 @@ impl MailLocale {
 
 /// Which Account ceremony one code message serves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum MailPurpose {
+pub enum MailPurpose {
     /// Passwordless sign-in or open-registration code.
     EmailOtp,
     /// Account invitation code.
@@ -556,7 +551,7 @@ pub(crate) enum MailPurpose {
 
 impl MailPurpose {
     /// The stable tag every delivery log records.
-    pub(crate) fn tag(self) -> &'static str {
+    pub fn tag(self) -> &'static str {
         match self {
             Self::EmailOtp => "email_otp",
             Self::Invite => "invite",
@@ -571,7 +566,7 @@ impl MailPurpose {
 }
 
 /// One rendered message ready for the gateway.
-pub(crate) struct MailMessage {
+pub struct MailMessage {
     /// The subject line.
     pub subject: String,
     /// The plain-text part.
@@ -592,7 +587,7 @@ struct PurposeCopy {
 ///
 /// [`MailPurpose::Test`] and [`MailPurpose::EmailChangeNotice`] are not code
 /// purposes; [`test_message`] and [`notice_message`] render them.
-pub(crate) fn code_message(
+pub fn code_message(
     purpose: MailPurpose,
     locale: MailLocale,
     domain: &str,
@@ -673,11 +668,7 @@ pub(crate) fn code_message(
 /// no code and no link: it only tells a reader who did not make the change whom
 /// to contact. `address` is the previous address, omitted when the caller has
 /// none.
-pub(crate) fn notice_message(
-    locale: MailLocale,
-    domain: &str,
-    address: Option<&str>,
-) -> MailMessage {
+pub fn notice_message(locale: MailLocale, domain: &str, address: Option<&str>) -> MailMessage {
     let previous = address.filter(|address| !address.is_empty());
     let (subject, lang, text, lead, previous_html, advice) = match locale {
         MailLocale::En => {
@@ -754,7 +745,7 @@ pub(crate) fn notice_message(
 
 /// Renders the Operator connectivity test whose subject is
 /// `Neha mail delivery test (<domain>)`.
-pub(crate) fn test_message(locale: MailLocale, domain: &str) -> MailMessage {
+pub fn test_message(locale: MailLocale, domain: &str) -> MailMessage {
     let subject = format!("Neha mail delivery test ({domain})");
     let escaped_domain = escape_html(domain);
     let (lang, text, lead, note) = match locale {

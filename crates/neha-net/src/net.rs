@@ -7,9 +7,13 @@
 //! tests.
 
 use std::fmt;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
+
+use neha::config::bare_host;
+
+pub use neha::config::{OutboundAllowEntry, SecurityPolicy};
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
@@ -17,116 +21,6 @@ type BoxError = Box<dyn std::error::Error + Send + Sync>;
 /// refuses a private destination.
 const PUBLIC_HOSTS_ONLY: &str =
     "this Space reaches public hosts only; pair a Local Computer for a private network";
-
-/// One Operator-configured exception in `NEHA_OUTBOUND_ALLOWLIST`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum OutboundAllowEntry {
-    /// An IPv4 or IPv6 address or CIDR prefix (for example `10.20.0.0/16` or `198.18.0.0/15`).
-    Cidr {
-        /// The masked network address.
-        network: IpAddr,
-        /// The prefix length in bits (`0..=32` for IPv4, `0..=128` for IPv6).
-        prefix_len: u8,
-    },
-    /// An exact lowercase hostname (for example `mcp.corp.internal`).
-    Host(String),
-    /// A wildcard hostname suffix (`*.corp.internal` matches `a.corp.internal`, not `corp.internal`).
-    WildcardHost(String),
-}
-
-impl OutboundAllowEntry {
-    /// Parses one CIDR, IP literal, exact hostname, or `*.suffix` entry.
-    pub fn parse(raw: &str) -> Result<Self, String> {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            return Err("entry must not be empty".to_owned());
-        }
-        if let Some((addr_part, prefix_part)) = trimmed.split_once('/') {
-            if prefix_part.contains('/') {
-                return Err(format!("invalid CIDR entry {trimmed:?}"));
-            }
-            let ip: IpAddr = bare_host(addr_part)
-                .parse()
-                .map_err(|_| format!("invalid CIDR address in {trimmed:?}"))?;
-            let prefix_len: u8 = prefix_part
-                .parse()
-                .map_err(|_| format!("invalid CIDR prefix length in {trimmed:?}"))?;
-            return match ip {
-                IpAddr::V4(v4) if prefix_len <= 32 => Ok(Self::Cidr {
-                    network: IpAddr::V4(mask_ipv4(v4, prefix_len)),
-                    prefix_len,
-                }),
-                IpAddr::V6(v6) if prefix_len <= 128 => Ok(Self::Cidr {
-                    network: IpAddr::V6(mask_ipv6(v6, prefix_len)),
-                    prefix_len,
-                }),
-                _ => Err(format!("CIDR prefix length out of range in {trimmed:?}")),
-            };
-        }
-        if let Ok(ip) = bare_host(trimmed).parse::<IpAddr>() {
-            let prefix_len = match ip {
-                IpAddr::V4(_) => 32,
-                IpAddr::V6(_) => 128,
-            };
-            return Ok(Self::Cidr {
-                network: ip,
-                prefix_len,
-            });
-        }
-        let normalized = trimmed
-            .strip_suffix('.')
-            .unwrap_or(trimmed)
-            .to_ascii_lowercase();
-        if let Some(suffix) = normalized.strip_prefix("*.") {
-            if !valid_hostname(suffix) {
-                return Err(format!("invalid wildcard host {trimmed:?}"));
-            }
-            return Ok(Self::WildcardHost(suffix.to_owned()));
-        }
-        if !valid_hostname(&normalized) || normalized.parse::<IpAddr>().is_ok() {
-            return Err(format!("invalid host or CIDR entry {trimmed:?}"));
-        }
-        Ok(Self::Host(normalized))
-    }
-
-    /// Whether this entry explicitly permits `host` by name.
-    #[must_use]
-    pub fn matches_host(&self, host: &str) -> bool {
-        let normalized = normalize_host(host);
-        if normalized.is_empty() {
-            return false;
-        }
-        match self {
-            Self::Host(expected) => normalized == *expected,
-            Self::WildcardHost(suffix) => {
-                normalized.len() > suffix.len() + 1
-                    && normalized.ends_with(suffix.as_str())
-                    && normalized.as_bytes()[normalized.len() - suffix.len() - 1] == b'.'
-            }
-            Self::Cidr { .. } => false,
-        }
-    }
-
-    /// Whether this entry permits the resolved or literal `address`.
-    #[must_use]
-    pub fn matches_ip(&self, address: IpAddr) -> bool {
-        let Self::Cidr {
-            network,
-            prefix_len,
-        } = *self
-        else {
-            return false;
-        };
-        match (network, address) {
-            (IpAddr::V4(net), IpAddr::V4(ip)) => ipv4_in_cidr(ip, net, prefix_len),
-            (IpAddr::V4(net), IpAddr::V6(ip)) => ip
-                .to_ipv4_mapped()
-                .is_some_and(|mapped| ipv4_in_cidr(mapped, net, prefix_len)),
-            (IpAddr::V6(net), IpAddr::V6(ip)) => ipv6_in_cidr(ip, net, prefix_len),
-            (IpAddr::V6(_), IpAddr::V4(_)) => false,
-        }
-    }
-}
 
 /// The outbound resolver refused every address returned for a destination.
 ///
@@ -444,62 +338,6 @@ fn explicit_loopback(host: &str) -> bool {
             .is_ok_and(|address| address.is_loopback())
 }
 
-fn bare_host(host: &str) -> &str {
-    host.strip_prefix('[')
-        .and_then(|host| host.strip_suffix(']'))
-        .unwrap_or(host)
-}
-
-fn normalize_host(host: &str) -> String {
-    let bare = bare_host(host.trim());
-    bare.strip_suffix('.').unwrap_or(bare).to_ascii_lowercase()
-}
-
-fn valid_hostname(host: &str) -> bool {
-    if host.is_empty() || host.len() > 253 {
-        return false;
-    }
-    host.split('.').all(|label| {
-        !label.is_empty()
-            && label.len() <= 63
-            && label
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
-            && !label.starts_with('-')
-            && !label.ends_with('-')
-    })
-}
-
-fn mask_ipv4(address: Ipv4Addr, prefix_len: u8) -> Ipv4Addr {
-    if prefix_len == 0 {
-        return Ipv4Addr::UNSPECIFIED;
-    }
-    let mask = !0_u32 << (32 - prefix_len);
-    Ipv4Addr::from(u32::from(address) & mask)
-}
-
-fn mask_ipv6(address: Ipv6Addr, prefix_len: u8) -> Ipv6Addr {
-    if prefix_len == 0 {
-        return Ipv6Addr::UNSPECIFIED;
-    }
-    let mask = !0_u128 << (128 - prefix_len);
-    Ipv6Addr::from(u128::from(address) & mask)
-}
-
-fn ipv4_in_cidr(ip: Ipv4Addr, network: Ipv4Addr, prefix_len: u8) -> bool {
-    if prefix_len > 32 {
-        return false;
-    }
-    prefix_len == 0 || ((u32::from(ip) ^ u32::from(network)) >> (32 - prefix_len)) == 0
-}
-
-fn ipv6_in_cidr(ip: Ipv6Addr, network: Ipv6Addr, prefix_len: u8) -> bool {
-    if prefix_len > 128 {
-        return false;
-    }
-    prefix_len == 0 || ((u128::from(ip) ^ u128::from(network)) >> (128 - prefix_len)) == 0
-}
-
 fn public_address(address: IpAddr) -> bool {
     match address {
         IpAddr::V4(address) => public_ipv4(address),
@@ -548,76 +386,6 @@ fn public_ipv4(address: Ipv4Addr) -> bool {
         || documentation
         || relay
         || octets[0] >= 224)
-}
-
-/// Policy flags controlling private network egress, stdio MCP execution, and
-/// account sign-in identifiers.
-#[derive(Clone, PartialEq, Eq)]
-pub struct SecurityPolicy {
-    /// Whether an Account signs in with an email address. Local deployments
-    /// sign in with a username instead.
-    pub require_email: bool,
-    /// Whether this deployment may install and launch a local stdio MCP
-    /// server. A containerized or multi-Space deployment keeps no supported
-    /// local-process sandbox, so neither may.
-    pub allow_stdio_mcp: bool,
-    /// Whether a tenant-configured Provider, MCP server, or package index may
-    /// name a private or loopback address. A multi-Space deployment reaches
-    /// public addresses only and follows no redirect unless overridden by
-    /// `NEHA_ALLOW_PRIVATE_ENDPOINTS`, `NEHA_OUTBOUND_ALLOWLIST`, or
-    /// `NEHA_OUTBOUND_PROXY`.
-    pub allow_private_endpoints: bool,
-    /// Optional HTTP(S) proxy dedicated to tenant outbound requests
-    /// (`NEHA_OUTBOUND_PROXY`). When set, tenant requests route through this
-    /// proxy and delegate egress filtering to it.
-    pub outbound_proxy: Option<Arc<str>>,
-    /// Optional allowlist of CIDRs, IPs, and hostnames
-    /// (`NEHA_OUTBOUND_ALLOWLIST`) admitted when `allow_private_endpoints` is
-    /// false.
-    pub outbound_allowlist: Arc<[OutboundAllowEntry]>,
-}
-
-impl fmt::Debug for SecurityPolicy {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("SecurityPolicy")
-            .field("require_email", &self.require_email)
-            .field("allow_stdio_mcp", &self.allow_stdio_mcp)
-            .field("allow_private_endpoints", &self.allow_private_endpoints)
-            .field(
-                "outbound_proxy",
-                &self.outbound_proxy.as_ref().map(|_| "<redacted>"),
-            )
-            .field("outbound_allowlist", &self.outbound_allowlist)
-            .finish()
-    }
-}
-
-impl SecurityPolicy {
-    /// Returns an Operator-trusted egress policy for Deployment-owned
-    /// Providers, keeping the sign-in and `stdio` MCP rules unchanged.
-    #[must_use]
-    pub fn trusted_operator(&self) -> Self {
-        Self {
-            require_email: self.require_email,
-            allow_stdio_mcp: self.allow_stdio_mcp,
-            allow_private_endpoints: true,
-            outbound_proxy: None,
-            outbound_allowlist: Arc::from([]),
-        }
-    }
-}
-
-impl Default for SecurityPolicy {
-    fn default() -> Self {
-        Self {
-            require_email: false,
-            allow_stdio_mcp: true,
-            allow_private_endpoints: true,
-            outbound_proxy: None,
-            outbound_allowlist: Arc::from([]),
-        }
-    }
 }
 
 #[cfg(test)]

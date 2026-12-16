@@ -12,9 +12,9 @@ layer = "app"
 [features]
 # What the integration tests need from inside the crate. `cargo test --all-features`
 # turns it on; a production build does not compile it.
-test-support = ["neha-channel/test-support", "neha-space/test-support"]
+test-support = ["neha-sql/test-support"]
 # PostgreSQL is opt-in so Local desktop builds keep zero PostgreSQL dependencies.
-postgres = ["neha-space/postgres", "sqlx/postgres", "sqlx/uuid"]
+postgres = ["neha-sql/postgres", "sqlx/postgres", "sqlx/uuid"]
 
 [dependencies]
 argon2 = "0.6"
@@ -27,11 +27,14 @@ hmac.workspace = true
 jsonwebtoken.workspace = true
 lettre.workspace = true
 neha = { path = "../neha", features = ["cluster"] }
-neha-channel = { path = "../neha-channel" }
+neha-crypto = { path = "../neha-crypto" }
 neha-host-api = { path = "../neha-host-api" }
 neha-model-client = { path = "../neha-model-client" }
-neha-space = { path = "../neha-space" }
+neha-net = { path = "../neha-net", features = ["cluster"] }
+neha-record = { path = "../neha-record" }
+neha-sql = { path = "../neha-sql" }
 neha-supervisor-client = { path = "../neha-supervisor-client" }
+neha-telemetry = { path = "../neha-telemetry" }
 rand.workspace = true
 reqwest = { workspace = true, features = ["form", "json", "query", "rustls", "stream"] }
 serde = { workspace = true, features = ["derive"] }
@@ -48,23 +51,12 @@ uuid = { workspace = true, features = ["v7"] }
 webauthn-rs = { version = "0.6.2", default-features = false, features = ["danger-allow-state-serialisation"] }
 
 [dev-dependencies]
-neha-computer = { path = "../neha-computer" }
-neha-gateway = { path = "../neha-gateway", features = ["postgres", "test-support"] }
-neha-space = { path = "../neha-space", features = ["test-support"] }
-neha-supervisor-client = { path = "../neha-supervisor-client", features = ["test-support"] }
 p256 = "0.14"
 proptest.workspace = true
 rsa = "0.10"
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
-tokio-tungstenite.workspace = true
-tracing-subscriber.workspace = true
 webauthn-authenticator-rs = { version = "0.6.2", default-features = false, features = ["softpasskey"] }
-
-# The Control Plane integration tests, one binary.
-[[test]]
-name = "it"
-required-features = ["test-support"]
 
 [lints]
 workspace = true

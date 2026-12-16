@@ -12,7 +12,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use hmac::{Hmac, KeyInit as _, Mac as _};
 use neha::id::Id;
-use neha_space::db::{DbRead, DbTx};
+use neha_sql::db::{DbRead, DbTx};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePool};
@@ -23,21 +23,22 @@ mod accounts;
 mod billing;
 mod identities;
 mod rows;
-pub(crate) mod schema;
+pub mod schema;
 mod security;
-#[cfg(test)]
-mod security_tests;
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub mod security_tests;
 mod sessions;
 mod spaces;
 
 use sessions::liveness_cutoffs;
 
-pub(crate) use neha_space::identity::{
+pub use neha::identity::{
     normalize_code as normalize_device_code, random_code as random_device_code,
 };
 
 /// Makes a random URL-safe secret.
-pub(crate) fn random_token() -> String {
+pub fn random_token() -> String {
     use rand::RngExt as _;
     let mut bytes = [0_u8; 32];
     rand::rng().fill(&mut bytes);
@@ -45,12 +46,12 @@ pub(crate) fn random_token() -> String {
 }
 
 /// Returns a secret's SHA-256 digest.
-pub(crate) fn hash_token(token: &str) -> [u8; 32] {
+pub fn hash_token(token: &str) -> [u8; 32] {
     Sha256::digest(token.as_bytes()).into()
 }
 
 /// Binds one email code to the exact Space invitation it verifies.
-pub(crate) fn space_invitation_code_purpose(invitation: Id) -> String {
+pub fn space_invitation_code_purpose(invitation: Id) -> String {
     format!("space-invite:{invitation}")
 }
 
@@ -64,7 +65,7 @@ pub(crate) fn canonical_invitation_token(token: &str) -> bool {
 
 /// Makes a 16-byte URL-safe device identifier.
 pub(crate) fn random_device_id() -> String {
-    neha_space::identity::random_base64(16)
+    neha::identity::random_base64(16)
 }
 
 /// Returns the digest that binds a device code without retaining it.
@@ -87,7 +88,7 @@ pub(crate) fn space_invitation_token(key: &[u8; 32], invitation: Id) -> Result<S
 ///
 /// Kept as the single authoritative implementation shared by `Hosting` and
 /// `HostStore` so every Membership write and lookup agrees on the exact key.
-pub(crate) fn pairwise_subject(key: &[u8; 32], space: Id, account: Id) -> String {
+pub fn pairwise_subject(key: &[u8; 32], space: Id, account: Id) -> String {
     let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("an HMAC key");
     mac.update(space.to_string().as_bytes());
     mac.update(b"\0");
@@ -100,12 +101,12 @@ pub(crate) fn pairwise_subject(key: &[u8; 32], space: Id, account: Id) -> String
 /// Kept here, rather than beside each backend's invitation purpose, so the
 /// Control Plane that issues the code and both stores that spend it share one
 /// authoritative spelling.
-pub(crate) fn email_change_code_purpose(account: Id) -> String {
+pub fn email_change_code_purpose(account: Id) -> String {
     format!("email-change:{account}")
 }
 
 /// Binds one password-reset code to the Account that requested it.
-pub(crate) fn reset_code_purpose(account: Id) -> String {
+pub fn reset_code_purpose(account: Id) -> String {
     format!("reset:{account}")
 }
 
@@ -201,7 +202,7 @@ pub(crate) const SESSION_AGE_TTL_SECS: i64 = 180 * 24 * 60 * 60;
 pub const DELETED_SPACE_RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 /// The default number of Accounts one Space invitation admits.
-pub use neha_space::seam::DEFAULT_SPACE_INVITATION_MAX_USES;
+pub use neha::seam::DEFAULT_SPACE_INVITATION_MAX_USES;
 
 /// The largest finite use cap a Space invitation accepts (`0` means unlimited).
 pub const MAX_SPACE_INVITATION_MAX_USES: u32 = 10_000;
@@ -350,7 +351,7 @@ pub use neha_host_api::store::{
     SpaceInvitationKind, SpaceInvitationStatus, valid_compute_pool,
 };
 
-pub(crate) trait HostDeploymentConfigExt: Sized {
+pub trait HostDeploymentConfigExt: Sized {
     /// Applies the startup environment default for the Hosted Compute rate when
     /// the Operator has never explicitly configured one.
     #[must_use]
@@ -778,7 +779,7 @@ pub enum HostMaintenanceLock {
 /// A per-Space ownership-transfer serialization lock held across a Space's
 /// `UserTransfer` or Cluster `depart_member`. PostgreSQL holds a dedicated
 /// transaction-scoped advisory lock; SQLite uses the Hosting in-process lock.
-pub(crate) enum HostSpaceTransferLock {
+pub enum HostSpaceTransferLock {
     /// The SQLite backend relies on the process-local transfer lock.
     Local,
     /// The PostgreSQL transaction holding the per-Space transfer advisory lock.
@@ -793,7 +794,7 @@ pub(crate) enum HostSpaceTransferLock {
 /// a Membership departure under the per-Space directory lock.
 #[derive(Clone, Debug)]
 #[allow(clippy::large_enum_variant)]
-pub(crate) enum DepartLockedOutcome {
+pub enum DepartLockedOutcome {
     /// The departure committed (or observed an idempotent self-leave).
     Departed(SpaceLeave),
     /// The target owns the Space after reconciliation and cannot depart.
@@ -807,7 +808,7 @@ pub(crate) enum DepartLockedOutcome {
 /// A per-Space directory reconciliation lock held from Record read through
 /// Host write. PostgreSQL keeps it in one transaction so it is safe with
 /// PgBouncer transaction pooling; SQLite uses the Hosting in-process lock.
-pub(crate) enum HostSpaceDirectoryLock {
+pub enum HostSpaceDirectoryLock {
     /// The SQLite backend relies on the process-local ordering lock.
     Local,
     /// The PostgreSQL transaction that owns the Space's advisory lock.
@@ -818,7 +819,7 @@ pub(crate) enum HostSpaceDirectoryLock {
     },
 }
 
-pub(super) enum StorePool {
+pub(crate) enum StorePool {
     Sqlite(SqlitePool),
     #[cfg(feature = "postgres")]
     Postgres {
@@ -830,9 +831,49 @@ pub(super) enum StorePool {
 
 /// The deployment's accounts, sessions, and Space directory.
 pub struct HostStore {
-    pub(super) pool: StorePool,
+    pub(crate) pool: StorePool,
     subject_key: RwLock<Option<[u8; 32]>>,
     schema_version: i64,
+}
+
+/// Verifies the Host schema baseline version bounds before opening a store.
+///
+/// The Deployment startup path additionally verifies the joint Space + Host
+/// schema; this Host-only admission keeps standalone recovery commands from
+/// opening a database written by an incompatible build.
+#[cfg(feature = "postgres")]
+async fn verify_host_schema_version(control_pool: &sqlx::PgPool) -> Result<i64, HostError> {
+    let (found, minimum): (i64, Option<i64>) =
+        sqlx::query_as("SELECT version, min_reader_version FROM host_schema")
+            .fetch_one(control_pool)
+            .await?;
+    let current = SCHEMA_VERSION;
+    let oldest = current - 2;
+    if found > current {
+        return Err(HostError::Invalid(format!(
+            "host_schema schema version {found} is newer than this build supports ({current})"
+        )));
+    }
+    if found < oldest {
+        return Err(HostError::Invalid(format!(
+            "host_schema schema version {found} is older than {oldest}; restore a supported backup or migrate it offline"
+        )));
+    }
+    match minimum {
+        Some(minimum) if minimum <= current => {}
+        Some(minimum) => {
+            return Err(HostError::Invalid(format!(
+                "host_schema requires reader version {minimum}, newer than this build supports ({current})"
+            )));
+        }
+        None if found < current => {
+            return Err(HostError::Invalid(format!(
+                "host_schema schema version {found} has no minimum reader version; restore a supported baseline or run owner-side schema setup"
+            )));
+        }
+        None => {}
+    }
+    Ok(found)
 }
 
 impl HostStore {
@@ -847,7 +888,7 @@ impl HostStore {
     }
 
     /// Binds the Deployment HMAC key so every Membership write stores `subject`.
-    pub(crate) fn set_subject_key(&self, key: [u8; 32]) {
+    pub fn set_subject_key(&self, key: [u8; 32]) {
         *self
             .subject_key
             .write()
@@ -862,7 +903,7 @@ impl HostStore {
         .map(|key| pairwise_subject(&key, space_id, account_id))
     }
 
-    pub(super) async fn begin_read(&self) -> Result<DbRead, HostError> {
+    pub async fn begin_read(&self) -> Result<DbRead, HostError> {
         match &self.pool {
             StorePool::Sqlite(pool) => Ok(DbRead::acquire_sqlite(pool).await?),
             #[cfg(feature = "postgres")]
@@ -880,9 +921,9 @@ impl HostStore {
 
     /// Opens the deployment tables in the process-wide PostgreSQL pool.
     #[cfg(feature = "postgres")]
-    #[cfg(test)]
-    pub(crate) async fn open_postgres(pool: sqlx::PgPool) -> Result<Self, HostError> {
-        let control_pool = neha_space::postgres::control_pool_from(&pool)
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn open_postgres(pool: sqlx::PgPool) -> Result<Self, HostError> {
+        let control_pool = neha_sql::postgres::control_pool_from(&pool)
             .await
             .map_err(|error| HostError::Invalid(error.to_string()))?;
         Self::open_postgres_with_control(pool, control_pool).await
@@ -890,19 +931,14 @@ impl HostStore {
 
     /// Opens the deployment tables with an isolated control pool.
     #[cfg(feature = "postgres")]
-    pub(crate) async fn open_postgres_with_control(
+    pub async fn open_postgres_with_control(
         pool: sqlx::PgPool,
         control_pool: sqlx::PgPool,
     ) -> Result<Self, HostError> {
-        crate::postgres::verify_schema_versions(&pool)
-            .await
-            .map_err(|error| HostError::Invalid(error.to_string()))?;
+        let schema_version = verify_host_schema_version(&control_pool).await?;
         let directory_lock_pool = sqlx::postgres::PgPoolOptions::new()
             .max_connections(16)
             .connect_with(control_pool.connect_options().as_ref().clone())
-            .await?;
-        let schema_version: i64 = sqlx::query_scalar("SELECT version FROM host_schema")
-            .fetch_one(&control_pool)
             .await?;
         Ok(Self {
             pool: StorePool::Postgres {
@@ -940,13 +976,22 @@ impl HostStore {
         })
     }
 
+    /// Replaces the active PostgreSQL pool for a connection-failure test.
+    #[cfg(all(feature = "postgres", any(test, feature = "test-support")))]
+    pub fn set_pool_for_test(&mut self, pool: sqlx::PgPool) {
+        match &mut self.pool {
+            StorePool::Postgres { pool: current, .. } => *current = pool,
+            StorePool::Sqlite(_) => unreachable!("the PostgreSQL login test requires PostgreSQL"),
+        }
+    }
+
     /// Opens a PostgreSQL deployment by URL for an offline recovery command.
     #[cfg(feature = "postgres")]
     pub async fn open_postgres_url(url: &str) -> Result<Self, HostError> {
-        let pool = neha_space::postgres::build_pool(url, None)
+        let pool = neha_sql::postgres::build_pool(url, None)
             .await
             .map_err(|error| HostError::Invalid(error.to_string()))?;
-        let control = neha_space::postgres::control_pool_from(&pool)
+        let control = neha_sql::postgres::control_pool_from(&pool)
             .await
             .map_err(|error| HostError::Invalid(error.to_string()))?;
         Self::open_postgres_with_control(pool, control).await
@@ -973,7 +1018,7 @@ impl HostStore {
 
     /// Returns the physical Host schema version observed at startup.
     #[must_use]
-    pub(crate) fn schema_version(&self) -> i64 {
+    pub fn schema_version(&self) -> i64 {
         self.schema_version
     }
 
@@ -991,7 +1036,7 @@ impl HostStore {
     fn validate_display_name(display_name: &str) -> Result<(), HostError> {
         let display_name = display_name.trim();
         if display_name.is_empty()
-            || display_name.chars().count() > neha_space::identity::MAX_DISPLAY_NAME_CHARS
+            || display_name.chars().count() > neha::identity::MAX_DISPLAY_NAME_CHARS
         {
             return Err(HostError::InvalidDisplayName);
         }
@@ -1176,11 +1221,6 @@ mod normalize_email_tests {
         }
     }
 }
-
-#[cfg(test)]
-mod contract;
-#[cfg(all(test, feature = "postgres"))]
-mod postgres_tests;
 
 #[cfg(test)]
 mod normalize_email_proptests {

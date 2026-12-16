@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use subtle::ConstantTimeEq as _;
 
-use neha_space::identity::SessionClient;
+use neha::seam::SessionClient;
 
 use super::mail::{MailLocale, MailTestError};
 use super::{
@@ -32,12 +32,12 @@ use super::{
 };
 
 /// The public 503 message when an Account freeze left Space Runs unstopped.
-pub(crate) const FREEZE_INCOMPLETE_MESSAGE: &str = "the Account is disabled, but its Spaces could not cancel their Runs; retry the disable request";
+pub const FREEZE_INCOMPLETE_MESSAGE: &str = "the Account is disabled, but its Spaces could not cancel their Runs; retry the disable request";
 
 /// The public 503 message when a disabled Space could not be unfrozen.
-pub(crate) const UNFREEZE_INCOMPLETE_MESSAGE: &str = "the Space could not be unfrozen; retry later";
+pub const UNFREEZE_INCOMPLETE_MESSAGE: &str = "the Space could not be unfrozen; retry later";
 
-pub(crate) fn router(hosting: Arc<ControlPlane>) -> Router {
+pub fn router(hosting: Arc<ControlPlane>) -> Router {
     let router = Router::new()
         .route("/healthz", get(health))
         .route("/readyz", get(ready))
@@ -238,10 +238,10 @@ async fn ready(State(hosting): State<Arc<ControlPlane>>) -> Response {
 }
 
 async fn hosting_metrics(headers: HeaderMap) -> Response {
-    let Some(expected) = neha_space::metrics::token() else {
+    let Some(expected) = neha_telemetry::metrics::token() else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let supplied = neha_space::credentials::request_credential(&headers)
+    let supplied = neha_net::credentials::request_credential(&headers)
         .ok()
         .flatten()
         .unwrap_or("");
@@ -250,7 +250,7 @@ async fn hosting_metrics(headers: HeaderMap) -> Response {
     if !authorized {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    let instruments = neha_space::metrics::install();
+    let instruments = neha_telemetry::metrics::install();
     instruments.scrape();
     match instruments.render() {
         Ok(body) => (
@@ -270,14 +270,14 @@ async fn api_not_found() -> HostApiError {
 }
 
 /// An error the root domain answers.
-pub(crate) struct HostApiError {
+pub struct HostApiError {
     status: StatusCode,
     code: &'static str,
     message: String,
 }
 
 impl HostApiError {
-    pub(crate) fn invalid(message: impl Into<String>) -> Self {
+    pub fn invalid(message: impl Into<String>) -> Self {
         Self {
             status: StatusCode::BAD_REQUEST,
             code: "invalid_argument",
@@ -285,7 +285,7 @@ impl HostApiError {
         }
     }
 
-    pub(crate) fn password_too_short() -> Self {
+    pub fn password_too_short() -> Self {
         Self {
             status: StatusCode::BAD_REQUEST,
             code: "password_too_short",
@@ -325,7 +325,7 @@ impl HostApiError {
         }
     }
 
-    pub(crate) fn unauthorized(message: impl Into<String>) -> Self {
+    pub fn unauthorized(message: impl Into<String>) -> Self {
         Self {
             status: StatusCode::UNAUTHORIZED,
             code: "unauthorized",
@@ -349,7 +349,7 @@ impl HostApiError {
         }
     }
 
-    pub(crate) fn not_found(message: impl Into<String>) -> Self {
+    pub fn not_found(message: impl Into<String>) -> Self {
         Self {
             status: StatusCode::NOT_FOUND,
             code: "not_found",
@@ -399,10 +399,10 @@ impl HostApiError {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl HostApiError {
     /// Returns the status and JSON body a test helper reproduces.
-    pub(crate) fn into_test_body(self) -> (StatusCode, Value) {
+    pub fn into_test_body(self) -> (StatusCode, Value) {
         (
             self.status,
             serde_json::json!({"code": self.code, "message": self.message}),
@@ -674,22 +674,28 @@ impl From<super::HostError> for HostApiError {
 }
 
 /// The root session a request carries.
-pub(crate) struct HostAuthed {
-    pub(crate) account: HostAccount,
-    pub(crate) session: HostSession,
+pub struct HostAuthed {
+    pub account: HostAccount,
+    pub session: HostSession,
 }
 
 /// Resolves one root-domain endpoint's state to its Control Plane.
 ///
 /// Both the account and the Space-lifecycle routers share the extractor, so
 /// either state type answers the same Host Session question.
-pub(crate) trait HostState {
+pub trait HostState {
     fn control_plane(&self) -> &ControlPlane;
 }
 
-impl HostState for Arc<ControlPlane> {
+impl HostState for ControlPlane {
     fn control_plane(&self) -> &ControlPlane {
         self
+    }
+}
+
+impl<T: HostState + ?Sized> HostState for Arc<T> {
+    fn control_plane(&self) -> &ControlPlane {
+        (**self).control_plane()
     }
 }
 
@@ -698,7 +704,7 @@ impl<S: HostState + Send + Sync> FromRequestParts<S> for HostAuthed {
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
         let hosting = state.control_plane();
-        let authenticated = match neha_space::credentials::request_credential(&parts.headers) {
+        let authenticated = match neha_net::credentials::request_credential(&parts.headers) {
             Ok(Some(token)) => hosting
                 .store()
                 .authenticate(&super::store::hash_token(token))
@@ -937,8 +943,8 @@ struct VerifyInvitationRequest {
 }
 
 #[derive(Deserialize)]
-pub(crate) struct SetDisabledRequest {
-    pub(crate) disabled: bool,
+pub struct SetDisabledRequest {
+    pub disabled: bool,
 }
 
 #[derive(Deserialize)]
@@ -1058,11 +1064,11 @@ pub use neha_host_api::routes::{
     SpacesResponse, UrlResponse,
 };
 
-pub(crate) fn account_json(account: &HostAccount) -> Value {
+pub fn account_json(account: &HostAccount) -> Value {
     json!(account)
 }
 
-pub(crate) fn admin_space_json(space: &HostSpace, owner_email: &str) -> AdminSpaceView {
+pub fn admin_space_json(space: &HostSpace, owner_email: &str) -> AdminSpaceView {
     AdminSpaceView {
         id: space.id,
         address: space.address.clone(),
@@ -1074,14 +1080,14 @@ pub(crate) fn admin_space_json(space: &HostSpace, owner_email: &str) -> AdminSpa
     }
 }
 
-pub(crate) fn set_cookie(response: &mut Response, cookie: String) {
+pub fn set_cookie(response: &mut Response, cookie: String) {
     if let Ok(value) = HeaderValue::from_str(&cookie) {
         response.headers_mut().append(SET_COOKIE, value);
     }
 }
 
 /// Refuses a browser request whose Origin names another site.
-pub(crate) fn require_admin_origin(
+pub fn require_admin_origin(
     headers: &HeaderMap,
     hosting: &ControlPlane,
 ) -> Result<(), HostApiError> {
@@ -1103,10 +1109,7 @@ pub(crate) fn require_admin_origin(
     ))
 }
 
-pub(crate) fn require_origin(
-    headers: &HeaderMap,
-    hosting: &ControlPlane,
-) -> Result<(), HostApiError> {
+pub fn require_origin(headers: &HeaderMap, hosting: &ControlPlane) -> Result<(), HostApiError> {
     let Some(origin) = headers.get(ORIGIN).and_then(|value| value.to_str().ok()) else {
         return Ok(());
     };
@@ -1155,24 +1158,16 @@ async fn config(
     };
     let admission = hosting.admission_settings().await?;
     let ux_mode = match hosting.policy.ux_mode {
-        neha_space::config::UxMode::Single => neha::deployment::UxMode::Single,
-        neha_space::config::UxMode::Multi => neha::deployment::UxMode::Multi,
+        neha::config::UxMode::Single => neha::deployment::UxMode::Single,
+        neha::config::UxMode::Multi => neha::deployment::UxMode::Multi,
     };
     let address_mode = match &hosting.policy.address_mode {
-        neha_space::config::AddressMode::SingleOrigin { .. } => {
+        neha::config::AddressMode::SingleOrigin { .. } => {
             neha::deployment::AddressMode::SingleOrigin
         }
-        neha_space::config::AddressMode::Subdomain { .. } => {
-            neha::deployment::AddressMode::Subdomain
-        }
+        neha::config::AddressMode::Subdomain { .. } => neha::deployment::AddressMode::Subdomain,
     };
-    let deployment_mode = match hosting.proxy.deployment() {
-        neha_space::config::DeploymentMode::Local => neha::deployment::DeploymentMode::Local,
-        neha_space::config::DeploymentMode::Standalone => {
-            neha::deployment::DeploymentMode::Standalone
-        }
-        neha_space::config::DeploymentMode::Cluster => neha::deployment::DeploymentMode::Cluster,
-    };
+    let deployment_mode = hosting.proxy.deployment();
     let email_delivery = hosting.mailer().is_some();
     // A remote client reads its own origin, never this machine's loopback
     // listener. The loopback client keeps the loopback origin.
@@ -1200,7 +1195,7 @@ async fn config(
     // client which sections it may open; administration exists only for an
     // Operator, so an ordinary Account never sees those pages offered.
     let console =
-        (hosting.proxy.deployment() != neha_space::config::DeploymentMode::Local).then(|| {
+        (hosting.proxy.deployment() != neha::deployment::DeploymentMode::Local).then(|| {
             ConsoleCapabilities {
                 default_section: if single_origin {
                     ConsoleSection::Account
@@ -1266,10 +1261,10 @@ async fn config(
             .map(|provider| ExternalProviderView {
                 id: provider.id.clone(),
                 kind: match provider.kind {
-                    neha_space::config::ExternalProviderKind::Google => "google",
-                    neha_space::config::ExternalProviderKind::GitHub => "github",
-                    neha_space::config::ExternalProviderKind::Microsoft => "microsoft",
-                    neha_space::config::ExternalProviderKind::Oidc => "oidc",
+                    neha::config::ExternalProviderKind::Google => "google",
+                    neha::config::ExternalProviderKind::GitHub => "github",
+                    neha::config::ExternalProviderKind::Microsoft => "microsoft",
+                    neha::config::ExternalProviderKind::Oidc => "oidc",
                 }
                 .to_owned(),
                 display_name: provider.brand_display_name().to_owned(),
@@ -1431,12 +1426,12 @@ fn set_step_cookies(head: &mut axum::http::HeaderMap, cookies: Vec<String>) {
 }
 
 /// The wire name of one provider kind.
-fn provider_kind_name(kind: neha_space::config::ExternalProviderKind) -> &'static str {
+fn provider_kind_name(kind: neha::config::ExternalProviderKind) -> &'static str {
     match kind {
-        neha_space::config::ExternalProviderKind::Google => "google",
-        neha_space::config::ExternalProviderKind::GitHub => "github",
-        neha_space::config::ExternalProviderKind::Microsoft => "microsoft",
-        neha_space::config::ExternalProviderKind::Oidc => "oidc",
+        neha::config::ExternalProviderKind::Google => "google",
+        neha::config::ExternalProviderKind::GitHub => "github",
+        neha::config::ExternalProviderKind::Microsoft => "microsoft",
+        neha::config::ExternalProviderKind::Oidc => "oidc",
     }
 }
 
@@ -1854,12 +1849,12 @@ async fn start_device_login(
     Ok(Json(json!({
         "device": started.device,
         "code": started.code,
-        "expires_in": neha_space::identity::PAIRING_TTL_SECS,
-        "interval": neha_space::identity::PAIRING_POLL_SECS,
+        "expires_in": neha::identity::PAIRING_TTL_SECS,
+        "interval": neha::identity::PAIRING_POLL_SECS,
         "verification_url": format!(
             "{}/device?code={}",
             verification_origin.trim_end_matches('/'),
-            neha_space::identity::display_code(&started.code)
+            neha::identity::display_code(&started.code)
         ),
     })))
 }
@@ -2054,7 +2049,7 @@ async fn start_browser_connect(
         device: started.device.clone(),
         code: started.code,
         expires_in: started.expires_in,
-        interval: neha_space::identity::PAIRING_POLL_SECS,
+        interval: neha::identity::PAIRING_POLL_SECS,
     })
     .into_response();
     set_cookie(
@@ -2798,8 +2793,8 @@ async fn admin_system(
         None => (false, None, None),
     };
     let storage_backend = match &hosting.storage {
-        neha_space::config::Storage::Local => "local",
-        neha_space::config::Storage::S3(_) => "s3",
+        neha::config::Storage::Local => "local",
+        neha::config::Storage::S3(_) => "s3",
     };
     let workers_enabled = hosting.config.worker_config.is_some();
     let workers_always_on = hosting
@@ -2807,24 +2802,16 @@ async fn admin_system(
         .worker_config
         .as_ref()
         .is_some_and(neha_supervisor_client::WorkerConfig::always_on);
-    let deployment_mode = match hosting.proxy.deployment() {
-        neha_space::config::DeploymentMode::Local => neha::deployment::DeploymentMode::Local,
-        neha_space::config::DeploymentMode::Standalone => {
-            neha::deployment::DeploymentMode::Standalone
-        }
-        neha_space::config::DeploymentMode::Cluster => neha::deployment::DeploymentMode::Cluster,
-    };
+    let deployment_mode = hosting.proxy.deployment();
     let address_mode = match &hosting.policy.address_mode {
-        neha_space::config::AddressMode::SingleOrigin { .. } => {
+        neha::config::AddressMode::SingleOrigin { .. } => {
             neha::deployment::AddressMode::SingleOrigin
         }
-        neha_space::config::AddressMode::Subdomain { .. } => {
-            neha::deployment::AddressMode::Subdomain
-        }
+        neha::config::AddressMode::Subdomain { .. } => neha::deployment::AddressMode::Subdomain,
     };
     let ux_mode = match hosting.policy.ux_mode {
-        neha_space::config::UxMode::Single => neha::deployment::UxMode::Single,
-        neha_space::config::UxMode::Multi => neha::deployment::UxMode::Multi,
+        neha::config::UxMode::Single => neha::deployment::UxMode::Single,
+        neha::config::UxMode::Multi => neha::deployment::UxMode::Multi,
     };
     let passkey_enabled = passkey_enabled(&request_origin);
     Ok(Json(AdminSystemView {
@@ -2846,10 +2833,10 @@ async fn admin_system(
             .map(|provider| ExternalProviderView {
                 id: provider.id.clone(),
                 kind: match provider.kind {
-                    neha_space::config::ExternalProviderKind::Google => "google",
-                    neha_space::config::ExternalProviderKind::GitHub => "github",
-                    neha_space::config::ExternalProviderKind::Microsoft => "microsoft",
-                    neha_space::config::ExternalProviderKind::Oidc => "oidc",
+                    neha::config::ExternalProviderKind::Google => "google",
+                    neha::config::ExternalProviderKind::GitHub => "github",
+                    neha::config::ExternalProviderKind::Microsoft => "microsoft",
+                    neha::config::ExternalProviderKind::Oidc => "oidc",
                 }
                 .to_owned(),
                 display_name: provider.brand_display_name().to_owned(),

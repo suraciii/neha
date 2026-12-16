@@ -2,7 +2,7 @@
 
 use neha::id::Id;
 use neha::time::Timestamp;
-use neha_space::db::{LockKey, is_unique_violation};
+use neha_sql::db::{LockKey, is_unique_violation};
 
 use super::accounts::{SELECT_ACCOUNTS, lock_account};
 use super::rows::{account_from_row, identity_from_row, inserted_session};

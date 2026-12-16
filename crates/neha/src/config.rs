@@ -1,9 +1,12 @@
 //! Configuration vocabulary shared by deployment and Space startup.
 
 use std::fmt;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
+use serde::Deserialize;
 use thiserror::Error;
 
 use crate::deployment::DeploymentMode;
@@ -356,4 +359,594 @@ impl DatabasePlan {
             statement_cache,
         })
     }
+}
+
+/// The address one deployment gives its only Space when it hosts one.
+pub const DEFAULT_SPACE_ADDRESS: &str = "default";
+
+/// The sign-in methods one deployment offers, from `[auth]`.
+///
+/// External sign-in belongs to a Hosted deployment: a Local deployment keeps
+/// its local account and refuses the section. A provider's `client_secret` is
+/// read from the environment variable it names at load time, so the file never
+/// holds the value.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AuthConfig {
+    /// Whether the deployment accepts a password sign-in.
+    pub password_login: bool,
+    /// The external providers, in the order the sign-in page shows them.
+    pub providers: Vec<ExternalProvider>,
+}
+
+impl Default for AuthConfig {
+    fn default() -> Self {
+        Self {
+            password_login: true,
+            providers: Vec::new(),
+        }
+    }
+}
+
+/// The authorization protocol an external provider speaks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ExternalProviderKind {
+    /// Google's OpenID Connect endpoints.
+    Google,
+    /// GitHub's OAuth 2.0 endpoints.
+    GitHub,
+    /// Microsoft Entra ID.
+    Microsoft,
+    /// Any standard OpenID Connect provider.
+    Oidc,
+}
+
+/// The tenant form one Microsoft Entra ID provider signs in against.
+///
+/// A tenant is either a multi-tenant sentinel or one tenant's GUID, never a
+/// domain name: Entra ID writes the tenant GUID into `iss` and `tid` whatever
+/// the portal shows, so the configuration parses to this mode and every token
+/// rule reads the mode instead of re-testing the string.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MicrosoftTenantMode {
+    /// One tenant, named by its GUID: every token names exactly that tenant.
+    Single,
+    /// The `common` sentinel: work, school, and personal accounts.
+    Common,
+    /// The `organizations` sentinel: work and school accounts only.
+    Organizations,
+    /// The `consumers` sentinel: personal accounts only.
+    Consumers,
+}
+
+/// Whether one text is the canonical GUID form Microsoft uses for a tenant: 36
+/// characters in the `8-4-4-4-12` hexadecimal shape, in either case.
+#[must_use]
+pub fn is_tenant_id(tenant: &str) -> bool {
+    let bytes = tenant.as_bytes();
+    bytes.len() == 36
+        && bytes.iter().enumerate().all(|(index, byte)| {
+            if matches!(index, 8 | 13 | 18 | 23) {
+                *byte == b'-'
+            } else {
+                byte.is_ascii_hexdigit()
+            }
+        })
+}
+
+/// One external sign-in provider a deployment offers.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ExternalProvider {
+    /// The identifier in the sign-in route and the callback address.
+    pub id: String,
+    /// The protocol endpoints the provider speaks.
+    pub kind: ExternalProviderKind,
+    /// The label the sign-in page shows; a preset defaults to its brand.
+    pub display_name: String,
+    /// The public client identifier the provider issued.
+    pub client_id: String,
+    /// The confidential client's secret, read from `client_secret_env`.
+    pub client_secret: String,
+    /// The OpenID Connect issuer; present only for `kind = "oidc"`.
+    pub issuer: Option<String>,
+    /// The Microsoft Entra ID tenant; present only for `kind = "microsoft"`,
+    /// and lowercase: one of `common`, `organizations`, `consumers`, or the
+    /// tenant's GUID.
+    pub tenant: Option<String>,
+    /// The scopes the authorization request asks for.
+    pub scopes: Vec<String>,
+    /// The email domains this provider admits; empty admits every domain.
+    pub allowed_email_domains: Vec<String>,
+    /// Whether this provider creates an account; absent follows the
+    /// deployment's registration mode.
+    pub allow_sign_up: Option<bool>,
+    /// Whether this OpenID Connect provider admits an identity whose
+    /// `email_verified` claim is absent or false.
+    pub trust_unverified_email: bool,
+}
+
+impl std::fmt::Debug for ExternalProvider {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // A configuration printed for a log must not print its secret: the
+        // deployment's environment variable is the only place the value lives
+        // outside the token request.
+        formatter
+            .debug_struct("ExternalProvider")
+            .field("id", &self.id)
+            .field("kind", &self.kind)
+            .field("display_name", &self.display_name)
+            .field("client_id", &self.client_id)
+            .field("client_secret", &"<redacted>")
+            .field("issuer", &self.issuer)
+            .field("tenant", &self.tenant)
+            .field("scopes", &self.scopes)
+            .field("allowed_email_domains", &self.allowed_email_domains)
+            .field("allow_sign_up", &self.allow_sign_up)
+            .field("trust_unverified_email", &self.trust_unverified_email)
+            .finish()
+    }
+}
+
+impl ExternalProvider {
+    /// Returns the callback address this provider redirects to.
+    #[must_use]
+    pub fn redirect_uri(&self, origin: &str) -> String {
+        format!(
+            "{}/api/host/oauth/{}/callback",
+            origin.trim_end_matches('/'),
+            self.id
+        )
+    }
+
+    /// Returns the name the sign-in page shows for this provider.
+    ///
+    /// A preset may omit `display_name`; the brand name is its default.
+    #[must_use]
+    pub fn brand_display_name(&self) -> &str {
+        if !self.display_name.is_empty() {
+            return &self.display_name;
+        }
+        match self.kind {
+            ExternalProviderKind::Google => "Google",
+            ExternalProviderKind::GitHub => "GitHub",
+            ExternalProviderKind::Microsoft => "Microsoft",
+            ExternalProviderKind::Oidc => &self.display_name,
+        }
+    }
+
+    /// Returns the Microsoft tenant mode this provider signs in against, or
+    /// `None` for every other provider.
+    ///
+    /// A parsed configuration normalized `tenant` to a sentinel or a GUID, so
+    /// the only tenant that is not a sentinel is one tenant's id; an
+    /// un-normalized value is read as `Single`, which token verification then
+    /// refuses unless it is exactly the configured issuer.
+    #[must_use]
+    pub fn microsoft_tenant_mode(&self) -> Option<MicrosoftTenantMode> {
+        if self.kind != ExternalProviderKind::Microsoft {
+            return None;
+        }
+        Some(match self.tenant.as_deref() {
+            Some("organizations") => MicrosoftTenantMode::Organizations,
+            Some("consumers") => MicrosoftTenantMode::Consumers,
+            Some("common") | None => MicrosoftTenantMode::Common,
+            Some(_) => MicrosoftTenantMode::Single,
+        })
+    }
+}
+
+impl AuthConfig {
+    /// Returns the provider with this identifier.
+    #[must_use]
+    pub fn provider(&self, id: &str) -> Option<&ExternalProvider> {
+        self.providers.iter().find(|provider| provider.id == id)
+    }
+
+    /// Returns whether this provider may create an account at sign-in.
+    ///
+    /// A provider's `allow_sign_up` wins; an absent value follows the
+    /// deployment's registration mode.
+    #[must_use]
+    pub fn allows_sign_up(&self, provider: &ExternalProvider, deployment_open: bool) -> bool {
+        provider.allow_sign_up.unwrap_or(deployment_open)
+    }
+
+    /// Refuses external sign-in on a deployment that cannot offer it.
+    pub fn validate_for(&self, deployment: DeploymentMode) -> Result<(), ConfigError> {
+        if deployment != DeploymentMode::Local || (self.password_login && self.providers.is_empty())
+        {
+            return Ok(());
+        }
+
+        Err(ConfigError::Invalid(
+            "a Local deployment does not offer external sign-in; the [auth] section belongs to a Hosted deployment"
+                .to_owned(),
+        ))
+    }
+}
+
+/// What a deployment's client surface offers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum UxMode {
+    /// One Space: the deployment hides its directory and enters that Space.
+    #[default]
+    Single,
+    /// Many Spaces: the deployment lists them, reports quotas, and runs the
+    /// Operator view.
+    Multi,
+}
+
+/// How one origin's requests reach the Control Plane and the Spaces.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AddressMode {
+    /// One origin serves `/api/host/*` and the default Space, so a browser
+    /// shares one Host Session cookie with both.
+    SingleOrigin {
+        /// The address of the one Space this deployment hosts.
+        default_address: String,
+    },
+    /// The root domain serves the Control Plane and each Space answers on its
+    /// own `<address>.<domain>` subdomain.
+    Subdomain {
+        /// The public root domain, such as `neha.example.com`.
+        domain: String,
+    },
+}
+
+impl Default for AddressMode {
+    fn default() -> Self {
+        Self::SingleOrigin {
+            default_address: DEFAULT_SPACE_ADDRESS.to_owned(),
+        }
+    }
+}
+
+/// One Operator-configured exception in `NEHA_OUTBOUND_ALLOWLIST`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OutboundAllowEntry {
+    /// An IPv4 or IPv6 address or CIDR prefix (for example `10.20.0.0/16` or `198.18.0.0/15`).
+    Cidr {
+        /// The masked network address.
+        network: IpAddr,
+        /// The prefix length in bits (`0..=32` for IPv4, `0..=128` for IPv6).
+        prefix_len: u8,
+    },
+    /// An exact lowercase hostname (for example `mcp.corp.internal`).
+    Host(String),
+    /// A wildcard hostname suffix (`*.corp.internal` matches `a.corp.internal`, not `corp.internal`).
+    WildcardHost(String),
+}
+
+impl OutboundAllowEntry {
+    /// Parses one CIDR, IP literal, exact hostname, or `*.suffix` entry.
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Err("entry must not be empty".to_owned());
+        }
+        if let Some((addr_part, prefix_part)) = trimmed.split_once('/') {
+            if prefix_part.contains('/') {
+                return Err(format!("invalid CIDR entry {trimmed:?}"));
+            }
+            let ip: IpAddr = bare_host(addr_part)
+                .parse()
+                .map_err(|_| format!("invalid CIDR address in {trimmed:?}"))?;
+            let prefix_len: u8 = prefix_part
+                .parse()
+                .map_err(|_| format!("invalid CIDR prefix length in {trimmed:?}"))?;
+            return match ip {
+                IpAddr::V4(v4) if prefix_len <= 32 => Ok(Self::Cidr {
+                    network: IpAddr::V4(mask_ipv4(v4, prefix_len)),
+                    prefix_len,
+                }),
+                IpAddr::V6(v6) if prefix_len <= 128 => Ok(Self::Cidr {
+                    network: IpAddr::V6(mask_ipv6(v6, prefix_len)),
+                    prefix_len,
+                }),
+                _ => Err(format!("CIDR prefix length out of range in {trimmed:?}")),
+            };
+        }
+        if let Ok(ip) = bare_host(trimmed).parse::<IpAddr>() {
+            let prefix_len = match ip {
+                IpAddr::V4(_) => 32,
+                IpAddr::V6(_) => 128,
+            };
+            return Ok(Self::Cidr {
+                network: ip,
+                prefix_len,
+            });
+        }
+        let normalized = trimmed
+            .strip_suffix('.')
+            .unwrap_or(trimmed)
+            .to_ascii_lowercase();
+        if let Some(suffix) = normalized.strip_prefix("*.") {
+            if !valid_hostname(suffix) {
+                return Err(format!("invalid wildcard host {trimmed:?}"));
+            }
+            return Ok(Self::WildcardHost(suffix.to_owned()));
+        }
+        if !valid_hostname(&normalized) || normalized.parse::<IpAddr>().is_ok() {
+            return Err(format!("invalid host or CIDR entry {trimmed:?}"));
+        }
+        Ok(Self::Host(normalized))
+    }
+
+    /// Whether this entry explicitly permits `host` by name.
+    #[must_use]
+    pub fn matches_host(&self, host: &str) -> bool {
+        let normalized = normalize_host(host);
+        if normalized.is_empty() {
+            return false;
+        }
+        match self {
+            Self::Host(expected) => normalized == *expected,
+            Self::WildcardHost(suffix) => {
+                normalized.len() > suffix.len() + 1
+                    && normalized.ends_with(suffix.as_str())
+                    && normalized.as_bytes()[normalized.len() - suffix.len() - 1] == b'.'
+            }
+            Self::Cidr { .. } => false,
+        }
+    }
+
+    /// Whether this entry permits the resolved or literal `address`.
+    #[must_use]
+    pub fn matches_ip(&self, address: IpAddr) -> bool {
+        let Self::Cidr {
+            network,
+            prefix_len,
+        } = *self
+        else {
+            return false;
+        };
+        match (network, address) {
+            (IpAddr::V4(net), IpAddr::V4(ip)) => ipv4_in_cidr(ip, net, prefix_len),
+            (IpAddr::V4(net), IpAddr::V6(ip)) => ip
+                .to_ipv4_mapped()
+                .is_some_and(|mapped| ipv4_in_cidr(mapped, net, prefix_len)),
+            (IpAddr::V6(net), IpAddr::V6(ip)) => ipv6_in_cidr(ip, net, prefix_len),
+            (IpAddr::V6(_), IpAddr::V4(_)) => false,
+        }
+    }
+}
+
+/// Policy flags controlling private network egress, stdio MCP execution, and
+/// account sign-in identifiers.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SecurityPolicy {
+    /// Whether an Account signs in with an email address. Local deployments
+    /// sign in with a username instead.
+    pub require_email: bool,
+    /// Whether this deployment may install and launch a local stdio MCP
+    /// server. A containerized or multi-Space deployment keeps no supported
+    /// local-process sandbox, so neither may.
+    pub allow_stdio_mcp: bool,
+    /// Whether a tenant-configured Provider, MCP server, or package index may
+    /// name a private or loopback address. A multi-Space deployment reaches
+    /// public addresses only and follows no redirect unless overridden by
+    /// `NEHA_ALLOW_PRIVATE_ENDPOINTS`, `NEHA_OUTBOUND_ALLOWLIST`, or
+    /// `NEHA_OUTBOUND_PROXY`.
+    pub allow_private_endpoints: bool,
+    /// Optional HTTP(S) proxy dedicated to tenant outbound requests
+    /// (`NEHA_OUTBOUND_PROXY`). When set, tenant requests route through this
+    /// proxy and delegate egress filtering to it.
+    pub outbound_proxy: Option<Arc<str>>,
+    /// Optional allowlist of CIDRs, IPs, and hostnames
+    /// (`NEHA_OUTBOUND_ALLOWLIST`) admitted when `allow_private_endpoints` is
+    /// false.
+    pub outbound_allowlist: Arc<[OutboundAllowEntry]>,
+}
+
+impl fmt::Debug for SecurityPolicy {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("SecurityPolicy")
+            .field("require_email", &self.require_email)
+            .field("allow_stdio_mcp", &self.allow_stdio_mcp)
+            .field("allow_private_endpoints", &self.allow_private_endpoints)
+            .field(
+                "outbound_proxy",
+                &self.outbound_proxy.as_ref().map(|_| "<redacted>"),
+            )
+            .field("outbound_allowlist", &self.outbound_allowlist)
+            .finish()
+    }
+}
+
+impl SecurityPolicy {
+    /// Returns an Operator-trusted egress policy for Deployment-owned
+    /// Providers, keeping the sign-in and `stdio` MCP rules unchanged.
+    #[must_use]
+    pub fn trusted_operator(&self) -> Self {
+        Self {
+            require_email: self.require_email,
+            allow_stdio_mcp: self.allow_stdio_mcp,
+            allow_private_endpoints: true,
+            outbound_proxy: None,
+            outbound_allowlist: Arc::from([]),
+        }
+    }
+}
+
+impl Default for SecurityPolicy {
+    fn default() -> Self {
+        Self {
+            require_email: false,
+            allow_stdio_mcp: true,
+            allow_private_endpoints: true,
+            outbound_proxy: None,
+            outbound_allowlist: Arc::from([]),
+        }
+    }
+}
+
+/// The resolved policy one deployment runs under.
+///
+/// The policy is one value rather than a process-wide observation, so a test
+/// or a second Space in the same process cannot change another's rules.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DeploymentPolicy {
+    /// What a client of this deployment sees.
+    pub ux_mode: UxMode,
+    /// How this deployment splits requests between its planes.
+    pub address_mode: AddressMode,
+    /// The sign-in and egress rules this deployment enforces.
+    pub security: SecurityPolicy,
+    /// The most Spaces this deployment hosts, or none for the default.
+    pub max_spaces: Option<u32>,
+}
+
+impl DeploymentPolicy {
+    /// Resolves the policy a deployment runs under before it opens a listener.
+    ///
+    /// `multi_space` is the Operator's request to host many Spaces, `domain`
+    /// is the public host that request needs, `worker_backed` is whether a
+    /// Supervisor supplies the deployment's Hosted Computers, and
+    /// `containerized` is whether this Space runs in its container image
+    /// (`NEHA_CONTAINERIZED=1`).
+    ///
+    /// The two last values answer different questions and both are needed: a
+    /// containerized Space has no supported local-process sandbox even when it
+    /// disables its Workers, and a Local Space keeps its local `stdio` sandbox
+    /// even when a Supervisor supplies its Hosted Computers. A missing value
+    /// never widens the policy: a containerized Space and a Worker-backed
+    /// Hosted Space both refuse `stdio` MCP servers.
+    pub fn resolve(
+        deployment: DeploymentMode,
+        multi_space: bool,
+        domain: Option<&str>,
+        worker_backed: bool,
+        containerized: bool,
+        max_spaces: Option<u32>,
+    ) -> Result<Self, ConfigError> {
+        if multi_space {
+            let domain = domain
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| {
+                    ConfigError::Invalid(
+                        "a multi-Space deployment needs a public domain".to_owned(),
+                    )
+                })?;
+            return Ok(Self {
+                ux_mode: UxMode::Multi,
+                address_mode: AddressMode::Subdomain {
+                    domain: domain.to_owned(),
+                },
+                security: SecurityPolicy {
+                    require_email: true,
+                    allow_stdio_mcp: false,
+                    allow_private_endpoints: false,
+                    outbound_proxy: None,
+                    outbound_allowlist: Arc::from([]),
+                },
+                max_spaces,
+            });
+        }
+        Ok(Self {
+            ux_mode: UxMode::Single,
+            address_mode: AddressMode::SingleOrigin {
+                default_address: DEFAULT_SPACE_ADDRESS.to_owned(),
+            },
+            security: SecurityPolicy {
+                require_email: deployment != DeploymentMode::Local,
+                allow_stdio_mcp: !deployment.is_cluster()
+                    && !containerized
+                    && (deployment == DeploymentMode::Local || !worker_backed),
+                allow_private_endpoints: true,
+                outbound_proxy: None,
+                outbound_allowlist: Arc::from([]),
+            },
+            max_spaces: Some(1),
+        })
+    }
+
+    /// Applies an explicit private-endpoint override on top of the resolved defaults.
+    #[must_use]
+    pub fn with_private_endpoints(mut self, allow: Option<bool>) -> Self {
+        if let Some(allow) = allow {
+            self.security.allow_private_endpoints = allow;
+        }
+        self
+    }
+
+    /// Routes tenant outbound requests through one dedicated HTTP(S) proxy.
+    #[must_use]
+    pub fn with_outbound_proxy(mut self, proxy: Option<String>) -> Self {
+        self.security.outbound_proxy = proxy.map(Arc::from);
+        self
+    }
+
+    /// Adds Operator-allowlisted CIDRs, IPs, and hostnames to the tenant egress policy.
+    ///
+    /// A non-empty allowlist switches private-endpoint filtering on (fail-closed)
+    /// so single-Space deployments refuse every other non-public range unless
+    /// `NEHA_ALLOW_PRIVATE_ENDPOINTS` explicitly overrides it afterwards.
+    #[must_use]
+    pub fn with_outbound_allowlist(mut self, entries: Vec<OutboundAllowEntry>) -> Self {
+        if !entries.is_empty() {
+            self.security.allow_private_endpoints = false;
+        }
+        self.security.outbound_allowlist = Arc::from(entries);
+        self
+    }
+}
+
+/// Returns the host without brackets around an IPv6 literal.
+#[doc(hidden)]
+pub fn bare_host(host: &str) -> &str {
+    host.strip_prefix('[')
+        .and_then(|host| host.strip_suffix(']'))
+        .unwrap_or(host)
+}
+
+fn normalize_host(host: &str) -> String {
+    let bare = bare_host(host.trim());
+    bare.strip_suffix('.').unwrap_or(bare).to_ascii_lowercase()
+}
+
+fn valid_hostname(host: &str) -> bool {
+    if host.is_empty() || host.len() > 253 {
+        return false;
+    }
+    host.split('.').all(|label| {
+        !label.is_empty()
+            && label.len() <= 63
+            && label
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+    })
+}
+
+fn mask_ipv4(address: Ipv4Addr, prefix_len: u8) -> Ipv4Addr {
+    if prefix_len == 0 {
+        return Ipv4Addr::UNSPECIFIED;
+    }
+    let mask = !0_u32 << (32 - prefix_len);
+    Ipv4Addr::from(u32::from(address) & mask)
+}
+
+fn mask_ipv6(address: Ipv6Addr, prefix_len: u8) -> Ipv6Addr {
+    if prefix_len == 0 {
+        return Ipv6Addr::UNSPECIFIED;
+    }
+    let mask = !0_u128 << (128 - prefix_len);
+    Ipv6Addr::from(u128::from(address) & mask)
+}
+
+fn ipv4_in_cidr(ip: Ipv4Addr, network: Ipv4Addr, prefix_len: u8) -> bool {
+    if prefix_len > 32 {
+        return false;
+    }
+    prefix_len == 0 || ((u32::from(ip) ^ u32::from(network)) >> (32 - prefix_len)) == 0
+}
+
+fn ipv6_in_cidr(ip: Ipv6Addr, network: Ipv6Addr, prefix_len: u8) -> bool {
+    if prefix_len > 128 {
+        return false;
+    }
+    prefix_len == 0 || ((u128::from(ip) ^ u128::from(network)) >> (128 - prefix_len)) == 0
 }

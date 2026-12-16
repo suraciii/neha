@@ -10,10 +10,10 @@ pub const MIN_PASSWORD_BYTES: usize = 8;
 /// Password hashing failed.
 #[derive(Debug, Error)]
 #[error("password hash error: {0}")]
-pub struct PasswordHashError(pub(crate) String);
+pub struct PasswordHashError(pub String);
 
 /// Hashes a password with Argon2id.
-pub(crate) fn hash_password(password: &str) -> Result<String, PasswordHashError> {
+pub fn hash_password(password: &str) -> Result<String, PasswordHashError> {
     Argon2::default()
         .hash_password(password.as_bytes())
         .map(|hash| hash.to_string())
@@ -21,7 +21,7 @@ pub(crate) fn hash_password(password: &str) -> Result<String, PasswordHashError>
 }
 
 /// Checks a password against a stored hash without revealing a bad hash.
-pub(crate) fn password_matches(stored: &str, password: &str) -> bool {
+pub fn password_matches(stored: &str, password: &str) -> bool {
     let Ok(parsed) = PasswordHash::new(stored) else {
         return false;
     };

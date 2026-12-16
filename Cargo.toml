@@ -8,6 +8,7 @@ members = [
     "crates/neha-channel",
     "crates/neha-computer",
     "crates/neha-crypto",
+    "crates/neha-deployment",
     "crates/neha-gateway",
     "crates/neha-host",
     "crates/neha-host-api",
