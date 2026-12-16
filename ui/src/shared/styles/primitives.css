@@ -729,7 +729,7 @@
 
   .dialog__stack {
     display: grid;
-    gap: var(--sp-4);
+    gap: var(--gap-group);
   }
 
   .side-empty {
@@ -1966,6 +1966,13 @@
     flex-direction: column;
     align-items: center;
     background: var(--bg);
+  }
+
+  /* Auth cards are a compact, full-surface exception: their fields keep the
+     pre-S2 6px rhythm until the sign-in and registration surfaces can be
+     verified in a hosted fixture. */
+  .auth .field {
+    gap: 6px;
   }
 
   /* The one entry head belongs to the page, not to either column. */

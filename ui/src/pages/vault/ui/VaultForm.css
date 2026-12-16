@@ -136,7 +136,7 @@
   .vault-form .vault-bots,
   .vault-form .vault-replace__optional {
     display: grid;
-    gap: 6px;
+    gap: var(--gap-detail);
     min-inline-size: 0;
     margin: 0;
     padding: 0;

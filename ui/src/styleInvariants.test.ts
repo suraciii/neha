@@ -330,6 +330,15 @@ function targetsClass(selector: string, name: string): boolean {
   return targetClasses(selector).includes(name);
 }
 
+// A role also owns its `--modifier` surfaces: a rule on
+// `.action-menu__item--danger` or `.field-row--action` still spends the
+// spacing of that role, even when it omits the base class from the selector.
+function targetsRole(selector: string, name: string): boolean {
+  return targetClasses(selector).some(
+    (candidate) => candidate === name || candidate.startsWith(`${name}--`),
+  );
+}
+
 // A compound names a badge/chip family member when badge/status/state/tag/pill/chip
 // is a whole class-name segment, anywhere in the last compound: `.badge`,
 // `.status-pill`, `.tag-count`, `.filter-chip` and `.badge--default` all match,
@@ -516,6 +525,8 @@ const S1_SPACING_TARGETS: {
   },
 ];
 
+const S2_GAP_PROPS = /^(?:gap|row-gap|column-gap)$/;
+
 const S2_SPACING_TARGETS: {
   label: string;
   matches: (selector: string, media: string[]) => boolean;
@@ -523,62 +534,78 @@ const S2_SPACING_TARGETS: {
 }[] = [
   // S2 migrates the linear menu, standard fields/forms, and the dialog gaps.
   // Special shells (the roster launcher, auth's compact form, settings' own
-  // dialog chrome, and the vault/approval dialogs) stay outside this list.
+  // dialog chrome) stay outside this list. DialogShell body overrides
+  // `.process-dialog__body` (dense terminal chrome) and
+  // `.credential-dialog__body` (a secure credential form with its own 14px
+  // rhythm) are explicit opt-outs, not accidental gaps; `.dialog__stack` is a
+  // standard stacked body and stays in scope.
   {
     label: "action menu",
-    matches: (selector) => targetsClass(selector, "action-menu"),
-    props: /^(?:gap|padding(?:-.*)?)$/,
+    matches: (selector) => targetsRole(selector, "action-menu"),
+    props: /^(?:gap|row-gap|column-gap|padding(?:-.*)?)$/,
   },
   {
     label: "action menu head",
-    matches: (selector) => targetsClass(selector, "action-menu__head"),
-    props: /^(?:gap|margin-bottom|padding(?:-.*)?)$/,
+    matches: (selector) => targetsRole(selector, "action-menu__head"),
+    props: /^(?:gap|row-gap|column-gap|margin-bottom|padding(?:-.*)?)$/,
   },
   {
     label: "action menu separator",
-    matches: (selector) => targetsClass(selector, "action-menu__sep"),
+    matches: (selector) => targetsRole(selector, "action-menu__sep"),
     props: /^margin(?:-.*)?$/,
   },
   {
     label: "action menu item",
-    matches: (selector) => targetsClass(selector, "action-menu__item"),
-    props: /^(?:gap|padding(?:-.*)?)$/,
+    matches: (selector) => targetsRole(selector, "action-menu__item"),
+    props: /^(?:gap|row-gap|column-gap|padding(?:-.*)?)$/,
   },
   {
     label: "field",
-    matches: (selector) => targetsClass(selector, "field"),
-    props: /^gap$/,
+    matches: (selector) =>
+      targetsRole(selector, "field") && !/\.auth(?:\b|[-_])/.test(normalizedSelector(selector)),
+    props: S2_GAP_PROPS,
   },
   {
     label: "form",
-    matches: (selector) => normalizedSelector(selector) === ".form",
-    props: /^gap$/,
+    matches: (selector) =>
+      targetsRole(selector, "form") && !/\.auth(?:\b|[-_])/.test(normalizedSelector(selector)),
+    props: S2_GAP_PROPS,
   },
   {
     label: "panel form",
-    matches: (selector) => normalizedSelector(selector) === ".panel__form",
-    props: /^gap$/,
+    matches: (selector) => targetsRole(selector, "panel__form"),
+    props: S2_GAP_PROPS,
   },
   {
     label: "field row",
-    matches: (selector) => targetsClass(selector, "field-row"),
-    props: /^(?:gap|row-gap|column-gap)$/,
+    matches: (selector) => targetsRole(selector, "field-row"),
+    props: S2_GAP_PROPS,
+  },
+  {
+    label: "vault fieldset",
+    matches: (selector) =>
+      targetsClass(selector, "vault-bots") || targetsClass(selector, "vault-replace__optional"),
+    props: S2_GAP_PROPS,
+  },
+  {
+    label: "dialog stack body",
+    matches: (selector) => targetsRole(selector, "dialog__stack"),
+    props: S2_GAP_PROPS,
   },
   {
     label: "dialog body gap",
-    matches: (selector) => targetsClass(selector, "dialog__body"),
-    props: /^gap$/,
+    matches: (selector) => targetsRole(selector, "dialog__body"),
+    props: S2_GAP_PROPS,
   },
   {
     label: "dialog head gap",
-    matches: (selector) =>
-      targetsClass(selector, "dialog__head") && !selector.includes(".settings"),
-    props: /^gap$/,
+    matches: (selector) => targetsRole(selector, "dialog__head") && !selector.includes(".settings"),
+    props: S2_GAP_PROPS,
   },
   {
     label: "dialog foot gap",
-    matches: (selector) => targetsClass(selector, "dialog__foot"),
-    props: /^gap$/,
+    matches: (selector) => targetsRole(selector, "dialog__foot"),
+    props: S2_GAP_PROPS,
   },
 ];
 
@@ -617,9 +644,9 @@ function dialogInlineInsetFindings(entries: FlatRule[]): string[] {
   const exactInset = /^var\(\s*--inset-dialog-inline\s*\)$/;
   const surface = (selector: string): boolean =>
     !selector.includes(".settings") &&
-    (targetsClass(selector, "dialog__head") ||
-      targetsClass(selector, "dialog__body") ||
-      targetsClass(selector, "dialog__foot") ||
+    (targetsRole(selector, "dialog__head") ||
+      targetsRole(selector, "dialog__body") ||
+      targetsRole(selector, "dialog__foot") ||
       targetsClass(selector, "roster-create__foot"));
   for (const entry of entries) {
     if (!entry.selectors.some(surface)) continue;
@@ -629,6 +656,8 @@ function dialogInlineInsetFindings(entries: FlatRule[]): string[] {
         values = paddingHorizontalValues(declaration.value);
       } else if (
         declaration.prop === "padding-inline" ||
+        declaration.prop === "padding-inline-start" ||
+        declaration.prop === "padding-inline-end" ||
         declaration.prop === "padding-left" ||
         declaration.prop === "padding-right"
       ) {
@@ -742,23 +771,40 @@ describe("the stylesheet invariants", () => {
     expect(migratedSpacingFindings(flat)).toEqual([]);
     const spacing = `
       @layer primitives {
-        .action-menu { gap: 2px; padding: 5px; }
-        .action-menu__head { gap: var(--gap-detail); padding: 8px 10px; margin-bottom: 4px; }
-        .action-menu__item { gap: var(--gap-bogus); padding: var(--sp-1) var(--inset-menu); }
-        .field { gap: 6px; }
+        .action-menu { gap: 2px; column-gap: 2px; padding: 5px; }
+        .action-menu__head { gap: var(--gap-detail); row-gap: 2px; padding: 8px 10px; margin-bottom: 4px; }
+        .action-menu__item { gap: var(--gap-bogus); column-gap: 10px; padding: var(--sp-1) var(--inset-menu); }
+        .field { gap: 6px; row-gap: 8px; }
         .field-row { gap: var(--gap-item); }
+        .auth .field { gap: 6px; }
+        .form--compact { gap: 6px; }
+        .panel__form--dense { gap: 8px; }
+        .action-menu__item--danger { padding: 4px 10px; }
+        .field-row--action { column-gap: 10px; }
+        .dialog__stack { gap: 2px; }
         .dialog__head { gap: var(--sp-4); }
         .auth .form { gap: var(--sp-3); }
         .roster__launcher { gap: 4px; padding: 6px; }
+        .process-dialog__body { padding: 12px 16px 16px; gap: 8px; }
+        .credential-dialog__body { gap: 14px; }
       }
     `;
     expect(migratedSpacingFindings(fixtureEntries(spacing))).toEqual([
       "fixture.css: .action-menu gap: 2px",
+      "fixture.css: .action-menu column-gap: 2px",
       "fixture.css: .action-menu padding: 5px",
+      "fixture.css: .action-menu__head row-gap: 2px",
       "fixture.css: .action-menu__head padding: 8px 10px",
       "fixture.css: .action-menu__head margin-bottom: 4px",
       "fixture.css: .action-menu__item gap: var(--gap-bogus)",
+      "fixture.css: .action-menu__item column-gap: 10px",
       "fixture.css: .field gap: 6px",
+      "fixture.css: .field row-gap: 8px",
+      "fixture.css: .form--compact gap: 6px",
+      "fixture.css: .panel__form--dense gap: 8px",
+      "fixture.css: .action-menu__item--danger padding: 4px 10px",
+      "fixture.css: .field-row--action column-gap: 10px",
+      "fixture.css: .dialog__stack gap: 2px",
       "fixture.css: .dialog__head gap: var(--sp-4)",
     ]);
   });
@@ -770,13 +816,18 @@ describe("the stylesheet invariants", () => {
         .dialog__head { padding: 8px var(--inset-dialog-inline); }
         .dialog__body { padding: 12px 16px; }
         .dialog__foot { padding-inline: 16px; }
+        .dialog__head { padding-inline-start: 12px; }
+        .dialog__foot { padding-inline-end: 16px; }
         .settings > .dialog__head { padding: 0 var(--sp-5); }
         .roster-create__foot { padding: var(--sp-3) var(--sp-5) calc(var(--sp-4) + var(--safe-bottom)); }
+        .process-dialog__body { padding: 12px 16px 16px; }
       }
     `;
     expect(dialogInlineInsetFindings(fixtureEntries(spacing))).toEqual([
       "fixture.css: .dialog__body padding: 12px 16px",
       "fixture.css: .dialog__foot padding-inline: 16px",
+      "fixture.css: .dialog__head padding-inline-start: 12px",
+      "fixture.css: .dialog__foot padding-inline-end: 16px",
       "fixture.css: .roster-create__foot padding: var(--sp-3) var(--sp-5) calc(var(--sp-4) + var(--safe-bottom))",
     ]);
   });
