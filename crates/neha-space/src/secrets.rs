@@ -26,7 +26,7 @@ use rand::Rng as _;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::config::DeploymentMode;
 use crate::crypto::{self, KEY_BYTES};
@@ -792,10 +792,11 @@ impl Secrets {
         let Some(sealed) = self.store.secret(name).await? else {
             return Ok(None);
         };
-        let plain = self.open_named(name, &sealed)?;
-        String::from_utf8(plain)
-            .map(Some)
-            .map_err(|_| SecretsError::Corrupt)
+        let plain = Zeroizing::new(self.open_named(name, &sealed)?);
+        let text = std::str::from_utf8(plain.as_slice())
+            .map_err(|_| SecretsError::Corrupt)?
+            .to_owned();
+        Ok(Some(text))
     }
 
     /// Removes one named auxiliary secret. An absent row is already clean.
@@ -844,8 +845,8 @@ impl Secrets {
     ) -> Result<SecretWrite, SecretsError> {
         self.ensure_secrets_ready()?;
         let name = ssh_credential_name(computer);
-        let value = serde_json::to_vec(secret).map_err(|_| SecretsError::Encrypt)?;
-        let ciphertext = self.seal_named(&name, &value)?;
+        let value = Zeroizing::new(serde_json::to_vec(secret).map_err(|_| SecretsError::Encrypt)?);
+        let ciphertext = self.seal_named(&name, value.as_slice())?;
         Ok(SecretWrite::Upsert { name, ciphertext })
     }
 
@@ -873,8 +874,8 @@ impl Secrets {
         let Some(sealed) = self.store.secret(&name).await? else {
             return Ok(None);
         };
-        let plain = self.open_named(&name, &sealed)?;
-        serde_json::from_slice(&plain)
+        let plain = Zeroizing::new(self.open_named(&name, &sealed)?);
+        serde_json::from_slice(plain.as_slice())
             .map(Some)
             .map_err(|_| SecretsError::Corrupt)
     }
@@ -1937,6 +1938,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_named_secret_that_is_not_utf8_is_corrupt() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::open(dir.path()).unwrap();
+        let secrets = Secrets::for_test(&home).await.unwrap();
+        let name = "bg_proc:computer:invalid-utf8";
+        secrets
+            .put_named_secret(name, &[0xff, 0xfe, 0xfd])
+            .await
+            .unwrap();
+        let error = secrets
+            .get_named_secret(name)
+            .await
+            .expect_err("invalid UTF-8 is corrupt");
+        assert!(matches!(error, SecretsError::Corrupt), "{error:?}");
+    }
+
+    #[tokio::test]
     async fn an_ssh_credential_round_trips_without_naming_its_secret() {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::open(dir.path()).unwrap();
@@ -1971,6 +1989,32 @@ mod tests {
         };
         secrets.store.delete_secret(name).await.unwrap();
         assert_eq!(secrets.ssh_credential(computer).await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn an_ssh_credential_that_cannot_decode_is_corrupt() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::open(dir.path()).unwrap();
+        let secrets = Secrets::for_test(&home).await.unwrap();
+        let computer = Id::new();
+        let name = super::ssh_credential_name(computer);
+
+        secrets.put_named_secret(&name, b"not-json").await.unwrap();
+        let error = secrets
+            .ssh_credential(computer)
+            .await
+            .expect_err("malformed JSON is corrupt");
+        assert!(matches!(error, SecretsError::Corrupt), "{error:?}");
+
+        secrets
+            .put_named_secret(&name, &[0xff, 0xfe, 0xfd])
+            .await
+            .unwrap();
+        let error = secrets
+            .ssh_credential(computer)
+            .await
+            .expect_err("invalid UTF-8 is corrupt");
+        assert!(matches!(error, SecretsError::Corrupt), "{error:?}");
     }
 
     #[tokio::test]
