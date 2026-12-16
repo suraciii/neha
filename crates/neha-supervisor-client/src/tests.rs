@@ -765,6 +765,7 @@ async fn a_newer_running_generation_keeps_the_reset_protected() {
         started: tokio::time::Instant::now(),
         unreadable_since: None,
         none_since: None,
+        not_found_since: None,
         saw_running: false,
         foreground: false,
         confirmed_complete: false,
@@ -833,6 +834,7 @@ async fn a_brief_read_failure_does_not_release_a_long_running_reset() {
         started: tokio::time::Instant::now(),
         unreadable_since: None,
         none_since: None,
+        not_found_since: None,
         saw_running: false,
         foreground: false,
         confirmed_complete: false,
@@ -892,11 +894,164 @@ async fn persistent_unreadable_reset_state_is_released_as_lost() {
         started: tokio::time::Instant::now() - Duration::from_millis(60),
         unreadable_since: Some(tokio::time::Instant::now() - Duration::from_millis(60)),
         none_since: None,
+        not_found_since: None,
         saw_running: false,
         foreground: false,
         confirmed_complete: false,
     };
 
+    assert!(matches!(
+        client.poll_reset(computer, &mut tracking).await,
+        ResetPoll::Failed(ResetError::Definitive(message))
+            if message.contains("lost the reset")
+    ));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_running_reset_fails_at_its_total_limit_but_tolerates_unavailable_reads_before_it() {
+    let computer = Id::new();
+    let reads = Arc::new(AtomicUsize::new(0));
+    let read_count = Arc::clone(&reads);
+    let app = Router::new().route(
+        "/v1/workers/{computer}/reset",
+        get(move || {
+            let read_count = Arc::clone(&read_count);
+            async move {
+                match read_count.fetch_add(1, Ordering::SeqCst) {
+                    0 => (
+                        axum::http::StatusCode::OK,
+                        Json(json!({"state": "running", "generation": 1})),
+                    )
+                        .into_response(),
+                    _ => (
+                        axum::http::StatusCode::BAD_GATEWAY,
+                        Json(json!({"error": "temporarily unavailable"})),
+                    )
+                        .into_response(),
+                }
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(axum::serve(listener, app).into_future());
+    let config = WorkerConfig::for_test(
+        format!("http://{address}"),
+        "secret",
+        false,
+        Duration::from_secs(1),
+    )
+    .with_reset_lost_window(Duration::from_millis(50))
+    .with_reset_running_timeout(Duration::from_millis(100));
+    let client = SupervisorClient::new(&config).unwrap();
+    let mut tracking = ResetTracking {
+        op_id: Id::new(),
+        computer,
+        command: Id::new(),
+        result: serde_json::json!({}),
+        before: 0,
+        target: Some(1),
+        started: tokio::time::Instant::now(),
+        unreadable_since: None,
+        none_since: None,
+        not_found_since: None,
+        saw_running: false,
+        foreground: false,
+        confirmed_complete: false,
+    };
+
+    assert!(matches!(
+        client.poll_reset(computer, &mut tracking).await,
+        ResetPoll::Pending
+    ));
+    // Past the short lost window but still inside the running limit, an
+    // unreadable Supervisor does not release a reset that was seen running.
+    tokio::time::advance(Duration::from_millis(60)).await;
+    assert!(matches!(
+        client.poll_reset(computer, &mut tracking).await,
+        ResetPoll::Unavailable
+    ));
+    // At the total running limit the reset can no longer make progress.
+    tokio::time::advance(Duration::from_millis(50)).await;
+    assert!(matches!(
+        client.poll_reset(computer, &mut tracking).await,
+        ResetPoll::Failed(ResetError::Definitive(message))
+            if message.contains("did not finish")
+    ));
+}
+
+#[tokio::test(start_paused = true)]
+async fn consecutive_not_found_after_running_fails_after_the_lost_window() {
+    let computer = Id::new();
+    let reads = Arc::new(AtomicUsize::new(0));
+    let read_count = Arc::clone(&reads);
+    let app = Router::new().route(
+        "/v1/workers/{computer}/reset",
+        get(move || {
+            let read_count = Arc::clone(&read_count);
+            async move {
+                match read_count.fetch_add(1, Ordering::SeqCst) {
+                    0 | 2 => (
+                        axum::http::StatusCode::OK,
+                        Json(json!({"state": "running", "generation": 1})),
+                    )
+                        .into_response(),
+                    _ => (
+                        axum::http::StatusCode::NOT_FOUND,
+                        Json(json!({"error": "not found"})),
+                    )
+                        .into_response(),
+                }
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(axum::serve(listener, app).into_future());
+    let config = WorkerConfig::for_test(
+        format!("http://{address}"),
+        "secret",
+        false,
+        Duration::from_secs(1),
+    )
+    .with_reset_lost_window(Duration::from_millis(50));
+    let client = SupervisorClient::new(&config).unwrap();
+    let mut tracking = ResetTracking {
+        op_id: Id::new(),
+        computer,
+        command: Id::new(),
+        result: serde_json::json!({}),
+        before: 0,
+        target: Some(1),
+        started: tokio::time::Instant::now(),
+        unreadable_since: None,
+        none_since: None,
+        not_found_since: None,
+        saw_running: false,
+        foreground: false,
+        confirmed_complete: false,
+    };
+
+    assert!(matches!(
+        client.poll_reset(computer, &mut tracking).await,
+        ResetPoll::Pending
+    ));
+    // One not-found read is not yet the lost window.
+    assert!(matches!(
+        client.poll_reset(computer, &mut tracking).await,
+        ResetPoll::Unavailable
+    ));
+    // A running read in between resets the consecutive not-found window.
+    tokio::time::advance(Duration::from_millis(20)).await;
+    assert!(matches!(
+        client.poll_reset(computer, &mut tracking).await,
+        ResetPoll::Pending
+    ));
+    assert!(matches!(
+        client.poll_reset(computer, &mut tracking).await,
+        ResetPoll::Unavailable
+    ));
+    tokio::time::advance(Duration::from_millis(60)).await;
     assert!(matches!(
         client.poll_reset(computer, &mut tracking).await,
         ResetPoll::Failed(ResetError::Definitive(message))

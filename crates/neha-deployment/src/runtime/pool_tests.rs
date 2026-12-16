@@ -10,7 +10,6 @@ use axum::extract::{ConnectInfo, State};
 use axum::http::header::HOST;
 use axum::http::{HeaderMap, Method, Request, StatusCode, Uri};
 use axum::response::Response;
-#[cfg(feature = "postgres")]
 use futures_util::future::BoxFuture;
 use neha::cluster::GatewaySignature;
 use neha::id::Id;
@@ -18,7 +17,6 @@ use neha::id::Id;
 use neha::role::Role as SpaceRole;
 use neha_space::config::Storage;
 use neha_space::proxy::ProxyConfig;
-#[cfg(feature = "postgres")]
 use neha_space::space_backend::{
     DepartureImpact, OfflineDirectory, SpaceBackend, SpaceBackendError,
 };
@@ -483,6 +481,215 @@ async fn maintenance_purges_expired_spaces_only_in_this_compute_pool() {
         .expect("the expired pool-b Space row must remain");
     assert_eq!(kept.status, "deleted");
     assert_eq!(kept.compute_pool, "pool-b");
+}
+
+#[tokio::test]
+async fn maintenance_forgets_only_old_creating_spaces_in_this_compute_pool() {
+    let (_directory, mut hosting) = local_hosting(true).await;
+    let owner = create_owner(&hosting, "orphan-owner@example.com").await;
+    let now = neha::time::Timestamp::now().as_microseconds();
+    let minute = 60 * 1_000_000;
+    let mut rows = Vec::new();
+    for (address, pool, age) in [
+        ("orphan-old-a", "pool-a", 11 * minute),
+        ("orphan-fresh-a", "pool-a", minute),
+        ("orphan-old-b", "pool-b", 11 * minute),
+    ] {
+        let id = Id::new();
+        hosting
+            .cp
+            .store
+            .insert_space_in_pool(id, address, "Orphan", owner.id, pool)
+            .await
+            .unwrap();
+        hosting
+            .cp
+            .store
+            .set_space_created_at_for_test(id, now - age)
+            .await
+            .unwrap();
+        rows.push(id);
+    }
+    crate::runtime::with_runtime_mut(&mut hosting, |runtime| {
+        runtime.compute_pool = "pool-a".to_owned();
+        runtime.compute_pools = vec!["pool-a".to_owned()];
+    });
+    assert!(hosting.maintenance_round().await.unwrap());
+    assert!(
+        hosting.cp.store.space(rows[0]).await.unwrap().is_none(),
+        "an old creating Space in this pool is forgotten"
+    );
+    assert_eq!(
+        hosting
+            .cp
+            .store
+            .space(rows[1])
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        "creating",
+        "a fresh creating Space may still be in flight"
+    );
+    assert_eq!(
+        hosting
+            .cp
+            .store
+            .space(rows[2])
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        "creating",
+        "another pool's creating Space belongs to that pool's Pods"
+    );
+}
+
+#[tokio::test]
+async fn a_stateless_host_forgets_only_old_creating_spaces_in_its_configured_pools() {
+    let (_directory, mut hosting) = local_hosting(true).await;
+    let owner = create_owner(&hosting, "host-orphan-owner@example.com").await;
+    let now = neha::time::Timestamp::now().as_microseconds();
+    let minute = 60 * 1_000_000;
+    let mut rows = Vec::new();
+    for (address, pool, age) in [
+        ("host-orphan-old-a", "pool-a", 11 * minute),
+        ("host-orphan-fresh-a", "pool-a", minute),
+        ("host-orphan-old-c", "pool-c", 11 * minute),
+    ] {
+        let id = Id::new();
+        hosting
+            .cp
+            .store
+            .insert_space_in_pool(id, address, "Host Orphan", owner.id, pool)
+            .await
+            .unwrap();
+        hosting
+            .cp
+            .store
+            .set_space_created_at_for_test(id, now - age)
+            .await
+            .unwrap();
+        rows.push(id);
+    }
+    crate::runtime::with_runtime_mut(&mut hosting, |runtime| {
+        runtime.placement = SpacePlacement::cluster_for_test(Role::Host);
+        runtime.compute_pool = "pool-a".to_owned();
+        runtime.compute_pools = vec!["pool-a".to_owned(), "pool-b".to_owned()];
+    });
+    assert!(!hosting.maintenance_round().await.unwrap());
+    assert!(
+        hosting.cp.store.space(rows[0]).await.unwrap().is_none(),
+        "an old creating Space in a configured pool is forgotten"
+    );
+    assert_eq!(
+        hosting
+            .cp
+            .store
+            .space(rows[1])
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        "creating",
+        "a fresh creating Space may still be in flight"
+    );
+    assert_eq!(
+        hosting
+            .cp
+            .store
+            .space(rows[2])
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        "creating",
+        "a pool outside NEHA_COMPUTE_POOLS is not this Host's to clean"
+    );
+}
+
+/// A Space backend whose cold provisioning always fails.
+struct FailingColdBackend;
+
+impl SpaceBackend for FailingColdBackend {
+    fn directory_available(
+        &self,
+        _space_id: Id,
+    ) -> BoxFuture<'static, Result<bool, SpaceBackendError>> {
+        Box::pin(async { Ok(true) })
+    }
+
+    fn read_directory(
+        &self,
+        _space_id: Id,
+    ) -> BoxFuture<'static, Result<OfflineDirectory, SpaceBackendError>> {
+        Box::pin(async { Err(SpaceBackendError::DirectoryUnavailable) })
+    }
+
+    fn departure_impact(
+        &self,
+        _space_id: Id,
+        _subject: &str,
+    ) -> BoxFuture<'static, Result<DepartureImpact, SpaceBackendError>> {
+        Box::pin(async { Ok(DepartureImpact::default()) })
+    }
+
+    fn prepare_restore(&self, _space_id: Id) -> BoxFuture<'static, Result<u64, SpaceBackendError>> {
+        Box::pin(async { Ok(0) })
+    }
+
+    fn provision_cold(
+        &self,
+        _space_id: Id,
+        _subject: &str,
+        _display_name: &str,
+        _compute_pool: &str,
+    ) -> BoxFuture<'static, Result<(), SpaceBackendError>> {
+        Box::pin(async {
+            Err(SpaceBackendError::Home(
+                "injected cold-provision failure".to_owned(),
+            ))
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_failed_stateless_host_cold_bootstrap_forgets_its_creating_row() {
+    let (_directory, mut hosting) = local_hosting(true).await;
+    let owner = create_owner(&hosting, "cold-host-owner@example.com").await;
+    crate::runtime::with_runtime_mut(&mut hosting, |runtime| {
+        runtime.placement = SpacePlacement::cluster_for_test(Role::Host);
+        runtime.compute_pool = "pool-a".to_owned();
+        runtime.compute_pools = vec!["pool-a".to_owned(), "pool-b".to_owned()];
+        runtime.local_compute_pools = vec!["pool-a".to_owned()];
+        runtime.workers = neha_space::config::WorkerPlan::Disabled;
+    });
+    crate::runtime::with_control_plane_mut(&mut hosting, |cp| {
+        cp.space_backend = Arc::new(FailingColdBackend);
+    });
+    let error = hosting
+        .create_space(&owner, "Cold Failure", Some("cold-failure"))
+        .await
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("injected cold-provision failure"),
+        "{error}"
+    );
+    assert!(
+        hosting.cp.store.all_space_rows().await.unwrap().is_empty(),
+        "a failed stateless Host cold bootstrap forgets its creating row"
+    );
+    assert!(
+        hosting
+            .cp
+            .store
+            .spaces_for_owner(owner.id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }
 
 // -------------------------------------------------------------------------
@@ -3803,4 +4010,75 @@ async fn concurrent_reservations_follow_one_lock_order() {
             .len(),
         4
     );
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn concurrent_change_locks_never_starve_the_business_pool() {
+    let Some(url) = neha_space::postgres::test_database_url() else {
+        return;
+    };
+    let directory = tempfile::tempdir().unwrap();
+    let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
+    let control = crate::postgres::control_pool_from(&pool).await.unwrap();
+    let business = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(2)
+        .acquire_timeout(Duration::from_secs(2))
+        .connect_with(pool.connect_options().as_ref().clone())
+        .await
+        .unwrap();
+    let store = HostStore::open_postgres_with_control(business.clone(), control.clone())
+        .await
+        .unwrap();
+    let mut hosting = Hosting::for_test(local_config(directory.path(), true), store);
+    let account = hosting
+        .cp
+        .store
+        .create_account(
+            "change-lock-owner@example.com",
+            "Owner",
+            "unused",
+            false,
+            10,
+        )
+        .await
+        .unwrap();
+    crate::runtime::with_runtime_mut(&mut hosting, |runtime| {
+        runtime.placement = SpacePlacement::cluster_for_test(Role::All);
+    });
+    crate::runtime::with_control_plane_mut(&mut hosting, |cp| {
+        cp.cluster_pool = Some(business.clone());
+        cp.proxy = ProxyConfig::cluster_for_test(MOCK_SECRET, "127.0.0.1/32").unwrap();
+    });
+    let barrier = Arc::new(tokio::sync::Barrier::new(3));
+    let space = Id::new();
+    let mut tasks = tokio::task::JoinSet::new();
+    for lock_space in [false, true] {
+        let hosting = Arc::clone(&hosting);
+        let barrier = Arc::clone(&barrier);
+        tasks.spawn(async move {
+            let _lock = if lock_space {
+                hosting.cp.space_change_lock(space).await.unwrap()
+            } else {
+                hosting.cp.account_change_lock(account.id).await.unwrap()
+            };
+            barrier.wait().await;
+            let loaded = hosting.cp.store.account(account.id).await;
+            assert!(
+                loaded.is_ok(),
+                "a nested directory read must not starve behind the change locks: {loaded:?}"
+            );
+            barrier.wait().await;
+        });
+    }
+    barrier.wait().await;
+    barrier.wait().await;
+    let joined = async {
+        while let Some(result) = tasks.join_next().await {
+            result.unwrap();
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), joined)
+        .await
+        .expect("both change locks and their nested reads finish without deadlocking");
 }

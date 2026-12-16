@@ -128,6 +128,9 @@ pub struct DeploymentRuntime {
     pub(crate) local_compute_pools: Vec<String>,
     /// How long one control request through the Gateway may take.
     pub(crate) gateway_control_timeout: Duration,
+    /// How long one control-retry round may spend before leaving the rest queued.
+    #[cfg_attr(not(feature = "postgres"), allow(dead_code))]
+    pub(crate) control_retry_round_budget: Duration,
     #[cfg_attr(not(feature = "postgres"), allow(dead_code))]
     pub(crate) passivation_idle: Duration,
     pub(crate) gateway_url: std::sync::OnceLock<String>,
@@ -1551,6 +1554,7 @@ impl DeploymentRuntime {
             compute_pools: pool_config.compute_pools,
             local_compute_pools: pool_config.local_compute_pools,
             gateway_control_timeout: GATEWAY_CONTROL_TIMEOUT,
+            control_retry_round_budget: control::CONTROL_RETRY_ROUND_BUDGET,
             passivation_idle: neha_space::config::DEFAULT_PASSIVATION_IDLE,
             gateway_url: std::sync::OnceLock::new(),
             #[cfg(all(feature = "postgres", any(test, feature = "test-support")))]
@@ -2019,6 +2023,7 @@ impl DeploymentRuntime {
             compute_pools: pool_config.compute_pools,
             local_compute_pools: pool_config.local_compute_pools,
             gateway_control_timeout: GATEWAY_CONTROL_TIMEOUT,
+            control_retry_round_budget: control::CONTROL_RETRY_ROUND_BUDGET,
             passivation_idle,
             gateway_url,
             #[cfg(all(feature = "postgres", any(test, feature = "test-support")))]
@@ -2371,6 +2376,7 @@ impl DeploymentRuntime {
             compute_pools: pool_config.compute_pools,
             local_compute_pools: pool_config.local_compute_pools,
             gateway_control_timeout: GATEWAY_CONTROL_TIMEOUT,
+            control_retry_round_budget: control::CONTROL_RETRY_ROUND_BUDGET,
             passivation_idle: neha_space::config::DEFAULT_PASSIVATION_IDLE,
             gateway_url: std::sync::OnceLock::new(),
             #[cfg(all(feature = "postgres", any(test, feature = "test-support")))]

@@ -188,6 +188,10 @@ const CONTROL_RETRY_TTL_SECONDS: i64 = 60 * 60;
 /// The retry bound for a notification that never finds a live Owner.
 #[cfg_attr(not(feature = "postgres"), allow(dead_code))]
 const CONTROL_RETRY_MAX_ATTEMPTS: u32 = 3_600;
+/// How long one retry round may spend before leaving the rest queued, so a
+/// flapping Owner Pod or Supervisor cannot stall the Cluster task.
+#[cfg_attr(not(feature = "postgres"), allow(dead_code))]
+pub(super) const CONTROL_RETRY_ROUND_BUDGET: Duration = Duration::from_secs(10);
 
 #[cfg_attr(not(feature = "postgres"), allow(dead_code))]
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -740,7 +744,8 @@ impl Hosting {
                 stop_work,
                 ..
             } => {
-                if let Some(runtime) = self.spaces.lock().await.get(&space_id).cloned() {
+                let runtime = self.spaces.lock().await.get(&space_id).cloned();
+                if let Some(runtime) = runtime {
                     runtime.server.end_delegated_session(*session_id).await;
                     if *stop_work {
                         runtime
@@ -759,7 +764,8 @@ impl Hosting {
                 Ok(StatusCode::NO_CONTENT)
             }
             ControlRequest::ComputePolicyChanged { .. } => {
-                if let Some(runtime) = self.spaces.lock().await.get(&space_id).cloned() {
+                let runtime = self.spaces.lock().await.get(&space_id).cloned();
+                if let Some(runtime) = runtime {
                     runtime.notify_compute_policy_changed();
                 }
                 Ok(StatusCode::NO_CONTENT)
@@ -854,37 +860,24 @@ impl Hosting {
         }
     }
 
-    /// Retries this Pod's durable-first notifications under one singleton lock.
+    /// Retries this Pod's durable-first notifications within one round budget.
+    ///
+    /// The queue is Pod-local memory, so no cluster-wide advisory lock is held
+    /// across the HTTP retries; every item keeps its own timeout under the
+    /// round deadline and any unfinished item stays queued for the next round.
     #[cfg(feature = "postgres")]
     pub(super) async fn retry_control_round(&self) -> Result<(), HostingError> {
         if self.control_retries.lock().await.is_empty() {
             return Ok(());
         }
-        let Some(pool) = &self.cp.cluster_pool else {
-            return Ok(());
-        };
-        let mut transaction =
-            tokio::time::timeout(neha_host::types::BACKGROUND_STEP_TIMEOUT, pool.begin())
-                .await
-                .map_err(|_| HostingError::Message("the control retry lock timed out".to_owned()))?
-                .map_err(|error| HostingError::Message(error.to_string()))?;
-        let elected: bool = tokio::time::timeout(
-            neha_host::types::BACKGROUND_STEP_TIMEOUT,
-            sqlx::query_scalar(
-                "SELECT pg_try_advisory_xact_lock(734_220_101, \
-                 hashtext(COALESCE(current_schema(), '')))",
-            )
-            .fetch_one(&mut *transaction),
-        )
-        .await
-        .map_err(|_| HostingError::Message("the control retry election timed out".to_owned()))?
-        .map_err(|error| HostingError::Message(error.to_string()))?;
-        if !elected {
+        if self.cp.cluster_pool.is_none() {
             return Ok(());
         }
+        let deadline = tokio::time::Instant::now() + self.control_retry_round_budget;
+        // Take the queue so items enqueued while a delivery awaits are not
+        // overwritten; every item that did not finish is put back below.
         let pending = std::mem::take(&mut *self.control_retries.lock().await);
         let mut failed = VecDeque::new();
-        let deadline = tokio::time::Instant::now() + neha_host::types::BACKGROUND_STEP_TIMEOUT;
         for mut pending in pending {
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
             if remaining.is_zero() {
@@ -965,14 +958,6 @@ impl Hosting {
                 queue.push_back(pending);
             }
         }
-        drop(queue);
-        tokio::time::timeout(
-            neha_host::types::BACKGROUND_STEP_TIMEOUT,
-            transaction.commit(),
-        )
-        .await
-        .map_err(|_| HostingError::Message("the control retry commit timed out".to_owned()))?
-        .map_err(|error| HostingError::Message(error.to_string()))?;
         Ok(())
     }
 

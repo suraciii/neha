@@ -1022,7 +1022,14 @@ pub trait RecordBackend: ReadBackend + Send + Sync {
         tag: String,
     ) -> BoxFuture<'_, Result<Option<Id>, StoreError>>;
 
-    /// Claims one external message for delivery; false means it was claimed.
+    /// Claims one external message for delivery; false means it was already
+    /// claimed and the existing receipt is still live or finalized.
+    ///
+    /// A receipt left `inflight` for at least three minutes before `created_at`
+    /// is stale and is taken over, refreshing its `created_at`. A `routed` or
+    /// `dropped` receipt is never replaced, so a completed delivery stays
+    /// deduplicated while a poller that died before finalizing its claim does
+    /// not lose the message.
     fn begin_channel_inbound(
         &self,
         connection: Id,

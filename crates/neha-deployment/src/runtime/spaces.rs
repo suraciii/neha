@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use neha::id::Id;
 use neha::time::Timestamp;
@@ -12,6 +13,10 @@ use neha_host::store::{HostAccount, HostError, HostSpace};
 use neha_host::types::{HostingError, SPACE_RETENTION, personal_space_name};
 
 use super::*;
+
+/// How long a Space row may stay `creating` before maintenance treats it as an
+/// orphan left by a create or cold bootstrap that crashed.
+const ORPHAN_CREATING_SPACE_AGE: Duration = Duration::from_secs(10 * 60);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FencedStopKind {
@@ -126,6 +131,14 @@ impl DeploymentRuntime {
         // another Pod holds the cross-process maintenance lease.
         self.retry_pending_directory_syncs().await;
         if !self.placement.hosts_spaces() {
+            // A stateless Host holds no compute-pool lease, but it creates
+            // `creating` rows across its pools; forget the ones a crashed
+            // create left behind.
+            background_step(
+                "orphan creating Space cleanup",
+                self.forget_orphaned_creating_spaces(),
+            )
+            .await?;
             return Ok(false);
         }
         let mut ran = false;
@@ -138,6 +151,11 @@ impl DeploymentRuntime {
         })
         .await?;
         if let Some(_lease) = pool_lock {
+            background_step(
+                "orphan creating Space cleanup",
+                self.forget_orphaned_creating_spaces(),
+            )
+            .await?;
             background_step(
                 "pending worker cleanup retry",
                 self.retry_pending_worker_cleanups(),
@@ -172,6 +190,42 @@ impl DeploymentRuntime {
             ran = true;
         }
         Ok(ran)
+    }
+
+    /// Forgets `creating` Space rows older than the orphan window.
+    ///
+    /// A live create finishes well inside the window. A Space-hosting Pod
+    /// cleans only its own compute pool, because another pool's rows belong to
+    /// that pool's Pods; a stateless Host cleans only the pools it may place
+    /// new Spaces in.
+    async fn forget_orphaned_creating_spaces(&self) -> Result<(), HostingError> {
+        let now = Timestamp::now().as_microseconds();
+        let age = i64::try_from(ORPHAN_CREATING_SPACE_AGE.as_micros()).unwrap_or(i64::MAX);
+        let cutoff = now.saturating_sub(age);
+        let creating = self.cp.store.spaces_by_status("creating").await?;
+        for space in creating {
+            if space.created_at >= cutoff {
+                continue;
+            }
+            let managed = if self.placement.hosts_spaces() {
+                space.compute_pool == self.compute_pool
+            } else {
+                self.placement.is_stateless_host()
+                    && self.compute_pools.contains(&space.compute_pool)
+            };
+            if !managed {
+                continue;
+            }
+            self.cp.store.forget_space(space.id).await?;
+            tracing::warn!(
+                target: "neha::hosting",
+                event = "hosting.space.orphan_creating_forgotten",
+                space = %space.id,
+                age_seconds = now.saturating_sub(space.created_at) / 1_000_000,
+                "a Space reserved but never activated was forgotten after the orphan window"
+            );
+        }
+        Ok(())
     }
 
     /// Refuses new Space allocation while a previous release's Space Pod is
@@ -284,7 +338,12 @@ impl DeploymentRuntime {
             self.pause_default_reservation().await;
         }
         if self.placement.is_stateless_host() {
-            self.finish_cold_space(&space, owner).await?;
+            if let Err(error) = self.finish_cold_space(&space, owner).await {
+                if !single_default {
+                    let _ = self.cp.store.forget_space(id).await;
+                }
+                return Err(error);
+            }
             return self
                 .cp
                 .store
@@ -296,12 +355,10 @@ impl DeploymentRuntime {
         let existed = path.exists();
         match self.open_space(&space).await {
             Ok(runtime) => {
-                let mut spaces = self.spaces.lock().await;
                 // Creation bypasses the routing admission: a stop that began
                 // during the open must refuse this runtime instead of
                 // publishing it after shutdown snapshotted the serving map.
                 if let Some(error) = self.stopped_opening() {
-                    drop(spaces);
                     self.abort_stopped_hosted(id, &runtime).await;
                     if !single_default {
                         let _ = self.cp.store.forget_space(id).await;
@@ -311,8 +368,9 @@ impl DeploymentRuntime {
                     }
                     return Err(error);
                 }
+                // The host-database write must not run under the serving-map
+                // lock: a fenced unload has to reach every runtime promptly.
                 if let Err(error) = self.cp.store.activate_space(id).await {
-                    drop(spaces);
                     runtime.abort().await;
                     if !single_default {
                         let _ = self.cp.store.forget_space(id).await;
@@ -322,8 +380,18 @@ impl DeploymentRuntime {
                     }
                     return Err(error.into());
                 }
-                spaces.insert(id, runtime);
-                drop(spaces);
+                {
+                    let mut spaces = self.spaces.lock().await;
+                    // A stop that began during the activation write must not
+                    // publish this runtime. The row is already active, so the
+                    // next owner opens the Space on demand.
+                    if self.stopped_opening().is_some() {
+                        drop(spaces);
+                        self.abort_stopped_hosted(id, &runtime).await;
+                    } else {
+                        spaces.insert(id, runtime);
+                    }
+                }
                 if !single_default
                     && self.cp.config.multi_space
                     && (!self.cp.verification_required() || owner.email_verified)
@@ -823,11 +891,8 @@ impl DeploymentRuntime {
             let was_active = space.status == "active";
             if was_active {
                 self.disable_space_channels(id).await?;
-                {
-                    let _spaces = self.spaces.lock().await;
-                    if !self.cp.store.set_space_status(id, "disabled").await? {
-                        return Err(HostingError::NotFound("no such Space"));
-                    }
+                if !self.cp.store.set_space_status(id, "disabled").await? {
+                    return Err(HostingError::NotFound("no such Space"));
                 }
             }
             space.status = "disabled".to_owned();
@@ -1034,20 +1099,27 @@ impl DeploymentRuntime {
                         .ok_or(HostingError::NotFound("no such Space"));
                 }
                 let runtime = self.open_space(&space).await?;
-                let mut spaces = self.spaces.lock().await;
                 // Default activation bypasses the routing admission: a stop
                 // that began during the open must not publish this runtime.
                 if let Some(error) = self.stopped_opening() {
-                    drop(spaces);
                     self.abort_stopped_hosted(space.id, &runtime).await;
                     return Err(error);
                 }
+                // The host-database write must not run under the serving-map
+                // lock: a fenced unload has to reach every runtime promptly.
                 if let Err(error) = self.cp.store.activate_space(space.id).await {
-                    drop(spaces);
                     runtime.abort().await;
                     return Err(error.into());
                 }
-                spaces.insert(space.id, runtime);
+                {
+                    let mut spaces = self.spaces.lock().await;
+                    if self.stopped_opening().is_some() {
+                        drop(spaces);
+                        self.abort_stopped_hosted(space.id, &runtime).await;
+                    } else {
+                        spaces.insert(space.id, runtime);
+                    }
+                }
                 return self
                     .cp
                     .store

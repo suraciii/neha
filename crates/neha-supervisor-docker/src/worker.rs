@@ -32,6 +32,20 @@ pub const LOCAL_OWNER_VALUE: &str = "1";
 /// The explicit non-root `uid:gid` passed in every Worker create request.
 pub const WORKER_USER: &str = "10001:10001";
 
+/// The positive marker every reset helper container carries.
+///
+/// A helper is not a Worker (`neha.worker=1`): it mounts one Workspace volume
+/// only long enough to empty it. The marker lets delete and reset paths find
+/// a helper left behind by a crashed Supervisor without ever mistaking a
+/// Worker, or another deployment's container, for one.
+pub const RESET_HELPER_LABEL: &str = "neha.reset";
+
+/// The value of [`RESET_HELPER_LABEL`].
+pub const RESET_HELPER_LABEL_VALUE: &str = "1";
+
+/// The Computer a reset helper works for.
+pub const RESET_COMPUTER_LABEL: &str = "neha.computer_id";
+
 /// The temporary user that installs the `auto` egress policy.
 ///
 /// The Worker daemon drops back to [`WORKER_USER`] before it serves anything;
@@ -453,13 +467,36 @@ pub struct RestartPolicy {
 }
 
 /// The body of the Local reset helper's create request.
+///
+/// The helper is labelled with the Computer and Space it clears so an orphan
+/// left by a crash can be removed by that Computer's or Space's cleanup before
+/// the Workspace volume is removed. Local mode keeps the Local ownership
+/// marker; Standalone mode never carries it, so a shared engine's Local helper
+/// can never be mistaken for this deployment's.
 #[must_use]
-pub fn reset_container_config(image: &str, volume: &str) -> serde_json::Value {
+pub fn reset_container_config(
+    mode: RuntimeMode,
+    computer: &str,
+    space_id: Option<&str>,
+    image: &str,
+    volume: &str,
+) -> serde_json::Value {
+    let mut labels = BTreeMap::from([
+        (
+            RESET_HELPER_LABEL.to_owned(),
+            RESET_HELPER_LABEL_VALUE.to_owned(),
+        ),
+        (RESET_COMPUTER_LABEL.to_owned(), computer.to_owned()),
+    ]);
+    if let Some(space_id) = space_id {
+        labels.insert("neha.space_id".to_owned(), space_id.to_owned());
+    }
+    if mode == RuntimeMode::Local {
+        labels.insert(LOCAL_OWNER_LABEL.to_owned(), LOCAL_OWNER_VALUE.to_owned());
+    }
     json!({
         "Image": image,
-        // Only this Supervisor removes the helper. The marker keeps a leftover
-        // helper identifiable without making it look like a Worker.
-        "Labels": {LOCAL_OWNER_LABEL: LOCAL_OWNER_VALUE},
+        "Labels": labels,
         "Entrypoint": ["/bin/sh", "-c"],
         "Cmd": ["rm -rf -- /workspace/* /workspace/.[!.]* /workspace/..?* && chown 10001:10001 /workspace"],
         "User": "0:0",
@@ -476,6 +513,33 @@ pub fn reset_container_config(image: &str, volume: &str) -> serde_json::Value {
             "NetworkMode": "none",
         },
     })
+}
+
+/// The label filter that lists reset helper containers this Supervisor created
+/// for one Computer, or for every Computer of one Space when `computer` is
+/// `None`.
+///
+/// Local mode includes its ownership marker in the filter. Standalone mode
+/// lists only by the helper's own labels and skips any Local-owned container
+/// the list returns, exactly as Worker cleanup does, so the two deployments can
+/// share one Docker engine.
+#[must_use]
+pub fn reset_helper_filters(
+    mode: RuntimeMode,
+    computer: Option<&str>,
+    space_id: Option<&str>,
+) -> serde_json::Value {
+    let mut labels = vec![format!("{RESET_HELPER_LABEL}={RESET_HELPER_LABEL_VALUE}")];
+    if let Some(computer) = computer {
+        labels.push(format!("{RESET_COMPUTER_LABEL}={computer}"));
+    }
+    if let Some(space_id) = space_id {
+        labels.push(format!("neha.space_id={space_id}"));
+    }
+    if mode == RuntimeMode::Local {
+        labels.push(local_owner_label());
+    }
+    json!({"label": labels})
 }
 
 /// The label filter that lists every Worker of one Space.
@@ -1011,10 +1075,20 @@ mod tests {
 
     #[test]
     fn a_reset_helper_only_mounts_the_workspace() {
-        let config = reset_container_config("neha-worker:dev", "neha-local-ws-example");
+        let config = reset_container_config(
+            RuntimeMode::Local,
+            COMPUTER,
+            None,
+            "neha-worker:dev",
+            "neha-local-ws-example",
+        );
         assert_eq!(
             config["Labels"],
-            json!({LOCAL_OWNER_LABEL: LOCAL_OWNER_VALUE})
+            json!({
+                RESET_HELPER_LABEL: RESET_HELPER_LABEL_VALUE,
+                RESET_COMPUTER_LABEL: COMPUTER,
+                LOCAL_OWNER_LABEL: LOCAL_OWNER_VALUE,
+            })
         );
         assert_eq!(config["Entrypoint"], json!(["/bin/sh", "-c"]));
         assert_eq!(config["User"], "0:0");
@@ -1035,6 +1109,44 @@ mod tests {
             json!(["DAC_OVERRIDE", "FOWNER", "CHOWN"])
         );
         assert!(config["HostConfig"].get("Binds").is_none());
+    }
+
+    #[test]
+    fn a_space_reset_helper_names_its_space_and_a_standalone_helper_is_not_local() {
+        let config = reset_container_config(
+            RuntimeMode::Standalone,
+            COMPUTER,
+            Some(SPACE),
+            "neha-worker:dev",
+            "neha-local-ws-example",
+        );
+        assert_eq!(
+            config["Labels"],
+            json!({
+                RESET_HELPER_LABEL: RESET_HELPER_LABEL_VALUE,
+                RESET_COMPUTER_LABEL: COMPUTER,
+                "neha.space_id": SPACE,
+            })
+        );
+    }
+
+    #[test]
+    fn reset_helper_filters_scope_to_the_computer_or_space_and_mode() {
+        assert_eq!(
+            reset_helper_filters(RuntimeMode::Local, Some(COMPUTER), None),
+            json!({"label": [
+                RESET_HELPER_LABEL.to_owned() + "=1",
+                format!("{RESET_COMPUTER_LABEL}={COMPUTER}"),
+                local_owner_label(),
+            ]})
+        );
+        assert_eq!(
+            reset_helper_filters(RuntimeMode::Standalone, None, Some(SPACE)),
+            json!({"label": [
+                RESET_HELPER_LABEL.to_owned() + "=1",
+                format!("neha.space_id={SPACE}"),
+            ]})
+        );
     }
 
     #[test]

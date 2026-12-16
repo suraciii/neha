@@ -369,16 +369,23 @@ impl Channels {
             .channel_connection(id)
             .await
             .map_err(|error| error.to_string())?;
-        let cached_generation = self
-            .connection(id)
+        let cached = self.connection(id);
+        let cached_generation = cached
+            .as_ref()
             .map(|connection| connection.token_generation);
+        let cached_has_token = cached
+            .as_ref()
+            .is_some_and(|connection| connection.token.is_some());
         if let Some(row) = row.as_ref()
             && ChannelStatus::parse(&row.status) != ChannelStatus::Disabled
             && cached_generation == Some(row.token_generation)
+            && cached_has_token
         {
             // The token column is not refreshed here. Only a same-generation
-            // row may patch narrow fields; a new generation needs its sealed
-            // token loaded, or an old token would be paired with a new one.
+            // row whose token is already cached may patch narrow fields; a
+            // new generation or a connection whose startup token read failed
+            // needs its sealed token loaded, or an old or missing token would
+            // be kept forever.
             if let Ok(mut state) = self.state.write()
                 && let Some(updated) = state.connections.get_mut(&id)
             {
@@ -1389,6 +1396,43 @@ mod tests {
         .await;
         assert!(channels.connections().is_empty());
         assert!(channels.connection_for(user).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_connection_whose_startup_token_read_failed_reloads_its_token() {
+        let (_directory, store, secrets) = test_store().await;
+        let user = Id::new();
+        let row = stored_row(user, "active", 5);
+        store.save_channel_connection(row.clone()).await.unwrap();
+
+        // The row opens even though its sealed token is absent, leaving the
+        // cached connection at the current generation without a token.
+        let channels = Channels::open_with_enabled(
+            store.clone(),
+            Arc::clone(&secrets),
+            &crate::config::SecurityPolicy::default(),
+            true,
+        )
+        .await;
+        let cached = channels.connection(row.id).expect("the connection");
+        assert_eq!(cached.token_generation, row.token_generation);
+        assert!(cached.token.is_none());
+
+        // A later refresh at the same generation must load the token now that
+        // it exists instead of taking the same-generation fast path.
+        secrets
+            .put_named_secret(&secret_name(row.id), b"recovered-token")
+            .await
+            .unwrap();
+        channels.refresh_connection(row.id).await.unwrap();
+        assert_eq!(
+            channels
+                .connection(row.id)
+                .expect("the refreshed connection")
+                .token
+                .as_deref(),
+            Some("recovered-token")
+        );
     }
 
     #[tokio::test]

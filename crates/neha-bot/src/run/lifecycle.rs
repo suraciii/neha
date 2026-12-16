@@ -15,7 +15,7 @@ use crate::automation::StandingControl;
 use crate::error::BotError;
 use crate::expiry::Expiry;
 use crate::ports::{BotModelPort, BotQuotaPort};
-use crate::run::RunQueue;
+use crate::run::{ActiveRunGuard, RunQueue};
 use neha::config::LimitsConfig;
 use neha_record::conversation::drafts::MessageDraft;
 use neha_record::state::{
@@ -144,16 +144,20 @@ fn run_deadline_at(
 }
 
 /// Records that the Bot starts a queued run and streams the event.
+///
+/// Returns `None` when the Run was stopped before it could start. Otherwise
+/// the returned guard owns the lane's active-Run marker until the pump drops
+/// it after the Run leaves its execution place.
 #[allow(clippy::too_many_arguments)]
-pub async fn start_run(
+pub async fn start_run<'a>(
     store: &ProjectedStore,
     state: neha_record::state::StateRef<'_>,
     _events: &tokio::sync::broadcast::Sender<Event>,
     pending: &PendingRun,
-    runs: &RunQueue,
+    runs: &'a RunQueue,
     expiry: &Expiry,
     standing: &StandingControl,
-) -> Result<bool, BotError> {
+) -> Result<Option<ActiveRunGuard<'a>>, BotError> {
     // The start is recorded under the Bot's gate, so it cannot land after the
     // stop that ended the run it selected.
     let _gate = runs.gate(pending.bot.id).await;
@@ -164,12 +168,12 @@ pub async fn start_run(
         })
     };
     if !queued {
-        return Ok(false);
+        return Ok(None);
     }
     // The Run becomes the Bot's executing Run under the same gate that sees
     // it start, so a send either queues behind the still-queued Run or steers
     // this one, never both.
-    runs.set_active_run(pending.bot.id, pending.run, pending.subagent);
+    let active_run = runs.set_active_run_guarded(pending.bot.id, pending.run, pending.subagent);
     let now = expiry.clock().now();
     let mut drafts = Vec::with_capacity(3);
     // A configured folder is pinned into the record with the start, so a later
@@ -229,12 +233,10 @@ pub async fn start_run(
     .await
     {
         Ok(_) => {}
-        Err(error) => {
-            runs.clear_active_run(pending.bot.id, pending.run, pending.subagent);
-            return Err(error);
-        }
+        // Returning drops the guard, which clears the marker this start set.
+        Err(error) => return Err(error),
     };
-    Ok(true)
+    Ok(Some(active_run))
 }
 
 /// Rebuilds a queued or resumed Run with full Personal/Space/Deployment Model

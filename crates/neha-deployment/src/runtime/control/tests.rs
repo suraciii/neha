@@ -374,6 +374,59 @@ async fn retry_preserves_controls_enqueued_while_it_waits() {
 }
 
 #[tokio::test]
+async fn a_blocked_control_retry_is_bounded_and_holds_no_cluster_lock() {
+    let Some(mut fixture) = Fixture::open().await else {
+        return;
+    };
+    fixture
+        .seed_space(fixture.space, "control-space", fixture.account)
+        .await;
+    let owner = MockOwner::start(true).await;
+    fixture
+        .set_owner(Uuid::new_v4(), owner.authority(), 1)
+        .await;
+    fixture
+        .hosting
+        .enqueue_control(fixture.account_freeze(), None)
+        .await;
+    crate::runtime::with_runtime_mut(&mut fixture.hosting, |runtime| {
+        runtime.control_retry_round_budget = Duration::from_millis(150);
+    });
+    let hosting = Arc::clone(&fixture.hosting);
+    let retry = tokio::spawn(async move { hosting.retry_control_round().await });
+    tokio::time::timeout(Duration::from_secs(5), owner.state.reached.notified())
+        .await
+        .expect("the retry reaches the blocked Owner Pod");
+    // The retry queue is Pod-local memory: no cluster-wide advisory lock
+    // transaction may be held while the HTTP retry waits.
+    let mut transaction = fixture.pool.begin().await.unwrap();
+    let elected: bool = sqlx::query_scalar(
+        "SELECT pg_try_advisory_xact_lock(734_220_101, \
+         hashtext(COALESCE(current_schema(), '')))",
+    )
+    .fetch_one(&mut *transaction)
+    .await
+    .unwrap();
+    assert!(
+        elected,
+        "a blocked control retry must not hold the cluster control lock"
+    );
+    transaction.rollback().await.unwrap();
+
+    let result = tokio::time::timeout(Duration::from_secs(2), retry)
+        .await
+        .expect("the retry round is bounded by its budget")
+        .expect("the retry task");
+    result.unwrap();
+    {
+        let queue = fixture.hosting.control_retries.lock().await;
+        assert_eq!(queue.len(), 1, "an unfinished control stays queued");
+        assert_eq!(queue[0].attempts, 1);
+    }
+    owner.state.release.notify_one();
+}
+
+#[tokio::test]
 async fn host_role_without_a_node_still_retries_controls() {
     let Some(fixture) = Fixture::open().await else {
         return;

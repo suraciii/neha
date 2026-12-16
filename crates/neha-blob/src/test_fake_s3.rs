@@ -19,6 +19,12 @@ pub struct FakeStore {
     /// Per-object LastModified override: `Some(iso)` replaces the default old
     /// timestamp, `None` omits the element (missing metadata).
     pub last_modified: Arc<Mutex<std::collections::HashMap<String, Option<String>>>>,
+    /// Whether every request stalls before any response.
+    pub stall: Arc<std::sync::atomic::AtomicBool>,
+    /// How many requests reached the stall.
+    pub stall_hits: Arc<std::sync::atomic::AtomicUsize>,
+    /// Releases requests stalled after [`FakeStore::set_stall`] is turned off.
+    pub stall_release: Arc<tokio::sync::Notify>,
 }
 
 impl FakeStore {
@@ -50,6 +56,21 @@ impl FakeStore {
             .get(key)
             .map(|bytes| bytes.len() as u64)
     }
+
+    /// Stalls every following request when `stall` is true.
+    pub fn set_stall(&self, stall: bool) {
+        self.stall.store(stall, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Returns how many requests reached the stall.
+    pub fn stall_hits(&self) -> usize {
+        self.stall_hits.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Releases every request currently waiting in the stall.
+    pub fn release_stalled(&self) {
+        self.stall_release.notify_waiters();
+    }
 }
 
 async fn fake_s3_handler(
@@ -63,6 +84,18 @@ async fn fake_s3_handler(
     let method = request.method().clone();
     let path = request.uri().path().to_owned();
     let query = request.uri().query().unwrap_or_default().to_owned();
+    if store.stall.load(std::sync::atomic::Ordering::SeqCst) {
+        store
+            .stall_hits
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        loop {
+            let released = store.stall_release.notified();
+            if !store.stall.load(std::sync::atomic::Ordering::SeqCst) {
+                break;
+            }
+            released.await;
+        }
+    }
     let body = axum::body::to_bytes(request.into_body(), usize::MAX)
         .await
         .unwrap_or_default();

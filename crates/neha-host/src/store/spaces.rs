@@ -3559,6 +3559,37 @@ impl HostStore {
             }
         }
     }
+
+    /// Acquires a cross-Host lifecycle-change advisory lock on the dedicated
+    /// directory lock pool.
+    ///
+    /// The transaction holds the lock until the caller's change ends. Keeping
+    /// it off the business pool keeps a nested directory read from starving
+    /// the business connections of a two-connection deployment.
+    #[cfg(feature = "postgres")]
+    pub(crate) async fn lock_lifecycle_change(
+        &self,
+        namespace: i32,
+        key: &str,
+    ) -> Result<sqlx::Transaction<'static, sqlx::Postgres>, HostError> {
+        match &self.pool {
+            StorePool::Sqlite(_) => Err(HostError::Invalid(
+                "lifecycle change locks need PostgreSQL".to_owned(),
+            )),
+            StorePool::Postgres {
+                directory_lock_pool,
+                ..
+            } => {
+                let mut transaction = directory_lock_pool.begin().await?;
+                sqlx::query("SELECT pg_advisory_xact_lock($1, hashtext($2))")
+                    .bind(namespace)
+                    .bind(key)
+                    .execute(&mut *transaction)
+                    .await?;
+                Ok(transaction)
+            }
+        }
+    }
 }
 
 /// Reads a Membership inside the caller's transaction. The Owner fallback
@@ -3655,6 +3686,24 @@ impl HostStore {
             .bind(recipient)
             .push(" WHERE id = ")
             .bind(invitation_id);
+        exec.execute(q).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Backdates one Space row so a maintenance test can age a `creating` row.
+    pub async fn set_space_created_at_for_test(
+        &self,
+        id: Id,
+        created_at: i64,
+    ) -> Result<(), HostError> {
+        let mut tx = self.begin_write().await?;
+        let mut exec = tx.exec();
+        let mut q = exec.sql();
+        q.push("UPDATE host_spaces SET created_at = ")
+            .bind(created_at)
+            .push(" WHERE id = ")
+            .bind(id);
         exec.execute(q).await?;
         tx.commit().await?;
         Ok(())

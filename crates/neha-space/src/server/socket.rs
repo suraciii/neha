@@ -31,7 +31,7 @@ mod subscription;
 pub(crate) use crate::audience::Visibility;
 #[cfg(test)]
 pub(crate) use crate::audience::project_event;
-use subscription::{HEARTBEAT, SubscriptionRequest, send_heartbeat, spawn_forwarder};
+use subscription::{ForwarderEnd, HEARTBEAT, SubscriptionRequest, send_heartbeat, spawn_forwarder};
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use subscription::{StreamError, catch_up};
 #[cfg(any(test, feature = "test-support"))]
@@ -373,7 +373,7 @@ async fn handle_socket(
         let _ = sink.send(stopping_close(draining_close)).await;
     });
 
-    let mut forwarder: Option<JoinHandle<()>> = None;
+    let mut forwarder: Option<JoinHandle<ForwarderEnd>> = None;
     let mut heartbeat = tokio::time::interval(HEARTBEAT);
     heartbeat.tick().await;
 
@@ -386,6 +386,48 @@ async fn handle_socket(
             // The Space is stopping: end this socket so its handler can drop
             // the server handle that keeps the home lock.
             _ = stopping.recv() => break,
+            // A subscription forwarder that hit a record or liveness failure
+            // ends the connection instead of leaving it heartbeating without
+            // an active subscription. Queue closure and a replaced queue keep
+            // the socket open for commands and a later Subscribe.
+            end = async {
+                match forwarder.as_mut() {
+                    Some(task) => task.await,
+                    None => std::future::pending().await,
+                }
+            }, if forwarder.is_some() => {
+                forwarder = None;
+                match end {
+                    Ok(ForwarderEnd::QueueClosed | ForwarderEnd::Completed) => {}
+                    Ok(ForwarderEnd::StoreFailed) => {
+                        let _ = send(
+                            &out,
+                            ServerFrame::Error {
+                                id: None,
+                                code: ErrorCode::Internal,
+                                message: "the record could not be read".to_owned(),
+                            },
+                        )
+                        .await;
+                        break;
+                    }
+                    Ok(ForwarderEnd::SessionGone) => {
+                        let _ = send(
+                            &out,
+                            ServerFrame::Error {
+                                id: None,
+                                code: ErrorCode::Unauthorized,
+                                message: "this session was removed".to_owned(),
+                            },
+                        )
+                        .await;
+                        break;
+                    }
+                    Ok(ForwarderEnd::SessionCheckFailed | ForwarderEnd::Failed) => break,
+                    Err(error) if error.is_cancelled() => {}
+                    Err(_) => break,
+                }
+            }
             changed = computer_changes.recv(), if wants_computer_changes => {
                 // A lagged connection reconnects and reloads all its views.
                 let Ok(computer) = changed else { break; };

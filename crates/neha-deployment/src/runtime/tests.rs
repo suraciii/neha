@@ -7,7 +7,7 @@ use neha_host::store::{HostSpace, HostStore};
 use neha_space::config::Storage;
 #[cfg(feature = "postgres")]
 use neha_space::home::Home;
-#[cfg(all(feature = "postgres", any(test, feature = "test-support")))]
+#[cfg(any(test, feature = "test-support"))]
 use neha_space::store::{AppendRequest, StoreError};
 use std::time::Duration;
 
@@ -131,6 +131,71 @@ async fn deployment_with_space(address: &str) -> (tempfile::TempDir, Arc<Hosting
         .unwrap();
     hosting.cp.store.activate_space(space.id).await.unwrap();
     (directory, hosting, space)
+}
+
+#[cfg(any(test, feature = "test-support"))]
+#[tokio::test]
+async fn a_closed_space_runtime_is_evicted_and_reopened() {
+    let (directory, hosting, space) = deployment_with_space("closed-reopen").await;
+    let runtime = hosting
+        .open_runtime("closed-reopen")
+        .await
+        .expect("the Space opens");
+    neha_space::server::test_support::fail_after_apply_for_test(&runtime.server);
+    let error = neha_space::server::test_support::append_for_test(
+        &runtime.server,
+        AppendRequest::new(
+            Id::new(),
+            "fatal-projection".to_owned(),
+            vec![invitation_event()],
+        ),
+    )
+    .await
+    .expect_err("the injected projection failure fails the append");
+    assert!(matches!(error, StoreError::FatalProjection(_)));
+    assert!(runtime.is_closed_or_lost_ownership());
+    assert!(!runtime.is_draining_store_closed());
+    // Only the serving map and the opening cell retain the dead runtime.
+    let old = Arc::downgrade(&runtime);
+    drop(runtime);
+
+    let reopened = hosting
+        .open_runtime("closed-reopen")
+        .await
+        .expect("the Space reopens");
+    assert!(
+        old.upgrade().is_none(),
+        "the closed runtime is evicted and torn down, not cached"
+    );
+    assert!(!reopened.is_closed());
+    assert!(!reopened.is_closed_or_lost_ownership());
+    let cached = hosting.spaces.lock().await.get(&space.id).cloned();
+    assert!(cached.is_some_and(|current| Arc::ptr_eq(&current, &reopened)));
+    drop(directory);
+}
+
+#[cfg(all(feature = "postgres", any(test, feature = "test-support")))]
+#[tokio::test]
+async fn cluster_round_reclaims_an_initialized_orphaned_open() {
+    let (directory, hosting, space) = deployment_with_space("orphan-open").await;
+    let runtime = hosting
+        .open_runtime("orphan-open")
+        .await
+        .expect("the Space opens");
+    // Simulate a client cancelled after the open initialized but before the
+    // runtime was published into the serving map.
+    let removed = hosting.spaces.lock().await.remove(&space.id);
+    assert!(removed.is_some());
+    assert!(hosting.opening.lock().await.contains_key(&space.id));
+
+    hosting
+        .cluster_round(false, &mut crate::runtime::ClusterRejoin::default())
+        .await
+        .unwrap();
+    assert!(!hosting.opening.lock().await.contains_key(&space.id));
+    assert!(runtime.is_closed());
+    assert_eq!(runtime.background_tasks_running_for_test(), 0);
+    drop(directory);
 }
 
 #[tokio::test]
@@ -1253,7 +1318,7 @@ async fn postgres_hosting() -> Option<(tempfile::TempDir, Arc<Hosting>, Arc<sqlx
     Some((directory, hosting, pool))
 }
 
-#[cfg(all(feature = "postgres", any(test, feature = "test-support")))]
+#[cfg(any(test, feature = "test-support"))]
 fn invitation_event() -> neha::record::EventDraft {
     neha::record::EventDraft::new(
         neha::record::EventKind::InvitationChanged,

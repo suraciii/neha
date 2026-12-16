@@ -139,7 +139,7 @@ pub struct ControlPlane {
     /// The default Space quota per Account.
     pub env_default_space_quota: u32,
     #[cfg(feature = "postgres")]
-    /// The Cluster business database pool for advisory locks and directory reads.
+    /// The Cluster business database pool for owner lookups and control queries.
     pub cluster_pool: Option<sqlx::PgPool>,
     /// The deployment runtime installed behind the seam, once it exists.
     pub space_control: std::sync::Mutex<Option<Arc<dyn SpaceControl>>>,
@@ -522,15 +522,13 @@ impl ControlPlane {
         #[cfg(not(feature = "postgres"))]
         let _ = (namespace, key);
         #[cfg(feature = "postgres")]
-        if let Some(pool) = &self.cluster_pool {
-            let mut transaction = pool
-                .begin()
-                .await
-                .map_err(|error| HostingError::Message(error.to_string()))?;
-            sqlx::query("SELECT pg_advisory_xact_lock($1, hashtext($2))")
-                .bind(namespace)
-                .bind(key)
-                .execute(&mut *transaction)
+        if self.cluster_pool.is_some() {
+            // The lifecycle change lock lives on the dedicated directory lock
+            // pool, never on the business pool: a holder's nested directory
+            // queries must not compete with the transaction holding the lock.
+            let transaction = self
+                .store
+                .lock_lifecycle_change(namespace, key)
                 .await
                 .map_err(|error| HostingError::Message(error.to_string()))?;
             return Ok(ChangeLock::Postgres {

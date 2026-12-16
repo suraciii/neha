@@ -36,6 +36,7 @@ pub struct SupervisorClient {
     public_host: Option<String>,
     image: Option<String>,
     reset_lost_window: Duration,
+    reset_running_timeout: Duration,
     connect_retry: ConnectRetryPolicy,
 }
 
@@ -90,6 +91,7 @@ impl SupervisorClient {
             public_host: config.public_host.clone(),
             image: config.image.clone(),
             reset_lost_window: config.reset_lost_window,
+            reset_running_timeout: config.reset_running_timeout,
             connect_retry: config.connect_retry,
         })
     }
@@ -298,13 +300,30 @@ impl SupervisorClient {
             Ok(status) => status,
             // A tracked reset whose Worker disappeared cannot be confirmed by
             // polling: wait out the lost window exactly like an unreadable
-            // status instead of reporting a completion it never saw.
-            Err(ResetStatusError::Unavailable | ResetStatusError::NotFound) => {
+            // status instead of reporting a completion it never saw. Once the
+            // Supervisor reported the reset running, a consecutive not-found
+            // is bounded by that same short window instead of the whole
+            // running limit, because a Supervisor that forgot the Worker will
+            // not report it again.
+            Err(ResetStatusError::NotFound) => {
                 tracking.none_since = None;
+                if tracking.saw_running {
+                    tracking.unreadable_since = None;
+                    let since = *tracking.not_found_since.get_or_insert(now);
+                    return if now.duration_since(since) >= self.reset_lost_window {
+                        ResetPoll::Failed(ResetError::Definitive(
+                            "the Supervisor lost the reset; reset again".to_owned(),
+                        ))
+                    } else if self.running_reset_expired(tracking, now) {
+                        ResetPoll::Failed(ResetError::Definitive(
+                            "the Supervisor reset did not finish; reset again".to_owned(),
+                        ))
+                    } else {
+                        ResetPoll::Unavailable
+                    };
+                }
                 let since = *tracking.unreadable_since.get_or_insert(now);
-                return if !tracking.saw_running
-                    && now.duration_since(since) >= self.reset_lost_window
-                {
+                return if now.duration_since(since) >= self.reset_lost_window {
                     ResetPoll::Failed(ResetError::Definitive(
                         "the Supervisor lost the reset; reset again".to_owned(),
                     ))
@@ -312,8 +331,27 @@ impl SupervisorClient {
                     ResetPoll::Unavailable
                 };
             }
+            Err(ResetStatusError::Unavailable) => {
+                tracking.none_since = None;
+                tracking.not_found_since = None;
+                let since = *tracking.unreadable_since.get_or_insert(now);
+                return if !tracking.saw_running
+                    && now.duration_since(since) >= self.reset_lost_window
+                {
+                    ResetPoll::Failed(ResetError::Definitive(
+                        "the Supervisor lost the reset; reset again".to_owned(),
+                    ))
+                } else if self.running_reset_expired(tracking, now) {
+                    ResetPoll::Failed(ResetError::Definitive(
+                        "the Supervisor reset did not finish; reset again".to_owned(),
+                    ))
+                } else {
+                    ResetPoll::Unavailable
+                };
+            }
             Err(ResetStatusError::Invalid) => {
                 tracking.none_since = None;
+                tracking.not_found_since = None;
                 let error = ResetError::Unknown("the Supervisor reset state is invalid".to_owned());
                 let since = *tracking.unreadable_since.get_or_insert(now);
                 return if !tracking.saw_running
@@ -322,12 +360,17 @@ impl SupervisorClient {
                     ResetPoll::Failed(ResetError::Definitive(
                         "the Supervisor lost the reset; reset again".to_owned(),
                     ))
+                } else if self.running_reset_expired(tracking, now) {
+                    ResetPoll::Failed(ResetError::Definitive(
+                        "the Supervisor reset did not finish; reset again".to_owned(),
+                    ))
                 } else {
                     ResetPoll::Invalid(error)
                 };
             }
         };
         tracking.unreadable_since = None;
+        tracking.not_found_since = None;
         if status.state == ResetState::None {
             tracking.none_since.get_or_insert(now);
         } else {
@@ -357,10 +400,10 @@ impl SupervisorClient {
                 ResetState::Failed => ResetPoll::Failed(ResetError::Definitive(
                     "the reset failed; reset again".to_owned(),
                 )),
-                ResetState::None => ResetPoll::Pending,
+                ResetState::None => self.pending_reset_poll(tracking, now),
                 ResetState::Running => {
                     tracking.saw_running = true;
-                    ResetPoll::Pending
+                    self.pending_reset_poll(tracking, now)
                 }
             };
         }
@@ -377,10 +420,10 @@ impl SupervisorClient {
                 ResetState::Failed => ResetPoll::Failed(ResetError::Definitive(
                     "the reset failed; reset again".to_owned(),
                 )),
-                ResetState::None => ResetPoll::Pending,
+                ResetState::None => self.pending_reset_poll(tracking, now),
                 ResetState::Running => {
                     tracking.saw_running = true;
-                    ResetPoll::Pending
+                    self.pending_reset_poll(tracking, now)
                 }
             };
         }
@@ -389,7 +432,24 @@ impl SupervisorClient {
                 "the Supervisor lost the reset; reset again".to_owned(),
             ));
         }
-        ResetPoll::Pending
+        self.pending_reset_poll(tracking, now)
+    }
+
+    /// Whether a reset that already reported `running` has outlived its total
+    /// limit.
+    fn running_reset_expired(&self, tracking: &ResetTracking, now: tokio::time::Instant) -> bool {
+        tracking.saw_running && now.duration_since(tracking.started) >= self.reset_running_timeout
+    }
+
+    /// Keeps polling a reset unless its running limit has elapsed.
+    fn pending_reset_poll(&self, tracking: &ResetTracking, now: tokio::time::Instant) -> ResetPoll {
+        if self.running_reset_expired(tracking, now) {
+            ResetPoll::Failed(ResetError::Definitive(
+                "the Supervisor reset did not finish; reset again".to_owned(),
+            ))
+        } else {
+            ResetPoll::Pending
+        }
     }
 
     pub async fn post_reset(&self, computer: Id, epoch: u64) -> ResetPostOutcome {
@@ -707,6 +767,7 @@ impl SupervisorClient {
             started: tokio::time::Instant::now(),
             unreadable_since: None,
             none_since: None,
+            not_found_since: None,
             saw_running: false,
             foreground: true,
             confirmed_complete: false,

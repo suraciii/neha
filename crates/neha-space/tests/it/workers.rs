@@ -580,6 +580,20 @@ async fn fake_supervisor_with_reset(
                             body: None,
                         });
                         let generation = resets.load(std::sync::atomic::Ordering::SeqCst);
+                        if reset_state == "running-then-not-found" && generation > 0 {
+                            let read =
+                                reset_reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                            return if read == 0 {
+                                Json(json!({"state": "running", "generation": generation}))
+                                    .into_response()
+                            } else {
+                                (
+                                    axum::http::StatusCode::NOT_FOUND,
+                                    Json(json!({"error": "not found"})),
+                                )
+                                    .into_response()
+                            };
+                        }
                         let read = reset_reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                         let (state, generation) = match reset_state {
                             "invalid-after-post" if generation == 0 => ("none", generation),
@@ -601,12 +615,17 @@ async fn fake_supervisor_with_reset(
                             "post-502-then-complete" if generation == 0 => ("none", generation),
                             "post-502-then-complete" => ("complete", generation),
                             "delayed-conflict" => ("none", generation),
+                            "running-forever" | "running-then-not-found" if generation == 0 => {
+                                ("none", generation)
+                            }
+                            "running-forever" => ("running", generation),
                             _ => (reset_state, generation),
                         };
                         Json(json!({
                             "state": state,
                             "generation": generation,
                         }))
+                        .into_response()
                     }
                 },
             ),
@@ -2227,6 +2246,82 @@ async fn a_lost_reset_can_be_retried_after_the_mark_is_released() {
         "a reset the Supervisor lost releases the Computer"
     );
     command(&mut socket, CommandCall::ComputerReset { computer }).await;
+
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reset_that_stays_running_releases_the_computer_after_the_running_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let (supervisor, _calls, _supervisor_task, _gates) =
+        fake_supervisor_with_reset(false, "running-forever").await;
+    let config = WorkerConfig::for_test(
+        supervisor,
+        "supervisor-secret",
+        false,
+        Duration::from_secs(3600),
+    )
+    .with_reset_lost_window(Duration::from_millis(50))
+    .with_reset_running_timeout(Duration::from_millis(50));
+    let (running, mut socket) = worker_owner_with_config(&dir, config).await;
+    let created = command(
+        &mut socket,
+        CommandCall::ComputerCreate(neha::surface::ComputerCreate {
+            name: "Running".to_owned(),
+            sharing: neha::record::ComputerSharing::Shared,
+        }),
+    )
+    .await;
+    let computer: Id = serde_json::from_value(created["id"].clone()).unwrap();
+
+    assert!(
+        try_command(&mut socket, CommandCall::ComputerReset { computer })
+            .await
+            .is_err(),
+        "a reset that outlives the running limit must fail instead of sticking"
+    );
+    assert!(
+        !running.is_resetting_for_test(computer),
+        "the Computer leaves resetting_computers after the running limit"
+    );
+
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_running_reset_whose_status_becomes_not_found_releases_the_computer() {
+    let dir = tempfile::tempdir().unwrap();
+    let (supervisor, _calls, _supervisor_task, _gates) =
+        fake_supervisor_with_reset(false, "running-then-not-found").await;
+    let config = WorkerConfig::for_test(
+        supervisor,
+        "supervisor-secret",
+        false,
+        Duration::from_secs(3600),
+    )
+    .with_reset_lost_window(Duration::from_millis(40))
+    .with_reset_running_timeout(Duration::from_secs(60));
+    let (running, mut socket) = worker_owner_with_config(&dir, config).await;
+    let created = command(
+        &mut socket,
+        CommandCall::ComputerCreate(neha::surface::ComputerCreate {
+            name: "Lost".to_owned(),
+            sharing: neha::record::ComputerSharing::Shared,
+        }),
+    )
+    .await;
+    let computer: Id = serde_json::from_value(created["id"].clone()).unwrap();
+
+    assert!(
+        try_command(&mut socket, CommandCall::ComputerReset { computer })
+            .await
+            .is_err(),
+        "a running reset whose Supervisor status becomes not found must fail"
+    );
+    assert!(
+        !running.is_resetting_for_test(computer),
+        "the Computer leaves resetting_computers after the not-found grace"
+    );
 
     running.shutdown().await;
 }
