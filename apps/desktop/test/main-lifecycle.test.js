@@ -7,6 +7,8 @@ const path = require("node:path");
 const { test } = require("node:test");
 const vm = require("node:vm");
 const { CLEANUP_TIMEOUT_MS, STATUS, createUpdater } = require("../src/updater");
+const { hidesOnClose } = require("../src/lifecycle");
+const createWindows = require("../src/windows");
 const { fakeComputerChild, flush, loadMain: loadMainHarness } = require("./support/main-harness");
 
 function loadMain(t, options) {
@@ -876,4 +878,110 @@ test("a Beta offered by the shell has a menu download and a manual prompt", asyn
   assert.match(dialog.message, /Beta/);
   assert.match(dialog.detail, /neha deployment backup/);
   assert.equal(dismissed, 1);
+});
+
+function closeMainWindow({ platform, quitOnClose, quitting = false, capture = false }) {
+  class BrowserWindow extends EventEmitter {
+    constructor() {
+      super();
+      this.hidden = false;
+      this.destroyed = false;
+    }
+    hide() { this.hidden = true; }
+    isDestroyed() { return this.destroyed; }
+  }
+  const ctx = {
+    REPO_ROOT: "/repo",
+    mainWindow: null,
+    quitting,
+    model: { quitOnClose },
+    installMenu() {},
+    refreshSystemLocale() {},
+    layout() {},
+  };
+  const electron = {
+    BrowserWindow,
+    WebContentsView: class {},
+    app: { isPackaged: false },
+    protocol: {},
+    session: { defaultSession: { setPermissionRequestHandler() {} } },
+    shell: {},
+  };
+  const windows = createWindows({
+    ctx,
+    electron,
+    lib: {
+      URL,
+      hidesOnClose,
+      logs: { redactUrl: String },
+      parseSpaceTitle: () => null,
+      path,
+      process: {
+        platform,
+        env: capture ? { NEHA_DESKTOP_CAPTURE: "/tmp/capture.png" } : {},
+      },
+      selection: {},
+      send() {},
+      spaceKey() {},
+    },
+  });
+  windows.createWindow();
+  const win = ctx.mainWindow;
+  let prevented = false;
+  win.emit("close", { preventDefault: () => { prevented = true; } });
+  return { prevented, hidden: win.hidden };
+}
+
+test("closing the window hides it on macOS and Windows until Quit on close wins", () => {
+  for (const platform of ["darwin", "win32"]) {
+    for (const quitOnClose of [undefined, false]) {
+      const closed = closeMainWindow({ platform, quitOnClose });
+      assert.equal(
+        closed.prevented,
+        true,
+        `${platform} ${String(quitOnClose)} keeps the window hidden instead of quitting`,
+      );
+      assert.equal(closed.hidden, true, `${platform} ${String(quitOnClose)} hides the window`);
+    }
+    const quit = closeMainWindow({ platform, quitOnClose: true });
+    assert.equal(quit.prevented, false, `${platform} Quit on close lets the window close`);
+    assert.equal(quit.hidden, false);
+  }
+  for (const quitOnClose of [undefined, false, true]) {
+    const linux = closeMainWindow({ platform: "linux", quitOnClose });
+    assert.equal(linux.prevented, false, "Linux always closes its window");
+    assert.equal(linux.hidden, false);
+  }
+  assert.equal(closeMainWindow({ platform: "win32", quitOnClose: false, quitting: true }).prevented, false);
+  assert.equal(closeMainWindow({ platform: "win32", quitOnClose: false, capture: true }).prevented, false);
+});
+
+test("window-all-closed keeps macOS and Windows running until Quit on close wins", async (t) => {
+  for (const platform of ["darwin", "win32"]) {
+    for (const quitOnClose of [undefined, false]) {
+      const main = loadMain(t);
+      main.context.process.platform = platform;
+      vm.runInContext(
+        `model = selection.setQuitOnClose(model, ${quitOnClose === true})`,
+        main.context,
+      );
+      main.handlers.get("window-all-closed")();
+      await flush();
+      assert.equal(main.quitCalls(), 0, `${platform} keeps running after its last window closes`);
+      assert.equal(vm.runInContext("quitting", main.context), false);
+    }
+  }
+  for (const platform of ["darwin", "win32"]) {
+    const main = loadMain(t);
+    main.context.process.platform = platform;
+    vm.runInContext("model = selection.setQuitOnClose(model, true)", main.context);
+    main.handlers.get("window-all-closed")();
+    for (let attempt = 0; attempt < 50 && main.quitCalls() === 0; attempt += 1) await flush();
+    assert.equal(main.quitCalls(), 1, `${platform} quits with its last window when Quit on close is on`);
+  }
+  const linux = loadMain(t);
+  linux.context.process.platform = "linux";
+  linux.handlers.get("window-all-closed")();
+  for (let attempt = 0; attempt < 50 && linux.quitCalls() === 0; attempt += 1) await flush();
+  assert.equal(linux.quitCalls(), 1, "Linux quits with its last window");
 });

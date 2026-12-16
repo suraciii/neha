@@ -65,25 +65,40 @@ function bridges(spaces: SpaceEntry[] = [], platform = "linux") {
 function remoteBridges(
   view: Partial<RemoteAccessView> = {},
   spaces: SpaceEntry[] = [local],
-  options: { broadcast?: boolean } = {},
+  options: { broadcast?: boolean; showPhonePairing?: boolean } = {},
 ) {
   const shell = bridges(spaces);
   const current: RemoteAccessView = {
     enabled: false,
+    mode: "relay",
+    relayUrl: "",
     externalOrigin: "",
     port: 7337,
     preventSleep: true,
     trustedProxies: "127.0.0.1,::1",
     localOrigin: "http://127.0.0.1:7337",
     running: true,
+    hasRelayToken: false,
+    relayStatus: null,
+    relayOrigin: null,
+    relayLatencyMs: null,
     ...view,
   };
   const remoteAccess = vi.fn().mockResolvedValue(current);
-  const setRemoteAccess = vi.fn().mockImplementation(async (config: RemoteAccessConfig) => ({
-    ok: true,
-    view: { ...current, ...config },
-  }));
+  const setRemoteAccess = vi.fn().mockImplementation(async (config: RemoteAccessConfig) => {
+    const { relayToken, ...saved } = config;
+    return {
+      ok: true,
+      view: {
+        ...current,
+        ...saved,
+        hasRelayToken:
+          current.hasRelayToken || (typeof relayToken === "string" && relayToken.trim() !== ""),
+      },
+    };
+  });
   const testRemoteAccess = vi.fn().mockResolvedValue({ ok: true, latencyMs: 42 });
+  const showPhonePairing = vi.fn().mockResolvedValue({ ok: true });
   const listeners = new Set<(next: RemoteAccessView) => void>();
   const onRemoteAccessChanged = vi.fn((callback: (next: RemoteAccessView) => void) => {
     listeners.add(callback);
@@ -98,6 +113,7 @@ function remoteBridges(
     remoteAccess,
     setRemoteAccess,
     testRemoteAccess,
+    ...(options.showPhonePairing === false ? {} : { showPhonePairing }),
   };
   (window as Window).nehaDesktop =
     options.broadcast === false ? bridge : { ...bridge, onRemoteAccessChanged };
@@ -112,6 +128,7 @@ function remoteBridges(
     remoteAccess,
     setRemoteAccess,
     testRemoteAccess,
+    showPhonePairing,
     onRemoteAccessChanged,
     listeners,
     push,
@@ -451,16 +468,22 @@ describe("DesktopLauncher", () => {
 
     const toggle = view.getByRole("switch", { name: "Enable Remote Access" }) as HTMLInputElement;
     expect(toggle.checked).toBe(false);
-    // While disabled and never saved on, no origin input or Save CTA clutters the view.
+    // While disabled and never saved on, no address input or Save CTA clutters the view.
+    expect(view.container.querySelector('input[name="remote_access_relay_url"]')).toBeNull();
     expect(view.container.querySelector('input[name="remote_access_origin"]')).toBeNull();
     expect(view.container.querySelector('button[type="submit"]')).toBeNull();
-    expect(view.container.textContent).toContain("docs/remote-access.md");
+    expect(view.container.textContent).not.toContain("docs/remote-access.md");
 
-    // Turning the switch on reveals origin, test connection, keep-awake, Advanced, and Save.
+    // Turning the switch on opens the default relay form: no prefilled relay
+    // address, a password token field, keep-awake, and Save.
     flush(() => fireEvent.click(toggle));
-    expect(remoteField(view, "remote_access_origin").placeholder).toBe(
-      "https://my-pc.tailnet.ts.net",
-    );
+    const relayUrl = remoteField(view, "remote_access_relay_url");
+    expect(relayUrl.value).toBe("");
+    expect(relayUrl.placeholder).toBe("https://relay.example.com");
+    const token = remoteField(view, "remote_access_relay_token");
+    expect(token.type).toBe("password");
+    expect(token.value).toBe("");
+    expect(remoteField(view, "remote_access_prevent_sleep")).toBeTruthy();
     expect(
       (
         view.getByRole("checkbox", {
@@ -470,15 +493,86 @@ describe("DesktopLauncher", () => {
     ).toBe(true);
     expect(button(view, "Save Remote Access")).toBeTruthy();
 
-    // Advanced stays folded until asked, then reveals port, loopback, and trusted proxies.
+    // The relay form stays free of proxy fields, test connection, and commands;
+    // the proxy choice lives inside a collapsed advanced details.
+    expect(view.container.querySelector('input[name="remote_access_origin"]')).toBeNull();
     expect(view.container.querySelector('input[name="remote_access_port"]')).toBeNull();
-    flush(() => fireEvent.click(button(view, "Advanced")));
+    expect(view.container.querySelector('input[name="remote_access_proxies"]')).toBeNull();
+    expect(view.queryByRole("button", { name: "Test connection" })).toBeNull();
+    expect(view.container.querySelector(".command-snippet")).toBeNull();
+    const details = view.container.querySelector<HTMLDetailsElement>("details");
+    if (!details) throw new Error("no advanced proxy details");
+    expect(details.open).toBe(false);
+    expect(view.getByText("Advanced: use your own HTTPS proxy")).toBeTruthy();
+    expect(details.contains(button(view, "Own HTTPS proxy"))).toBe(true);
+    expect(details.contains(button(view, "Neha Relay"))).toBe(true);
+
+    // Opening the advanced details reveals the connection choice; switching
+    // to the own-proxy mode shows the proxy fields, Tailscale Serve guidance,
+    // and no retired tunnel copy.
+    flush(() => fireEvent.input(relayUrl, { target: { value: "https://relay.example.com" } }));
+    const summary = details.querySelector("summary");
+    if (!summary) throw new Error("no advanced proxy summary");
+    flush(() => fireEvent.click(summary));
+    expect(details.open).toBe(true);
+    flush(() => fireEvent.click(button(view, "Own HTTPS proxy")));
+    expect(details.open).toBe(true);
+    expect(view.getByText("Advanced: using your own HTTPS proxy")).toBeTruthy();
+    expect(view.container.querySelector('input[name="remote_access_relay_url"]')).toBeNull();
+    expect(remoteField(view, "remote_access_origin").value).toBe("");
     expect(remoteField(view, "remote_access_port").value).toBe("7337");
     expect(remoteField(view, "remote_access_proxies").value).toBe("127.0.0.1,::1");
+    expect(button(view, "Test connection")).toBeTruthy();
+    const commands = Array.from(
+      view.container.querySelectorAll<HTMLElement>(".command-snippet__code"),
+    ).map((node) => node.textContent ?? "");
+    expect(commands).toEqual([
+      "http://127.0.0.1:7337",
+      "tailscale serve --bg --https=443 http://127.0.0.1:7337",
+    ]);
+    const text = view.container.textContent ?? "";
+    expect(text).not.toContain("Cloudflare");
+    expect(text).not.toContain("SSH");
+    expect(text).not.toContain("cloudflared");
+    expect(text).not.toContain("docs/remote-access.md");
+
+    // Switching back returns to the relay form with the relay draft intact and
+    // lets the advanced details collapse again.
+    flush(() => fireEvent.click(button(view, "Neha Relay")));
+    expect(view.container.querySelector('input[name="remote_access_origin"]')).toBeNull();
+    expect(details.open).toBe(false);
+    expect(view.getByText("Advanced: use your own HTTPS proxy")).toBeTruthy();
+    expect(remoteField(view, "remote_access_relay_url").value).toBe("https://relay.example.com");
+  });
+
+  it("starts a saved relay config without a prefilled address or retired tunnel paths", async () => {
+    remoteBridges({ enabled: true, mode: "relay" });
+    const view = render(() => <DesktopLauncher />);
+    await openRemoteAccessView(view);
+
+    const url = remoteField(view, "remote_access_relay_url");
+    expect(url.value).toBe("");
+    expect(url.placeholder).toBe("https://relay.example.com");
+    expect(remoteField(view, "remote_access_relay_token").value).toBe("");
+    const details = view.container.querySelector<HTMLDetailsElement>("details");
+    expect(details?.open).toBe(false);
+    expect(view.getByText("Advanced: use your own HTTPS proxy")).toBeTruthy();
+    expect(details?.contains(button(view, "Own HTTPS proxy"))).toBe(true);
+    expect(view.container.querySelector('input[name="remote_access_relay_url"]')).toBeTruthy();
+    expect(view.container.querySelector(".command-snippet")).toBeNull();
+    const text = view.container.textContent ?? "";
+    expect(text).not.toContain("Cloudflare");
+    expect(text).not.toContain("SSH");
+    expect(text).not.toContain("cloudflared");
+    expect(text).not.toContain("docs/remote-access.md");
   });
 
   it("shows the shell's refusal to save verbatim", async () => {
-    const shell = remoteBridges({ enabled: true, externalOrigin: "http://bad.example" });
+    const shell = remoteBridges({
+      enabled: true,
+      mode: "proxy",
+      externalOrigin: "http://bad.example",
+    });
     shell.setRemoteAccess.mockResolvedValue({
       ok: false,
       message: "The external origin must be HTTPS.",
@@ -495,7 +589,7 @@ describe("DesktopLauncher", () => {
   });
 
   it("reports a successful connection probe with its latency", async () => {
-    const shell = remoteBridges({ enabled: true, externalOrigin: "" });
+    const shell = remoteBridges({ enabled: true, mode: "proxy", externalOrigin: "" });
     shell.testRemoteAccess.mockResolvedValue({ ok: true, latencyMs: 87.6 });
     const view = render(() => <DesktopLauncher />);
     await openRemoteAccessView(view);
@@ -518,7 +612,11 @@ describe("DesktopLauncher", () => {
     ["timeout", "The proxy did not answer in time."],
     ["unreachable", "The address does not answer, so the tunnel may not be running."],
   ] as const)("names the %s probe failure", async (reason, message) => {
-    const shell = remoteBridges({ enabled: true, externalOrigin: "https://pc.example" });
+    const shell = remoteBridges({
+      enabled: true,
+      mode: "proxy",
+      externalOrigin: "https://pc.example",
+    });
     shell.testRemoteAccess.mockResolvedValue({ ok: false, reason });
     const view = render(() => <DesktopLauncher />);
     await openRemoteAccessView(view);
@@ -531,23 +629,21 @@ describe("DesktopLauncher", () => {
     );
   });
 
-  it("interpolates the port into every tunnel command and copies them", async () => {
+  it("offers only the Tailscale Serve guide in the advanced proxy settings", async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, "clipboard", {
       configurable: true,
       value: { writeText },
     });
-    remoteBridges({ enabled: true, externalOrigin: "https://pc.example" });
+    remoteBridges({ enabled: true, mode: "proxy", externalOrigin: "https://pc.example" });
     const view = render(() => <DesktopLauncher />);
     await openRemoteAccessView(view);
 
-    flush(() => fireEvent.click(button(view, "Advanced")));
     flush(() =>
       fireEvent.input(remoteField(view, "remote_access_port"), { target: { value: "8123" } }),
     );
-    flush(() => fireEvent.click(button(view, "Run a tunnel")));
     await waitFor(() =>
-      expect(view.container.querySelectorAll(".command-snippet__code")).toHaveLength(4),
+      expect(view.container.querySelectorAll(".command-snippet__code")).toHaveLength(2),
     );
 
     const commands = Array.from(
@@ -555,23 +651,509 @@ describe("DesktopLauncher", () => {
     ).map((node) => node.textContent ?? "");
     expect(commands[0]).toBe("http://127.0.0.1:8123");
     expect(commands[1]).toBe("tailscale serve --bg --https=443 http://127.0.0.1:8123");
-    expect(commands[2]).toContain("ssh -N -T -o ExitOnForwardFailure=yes");
-    expect(commands[2]).toContain("127.0.0.1:8123:127.0.0.1:8123");
-    expect(commands[3]).toBe("cloudflared tunnel --url http://127.0.0.1:8123");
+    expect(view.container.textContent).not.toContain("cloudflared");
+    expect(view.container.textContent).not.toContain("ssh -N");
 
     const copies = Array.from(
       view.container.querySelectorAll<HTMLButtonElement>(".command-snippet__copy"),
     );
-    const cloudflareCopy = copies[3];
-    if (!cloudflareCopy) throw new Error("no cloudflared copy button");
-    flush(() => fireEvent.click(cloudflareCopy));
+    const tailscaleCopy = copies[1];
+    if (!tailscaleCopy) throw new Error("no Tailscale copy button");
+    flush(() => fireEvent.click(tailscaleCopy));
     await waitFor(() =>
-      expect(writeText).toHaveBeenCalledWith("cloudflared tunnel --url http://127.0.0.1:8123"),
+      expect(writeText).toHaveBeenCalledWith(
+        "tailscale serve --bg --https=443 http://127.0.0.1:8123",
+      ),
+    );
+  });
+
+  it("saves a relay config with a typed invite token without echoing it back", async () => {
+    const shell = remoteBridges({
+      enabled: true,
+      mode: "relay",
+      relayUrl: "https://relay.saved.example",
+      externalOrigin: "https://proxy.example",
+      port: 8123,
+      trustedProxies: "10.0.0.1",
+    });
+    const view = render(() => <DesktopLauncher />);
+    await openRemoteAccessView(view);
+
+    flush(() =>
+      fireEvent.input(remoteField(view, "remote_access_relay_url"), {
+        target: { value: "https://relay.example.com/" },
+      }),
+    );
+    flush(() =>
+      fireEvent.input(remoteField(view, "remote_access_relay_token"), {
+        target: { value: "invite-secret" },
+      }),
+    );
+    flush(() => fireEvent.click(button(view, "Save Remote Access")));
+
+    await waitFor(() =>
+      expect(shell.setRemoteAccess).toHaveBeenCalledWith(
+        expect.objectContaining({
+          enabled: true,
+          mode: "relay",
+          relayUrl: "https://relay.example.com",
+          relayToken: "invite-secret",
+          externalOrigin: "https://proxy.example",
+          port: 8123,
+          trustedProxies: "10.0.0.1",
+        }),
+      ),
+    );
+    await waitFor(() => expect(remoteField(view, "remote_access_relay_token").value).toBe(""));
+    expect(view.container.textContent).not.toContain("invite-secret");
+    expect(view.getByText("Saved. Leave this blank to keep it.")).toBeTruthy();
+    expect(remoteField(view, "remote_access_relay_token").type).toBe("password");
+
+    // A later save with the field left blank omits the token entirely.
+    flush(() => fireEvent.click(button(view, "Save Remote Access")));
+    await waitFor(() => expect(shell.setRemoteAccess).toHaveBeenCalledTimes(2));
+    expect(shell.setRemoteAccess.mock.calls[1]?.[0]).not.toHaveProperty("relayToken");
+    expect(shell.setRemoteAccess.mock.calls[1]?.[0]).toMatchObject({
+      enabled: true,
+      mode: "relay",
+      relayUrl: "https://relay.example.com",
+    });
+  });
+
+  it("validates the relay address and invite token before calling the shell", async () => {
+    const shell = remoteBridges({ enabled: true, mode: "relay" });
+    const view = render(() => <DesktopLauncher />);
+    await openRemoteAccessView(view);
+
+    flush(() => fireEvent.click(button(view, "Save Remote Access")));
+    await waitFor(() =>
+      expect(
+        view.getByText(
+          "Enter an HTTPS relay address without a path, such as https://relay.example.com.",
+        ),
+      ).toBeTruthy(),
+    );
+    expect(shell.setRemoteAccess).not.toHaveBeenCalled();
+
+    for (const bad of [
+      "http://relay.example.com",
+      "https://127.0.0.1",
+      "https://localhost",
+      "https://relay.example.com/path",
+    ]) {
+      flush(() =>
+        fireEvent.input(remoteField(view, "remote_access_relay_url"), {
+          target: { value: bad },
+        }),
+      );
+      flush(() => fireEvent.click(button(view, "Save Remote Access")));
+      await waitFor(() =>
+        expect(
+          view.getByText(
+            "Enter an HTTPS relay address without a path, such as https://relay.example.com.",
+          ),
+        ).toBeTruthy(),
+      );
+      expect(shell.setRemoteAccess).not.toHaveBeenCalled();
+    }
+
+    flush(() =>
+      fireEvent.input(remoteField(view, "remote_access_relay_url"), {
+        target: { value: "https://relay.example.com" },
+      }),
+    );
+    flush(() => fireEvent.click(button(view, "Save Remote Access")));
+    await waitFor(() => expect(view.getByText("Enter the relay invite token.")).toBeTruthy());
+    expect(shell.setRemoteAccess).not.toHaveBeenCalled();
+  });
+
+  it("shows only the saved hint for an existing relay token", async () => {
+    const shell = remoteBridges({
+      enabled: true,
+      mode: "relay",
+      relayUrl: "https://relay.example.com",
+      hasRelayToken: true,
+    });
+    const view = render(() => <DesktopLauncher />);
+    await openRemoteAccessView(view);
+
+    const token = remoteField(view, "remote_access_relay_token");
+    expect(token.value).toBe("");
+    expect(token.placeholder).toBe("");
+    expect(view.getByText("Saved. Leave this blank to keep it.")).toBeTruthy();
+
+    flush(() => fireEvent.click(button(view, "Save Remote Access")));
+    await waitFor(() => expect(shell.setRemoteAccess).toHaveBeenCalledOnce());
+    expect(shell.setRemoteAccess.mock.calls[0]?.[0]).not.toHaveProperty("relayToken");
+  });
+
+  it("reports a restart when only the invite token is replaced", async () => {
+    const shell = remoteBridges({
+      enabled: true,
+      mode: "relay",
+      relayUrl: "https://relay.example.com",
+      hasRelayToken: true,
+      running: true,
+      relayStatus: "connected",
+    });
+    const view = render(() => <DesktopLauncher />);
+    await openRemoteAccessView(view);
+
+    flush(() =>
+      fireEvent.input(remoteField(view, "remote_access_relay_token"), {
+        target: { value: "new-token" },
+      }),
+    );
+    flush(() => fireEvent.click(button(view, "Save Remote Access")));
+    await waitFor(() =>
+      expect(view.getByText("Applied; the Local Space is restarting.")).toBeTruthy(),
+    );
+    expect(shell.setRemoteAccess).toHaveBeenCalledWith(
+      expect.objectContaining({ relayToken: "new-token" }),
+    );
+  });
+
+  it("treats a legacy view without mode as an external proxy and opens its settings", async () => {
+    const shell = remoteBridges({ enabled: true, externalOrigin: "https://pc.example" });
+    const legacy: Partial<RemoteAccessView> = { ...shell.current };
+    delete legacy.mode;
+    delete legacy.relayUrl;
+    delete legacy.hasRelayToken;
+    delete legacy.relayStatus;
+    delete legacy.relayOrigin;
+    delete legacy.relayLatencyMs;
+    shell.remoteAccess.mockResolvedValue(legacy as RemoteAccessView);
+    const view = render(() => <DesktopLauncher />);
+    await openRemoteAccessView(view);
+
+    const details = view.container.querySelector<HTMLDetailsElement>("details");
+    expect(details?.open).toBe(true);
+    expect(remoteField(view, "remote_access_origin").value).toBe("https://pc.example");
+    expect(button(view, "Own HTTPS proxy").getAttribute("aria-pressed")).toBe("true");
+    expect(view.container.querySelector('input[name="remote_access_relay_url"]')).toBeNull();
+
+    flush(() => fireEvent.click(button(view, "Save Remote Access")));
+    await waitFor(() =>
+      expect(shell.setRemoteAccess).toHaveBeenCalledWith(
+        expect.objectContaining({
+          enabled: true,
+          mode: "proxy",
+          relayUrl: "",
+          externalOrigin: "https://pc.example",
+        }),
+      ),
+    );
+  });
+
+  it("opens a saved proxy config and keeps the saved relay address when saving proxy changes", async () => {
+    const shell = remoteBridges({
+      enabled: true,
+      mode: "proxy",
+      relayUrl: "https://relay.saved.example",
+      externalOrigin: "https://old.example",
+    });
+    const view = render(() => <DesktopLauncher />);
+    await openRemoteAccessView(view);
+
+    const details = view.container.querySelector<HTMLDetailsElement>("details");
+    expect(details?.open).toBe(true);
+    expect(remoteField(view, "remote_access_origin").value).toBe("https://old.example");
+    const summary = view.container.querySelector("details summary");
+    if (!summary) throw new Error("no proxy details summary");
+    flush(() => fireEvent.click(summary));
+    expect(details?.open).toBe(false);
+    expect(view.getByText("Advanced: using your own HTTPS proxy")).toBeTruthy();
+    expect(button(view, "Own HTTPS proxy").getAttribute("aria-pressed")).toBe("true");
+    flush(() => fireEvent.click(summary));
+    expect(details?.open).toBe(true);
+    flush(() =>
+      fireEvent.input(remoteField(view, "remote_access_origin"), {
+        target: { value: "https://new.example" },
+      }),
+    );
+    flush(() => fireEvent.click(button(view, "Save Remote Access")));
+    await waitFor(() =>
+      expect(shell.setRemoteAccess).toHaveBeenCalledWith(
+        expect.objectContaining({
+          enabled: true,
+          mode: "proxy",
+          relayUrl: "https://relay.saved.example",
+          externalOrigin: "https://new.example",
+        }),
+      ),
+    );
+    expect(shell.setRemoteAccess.mock.calls[0]?.[0]).not.toHaveProperty("relayToken");
+  });
+
+  it("keeps proxy mode after collapsing its details and reopens after saving", async () => {
+    const shell = remoteBridges({
+      enabled: true,
+      mode: "proxy",
+      relayUrl: "https://relay.saved.example",
+      externalOrigin: "https://old.example",
+    });
+    const view = render(() => <DesktopLauncher />);
+    await openRemoteAccessView(view);
+
+    const details = view.container.querySelector<HTMLDetailsElement>("details");
+    if (!details) throw new Error("no advanced proxy details");
+    expect(details.open).toBe(true);
+    const summary = details.querySelector("summary");
+    if (!summary) throw new Error("no advanced proxy summary");
+    flush(() => fireEvent.click(summary));
+    expect(details.open).toBe(false);
+    expect(summary.textContent).toContain("Advanced: using your own HTTPS proxy");
+    expect(view.container.querySelector('input[name="remote_access_relay_url"]')).toBeNull();
+    expect(button(view, "Own HTTPS proxy").getAttribute("aria-pressed")).toBe("true");
+
+    flush(() => fireEvent.click(button(view, "Save Remote Access")));
+    await waitFor(() =>
+      expect(shell.setRemoteAccess).toHaveBeenCalledWith(
+        expect.objectContaining({
+          enabled: true,
+          mode: "proxy",
+          relayUrl: "https://relay.saved.example",
+          externalOrigin: "https://old.example",
+        }),
+      ),
+    );
+    await waitFor(() => expect(details.open).toBe(true));
+  });
+
+  it("switches from relay to proxy and keeps the saved relay address", async () => {
+    const shell = remoteBridges({
+      enabled: true,
+      mode: "relay",
+      relayUrl: "https://relay.saved.example",
+      hasRelayToken: true,
+      externalOrigin: "https://proxy.saved.example",
+      port: 8123,
+      trustedProxies: "10.0.0.1",
+    });
+    const view = render(() => <DesktopLauncher />);
+    await openRemoteAccessView(view);
+
+    const details = view.container.querySelector<HTMLDetailsElement>("details");
+    if (!details) throw new Error("no advanced proxy details");
+    expect(details.open).toBe(false);
+    const summary = details.querySelector("summary");
+    if (!summary) throw new Error("no advanced proxy summary");
+    flush(() => fireEvent.click(summary));
+    expect(details.open).toBe(true);
+    flush(() => fireEvent.click(button(view, "Own HTTPS proxy")));
+    expect(details.open).toBe(true);
+    expect(view.container.querySelector('input[name="remote_access_relay_url"]')).toBeNull();
+    flush(() =>
+      fireEvent.input(remoteField(view, "remote_access_origin"), {
+        target: { value: "https://proxy.new.example" },
+      }),
+    );
+    flush(() => fireEvent.click(button(view, "Save Remote Access")));
+    await waitFor(() =>
+      expect(shell.setRemoteAccess).toHaveBeenCalledWith(
+        expect.objectContaining({
+          enabled: true,
+          mode: "proxy",
+          relayUrl: "https://relay.saved.example",
+          externalOrigin: "https://proxy.new.example",
+          port: 8123,
+          trustedProxies: "10.0.0.1",
+        }),
+      ),
+    );
+    expect(shell.setRemoteAccess.mock.calls[0]?.[0]).not.toHaveProperty("relayToken");
+  });
+
+  it("switches to relay and keeps the saved proxy fields", async () => {
+    const shell = remoteBridges({
+      enabled: true,
+      mode: "proxy",
+      relayUrl: "https://relay.saved.example",
+      externalOrigin: "https://proxy.saved.example",
+      port: 8123,
+      trustedProxies: "10.0.0.1",
+    });
+    const view = render(() => <DesktopLauncher />);
+    await openRemoteAccessView(view);
+
+    // An unsaved proxy draft is hidden when relay mode is chosen and must not
+    // replace the saved proxy fields in the relay save.
+    flush(() =>
+      fireEvent.input(remoteField(view, "remote_access_origin"), {
+        target: { value: "https://proxy.draft.example" },
+      }),
+    );
+    flush(() => fireEvent.click(button(view, "Neha Relay")));
+    expect(view.container.querySelector('input[name="remote_access_origin"]')).toBeNull();
+    flush(() =>
+      fireEvent.input(remoteField(view, "remote_access_relay_url"), {
+        target: { value: "https://relay.new.example" },
+      }),
+    );
+    flush(() =>
+      fireEvent.input(remoteField(view, "remote_access_relay_token"), {
+        target: { value: "new-token" },
+      }),
+    );
+    flush(() => fireEvent.click(button(view, "Save Remote Access")));
+    await waitFor(() =>
+      expect(shell.setRemoteAccess).toHaveBeenCalledWith(
+        expect.objectContaining({
+          enabled: true,
+          mode: "relay",
+          relayUrl: "https://relay.new.example",
+          relayToken: "new-token",
+          externalOrigin: "https://proxy.saved.example",
+          port: 8123,
+          trustedProxies: "10.0.0.1",
+        }),
+      ),
+    );
+  });
+
+  it("sends complete canonical fields when turning Remote Access off", async () => {
+    const shell = remoteBridges({
+      enabled: true,
+      mode: "relay",
+      relayUrl: "https://relay.example.com",
+      hasRelayToken: true,
+      externalOrigin: "https://proxy.example",
+      port: 8123,
+      trustedProxies: "10.0.0.1",
+    });
+    const view = render(() => <DesktopLauncher />);
+    await openRemoteAccessView(view);
+
+    flush(() => fireEvent.click(view.getByRole("switch", { name: "Enable Remote Access" })));
+    flush(() => fireEvent.click(button(view, "Save Remote Access")));
+    await waitFor(() =>
+      expect(shell.setRemoteAccess).toHaveBeenCalledWith({
+        enabled: false,
+        mode: "relay",
+        relayUrl: "https://relay.example.com",
+        externalOrigin: "https://proxy.example",
+        port: 8123,
+        preventSleep: true,
+        trustedProxies: "10.0.0.1",
+      }),
+    );
+  });
+
+  it("follows relay connection states and opens phone pairing once connected", async () => {
+    const shell = remoteBridges({
+      enabled: true,
+      mode: "relay",
+      relayUrl: "https://relay.example.com",
+      hasRelayToken: true,
+      running: true,
+      relayStatus: "connecting",
+    });
+    const view = render(() => <DesktopLauncher />);
+    await openRemoteAccessView(view);
+
+    await waitFor(() => expect(view.getByText("Connecting to the relay…")).toBeTruthy());
+    flush(() => shell.push({ ...shell.current, relayStatus: "disconnected" }));
+    await waitFor(() =>
+      expect(view.getByText("The relay connection dropped. Reconnecting…")).toBeTruthy(),
+    );
+    flush(() => shell.push({ ...shell.current, relayStatus: "connected", relayLatencyMs: 42.6 }));
+    await waitFor(() => expect(view.getByText("Connected to the relay in 43 ms")).toBeTruthy());
+    const pairing = button(view, "Show phone pairing QR");
+    expect(pairing.classList.contains("btn--primary")).toBe(true);
+    expect(
+      view.getByText(
+        "A relay or TLS proxy can see decrypted traffic and cookies. Use a relay you run or trust.",
+      ),
+    ).toBeTruthy();
+    flush(() => fireEvent.click(pairing));
+    await waitFor(() => expect(shell.showPhonePairing).toHaveBeenCalledOnce());
+  });
+
+  it("names a refused invite token when the relay reports auth_failed", async () => {
+    remoteBridges({
+      enabled: true,
+      mode: "relay",
+      relayUrl: "https://relay.example.com",
+      hasRelayToken: true,
+      running: true,
+      relayStatus: "auth_failed",
+    });
+    const view = render(() => <DesktopLauncher />);
+    await openRemoteAccessView(view);
+
+    await waitFor(() =>
+      expect(view.getByRole("alert").textContent).toBe(
+        "The relay refused the invite token. Check the token and save again.",
+      ),
+    );
+  });
+
+  it("says when a saved relay config is stopped or has not connected yet", async () => {
+    const shell = remoteBridges({
+      enabled: true,
+      mode: "relay",
+      relayUrl: "https://relay.example.com",
+      hasRelayToken: true,
+      running: false,
+      relayStatus: null,
+    });
+    const view = render(() => <DesktopLauncher />);
+    await openRemoteAccessView(view);
+
+    await waitFor(() =>
+      expect(view.getByText("Saved. The Local Space is not running.")).toBeTruthy(),
+    );
+    flush(() => shell.push({ ...shell.current, running: true, relayStatus: null }));
+    await waitFor(() =>
+      expect(view.getByText("Saved. The relay has not connected yet.")).toBeTruthy(),
+    );
+  });
+
+  it("reports a failed or unavailable pairing dialog", async () => {
+    remoteBridges(
+      {
+        enabled: true,
+        mode: "relay",
+        relayUrl: "https://relay.example.com",
+        hasRelayToken: true,
+        running: true,
+        relayStatus: "connected",
+      },
+      [local],
+      { showPhonePairing: false },
+    );
+    const view = render(() => <DesktopLauncher />);
+    await openRemoteAccessView(view);
+
+    flush(() => fireEvent.click(button(view, "Show phone pairing QR")));
+    await waitFor(() =>
+      expect(
+        view.getByText(
+          "This desktop version cannot open the pairing dialog. Open Settings, then Connect phone.",
+        ),
+      ).toBeTruthy(),
+    );
+    cleanup();
+
+    const failing = remoteBridges({
+      enabled: true,
+      mode: "relay",
+      relayUrl: "https://relay.example.com",
+      hasRelayToken: true,
+      running: true,
+      relayStatus: "connected",
+    });
+    failing.showPhonePairing.mockResolvedValueOnce({ ok: false });
+    const second = render(() => <DesktopLauncher />);
+    await openRemoteAccessView(second);
+    flush(() => fireEvent.click(button(second, "Show phone pairing QR")));
+    await waitFor(() =>
+      expect(second.getByText("The pairing dialog could not be opened. Try again.")).toBeTruthy(),
     );
   });
 
   it("saves the prevent-sleep choice and reports when the Local Space restarts", async () => {
-    const shell = remoteBridges({ running: true, enabled: false });
+    const shell = remoteBridges({ running: true, enabled: false, mode: "proxy" });
     shell.setRemoteAccess.mockImplementation(async (config: RemoteAccessConfig) => ({
       ok: true,
       view: { ...shell.current, ...config, running: false, localOrigin: null },
@@ -610,11 +1192,16 @@ describe("DesktopLauncher", () => {
   });
 
   it("keeps an explicitly empty trusted-proxy list after saving and reopening", async () => {
-    const shell = remoteBridges({ enabled: true, externalOrigin: "https://pc.example" });
+    const shell = remoteBridges({
+      enabled: true,
+      mode: "proxy",
+      externalOrigin: "https://pc.example",
+    });
     const view = render(() => <DesktopLauncher />);
     await openRemoteAccessView(view);
 
-    flush(() => fireEvent.click(button(view, "Advanced")));
+    const details = view.container.querySelector<HTMLDetailsElement>("details");
+    expect(details?.open).toBe(true);
     const proxies = remoteField(view, "remote_access_proxies");
     flush(() => fireEvent.input(proxies, { target: { value: "" } }));
     flush(() => fireEvent.click(button(view, "Save Remote Access")));
@@ -655,11 +1242,14 @@ describe("DesktopLauncher", () => {
   it.each(["1023", "65536", "7337abc", ""])(
     "refuses the port %j without calling the shell",
     async (value) => {
-      const shell = remoteBridges({ enabled: true, externalOrigin: "https://pc.example" });
+      const shell = remoteBridges({
+        enabled: true,
+        mode: "proxy",
+        externalOrigin: "https://pc.example",
+      });
       const view = render(() => <DesktopLauncher />);
       await openRemoteAccessView(view);
 
-      flush(() => fireEvent.click(button(view, "Advanced")));
       const port = remoteField(view, "remote_access_port");
       flush(() => fireEvent.input(port, { target: { value } }));
       flush(() => fireEvent.click(button(view, "Save Remote Access")));
@@ -675,7 +1265,11 @@ describe("DesktopLauncher", () => {
   );
 
   it("shows a save warning and retries the same draft", async () => {
-    const shell = remoteBridges({ enabled: true, externalOrigin: "https://pc.example" });
+    const shell = remoteBridges({
+      enabled: true,
+      mode: "proxy",
+      externalOrigin: "https://pc.example",
+    });
     const warning = "Saved, but the Local Space did not come back.";
     shell.setRemoteAccess
       .mockResolvedValueOnce({ ok: true, view: shell.current, warning })
@@ -721,13 +1315,13 @@ describe("DesktopLauncher", () => {
   it("disables Remote Access even when an invalid draft port was typed before toggling off", async () => {
     const shell = remoteBridges({
       enabled: true,
+      mode: "proxy",
       externalOrigin: "https://pc.example",
       port: 7337,
     });
     const view = render(() => <DesktopLauncher />);
     await openRemoteAccessView(view);
 
-    flush(() => fireEvent.click(button(view, "Advanced")));
     flush(() =>
       fireEvent.input(remoteField(view, "remote_access_port"), { target: { value: "999" } }),
     );
@@ -803,7 +1397,7 @@ describe("DesktopLauncher", () => {
   });
 
   it("applies monospace only when showing a Remote Access host, not localized On", async () => {
-    remoteBridges({ enabled: true, externalOrigin: "" });
+    remoteBridges({ enabled: true, mode: "proxy", externalOrigin: "" });
     const view = render(() => <DesktopLauncher />);
     await waitFor(() =>
       expect(view.container.querySelector(".desktop__nav-status")?.textContent).toBe("On"),
@@ -816,7 +1410,7 @@ describe("DesktopLauncher", () => {
   });
 
   it("keeps the restart note when the save's own push arrives first", async () => {
-    const shell = remoteBridges({ running: true });
+    const shell = remoteBridges({ running: true, mode: "proxy" });
     shell.setRemoteAccess.mockImplementation(async (config: RemoteAccessConfig) => {
       // The shell broadcasts the saved view before its invoke answer returns.
       shell.push({ ...shell.current, ...config, running: false, localOrigin: null });
@@ -842,24 +1436,37 @@ describe("DesktopLauncher", () => {
   });
 
   it("shows the keep-window-open note only when closing the window stops the Space", async () => {
-    remoteBridges({ enabled: true, externalOrigin: "https://pc.example", quitOnClose: false });
+    remoteBridges({
+      enabled: true,
+      mode: "proxy",
+      externalOrigin: "https://pc.example",
+      quitOnClose: false,
+    });
     const view = render(() => <DesktopLauncher />);
     await openRemoteAccessView(view);
     expect(view.queryByText(/Keep the Neha window open/)).toBeNull();
     cleanup();
 
-    remoteBridges({ enabled: true, externalOrigin: "https://pc.example", quitOnClose: true });
+    remoteBridges({
+      enabled: true,
+      mode: "proxy",
+      externalOrigin: "https://pc.example",
+      quitOnClose: true,
+    });
     const quitting = render(() => <DesktopLauncher />);
     await openRemoteAccessView(quitting);
     await waitFor(() => expect(quitting.getByText(/Keep the Neha window open/)).toBeTruthy());
   });
 
   it("submits the trusted-proxy draft on Enter", async () => {
-    const shell = remoteBridges({ enabled: true, externalOrigin: "https://pc.example" });
+    const shell = remoteBridges({
+      enabled: true,
+      mode: "proxy",
+      externalOrigin: "https://pc.example",
+    });
     const view = render(() => <DesktopLauncher />);
     await openRemoteAccessView(view);
 
-    flush(() => fireEvent.click(button(view, "Advanced")));
     const proxies = remoteField(view, "remote_access_proxies");
     expect(proxies.form).not.toBeNull();
     flush(() => fireEvent.input(proxies, { target: { value: "10.0.0.5" } }));
@@ -873,7 +1480,11 @@ describe("DesktopLauncher", () => {
   });
 
   it("turns off when the shell pushes a changed Remote Access view", async () => {
-    const shell = remoteBridges({ enabled: true, externalOrigin: "https://pc.example" });
+    const shell = remoteBridges({
+      enabled: true,
+      mode: "proxy",
+      externalOrigin: "https://pc.example",
+    });
     const view = render(() => <DesktopLauncher />);
     await openRemoteAccessView(view);
     const toggle = () =>
@@ -889,7 +1500,11 @@ describe("DesktopLauncher", () => {
   });
 
   it("updates the chooser's summary row when the shell pushes a change", async () => {
-    const shell = remoteBridges({ enabled: true, externalOrigin: "https://pc.example" });
+    const shell = remoteBridges({
+      enabled: true,
+      mode: "proxy",
+      externalOrigin: "https://pc.example",
+    });
     const view = render(() => <DesktopLauncher />);
     await waitFor(() =>
       expect(view.container.querySelector(".desktop__nav-status")?.textContent).toBe("pc.example"),
@@ -904,8 +1519,31 @@ describe("DesktopLauncher", () => {
     expect(view.container.querySelector(".desktop__nav-status--on")).toBeNull();
   });
 
+  it("shows the relay host in the chooser's summary row", async () => {
+    remoteBridges({
+      enabled: true,
+      mode: "relay",
+      relayUrl: "https://relay.example.com",
+    });
+    const view = render(() => <DesktopLauncher />);
+    await waitFor(() =>
+      expect(view.container.querySelector(".desktop__nav-status")?.textContent).toBe(
+        "relay.example.com",
+      ),
+    );
+    expect(
+      view.container
+        .querySelector(".desktop__nav-status")
+        ?.classList.contains("desktop__nav-status--host"),
+    ).toBe(true);
+  });
+
   it("updates the chooser's row after a push while the settings form is dirty", async () => {
-    const shell = remoteBridges({ enabled: true, externalOrigin: "https://pc.example" });
+    const shell = remoteBridges({
+      enabled: true,
+      mode: "proxy",
+      externalOrigin: "https://pc.example",
+    });
     const view = render(() => <DesktopLauncher />);
     await openRemoteAccessView(view);
 
@@ -926,9 +1564,11 @@ describe("DesktopLauncher", () => {
   });
 
   it("works without the change subscription an older shell omits", async () => {
-    const shell = remoteBridges({ enabled: true, externalOrigin: "https://pc.example" }, [local], {
-      broadcast: false,
-    });
+    const shell = remoteBridges(
+      { enabled: true, mode: "proxy", externalOrigin: "https://pc.example" },
+      [local],
+      { broadcast: false },
+    );
     const view = render(() => <DesktopLauncher />);
     await openRemoteAccessView(view);
     const bridge = (window as Window).nehaDesktop as LauncherBridge | undefined;
@@ -964,7 +1604,12 @@ describe("DesktopLauncher", () => {
   });
 
   it("says Saved when only the sleep setting changes", async () => {
-    remoteBridges({ enabled: true, externalOrigin: "https://pc.example", running: true });
+    remoteBridges({
+      enabled: true,
+      mode: "proxy",
+      externalOrigin: "https://pc.example",
+      running: true,
+    });
     const view = render(() => <DesktopLauncher />);
     await openRemoteAccessView(view);
     await waitFor(() =>
@@ -987,7 +1632,7 @@ describe("DesktopLauncher", () => {
   });
 
   it("preserves a draft Enable switch when an unrelated shell preference changes", async () => {
-    const shell = remoteBridges({ enabled: false, quitOnClose: false });
+    const shell = remoteBridges({ enabled: false, mode: "proxy", quitOnClose: false });
     const view = render(() => <DesktopLauncher />);
     await openRemoteAccessView(view);
     const toggle = () =>
@@ -1016,7 +1661,11 @@ describe("DesktopLauncher", () => {
   });
 
   it("turns off the Enable switch when the shell disables Remote Access while the form is dirty", async () => {
-    const shell = remoteBridges({ enabled: true, externalOrigin: "https://pc.example" });
+    const shell = remoteBridges({
+      enabled: true,
+      mode: "proxy",
+      externalOrigin: "https://pc.example",
+    });
     const view = render(() => <DesktopLauncher />);
     await openRemoteAccessView(view);
     const toggle = () =>

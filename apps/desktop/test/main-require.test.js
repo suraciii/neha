@@ -217,9 +217,9 @@ test("the shell starts through a real CommonJS require", async (t) => {
   assert.deepEqual(calls.protocols, ["neha"], "the trusted ui:// scheme is installed");
   assert.equal(calls.windows.length, 1, "the shell created its window");
   const declared = new Set(Object.values(CHANNELS));
-  // 36 channels are invoked by a page; the other ten are events the main
+  // 38 channels are invoked by a page; the other ten are events the main
   // process sends, so they never reach ipcMain.handle.
-  assert.equal(calls.handlers.size, 36, "every invoked channel is registered");
+  assert.equal(calls.handlers.size, 38, "every invoked channel is registered");
   for (const name of calls.handlers.keys()) {
     assert.ok(declared.has(name), `${name} is declared in ipc-channels.js`);
   }
@@ -231,6 +231,8 @@ test("the shell starts through a real CommonJS require", async (t) => {
   assert.ok(calls.handlers.has(CHANNELS.remoteAccess));
   assert.ok(calls.handlers.has(CHANNELS.remoteAccessSet));
   assert.ok(calls.handlers.has(CHANNELS.remoteAccessTest));
+  assert.ok(calls.handlers.has(CHANNELS.remoteAccessShowPairing));
+  assert.ok(calls.handlers.has(CHANNELS.spaceOpenRemoteAccess));
   assert.ok(calls.handlers.has(CHANNELS.getPreferences));
   assert.ok(calls.handlers.has(CHANNELS.setLocale));
   assert.ok(calls.handlers.has(CHANNELS.setTimeZone));

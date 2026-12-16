@@ -6,14 +6,30 @@ const { test } = require("node:test");
 const vm = require("node:vm");
 
 const { CHANNELS } = require("../src/ipc-channels");
-const { emptyRemoteAccess } = require("../src/selection");
-const { loadMain } = require("./support/main-harness");
+const {
+  emptyModel,
+  emptyRemoteAccess,
+  withLocal,
+  withRemoteAccess,
+} = require("../src/selection");
+const { flush, loadMain } = require("./support/main-harness");
 
 const LAUNCHER = "neha://ui/desktop.html?remote-access=1";
 const ENABLED = {
   enabled: true,
+  mode: "proxy",
+  relayUrl: "",
   externalOrigin: "https://my-pc.tailnet.ts.net",
   port: 7443,
+  preventSleep: true,
+  trustedProxies: "127.0.0.1,::1",
+};
+const RELAY = {
+  enabled: true,
+  mode: "relay",
+  relayUrl: "https://relay.example.com",
+  externalOrigin: "",
+  port: 7337,
   preventSleep: true,
   trustedProxies: "127.0.0.1,::1",
 };
@@ -127,12 +143,18 @@ test("Remote Access IPC refuses a Space-page sender", async (t) => {
   );
 
   // The trusted launcher still gets its own view. macOS keeps running when
-  // the window closes by default; Linux and Windows quit with the window.
+  // the window closes by default; Windows hides to its tray the same way;
+  // Linux quits with the window.
+  const keepsRunning = ["darwin", "win32"].includes(main.context.process.platform);
   assert.deepEqual(plain(await handlers.get(CHANNELS.remoteAccess)(trusted)), {
     ...emptyRemoteAccess(),
     localOrigin: null,
     running: false,
-    quitOnClose: main.context.process.platform !== "darwin",
+    quitOnClose: !keepsRunning,
+    hasRelayToken: false,
+    relayStatus: null,
+    relayOrigin: null,
+    relayLatencyMs: null,
   });
 });
 
@@ -153,11 +175,16 @@ test("the trusted launcher saves, tests, and turns off Remote Access", async (t)
     externalOrigin: "https://my-pc.tailnet.ts.net/",
   });
   assert.equal(saved.ok, true);
+  const keepsRunning = ["darwin", "win32"].includes(main.context.process.platform);
   assert.deepEqual(plain(saved.view), {
     ...ENABLED,
     localOrigin: null,
     running: false,
-    quitOnClose: main.context.process.platform !== "darwin",
+    quitOnClose: !keepsRunning,
+    hasRelayToken: false,
+    relayStatus: null,
+    relayOrigin: null,
+    relayLatencyMs: null,
   });
   const file = path.join(main.home, "desktop-space.json");
   const body = JSON.parse(fs.readFileSync(file, "utf8"));
@@ -262,12 +289,408 @@ test("the Remote Access view reports the effective window-close policy", async (
     vm.runInContext("model = selection.setQuitOnClose(model, true);", main.context);
     assert.equal((await view()).quitOnClose, true, "the macOS preference wins");
 
-    for (const other of ["win32", "linux"]) {
-      main.context.process.platform = other;
-      vm.runInContext("model = selection.setQuitOnClose(model, false);", main.context);
-      assert.equal((await view()).quitOnClose, true, `${other} always quits with the window`);
-    }
+    main.context.process.platform = "win32";
+    vm.runInContext("model = selection.setQuitOnClose(model, false);", main.context);
+    assert.equal((await view()).quitOnClose, false, "Windows hides to the tray");
+    vm.runInContext("model = selection.setQuitOnClose(model, true);", main.context);
+    assert.equal((await view()).quitOnClose, true, "the Windows preference wins");
+
+    main.context.process.platform = "linux";
+    vm.runInContext("model = selection.setQuitOnClose(model, false);", main.context);
+    assert.equal((await view()).quitOnClose, true, "Linux always quits with the window");
+    vm.runInContext("model = selection.setQuitOnClose(model, true);", main.context);
+    assert.equal((await view()).quitOnClose, true, "Linux quits with the window");
   } finally {
     main.context.process.platform = platform;
   }
+});
+
+test("saving relay Remote Access requires a token before touching the model and never echoes it", async (t) => {
+  const main = loadMain(t);
+  const handlers = register(main);
+  const launcher = trustedSender(main);
+  const modelFile = path.join(main.home, "desktop-space.json");
+  const tokenFile = path.join(main.home, "relay-token");
+
+  const refused = await handlers.get(CHANNELS.remoteAccessSet)(launcher, RELAY);
+  assert.equal(refused.ok, false);
+  assert.match(refused.message, /token/i);
+  assert.equal(fs.existsSync(modelFile), false, "a refusal does not touch the saved model");
+  assert.equal(fs.existsSync(tokenFile), false, "a refusal does not create a token file");
+
+  for (const relayToken of [
+    "",
+    "   ",
+    "first\nsecond",
+    "first\rsecond",
+    "first\0second",
+    "\ninvite-token\n",
+    " invite-token\n",
+    42,
+    null,
+  ]) {
+    const result = await handlers.get(CHANNELS.remoteAccessSet)(launcher, {
+      ...RELAY,
+      relayToken,
+    });
+    assert.equal(result.ok, false, String(relayToken));
+    assert.match(result.message, /token/i);
+  }
+  assert.equal(fs.existsSync(modelFile), false);
+  assert.equal(fs.existsSync(tokenFile), false);
+
+  const token = "  invite-token-secret-123  ";
+  const saved = await handlers.get(CHANNELS.remoteAccessSet)(launcher, {
+    ...RELAY,
+    relayToken: token,
+  });
+  assert.equal(saved.ok, true);
+  assert.equal(saved.view.mode, "relay");
+  assert.equal(saved.view.relayUrl, "https://relay.example.com");
+  assert.equal(saved.view.hasRelayToken, true);
+  assert.equal(saved.view.relayStatus, null, "no child is running for a saved config");
+  assert.equal(JSON.stringify(saved.view).includes("invite-token-secret-123"), false);
+  assert.equal(fs.readFileSync(tokenFile, "utf8"), "invite-token-secret-123\n");
+  if (process.platform !== "win32") {
+    assert.equal(fs.statSync(tokenFile).mode & 0o777, 0o600);
+  }
+  assert.deepEqual(
+    fs.readdirSync(main.home).filter((name) => name.startsWith(".relay-token")),
+    [],
+    "no temporary token file is left behind",
+  );
+  const body = JSON.parse(fs.readFileSync(modelFile, "utf8"));
+  assert.equal(body.remoteAccess.enabled, true);
+  assert.equal(body.remoteAccess.mode, "relay");
+  assert.equal(JSON.stringify(body).includes("invite-token-secret-123"), false);
+  assert.equal(
+    main.logLines.some((line) => line.includes("invite-token-secret-123")),
+    false,
+    "the token never reaches the logs",
+  );
+
+  // Reading the view only reports whether a token exists, never its value.
+  const read = plain(await handlers.get(CHANNELS.remoteAccess)(launcher));
+  assert.equal(read.hasRelayToken, true);
+  assert.equal("relayToken" in read, false);
+  assert.equal(JSON.stringify(read).includes("invite-token-secret-123"), false);
+
+  // Saving the enabled relay config again reuses the saved token.
+  const again = await handlers.get(CHANNELS.remoteAccessSet)(launcher, RELAY);
+  assert.equal(again.ok, true);
+  assert.equal(again.view.hasRelayToken, true);
+  assert.equal(fs.readFileSync(tokenFile, "utf8"), "invite-token-secret-123\n");
+});
+
+test("a relay token change restarts a running relay Space even when the config is identical", async (t) => {
+  const main = loadMain(t);
+  const handlers = register(main);
+  const launcher = trustedSender(main);
+  let restarts = 0;
+  main.context.__restarts = () => {
+    restarts += 1;
+  };
+  vm.runInContext(
+    `
+      computerControllers = new Map();
+      spaces = new Map();
+      server = { pid: 1 };
+      activeKey = null;
+      localOrigin = "http://neha-abc.localhost:7337";
+      restartLocalSpace = async () => {
+        __restarts();
+        server = { pid: 2 };
+        localOrigin = "http://neha-abc.localhost:7337";
+        return true;
+      };
+    `,
+    main.context,
+  );
+  const save = (relayToken) =>
+    handlers.get(CHANNELS.remoteAccessSet)(
+      launcher,
+      relayToken === undefined ? RELAY : { ...RELAY, relayToken },
+    );
+
+  const saved = await save("first-token");
+  assert.equal(saved.ok, true);
+  assert.equal(restarts, 1, "enabling relay mode with a token restarts the running proxy");
+  assert.equal(fs.readFileSync(path.join(main.home, "relay-token"), "utf8"), "first-token\n");
+
+  const unchanged = await save(undefined);
+  assert.equal(unchanged.ok, true);
+  assert.equal(restarts, 1, "an identical relay save without a new token does not restart");
+
+  const changed = await save("second-token");
+  assert.equal(changed.ok, true);
+  assert.equal(restarts, 2, "a new relay token restarts the running relay child");
+  assert.equal(fs.readFileSync(path.join(main.home, "relay-token"), "utf8"), "second-token\n");
+  assert.equal(JSON.stringify(changed).includes("second-token"), false);
+});
+
+test("a failed relay token write cleans its temporary file and leaves the model untouched", async (t) => {
+  const failingFs = new Proxy(fs, {
+    get(target, property) {
+      if (property === "renameSync") {
+        return (from, to) => {
+          if (String(from).includes(".relay-token-")) {
+            throw Object.assign(new Error("rename failed"), { code: "ENOSPC" });
+          }
+          return target.renameSync(from, to);
+        };
+      }
+      const value = Reflect.get(target, property, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+  const main = loadMain(t, { fs: failingFs });
+  const handlers = register(main);
+  const launcher = trustedSender(main);
+
+  const result = await handlers.get(CHANNELS.remoteAccessSet)(launcher, {
+    ...RELAY,
+    relayToken: "atomic-token",
+  });
+  assert.equal(result.ok, false);
+  assert.match(result.message, /token/i);
+  assert.equal(fs.existsSync(path.join(main.home, "relay-token")), false);
+  assert.deepEqual(
+    fs.readdirSync(main.home).filter((name) => name.startsWith(".relay-token")),
+    [],
+    "the temporary token file is removed on failure",
+  );
+  assert.equal(fs.existsSync(path.join(main.home, "desktop-space.json")), false);
+  assert.equal(main.logLines.some((line) => line.includes("atomic-token")), false);
+});
+
+test("the Remote Access view exposes live relay fields only for a running relay child", async (t) => {
+  const main = loadMain(t, {
+    fetch: async () => new Response("ok", { status: 200 }),
+  });
+  const handlers = register(main);
+  const launcher = trustedSender(main);
+  const view = async () => plain(await handlers.get(CHANNELS.remoteAccess)(launcher));
+
+  const initial = await view();
+  assert.equal(initial.hasRelayToken, false);
+  assert.equal(initial.relayStatus, null);
+  assert.equal(initial.relayOrigin, null);
+  assert.equal(initial.relayLatencyMs, null);
+
+  main.context.__model = withRemoteAccess(
+    withLocal(emptyModel(), { localComputer: false }),
+    RELAY,
+  );
+  vm.runInContext("model = __model;", main.context);
+  const stopped = await view();
+  assert.equal(stopped.enabled, true);
+  assert.equal(stopped.mode, "relay");
+  assert.equal(stopped.running, false);
+  assert.equal(stopped.relayStatus, null);
+
+  vm.runInContext("server = {};", main.context);
+  main.context.relayReporter?.connected("https://abc.relay.example.com");
+  const connected = await view();
+  assert.equal(connected.relayStatus, "connected");
+  assert.equal(connected.relayOrigin, "https://abc.relay.example.com");
+  assert.equal(connected.relayLatencyMs, null);
+  await flush();
+  await flush();
+  const probed = await view();
+  assert.equal(probed.relayStatus, "connected");
+  assert.ok(Number.isInteger(probed.relayLatencyMs) && probed.relayLatencyMs >= 0);
+
+  // Switching to proxy mode hides relay state even while the same child runs.
+  vm.runInContext(
+    `model = selection.withRemoteAccess(model, {
+      ...model.remoteAccess,
+      mode: "proxy",
+      externalOrigin: "https://my-pc.tailnet.ts.net",
+    });`,
+    main.context,
+  );
+  const proxy = await view();
+  assert.equal(proxy.mode, "proxy");
+  assert.equal(proxy.running, true);
+  assert.equal(proxy.relayStatus, null);
+  assert.equal(proxy.relayOrigin, null);
+  assert.equal(proxy.relayLatencyMs, null);
+});
+
+test("Space remote-access navigation is only for the Local Space's main frame", async (t) => {
+  const main = loadMain(t);
+  const handlers = register(main);
+  const local = spaceSender(main);
+  const trusted = trustedSender(main);
+  let opened = 0;
+  main.context.__opened = () => {
+    opened += 1;
+  };
+  vm.runInContext("showRemoteAccessSettings = () => __opened();", main.context);
+
+  assert.deepEqual(plain(await handlers.get(CHANNELS.spaceOpenRemoteAccess)(local)), {
+    ok: true,
+  });
+  assert.equal(opened, 1);
+
+  // A Hosted Space page is refused even on its main frame.
+  const hostedFrame = {
+    url: "https://space.example.com/",
+    processId: 43,
+    routingId: 11,
+    isDestroyed: () => false,
+  };
+  const hosted = {
+    isDestroyed: () => false,
+    send: () => {},
+    getURL: () => hostedFrame.url,
+    mainFrame: hostedFrame,
+  };
+  main.context.__hosted = hosted;
+  vm.runInContext(
+    `spaces.set("https://space.example.com", {
+      key: "https://space.example.com",
+      url: "https://space.example.com/",
+      origin: "https://space.example.com",
+      online: true,
+      view: { webContents: __hosted },
+    });`,
+    main.context,
+  );
+  assert.deepEqual(
+    plain(
+      await handlers.get(CHANNELS.spaceOpenRemoteAccess)({
+        sender: hosted,
+        senderFrame: hostedFrame,
+      }),
+    ),
+    { ok: false },
+  );
+
+  // A subframe of the Local Space, a missing frame, and the trusted launcher
+  // are all refused.
+  const subframe = {
+    url: local.senderFrame.url,
+    processId: local.senderFrame.processId,
+    routingId: local.senderFrame.routingId + 1,
+    isDestroyed: () => false,
+  };
+  assert.deepEqual(
+    plain(
+      await handlers.get(CHANNELS.spaceOpenRemoteAccess)({
+        sender: local.sender,
+        senderFrame: subframe,
+      }),
+    ),
+    { ok: false },
+  );
+  assert.deepEqual(
+    plain(await handlers.get(CHANNELS.spaceOpenRemoteAccess)({ sender: local.sender })),
+    { ok: false },
+  );
+  assert.deepEqual(plain(await handlers.get(CHANNELS.spaceOpenRemoteAccess)(trusted)), {
+    ok: false,
+  });
+  assert.equal(opened, 1);
+});
+
+test("only the trusted launcher can ask for the pairing dialog", async (t) => {
+  const main = loadMain(t);
+  const handlers = register(main);
+  const trusted = trustedSender(main);
+  const local = spaceSender(main);
+  let paired = 0;
+  main.context.__paired = () => {
+    paired += 1;
+  };
+  vm.runInContext("connectPhoneFromMenu = async () => { __paired(); };", main.context);
+
+  assert.deepEqual(
+    plain(await handlers.get(CHANNELS.remoteAccessShowPairing)(trusted)),
+    { ok: true },
+  );
+  assert.equal(paired, 1);
+
+  assert.deepEqual(
+    plain(await handlers.get(CHANNELS.remoteAccessShowPairing)(local)),
+    { ok: false },
+  );
+  assert.equal(paired, 1);
+  assert.deepEqual(
+    plain(await handlers.get(CHANNELS.remoteAccessShowPairing)({ sender: trusted.sender })),
+    { ok: false },
+  );
+  const subframe = {
+    url: LAUNCHER,
+    processId: trusted.senderFrame.processId,
+    routingId: trusted.senderFrame.routingId + 1,
+    isDestroyed: () => false,
+  };
+  assert.deepEqual(
+    plain(
+      await handlers.get(CHANNELS.remoteAccessShowPairing)({
+        sender: trusted.sender,
+        senderFrame: subframe,
+      }),
+    ),
+    { ok: false },
+  );
+  assert.equal(paired, 1);
+});
+
+test("a model write refusal rolls the relay token back to its previous state", async (t) => {
+  let failModelWrite = false;
+  const guardedFs = new Proxy(fs, {
+    get(target, property) {
+      if (property === "renameSync") {
+        return (from, to) => {
+          if (failModelWrite && String(to).endsWith("desktop-space.json")) {
+            throw Object.assign(new Error("model rename failed"), { code: "ENOSPC" });
+          }
+          return target.renameSync(from, to);
+        };
+      }
+      const value = Reflect.get(target, property, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+
+  // A first save with no previous token: a failed model write removes the
+  // new token so the config and token stay untouched.
+  const fresh = loadMain(t, { fs: guardedFs });
+  let handlers = register(fresh);
+  let launcher = trustedSender(fresh);
+  failModelWrite = true;
+  const created = await handlers.get(CHANNELS.remoteAccessSet)(launcher, {
+    ...RELAY,
+    relayToken: "uncommitted-token",
+  });
+  assert.equal(created.ok, false);
+  assert.equal(fs.existsSync(path.join(fresh.home, "relay-token")), false);
+  assert.equal(fs.existsSync(path.join(fresh.home, "desktop-space.json")), false);
+  const retryWithoutToken = await handlers.get(CHANNELS.remoteAccessSet)(launcher, RELAY);
+  assert.equal(retryWithoutToken.ok, false, "the failed save also kept the model unsaved");
+  assert.equal(fresh.logLines.some((line) => line.includes("uncommitted-token")), false);
+
+  // A token replacement: a failed model write restores the old token.
+  failModelWrite = false;
+  handlers = register(fresh);
+  const first = await handlers.get(CHANNELS.remoteAccessSet)(launcher, {
+    ...RELAY,
+    relayToken: "first-token",
+  });
+  assert.equal(first.ok, true);
+  assert.equal(fs.readFileSync(path.join(fresh.home, "relay-token"), "utf8"), "first-token\n");
+  failModelWrite = true;
+  const replaced = await handlers.get(CHANNELS.remoteAccessSet)(launcher, {
+    ...RELAY,
+    relayToken: "second-token",
+  });
+  assert.equal(replaced.ok, false);
+  assert.equal(
+    fs.readFileSync(path.join(fresh.home, "relay-token"), "utf8"),
+    "first-token\n",
+    "the previous token is restored",
+  );
+  assert.equal(fresh.logLines.some((line) => line.includes("second-token")), false);
 });

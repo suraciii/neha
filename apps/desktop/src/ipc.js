@@ -294,6 +294,14 @@ function registerIpc() {
     return ctx.testRemoteAccess(origin);
   });
 
+  // A trusted launcher's primary "Show phone pairing QR" action opens the
+  // Local Space's pairing dialog through the same path as the native menu.
+  ipcMain.handle(CHANNELS.remoteAccessShowPairing, async (event) => {
+    if (!isTrustedUiSender(event)) return { ok: false };
+    await ctx.connectPhoneFromMenu();
+    return { ok: true };
+  });
+
   // The trusted pages' list. A Space page never reaches these.
   ipcMain.handle(CHANNELS.spacesList, async (event) => {
     if (!ctx.isTrustedPage(event.sender)) return { spaces: [], last: null };
@@ -406,6 +414,16 @@ function registerIpc() {
     const key = ctx.keyOf(event.sender);
     if (key === null) return "";
     return ctx.labelFor(key);
+  });
+
+  // The Local Space page asks the shell to open Remote Access settings. Only
+  // the Local Space's main frame may navigate the launcher; a Hosted Space or
+  // a subframe of the Local Space is refused.
+  ipcMain.handle(CHANNELS.spaceOpenRemoteAccess, (event) => {
+    if (ctx.keyOf(event.sender) !== selection.LOCAL_KEY) return { ok: false };
+    if (!isSpaceMainFrameSender(event)) return { ok: false };
+    ctx.showRemoteAccessSettings();
+    return { ok: true };
   });
 
   // A Space page asks for a native notification about its own Space. The

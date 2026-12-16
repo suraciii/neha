@@ -183,56 +183,86 @@ to it from the desktop app.
 
 ## Remote Access
 
-Remote Access lets a phone reach this computer's Local Space through a reverse
-proxy or tunnel the User runs. The trusted launcher edits it
-(`neha://ui/desktop.html?remote-access=1`); a Space page never receives the
-configuration or the connectivity probe. The record is saved with the Space
-list and reads as off for a file written before the feature existed:
-`{ enabled, externalOrigin, port, preventSleep, trustedProxies }`, defaulting to
-off, an empty origin, port `7337`, sleep prevention on, and `127.0.0.1,::1`.
+Remote Access lets a phone reach this computer's Local Space through a
+self-hosted Neha Relay (the default) or a reverse proxy or Tailscale Serve the
+User runs. The trusted launcher edits it
+(`neha://ui/desktop.html?remote-access=1`); a Space page only has a read-only
+button that asks the shell to open the settings. No official relay address is
+prefilled. The record is saved with the Space list and reads as off for a file
+written before the feature existed:
+`{ enabled, mode, relayUrl, externalOrigin, port, preventSleep, trustedProxies }`,
+defaulting to off, mode `relay`, an empty relay URL and proxy origin, port
+`7337`, sleep prevention on, and `127.0.0.1,::1`. A saved record without a mode
+migrates to `proxy` when Remote Access was on, so an old proxy setup keeps
+working.
 
-The shell validates the record before saving it: the external address must be
-one canonical `https:` origin with a host and no credentials, path, query, or
-fragment, and it must not name this computer (`localhost`, `*.localhost`, or a
-loopback address); the port must be a complete integer from 1024 to 65535; the
-proxy list is one comma-separated string of at most 512 characters, and every
-entry must be an IP address, an address with a 0-32 or 0-128 prefix, or a DNS
-hostname (labels of 1-63 letters, digits, and interior hyphens; at most 253
-characters). The empty list is valid and trusts no proxy; empty entries inside
-a non-empty list are refused. Turning the switch off ignores the
-address for the next start but keeps the last usable one for the next enable.
+The shell validates the record before saving it. In relay mode, `relayUrl` must
+be one canonical `https:` origin for a public DNS hostname, with no credentials,
+path, query, fragment, IP literal, or `localhost`; the invite token is
+write-only and required unless one is already saved. The external proxy
+address must be one canonical `https:` origin with a host and no credentials,
+path, query, or fragment, and it must not name this computer (`localhost`,
+`*.localhost`, or a loopback address). The port must be a complete integer from
+1024 to 65535; the proxy list is one comma-separated string of at most 512
+characters, and every entry must be an IP address, an address with a 0-32 or
+0-128 prefix, or a DNS hostname (labels of 1-63 letters, digits, and interior
+hyphens; at most 253 characters). The empty list is valid and trusts no proxy;
+empty entries inside a non-empty list are refused. Turning the switch off
+ignores the draft for the next start but keeps the last usable addresses for
+the next enable.
 
-With Remote Access on, the Local Space starts as `neha serve --port <port> --ui
-<ui>` with `NEHA_PUBLIC_URL=https://<host>` and
-`NEHA_TRUSTED_PROXIES=<list>`; with it off the Space keeps `--port 0` and both
-variables are removed. A pinned port that is already in use is an explicit
-failure: the shell waits for the child's stdio to close, tells a real socket
-collision apart from a permission or unavailable-address bind failure, and only
-then names the port in a native dialog with **Open Remote Access settings** and
-**Not now**. It never falls back to a random port. Changing the saved settings
-while the Local Space runs stops and starts it once; changing them while it is
-stopped only saves them for the next start. Saves and the menu's Turn off are
-serialized, and a restart that fails still keeps the settings and returns a
-warning so the launcher can offer Try again.
+The invite token is never sent back to a page and never logged. A new token is
+written atomically to `<userData>/relay-token` with mode `0600` (temporary file in
+the same directory, fsync, chmod, rename, cleanup on failure); the view only
+reports `hasRelayToken`. With relay Remote Access on, the Local Space starts as
+`neha serve --port 0 --ui <ui> --relay <relayUrl> --relay-token-file
+<userData>/relay-token` and receives no relay environment variables, so a
+stale `NEHA_RELAY_URL` or `NEHA_RELAY_TOKEN` in the shell environment is
+removed. With proxy Remote Access on, it starts as `neha serve --port <port>
+--ui <ui>` with `NEHA_PUBLIC_URL=https://<host>` and
+`NEHA_TRUSTED_PROXIES=<list>`; with it off the Space keeps `--port 0` and those
+variables are removed. A pinned proxy port that is already in use is an
+explicit failure: the shell waits for the child's stdio to close, tells a real
+socket collision apart from a permission or unavailable-address bind failure,
+and only then names the port in a native dialog with **Open Remote Access
+settings** and **Not now**. It never falls back to a random port, and relay
+mode never shows that dialog because it uses `--port 0`. Changing the saved
+settings while the Local Space runs stops and starts it once, and a new relay
+token restarts an enabled relay Space even when the other fields are unchanged;
+changing them while it is stopped only saves them for the next start. Saves
+and the menu's Turn off are serialized, and a restart that fails still keeps the
+settings and returns a warning so the launcher can offer Try again.
 
 With Remote Access on, sleep prevention on, and the Local Space running, the
-shell holds Electron's `prevent-app-suspension` blocker so the proxy target
-stays reachable; turning any of those off, stopping the Space, or quitting
-releases it. **Test connection** probes `<externalOrigin>/healthz` from the
+shell holds Electron's `prevent-app-suspension` blocker so the Space stays
+reachable; turning any of those off, stopping the Space, or quitting releases
+it. In relay mode the shell reports `connecting` itself when it starts the
+child, and listens on the child's standard output for `Relay status: connected
+<origin>`, `Relay status: disconnected`, and `Relay status: auth_failed`. On
+`connected` it broadcasts the view and probes the relay
+origin's `/healthz` from the main process with a 15-second timeout to warm
+on-demand TLS; success stores the latency and failure logs only its safe
+reason class, keeping the pairing action available. On `auth_failed` the page
+shows an explicit refusal while the child stays alive. **Show phone pairing
+QR** then calls the same Local Space pairing dialog as the native menu. In
+proxy mode, **Test connection** probes `<externalOrigin>/healthz` from the
 main process with a five-second timeout and no redirects: a 2xx with exactly
 `ok` (at most 16 bytes) reports its latency, certificate errors report a TLS
 problem, a redirect or 403/404 reports the proxy not passing the Space's Host,
 a timeout reports a timeout, and every other answer reports unreachable. An
-error page is never read.
+error page is never read. The launcher keeps **Own HTTPS proxy** in an
+advanced disclosure under the relay-first form and shows the relay trust
+boundary beside the pairing action.
 
-### macOS window and menu
+### macOS and Windows window and menu
 
-On macOS the window closes to the Dock instead of quitting: the Local Space and
-Local Computer keep running. The Dock icon or the menu bar status item shows the
-window again.
+On macOS the window closes to the Dock and on Windows to the system tray
+instead of quitting: the Local Space and Local Computer keep running. The Dock
+icon, menu bar status item, or Windows tray icon shows the window again.
 
-**Neha → Quit when window closes** makes the red close button quit the app
-instead. It is off by default and is saved with the Space list.
+**Neha → Quit when window closes** on macOS and the same checkbox in the
+Windows menu make the red close button quit the app instead. It is off by
+default and is saved with the Space list.
 
 The menu bar has one **Neha** menu, then **Spaces**, **Local Computer**,
 **Remote Access**, **Edit**, and **Window**. The menu bar status item shows the
@@ -240,7 +270,8 @@ highest Local Computer state across Spaces and offers **Show Neha**, each
 running Space's Stop action, **Stop All Local Computers**, and **Quit Neha**.
 
 On every platform the **Remote Access** menu shows
-`Remote access: Off` or `Remote access: On (127.0.0.1:<port>)`, opens the
+`Remote access: Off`, `Remote access: On (relay)` for relay mode, or
+`Remote access: On (127.0.0.1:<port>)` for proxy mode, opens the
 settings section, offers **Connect phone…** (only when on) to focus the Local
 Space and open its Connect phone dialog, and offers **Turn off Remote Access**
 (only when on) to save it off and restart or leave the Space as appropriate.

@@ -20,6 +20,7 @@ const {
   singleOriginRootFor,
   savedViews,
   normalizeExternalOrigin,
+  normalizeRelayUrl,
   needsSpaceRestart,
   normalizeRemoteUrl,
   normalizedRoot,
@@ -31,6 +32,7 @@ const {
   mergeCatalog,
   readModel,
   remoteAccessConfig,
+  readRemoteAccess,
   rememberedRemoteUrl,
   rootHandoff,
   rootNavigationAllowed,
@@ -44,6 +46,7 @@ const {
   setQuitOnClose,
   setTimeZone,
   settledRemoteUrl,
+  sameRemoteAccess,
   spaceEntries,
   spaceLabel,
   withLocal,
@@ -81,6 +84,8 @@ test("refuses values that are not URLs", () => {
 test("Remote Access is off with fixed defaults and old files read them", () => {
   assert.deepEqual(emptyRemoteAccess(), {
     enabled: false,
+    mode: "relay",
+    relayUrl: "",
     externalOrigin: "",
     port: 7337,
     preventSleep: true,
@@ -127,12 +132,101 @@ test("Remote Access settings round-trip through the saved file", () => {
   const body = serialize(model);
   assert.deepEqual(body.remoteAccess, {
     enabled: true,
+    // A record without a mode that was enabled migrated to the proxy mode.
+    mode: "proxy",
+    relayUrl: "",
     externalOrigin: "https://my-pc.tailnet.ts.net",
     port: 8443,
     preventSleep: false,
     trustedProxies: "10.0.0.0/8,fd00::/8",
   });
   assert.deepEqual(readModel(body), model);
+});
+
+test("saved Remote Access records without a valid mode migrate by enabled state", () => {
+  const legacy = {
+    enabled: true,
+    externalOrigin: "https://my-pc.tailnet.ts.net",
+    port: 8443,
+    preventSleep: false,
+    trustedProxies: "10.0.0.0/8",
+  };
+  assert.deepEqual(readRemoteAccess({ ...legacy, mode: "bogus" }), {
+    enabled: true,
+    mode: "proxy",
+    relayUrl: "",
+    externalOrigin: "https://my-pc.tailnet.ts.net",
+    port: 8443,
+    preventSleep: false,
+    trustedProxies: "10.0.0.0/8",
+  });
+  const disabled = readModel({
+    version: 3,
+    remoteAccess: { enabled: false, externalOrigin: "https://my-pc.tailnet.ts.net" },
+  });
+  assert.equal(disabled.remoteAccess.mode, "relay");
+  assert.equal(disabled.remoteAccess.externalOrigin, "https://my-pc.tailnet.ts.net");
+
+  const explicit = readRemoteAccess({
+    enabled: true,
+    mode: "relay",
+    relayUrl: "https://relay.example.com/",
+  });
+  assert.equal(explicit.mode, "relay");
+  assert.equal(explicit.relayUrl, "https://relay.example.com");
+  // A hand-edited invalid relay address stays empty rather than reaching a launch.
+  assert.equal(
+    readRemoteAccess({ enabled: true, mode: "relay", relayUrl: "http://relay.example.com" })
+      .relayUrl,
+    "",
+  );
+
+  const body = serialize(
+    withRemoteAccess(emptyModel(), {
+      enabled: true,
+      mode: "relay",
+      relayUrl: "https://relay.example.com/",
+    }),
+  );
+  assert.deepEqual(body.remoteAccess, {
+    enabled: true,
+    mode: "relay",
+    relayUrl: "https://relay.example.com",
+    externalOrigin: "",
+    port: 7337,
+    preventSleep: true,
+    trustedProxies: "127.0.0.1,::1",
+  });
+});
+
+test("the relay origin is one canonical https DNS origin", () => {
+  assert.equal(normalizeRelayUrl("https://relay.example.com"), "https://relay.example.com");
+  assert.equal(
+    normalizeRelayUrl(" https://RELAY.example.com/ "),
+    "https://relay.example.com",
+  );
+  assert.equal(
+    normalizeRelayUrl("https://relay.example.com:8443/"),
+    "https://relay.example.com:8443",
+  );
+  for (const [value, pattern] of [
+    ["", /relay address/],
+    ["relay.example.com", /relay address/],
+    ["http://relay.example.com", /https/],
+    ["https://user:secret@relay.example.com", /credentials/],
+    ["https://relay.example.com/path", /origin/],
+    ["https://relay.example.com/?q=1", /origin/],
+    ["https://relay.example.com/#frag", /origin/],
+    ["https://localhost", /computer/],
+    ["https://relay.localhost", /computer/],
+    ["https://127.0.0.1", /DNS host/],
+    ["https://[::1]", /DNS host/],
+    ["https://0.0.0.0", /DNS host/],
+    ["https://relay", /public DNS host/],
+    ["https://relay.example.com.", /public DNS host/],
+  ]) {
+    assert.throws(() => normalizeRelayUrl(value), pattern, String(value));
+  }
 });
 
 test("the external origin is one canonical https origin without a trailing slash", () => {
@@ -145,6 +239,7 @@ test("Remote Access refuses every external address a proxy cannot front", () => 
   const base = {
     ...emptyRemoteAccess(),
     enabled: true,
+    mode: "proxy",
     externalOrigin: "https://my-pc.tailnet.ts.net",
   };
   const refusals = [
@@ -175,6 +270,7 @@ test("Remote Access refuses ports outside 1024 to 65535", () => {
   const base = {
     ...emptyRemoteAccess(),
     enabled: true,
+    mode: "proxy",
     externalOrigin: "https://my-pc.tailnet.ts.net",
   };
   for (const port of [0, 80, 1023, 65536, 3.5, "7337", null, Number.NaN]) {
@@ -190,6 +286,7 @@ test("Remote Access refuses a proxy list the Space could not parse", () => {
   const base = {
     ...emptyRemoteAccess(),
     enabled: true,
+    mode: "proxy",
     externalOrigin: "https://my-pc.tailnet.ts.net",
   };
   for (const trustedProxies of [
@@ -243,6 +340,7 @@ test("an empty trusted-proxy list means trust no proxy and survives a save", () 
   const base = {
     ...emptyRemoteAccess(),
     enabled: true,
+    mode: "proxy",
     externalOrigin: "https://my-pc.tailnet.ts.net",
     trustedProxies: "",
   };
@@ -265,7 +363,12 @@ test("an empty trusted-proxy list means trust no proxy and survives a save", () 
 
 test("only a launch-changing Remote Access edit needs a Space restart", () => {
   const off = emptyRemoteAccess();
-  const on = { ...off, enabled: true, externalOrigin: "https://my-pc.tailnet.ts.net" };
+  const on = {
+    ...off,
+    enabled: true,
+    mode: "proxy",
+    externalOrigin: "https://my-pc.tailnet.ts.net",
+  };
   assert.equal(needsSpaceRestart(off, on), true, "enabling changes the launch");
   assert.equal(needsSpaceRestart(on, { ...on, enabled: false }), true, "disabling changes it back");
   assert.equal(needsSpaceRestart(on, { ...on }), false);
@@ -275,17 +378,139 @@ test("only a launch-changing Remote Access edit needs a Space restart", () => {
   assert.equal(needsSpaceRestart(off, { ...off, port: 7443 }), false);
   assert.equal(needsSpaceRestart(off, { ...off, externalOrigin: "https://other.ts.net" }), false);
   assert.equal(needsSpaceRestart(off, { ...off, trustedProxies: "" }), false);
+  assert.equal(needsSpaceRestart(off, { ...off, mode: "proxy" }), false);
 
   // While on, each network-facing field changes what the child is told.
   assert.equal(needsSpaceRestart(on, { ...on, port: 7443 }), true);
   assert.equal(needsSpaceRestart(on, { ...on, externalOrigin: "https://other.ts.net" }), true);
   assert.equal(needsSpaceRestart(on, { ...on, trustedProxies: "10.0.0.0/8" }), true);
+  // Proxy mode ignores the dormant relay fields.
+  assert.equal(needsSpaceRestart(on, { ...on, relayUrl: "https://relay.example.com" }), false);
+
+  const relay = {
+    ...off,
+    enabled: true,
+    mode: "relay",
+    relayUrl: "https://relay.example.com",
+  };
+  assert.equal(needsSpaceRestart(off, relay), true);
+  assert.equal(needsSpaceRestart(relay, { ...relay, relayUrl: "https://other.example.com" }), true);
+  assert.equal(needsSpaceRestart(relay, { ...relay, port: 7443 }), false);
+  assert.equal(needsSpaceRestart(relay, { ...relay, externalOrigin: "https://other.ts.net" }), false);
+  assert.equal(needsSpaceRestart(relay, { ...relay, trustedProxies: "" }), false);
+  assert.equal(needsSpaceRestart(relay, on), true, "changing mode changes the launch");
+  // A saved proxy record without a mode migrates before comparing.
+  const legacy = {
+    enabled: true,
+    externalOrigin: "https://my-pc.tailnet.ts.net",
+    port: 7337,
+    preventSleep: true,
+    trustedProxies: "127.0.0.1,::1",
+  };
+  assert.equal(needsSpaceRestart(legacy, on), false);
+});
+
+test("relay validation requires a relay origin while enabled and accepts legacy proxy payloads", () => {
+  const validated = validateRemoteAccess({
+    ...emptyRemoteAccess(),
+    enabled: true,
+    mode: "relay",
+    relayUrl: "https://relay.example.com/",
+  });
+  assert.equal(validated.ok, true);
+  assert.deepEqual(validated.config, {
+    ...emptyRemoteAccess(),
+    enabled: true,
+    mode: "relay",
+    relayUrl: "https://relay.example.com",
+  });
+
+  const empty = validateRemoteAccess({
+    ...emptyRemoteAccess(),
+    enabled: true,
+    mode: "relay",
+    relayUrl: "",
+  });
+  assert.equal(empty.ok, false);
+  assert.match(empty.message, /relay address/);
+
+  const off = validateRemoteAccess(
+    { ...emptyRemoteAccess(), enabled: false, mode: "relay", relayUrl: "" },
+    validated.config,
+  );
+  assert.equal(off.ok, true);
+  assert.equal(off.config.relayUrl, "https://relay.example.com");
+  const draft = validateRemoteAccess(
+    { enabled: false, mode: "relay", relayUrl: "https://other.example.com/" },
+    validated.config,
+  );
+  assert.equal(draft.config.relayUrl, "https://other.example.com");
+
+  const badMode = validateRemoteAccess({ ...validated.config, mode: "tunnel" });
+  assert.equal(badMode.ok, false);
+  assert.match(badMode.message, /mode/);
+
+  // A payload from before mode existed with a proxy address validates as proxy.
+  const legacy = {
+    enabled: true,
+    externalOrigin: "https://my-pc.tailnet.ts.net",
+    port: 7443,
+    preventSleep: true,
+    trustedProxies: "127.0.0.1,::1",
+  };
+  const proxy = validateRemoteAccess(legacy);
+  assert.equal(proxy.ok, true);
+  assert.equal(proxy.config.mode, "proxy");
+  assert.equal(proxy.config.relayUrl, "");
+  const badProxy = validateRemoteAccess({
+    ...legacy,
+    externalOrigin: "http://my-pc.tailnet.ts.net",
+  });
+  assert.equal(badProxy.ok, false);
+  assert.match(badProxy.message, /https/);
+
+  // A no-mode payload naming only a relay address is a relay save.
+  const relayPayload = validateRemoteAccess({
+    enabled: true,
+    relayUrl: "https://relay.example.com",
+  });
+  assert.equal(relayPayload.ok, true);
+  assert.equal(relayPayload.config.mode, "relay");
+
+  // Switching modes keeps each mode's last usable address.
+  const switched = validateRemoteAccess(
+    { ...proxy.config, mode: "relay", relayUrl: "https://relay.example.com" },
+    proxy.config,
+  );
+  assert.equal(switched.ok, true);
+  assert.equal(switched.config.externalOrigin, "https://my-pc.tailnet.ts.net");
+  assert.equal(switched.config.relayUrl, "https://relay.example.com");
+});
+
+test("sameRemoteAccess compares mode and relayUrl too", () => {
+  const proxy = {
+    ...emptyRemoteAccess(),
+    enabled: true,
+    mode: "proxy",
+    externalOrigin: "https://my-pc.tailnet.ts.net",
+  };
+  const relay = {
+    ...emptyRemoteAccess(),
+    enabled: true,
+    mode: "relay",
+    relayUrl: "https://relay.example.com",
+  };
+  assert.equal(sameRemoteAccess(proxy, { ...proxy }), true);
+  assert.equal(sameRemoteAccess(proxy, relay), false);
+  assert.equal(sameRemoteAccess(relay, { ...relay, relayUrl: "https://other.example.com" }), false);
+  assert.equal(sameRemoteAccess(proxy, { ...proxy, relayUrl: "https://relay.example.com" }), false);
 });
 
 test("trusted proxies trim comma spaces and stay under 64 entries", () => {
   const base = {
     ...emptyRemoteAccess(),
     enabled: true,
+    mode: "proxy",
     externalOrigin: "https://my-pc.tailnet.ts.net",
   };
   for (const trustedProxies of [
@@ -310,6 +535,7 @@ test("turning Remote Access off keeps the last address for the next enable", () 
   const base = {
     ...emptyRemoteAccess(),
     enabled: true,
+    mode: "proxy",
     externalOrigin: "https://my-pc.tailnet.ts.net",
     port: 8443,
   };
@@ -322,6 +548,8 @@ test("turning Remote Access off keeps the last address for the next enable", () 
   assert.equal(disabled.ok, true);
   assert.deepEqual(disabled.config, {
     enabled: false,
+    mode: "proxy",
+    relayUrl: "",
     externalOrigin: "https://my-pc.tailnet.ts.net",
     port: 8443,
     preventSleep: false,
@@ -356,6 +584,8 @@ test("a hand-edited Remote Access record never reaches a start with bad values",
   });
   assert.deepEqual(config, {
     enabled: true,
+    mode: "proxy",
+    relayUrl: "",
     externalOrigin: "",
     port: 7337,
     preventSleep: true,

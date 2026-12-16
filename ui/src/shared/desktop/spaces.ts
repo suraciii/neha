@@ -54,18 +54,32 @@ export interface RemoteLoginOutcome {
   message?: string;
 }
 
-/** Remote Access as the launcher edits it: the external HTTPS origin the
- *  shell's trusted proxy serves, beside the Local Space's loopback origin. */
+/** How phones reach this Local Space: through a Neha relay, or through the
+ *  User's own HTTPS proxy or Tailscale Serve. */
+export type RemoteAccessMode = "relay" | "proxy";
+
+/** What the shell reports about the Local Space's connection to its relay. */
+export type RelayStatus = "connecting" | "connected" | "disconnected" | "auth_failed";
+
+/** Remote Access as the launcher edits it. A relay config names the relay
+ *  origin and may carry a write-only invite token only when the User entered a
+ *  new one; a proxy config names the external HTTPS origin its proxy serves. */
 export interface RemoteAccessConfig {
   enabled: boolean;
+  mode: RemoteAccessMode;
+  // Canonical https origin without a trailing slash, or "" when not relay mode.
+  relayUrl: string;
   externalOrigin: string;
   port: number;
   preventSleep: boolean;
   trustedProxies: string;
+  // Write-only: sent only when the User entered a new invite token. Never
+  // returned in a view or echoed back to the page.
+  relayToken?: string;
 }
 
 /** Remote Access as the shell has it now, with the state only the shell knows. */
-export interface RemoteAccessView extends RemoteAccessConfig {
+export interface RemoteAccessView extends Omit<RemoteAccessConfig, "relayToken"> {
   // The loopback origin the Local Space answers on, when it is running.
   localOrigin: string | null;
   // Whether the Local Space behind Remote Access is running.
@@ -73,6 +87,16 @@ export interface RemoteAccessView extends RemoteAccessConfig {
   // Whether closing the window stops the Local Space. A shell that keeps the
   // Space running without a window omits the field or sends false.
   quitOnClose?: boolean;
+  // Whether an invite token is already saved for the relay; the token itself
+  // never crosses the bridge back to the page.
+  hasRelayToken: boolean;
+  // The Local Space's live relay state, null unless relay mode is enabled and
+  // the Local Space is running.
+  relayStatus: RelayStatus | null;
+  // The external origin the relay assigned while connected.
+  relayOrigin: string | null;
+  // The health probe's round-trip time once connected.
+  relayLatencyMs: number | null;
 }
 
 /** Why a Remote Access probe did not reach the Local Space. */
@@ -141,6 +165,9 @@ export interface LauncherBridge {
   // "Turn off Remote Access", so an open launcher updates without a reload.
   // An older shell omits the method.
   onRemoteAccessChanged?(callback: (view: RemoteAccessView) => void): () => void;
+  // Opens the shell's phone pairing dialog from the relay-connected view. An
+  // older shell omits the method.
+  showPhonePairing?(): Promise<{ ok: boolean }>;
   // Syncs the chosen interface language with the desktop shell's native menus
   // and tray. An older shell omits the method.
   setLocale?(locale: Locale | null, options?: { initial?: boolean }): Promise<unknown> | void;
@@ -223,6 +250,9 @@ export interface SpacePageBridge {
   // The shell's "Connect phone…" menu entry. A signed-in Space opens Settings
   // at Account and the Connect phone dialog; an older shell has no such method.
   onOpenPhoneConnect?(callback: () => void): () => void;
+  // Opens the Local Space's Remote Access settings in the shell. Only the Local
+  // Space's main frame receives it; an older shell omits the method.
+  spaceOpenRemoteAccess?(): Promise<{ ok: boolean }>;
   // Syncs the chosen interface language with the desktop shell's native menus
   // and tray. An older shell omits the method.
   setLocale?(locale: Locale | null, options?: { initial?: boolean }): Promise<unknown> | void;

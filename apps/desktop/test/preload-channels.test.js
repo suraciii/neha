@@ -57,6 +57,7 @@ test("the trusted bridges map each method to its own channel", async () => {
     trustedProxies: "127.0.0.1,::1",
   });
   await page.exposed.nehaDesktop.testRemoteAccess("https://my-pc.tailnet.ts.net");
+  await page.exposed.nehaDesktop.showPhonePairing();
   await page.exposed.nehaDesktop.getPreferences();
   await page.exposed.nehaDesktop.setLocale(null);
   await page.exposed.nehaDesktop.setTimeZone("Asia/Shanghai");
@@ -86,6 +87,7 @@ test("the trusted bridges map each method to its own channel", async () => {
       CHANNELS.remoteAccess,
       CHANNELS.remoteAccessSet,
       CHANNELS.remoteAccessTest,
+      CHANNELS.remoteAccessShowPairing,
       CHANNELS.getPreferences,
       CHANNELS.setLocale,
       CHANNELS.setTimeZone,
@@ -120,11 +122,11 @@ test("the trusted bridges map each method to its own channel", async () => {
     },
   ]);
   assert.deepEqual(
-    JSON.parse(JSON.stringify(page.calls[22])),
+    JSON.parse(JSON.stringify(page.calls[23])),
     [CHANNELS.updaterSetReceiveBeta, true],
   );
   assert.deepEqual(
-    JSON.parse(JSON.stringify(page.calls[23])),
+    JSON.parse(JSON.stringify(page.calls[24])),
     [CHANNELS.updaterInstall, { confirmed: true }],
   );
   page.exposed.nehaSpaces.onChanged(() => {});
@@ -153,6 +155,7 @@ test("the Space bridge maps each method to its own channel", async () => {
   const page = load("space");
   await page.exposed.nehaDesktop.openSpaces({ x: 1 });
   await page.exposed.nehaDesktop.getSpaceLabel();
+  await page.exposed.nehaDesktop.spaceOpenRemoteAccess();
   await page.exposed.nehaDesktop.localComputerId("p1");
   await page.exposed.nehaDesktop.pairLocalComputer();
   await page.exposed.nehaDesktop.retryLocalComputer();
@@ -168,6 +171,7 @@ test("the Space bridge maps each method to its own channel", async () => {
     [
       CHANNELS.spaceOpenPicker,
       CHANNELS.spaceLabel,
+      CHANNELS.spaceOpenRemoteAccess,
       CHANNELS.localComputerId,
       CHANNELS.localComputerConnect,
       CHANNELS.localComputerRetry,
@@ -217,4 +221,43 @@ test("the trusted setRemoteAccess preload does not force an undefined proxy list
     trustedProxies: "",
   });
   assert.equal(page.calls.at(-1)[1].trustedProxies, "", "an empty list is a real choice");
+});
+
+test("setRemoteAccess passes mode, relayUrl, and a string relayToken only", async () => {
+  const page = load("trusted", "neha:");
+  await page.exposed.nehaDesktop.setRemoteAccess({
+    enabled: true,
+    mode: "relay",
+    relayUrl: "https://relay.example.com",
+    externalOrigin: "",
+    port: 7337,
+    preventSleep: true,
+    trustedProxies: "127.0.0.1,::1",
+    relayToken: "secret-token",
+  });
+  assert.deepEqual(JSON.parse(JSON.stringify(page.calls.at(-1)[1])), {
+    enabled: true,
+    externalOrigin: "",
+    port: 7337,
+    preventSleep: true,
+    trustedProxies: "127.0.0.1,::1",
+    mode: "relay",
+    relayUrl: "https://relay.example.com",
+    relayToken: "secret-token",
+  });
+
+  await page.exposed.nehaDesktop.setRemoteAccess({
+    enabled: true,
+    mode: "proxy",
+    relayUrl: "",
+    externalOrigin: "https://my-pc.tailnet.ts.net",
+    port: 7443,
+    preventSleep: true,
+    trustedProxies: "127.0.0.1,::1",
+    relayToken: 42,
+  });
+  const payload = page.calls.at(-1)[1];
+  assert.equal("relayToken" in payload, false, "a non-string token never crosses");
+  assert.equal(payload.mode, "proxy");
+  assert.equal(payload.relayUrl, "");
 });

@@ -2,10 +2,12 @@
 // Access restart rule.
 const assert = require("node:assert/strict");
 const { EventEmitter } = require("node:events");
+const path = require("node:path");
 const { PassThrough } = require("node:stream");
 const { test } = require("node:test");
 const vm = require("node:vm");
 
+const { CHANNELS } = require("../src/ipc-channels");
 const { portConflict, spaceLaunch } = require("../src/local-space");
 const {
   emptyModel,
@@ -30,6 +32,7 @@ function loadMain(t, options) {
 }
 
 const ENABLED_ORIGIN = "https://my-pc.tailnet.ts.net";
+const RELAY_ORIGIN = "https://relay.example.com";
 
 function setModel(main, model) {
   main.context.__model = model;
@@ -40,7 +43,18 @@ function enabled(overrides = {}) {
   return {
     ...emptyRemoteAccess(),
     enabled: true,
+    mode: "proxy",
     externalOrigin: ENABLED_ORIGIN,
+    ...overrides,
+  };
+}
+
+function relay(overrides = {}) {
+  return {
+    ...emptyRemoteAccess(),
+    enabled: true,
+    mode: "relay",
+    relayUrl: RELAY_ORIGIN,
     ...overrides,
   };
 }
@@ -65,6 +79,65 @@ test("an empty trusted-proxy list reaches the Space as an empty list", () => {
   const launch = spaceLaunch(enabled({ trustedProxies: "" }), "/ui");
   assert.equal(launch.env.NEHA_TRUSTED_PROXIES, "");
   assert.equal("NEHA_TRUSTED_PROXIES" in spaceLaunch(emptyRemoteAccess(), "/ui").env, false);
+});
+
+test("Relay Remote Access keeps the random port, passes the relay and token file, and injects no environment", () => {
+  const launch = spaceLaunch(
+    relay({ relayUrl: "https://relay.example.com/" }),
+    "/ui",
+    "/data/relay-token",
+  );
+  assert.deepEqual(launch.args, [
+    "serve",
+    "--port",
+    "0",
+    "--ui",
+    "/ui",
+    "--relay",
+    "https://relay.example.com",
+    "--relay-token-file",
+    "/data/relay-token",
+  ]);
+  assert.deepEqual(launch.env, {});
+  // A disabled record ignores relay fields and needs no token file.
+  assert.deepEqual(spaceLaunch({ ...relay(), enabled: false }, "/ui"), {
+    args: ["serve", "--port", "0", "--ui", "/ui"],
+    env: {},
+  });
+  // A legacy enabled record without a mode used the proxy launch rules.
+  const legacy = {
+    enabled: true,
+    externalOrigin: ENABLED_ORIGIN,
+    port: 7443,
+    preventSleep: true,
+    trustedProxies: "127.0.0.1,::1",
+  };
+  assert.deepEqual(spaceLaunch(legacy, "/ui").args, [
+    "serve",
+    "--port",
+    "7443",
+    "--ui",
+    "/ui",
+  ]);
+});
+
+test("Relay Remote Access needs a valid relay origin and a token file path", () => {
+  for (const relayUrl of [
+    "",
+    "http://relay.example.com",
+    "https://localhost",
+    "https://127.0.0.1",
+    "https://relay.example.com/path",
+  ]) {
+    assert.throws(
+      () => spaceLaunch(relay({ relayUrl }), "/ui", "/data/relay-token"),
+      /relay/,
+      relayUrl,
+    );
+  }
+  for (const file of [undefined, "", "   ", 42, null]) {
+    assert.throws(() => spaceLaunch(relay(), "/ui", file), /relay token/, String(file));
+  }
 });
 
 test("Remote Access off keeps the random port and injects nothing", () => {
@@ -266,6 +339,8 @@ test("a Remote Access off start asks for a random port and clears every inherite
     NEHA_TRUSTED_PROXIES: "10.0.0.1",
     NEHA_DOMAIN: "stale.example",
     NEHA_MULTI_SPACE: "1",
+    NEHA_RELAY_URL: "https://relay.example.com",
+    NEHA_RELAY_TOKEN: "stale-relay-token",
   };
   Object.assign(main.context.process.env, inherited);
   const starting = vm.runInContext("startSpace()", main.context);
@@ -279,9 +354,239 @@ test("a Remote Access off start asks for a random port and clears every inherite
   }
   assert.deepEqual(
     JSON.parse(JSON.stringify(vm.runInContext("remoteAccessStatus()", main.context))),
-    { enabled: false, port: 7337, hasLocalSpace: false },
+    { enabled: false, mode: "relay", port: 7337, hasLocalSpace: false },
     "the menu still says Remote Access is off",
   );
+  assert.equal(main.dialogs.length, 0);
+});
+
+test("a relay start passes the saved token file path and reports connecting on spawn", async (t) => {
+  const { child, main, spawns } = spawningShell(t);
+  setModel(
+    main,
+    withRemoteAccess(withLocal(emptyModel(), { localComputer: false }), relay()),
+  );
+  Object.assign(main.context.process.env, {
+    NEHA_PUBLIC_URL: "https://stale.example",
+    NEHA_TRUSTED_PROXIES: "10.0.0.1",
+    NEHA_RELAY_URL: "https://stale-relay.example.com",
+    NEHA_RELAY_TOKEN: "stale-relay-token",
+  });
+  const starting = vm.runInContext("startSpace()", main.context);
+  assert.equal(spawns.length, 1);
+  assert.deepEqual(spawns[0].args.slice(1, 5), ["serve", "--port", "0", "--ui"]);
+  assert.equal(
+    spawns[0].args[5],
+    vm.runInContext("uiDir()", main.context),
+    "the client build directory stays one argument",
+  );
+  assert.deepEqual(spawns[0].args.slice(6), [
+    "--relay",
+    RELAY_ORIGIN,
+    "--relay-token-file",
+    path.join(main.home, "relay-token"),
+  ]);
+  for (const name of [
+    "NEHA_PUBLIC_URL",
+    "NEHA_TRUSTED_PROXIES",
+    "NEHA_RELAY_URL",
+    "NEHA_RELAY_TOKEN",
+  ]) {
+    assert.equal(spawns[0].options.env[name], undefined, name);
+  }
+  const computer = vm.runInContext("computerEnv()", main.context);
+  assert.equal(computer.NEHA_RELAY_URL, undefined, "the daemon does not inherit the relay URL");
+  assert.equal(computer.NEHA_RELAY_TOKEN, undefined, "the daemon does not inherit the relay token");
+  const view = JSON.parse(
+    JSON.stringify(vm.runInContext("remoteAccessView()", main.context)),
+  );
+  assert.equal(view.running, true);
+  assert.equal(view.relayStatus, "connecting");
+  assert.equal(view.relayOrigin, null);
+  assert.equal(view.relayLatencyMs, null);
+  assert.equal(view.hasRelayToken, false, "a missing token file is reported as a boolean");
+
+  child.exitCode = 1;
+  child.emit("exit", 1, null);
+  child.emit("close", 1, null);
+  await starting.catch(() => {});
+});
+
+test("relay stdout connects, probes health, broadcasts latency, and resets on close", async (t) => {
+  const calls = [];
+  let releaseProbe;
+  const probeGate = new Promise((resolve) => {
+    releaseProbe = resolve;
+  });
+  const fetch = async (url, options) => {
+    calls.push({ url, options });
+    await probeGate;
+    return new Response("ok", { status: 200 });
+  };
+  const { child, main } = spawningShell(t, { fetch });
+  setModel(
+    main,
+    withRemoteAccess(withLocal(emptyModel(), { localComputer: false }), relay()),
+  );
+  const launcherSent = [];
+  main.context.__launcherSent = launcherSent;
+  vm.runInContext(
+    `
+      READY_GRACE_MS = 0;
+      launcherView = {
+        webContents: {
+          isDestroyed: () => false,
+          send: (...args) => __launcherSent.push(args),
+        },
+      };
+    `,
+    main.context,
+  );
+  const starting = vm.runInContext("startSpace()", main.context);
+  const view = () =>
+    JSON.parse(JSON.stringify(vm.runInContext("remoteAccessView()", main.context)));
+  assert.deepEqual(
+    launcherSent.map(([channel, pushed]) => [channel, pushed.relayStatus]),
+    [[CHANNELS.remoteAccessChanged, "connecting"]],
+  );
+  child.stdout.write("Neha is listening on http://127.0.0.1:7336\n");
+  await starting;
+
+  child.stdout.write("Relay status: connected https://abc.relay.example.com\n");
+  await flush();
+  const connected = view();
+  assert.equal(connected.relayStatus, "connected");
+  assert.equal(connected.relayOrigin, "https://abc.relay.example.com");
+  assert.equal(connected.relayLatencyMs, null);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, "https://abc.relay.example.com/healthz");
+  assert.equal(calls[0].options.redirect, "manual");
+  const connectedPush = launcherSent.at(-1);
+  assert.equal(connectedPush[0], CHANNELS.remoteAccessChanged);
+  assert.equal(connectedPush[1].relayStatus, "connected");
+  assert.equal(connectedPush[1].relayLatencyMs, null, "connected broadcasts before the probe");
+
+  releaseProbe();
+  await flush();
+  await flush();
+  const probed = view();
+  assert.equal(probed.relayStatus, "connected");
+  assert.equal(probed.relayOrigin, "https://abc.relay.example.com");
+  assert.ok(Number.isInteger(probed.relayLatencyMs) && probed.relayLatencyMs >= 0);
+  assert.equal(launcherSent.at(-1)[1].relayLatencyMs, probed.relayLatencyMs);
+
+  child.exitCode = 1;
+  child.emit("exit", 1, null);
+  child.emit("close", 1, null);
+  await flush();
+  assert.equal(view().relayStatus, null, "a closed child clears the relay state");
+  // If a later child is already recorded before it reports, no old status leaks.
+  vm.runInContext("server = {};", main.context);
+  assert.equal(view().relayStatus, null);
+});
+
+test("relay status changes discard a stale probe, keep auth_failed visible, and log only a safe failure reason", async (t) => {
+  let releaseFirst;
+  let releaseSecond;
+  const firstGate = new Promise((resolve) => {
+    releaseFirst = resolve;
+  });
+  const secondGate = new Promise((resolve) => {
+    releaseSecond = resolve;
+  });
+  let probeCalls = 0;
+  const fetch = async () => {
+    probeCalls += 1;
+    if (probeCalls === 1) {
+      await firstGate;
+      throw Object.assign(new Error("connect failed token=super-secret"), {
+        code: "CERT_HAS_EXPIRED",
+      });
+    }
+    await secondGate;
+    return new Response("ok", { status: 200 });
+  };
+  const { child, main } = spawningShell(t, { fetch });
+  setModel(
+    main,
+    withRemoteAccess(withLocal(emptyModel(), { localComputer: false }), relay()),
+  );
+  vm.runInContext("READY_GRACE_MS = 0;", main.context);
+  const starting = vm.runInContext("startSpace()", main.context);
+  child.stdout.write("Neha is listening on http://127.0.0.1:7336\n");
+  await starting;
+
+  const view = () =>
+    JSON.parse(JSON.stringify(vm.runInContext("remoteAccessView()", main.context)));
+  child.stdout.write("Relay status: connected https://first.relay.example.com\n");
+  await flush();
+  assert.equal(view().relayStatus, "connected");
+  // A failed probe while still connected keeps the connection and logs only
+  // the safe class, never raw error text that could name a secret.
+  releaseFirst();
+  await flush();
+  await flush();
+  assert.equal(probeCalls, 1);
+  assert.equal(view().relayStatus, "connected");
+  assert.equal(view().relayLatencyMs, null);
+  assert.equal(
+    main.logLines.some((line) => /relay health probe failed: tls/.test(line)),
+    true,
+  );
+  assert.equal(
+    main.logLines.some((line) => /super-secret|token=/.test(line)),
+    false,
+    "a failed probe never logs raw error text",
+  );
+
+  // A newer connection state invalidates the previous connection's probe.
+  child.stdout.write("Relay status: connected https://second.relay.example.com\n");
+  await flush();
+  assert.equal(probeCalls, 2);
+  child.stdout.write("Relay status: disconnected\n");
+  await flush();
+  assert.equal(view().relayStatus, "disconnected");
+  assert.equal(view().relayOrigin, null);
+  assert.equal(view().relayLatencyMs, null);
+
+  // The second connection's probe lands after disconnect and must be dropped.
+  releaseSecond();
+  await flush();
+  await flush();
+  assert.equal(view().relayStatus, "disconnected");
+  assert.equal(view().relayLatencyMs, null);
+
+  child.stdout.write("Relay status: auth_failed\n");
+  await flush();
+  assert.equal(view().relayStatus, "auth_failed");
+  assert.equal(view().relayOrigin, null);
+  assert.equal(view().relayLatencyMs, null);
+  assert.equal(view().running, true, "auth_failed does not terminate the serve child");
+
+  child.exitCode = 1;
+  child.emit("exit", 1, null);
+  child.emit("close", 1, null);
+  await flush();
+});
+
+test("a relay child that prints a port collision is never classified as a pinned-port conflict", async (t) => {
+  const { child, main } = spawningShell(t);
+  setModel(
+    main,
+    withRemoteAccess(withLocal(emptyModel(), { localComputer: false }), relay()),
+  );
+  const starting = vm.runInContext("startSpace()", main.context);
+  child.stderr.write("Error: Address already in use (os error 98)\n");
+  child.exitCode = 1;
+  child.emit("exit", 1, null);
+  child.emit("close", 1, null);
+  const error = await starting.then(
+    () => {
+      throw new Error("the start should have failed");
+    },
+    (reason) => reason,
+  );
+  assert.equal(error.portConflict, undefined);
   assert.equal(main.dialogs.length, 0);
 });
 
@@ -887,4 +1192,37 @@ test("a restart racing quit leaves no child behind and no later start", async (t
   const before = calls.filter((call) => call === "start").length;
   await assert.rejects(vm.runInContext("ensureLocalSpace()", main.context), /quitting/);
   assert.equal(calls.filter((call) => call === "start").length, before);
+});
+
+test("a replaced child's late relay line cannot overwrite the new relay state", async (t) => {
+  const { child, main } = spawningShell(t);
+  setModel(
+    main,
+    withRemoteAccess(withLocal(emptyModel(), { localComputer: false }), relay()),
+  );
+  vm.runInContext("READY_GRACE_MS = 0;", main.context);
+  const starting = vm.runInContext("startSpace()", main.context);
+  child.stdout.write("Neha is listening on http://127.0.0.1:7336\n");
+  await starting;
+  child.stdout.write("Relay status: connected https://old.relay.example.com\n");
+  await flush();
+  const view = () =>
+    JSON.parse(JSON.stringify(vm.runInContext("remoteAccessView()", main.context)));
+  assert.equal(view().relayOrigin, "https://old.relay.example.com");
+
+  // The child has exited (stdout may still drain) and a replacement child is
+  // already connecting; the old child's trailing line must not win.
+  child.exitCode = 1;
+  child.emit("exit", 1, null);
+  vm.runInContext("server = { pid: 2 }; relayReporter.connecting();", main.context);
+  child.stdout.write("Relay status: connected https://stale.relay.example.com\n");
+  await flush();
+  const current = view();
+  assert.equal(current.relayStatus, "connecting");
+  assert.equal(current.relayOrigin, null);
+  assert.equal(current.relayLatencyMs, null);
+
+  child.emit("close", 1, null);
+  await flush();
+  assert.equal(view().relayStatus, "connecting", "the old close cannot reset the replacement");
 });

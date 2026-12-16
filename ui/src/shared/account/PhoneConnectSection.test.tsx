@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError, api, type DeploymentConfig, type HostAccount } from "@/shared/api";
@@ -52,6 +52,7 @@ beforeEach(() => setLocale("en-US"));
 
 afterEach(() => {
   cleanup();
+  delete (window as { nehaDesktop?: unknown }).nehaDesktop;
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
@@ -84,7 +85,7 @@ describe("PhoneConnectSection", () => {
     expect(unknown.container.textContent).toBe("");
   });
 
-  it("says remote access is off without an external origin", () => {
+  it("falls back to the CLI hint without the desktop bridge", () => {
     const view = render(() => (
       <PhoneConnectSection
         deployment={{ ...config, external_origin: undefined, connect_enabled: false }}
@@ -94,6 +95,40 @@ describe("PhoneConnectSection", () => {
     expect(view.getByText(/Remote access is off/)).toBeTruthy();
     expect(view.container.textContent).toContain("neha serve --domain <host>");
     expect(view.queryByRole("button", { name: /Connect phone/ })).toBeNull();
+  });
+
+  it("opens Remote Access settings from the Local Space desktop hint", async () => {
+    const openRemoteAccess = vi.fn().mockResolvedValue({ ok: true });
+    (window as unknown as { nehaDesktop: unknown }).nehaDesktop = {
+      openSpaces: vi.fn(),
+      spaceOpenRemoteAccess: openRemoteAccess,
+    };
+    const view = render(() => (
+      <PhoneConnectSection
+        deployment={{ ...config, external_origin: undefined, connect_enabled: false }}
+      />
+    ));
+
+    expect(view.getByText(/Remote access is off/)).toBeTruthy();
+    expect(view.container.textContent).not.toContain("neha serve --domain");
+    expect(view.getByText(/Open Remote Access settings and turn it on/)).toBeTruthy();
+    const button = view.getByRole("button", { name: "Open Remote Access settings" });
+    flush(() => fireEvent.click(button));
+    await waitFor(() => expect(openRemoteAccess).toHaveBeenCalledOnce());
+  });
+
+  it("keeps the old CLI hint when an older desktop bridge has no settings opener", () => {
+    (window as unknown as { nehaDesktop: unknown }).nehaDesktop = {
+      openSpaces: vi.fn(),
+    };
+    const view = render(() => (
+      <PhoneConnectSection
+        deployment={{ ...config, external_origin: undefined, connect_enabled: false }}
+      />
+    ));
+
+    expect(view.container.textContent).toContain("neha serve --domain <host>");
+    expect(view.queryByRole("button", { name: "Open Remote Access settings" })).toBeNull();
   });
 
   it("offers the QR entry on a Hosted single-Space deployment", () => {
@@ -129,9 +164,23 @@ describe("PhoneConnectSection", () => {
     flush();
 
     expect(pair).toHaveBeenCalledOnce();
-    expect(screen.getByRole("img", { name: "Connection QR code" })).toBeTruthy();
+    const qr = screen.getByRole("img", { name: "Connection QR code" });
+    expect(qr).toBeTruthy();
+    expect(
+      screen.getByText("Scan with your phone's camera or the Neha Android app, not WeChat."),
+    ).toBeTruthy();
+    const details = screen.getByText("Can't scan?").closest("details");
+    if (!details) throw new Error("no scan fallback details");
+    expect(details.open).toBe(false);
+    expect(qr.closest(".phone-connect__qr")).toBeTruthy();
+    expect(qr.compareDocumentPosition(details) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(details.textContent).toContain(paired.connect_url);
+    expect(screen.getByLabelText("Or type the code from the phone")).toBeTruthy();
     expect(screen.getByText(paired.connect_url)).toBeTruthy();
     expect(state).not.toHaveBeenCalled();
+
+    flush(() => fireEvent.click(screen.getByText("Can't scan?")));
+    expect(details.open).toBe(true);
 
     await vi.advanceTimersByTimeAsync(2_000);
     flush();
@@ -185,6 +234,7 @@ describe("PhoneConnectSection", () => {
     await vi.advanceTimersByTimeAsync(0);
     flush();
 
+    flush(() => fireEvent.click(screen.getByText("Can't scan?")));
     flush(() =>
       fireEvent.input(screen.getByLabelText("Or type the code from the phone"), {
         target: { value: "abcd1234" },

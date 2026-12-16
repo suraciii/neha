@@ -26,6 +26,20 @@ test("parses the Space's startup lines", () => {
     parseStartupLine("Remote browser: https://my-pc.tailnet.ts.net"),
     null,
   );
+  // Relay status lines from `neha serve --relay`; the connected line names
+  // the external origin the relay serves for this computer.
+  assert.deepEqual(
+    parseStartupLine("Relay status: connected https://abcdefghijklmnop.relay.example.com"),
+    { relay: "connected", relayOrigin: "https://abcdefghijklmnop.relay.example.com" },
+  );
+  assert.deepEqual(parseStartupLine("Relay status: disconnected"), {
+    relay: "disconnected",
+  });
+  assert.deepEqual(parseStartupLine("Relay status: auth_failed"), {
+    relay: "auth_failed",
+  });
+  assert.equal(parseStartupLine("Relay status: connected"), null);
+  assert.equal(parseStartupLine("Relay status: something_else"), null);
   assert.equal(parseStartupLine("Press Ctrl-C to stop."), null);
 });
 

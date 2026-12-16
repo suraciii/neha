@@ -17,21 +17,60 @@ const PORT_CONFLICT_PATTERN =
   /EADDRINUSE|address already in use|only one usage of each socket address|WSAEADDRINUSE|os error 98|\b10048\b/i;
 
 /**
+ * The mode one saved Remote Access record launches with.
+ *
+ * Records from shells or files before relay mode existed kept Remote Access
+ * on through the proxy, so an enabled record without a mode is a proxy start.
+ *
+ * @param {{ enabled?: boolean, mode?: string } | undefined} remoteAccess
+ * @returns {"relay" | "proxy"}
+ */
+function remoteAccessMode(remoteAccess) {
+  if (remoteAccess?.mode === "relay" || remoteAccess?.mode === "proxy") {
+    return remoteAccess.mode;
+  }
+  return remoteAccess?.enabled === true ? "proxy" : "relay";
+}
+
+/**
  * The command and environment one Local Space start needs.
  *
- * Remote Access pins the port the proxy fronts and names the canonical HTTPS
- * origin and the proxies the Space may trust. Without it the Space keeps its
- * random loopback port and neither variable reaches it. Never returns a
- * random port while Remote Access is on: a taken port is a failure to report,
- * not a reason to move.
+ * Proxy Remote Access pins the port the proxy fronts and names the canonical
+ * HTTPS origin and the proxies the Space may trust. Relay Remote Access keeps
+ * the random loopback port, names the relay origin, and passes only the file
+ * holding the invite token; its environment stays empty. Without Remote
+ * Access the Space keeps its random loopback port and receives no relay flags
+ * or variables. Never returns a random port while proxy Remote Access is on:
+ * a taken port is a failure to report, not a reason to move.
  *
- * @param {{ enabled?: boolean, externalOrigin?: string, port?: number, trustedProxies?: string } | undefined} remoteAccess
+ * @param {{ enabled?: boolean, mode?: string, relayUrl?: string, externalOrigin?: string, port?: number, trustedProxies?: string } | undefined} remoteAccess
  * @param {string} uiDir
+ * @param {string} [relayTokenFile]
  * @returns {{ args: string[], env: Record<string, string> }}
  */
-function spaceLaunch(remoteAccess, uiDir) {
+function spaceLaunch(remoteAccess, uiDir, relayTokenFile) {
   if (remoteAccess?.enabled !== true) {
     return { args: ["serve", "--port", "0", "--ui", uiDir], env: {} };
+  }
+  if (remoteAccessMode(remoteAccess) === "relay") {
+    const relayUrl = selection.normalizeRelayUrl(remoteAccess.relayUrl);
+    if (typeof relayTokenFile !== "string" || relayTokenFile.trim() === "") {
+      throw new Error("Relay Remote Access needs a relay token file");
+    }
+    return {
+      args: [
+        "serve",
+        "--port",
+        "0",
+        "--ui",
+        uiDir,
+        "--relay",
+        relayUrl,
+        "--relay-token-file",
+        relayTokenFile,
+      ],
+      env: {},
+    };
   }
   const port = remoteAccess.port;
   if (!Number.isInteger(port) || port < 1024 || port > 65535) {
@@ -148,6 +187,10 @@ function computerEnv() {
     NEHA_COMPUTER_HOME: ctx.computerHome(),
   };
   delete env.NEHA_PUBLIC_URL;
+  // The Local Computer daemon runs the User's commands; inherited relay
+  // settings must not leak into them either.
+  delete env.NEHA_RELAY_URL;
+  delete env.NEHA_RELAY_TOKEN;
   return env;
 }
 
@@ -171,6 +214,10 @@ function spaceEnv() {
   // behind the shell's back.
   delete env.NEHA_DOMAIN;
   delete env.NEHA_MULTI_SPACE;
+  // Relay settings travel only through the launch arguments and token file;
+  // a stale relay variable in the shell's environment never reaches a child.
+  delete env.NEHA_RELAY_URL;
+  delete env.NEHA_RELAY_TOKEN;
   return env;
 }
 
@@ -192,9 +239,15 @@ function startSpace() {
     }
 
     const remoteAccess = selection.remoteAccessConfig(ctx.model);
+    const mode = remoteAccessMode(remoteAccess);
+    const isRelay = remoteAccess.enabled && mode === "relay";
+    const relayTokenFile =
+      typeof ctx.relayTokenFile === "function"
+        ? ctx.relayTokenFile()
+        : path.join(ctx.userDataDir(), "relay-token");
     let launch;
     try {
-      launch = spaceLaunch(remoteAccess, ui);
+      launch = spaceLaunch(remoteAccess, ui, relayTokenFile);
     } catch (error) {
       reject(error);
       return;
@@ -205,8 +258,15 @@ function startSpace() {
     let settled = false;
     let ready = false;
     let stderrText = "";
+    let relayReset = false;
     /** The exit status, once Node reports it; `close` carries the same pair. */
     let exitStatus = null;
+    /** Clears the child's relay state once, without touching a replacement. */
+    const resetRelay = () => {
+      if (!isRelay || relayReset) return;
+      relayReset = true;
+      ctx.relayReporter?.reset();
+    };
     const invocation = cliInvocation(binary, launch.args);
     const child = spawn(invocation.command, invocation.args, {
       env: { ...ctx.spaceEnv(), ...invocation.env, ...launch.env },
@@ -215,6 +275,7 @@ function startSpace() {
     });
     ctx.server = child;
     ctx.markLocalServiceStarted();
+    if (isRelay) ctx.relayReporter?.connecting();
 
     const finish = () => {
       if (settled) return;
@@ -229,6 +290,7 @@ function startSpace() {
       settled = true;
       clearTimeout(timer);
       if (ctx.server === child) ctx.server = undefined;
+      resetRelay();
       ctx.killTree(child);
       ctx.updateSleepPrevention?.();
       reject(error);
@@ -246,9 +308,10 @@ function startSpace() {
       settled = true;
       clearTimeout(timer);
       if (ctx.server === child) ctx.server = undefined;
+      resetRelay();
       ctx.killTree(child);
       const code = exitStatus?.code ?? error?.code;
-      if (remoteAccess.enabled && portConflict(stderrText, code)) {
+      if (remoteAccess.enabled && mode === "proxy" && portConflict(stderrText, code)) {
         error.portConflict = true;
         reportPortConflict(remoteAccess.port);
       }
@@ -262,8 +325,21 @@ function startSpace() {
 
     readline.createInterface({ input: child.stdout }).on("line", (line) => {
       process.stdout.write(`[space] ${line}\n`);
+      // A replaced child can still drain stdout after exit; only the child the
+      // shell currently owns may move the startup or relay state.
+      if (ctx.server !== child) return;
       const parsed = parseStartupLine(line);
       if (!parsed) return;
+      if (parsed.relay) {
+        if (parsed.relay === "connected") {
+          ctx.relayReporter?.connected(parsed.relayOrigin);
+        } else if (parsed.relay === "disconnected") {
+          ctx.relayReporter?.disconnected();
+        } else if (parsed.relay === "auth_failed") {
+          ctx.relayReporter?.authFailed();
+        }
+        return;
+      }
       if (parsed.listening) {
         listening = parsed.listening;
         setTimeout(finish, ctx.READY_GRACE_MS);
@@ -291,6 +367,7 @@ function startSpace() {
       }
       const owned = ctx.server === child;
       if (owned) ctx.server = undefined;
+      if (ctx.server === undefined) resetRelay();
       // A child the shell did not stop took its address with it. Clearing the
       // cache makes the next open (or Remote Access retry) start a process
       // instead of returning a URL that no longer answers. A replacement child
@@ -372,11 +449,13 @@ function stopSpace() {
   const child = ctx.server;
   if (!child || child.exitCode !== null || child.signalCode !== null) {
     ctx.server = undefined;
+    ctx.relayReporter?.reset();
     // A user stop (or quit) is not a failed restart waiting to retry.
     ctx.localSpaceNeedsStart = false;
     ctx.updateSleepPrevention?.();
     return Promise.resolve();
   }
+  ctx.relayReporter?.reset();
   const task = ctx.closeSpace(child).finally(() => {
     if (ctx.server === child) ctx.server = undefined;
     if (ctx.spaceStopTask === task) ctx.spaceStopTask = null;
