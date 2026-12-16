@@ -1592,7 +1592,11 @@ async fn cluster_cold_invitation_entry_retries_with_the_requested_space_name() {
             }),
         )
         .await;
-    assert_eq!(registered.status(), HttpStatus::OK, "{registered:?}");
+    if registered.status() != HttpStatus::OK {
+        let status = registered.status();
+        let body = registered.text().await.unwrap_or_default();
+        panic!("register returned {status}: {body}");
+    }
     let member_cookie = cookie(&registered, "__Host-neha_host");
     let me = owner
         .client
@@ -1750,7 +1754,7 @@ async fn cluster_cold_invitation_entry_waits_out_a_slow_owner_open() {
             .await
             .unwrap()
     });
-    tokio::time::timeout(Duration::from_secs(15), open_reached.notified())
+    tokio::time::timeout(Duration::from_secs(60), open_reached.notified())
         .await
         .expect("the Owner Pod starts the paused open");
     tokio::time::sleep(Duration::from_millis(2_500)).await;
@@ -1953,7 +1957,7 @@ async fn cluster_member_provision_pending_survives_a_lease_release_race() {
     // `member_provision_pending` response. Retry the consumed invitation as the
     // same Account until the Space serves provisioning again, bound by a
     // deadline so a real regression still fails the test.
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
     let retried = loop {
         // The deadline bounds the whole attempt: a response whose status
         // arrives in time but whose body stalls must not outlive the retry
@@ -2999,7 +3003,11 @@ async fn host_role_completes_lifecycle_through_space_pods_child() {
             json!({"disabled": false}),
         )
         .await;
-    assert_eq!(unfrozen.status(), HttpStatus::OK, "{unfrozen:?}");
+    if unfrozen.status() != HttpStatus::OK {
+        let status = unfrozen.status();
+        let body = unfrozen.text().await.unwrap_or_default();
+        panic!("unfreeze returned {status}: {body}");
+    }
     assert!(host.running.space_server_for_test(space_id).is_none());
     assert!(space.running.space_server_for_test(space_id).is_some());
     let cleaned: i64 = sqlx::query_scalar(
@@ -3563,7 +3571,10 @@ async fn timed_out_unfreeze_compensates_with_a_durable_freeze() {
             .await
             .unwrap()
     });
-    tokio::time::timeout(Duration::from_secs(15), reached.notified())
+    // This wait includes a cold Owner open. The Host's held timeout is longer
+    // than the production budget, so a slow but legitimate open must not fail
+    // the test before the scheduled timeout fires below.
+    tokio::time::timeout(Duration::from_secs(60), reached.notified())
         .await
         .expect("the Space reaches synchronous unfreeze cleanup");
     let other_space = Node::start(

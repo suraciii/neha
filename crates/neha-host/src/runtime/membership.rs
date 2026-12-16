@@ -19,8 +19,12 @@ use super::{
 
 /// How long a Cluster invitation entry waits for a cold Owner Pod to finish
 /// activating the Space before answering `MemberProvisionPending`.
+///
+/// A cold Owner opening under concurrent PostgreSQL and test load can take
+/// well over five seconds; keep the request bounded below the Gateway's
+/// thirty-second response timeout.
 #[cfg(feature = "postgres")]
-const CLUSTER_MEMBER_PROVISION_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+const CLUSTER_MEMBER_PROVISION_WAIT: std::time::Duration = std::time::Duration::from_secs(25);
 /// The pause between retried Cluster Member provisioning attempts.
 #[cfg(feature = "postgres")]
 const CLUSTER_MEMBER_PROVISION_RETRY: std::time::Duration = std::time::Duration::from_millis(200);
@@ -714,18 +718,37 @@ impl Hosting {
         account_id: Id,
         display_name: &str,
     ) -> Result<control::ControlDelivery, HostingError> {
-        let provision = self
-            .deliver_member_provision_once(space_id, account_id, display_name)
-            .await;
         #[cfg(feature = "postgres")]
         {
-            self.retry_cluster_member_provision(provision, space_id, account_id, display_name)
-                .await
+            // The whole cold-Owner wait, including the first attempt and every
+            // wake/provision call under it, is one bounded deadline below the
+            // Gateway's response timeout.
+            let deadline = tokio::time::Instant::now() + CLUSTER_MEMBER_PROVISION_WAIT;
+            let provision = match tokio::time::timeout_at(
+                deadline,
+                self.deliver_member_provision_once(space_id, account_id, display_name),
+            )
+            .await
+            {
+                Ok(provision) => provision,
+                Err(_) => Err(HostingError::Unavailable(
+                    "the Space Owner is still opening".to_owned(),
+                )),
+            };
+            self.retry_cluster_member_provision(
+                provision,
+                deadline,
+                space_id,
+                account_id,
+                display_name,
+            )
+            .await
         }
         #[cfg(not(feature = "postgres"))]
         {
             let _ = (space_id, account_id, display_name);
-            provision
+            self.deliver_member_provision_once(space_id, account_id, display_name)
+                .await
         }
     }
 
@@ -739,6 +762,7 @@ impl Hosting {
     async fn retry_cluster_member_provision(
         self: &Arc<Self>,
         mut provision: Result<control::ControlDelivery, HostingError>,
+        deadline: tokio::time::Instant,
         space_id: Id,
         account_id: Id,
         display_name: &str,
@@ -749,7 +773,6 @@ impl Hosting {
         ) {
             return provision;
         }
-        let deadline = tokio::time::Instant::now() + CLUSTER_MEMBER_PROVISION_WAIT;
         let mut next_wake = tokio::time::Instant::now();
         loop {
             if !matches!(
@@ -764,19 +787,28 @@ impl Hosting {
             if now >= deadline {
                 return provision;
             }
-            if matches!(provision, Ok(control::ControlDelivery::Cold)) && now >= next_wake {
-                let _ = self.wake_space(space_id).await;
-                next_wake = tokio::time::Instant::now() + CLUSTER_MEMBER_PROVISION_REWAKE;
-            }
-            tokio::time::sleep(CLUSTER_MEMBER_PROVISION_RETRY).await;
-            provision = self
-                .deliver_member_provision_once(space_id, account_id, display_name)
-                .await;
-            if matches!(
-                provision,
-                Ok(control::ControlDelivery::Completed) | Err(HostingError::SpaceNameTaken)
-            ) {
-                return provision;
+            let wake_due =
+                matches!(provision, Ok(control::ControlDelivery::Cold)) && now >= next_wake;
+            let step = async {
+                if wake_due {
+                    let _ = self.wake_space(space_id).await;
+                    next_wake = tokio::time::Instant::now() + CLUSTER_MEMBER_PROVISION_REWAKE;
+                }
+                tokio::time::sleep(CLUSTER_MEMBER_PROVISION_RETRY).await;
+                self.deliver_member_provision_once(space_id, account_id, display_name)
+                    .await
+            };
+            match tokio::time::timeout_at(deadline, step).await {
+                Ok(updated) => {
+                    provision = updated;
+                    if matches!(
+                        provision,
+                        Ok(control::ControlDelivery::Completed) | Err(HostingError::SpaceNameTaken)
+                    ) {
+                        return provision;
+                    }
+                }
+                Err(_) => return provision,
             }
         }
     }

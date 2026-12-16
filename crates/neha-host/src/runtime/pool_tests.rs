@@ -1267,8 +1267,8 @@ async fn a_cross_pool_unfreeze_uses_the_longer_unfreeze_timeout() {
     };
     assert_eq!(
         fixture.hosting.unfreeze_timeout,
-        Duration::from_secs(10),
-        "a Space unfreeze waits at least ten seconds by default"
+        Duration::from_secs(20),
+        "a Space unfreeze waits twenty seconds by default"
     );
     assert_eq!(
         fixture.hosting.gateway_control_timeout,
