@@ -6,9 +6,9 @@ Neha is a quiet daily workspace for non-technical users and builders alike—clo
 
 ## Why this way
 
-- **Monochrome chrome, restrained color**: Surfaces, controls, focus, and active selection stay neutral paper-and-ink. Color belongs strictly to Bot pictures and semantic status marks (success and danger), never decoration.
+- **Monochrome chrome, restrained color**: Surfaces, controls, focus, and active selection stay neutral paper-and-ink. Color belongs strictly to the official raspberry Neha mark, Bot pictures, and semantic status marks (success and danger), never decoration.
 - **One pattern per job**: Shared UI primitives cover badges, state pills, filter chips, tab bars, segmented controls, banners, empty states, and page headers. Reusing one primitive per job keeps every surface coherent across desktop, phone, and native shells.
-- **Human copy, zero internal leakage**: Every label, empty state, and error speaks plain User language—never exposing cookie names, storage paths, protocol diagnostics, or exclamation marks.
+- **Human copy, zero internal leakage**: Every label, empty state, and error speaks plain User language—never exposing cookie names, storage paths, protocol diagnostics, or exclamation marks. Write calm, plain whole sentences as a gentle everyday presence; avoid comma-split slogan couplets (`A, B`), marketing buzzwords, and boastful claims.
 
 ## Principles
 

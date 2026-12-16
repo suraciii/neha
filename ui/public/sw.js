@@ -6,7 +6,7 @@
  * served from the cache first, and a stable name revalidates.
  */
 
-const SHELL = "neha-shell-v8";
+const SHELL = "neha-shell-v9";
 let retiredForHostRoot = false;
 
 // Web Push payloads carry what happened, not a sentence: the device picks the
@@ -201,10 +201,14 @@ self.addEventListener("install", (event) => {
         "/fonts/GeistMono-latin.woff2",
         "/fonts/NotoSansSC-subset.woff2",
         "/fonts/Inter-latin.woff2",
+        "/favicon.ico",
         "/icons/icon-192.png",
         "/icons/icon-512.png",
         "/icons/maskable-512.png",
         "/icons/apple-touch-icon.png",
+        "/icons/badge-192.png",
+        "/icons/favicon-32.png",
+        "/icons/neha-mark.png",
       ]);
       await self.skipWaiting();
     })(),
@@ -350,7 +354,7 @@ self.addEventListener("push", (event) => {
     body: notificationBody(kind, title, payload.actor),
     data: { url },
     icon: "/icons/icon-192.png",
-    badge: "/icons/icon-192.png",
+    badge: "/icons/badge-192.png",
   };
   if (typeof payload.tag === "string" && payload.tag) {
     options.tag = payload.tag;

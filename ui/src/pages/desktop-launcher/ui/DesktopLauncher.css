@@ -84,19 +84,18 @@
   }
 
   .launcher__die {
-    --bav-fill: var(--bav-c-violet);
     position: relative;
     display: block;
-    width: 118px;
+    width: 164px;
     aspect-ratio: 1;
     padding: 0;
-    margin: 0 auto 22px;
+    margin: 0 auto 18px;
     border-radius: 32%;
   }
 
   .launcher__stage--address .launcher__die {
-    width: 80px;
-    margin-bottom: 18px;
+    width: 96px;
+    margin-bottom: 14px;
   }
 
   .launcher__die:disabled {
@@ -104,34 +103,12 @@
     cursor: default;
   }
 
-  /* Leave the canvas room to jump without moving the button's hit target. */
-  .launcher__die canvas {
-    position: absolute;
-    inset: -25%;
-    width: 150%;
-    height: 150%;
+  .launcher__die img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
     pointer-events: none;
-  }
-
-  .launcher__motion {
-    position: absolute;
-    right: -6px;
-    bottom: 0;
-    width: var(--h-badge);
-    height: var(--h-badge);
-    display: grid;
-    place-items: center;
-    border: 2px solid var(--bg);
-    border-radius: 50%;
-    background: var(--ink);
-    color: var(--bg);
-    opacity: 0;
-    transition: opacity 140ms var(--ease-soft);
-  }
-
-  .launcher__die:is(:hover, :focus-visible) .launcher__motion,
-  .launcher__motion--paused {
-    opacity: 1;
   }
 
   .launcher__choices,
@@ -208,7 +185,7 @@
     }
 
     .launcher__stage .launcher__die {
-      width: 76px;
+      width: 96px;
       margin-bottom: var(--sp-3);
     }
 
@@ -516,7 +493,7 @@
     }
 
     .launcher__die {
-      width: 94px;
+      width: 128px;
     }
 
     .desktop__origin-row {

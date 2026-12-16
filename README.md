@@ -1,6 +1,8 @@
 # Neha
 
-Neha is a self-hosted workspace for working with Bots. You give a Bot work in a Chat or a Group the way you would give it to a teammate; it works on its own Computer and returns with a result. A Computer is either Hosted by the Deployment or Local to a machine you control. Bots remember how you work, keep running while you are away, and ask before the actions you fence.
+*Neha is all you need.*
+
+Neha is an AI that stays with you and helps you every day. It works on a real computer, uses the apps and websites you already use, and remembers how you work. Close your laptop and it keeps going until the work is done, pausing only when something needs your decision. Neha is open-source and runs locally or in the cloud.
 
 The Deployment is yours: the complete product runs on infrastructure you control, every Provider is your choice, and there is no hosted service in the loop. A browser client and a CLI reach the same Space; the desktop and Android shells wrap the browser client.
 

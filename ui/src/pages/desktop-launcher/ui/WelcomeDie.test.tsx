@@ -3,45 +3,44 @@ import { createSignal, flush } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
 import { t } from "@/shared/i18n";
 import WelcomeDie from "./WelcomeDie";
-import { drawWelcomeDie } from "./welcomeDieArt";
-
-vi.mock("./welcomeDieArt", () => ({ drawWelcomeDie: vi.fn() }));
 
 afterEach(() => {
   cleanup();
-  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
-it("repeats rolls, respects pause across the address form and stops with reduced motion", () => {
-  vi.useFakeTimers();
-  vi.stubGlobal("Path2D", class {});
-  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(Object.create(null));
+it("plays the roll once, replays on click, and falls back to the static die when inactive or reduced-motion", () => {
   const media = Object.assign(new EventTarget(), { matches: false });
   vi.stubGlobal("matchMedia", () => media);
   const [active, setActive] = createSignal(true);
   const view = render(() => <WelcomeDie active={active()} />);
-  const draw = vi.mocked(drawWelcomeDie);
-  const expectRest = () => {
-    draw.mockClear();
-    vi.advanceTimersByTime(5000);
-    expect(draw).not.toHaveBeenCalled();
-  };
+  const image = () => view.container.querySelector("img") as HTMLImageElement;
 
-  vi.advanceTimersByTime(5000);
-  const landings = draw.mock.calls.filter(([, , , progress]) => progress === 1);
-  expect(landings.length).toBeGreaterThanOrEqual(2);
-  for (const [, from, to] of landings) expect(to).not.toBe(from);
-  flush(() => fireEvent.click(view.getByRole("button", { name: t("desktop.welcome.pause") })));
+  expect(image().getAttribute("src")).toBe("/icons/welcome-roll.webp?r=0");
+  flush(() => fireEvent.click(view.getByRole("button", { name: t("bots.new.roll") })));
+  expect(image().getAttribute("src")).toBe("/icons/welcome-roll.webp?r=1");
+
   flush(() => setActive(false));
-  expectRest();
+  expect(image().getAttribute("src")).toBe("/icons/welcome-rest.png");
+  expect(view.queryByRole("button")).toBeNull();
+
   flush(() => setActive(true));
-  expectRest();
-  flush(() => fireEvent.click(view.getByRole("button", { name: t("desktop.welcome.resume") })));
-  vi.advanceTimersByTime(800);
-  expect(draw.mock.calls.some(([, , , progress]) => progress > 0)).toBe(true);
+  expect(image().getAttribute("src")).toBe("/icons/welcome-roll.webp?r=1");
+
   flush(() => media.dispatchEvent(Object.assign(new Event("change"), { matches: true })));
-  expectRest();
+  expect(image().getAttribute("src")).toBe("/icons/welcome-rest.png");
+  expect(view.queryByRole("button")).toBeNull();
+});
+
+it("falls back to the static resting image if the animated asset fails to load", () => {
+  const media = Object.assign(new EventTarget(), { matches: false });
+  vi.stubGlobal("matchMedia", () => media);
+  const view = render(() => <WelcomeDie active={true} />);
+  const img = view.container.querySelector("img") as HTMLImageElement;
+
+  expect(img.getAttribute("src")).toBe("/icons/welcome-roll.webp?r=0");
+  flush(() => fireEvent.error(img));
+  expect(img.getAttribute("src")).toBe("/icons/welcome-rest.png");
   expect(view.queryByRole("button")).toBeNull();
 });

@@ -340,7 +340,7 @@ export default function LoginView(props: LoginViewProps) {
       return openRegistration() ? t("auth.otp.hintOpen") : t("auth.otp.hint");
     }
     if (mode() === "register") return t("auth.register.hint");
-    return t(props.config?.ux_mode === "single" ? "auth.login.hint" : "auth.login.hint.deployment");
+    return undefined;
   };
 
   const submitLabel = () => {
