@@ -32,7 +32,7 @@ const core = {
     "The identity provider has not confirmed your email address. Confirm it with the provider, then try again.",
   "auth.external.verifyFirst":
     "That email already belongs to an Account that has not verified it. Sign in the way you did before, verify the email, then link this provider from Account & security.",
-  "auth.headline": "Neha is all you need",
+  "auth.headline": "Neha is here",
   "auth.identifier.any": "Email or username",
   "auth.identifier.email": "Email",
   "auth.identifier.username": "Username",
@@ -381,7 +381,7 @@ const core = {
   "desktop.starting": "Starting…",
   "desktop.thisComputer.text": "Start a private Space here.",
   "desktop.unavailable": "Open Neha from the desktop app to choose a Space.",
-  "desktop.welcome.title": "Neha is all you need",
+  "desktop.welcome.title": "Neha is here",
   "desktop.update.check": "Check for updates",
   "desktop.update.checking": "Checking for updates…",
   "desktop.update.available": "Neha v{version} is available",

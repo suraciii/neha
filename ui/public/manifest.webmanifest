@@ -2,7 +2,7 @@
   "id": "/",
   "name": "Neha",
   "short_name": "Neha",
-  "description": "An AI that stays with you and helps you every day.",
+  "description": "An AI assistant that is with you every day.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
