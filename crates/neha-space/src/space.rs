@@ -313,7 +313,7 @@ impl OpeningSpace {
             cursor,
         ));
         self.tasks.track(
-            crate::bot::expiry::spawn_with_halt(
+            crate::commands::expiry_loop::spawn_with_halt(
                 Arc::clone(&self.server.plane),
                 self.server.run_deps(),
                 self.server.subscribe_stopping(),
@@ -322,12 +322,14 @@ impl OpeningSpace {
             .await?,
         );
         self.tasks.track(
-            crate::bot::automation::spawn_with_halt(Arc::clone(&self.server), Some(halt)).await?,
+            crate::commands::standing_loop::spawn_with_halt(Arc::clone(&self.server), Some(halt))
+                .await?,
         );
-        self.tasks.track(crate::bot::process_sessions::spawn(
-            Arc::clone(&self.server.plane),
-            self.server.subscribe_stopping(),
-        ));
+        self.tasks
+            .track(crate::commands::process_sessions_loop::spawn(
+                Arc::clone(&self.server.plane),
+                self.server.subscribe_stopping(),
+            ));
         if let Some(runtime) = self.server.worker_runtime.clone() {
             self.tasks
                 .track(self::workers::spawn(Arc::clone(&self.server), runtime));
@@ -785,7 +787,7 @@ impl Running {
             Arc::clone(&server),
             push_cursor,
         ));
-        let expiry_task = match crate::bot::expiry::spawn(
+        let expiry_task = match crate::commands::expiry_loop::spawn(
             Arc::clone(&server.plane),
             server.run_deps(),
             server.subscribe_stopping(),
@@ -799,7 +801,7 @@ impl Running {
             }
         };
         tasks.track(expiry_task);
-        let standing_task = match crate::bot::automation::spawn(Arc::clone(&server)).await {
+        let standing_task = match crate::commands::standing_loop::spawn(Arc::clone(&server)).await {
             Ok(task) => task,
             Err(error) => {
                 tasks.abort_all();
@@ -809,7 +811,7 @@ impl Running {
         tasks.track(standing_task);
         // A Run's end ends the managed process sessions it started, whichever
         // path ended it.
-        tasks.track(crate::bot::process_sessions::spawn(
+        tasks.track(crate::commands::process_sessions_loop::spawn(
             Arc::clone(&server.plane),
             server.subscribe_stopping(),
         ));

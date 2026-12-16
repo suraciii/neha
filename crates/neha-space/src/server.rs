@@ -167,6 +167,9 @@ pub struct SpaceServer {
     /// Built once from this server's handles: every field is shared, and a
     /// command only needs it while it runs.
     run_wake: std::sync::OnceLock<Arc<crate::bot::run::RunDeps>>,
+    /// The one Run dependency bundle this server shares, kept alive so an
+    /// event scope's weak handles outlive each temporary clone.
+    run_deps: std::sync::OnceLock<crate::bot::run::RunDeps>,
     storage: Storage,
     pub(crate) model: Arc<ModelClient>,
     /// The sessions a command or a sign-out just ended, so a socket holding one
@@ -1226,7 +1229,7 @@ pub mod test_support {
     pub async fn spawn_standing_for_test(
         server: Arc<SpaceServer>,
     ) -> Result<tokio::task::JoinHandle<()>, String> {
-        crate::bot::automation::spawn(server).await
+        crate::commands::standing_loop::spawn(server).await
     }
 
     /// Returns the runtime's Record.
@@ -1713,7 +1716,7 @@ pub mod test_support {
         prompt: String,
         time_zone: String,
     ) -> Result<neha::id::Id, ApiError> {
-        server
+        Ok(server
             .standing_ops()
             .create(
                 command,
@@ -1726,8 +1729,8 @@ pub mod test_support {
                 prompt,
                 time_zone,
             )
-            .await
-            .map(|view| view.work)
+            .await?
+            .work)
     }
 
     /// Fires one Standing Work item and returns the recorded outcome (or `None`
@@ -2242,7 +2245,7 @@ pub mod test_support {
     /// Installs a pause after a process frame's last awaited preparation and
     /// before its final check; returns (reached, release).
     pub fn pause_process_dispatch_for_test(run: neha::id::Id) -> (Arc<Notify>, Arc<Notify>) {
-        crate::bot::commands::runs::pause_process_dispatch_for_test(run)
+        crate::commands::runs::pause_process_dispatch_for_test(run)
     }
 
     /// Makes the next connection of one Computer fail the check its link's

@@ -35,8 +35,6 @@ use crate::computer_link::ComputerLinks;
 use crate::error::ApiError;
 use crate::local::LocalPluginRoot;
 use crate::secrets::Secrets;
-#[cfg(test)]
-use crate::server::FanoutRouter;
 use crate::state::State;
 use crate::state::waits::ResumeKind;
 use crate::store::ProjectedStore;
@@ -47,7 +45,7 @@ use neha::diagnostics::scrub_error;
 
 use super::execution::{FinishInput, finish_quiet_run, finish_run_with, offered_tools};
 #[cfg(test)]
-use super::redaction::Scrubbed;
+use crate::bot::run::redaction::Scrubbed;
 
 /// Continues a run ready to resume after a settled wait (Approval, Question,
 /// Credential request, or screen control) or crash recovery.
@@ -61,14 +59,14 @@ pub(crate) async fn resume_run(
     run: &crate::state::RunView,
     recovered_at_takeover: bool,
 ) -> Result<Finished, ApiError> {
-    let plane = &deps.plane;
+    let plane = crate::commands::bot_ports::command_plane(deps);
     let store: &ProjectedStore = plane.store.as_ref();
     let state: crate::state::StateRef<'_> = &plane.state;
     let blobs: &Blobs = &plane.blobs;
     let local_plugins: Option<&LocalPluginRoot> = plane.local_plugins.as_ref();
     let instructions_only: bool = plane.config.skills.instructions_only;
     let secrets: &Secrets = &plane.secrets;
-    let events: &tokio::sync::broadcast::Sender<Event> = &plane.events;
+    let _events: &tokio::sync::broadcast::Sender<Event> = &plane.events;
     let links: &ComputerLinks = &plane.links;
     let locks: &crate::commands::Locks = &plane.locks;
     let runs: &RunQueue = &plane.runs;
@@ -96,9 +94,8 @@ pub(crate) async fn resume_run(
             Some(record.as_ref()),
             state,
             secrets,
-            plane.delegated_models(),
-            Some(&plane.quota_reservations),
-            plane.worker_runtime.as_deref(),
+            deps.model.as_ref(),
+            deps.plane.quota.as_ref(),
             deps.plane.expiry.clock().now(),
             run,
         )
@@ -138,9 +135,8 @@ pub(crate) async fn resume_run(
                 Some(record.as_ref()),
                 state,
                 secrets,
-                plane.delegated_models(),
-                Some(&plane.quota_reservations),
-                plane.worker_runtime.as_deref(),
+                deps.model.as_ref(),
+                deps.plane.quota.as_ref(),
                 deps.plane.expiry.clock().now(),
                 run,
             )
@@ -238,9 +234,8 @@ pub(crate) async fn resume_run(
             Some(record.as_ref()),
             state,
             secrets,
-            plane.delegated_models(),
-            Some(&plane.quota_reservations),
-            plane.worker_runtime.as_deref(),
+            deps.model.as_ref(),
+            deps.plane.quota.as_ref(),
             deps.plane.expiry.clock().now(),
             run,
         )
@@ -313,8 +308,6 @@ pub(crate) async fn resume_run(
                 match finish_recovered_final(
                     store,
                     state,
-                    events,
-                    &plane.fanout,
                     run,
                     text,
                     succeeded,
@@ -492,7 +485,7 @@ pub(crate) async fn prepare_resume(
         .cloned()
         .ok_or_else(|| ApiError::internal("the Run is gone"))?;
     let input = recovery_input_from_snapshot(snapshot, &state, &run, mcp, &prerequisite_evidence);
-    plan_resume(&state, &run, input, pictures)
+    Ok(plan_resume(&state, &run, input, pictures)?)
 }
 
 /// Plans how one run this Space start found interrupted continues.
@@ -529,9 +522,11 @@ pub(crate) fn prepare_resume_for_test(
         Resume,
         neha::usage::Usage,
     ),
-    ApiError,
+    crate::bot::error::BotError,
 > {
-    let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+    let state = state
+        .read()
+        .map_err(|_| crate::bot::error::BotError::internal("state lock"))?;
     let snapshot = HistorySnapshot::from_state(HistoryRequest::for_run(run, &state), &state);
     let input = recovery_input_from_snapshot(snapshot, &state, run, mcp, &HashMap::new());
     plan_resume(&state, run, input, pictures)
@@ -556,17 +551,15 @@ pub(crate) fn prepare_recovery_for_test(
 pub(crate) async fn record_recovered_action(
     store: &ProjectedStore,
     state: crate::state::StateRef<'_>,
-    events: &tokio::sync::broadcast::Sender<Event>,
-    fanout: &FanoutRouter,
     pending: &PendingRun,
     action: &crate::state::ActionView,
     output: String,
     error: Option<String>,
     status: RecordedActionStatus,
     scrubbed: Scrubbed,
-) -> Result<(), ApiError> {
+) -> Result<(), crate::bot::error::BotError> {
     record_recovered_action_with(
-        store, state, events, fanout, pending, action, output, error, status, scrubbed,
+        store, state, pending, action, output, error, status, scrubbed,
     )
     .await
 }

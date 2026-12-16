@@ -15,7 +15,7 @@ use neha::record::{APP_CARD_KIND, McpScope, McpTransport};
 use neha::surface::{McpAppCall, McpAppResource};
 use serde_json::{Value, json};
 
-use crate::bot::run::{McpDiscoveryFailure, discover_server_tools, server_secret_set};
+use crate::commands::runs::{McpDiscoveryFailure, discover_server_tools, server_secret_set};
 use crate::error::ApiError;
 use crate::identity::Account;
 use crate::mcp::{
@@ -29,7 +29,7 @@ use super::mcp::{
 };
 use super::mcp_tools::{CachedTool, cached_tool};
 use super::{CommandContext, Outcome, ensure_result_size};
-use crate::bot::commands::runs::CommandMcp;
+use crate::commands::runs::CommandMcp;
 
 /// The fixed answer a relayed request gives when its server cannot be reached.
 ///

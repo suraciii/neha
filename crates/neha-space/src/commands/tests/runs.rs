@@ -1,6 +1,6 @@
 use super::super::*;
 use super::test_support::*;
-use crate::state::RunStatus;
+use crate::state::{ModelView, RunStatus};
 use crate::store::Projection as _;
 
 fn empty_history_snapshot() -> crate::store::read::HistorySnapshot {
@@ -2088,7 +2088,7 @@ async fn local_app_actions_require_the_computer_owner_at_approval_and_dispatch()
     );
     let mut user = account(false);
     user.id = owner;
-    crate::bot::commands::approvals::approval_decide(
+    crate::commands::approvals::approval_decide(
         &space.context(),
         &user,
         Id::new(),
@@ -3825,7 +3825,7 @@ async fn a_finished_actions_picture_is_stored_and_named_by_its_digest() {
         }
     }
     let log = super::super::RunLog {
-        plane: &space.plane,
+        plane: space.deps().plane.as_ref(),
         deps: space.deps(),
         bot,
         acting: owner,
@@ -3867,7 +3867,7 @@ async fn a_finished_actions_picture_is_stored_and_named_by_its_digest() {
         recorded_takeover_wait: false,
         meter: None,
         compactor: super::super::Compactor {
-            client: &model,
+            model_port: &model,
             base_url: "http://127.0.0.1:1/v1".to_owned(),
             api_key: String::new(),
             model: "test-model".to_owned(),
@@ -4491,7 +4491,6 @@ async fn a_failed_subagent_does_not_write_to_the_chat() {
         space.plane.store.as_ref(),
         &space.plane.state,
         &space.plane.events,
-        &space.plane.fanout,
         &child_view,
         "the Machine is offline",
         &space.plane.runs,
@@ -4668,7 +4667,7 @@ async fn a_subagent_send_queues_a_turn_and_rebuilds_the_private_history() {
     };
     let recovered = {
         let state = space.plane.state.read().unwrap();
-        crate::bot::commands::runs::recovery::recovery_input(&state, &view, &NoMcp)
+        crate::commands::runs::recovery::recovery_input(&state, &view, &NoMcp)
     };
     let recovered: Vec<_> = recovered
         .history
@@ -4780,7 +4779,7 @@ async fn stopping_a_subagent_ends_every_active_and_queued_turn() {
             .cloned()
             .collect::<Vec<_>>();
         (
-            crate::bot::commands::subagents::stop_drafts(&state, subagent, bot, chat, owner, &runs)
+            crate::bot::run::drafts::stop_drafts(&state, subagent, bot, chat, owner, &runs)
                 .unwrap(),
             second,
         )
@@ -4978,13 +4977,13 @@ async fn subagent_list_show_and_tool_prefer_waiting_over_queued_continuation() {
         role: neha::role::Role::Owner,
     };
     let context = space.context();
-    let listed = crate::bot::commands::subagents::list(&context, &account, chat)
+    let listed = crate::commands::subagents::list(&context, &account, chat)
         .await
         .unwrap();
     assert_eq!(listed.result["subagents"][0]["status"], json!("waiting"));
     assert_eq!(listed.result["subagents"][0]["runs"], json!(2));
     assert_eq!(listed.result["subagents"][0]["can_stop"], json!(true));
-    let shown = crate::bot::commands::subagents::show(&context, &account, subagent)
+    let shown = crate::commands::subagents::show(&context, &account, subagent)
         .await
         .unwrap();
     assert_eq!(shown.result["run"], json!(first));
@@ -5110,7 +5109,7 @@ async fn group_approval_cards_include_thread_for_acting_user_subagent_card() {
     .unwrap();
 
     let state = space.plane.state.read().unwrap();
-    let cards = crate::bot::commands::approvals::approval_cards_in(&state, group, owner).unwrap();
+    let cards = crate::commands::approvals::approval_cards_in(&state, group, owner).unwrap();
     assert_eq!(cards.len(), 1);
     assert_eq!(cards[0]["run"], json!(child));
     assert_eq!(cards[0]["thread"], json!(root));

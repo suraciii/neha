@@ -4,29 +4,27 @@
 //! this module only watches those instants, writes idempotent firings, and wakes
 //! the existing per-Bot run queue. Startup scans the same projection, so a
 //! restart catches up latest-only and expires work that never left its queue.
+//! The Space entry that runs the startup scan and deadline watcher lives in
+//! [`crate::commands::standing_loop`].
 
 use std::sync::Arc;
 #[cfg(any(test, feature = "test-support"))]
 use std::sync::Mutex;
-use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 use neha::id::Id;
 use neha::record::{
-    Author, Event, EventDraft, EventKind, RunFinished, RunOrigin, RunQueued, StandingOutcome,
+    Author, Event, EventDraft, EventKind, RunOrigin, RunQueued, StandingOutcome,
     StandingSkipReason, StandingTrigger, StandingWorkAdded, StandingWorkFingerprint,
     StandingWorkFired, StandingWorkRemoved, StandingWorkUpdate,
 };
 use neha::time::Timestamp;
 use serde_json::{Value, json};
-use tokio::sync::broadcast::error::RecvError;
-use tokio::task::JoinHandle;
 
+use crate::bot::error::BotError;
 use crate::bot::expiry::Expiry;
-use crate::commands::apply;
+use crate::bot::ports::{BotHost, BotLinksPort, BotQuotaPort};
 use crate::config::LimitsConfig;
-use crate::error::ApiError;
-use crate::server::{FanoutRouter, SpaceServer};
 use crate::state::{RunStatus, StandingWorkView};
 #[cfg(any(test, feature = "test-support"))]
 use crate::store::Store;
@@ -120,24 +118,31 @@ pub(crate) struct StandingControl {
     pub limits: LimitsConfig,
     /// Serializes create, update, remove, Run now, and scheduler decisions.
     pub lock: tokio::sync::Mutex<()>,
-    /// The live WebSocket queues this control publishes to.
-    fanout: Arc<FanoutRouter>,
+    /// The host that publishes committed Standing Work events.
+    host: std::sync::OnceLock<Arc<dyn BotHost>>,
 }
 
 impl StandingControl {
     /// Builds the control from a Space's limits.
-    #[cfg(test)]
+    ///
+    /// A control built without a host publishes no events; tests use that
+    /// when they read the record directly instead of observing the fanout.
     pub(crate) fn new(limits: LimitsConfig) -> Self {
-        Self::with_fanout(limits, Arc::new(FanoutRouter::default()))
-    }
-
-    /// Builds the control with the Space's shared fanout router.
-    pub(crate) fn with_fanout(limits: LimitsConfig, fanout: Arc<FanoutRouter>) -> Self {
         Self {
             limits,
             lock: tokio::sync::Mutex::new(()),
-            fanout,
+            host: std::sync::OnceLock::new(),
         }
+    }
+
+    /// Installs the host once the composition root has built its handle.
+    pub(crate) fn install_host(&self, host: Arc<dyn BotHost>) {
+        let _ = self.host.set(host);
+    }
+
+    /// Returns the installed host, when one exists.
+    fn host(&self) -> Option<&Arc<dyn BotHost>> {
+        self.host.get()
     }
 }
 
@@ -177,19 +182,6 @@ async fn check_handoff_pause(check: Id) {
     }
 }
 
-/// The billing and quota seams used when gating Standing Work runs.
-pub(crate) struct StandingQuota<'a> {
-    /// The projected store used for local usage and quota policy lookups.
-    pub store: &'a crate::store::ProjectedStore,
-    /// Deployment Models and credit accounting when hosted under a Control Plane.
-    pub delegated_models: Option<(Id, &'a Arc<dyn crate::seam::DelegatedModels>)>,
-    /// Per-Space in-memory in-flight Model call reservations.
-    pub reservations: &'a Arc<crate::billing::QuotaReservations>,
-    /// Hosted Compute admission for the Bot's Computer, when this Space bills
-    /// worker-backed Desktops.
-    pub compute_meter: Option<&'a Arc<crate::compute_meter::ComputeMeter>>,
-}
-
 /// The record seams Standing Work operations share.
 pub(crate) struct StandingOps<'a> {
     /// The append-only record.
@@ -201,15 +193,15 @@ pub(crate) struct StandingOps<'a> {
     /// The run queue whose Bot gates serialize a stale end with a start.
     pub runs: &'a crate::bot::run::RunQueue,
     /// The live Computer channels, used to distinguish offline from a busy Bot.
-    pub links: &'a crate::computer_link::ComputerLinks,
+    pub links: &'a dyn BotLinksPort,
     /// The injected clock.
     pub expiry: &'a Expiry,
     /// Limits and decision lock.
     pub control: &'a StandingControl,
-    /// The Space whose delegated Account status gates Firing.
-    pub server: Option<&'a SpaceServer>,
-    /// Billing and quota seam used during admission on both scheduled ticks and manual runs.
-    pub quota: Option<StandingQuota<'a>>,
+    /// The Space host whose delegated Account status gates Firing.
+    pub server: Option<&'a dyn BotHost>,
+    /// Billing and quota port used during admission on both scheduled ticks and manual runs.
+    pub quota: Option<&'a dyn BotQuotaPort>,
 }
 
 impl<'a> StandingOps<'a> {
@@ -226,7 +218,7 @@ impl<'a> StandingOps<'a> {
         trigger: StandingTrigger,
         prompt: String,
         time_zone: String,
-    ) -> Result<StandingWorkView, ApiError> {
+    ) -> Result<StandingWorkView, BotError> {
         let _decision = self.control.lock.lock().await;
         let data = StandingWorkAdded {
             work: Id::new(),
@@ -243,13 +235,13 @@ impl<'a> StandingOps<'a> {
         let count = self
             .state
             .read()
-            .map_err(|_| ApiError::internal("state lock"))?
+            .map_err(|_| BotError::internal("state lock"))?
             .standing_work
             .values()
             .filter(|work| work.bot == bot && !work.done)
             .count();
         if count >= self.control.limits.standing_work_per_bot as usize {
-            return Err(ApiError::invalid_argument(format!(
+            return Err(BotError::invalid_argument(format!(
                 "a Bot holds at most {} Standing Work items",
                 self.control.limits.standing_work_per_bot
             )));
@@ -257,7 +249,7 @@ impl<'a> StandingOps<'a> {
         let draft = EventDraft::new(
             EventKind::StandingWorkAdded,
             Author::Bot(bot),
-            serde_json::to_value(&data).map_err(crate::commands::json_error)?,
+            serde_json::to_value(&data).map_err(BotError::json)?,
         )
         .acting(creator);
         draft.validate().map_err(invalid_event)?;
@@ -312,8 +304,7 @@ impl<'a> StandingOps<'a> {
         if !hosted {
             return None;
         }
-        let meter = self.quota.as_ref()?.compute_meter?;
-        if meter.policy().await.rate_micro_usd_per_hour == 0 {
+        if !self.quota.as_ref()?.hosted_compute_billed().await {
             return None;
         }
         Some(
@@ -329,18 +320,18 @@ impl<'a> StandingOps<'a> {
         command: Id,
         fingerprint: String,
         data: StandingWorkUpdate,
-    ) -> Result<StandingWorkView, ApiError> {
+    ) -> Result<StandingWorkView, BotError> {
         let _decision = self.control.lock.lock().await;
         let work = self.manageable(account, data.work)?;
         if work.done {
-            return Err(ApiError::invalid_argument(
+            return Err(BotError::invalid_argument(
                 "a completed one-time Standing Work cannot be paused or changed",
             ));
         }
         let draft = EventDraft::new(
             EventKind::StandingWorkUpdated,
             Author::Bot(work.bot),
-            serde_json::to_value(&data).map_err(crate::commands::json_error)?,
+            serde_json::to_value(&data).map_err(BotError::json)?,
         )
         .acting(account);
         draft.validate().map_err(invalid_event)?;
@@ -364,7 +355,7 @@ impl<'a> StandingOps<'a> {
         command: Id,
         fingerprint: String,
         work: Id,
-    ) -> Result<(), ApiError> {
+    ) -> Result<(), BotError> {
         let _decision = self.control.lock.lock().await;
         let view = self.manageable(account, work)?;
         let _gate = self.runs.gate(view.bot).await;
@@ -407,8 +398,7 @@ impl<'a> StandingOps<'a> {
             EventDraft::new(
                 EventKind::StandingWorkRemoved,
                 Author::Bot(view.bot),
-                serde_json::to_value(&StandingWorkRemoved { work })
-                    .map_err(crate::commands::json_error)?,
+                serde_json::to_value(&StandingWorkRemoved { work }).map_err(BotError::json)?,
             )
             .acting(account),
         );
@@ -429,7 +419,7 @@ impl<'a> StandingOps<'a> {
         command: Id,
         fingerprint: String,
         work: Id,
-    ) -> Result<Value, ApiError> {
+    ) -> Result<Value, BotError> {
         let _decision = self.control.lock.lock().await;
         self.manageable(account, work)?;
         let now = self.expiry.clock().now();
@@ -447,30 +437,30 @@ impl<'a> StandingOps<'a> {
     }
 
     /// Returns a view after an append.
-    pub fn view(&self, work: Id) -> Result<StandingWorkView, ApiError> {
+    pub fn view(&self, work: Id) -> Result<StandingWorkView, BotError> {
         self.state
             .read()
-            .map_err(|_| ApiError::internal("state lock"))?
+            .map_err(|_| BotError::internal("state lock"))?
             .standing_work
             .get(&work)
             .cloned()
-            .ok_or_else(|| ApiError::not_found("no such Standing Work"))
+            .ok_or_else(|| BotError::not_found("no such Standing Work"))
     }
 
     /// Checks the creator-or-Bot-owner permission shared by mutations.
-    pub fn manageable(&self, account: Id, work: Id) -> Result<StandingWorkView, ApiError> {
+    pub fn manageable(&self, account: Id, work: Id) -> Result<StandingWorkView, BotError> {
         let state = self
             .state
             .read()
-            .map_err(|_| ApiError::internal("state lock"))?;
+            .map_err(|_| BotError::internal("state lock"))?;
         let view = state
             .standing_work
             .get(&work)
             .cloned()
-            .ok_or_else(|| ApiError::not_found("no such Standing Work"))?;
+            .ok_or_else(|| BotError::not_found("no such Standing Work"))?;
         let owner = state.bots.get(&view.bot).map(|bot| bot.owner);
         if view.creator != account && owner != Some(account) {
-            return Err(ApiError::forbidden(
+            return Err(BotError::forbidden(
                 "only the Standing Work creator or the Bot owner may change it",
             ));
         }
@@ -483,7 +473,7 @@ impl<'a> StandingOps<'a> {
         command: Id,
         fingerprint: String,
         drafts: Vec<EventDraft>,
-    ) -> Result<(), ApiError> {
+    ) -> Result<(), BotError> {
         self.append_with_result(command, fingerprint, drafts, None)
             .await
     }
@@ -495,7 +485,7 @@ impl<'a> StandingOps<'a> {
         fingerprint: String,
         drafts: Vec<EventDraft>,
         result: Option<Value>,
-    ) -> Result<(), ApiError> {
+    ) -> Result<(), BotError> {
         self.append_with_result_at(
             command,
             fingerprint,
@@ -514,7 +504,7 @@ impl<'a> StandingOps<'a> {
         drafts: Vec<EventDraft>,
         result: Option<Value>,
         at: Timestamp,
-    ) -> Result<(), ApiError> {
+    ) -> Result<(), BotError> {
         let mut request = AppendRequest::new(command, fingerprint, drafts).with_at(at);
         if let Some(result) = result {
             request = request.with_result(result);
@@ -523,17 +513,19 @@ impl<'a> StandingOps<'a> {
             .store
             .append_for_standing(request)
             .await
-            .map_err(crate::commands::store_error)?;
+            .map_err(BotError::from_store_error)?;
         if !applied {
             if !appended.existing {
-                apply(self.state, &appended.events)?;
+                BotError::apply(self.state, &appended.events)?;
             }
-            crate::server::fanout::publish(
-                self.events,
-                self.state,
-                &self.control.fanout,
-                &appended.events,
-            );
+            match self.control.host() {
+                Some(host) => host.publish(&appended.events),
+                None => {
+                    for event in &appended.events {
+                        let _ = self.events.send(event.clone());
+                    }
+                }
+            }
         }
         Ok(())
     }
@@ -547,21 +539,21 @@ impl<'a> StandingOps<'a> {
         command: Id,
         fingerprint: Option<String>,
         result_user: Option<Id>,
-    ) -> Result<FireResult, ApiError> {
+    ) -> Result<FireResult, BotError> {
         let fingerprint = fingerprint.unwrap_or_else(|| format!("standing-fire:{command}"));
         let work = {
             let state = self
                 .state
                 .read()
-                .map_err(|_| ApiError::internal("state lock"))?;
+                .map_err(|_| BotError::internal("state lock"))?;
             state
                 .standing_work
                 .get(&work_id)
                 .cloned()
-                .ok_or_else(|| ApiError::not_found("no such Standing Work"))?
+                .ok_or_else(|| BotError::not_found("no such Standing Work"))?
         };
         if work.done {
-            return Err(ApiError::invalid_argument(
+            return Err(BotError::invalid_argument(
                 "the Standing Work already finished",
             ));
         }
@@ -581,7 +573,7 @@ impl<'a> StandingOps<'a> {
             let owner = self
                 .state
                 .read()
-                .map_err(|_| ApiError::internal("state lock"))?
+                .map_err(|_| BotError::internal("state lock"))?
                 .bots
                 .get(&work.bot)
                 .map(|bot| bot.owner);
@@ -621,11 +613,18 @@ impl<'a> StandingOps<'a> {
             let state = self
                 .state
                 .read()
-                .map_err(|_| ApiError::internal("state lock"))?;
+                .map_err(|_| BotError::internal("state lock"))?;
             if let Some(server) = self.server {
-                server.runtime.lock().is_ok_and(|runtime| {
-                    state.bots.get(&work.bot).is_some_and(|bot| {
-                        crate::bot::run::computer_ready(&state, self.links, &runtime, bot.computer)
+                server.runtime().is_some_and(|runtime| {
+                    runtime.lock().is_ok_and(|runtime| {
+                        state.bots.get(&work.bot).is_some_and(|bot| {
+                            crate::bot::run::computer_ready(
+                                &state,
+                                self.links,
+                                &runtime,
+                                bot.computer,
+                            )
+                        })
                     })
                 })
             } else {
@@ -709,11 +708,11 @@ impl<'a> StandingOps<'a> {
     }
 
     /// Cancels an older queued occurrence before admitting a newer one.
-    async fn cancel_superseded(&self, run: &crate::state::RunView) -> Result<(), ApiError> {
+    async fn cancel_superseded(&self, run: &crate::state::RunView) -> Result<(), BotError> {
         if !self
             .state
             .read()
-            .map_err(|_| ApiError::internal("state lock"))?
+            .map_err(|_| BotError::internal("state lock"))?
             .runs
             .get(&run.id)
             .is_some_and(|current| current.status == RunStatus::Queued && current.started.is_none())
@@ -751,7 +750,7 @@ impl<'a> StandingOps<'a> {
         command: Id,
         fingerprint: String,
         result_user: Option<Id>,
-    ) -> Result<FireResult, ApiError> {
+    ) -> Result<FireResult, BotError> {
         let work = self.view(work_id)?;
         let outcome = StandingOutcome::Skipped { reason, detail };
         let result =
@@ -773,7 +772,7 @@ impl<'a> StandingOps<'a> {
         check_active: bool,
         excluded: Option<Id>,
         check_quota: bool,
-    ) -> Result<Admission, ApiError> {
+    ) -> Result<Admission, BotError> {
         // A Group records its firings for every member to read: an owner's
         // exact monthly amounts must not reach one through them.
         let in_group = self
@@ -785,11 +784,11 @@ impl<'a> StandingOps<'a> {
             .iter()
             .any(|run| run.standing_work == Some(work.work));
         let active_count = active_all.len();
-        let bot_model = {
+        {
             let state = self
                 .state
                 .read()
-                .map_err(|_| ApiError::internal("state lock"))?;
+                .map_err(|_| BotError::internal("state lock"))?;
             if state.standing_work_paused
                 || state
                     .standing_work
@@ -816,119 +815,17 @@ impl<'a> StandingOps<'a> {
             {
                 return Ok(Admission::Skip(StandingSkipReason::Throttled, None));
             }
-            let bot_model_id = state.bots.get(&work.bot).and_then(|bot| bot.model);
-            let local_model = bot_model_id.and_then(|model_id| {
-                let model = state.models.get(&model_id)?;
-                let provider = state.providers.get(&model.provider)?;
-                Some((provider.scope, model.name.clone(), model.pricing.is_some()))
-            });
-            (bot_model_id, local_model)
-        };
-        if check_quota && let Some(quota) = &self.quota {
-            let (bot_model_id, local_model) = bot_model;
-            let target: Option<(neha::usage::ProviderScope, String, bool)> =
-                if let Some(local) = local_model {
-                    Some(local)
-                } else if let Some(selected_id) = bot_model_id {
-                    let deployment =
-                        crate::commands::load_deployment_catalog(quota.delegated_models).await;
-                    deployment.as_ref().and_then(|catalog| {
-                        catalog
-                            .models
-                            .iter()
-                            .find(|model| model.id == selected_id)
-                            .map(|model| {
-                                (
-                                    neha::usage::ProviderScope::Deployment,
-                                    model.name.clone(),
-                                    model.pricing.is_some(),
-                                )
-                            })
-                    })
-                } else {
-                    let deployment =
-                        crate::commands::load_deployment_catalog(quota.delegated_models).await;
-                    let policy = quota.store.quota_policy().await.unwrap_or_default();
-                    let (effective_default, local_default, has_space_default) = {
-                        let state = self
-                            .state
-                            .read()
-                            .map_err(|_| ApiError::internal("state lock"))?;
-                        let effective = crate::commands::effective_space_default_model_id(
-                            &state,
-                            &policy,
-                            deployment.as_ref(),
-                        );
-                        let local = effective.and_then(|id| {
-                            let model = state.models.get(&id)?;
-                            let provider = state.providers.get(&model.provider)?;
-                            Some((provider.scope, model.name.clone(), model.pricing.is_some()))
-                        });
-                        (effective, local, state.default_model().is_some())
-                    };
-                    if let Some(local) = local_default {
-                        Some(local)
-                    } else if let Some(default_id) = effective_default
-                        && let Some(model) = deployment
-                            .as_ref()
-                            .and_then(|catalog| catalog.models.iter().find(|m| m.id == default_id))
-                    {
-                        Some((
-                            neha::usage::ProviderScope::Deployment,
-                            model.name.clone(),
-                            model.pricing.is_some(),
-                        ))
-                    } else if effective_default.is_none()
-                        && !has_space_default
-                        && let Some(catalog) = deployment.as_ref()
-                        && catalog.default_model_id.is_some()
-                        && catalog.ever_funded
-                    {
-                        let model = catalog
-                            .default_model_id
-                            .and_then(|id| catalog.models.iter().find(|m| m.id == id));
-                        Some((
-                            neha::usage::ProviderScope::Deployment,
-                            model.map_or_else(String::new, |m| m.name.clone()),
-                            model.is_none_or(|m| m.pricing.is_some()),
-                        ))
-                    } else {
-                        None
-                    }
-                };
-            if let Some((scope, model_name, model_priced)) = target {
-                let (space_id, delegated) = match quota.delegated_models {
-                    Some((space_id, delegated)) => (Some(space_id), Some(delegated)),
-                    None => (None, None),
-                };
-                let record = quota.store.record();
-                let meter_worker = quota.compute_meter.and_then(|meter| meter.worker_runtime());
-                let worker_runtime = self
-                    .server
-                    .and_then(|server| server.plane.worker_runtime.as_deref())
-                    .or(meter_worker.as_deref())
-                    .map(|worker| worker as &dyn crate::billing::BillingNotifier);
-                if let Err(refusal) =
-                    crate::billing::check_quota_allowed(crate::billing::QuotaCheckContext {
-                        store: record.as_ref(),
-                        delegated_models: delegated,
-                        space_id,
-                        reservations: Some(quota.reservations),
-                        worker_runtime,
-                        scope,
-                        model_name: &model_name,
-                        model_priced,
-                        acting_user: work.creator,
-                        now: self.expiry.clock().now(),
-                    })
-                    .await
-                {
-                    return Ok(Admission::Skip(
-                        StandingSkipReason::QuotaExceeded,
-                        Some(crate::bot::run::quota_refusal_text(refusal, in_group)),
-                    ));
-                }
-            }
+        }
+        if check_quota
+            && let Some(quota) = self.quota
+            && let Some(detail) = quota
+                .standing_quota_refusal(self.state, work, in_group, self.expiry.clock().now())
+                .await
+        {
+            return Ok(Admission::Skip(
+                StandingSkipReason::QuotaExceeded,
+                Some(detail),
+            ));
         }
         Ok(Admission::Ready)
     }
@@ -944,7 +841,7 @@ impl<'a> StandingOps<'a> {
         fingerprint: String,
         result_user: Option<Id>,
         admission: Admission,
-    ) -> Result<FireResult, ApiError> {
+    ) -> Result<FireResult, BotError> {
         let (reason, detail, pause) = match admission {
             Admission::Ready => {
                 let outcome = self
@@ -952,7 +849,7 @@ impl<'a> StandingOps<'a> {
                     .await?
                     .firing
                     .map(|firing| firing.outcome)
-                    .ok_or_else(|| ApiError::internal("the Standing Work firing vanished"))?;
+                    .ok_or_else(|| BotError::internal("the Standing Work firing vanished"))?;
                 return Ok(FireResult::Fired(outcome));
             }
             Admission::Skip(reason, detail) => (reason, detail, false),
@@ -1009,7 +906,7 @@ impl<'a> StandingOps<'a> {
         scheduled_at: Timestamp,
         manual: bool,
         outcome: StandingOutcome,
-    ) -> Result<EventDraft, ApiError> {
+    ) -> Result<EventDraft, BotError> {
         Ok(EventDraft::new(
             EventKind::StandingWorkFired,
             Author::Bot(work.bot),
@@ -1019,7 +916,7 @@ impl<'a> StandingOps<'a> {
                 manual,
                 outcome,
             })
-            .map_err(crate::commands::json_error)?,
+            .map_err(BotError::json)?,
         )
         .acting(work.creator))
     }
@@ -1034,7 +931,7 @@ impl<'a> StandingOps<'a> {
         manual: bool,
         quiet: bool,
         command: Id,
-    ) -> Result<EventDraft, ApiError> {
+    ) -> Result<EventDraft, BotError> {
         let instruction = standing_instruction(
             work,
             scheduled_at,
@@ -1085,7 +982,7 @@ impl<'a> StandingOps<'a> {
         Ok(EventDraft::new(
             EventKind::RunQueued,
             Author::Bot(work.bot),
-            serde_json::to_value(data).map_err(crate::commands::json_error)?,
+            serde_json::to_value(data).map_err(BotError::json)?,
         )
         .acting(work.creator))
     }
@@ -1095,16 +992,16 @@ impl<'a> StandingOps<'a> {
     async fn active_runs_for(
         &self,
         work: Option<Id>,
-    ) -> Result<Vec<crate::state::RunView>, ApiError> {
+    ) -> Result<Vec<crate::state::RunView>, BotError> {
         if let Some(reader) = self.store.standing_reader() {
             let ids = reader
                 .standing_active_runs(work)
                 .await
-                .map_err(crate::commands::store_error)?;
+                .map_err(BotError::from_store_error)?;
             let state = self
                 .state
                 .read()
-                .map_err(|_| ApiError::internal("state lock"))?;
+                .map_err(|_| BotError::internal("state lock"))?;
             return Ok(ids
                 .into_iter()
                 .filter_map(|id| state.runs.get(&id))
@@ -1119,7 +1016,7 @@ impl<'a> StandingOps<'a> {
         let state = self
             .state
             .read()
-            .map_err(|_| ApiError::internal("state lock"))?;
+            .map_err(|_| BotError::internal("state lock"))?;
         Ok(match work {
             Some(work) => state
                 .standing_active_runs(work)
@@ -1146,17 +1043,17 @@ impl<'a> StandingOps<'a> {
         &self,
         work: Id,
         scheduled_at: Timestamp,
-    ) -> Result<crate::store::read::StandingOccurrence, ApiError> {
+    ) -> Result<crate::store::read::StandingOccurrence, BotError> {
         if let Some(reader) = self.store.standing_reader() {
             return reader
                 .standing_occurrence(work, scheduled_at)
                 .await
-                .map_err(crate::commands::store_error);
+                .map_err(BotError::from_store_error);
         }
         let state = self
             .state
             .read()
-            .map_err(|_| ApiError::internal("state lock"))?;
+            .map_err(|_| BotError::internal("state lock"))?;
         let firing = state.standing_firings.get(&work).and_then(|history| {
             history
                 .iter()
@@ -1181,12 +1078,12 @@ impl<'a> StandingOps<'a> {
     /// The previous quiet run, not the mutable fingerprint field, is the
     /// comparison baseline. A crash between the fingerprint append and the
     /// firing append therefore cannot turn a real change into a silent check.
-    pub async fn complete_check(&self, check: Id) -> Result<(), ApiError> {
+    pub async fn complete_check(&self, check: Id) -> Result<(), BotError> {
         let hot_run = {
             let state = self
                 .state
                 .read()
-                .map_err(|_| ApiError::internal("state lock"))?;
+                .map_err(|_| BotError::internal("state lock"))?;
             state.runs.get(&check).cloned()
         };
         let run = match hot_run {
@@ -1195,23 +1092,23 @@ impl<'a> StandingOps<'a> {
                 Some(reader) => reader
                     .run_snapshot(check)
                     .await
-                    .map_err(crate::commands::store_error)?
+                    .map_err(BotError::from_store_error)?
                     .map(|snapshot| snapshot.run),
                 None => None,
             }
-            .ok_or_else(|| ApiError::internal("the Standing Work check is gone"))?,
+            .ok_or_else(|| BotError::internal("the Standing Work check is gone"))?,
         };
         let (work_id, bot, scheduled_at, manual, current, run, baseline_request) = {
             let state = self
                 .state
                 .read()
-                .map_err(|_| ApiError::internal("state lock"))?;
+                .map_err(|_| BotError::internal("state lock"))?;
             let work_id = run
                 .standing_work
-                .ok_or_else(|| ApiError::internal("the check has no Standing Work"))?;
+                .ok_or_else(|| BotError::internal("the check has no Standing Work"))?;
             let scheduled_at = run
                 .standing_scheduled_at
-                .ok_or_else(|| ApiError::internal("the check has no scheduled time"))?;
+                .ok_or_else(|| BotError::internal("the check has no scheduled time"))?;
             if !state.standing_work.contains_key(&work_id) {
                 return Ok(());
             }
@@ -1221,7 +1118,7 @@ impl<'a> StandingOps<'a> {
                 .and_then(|action| action.shell.as_deref())
                 .cloned();
             let baseline_request = StandingBaselineRequest::for_run(work_id, &run)
-                .ok_or_else(|| ApiError::internal("the check has no scheduled time"))?;
+                .ok_or_else(|| BotError::internal("the check has no scheduled time"))?;
             (
                 work_id,
                 run.bot,
@@ -1246,7 +1143,7 @@ impl<'a> StandingOps<'a> {
             self.store
                 .standing_baseline(baseline_request)
                 .await
-                .map_err(crate::commands::store_error)?
+                .map_err(BotError::from_store_error)?
         } else {
             None
         };
@@ -1254,7 +1151,7 @@ impl<'a> StandingOps<'a> {
             let state = self
                 .state
                 .read()
-                .map_err(|_| ApiError::internal("state lock"))?;
+                .map_err(|_| BotError::internal("state lock"))?;
             state
                 .runs
                 .values()
@@ -1289,7 +1186,7 @@ impl<'a> StandingOps<'a> {
             let owner = self
                 .state
                 .read()
-                .map_err(|_| ApiError::internal("state lock"))?
+                .map_err(|_| BotError::internal("state lock"))?
                 .bots
                 .get(&work.bot)
                 .map(|bot| bot.owner);
@@ -1428,7 +1325,7 @@ impl<'a> StandingOps<'a> {
         manual: bool,
         instruction: String,
         command: Id,
-    ) -> Result<EventDraft, ApiError> {
+    ) -> Result<EventDraft, BotError> {
         let data = RunQueued {
             run,
             chat: work.conversation,
@@ -1455,13 +1352,13 @@ impl<'a> StandingOps<'a> {
         Ok(EventDraft::new(
             EventKind::RunQueued,
             Author::Bot(work.bot),
-            serde_json::to_value(data).map_err(crate::commands::json_error)?,
+            serde_json::to_value(data).map_err(BotError::json)?,
         )
         .acting(work.creator))
     }
 
     /// Ends queued Standing Work that never started within 24 hours.
-    pub async fn scan_stale(&self) -> Result<(), ApiError> {
+    pub async fn scan_stale(&self) -> Result<(), BotError> {
         type StaleRun = (Id, Id, Id, Option<Timestamp>, bool, Option<bool>);
         let now = self.expiry.clock().now();
         let active_runs = self.active_runs_for(None).await?;
@@ -1469,7 +1366,7 @@ impl<'a> StandingOps<'a> {
             let state = self
                 .state
                 .read()
-                .map_err(|_| ApiError::internal("state lock"))?;
+                .map_err(|_| BotError::internal("state lock"))?;
             active_runs
                 .into_iter()
                 .filter(|run| {
@@ -1499,7 +1396,7 @@ impl<'a> StandingOps<'a> {
             if !self
                 .state
                 .read()
-                .map_err(|_| ApiError::internal("state lock"))?
+                .map_err(|_| BotError::internal("state lock"))?
                 .runs
                 .get(&run)
                 .is_some_and(|run| run.status == RunStatus::Queued && run.started.is_none())
@@ -1558,12 +1455,12 @@ impl<'a> StandingOps<'a> {
     }
 
     /// Writes the five-failure auto-pause and its Conversation explanation.
-    pub async fn maybe_auto_pause(&self, work_id: Id) -> Result<(), ApiError> {
+    pub async fn maybe_auto_pause(&self, work_id: Id) -> Result<(), BotError> {
         let work = {
             let state = self
                 .state
                 .read()
-                .map_err(|_| ApiError::internal("state lock"))?;
+                .map_err(|_| BotError::internal("state lock"))?;
             let Some(work) = state.standing_work.get(&work_id).cloned() else {
                 return Ok(());
             };
@@ -1581,7 +1478,7 @@ impl<'a> StandingOps<'a> {
                     work: work_id,
                     failures: work.failures,
                 })
-                .map_err(crate::commands::json_error)?,
+                .map_err(BotError::json)?,
             )
             .acting(work.creator),
             EventDraft::new(
@@ -1634,8 +1531,8 @@ enum Admission {
     PauseAndSkip,
 }
 
-fn invalid_event(error: neha::record::EventDataError) -> ApiError {
-    ApiError::invalid_argument(error.to_string())
+fn invalid_event(error: neha::record::EventDataError) -> BotError {
+    BotError::invalid_argument(error.to_string())
 }
 
 fn shell_fingerprint(shell: &neha::record::ShellOutput) -> String {
@@ -1651,7 +1548,7 @@ fn shell_fingerprint(shell: &neha::record::ShellOutput) -> String {
     )
 }
 
-fn fire_command(work: Id, at: Timestamp) -> Id {
+pub(crate) fn fire_command(work: Id, at: Timestamp) -> Id {
     standing_command_id(b"standing-fire", work, at)
 }
 
@@ -1725,502 +1622,11 @@ fn standing_instruction(
 pub(crate) use crate::state::schedule::latest_due;
 pub(crate) use crate::state::schedule::{STALE_MICROS, latest_due_with, next_due};
 
-/// A gate the hosting open provides: true once the deployment stopped opening.
-pub(crate) type StartupHalt = Arc<dyn Fn() -> bool + Send + Sync>;
-
-/// Test-only synthetic wake Bot that reaches the startup wake gate.
-#[cfg(feature = "test-support")]
-static FORCED_STARTUP_WAKES: std::sync::Mutex<Option<std::collections::HashMap<Id, Vec<Id>>>> =
-    std::sync::Mutex::new(None);
-
-/// Test-only record of the Bots the startup scan woke.
-#[cfg(feature = "test-support")]
-static STARTUP_WAKES: std::sync::Mutex<Vec<(Id, Id)>> = std::sync::Mutex::new(Vec::new());
-
-/// One installed startup wake pause.
-#[cfg(feature = "test-support")]
-type StartupWakePause = (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
-
-/// Test-only pauses at the startup wake gate.
-#[cfg(feature = "test-support")]
-static STARTUP_WAKE_PAUSES: std::sync::Mutex<
-    Option<std::collections::HashMap<Id, StartupWakePause>>,
-> = std::sync::Mutex::new(None);
-
-/// Forces the next startup wake to carry one Bot into the wake gate.
-#[cfg(feature = "test-support")]
-pub(crate) fn force_startup_wake_for_test(space: Id, bot: Id) {
-    FORCED_STARTUP_WAKES
-        .lock()
-        .expect("forced standing wake lock")
-        .get_or_insert_with(std::collections::HashMap::new)
-        .entry(space)
-        .or_default()
-        .push(bot);
-}
-
-/// Pauses the next startup wake at its gate for one Space.
-#[cfg(feature = "test-support")]
-pub(crate) fn pause_startup_wake_for_test(space: Id) -> StartupWakePause {
-    let pause = (
-        Arc::new(tokio::sync::Notify::new()),
-        Arc::new(tokio::sync::Notify::new()),
-    );
-    STARTUP_WAKE_PAUSES
-        .lock()
-        .expect("startup wake pause lock")
-        .get_or_insert_with(std::collections::HashMap::new)
-        .insert(space, pause.clone());
-    pause
-}
-
-/// Returns the Bots the startup scan woke for one Space, and clears them.
-#[cfg(feature = "test-support")]
-pub(crate) fn startup_wakes_for_test(space: Id) -> Vec<Id> {
-    let mut records = STARTUP_WAKES.lock().expect("startup wake record");
-    let taken = records
-        .iter()
-        .filter(|(recorded, _)| *recorded == space)
-        .map(|(_, bot)| *bot)
-        .collect();
-    records.retain(|(recorded, _)| *recorded != space);
-    taken
-}
-
-/// Pauses at the startup wake gate, when a test installed a pause.
-#[cfg(feature = "test-support")]
-async fn pause_startup_wake(space: Option<Id>) {
-    let Some(space) = space else { return };
-    let pause = STARTUP_WAKE_PAUSES
-        .lock()
-        .ok()
-        .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&space)));
-    if let Some((reached, release)) = pause {
-        reached.notify_one();
-        release.notified().await;
-    }
-}
-
-/// Takes the forced startup wake Bots for one Space.
-#[cfg(feature = "test-support")]
-fn take_forced_startup_wakes(space: Option<Id>) -> Vec<Id> {
-    let Some(space) = space else {
-        return Vec::new();
-    };
-    FORCED_STARTUP_WAKES
-        .lock()
-        .ok()
-        .and_then(|mut forced| forced.as_mut().and_then(|forced| forced.remove(&space)))
-        .unwrap_or_default()
-}
-
-/// Records one startup wake for the test assertion.
-#[cfg(feature = "test-support")]
-fn record_startup_wake(space: Option<Id>, bot: Id) {
-    if let Some(space) = space {
-        STARTUP_WAKES
-            .lock()
-            .expect("startup wake record")
-            .push((space, bot));
-    }
-}
-
-/// Returns the Space identifier a test hook keys on.
-#[cfg(feature = "test-support")]
-fn startup_space(server: &SpaceServer) -> Option<Id> {
-    server.space_id.parse().ok()
-}
-
-/// Returns whether a startup scan or watcher must stop before acting.
-fn startup_stopped(server: &SpaceServer, halt: Option<&StartupHalt>) -> bool {
-    server.is_closed() || server.runs.draining() || halt.is_some_and(|halt| halt())
-}
-
 fn is_stale(now: Timestamp, scheduled_at: Timestamp) -> bool {
     now.as_microseconds()
         .saturating_sub(scheduled_at.as_microseconds())
         >= STALE_MICROS
 }
-
-fn next_backoff(current: Duration) -> Duration {
-    if current.is_zero() {
-        Duration::from_secs(1)
-    } else {
-        (current * 2).min(Duration::from_secs(30))
-    }
-}
-
-/// Backs off after one failed Standing Work pass and waits for the retry.
-///
-/// The caller keeps any Standing lock it holds across this wait, so the
-/// failure path stays serialised with the tick it belongs to. `true` means the
-/// Space started stopping and the caller must return.
-async fn wait_after_failure(
-    server: &SpaceServer,
-    stopping: &mut tokio::sync::broadcast::Receiver<()>,
-    error: &str,
-    message: &'static str,
-    backoff: &mut Duration,
-    pending_check_recovery: &mut bool,
-) -> bool {
-    *pending_check_recovery = true;
-    *backoff = next_backoff(*backoff);
-    tracing::warn!(target: "neha::standing", event = "standing.failed", error_message = %error, "{}", message);
-    let retry = Timestamp::from_microseconds(
-        server.expiry.clock().now().as_microseconds()
-            + i64::try_from(backoff.as_micros()).unwrap_or(i64::MAX),
-    )
-    .unwrap_or(Timestamp::UNIX_EPOCH);
-    tokio::select! {
-        _ = stopping.recv() => true,
-        _ = server.expiry.clock().sleep_until(retry) => false,
-    }
-}
-
-/// Runs the startup scan and then the record-driven deadline watcher.
-pub(crate) async fn spawn(server: Arc<SpaceServer>) -> Result<JoinHandle<()>, String> {
-    spawn_with_halt(server, None).await
-}
-
-/// Runs the startup scan behind a hosting stop gate, then the watcher.
-///
-/// The scan re-checks the gate before firing or waking Standing Work: an open
-/// that a shutdown refuses must not start a Run pump on an unpublished runtime.
-pub(crate) async fn spawn_with_halt(
-    server: Arc<SpaceServer>,
-    halt: Option<StartupHalt>,
-) -> Result<JoinHandle<()>, String> {
-    if startup_stopped(&server, halt.as_ref()) {
-        return Ok(tokio::spawn(async {}));
-    }
-    let mut events = server.events.subscribe();
-    let mut stopping = server.subscribe_stopping();
-    {
-        // The startup scan runs in the starting task; a spawn does not inherit
-        // task-locals, so it enters its own command root here.
-        crate::commands::command_root(async {
-            if startup_stopped(&server, halt.as_ref()) {
-                return Ok::<(), String>(());
-            }
-            let _decision = server.standing.lock.lock().await;
-            let ops = server.standing_ops();
-            ops.scan_stale().await.map_err(|error| error.to_string())?;
-            tick_with_halt(&server, &ops, true, halt.as_ref())
-                .await
-                .map_err(|error| error.to_string())?;
-            Ok::<(), String>(())
-        })
-        .await?;
-    }
-    // A stop that began after the scan must not start the watcher either.
-    if startup_stopped(&server, halt.as_ref()) {
-        return Ok(tokio::spawn(async {}));
-    }
-    Ok(tokio::spawn(crate::commands::command_root(async move {
-        let mut backoff = Duration::ZERO;
-        let mut pending_check_recovery = false;
-        loop {
-            if startup_stopped(&server, halt.as_ref()) {
-                return;
-            }
-            let now = server.expiry.clock().now();
-            let next = if pending_check_recovery {
-                Some(now)
-            } else {
-                next_wake(&server, now)
-            };
-            let clock = server.expiry.clock();
-            tokio::select! {
-                _ = stopping.recv() => return,
-                result = events.recv() => match result {
-                    Ok(event) => {
-                        if startup_stopped(&server, halt.as_ref()) {
-                            return;
-                        }
-                        if let Err(error) =
-                            on_event(&server, &event, pending_check_recovery, halt.as_ref())
-                                .await
-                        {
-                            if wait_after_failure(
-                                &server,
-                                &mut stopping,
-                                &error,
-                                "cannot process Standing Work",
-                                &mut backoff,
-                                &mut pending_check_recovery,
-                            )
-                            .await
-                            {
-                                return;
-                            }
-                        } else {
-                            backoff = Duration::ZERO;
-                            pending_check_recovery = false;
-                        }
-                    }
-                    Err(RecvError::Lagged(_)) => {
-                        let _decision = server.standing.lock.lock().await;
-                        if let Err(error) =
-                            tick_with_halt(&server, &server.standing_ops(), true, halt.as_ref())
-                                .await
-                        {
-                            if wait_after_failure(
-                                &server,
-                                &mut stopping,
-                                &error,
-                                "cannot scan Standing Work",
-                                &mut backoff,
-                                &mut pending_check_recovery,
-                            )
-                            .await
-                            {
-                                return;
-                            }
-                        } else {
-                            backoff = Duration::ZERO;
-                            pending_check_recovery = false;
-                        }
-                    }
-                    Err(RecvError::Closed) => return,
-                },
-                _ = async move {
-                    if let Some(at) = next {
-                        clock.sleep_until(at).await;
-                    } else {
-                        std::future::pending::<()>().await;
-                    }
-                } => {
-                    if startup_stopped(&server, halt.as_ref()) {
-                        return;
-                    }
-                    let _decision = server.standing.lock.lock().await;
-                    if startup_stopped(&server, halt.as_ref()) {
-                        return;
-                    }
-                    if let Err(error) =
-                        tick_with_halt(&server, &server.standing_ops(), true, halt.as_ref()).await
-                    {
-                        if wait_after_failure(
-                            &server,
-                            &mut stopping,
-                            &error,
-                            "cannot fire Standing Work",
-                            &mut backoff,
-                            &mut pending_check_recovery,
-                        )
-                        .await
-                        {
-                            return;
-                        }
-                    } else {
-                        backoff = Duration::ZERO;
-                        pending_check_recovery = false;
-                    }
-                }
-            }
-        }
-    })))
-}
-
-async fn on_event(
-    server: &Arc<SpaceServer>,
-    event: &Event,
-    recover_checks: bool,
-    halt: Option<&StartupHalt>,
-) -> Result<(), String> {
-    let _decision = server.standing.lock.lock().await;
-    if startup_stopped(server, halt) {
-        return Ok(());
-    }
-    let ops = server.standing_ops();
-    if event.kind == EventKind::RunFinished {
-        let finished: RunFinished =
-            serde_json::from_value(event.data.clone()).map_err(|error| error.to_string())?;
-        let hot_run = server
-            .state
-            .read()
-            .map_err(|_| "state lock".to_owned())?
-            .runs
-            .get(&finished.run)
-            .cloned();
-        let run = match hot_run {
-            Some(run) => Some(run),
-            None => server
-                .store
-                .reader()
-                .run_by_id(finished.run)
-                .await
-                .map_err(|error| error.to_string())?,
-        };
-        if let Some(run) = run
-            && let Some(work) = run.standing_work
-        {
-            if run.quiet {
-                ops.complete_check(run.id)
-                    .await
-                    .map_err(|error| error.to_string())?;
-            } else {
-                ops.maybe_auto_pause(work)
-                    .await
-                    .map_err(|error| error.to_string())?;
-            }
-        }
-    }
-    tick_with_halt(server, &ops, recover_checks, halt).await
-}
-
-async fn tick_with_halt(
-    server: &Arc<SpaceServer>,
-    ops: &StandingOps<'_>,
-    recover_checks: bool,
-    halt: Option<&StartupHalt>,
-) -> Result<(), String> {
-    if startup_stopped(server, halt) {
-        return Ok(());
-    }
-    ops.scan_stale().await.map_err(|error| error.to_string())?;
-    let work_ids: Vec<Id> = server
-        .state
-        .read()
-        .map_err(|_| "state lock".to_owned())?
-        .standing_work
-        .keys()
-        .copied()
-        .collect();
-    for work in work_ids {
-        if startup_stopped(server, halt) {
-            return Ok(());
-        }
-        ops.maybe_auto_pause(work)
-            .await
-            .map_err(|error| error.to_string())?;
-    }
-    let now = server.expiry.clock().now();
-    let candidate_works: Vec<(StandingWorkView, Timestamp)> = {
-        let state = server.state.read().map_err(|_| "state lock".to_owned())?;
-        state
-            .standing_work
-            .values()
-            .filter(|work| !work.paused && !work.done)
-            .filter_map(|work| {
-                let first = work.next_due?;
-                (first <= now).then(|| (work.clone(), first))
-            })
-            .collect()
-    };
-    let mut due = Vec::new();
-    let reader = server.store.reader();
-    for (work, first) in candidate_works {
-        let handled = reader
-            .standing_handled_occurrences(work.work, first, Some(now))
-            .await
-            .map_err(|error| error.to_string())?;
-        if let Some(at) = latest_due_with(&work, now, |cursor| handled.contains(&cursor)) {
-            due.push((work.work, at));
-        }
-    }
-    for (work, at) in due {
-        if startup_stopped(server, halt) {
-            return Ok(());
-        }
-        let command = fire_command(work, at);
-        ops.fire(work, at, false, command, None, None)
-            .await
-            .map_err(|error| error.to_string())?;
-    }
-    // A crash may have committed a quiet run's end without its firing. Rebuild
-    // the outcome from the recorded Action rather than executing the command again.
-    if recover_checks {
-        let checks = reader
-            .standing_unfired_checks()
-            .await
-            .map_err(|error| error.to_string())?;
-        for check in checks {
-            if startup_stopped(server, halt) {
-                return Ok(());
-            }
-            ops.complete_check(check)
-                .await
-                .map_err(|error| error.to_string())?;
-        }
-    }
-    wake_standing_bots(server, halt).await?;
-    Ok(())
-}
-
-async fn wake_standing_bots(
-    server: &Arc<SpaceServer>,
-    halt: Option<&StartupHalt>,
-) -> Result<(), String> {
-    if startup_stopped(server, halt) {
-        return Ok(());
-    }
-    let active_ids = server
-        .store
-        .reader()
-        .standing_active_runs(None)
-        .await
-        .map_err(|error| error.to_string())?;
-    let bots: Vec<Id> = if active_ids.is_empty() {
-        Vec::new()
-    } else {
-        let state = server.state.read().map_err(|_| "state lock".to_owned())?;
-        let mut bots: Vec<Id> = active_ids
-            .into_iter()
-            .filter_map(|id| state.runs.get(&id))
-            .filter(|run| run.origin == RunOrigin::StandingWork && run.status == RunStatus::Queued)
-            .map(|run| run.bot)
-            .collect();
-        bots.sort_unstable();
-        bots.dedup();
-        bots
-    };
-    for bot in bots {
-        if startup_stopped(server, halt) {
-            return Ok(());
-        }
-        server.runs.enqueue(server, bot);
-        #[cfg(feature = "test-support")]
-        record_startup_wake(startup_space(server), bot);
-    }
-    #[cfg(feature = "test-support")]
-    for bot in take_forced_startup_wakes(startup_space(server)) {
-        pause_startup_wake(startup_space(server)).await;
-        if startup_stopped(server, halt) {
-            return Ok(());
-        }
-        record_startup_wake(startup_space(server), bot);
-    }
-    Ok(())
-}
-
-fn next_wake(server: &SpaceServer, now: Timestamp) -> Option<Timestamp> {
-    server.store.next_standing_wake(now).ok().flatten()
-}
-
-impl SpaceServer {
-    /// Builds the shared Standing Work operation seam.
-    pub(crate) fn standing_ops(&self) -> StandingOps<'_> {
-        StandingOps {
-            store: &self.store,
-            state: &self.state,
-            events: &self.events,
-            runs: &self.runs,
-            links: &self.links,
-            expiry: &self.expiry,
-            control: &self.standing,
-            server: Some(self),
-            quota: Some(StandingQuota {
-                store: &self.store,
-                delegated_models: self.plane.delegated_models(),
-                reservations: &self.plane.quota_reservations,
-                compute_meter: self.plane.compute_meter.as_ref(),
-            }),
-        }
-    }
-}
-
-pub(crate) mod commands;
 
 #[cfg(test)]
 mod tests;

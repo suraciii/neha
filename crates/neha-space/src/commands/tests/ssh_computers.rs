@@ -1365,7 +1365,7 @@ async fn a_runtime_snapshot_waits_for_a_change_to_land() {
 
     let pool = Arc::clone(&fixture.space.plane.ssh);
     let state = &fixture.space.state;
-    let mut snapshot = Box::pin(crate::bot::run::ssh_runtime(
+    let mut snapshot = Box::pin(crate::commands::runs::ssh_runtime(
         pool,
         state,
         computer,

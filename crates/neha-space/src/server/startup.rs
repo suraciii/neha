@@ -1032,12 +1032,9 @@ impl SpaceServer {
                     clock,
                     space_config.limits.unattended_expiry,
                 ),
-                standing: std::sync::Arc::new(
-                    crate::bot::automation::StandingControl::with_fanout(
-                        space_config.limits,
-                        Arc::clone(&fanout),
-                    ),
-                ),
+                standing: std::sync::Arc::new(crate::bot::automation::StandingControl::new(
+                    space_config.limits,
+                )),
                 package_indexes: crate::package_index::PackageIndexCache::default(),
                 signins: tokio::sync::Mutex::new(HashMap::new()),
                 oauth: match shared.as_ref() {
@@ -1057,6 +1054,7 @@ impl SpaceServer {
                 external_origin: external_origin.clone(),
             }),
             run_wake: std::sync::OnceLock::new(),
+            run_deps: std::sync::OnceLock::new(),
             storage,
             model,
             stopping,
@@ -1081,6 +1079,10 @@ impl SpaceServer {
             channels,
             provisioning: tokio::sync::Mutex::new(()),
         };
+        server
+            .plane
+            .standing
+            .install_host(crate::commands::bot_ports::plane_host(&server.plane));
         if shared.is_some() {
             server
                 .links
@@ -1097,7 +1099,7 @@ impl SpaceServer {
         server.plane.process_sessions().install_event_scope(
             crate::bot::process_events::EventScope::from_deps(&server.run_deps()),
         );
-        crate::bot::process_events::startup_reconcile(&server.plane).await?;
+        crate::bot::process_events::startup_reconcile(&server.plane.plane_holder()).await?;
         Ok(server)
     }
 
@@ -1235,12 +1237,17 @@ impl SpaceServer {
 
     /// Returns the narrow capabilities a Run pump owns.
     pub(crate) fn run_deps(&self) -> RunDeps {
-        RunDeps {
-            plane: Arc::clone(&self.plane),
-            _home_lock: Arc::clone(&self._home_lock),
-            model: Arc::clone(&self.model),
-            tool_timeout: self.tool_timeout,
-        }
+        self.run_deps
+            .get_or_init(|| {
+                let home_lock: Arc<dyn std::any::Any + Send + Sync> = self._home_lock.clone();
+                crate::commands::bot_ports::run_deps(
+                    &self.plane,
+                    Arc::clone(&self.model),
+                    home_lock,
+                    self.tool_timeout,
+                )
+            })
+            .clone()
     }
 
     /// Opens one independently owned PostgreSQL Space for multi-runtime tests.
@@ -2539,7 +2546,7 @@ async fn record_recovered_management(
         else {
             continue;
         };
-        let expected = crate::bot::management::tool_fingerprint(&call);
+        let expected = crate::bot::run::management_call::tool_fingerprint(&call);
         // A single command records its answer under the action's own id. A
         // composed Board write records the answer after its steps, so a stop
         // in between leaves every step command behind; rebuild the answer from
@@ -2555,7 +2562,7 @@ async fn record_recovered_management(
                 result
             }
             None => {
-                let Some(result) = crate::bot::management::recover_composite(
+                let Some(result) = crate::commands::management::recover_composite(
                     plane, action.id, run.acting, &call, &expected,
                 )
                 .await?

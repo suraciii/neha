@@ -3,7 +3,7 @@
 pub(super) use super::super::fixtures::*;
 use super::super::*;
 pub(super) use crate::config::PluginsConfig;
-pub(super) use crate::state::{AccessView, VaultView};
+pub(super) use crate::state::{AccessView, ModelView, ProviderView, VaultView};
 pub(super) use crate::store::AppendRequest;
 pub(super) use neha::error::ErrorCode;
 pub(super) use neha::id::Id;
@@ -281,7 +281,7 @@ pub(super) fn vault_runtime<'a>(
         )
     };
     let log = super::super::RunLog {
-        plane: &space.plane,
+        plane: space.deps().plane.as_ref(),
         deps: space.deps(),
         bot,
         acting: owner,
@@ -459,7 +459,7 @@ pub(super) fn push_plan(
 
 pub(super) fn vault_recorder<'a>(
     space: &'a TestSpace,
-    model: &'a crate::model::ModelClient,
+    model: &'a dyn crate::bot::ports::BotModelPort,
     (owner, bot, chat, run): (Id, Id, Id, Id),
     calls: Vec<LoopCall>,
 ) -> super::super::RunRecorder<'a> {
@@ -468,7 +468,7 @@ pub(super) fn vault_recorder<'a>(
         pending(&state, bot, chat, owner)
     };
     let log = super::super::RunLog {
-        plane: &space.plane,
+        plane: space.deps().plane.as_ref(),
         deps: space.deps(),
         bot,
         acting: owner,
@@ -507,7 +507,7 @@ pub(super) fn vault_recorder<'a>(
         compactor: super::super::Compactor::new(
             model,
             &request,
-            super::super::provider_protocol(&request.provider).unwrap(),
+            crate::bot::run::provider_protocol(&request.provider).unwrap(),
         ),
         trusted_mcp: crate::bot::run::TrustedMcp::default(),
         tainted: false,

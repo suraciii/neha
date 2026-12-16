@@ -3,14 +3,15 @@
 //! This module keeps the dispatcher-facing handlers and the re-exports the
 //! command surface and its tests reach. A Run's execution lives in
 //! [`execution`], its resume and recovery in [`recovery`], its Computer and
-//! Model adapter in [`runtime`], the answers of MCP servers in [`mcp`], and
-//! the redaction rule in [`redaction`].
+//! Model adapter in [`runtime`], and the answers of MCP servers in [`mcp`].
+//! The redaction rule and the early-end draft builders live in
+//! [`crate::bot::run::redaction`] and [`crate::bot::run::drafts`].
 
+mod computer;
 mod execution;
 mod mcp;
 mod read;
 pub(crate) mod recovery;
-mod redaction;
 mod runtime;
 
 // The surface this module offered before its split: `crate::commands` and the
@@ -19,6 +20,15 @@ pub(crate) use self::execution::offered_tools;
 pub(crate) use self::execution::{CommandMcp, finish_quiet_run, finish_run};
 #[cfg(test)]
 pub(crate) use self::mcp::McpCallClient;
+#[cfg(test)]
+pub(crate) use self::mcp::{
+    MAX_MCP_DESCRIPTION_BYTES, MAX_MCP_SCHEMA_BYTES, append_recorded_space_management,
+    declaration_carries, mcp_declaration_fits, run_may_manage_space,
+};
+pub(crate) use self::mcp::{
+    McpCredentialFuture, McpDiscoveryFailure, RunMcpCapabilities, StdioSpecFuture,
+    discover_server_tools, discover_tools, mcp_tool_fits_run, server_secret_set,
+};
 pub(crate) use self::read::{fill_run_summaries, run_item_detail, run_list, run_trace};
 #[cfg(not(test))]
 pub(crate) use self::recovery::prepare_recovery;
@@ -29,21 +39,24 @@ pub(crate) use self::recovery::resume_run;
 pub(crate) use self::recovery::{
     prepare_resume_for_test as prepare_resume, record_recovered_action,
 };
-pub(crate) use self::redaction::Scrubbed;
-#[cfg(test)]
-pub(crate) use self::redaction::reasoning_row;
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) use self::redaction::redacted_result;
-#[cfg(test)]
-pub(crate) use self::redaction::{content_carries_vault, scrubbed_app_card, serialized_redacted};
-pub(crate) use self::runtime::inspect_scrubber;
 #[cfg(feature = "test-support")]
 pub(crate) use self::runtime::pause_process_dispatch_for_test;
 #[cfg(test)]
 pub(crate) use self::runtime::{RedactingRuntime, VaultReasoningRedactor};
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) use crate::bot::run::redaction::Scrubbed;
+#[cfg(test)]
+pub(crate) use crate::bot::run::redaction::reasoning_row;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) use crate::bot::run::redaction::redacted_result;
+#[cfg(test)]
+pub(crate) use crate::bot::run::redaction::{
+    content_carries_vault, scrubbed_app_card, serialized_redacted,
+};
 #[cfg(test)]
 pub(crate) use crate::vault::{distinct_forms, percent_encoded, redaction_spans};
 
+pub(crate) use self::computer::{RunRuntime, ssh_runtime};
 #[cfg(test)]
 pub(crate) use crate::bot::approval::{
     ScriptCall, grant_folder, persistable_grant, resolve_action_path, rule_matches_at,
@@ -55,8 +68,6 @@ pub(crate) use crate::bot::approval::{
 };
 #[cfg(test)]
 pub(crate) use crate::bot::memory::{MemoryWrite, plan_memory};
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) use crate::bot::run::RunRuntime;
 #[cfg(test)]
 pub(crate) use crate::bot::run::finish_completion;
 #[cfg(test)]
@@ -69,9 +80,8 @@ pub(crate) use crate::bot::run::run_access;
 pub(crate) use crate::bot::run::verify_recovered_action;
 #[cfg(test)]
 pub(crate) use crate::bot::run::{
-    MAX_MCP_DESCRIPTION_BYTES, MAX_MCP_SCHEMA_BYTES, compaction_span, history_messages,
-    mcp_declaration_fits, memory_prompt, model_message, recorded_pictures, screens_offered_in,
-    system_prompt, unrecoverable_action_reply,
+    compaction_span, history_messages, memory_prompt, model_message, recorded_pictures,
+    screens_offered_in, system_prompt, unrecoverable_action_reply,
 };
 #[cfg(test)]
 pub(crate) use crate::vault::{
@@ -85,6 +95,7 @@ use neha::record::{Author, EventDraft, EventKind};
 use neha::seq::Seq;
 use serde_json::{Value, json};
 
+use crate::bot::run::drafts::stop_run_drafts;
 use crate::bot::run::known_usage;
 use crate::error::ApiError;
 use crate::identity::Account;
@@ -512,59 +523,6 @@ async fn stop_target(
 ///
 /// The caller holds the Bot's gate from this read through the append that
 /// records these drafts, so the Run's own loop cannot write between them.
-/// Records one Run's stopped end and the Actions it left unfinished.
-///
-/// This is the one draft builder for ending a Run early, so the Run's own
-/// subtree and the Subagents its Task owns end the same way.
-pub(crate) fn stop_run_drafts(
-    state: &crate::state::State,
-    run: &crate::state::RunView,
-) -> Vec<EventDraft> {
-    let mut drafts: Vec<EventDraft> = state
-        .runs
-        .get(&run.id)
-        .map(|view| {
-            view.actions
-                .iter()
-                .filter(|action| !action.finished)
-                .map(|action| {
-                    EventDraft::new(
-                        EventKind::ActionFinished,
-                        Author::Bot(run.bot),
-                        json!({
-                            "run": run.id,
-                            "step": action.step,
-                            "action": action.id,
-                            "tool": action.tool,
-                            "status": neha::record::ActionStatus::Unknown,
-                            "output": "",
-                            "truncated": false,
-                            "omitted_bytes": 0,
-                            "error": null,
-                        }),
-                    )
-                    .acting(run.acting)
-                })
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-    let tainted = run
-        .tainted
-        .or_else(|| crate::bot::run::auto_review::known_run_tainted(state, run));
-    drafts.push(crate::bot::run::finish_run(
-        run.bot,
-        run.acting,
-        run.id,
-        RunStatus::Cancelled,
-        None,
-        state.run_usage(run.id),
-        None,
-        tainted,
-        false,
-    ));
-    drafts
-}
-
 pub(crate) fn stop_end_events(
     context: &CommandContext<'_>,
     run: &crate::state::RunView,

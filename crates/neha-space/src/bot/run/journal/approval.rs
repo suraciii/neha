@@ -348,9 +348,7 @@ fn plan_approval_bound_with_taint(
         .unwrap_or_default();
     // A Worker that is draining the target Computer must not receive a new
     // action, even when a different Computer hosts the Run.
-    if let Some(worker) = log.plane.worker_runtime.as_ref()
-        && let Some(reason) = worker.draining_reason(computer)
-    {
+    if let Some(reason) = log.plane.quota.draining_reason(computer) {
         return Ok(ApprovalPlan::Refuse(reason));
     }
     let mut computer_view = state
@@ -410,9 +408,11 @@ fn plan_approval_bound_with_taint(
     // settings to seal.
     let transfer_from_settings = transfer_from.and_then(|source| {
         let view = state.computers.get(&source)?;
-        view.ssh
-            .as_ref()
-            .map(|config| crate::ssh::settings_digest(config, &view.workspace))
+        view.ssh.as_ref().map(|config| {
+            log.plane
+                .computer
+                .ssh_settings_digest(config, &view.workspace)
+        })
     });
     // A Computer whose known channel version predates the process frames
     // cannot serve any of these tools, and one older than
@@ -560,7 +560,12 @@ fn plan_approval_bound_with_taint(
     // fence, so every such action asks by default; a read-only host refuses it
     // outright. `read_only_refusal` is the one authority on which tools those
     // are, and the runtime repeats its refusal at dispatch.
-    let ssh_guard = ssh && crate::ssh::read_only_refusal(&call.tool).is_some();
+    let ssh_guard = ssh
+        && log
+            .plane
+            .computer
+            .ssh_read_only_refusal(&call.tool)
+            .is_some();
     let ssh_read_only = ssh
         && computer_view
             .ssh
@@ -1172,10 +1177,7 @@ fn plan_approval_bound_with_taint(
     // The Space cannot know a Managed Workspace's absolute path. Without grant
     // support it therefore offers no Grant card: first-use and ordinary rule
     // approval still apply, and the daemon's real write fence decides.
-    let supports_grants = log
-        .links()
-        .access_capabilities(computer)
-        .is_some_and(|access| access.grants);
+    let supports_grants = log.links().access_capabilities(computer).grants;
     let grant = if grant.is_some() && !supports_grants {
         None
     } else {
@@ -1426,10 +1428,11 @@ fn plan_approval_bound_with_taint(
     // change while the card waits cannot move the approved action to another
     // directory or host. Every other Computer has a fence that answers for it.
     let ssh_settings = if ssh {
-        computer_view
-            .ssh
-            .as_ref()
-            .map(|config| crate::ssh::settings_digest(config, &computer_view.workspace))
+        computer_view.ssh.as_ref().map(|config| {
+            log.plane
+                .computer
+                .ssh_settings_digest(config, &computer_view.workspace)
+        })
     } else {
         None
     };
@@ -1547,7 +1550,11 @@ pub(super) fn explicit_ask_rule_matches(
     // cannot judge must not be allowed by Auto review when the User added a
     // narrow Ask rule while the reviewer thought.
     let ambiguous_form = if ssh {
-        let ssh_guard = crate::ssh::read_only_refusal(&call.tool).is_some();
+        let ssh_guard = log
+            .plane
+            .computer
+            .ssh_read_only_refusal(&call.tool)
+            .is_some();
         (ssh_guard && ambiguous_ssh_shell(call))
             || ambiguous_rule_at(judged, &covering, judged_cwd, style)
     } else {
@@ -1634,9 +1641,7 @@ fn transfer_precheck(
     {
         return Err("the source Computer is offline, so nothing can be read there now".to_owned());
     }
-    if let Some(worker) = log.plane.worker_runtime.as_ref()
-        && let Some(reason) = worker.draining_reason(source)
-    {
+    if let Some(reason) = log.plane.quota.draining_reason(source) {
         return Err(reason);
     }
     if let Err(error) =
@@ -1821,7 +1826,7 @@ mod tests {
         /// The Run handles one plan reads through.
         fn log(&self) -> RunLog<'_> {
             RunLog {
-                plane: self.space.plane.as_ref(),
+                plane: self.space.deps().plane.as_ref(),
                 deps: self.space.deps(),
                 bot: self.bot.id,
                 acting: self.acting,

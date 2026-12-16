@@ -37,11 +37,11 @@ use crate::bot::approval::{
 };
 use crate::bot::expiry::Expiry;
 use crate::bot::memory::{MemoryWrite, plan_memory, plan_remember};
+use crate::bot::ports::{BotHost, BotLinksPort, BotToolFailureStatus, BotWriteGate, PlaneHolder};
 use crate::bot::run::RunQueue;
 use crate::bot::run::action::{self, HistoryScope, answer as answer_history};
 use crate::bot::run::auto_review::ApprovalGate;
 use crate::bot::run::prompt::HistoryCursor;
-use crate::commands::CommandPlane;
 use crate::config::LimitsConfig;
 use crate::conversation::drafts::MessageDraft;
 use crate::state::SharedRuntime;
@@ -135,17 +135,14 @@ pub(crate) struct PromptParts {
 }
 
 /// The guidance a successful Handoff returns so the Model ends its turn.
-pub(in crate::bot) const HANDOFF_NOTE: &str =
+pub(crate) const HANDOFF_NOTE: &str =
     "Handoff recorded and target Bot queued. End your turn now without sending another message.";
 
 /// Returns the Bot members a Run in `chat` may hand work to.
 ///
 /// A member whose Bot the state does not hold cannot be named, so it is
 /// absent: every refusal then lists only Bots the Group can resolve.
-pub(in crate::bot) fn group_bot_members(
-    state: &State,
-    chat: Id,
-) -> Result<Vec<(Id, String)>, LoopError> {
+pub(crate) fn group_bot_members(state: &State, chat: Id) -> Result<Vec<(Id, String)>, LoopError> {
     // Handoff targets belong to this Thread's container, including a Board.
     let (members, _) = state
         .threaded_members(chat)
@@ -168,7 +165,7 @@ pub(in crate::bot) fn group_bot_members(
 /// are refused with the Group's Bot names and ids, so the Model can correct
 /// the call on its next step. The source Bot is not offered as a target: a
 /// Handoff to itself is refused by the Handoff write.
-pub(in crate::bot) fn resolve_handoff_target(
+pub(crate) fn resolve_handoff_target(
     members: &[(Id, String)],
     source: Id,
     to: &str,
@@ -228,7 +225,7 @@ fn unknown_handoff_target(name: &str, members: &[(Id, String)], source: Id) -> S
 /// Run must stop at its next safe point instead of spending the drain grace on
 /// a Model step or an Action its Computer can no longer finish.
 pub(crate) fn draining_refusal(
-    worker: Option<&crate::workers::WorkerRuntime>,
+    draining_reason: impl Fn(Id) -> Option<String>,
     state: crate::state::StateRef<'_>,
     run: Id,
 ) -> Option<String> {
@@ -238,7 +235,7 @@ pub(crate) fn draining_refusal(
         run.computer
             .or_else(|| state.bots.get(&run.bot).map(|bot| bot.computer))?
     };
-    worker?.draining_reason(computer)
+    draining_reason(computer)
 }
 
 /// Decides one direct SSH action again against the settings a dispatch bound.
@@ -267,8 +264,8 @@ pub(crate) fn bound_ssh_decision_holds(
 /// narrow handles travel with it for the Model call and the worker wake.
 #[derive(Clone)]
 pub(crate) struct RunLog<'a> {
-    /// The command authority every Run and Bot tool shares.
-    pub(crate) plane: &'a CommandPlane,
+    /// The domain handles and ports every Run and Bot tool shares.
+    pub(crate) plane: &'a PlaneHolder,
     /// The queue and its Model handles, so a record operation can wake a lane.
     pub(crate) deps: &'a crate::bot::run::RunDeps,
     pub(crate) bot: Id,
@@ -297,6 +294,17 @@ pub(crate) struct RunLog<'a> {
     pub(crate) history_cursors: Vec<HistoryCursor>,
 }
 
+impl BotWriteGate for RunLog<'_> {
+    fn gate_write<'a>(
+        &'a self,
+        acting: Id,
+        write: bool,
+        check_member: bool,
+    ) -> futures_util::future::BoxFuture<'a, Result<(), crate::bot::error::BotError>> {
+        Box::pin(async move { self.host().admit_write(acting, write, check_member).await })
+    }
+}
+
 impl<'a> RunLog<'a> {
     /// The record this run appends through.
     pub(crate) fn store(&self) -> &'a crate::store::ProjectedStore {
@@ -313,11 +321,6 @@ impl<'a> RunLog<'a> {
         &self.plane.events
     }
 
-    /// The event fanout the server shares.
-    pub(crate) fn fanout(&self) -> &'a crate::server::FanoutRouter {
-        &self.plane.fanout
-    }
-
     /// The queue whose per-Bot gate serializes this run's appends with a stop,
     /// a start, and the run's own end.
     pub(crate) fn runs(&self) -> &'a RunQueue {
@@ -325,8 +328,24 @@ impl<'a> RunLog<'a> {
     }
 
     /// The live Computer channels used by Standing Work admission.
-    pub(crate) fn links(&self) -> &'a crate::computer_link::ComputerLinks {
-        &self.plane.links
+    pub(crate) fn links(&self) -> &'a dyn BotLinksPort {
+        self.plane.links.as_ref()
+    }
+
+    /// The delivery, metrics, and membership host.
+    pub(crate) fn host(&self) -> &'a dyn BotHost {
+        self.plane.host.as_ref()
+    }
+
+    /// Admits one Bot-originated write through the host's write gate.
+    pub(crate) async fn admit_write(
+        &self,
+        write: bool,
+        check_member: bool,
+    ) -> Result<(), crate::bot::error::BotError> {
+        self.host()
+            .admit_write(self.acting, write, check_member)
+            .await
     }
 
     /// Where a picture an action made is stored for the record to name.
@@ -338,7 +357,7 @@ impl<'a> RunLog<'a> {
     /// global order. A memory write's plan and its append take the approvals
     /// lock: two calls that plan against the same projection must not both
     /// write, or the record holds an event the projection refuses on replay.
-    pub(crate) fn locks(&self) -> &'a crate::commands::Locks {
+    pub(crate) fn locks(&self) -> &'a crate::locks::Locks {
         &self.plane.locks
     }
 
@@ -382,7 +401,11 @@ impl<'a> RunLog<'a> {
 
     /// Why this Run's Computer stopped admitting a new step or Action.
     pub(crate) fn draining_refusal(&self) -> Option<String> {
-        draining_refusal(self.plane.worker_runtime.as_deref(), self.state(), self.run)
+        draining_refusal(
+            |computer| self.plane.quota.draining_reason(computer),
+            self.state(),
+            self.run,
+        )
     }
 
     /// Whether the run still holds its Bot: `false` once its end is recorded.
@@ -830,11 +853,7 @@ impl<'a> RunLog<'a> {
     /// Writes the notes one silent turn found, in the scope the conversation
     /// decides, and merges the notes each one replaces.
     pub(crate) async fn write_flushed_notes(&self, notes: Vec<FlushedNote>) {
-        let context = self.plane.context(Id::new());
-        if crate::commands::admit_write_gate(&context, self.acting, true, true)
-            .await
-            .is_err()
-        {
+        if self.admit_write(true, true).await.is_err() {
             // A frozen Space or an inactive member must not get silent
             // compaction notes; the compaction itself may still finish.
             return;
@@ -1198,7 +1217,7 @@ pub(crate) struct RunRecorder<'a> {
     pub(crate) trusted_mcp: TrustedMcp,
     /// The meter for this Run's Model calls, when billing is available. Auto
     /// review prices its own Model through it.
-    pub(crate) meter: Option<std::sync::Arc<crate::billing::RunUsageMeter>>,
+    pub(crate) meter: Option<std::sync::Arc<neha_record::billing::RunUsageMeter>>,
     /// Whether the Run already read text it did not write.
     ///
     /// A Run is tainted by external untrusted text only: an MCP server's tool
@@ -2534,7 +2553,7 @@ impl Recorder for RunRecorder<'_> {
     ) -> Result<(), LoopError> {
         if !self
             .log
-            .plane
+            .host()
             .delegated_member_active(self.log.acting)
             .await
             .map_err(|error| LoopError::Record(error.to_string()))?
@@ -2701,12 +2720,14 @@ impl Recorder for RunRecorder<'_> {
         self.log.append(drafts).await?;
         if !matches!(status, RecordedActionStatus::Succeeded) {
             let status = match status {
-                RecordedActionStatus::Failed => crate::metrics::ToolFailureStatus::Failed,
-                RecordedActionStatus::TimedOut => crate::metrics::ToolFailureStatus::TimedOut,
-                RecordedActionStatus::Unknown => crate::metrics::ToolFailureStatus::Unknown,
+                RecordedActionStatus::Failed => BotToolFailureStatus::Failed,
+                RecordedActionStatus::TimedOut => BotToolFailureStatus::TimedOut,
+                RecordedActionStatus::Unknown => BotToolFailureStatus::Unknown,
                 RecordedActionStatus::Succeeded => unreachable!("success was excluded above"),
             };
-            crate::metrics::install().tool_failure(&tool, server.is_some(), status);
+            self.log
+                .host()
+                .tool_failure(&tool, server.is_some(), status);
         }
         Ok(())
     }
@@ -2721,10 +2742,9 @@ impl Recorder for RunRecorder<'_> {
         // record already holds; it never plans a memory write. A Canvas read
         // stays inside the Space's trusted circle, so it taints nothing.
         if matches!(request, MemoryCall::CanvasRead | MemoryCall::CanvasEdit(_)) {
-            let admission = self.log.plane.context(Id::new());
             return crate::bot::run::canvas::answer(
                 &self.log,
-                Some(&admission),
+                Some(&self.log),
                 step,
                 call,
                 request,
@@ -2759,8 +2779,8 @@ impl Recorder for RunRecorder<'_> {
             request,
             MemoryCall::Remember { .. } | MemoryCall::Forget { .. }
         ) {
-            let context = self.log.plane.context(Id::new());
-            crate::commands::admit_write_gate(&context, self.log.acting, true, true)
+            self.log
+                .admit_write(true, true)
                 .await
                 .map_err(|error| LoopError::Record(error.to_string()))?;
         }
@@ -3644,7 +3664,7 @@ impl RunRecorder<'_> {
             // without the state lock held.
             let ssh_target = match &management {
                 neha_loop::tools::SpaceManagementCall::AddSshComputer(arguments) => {
-                    match crate::bot::management::ssh_create_target(
+                    match crate::bot::run::ssh_plan::ssh_create_target(
                         self.log.state(),
                         run.acting,
                         run.bot,
@@ -3665,13 +3685,7 @@ impl RunRecorder<'_> {
         // host key it presents. It runs between two state reads, never while
         // the state lock is held.
         let ssh_plan = match &ssh_target {
-            Some(target) => match crate::bot::management::preflight_ssh_create(
-                &self.log.plane.ssh,
-                &self.log.plane.config.policy.security,
-                target,
-            )
-            .await
-            {
+            Some(target) => match self.log.plane.computer.preflight_ssh_create(target).await {
                 Ok(plan) => Some(plan),
                 Err(error) => {
                     return Ok(neha_loop::Authorization::Refuse(error.to_string()));
@@ -4767,7 +4781,7 @@ impl RunRecorder<'_> {
                 .filter_map(|id| state.runs.get(id))
                 .cloned()
                 .collect::<Vec<_>>();
-            crate::bot::commands::subagents::stop_drafts(
+            crate::bot::run::drafts::stop_drafts(
                 &state,
                 subagent,
                 bot,

@@ -138,12 +138,15 @@ impl TestSpace {
             public_url: Some("http://neha-test.localhost:8080".to_owned()),
             external_origin: None,
         });
-        let deps = RunDeps {
-            plane: Arc::clone(&plane),
-            _home_lock: home_lock,
-            model: Arc::new(ModelClient::new(SecurityPolicy::default()).unwrap()),
-            tool_timeout: neha_computer::local::DEFAULT_TIMEOUT,
-        };
+        plane
+            .standing
+            .install_host(crate::commands::bot_ports::plane_host(&plane));
+        let deps = crate::commands::bot_ports::run_deps(
+            &plane,
+            Arc::new(ModelClient::new(SecurityPolicy::default()).unwrap()),
+            home_lock,
+            neha_computer::local::DEFAULT_TIMEOUT,
+        );
         Self {
             home,
             state: plane.state.clone(),

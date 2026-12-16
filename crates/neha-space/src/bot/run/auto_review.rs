@@ -22,8 +22,7 @@ use serde_json::Value;
 
 use crate::bot::run::RunDeps;
 use crate::bot::run::journal::{ReasoningRedactor, RunLog};
-use crate::model::{ChatMessage, ChatRequest, ChatRole};
-use crate::state::{ModelView, ProviderView, RunView, State};
+use crate::state::{ModelView, ProviderView, RunView};
 
 /// The longest User Message text one review reads.
 const MAX_USER_MESSAGE_CHARS: usize = 2_000;
@@ -113,252 +112,6 @@ pub(crate) struct ReviewResolution {
     pub(crate) target: Option<ReviewTarget>,
 }
 
-/// The handles Auto review resolution reads.
-pub(crate) struct ReviewSource<'a> {
-    pub(crate) state: &'a crate::state::SharedState,
-    pub(crate) approvals: &'a crate::config::ApprovalsConfig,
-    pub(crate) secrets: &'a crate::secrets::Secrets,
-    pub(crate) store: &'a crate::store::ProjectedStore,
-    pub(crate) deployment: Option<(Id, &'a std::sync::Arc<dyn crate::seam::DelegatedModels>)>,
-}
-
-/// One candidate resolved from Space state or the Deployment catalog.
-struct Selection {
-    model: ModelView,
-    provider: ProviderView,
-    protocol: ProviderProtocol,
-    source: ReviewModelSource,
-    deployment: bool,
-}
-
-/// The Space's explicit review Model choice as the current state sees it.
-enum SpaceChoice {
-    /// No explicit choice is recorded.
-    Absent,
-    /// The recorded id names a Space Model that is not usable.
-    Unusable,
-    /// The recorded id is not a Space Model; it may name a Deployment Model.
-    Missing(Id),
-    /// The recorded id names a usable Space Model.
-    Local(Box<Selection>),
-}
-
-impl<'a> ReviewSource<'a> {
-    /// Builds the source from the handles a Run pump carries.
-    fn from_deps(deps: &'a RunDeps) -> Self {
-        let plane = &deps.plane;
-        Self {
-            state: &plane.state,
-            approvals: &plane.config.approvals,
-            secrets: &plane.secrets,
-            store: plane.store.as_ref(),
-            deployment: plane.delegated_models(),
-        }
-    }
-
-    /// Reads the Space's explicit choice from Hot state.
-    fn space_choice(&self) -> (Option<Id>, SpaceChoice) {
-        let Ok(state) = self.state.read() else {
-            return (None, SpaceChoice::Absent);
-        };
-        let configured = state.review_model;
-        let Some(id) = configured else {
-            return (None, SpaceChoice::Absent);
-        };
-        let choice = match state.models.get(&id) {
-            Some(model) => match state_selection(&state, model, ReviewModelSource::Space, None) {
-                Some(selection) => SpaceChoice::Local(Box::new(selection)),
-                None => SpaceChoice::Unusable,
-            },
-            None => SpaceChoice::Missing(id),
-        };
-        (configured, choice)
-    }
-
-    /// Reads the deployment-configured Model from Space state.
-    fn config_choice(&self) -> (Option<Id>, Option<Selection>) {
-        let Ok(state) = self.state.read() else {
-            return (None, None);
-        };
-        let configured = state.review_model;
-        let selection = self
-            .approvals
-            .review_model
-            .as_deref()
-            .and_then(|configured| config_selection(&state, configured));
-        (configured, selection)
-    }
-
-    /// Resolves the effective default Model, then the acting User's Personal
-    /// Model when no default is usable.
-    fn default_or_personal_choice(
-        &self,
-        acting: Id,
-        catalog: Option<&crate::seam::DeploymentModelCatalog>,
-        policy: &crate::billing::StoredQuotaPolicy,
-    ) -> (Option<Id>, Option<Selection>) {
-        let Ok(state) = self.state.read() else {
-            return (None, None);
-        };
-        let configured = state.review_model;
-        // Try each default layer in priority order. A paused or no-tools
-        // default is skipped so the next usable layer still reviews, instead
-        // of jumping straight to the Personal fallback or no reviewer at all.
-        let selection =
-            crate::model::deployment::review_default_candidates(&state, policy, catalog)
-                .into_iter()
-                .find_map(|id| match state.models.get(&id) {
-                    Some(model) => state_selection(&state, model, ReviewModelSource::Default, None),
-                    None => catalog.and_then(|catalog| {
-                        deployment_selection(catalog, id, ReviewModelSource::Default)
-                    }),
-                })
-                .or_else(|| personal_selection(&state, acting));
-        (configured, selection)
-    }
-
-    /// Resolves the Provider key or Deployment runtime for one selection.
-    async fn target_for(&self, selection: &Selection) -> Option<ReviewTarget> {
-        if selection.deployment {
-            let (space_id, delegated) = self.deployment?;
-            let runtime = delegated
-                .resolve_runtime(space_id, selection.model.id)
-                .await
-                .ok()
-                .flatten()?;
-            if crate::model::personal::is_personal(&runtime.model, &runtime.provider)
-                || !usable_model(&runtime.model, &runtime.provider)
-            {
-                return None;
-            }
-            let protocol = parse_protocol(&runtime.provider)?;
-            return Some(ReviewTarget {
-                model: runtime.model,
-                provider: runtime.provider,
-                api_key: runtime.api_key,
-                protocol,
-                source: selection.source,
-            });
-        }
-        let api_key = self
-            .secrets
-            .provider_key(selection.provider.id)
-            .await
-            .ok()?;
-        Some(ReviewTarget {
-            model: selection.model.clone(),
-            provider: selection.provider.clone(),
-            api_key,
-            protocol: selection.protocol,
-            source: selection.source,
-        })
-    }
-
-    /// Finishes one selection with its resolved source and callable target.
-    async fn finish(&self, configured: Option<Id>, selection: Selection) -> ReviewResolution {
-        let target = self.target_for(&selection).await;
-        let effective = match &target {
-            Some(target) => ResolvedReviewModel {
-                id: target.model.id,
-                name: target.model.name.clone(),
-                source: target.source,
-            },
-            None => ResolvedReviewModel {
-                id: selection.model.id,
-                name: selection.model.name.clone(),
-                source: selection.source,
-            },
-        };
-        ReviewResolution {
-            configured,
-            effective: Some(effective),
-            target,
-        }
-    }
-
-    /// Resolves Auto review's effective Model and callable target for `acting`.
-    ///
-    /// The order is the Space's explicit choice, the deployment's configured
-    /// Model, the effective Space default, and finally the acting User's own
-    /// Personal Model. A paused or disabled Provider or Model, a Model that
-    /// cannot call tools, and another User's Personal Model are skipped at
-    /// every step. A selected Model whose key or runtime is absent is still
-    /// reported as effective, but `target` is `None`, so Auto keeps Standard.
-    pub(crate) async fn resolve(&self, acting: Id) -> ReviewResolution {
-        let (configured, space) = self.space_choice();
-        let mut catalog = None;
-        let mut catalog_loaded = false;
-        match space {
-            SpaceChoice::Local(selection) => return self.finish(configured, *selection).await,
-            SpaceChoice::Missing(id) => {
-                // A recorded id outside Space state may name a Deployment
-                // Model. A failed catalog read must not silently fall down to
-                // another reviewer, so it leaves the choice unresolved.
-                match crate::model::deployment::try_load_deployment_catalog(self.deployment).await {
-                    Ok(found) => {
-                        catalog_loaded = true;
-                        catalog = found;
-                        if let Some(selection) = catalog.as_ref().and_then(|catalog| {
-                            deployment_selection(catalog, id, ReviewModelSource::Space)
-                        }) {
-                            return self.finish(configured, selection).await;
-                        }
-                    }
-                    Err(error) => {
-                        tracing::warn!(
-                            target: "neha::billing",
-                            event = "billing.deployment_catalog_failed",
-                            error = %error,
-                            "cannot load the Deployment hosted Model catalog for the recorded review Model"
-                        );
-                        return ReviewResolution {
-                            configured,
-                            effective: None,
-                            target: None,
-                        };
-                    }
-                }
-            }
-            SpaceChoice::Absent | SpaceChoice::Unusable => {}
-        }
-        let (configured, config) = self.config_choice();
-        if let Some(selection) = config {
-            return self.finish(configured, selection).await;
-        }
-        if !catalog_loaded {
-            match crate::model::deployment::try_load_deployment_catalog(self.deployment).await {
-                Ok(found) => catalog = found,
-                // A failed catalog read would hide the Deployment default and
-                // could switch the reviewer to a Personal key; fail closed.
-                Err(error) => {
-                    tracing::warn!(
-                        target: "neha::billing",
-                        event = "billing.deployment_catalog_failed",
-                        error = %error,
-                        "cannot load the Deployment hosted Model catalog for Auto review"
-                    );
-                    return ReviewResolution {
-                        configured,
-                        effective: None,
-                        target: None,
-                    };
-                }
-            }
-        }
-        let policy = self.store.quota_policy().await.unwrap_or_default();
-        let (configured, selection) =
-            self.default_or_personal_choice(acting, catalog.as_ref(), &policy);
-        match selection {
-            Some(selection) => self.finish(configured, selection).await,
-            None => ReviewResolution {
-                configured,
-                effective: None,
-                target: None,
-            },
-        }
-    }
-}
-
 /// How one User's approval choice applies to one call.
 pub(crate) enum ApprovalGate {
     /// The recorded rules and the Standard boundaries decide.
@@ -426,137 +179,7 @@ pub(crate) async fn effective_gate(deps: Option<&RunDeps>, acting: Id) -> Approv
 /// path cannot run, so the call keeps its card.
 pub(crate) async fn review_target(deps: Option<&RunDeps>, acting: Id) -> Option<ReviewTarget> {
     let deps = deps?;
-    ReviewSource::from_deps(deps).resolve(acting).await.target
-}
-
-/// Parses the protocol one Provider speaks.
-fn parse_protocol(provider: &ProviderView) -> Option<ProviderProtocol> {
-    serde_json::from_value(Value::String(provider.protocol.clone())).ok()
-}
-
-/// Returns whether a Provider and Model can be called for review.
-fn usable_model(model: &ModelView, provider: &ProviderView) -> bool {
-    provider.enabled != Some(false)
-        && model
-            .overrides
-            .as_ref()
-            .and_then(|overrides| overrides.enabled)
-            != Some(false)
-        && model.tools
-}
-
-/// Resolves one Model held in Space state.
-///
-/// `personal_owner` is `Some` only for the acting User's own Personal Model;
-/// every other priority rejects a Personal Model because its key belongs to
-/// one User and a review runs for another.
-fn state_selection(
-    state: &State,
-    model: &ModelView,
-    source: ReviewModelSource,
-    personal_owner: Option<Id>,
-) -> Option<Selection> {
-    let provider = state.providers.get(&model.provider)?;
-    let personal = crate::model::personal::is_personal(model, provider);
-    match personal_owner {
-        Some(owner) => {
-            if provider.owner != Some(owner) || !state.allow_personal_providers() {
-                return None;
-            }
-        }
-        None => {
-            if personal {
-                return None;
-            }
-        }
-    }
-    if !usable_model(model, provider) {
-        return None;
-    }
-    let protocol = parse_protocol(provider)?;
-    Some(Selection {
-        model: model.clone(),
-        provider: provider.clone(),
-        protocol,
-        source,
-        deployment: false,
-    })
-}
-
-/// Resolves one Deployment Model from the catalog.
-fn deployment_selection(
-    catalog: &crate::seam::DeploymentModelCatalog,
-    id: Id,
-    source: ReviewModelSource,
-) -> Option<Selection> {
-    let model = catalog.models.iter().find(|model| model.id == id)?;
-    let provider = catalog
-        .providers
-        .iter()
-        .find(|provider| provider.id == model.provider)?;
-    if crate::model::personal::is_personal(model, provider) || !usable_model(model, provider) {
-        return None;
-    }
-    let protocol = parse_protocol(provider)?;
-    Some(Selection {
-        model: model.clone(),
-        provider: provider.clone(),
-        protocol,
-        source,
-        deployment: true,
-    })
-}
-
-/// Resolves the deployment-configured review Model by identifier or name.
-///
-/// The name is a Model identifier or a Provider's Model name. A name several
-/// Models share resolves to the Space's default Model when it is one of them,
-/// and otherwise to the lowest identifier, so the choice never depends on map
-/// order. Only usable Space Models are candidates, so a paused Model named
-/// beside a running one is skipped.
-fn config_selection(state: &State, configured: &str) -> Option<Selection> {
-    if let Some(model) = configured
-        .parse::<Id>()
-        .ok()
-        .and_then(|id| state.models.get(&id))
-    {
-        return state_selection(state, model, ReviewModelSource::Config, None);
-    }
-    let default = state.default_model().map(|model| model.id);
-    let mut candidates: Vec<&ModelView> = state
-        .models
-        .values()
-        .filter(|model| model.name == configured)
-        .filter(|model| state_selection(state, model, ReviewModelSource::Config, None).is_some())
-        .collect();
-    candidates.sort_by_key(|model| model.id);
-    let selected = candidates
-        .iter()
-        .find(|model| Some(model.id) == default)
-        .copied()
-        .or_else(|| candidates.first().copied())?;
-    state_selection(state, selected, ReviewModelSource::Config, None)
-}
-
-/// Resolves the acting User's own usable Personal Model, if any.
-fn personal_selection(state: &State, acting: Id) -> Option<Selection> {
-    if !state.allow_personal_providers() {
-        return None;
-    }
-    let mut candidates: Vec<&ModelView> = state
-        .models
-        .values()
-        .filter(|model| {
-            state
-                .providers
-                .get(&model.provider)
-                .is_some_and(|provider| provider.owner == Some(acting))
-        })
-        .collect();
-    candidates.sort_by_key(|model| model.id);
-    candidates
-        .into_iter()
-        .find_map(|model| state_selection(state, model, ReviewModelSource::Personal, Some(acting)))
+    deps.model.resolve_review(acting).await.target
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -587,7 +210,7 @@ pub(crate) async fn review_call(
     log: &RunLog<'_>,
     scrubber: Option<&dyn ReasoningRedactor>,
     target: &ReviewTarget,
-    meter: Option<&crate::billing::RunUsageMeter>,
+    meter: Option<&neha_record::billing::RunUsageMeter>,
     tool: &str,
     server: Option<&str>,
     arguments: &Value,
@@ -624,33 +247,12 @@ pub(crate) async fn review_call(
     let arguments = arguments.as_str();
     let action = format_action(tool, server, &clip_action(arguments));
     let request = request_text(&message, &bot_name, &bot_role, &action);
-    let provider = target.provider.id.to_string();
-    let request = ChatRequest {
-        base_url: &target.provider.base_url,
-        api_key: &target.api_key,
-        model: &target.model.name,
-        provider: &provider,
-        provider_scope: target.provider.scope,
-        messages: vec![
-            ChatMessage::new(ChatRole::System, SYSTEM_PROMPT),
-            ChatMessage::new(ChatRole::User, request),
-        ],
-        tools: Vec::new(),
-        max_output: MAX_REVIEW_OUTPUT,
-        protocol: target.protocol,
-        thinking: None,
-        thinking_map: None,
-        continuation: None,
-        allow_empty: false,
-        cache_key: None,
-        disable_tools: false,
-    };
     let timeout = deps.plane.config.approvals.review_timeout;
     let review_meter = meter.map(|meter| {
         meter.for_review(
             target.provider.scope,
             target.provider.id,
-            crate::billing::provider_label(&target.provider),
+            neha_record::billing::provider_label(&target.provider),
             target.model.id,
             target.model.name.clone(),
             target.model.pricing.clone(),
@@ -667,16 +269,19 @@ pub(crate) async fn review_call(
             Ok(())
         }
     };
-    let call = deps.model.chat_with_controls(
-        request,
-        Some(&draining),
+    let call = deps.model.review_chat(
+        target,
+        SYSTEM_PROMPT,
+        &request,
+        MAX_REVIEW_OUTPUT,
+        &draining,
         review_meter
             .as_deref()
-            .map(|meter| meter as &dyn crate::billing::UsageMeter),
+            .map(|meter| meter as &dyn neha_record::billing::UsageMeter),
     );
 
     match tokio::time::timeout(timeout, call).await {
-        Ok(Ok(reply)) => Ok(parse_verdict(&reply.text)),
+        Ok(Ok(text)) => Ok(parse_verdict(&text)),
         // A drain that landed during the attempt is a handoff, not a reviewer
         // failure: stop cleanly instead of asking through a card.
         _ if log.pod_draining() => Err(LoopError::Draining),
@@ -1721,7 +1326,8 @@ mod resolution_tests {
     use neha::surface::ModelOverrides;
     use serde_json::json;
 
-    use super::{ApprovalGate, ReviewModelSource, ReviewResolution, ReviewSource, effective_gate};
+    use super::{ApprovalGate, ReviewModelSource, ReviewResolution, effective_gate};
+    use crate::commands::bot_ports::ReviewSource;
     use crate::commands::fixtures::TestSpace;
     use crate::config::ApprovalsConfig;
     use crate::seam::{BoxFuture, DelegatedModels, DeploymentModelCatalog, DeploymentModelRuntime};

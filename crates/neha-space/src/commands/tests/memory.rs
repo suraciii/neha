@@ -2299,7 +2299,7 @@ async fn a_flush_note_lands_in_the_groups_scope_and_replaces_its_target() {
             .insert(run, "one-time resume hint".to_owned());
     }
     let log = crate::bot::run::RunLog {
-        plane: &space.plane,
+        plane: space.deps().plane.as_ref(),
         deps: space.deps(),
         bot,
         acting: member,

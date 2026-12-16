@@ -13,8 +13,8 @@ use neha_computer::Picture;
 use neha_loop::{RecordedCall as LoopCall, Resume, call_id};
 use serde_json::json;
 
+use crate::bot::error::BotError;
 use crate::bot::run::{ContinuePlan, RecoveryPlan};
-use crate::error::ApiError;
 use crate::state::{State, StateCollections as _};
 use crate::store::ProjectedStore;
 use crate::store::read::HistorySnapshot;
@@ -936,7 +936,7 @@ pub(crate) fn prepare_resume(
         Resume,
         neha::usage::Usage,
     ),
-    ApiError,
+    BotError,
 > {
     let RecoveryInput {
         history: mut messages,
@@ -949,7 +949,7 @@ pub(crate) fn prepare_resume(
         .iter()
         .any(|action| action.status == RecordedActionStatus::Unknown)
     {
-        return Err(ApiError::internal(
+        return Err(BotError::internal(
             "an action started and never returned; it cannot run again",
         ));
     }
@@ -964,7 +964,7 @@ pub(crate) fn prepare_resume(
             .collect();
         if let Some(completed) = run.steps.iter().find(|step| step.index == recorded.step) {
             if completed.tool_calls as usize != recorded.calls.len() {
-                return Err(ApiError::internal("a step's calls do not match its result"));
+                return Err(BotError::internal("a step's calls do not match its result"));
             }
             append_replay(
                 state,
@@ -978,12 +978,12 @@ pub(crate) fn prepare_resume(
                 mcp,
                 pictures,
             )
-            .map_err(ApiError::internal)?;
+            .map_err(BotError::internal)?;
             base_usage += recorded.usage.unwrap_or_default();
             continue;
         }
         if current.is_some() {
-            return Err(ApiError::internal(
+            return Err(BotError::internal(
                 "a run has more than one unfinished step",
             ));
         }
@@ -1015,7 +1015,7 @@ pub(crate) fn prepare_resume(
                         || call.tool != neha_loop::tools::ASK_USER
                         || call.server.is_some())
             }) {
-                return Err(ApiError::internal(
+                return Err(BotError::internal(
                     "the Question does not name its position's call",
                 ));
             }
@@ -1027,7 +1027,7 @@ pub(crate) fn prepare_resume(
                         || call.tool != neha_loop::tools::REQUEST_CREDENTIAL
                         || call.server.is_some())
             }) {
-                return Err(ApiError::internal(
+                return Err(BotError::internal(
                     "the credential request does not name its position's call",
                 ));
             }
@@ -1075,7 +1075,7 @@ pub(crate) fn prepare_resume(
                         from = index;
                         break;
                     }
-                    return Err(ApiError::internal("a pending approval cannot resume a run"));
+                    return Err(BotError::internal("a pending approval cannot resume a run"));
                 }
                 if after_wait {
                     from = index;
@@ -1096,7 +1096,7 @@ pub(crate) fn prepare_resume(
                     from = index;
                     break;
                 }
-                return Err(ApiError::internal("a plan call has no recorded result"));
+                return Err(BotError::internal("a plan call has no recorded result"));
             } else if is_vault_call(call) {
                 if state
                     .vault_answer(run.id, recorded.step, &call.call)
@@ -1134,7 +1134,7 @@ pub(crate) fn prepare_resume(
                     from = index;
                     break;
                 }
-                return Err(ApiError::internal("a Subagent call has no recorded result"));
+                return Err(BotError::internal("a Subagent call has no recorded result"));
             } else if is_load_tools_call(call) {
                 // A refused load kept the failed Action the loop ran for it;
                 // consume that action so the step's calls still line up.
@@ -1162,7 +1162,7 @@ pub(crate) fn prepare_resume(
                 break;
             } else if let Some(action) = remaining_actions.next() {
                 if !call_matches_action(action, call, mcp) {
-                    return Err(ApiError::internal(
+                    return Err(BotError::internal(
                         "a step's calls do not match its results",
                     ));
                 }
@@ -1175,7 +1175,7 @@ pub(crate) fn prepare_resume(
                         || approval.server != call.server
                         || approval.arguments != call.arguments
                     {
-                        return Err(ApiError::internal(
+                        return Err(BotError::internal(
                             "the approval does not name its position's call",
                         ));
                     }
@@ -1185,7 +1185,7 @@ pub(crate) fn prepare_resume(
                     break;
                 }
                 if approval.expired {
-                    return Err(ApiError::internal(
+                    return Err(BotError::internal(
                         "an expired approval has no recorded skip",
                     ));
                 }
@@ -1196,7 +1196,7 @@ pub(crate) fn prepare_resume(
                     from = index;
                     break;
                 }
-                return Err(ApiError::internal("a pending approval cannot resume a run"));
+                return Err(BotError::internal("a pending approval cannot resume a run"));
             }
             let question = state.questions.values().find(|question| {
                 question.run == run.id
@@ -1208,7 +1208,7 @@ pub(crate) fn prepare_resume(
                     || call.tool != neha_loop::tools::ASK_USER
                     || call.server.is_some()
                 {
-                    return Err(ApiError::internal(
+                    return Err(BotError::internal(
                         "the Question does not name its position's call",
                     ));
                 }
@@ -1216,7 +1216,7 @@ pub(crate) fn prepare_resume(
                     from = index;
                     break;
                 }
-                return Err(ApiError::internal("a pending Question cannot resume a run"));
+                return Err(BotError::internal("a pending Question cannot resume a run"));
             }
             let request = state.vault_requests.values().find(|request| {
                 request.run == run.id && request.step == recorded.step && request.index == position
@@ -1226,7 +1226,7 @@ pub(crate) fn prepare_resume(
                     || call.tool != neha_loop::tools::REQUEST_CREDENTIAL
                     || call.server.is_some()
                 {
-                    return Err(ApiError::internal(
+                    return Err(BotError::internal(
                         "the credential request does not name its position's call",
                     ));
                 }
@@ -1237,7 +1237,7 @@ pub(crate) fn prepare_resume(
                 if request.answered {
                     continue;
                 }
-                return Err(ApiError::internal(
+                return Err(BotError::internal(
                     "a pending credential request cannot resume a run",
                 ));
             }
@@ -1245,7 +1245,7 @@ pub(crate) fn prepare_resume(
                 from = index;
                 break;
             }
-            return Err(ApiError::internal(
+            return Err(BotError::internal(
                 "a run step has a call with no recorded result",
             ));
         }
@@ -1253,7 +1253,7 @@ pub(crate) fn prepare_resume(
         break;
     }
     let (reply, from, approved_action, handoff, skipped) =
-        current.ok_or_else(|| ApiError::internal("the run has no unfinished step to resume"))?;
+        current.ok_or_else(|| BotError::internal("the run has no unfinished step to resume"))?;
     let actions: Vec<&crate::state::ActionView> = run
         .actions
         .iter()
@@ -1268,14 +1268,14 @@ pub(crate) fn prepare_resume(
         reply.step,
         &reply.consumed_steers,
     )
-    .map_err(ApiError::internal)?;
+    .map_err(BotError::internal)?;
     append_deliveries(
         &snapshot,
         reply.step,
         &mut messages,
         &reply.consumed_deliveries,
     )
-    .map_err(ApiError::internal)?;
+    .map_err(BotError::internal)?;
     append_results(
         state,
         &snapshot,
@@ -1288,7 +1288,7 @@ pub(crate) fn prepare_resume(
         mcp,
         pictures,
     )
-    .map_err(ApiError::internal)?;
+    .map_err(BotError::internal)?;
     let resume = Resume {
         step: reply.step,
         content: reply.content.clone(),

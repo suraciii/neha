@@ -19,8 +19,8 @@
 use neha::id::Id;
 use neha::record::{Author, EventDraft, EventKind, RunOrigin, RunQueued, RunStatus};
 
+use crate::bot::ports::PlaneHolder;
 use crate::bot::process_events::USER_STOPPED_REASON;
-use crate::bot::process_sessions::EventPlane;
 use crate::state::{ContainerKind, StateAccess as _};
 use crate::store::AppendRequest;
 use crate::store::background::{BackgroundProcessRow, BackgroundProcessStatus};
@@ -163,7 +163,7 @@ pub(crate) fn wake_command(computer: Id, session: &str, tag: &str) -> (Id, Strin
 /// stored command must carry this wake's fingerprint; an unrelated command on
 /// the deterministic id is not a recorded wake.
 pub(crate) async fn terminal_wake_recorded(
-    plane: &EventPlane,
+    plane: &PlaneHolder,
     computer: Id,
     session: &str,
 ) -> Result<bool, crate::store::StoreError> {
@@ -187,7 +187,7 @@ pub(crate) async fn terminal_wake_recorded(
 /// so a caller holding a user-stop mark can keep it for a later exit notice;
 /// it still says nothing to a Computer channel.
 pub(crate) async fn enqueue(
-    plane: &EventPlane,
+    plane: &PlaneHolder,
     computer: Id,
     session: &str,
     kind: WakeKind<'_>,
@@ -298,7 +298,7 @@ pub(crate) async fn enqueue(
     // a wake can never record a value the read path would have removed.
     let scrubber = match launch.as_deref() {
         Some(launch) => {
-            crate::bot::commands::runs::inspect_scrubber(
+            crate::bot::run::redaction::inspect_scrubber(
                 &plane.state,
                 plane.store.as_ref(),
                 Some(&plane.secrets),
@@ -388,7 +388,7 @@ fn thread_is_waiting(state: &crate::state::State, row: &BackgroundProcessRow) ->
 fn wake_text(
     row: &BackgroundProcessRow,
     kind: &WakeKind<'_>,
-    scrubber: Option<&crate::bot::commands::runs::Scrubbed>,
+    scrubber: Option<&crate::bot::run::redaction::Scrubbed>,
 ) -> String {
     let mut text = String::new();
     let stop_reason = match kind {
@@ -565,7 +565,7 @@ pub(crate) fn has_final_output(snapshot: Option<&str>) -> bool {
 fn append_snapshot(
     text: &mut String,
     snapshot: Option<&str>,
-    scrubber: Option<&crate::bot::commands::runs::Scrubbed>,
+    scrubber: Option<&crate::bot::run::redaction::Scrubbed>,
     can_read: bool,
 ) {
     let Some(snapshot) = snapshot.filter(|snapshot| !snapshot.trim().is_empty()) else {
@@ -607,8 +607,8 @@ mod tests {
         EndStage, MAX_PROCESS_AUTO_WAKES, MAX_WAKE_SNAPSHOT_BYTES, WakeKind, WakeOutcome,
         append_snapshot, floor_char_boundary, wake_text,
     };
-    use crate::bot::commands::runs::Scrubbed;
     use crate::bot::process_events::USER_STOPPED_REASON;
+    use crate::bot::run::redaction::Scrubbed;
     use crate::store::background::{BackgroundProcessRow, BackgroundProcessStatus};
     use neha::id::Id;
 
@@ -1035,14 +1035,14 @@ mod tests {
             snapshot: "$ ",
         };
         assert_eq!(
-            super::enqueue(&space.plane, computer, "process-1", watch())
+            super::enqueue(space.deps().plane.as_ref(), computer, "process-1", watch())
                 .await
                 .queued_bot(),
             Some(bot),
             "the first fired watch queues its Run"
         );
         assert_eq!(
-            super::enqueue(&space.plane, computer, "process-1", watch()).await,
+            super::enqueue(space.deps().plane.as_ref(), computer, "process-1", watch()).await,
             WakeOutcome::Refused,
             "a second fired watch joins the Run already queued"
         );
@@ -1090,7 +1090,7 @@ mod tests {
             input.push_str("\nLast output:\n[background process process-2]\n");
         }
         assert_eq!(
-            super::enqueue(&space.plane, computer, "process-2", watch())
+            super::enqueue(space.deps().plane.as_ref(), computer, "process-2", watch())
                 .await
                 .queued_bot(),
             Some(bot),
@@ -1123,7 +1123,7 @@ mod tests {
             run.input = Some("[background process process-3]\n".to_owned());
         }
         assert_eq!(
-            super::enqueue(&space.plane, computer, "process-3", watch())
+            super::enqueue(space.deps().plane.as_ref(), computer, "process-3", watch())
                 .await
                 .queued_bot(),
             Some(bot),

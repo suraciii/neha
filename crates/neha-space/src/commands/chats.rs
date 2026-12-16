@@ -602,7 +602,7 @@ async fn remove_group_member(
     // Withdrawing a member's authority also ends the background processes it
     // started in this Group: they outlive their Run, so the Run cascade above
     // cannot reach them.
-    if let Some(cleanup) = crate::bot::commands::bots::background_cleanup(context) {
+    if let Some(cleanup) = crate::commands::bots::background_cleanup(context) {
         match member {
             // An Owner keeps Post implicitly, and an explicit member still
             // posts through a Group-wide Post Grant when their own grant is
@@ -728,7 +728,7 @@ pub(crate) async fn group_delete(
     }
     // Every background process in the deleted Group dies with it, including
     // the ones whose Runs already ended.
-    if let Some(cleanup) = crate::bot::commands::bots::background_cleanup(context) {
+    if let Some(cleanup) = crate::commands::bots::background_cleanup(context) {
         cleanup.chat(group).await;
     }
     Ok(Outcome {
@@ -1402,7 +1402,7 @@ pub(crate) async fn group_grant_set(
     // lost Post as well as the Runs the cascade above stopped. An Owner and an
     // explicitly retained Post holder keep theirs.
     if let (Some(cleanup), Some(affected)) = (
-        crate::bot::commands::bots::background_cleanup(context),
+        crate::commands::bots::background_cleanup(context),
         affected.as_ref(),
     ) {
         match affected {
@@ -1568,7 +1568,7 @@ async fn revoke_everyone(
     // Their background processes in the Group end now, too; the Owner's and
     // explicitly retained Users' processes stay.
     if let (Some(cleanup), Some(affected)) = (
-        crate::bot::commands::bots::background_cleanup(context),
+        crate::commands::bots::background_cleanup(context),
         affected.as_ref(),
     ) {
         match affected {

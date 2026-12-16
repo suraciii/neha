@@ -5,38 +5,41 @@
 //! queue-side start and failure writes, `execute` owns the Model loop's
 //! request lifecycle, `journal` records each step and tool answer, and
 //! `prompt`, `action`, `recovery`, and `canvas` build what the Model
-//! reads and answers. The command surface supplies its MCP capabilities,
-//! recovery planner, and Computer runtime through narrow traits.
+//! reads and answers. `redaction`, `drafts`, `naming`, `ssh_plan`, and
+//! `management_call` hold the pure rules the Run engine and the delivery layer
+//! share. The command surface supplies its MCP capabilities, recovery planner,
+//! and Computer runtime through narrow traits.
 
 mod action;
 pub(crate) use action::{MAX_ANSWER_BYTES, page_reference};
 pub(crate) mod admission;
 pub(crate) mod auto_review;
 pub(crate) mod canvas;
+pub(crate) mod drafts;
 mod execute;
 pub(crate) mod journal;
 mod lifecycle;
+pub(crate) mod management_call;
+pub(crate) mod model;
+pub(crate) mod naming;
 pub(crate) mod process_wake;
 mod prompt;
 pub(crate) mod queue;
 pub(crate) use queue::*;
 mod recovery;
+pub(crate) mod redaction;
+pub(crate) mod ssh_plan;
 
-pub(crate) use execute::{McpDiscoveryFailure, ScreenOffer, UnavailableMcp, discover_server_tools};
+pub(crate) use execute::{OfferedTools, ScreenOffer, UnavailableMcp};
+
+pub(crate) use model::{check_thinking_capability, provider_protocol, selected_default_thinking};
 
 pub(crate) use execute::Finished;
 pub(crate) use execute::{
-    ActionScrubber, McpCredentialFuture, OfferedTools, RunActionRuntime, RunExecution,
-    RunMcpCapabilities, RunRecoveryPlanner, RunRuntime, StdioSpecFuture, bot_environment,
-    cache_key_for_run, compact_history, discover_tools, execute_run, finish_completion,
-    finish_recovered_final, load_resume_continuation, maybe_settle_legacy_command,
-    mcp_tool_fits_run, replay_pictures, restore_loaded_tools, run_access, screens_offered,
-    server_secret_set, ssh_runtime,
-};
-#[cfg(test)]
-pub(crate) use execute::{
-    MAX_MCP_DESCRIPTION_BYTES, MAX_MCP_SCHEMA_BYTES, declaration_carries, mcp_declaration_fits,
-    record_recovered_action, recorded_pictures, screens_offered_in, unrecoverable_action_reply,
+    ActionScrubber, RunActionRuntime, RunExecution, RunRecoveryPlanner, bot_environment,
+    cache_key_for_run, compact_history, execute_run, finish_completion, finish_recovered_final,
+    load_resume_continuation, maybe_settle_legacy_command, replay_pictures, restore_loaded_tools,
+    run_access, screens_offered,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use execute::{
@@ -44,6 +47,9 @@ pub(crate) use execute::{
     verify_recovered_action,
 };
 #[cfg(test)]
+pub(crate) use execute::{
+    record_recovered_action, recorded_pictures, screens_offered_in, unrecoverable_action_reply,
+};
 pub(crate) use journal::ExposedMcpTool;
 #[cfg(test)]
 pub(crate) use journal::FlushedNote;
@@ -74,6 +80,7 @@ pub(crate) use prompt::PrerequisiteEvidence;
 pub(crate) use prompt::delivery_text;
 pub(crate) use prompt::guide_visible;
 pub(crate) use prompt::load_prerequisite_evidence;
+pub(crate) use prompt::run_tools_and_skills;
 pub(crate) use prompt::snapshot_message_text;
 pub(crate) use prompt::{
     HistoryCursor, build_history_from_snapshot, history_cursors_from_snapshot,

@@ -15,8 +15,8 @@ use neha::time::Timestamp;
 use neha_loop::model::{Message as LoopMessage, Role as LoopRole};
 
 use super::execute::UnavailableMcp;
+use crate::bot::error::BotError;
 use crate::bot::memory::memory_applies;
-use crate::error::ApiError;
 use crate::state::State;
 use crate::store::ProjectedStore;
 use crate::store::read::{HistoryRequest, HistorySnapshot, HistoryWindowRequest};
@@ -1457,15 +1457,15 @@ pub(crate) async fn load_history_snapshot<'a>(
     store: &ProjectedStore,
     state: crate::state::StateRef<'a>,
     run_id: Id,
-) -> Result<(HistorySnapshot, RwLockReadGuard<'a, State>), ApiError> {
+) -> Result<(HistorySnapshot, RwLockReadGuard<'a, State>), BotError> {
     for _ in 0..4 {
         let (request, expected_run, expected_replies) = {
-            let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+            let state = state.read().map_err(|_| BotError::internal("state lock"))?;
             let expected_run = state
                 .runs
                 .get(&run_id)
                 .cloned()
-                .ok_or_else(|| ApiError::internal("the Run is gone"))?;
+                .ok_or_else(|| BotError::internal("the Run is gone"))?;
             let request = HistoryRequest::for_run(&expected_run, &state);
             let expected_replies = state.run_replies(run_id).to_vec();
             (request, expected_run, expected_replies)
@@ -1475,15 +1475,15 @@ pub(crate) async fn load_history_snapshot<'a>(
             .reader()
             .history_snapshot(request)
             .await
-            .map_err(|error| ApiError::internal(format!("history snapshot: {error}")))?;
-        let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+            .map_err(|error| BotError::internal(format!("history snapshot: {error}")))?;
+        let state = state.read().map_err(|_| BotError::internal("state lock"))?;
         if state.runs.get(&run_id) == Some(&expected_run)
             && state.run_replies(run_id) == expected_replies.as_slice()
         {
             return Ok((snapshot, state));
         }
     }
-    Err(ApiError::internal(
+    Err(BotError::internal(
         "the Run changed while its history was read",
     ))
 }
@@ -1521,8 +1521,8 @@ pub(crate) fn build_history_from_snapshot(
 pub(crate) fn build_history(
     state: crate::state::StateRef<'_>,
     pending: &PendingRun,
-) -> Result<Vec<LoopMessage>, ApiError> {
-    let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+) -> Result<Vec<LoopMessage>, BotError> {
+    let state = state.read().map_err(|_| BotError::internal("state lock"))?;
     let request = state.runs.get(&pending.run).map_or_else(
         || HistoryRequest {
             run: pending.run,

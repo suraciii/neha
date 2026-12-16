@@ -19,8 +19,8 @@ use super::{
     stop_end_events,
     vault::vault_remove,
 };
-use crate::bot::automation::commands::remove as standing_remove;
-use crate::bot::commands::bots::bot_delete_inner;
+use crate::commands::bots::bot_delete_inner;
+use crate::commands::standing::remove as standing_remove;
 
 #[cfg(feature = "test-support")]
 type TestPause = (
@@ -238,7 +238,7 @@ async fn remove_account_inner(
     // Background processes the Member started can outlive their Run and even
     // live on another Member's Bot, so stop them by acting User before any
     // resource they write to is disposed.
-    if let Some(cleanup) = crate::bot::commands::bots::background_cleanup(&context) {
+    if let Some(cleanup) = crate::commands::bots::background_cleanup(&context) {
         cleanup.acting_user(account.id).await;
     }
     #[cfg(feature = "test-support")]

@@ -12,14 +12,13 @@ use neha_loop::Resume;
 use serde_json::json;
 
 use crate::bot::automation::StandingControl;
+use crate::bot::error::BotError;
 use crate::bot::expiry::Expiry;
+use crate::bot::ports::{BotModelPort, BotQuotaPort};
 use crate::bot::run::RunQueue;
-use crate::commit::{append, append_request};
 use crate::config::LimitsConfig;
 use crate::conversation::drafts::MessageDraft;
-use crate::error::ApiError;
 use crate::secrets::Secrets;
-use crate::server::FanoutRouter;
 use crate::state::{BotView, ComputerView, ModelView, ProviderView, RunStatus, RunView, State};
 use crate::store::{AppendRequest, ProjectedStore};
 
@@ -149,17 +148,16 @@ pub(crate) async fn start_run(
     store: &ProjectedStore,
     state: crate::state::StateRef<'_>,
     _events: &tokio::sync::broadcast::Sender<Event>,
-    _fanout: &FanoutRouter,
     pending: &PendingRun,
     runs: &RunQueue,
     expiry: &Expiry,
     standing: &StandingControl,
-) -> Result<bool, ApiError> {
+) -> Result<bool, BotError> {
     // The start is recorded under the Bot's gate, so it cannot land after the
     // stop that ended the run it selected.
     let _gate = runs.gate(pending.bot.id).await;
     let (queued, has_recorded_cwd) = {
-        let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+        let state = state.read().map_err(|_| BotError::internal("state lock"))?;
         state.runs.get(&pending.run).map_or((false, false), |run| {
             (run.status == RunStatus::Queued, run.cwd.is_some())
         })
@@ -223,7 +221,7 @@ pub(crate) async fn start_run(
         .acting(pending.acting),
     );
     let command = Id::new();
-    match append_request(
+    match BotError::append_request(
         store,
         AppendRequest::new(command, format!("run.start:{}", pending.run), drafts).with_at(now),
     )
@@ -245,15 +243,14 @@ pub(crate) async fn resume_pending_with_billing(
     store: Option<&dyn crate::store::RecordBackend>,
     state: crate::state::StateRef<'_>,
     secrets: &Secrets,
-    deployment: Option<(Id, &std::sync::Arc<dyn crate::seam::DelegatedModels>)>,
-    reservations: Option<&std::sync::Arc<crate::billing::QuotaReservations>>,
-    worker_runtime: Option<&crate::workers::WorkerRuntime>,
+    model: &dyn BotModelPort,
+    quota: &dyn BotQuotaPort,
     now: neha::time::Timestamp,
     run: &RunView,
-) -> Result<PendingRun, ApiError> {
+) -> Result<PendingRun, BotError> {
     let (bot, chat, default_thinking) = {
         use crate::state::{ContainerKind, ConversationView, StateAccess};
-        let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+        let state = state.read().map_err(|_| BotError::internal("state lock"))?;
         // A queued Thread can lose its Grant before the Bot gets its turn.
         let (bot_id, view) = match state.container_kind(run.chat) {
             Some(ContainerKind::Chat) => {
@@ -263,7 +260,7 @@ pub(crate) async fn resume_pending_with_billing(
             Some(ContainerKind::Group | ContainerKind::Board)
                 if !state.can_act_in_conversation(run.chat, run.bot, run.acting) =>
             {
-                return Err(ApiError::not_found("no such Conversation"));
+                return Err(BotError::not_found("no such Conversation"));
             }
             Some(ContainerKind::Group) => (
                 run.bot,
@@ -273,27 +270,26 @@ pub(crate) async fn resume_pending_with_billing(
                 run.bot,
                 ConversationView::Board(state.boards[&run.chat].clone()),
             ),
-            None => return Err(ApiError::not_found("no such Conversation")),
+            None => return Err(BotError::not_found("no such Conversation")),
         };
         let bot = state
             .bots
             .get(&bot_id)
             .cloned()
-            .ok_or_else(|| ApiError::not_found("no such Bot"))?;
+            .ok_or_else(|| BotError::not_found("no such Bot"))?;
         (bot, view, state.default_thinking)
     };
     let is_group = chat.is_threaded();
 
-    let (model, provider, api_key, thinking) = resolve_run_model(
-        store,
-        state,
-        secrets,
-        deployment,
-        &bot,
-        run.acting,
-        default_thinking,
-    )
-    .await?;
+    let resolved = model
+        .resolve_run_model(store, state, secrets, &bot, run.acting, default_thinking)
+        .await?;
+    let (model, provider, api_key, thinking) = (
+        resolved.model,
+        resolved.provider,
+        resolved.api_key,
+        resolved.thinking,
+    );
 
     // Quiet Watcher shell checks make no Model call; non-quiet Runs must pass
     // Member monthly quota, unpriced-Model, and Space Deployment credit checks
@@ -301,30 +297,17 @@ pub(crate) async fn resume_pending_with_billing(
     if !run.quiet
         && let Some(store) = store
     {
-        let (space_id, delegated) = match deployment {
-            Some((space_id, delegated)) => (Some(space_id), Some(delegated)),
-            None => (None, None),
-        };
-        if let Err(refusal) =
-            crate::billing::check_quota_allowed(crate::billing::QuotaCheckContext {
+        quota
+            .check_run_quota(
                 store,
-                delegated_models: delegated,
-                space_id,
-                reservations,
-                worker_runtime: worker_runtime
-                    .map(|worker| worker as &dyn crate::billing::BillingNotifier),
-                scope: provider.scope,
-                model_name: &model.name,
-                model_priced: model.pricing.is_some(),
-                acting_user: run.acting,
+                provider.scope,
+                &model.name,
+                model.pricing.is_some(),
+                run.acting,
                 now,
-            })
-            .await
-        {
-            return Err(ApiError::invalid_argument(quota_refusal_text(
-                refusal, is_group,
-            )));
-        }
+                is_group,
+            )
+            .await?;
     }
 
     let computer = run.computer.unwrap_or(bot.computer);
@@ -333,7 +316,7 @@ pub(crate) async fn resume_pending_with_billing(
     // tool asks the same authority through the lazy bind and answers with the
     // privacy-safe refusal. A pure chat never spends Hosted Compute.
     let (access, cwd, cwd_configured) = {
-        let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+        let state = state.read().map_err(|_| BotError::internal("state lock"))?;
         let access = resumed_access_with(&state, run, &bot)?;
         let computer_view = state.computers.get(&computer);
         let (cwd, cwd_configured) = resolve_run_cwd(run, &bot, computer_view);
@@ -371,195 +354,16 @@ pub(crate) async fn resume_pending_with_billing(
 ///
 /// A Group reply and its record are read by every member, so a Member's exact
 /// monthly amounts stay out of them even when that Member is the one acting.
-pub(crate) fn quota_refusal_text(refusal: crate::billing::QuotaRefusal, in_group: bool) -> String {
+pub(crate) fn quota_refusal_text(
+    refusal: neha_record::billing::QuotaRefusal,
+    in_group: bool,
+) -> String {
     let refusal = if in_group {
         refusal.privacy_safe()
     } else {
         refusal
     };
     refusal.message()
-}
-
-/// Maps a Personal Model refusal to the Run-start answer.
-fn personal_refusal(refusal: crate::model::personal::Refusal) -> ApiError {
-    use crate::model::personal::Refusal;
-    match refusal {
-        Refusal::Disabled => ApiError::invalid_argument(
-            "Personal Providers are disabled in this Space; switch this Bot to a Space or Deployment Model",
-        ),
-        Refusal::NotOwner => ApiError::invalid_argument(
-            "this Bot uses a Personal Model that is only usable by its owner",
-        ),
-        Refusal::NotPrivate => ApiError::invalid_argument(
-            "a Personal Model can only run on a private Bot outside Groups; switch this Bot to a Space or Deployment Model",
-        ),
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn resolve_run_model(
-    store: Option<&dyn crate::store::RecordBackend>,
-    state: crate::state::StateRef<'_>,
-    secrets: &Secrets,
-    deployment: Option<(Id, &std::sync::Arc<dyn crate::seam::DelegatedModels>)>,
-    bot: &BotView,
-    acting: Id,
-    default_thinking: Option<ThinkingLevel>,
-) -> Result<(ModelView, ProviderView, String, Option<ThinkingLevel>), ApiError> {
-    let local_lookup = |selected: Id| -> Result<Option<(ModelView, ProviderView)>, ApiError> {
-        let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
-        let Some(model) = state.models.get(&selected).cloned() else {
-            return Ok(None);
-        };
-        let provider = state
-            .providers
-            .get(&model.provider)
-            .cloned()
-            .ok_or_else(|| {
-                ApiError::invalid_argument("the Bot's Model has no Provider; choose another Model")
-            })?;
-        crate::model::personal::admit(&state, bot, acting).map_err(personal_refusal)?;
-        Ok(Some((model, provider)))
-    };
-
-    let (model, provider, api_key) = if let Some(selected) = bot.model {
-        if let Some((model, provider)) = local_lookup(selected)? {
-            let api_key = secrets.provider_key(provider.id).await.map_err(|_| {
-                ApiError::invalid_argument(
-                    "the Provider key is missing; connect the Provider again",
-                )
-            })?;
-            (model, provider, api_key)
-        } else if let Some((space_id, delegated)) = deployment {
-            let runtime = delegated
-                .resolve_runtime(space_id, selected)
-                .await
-                .map_err(|_| {
-                    ApiError::unavailable(
-                        "the Deployment's hosted Model service is temporarily unavailable; try again later",
-                    )
-                })?
-                .ok_or_else(|| missing_bot_model_error(bot))?;
-            (runtime.model, runtime.provider, runtime.api_key)
-        } else {
-            return Err(missing_bot_model_error(bot));
-        }
-    } else {
-        // Inherit the Space's effective default Model:
-        // 1. Explicit Space Deployment default (if configured & still published)
-        // 2. Space Provider default Model
-        // 3. Operator's recommended Deployment default Model
-        let policy = match store {
-            Some(store) => store.quota_policy().await.unwrap_or_default(),
-            None => crate::billing::StoredQuotaPolicy::default(),
-        };
-        let mut resolved_dep = None;
-        if let Some(dep_default) = policy.default_deployment_model
-            && let Some((space_id, delegated)) = deployment
-            && let Ok(Some(runtime)) = delegated.resolve_runtime(space_id, dep_default).await
-        {
-            resolved_dep = Some((runtime.model, runtime.provider, runtime.api_key));
-        }
-        if let Some(dep) = resolved_dep {
-            dep
-        } else {
-            let space_default = {
-                let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
-                state
-                    .default_model()
-                    .filter(|model| {
-                        model
-                            .overrides
-                            .as_ref()
-                            .and_then(|overrides| overrides.enabled)
-                            != Some(false)
-                            && state
-                                .providers
-                                .get(&model.provider)
-                                .is_none_or(|provider| provider.enabled != Some(false))
-                    })
-                    .cloned()
-                    .map(|model| {
-                        let provider = state.providers.get(&model.provider).cloned();
-                        (model, provider)
-                    })
-            };
-            if let Some((model, provider)) = space_default {
-                let provider = provider.ok_or_else(|| {
-                    ApiError::invalid_argument(
-                        "the Space's default Model has no Provider; ask an Admin to connect a Provider",
-                    )
-                })?;
-                let api_key = secrets.provider_key(provider.id).await.map_err(|_| {
-                    ApiError::invalid_argument(
-                        "the Provider key is missing; connect the Provider again",
-                    )
-                })?;
-                (model, provider, api_key)
-            } else if let Some((space_id, delegated)) = deployment {
-                let catalog = delegated.catalog(space_id).await.ok();
-                let dep_id = catalog
-                    .filter(|c| c.funded || c.ever_funded)
-                    .and_then(|c| c.default_model_id);
-                let runtime = match dep_id {
-                    Some(id) => delegated.resolve_runtime(space_id, id).await.ok().flatten(),
-                    None => None,
-                }
-                .ok_or_else(|| {
-                    ApiError::invalid_argument(
-                        "the Space has no default Model; ask an Admin to connect a Provider",
-                    )
-                })?;
-                (runtime.model, runtime.provider, runtime.api_key)
-            } else {
-                return Err(ApiError::invalid_argument(
-                    "the Space has no default Model; ask an Admin to connect a Provider",
-                ));
-            }
-        }
-    };
-
-    if provider.enabled == Some(false) {
-        return Err(ApiError::invalid_argument(
-            "the Bot's Provider is disabled; enable it or choose another Model",
-        ));
-    }
-    if model
-        .overrides
-        .as_ref()
-        .and_then(|overrides| overrides.enabled)
-        == Some(false)
-    {
-        return Err(ApiError::invalid_argument(
-            "the Bot's Model is disabled; choose another Model",
-        ));
-    }
-    if !model.tools {
-        return Err(ApiError::invalid_argument(
-            "the Bot's Model cannot call tools",
-        ));
-    }
-    let thinking = match bot.thinking {
-        Some(level) => {
-            crate::commands::check_thinking_capability(&model, level)?;
-            Some(level)
-        }
-        None if model.thinks => {
-            crate::commands::selected_default_thinking(&model, default_thinking)
-        }
-        None => None,
-    };
-    Ok((model, provider, api_key, thinking))
-}
-
-fn missing_bot_model_error(bot: &BotView) -> ApiError {
-    let message = match bot.model_name.as_deref() {
-        Some(name) => {
-            format!("the Bot's Model \"{name}\" is no longer available; choose another Model")
-        }
-        None => "the Bot's Model is no longer available; choose another Model".to_owned(),
-    };
-    ApiError::invalid_argument(message)
 }
 
 /// Records a queued run that cannot start as failed, confirming its command.
@@ -570,11 +374,10 @@ pub async fn fail_queued_run(
     store: &ProjectedStore,
     state: crate::state::StateRef<'_>,
     _events: &tokio::sync::broadcast::Sender<Event>,
-    _fanout: &FanoutRouter,
     run: &RunView,
     reason: &str,
     runs: &RunQueue,
-) -> Result<(), ApiError> {
+) -> Result<(), BotError> {
     // A stop already recorded the end: the failure writes nothing.
     let _gate = runs.gate(run.bot).await;
     if !run_is_active(state, run.id)? {
@@ -621,13 +424,13 @@ pub async fn fail_queued_run(
         "text": text,
         "usage": usage,
     });
-    append(
+    BotError::append(
         store,
         Id::new(),
         format!("run.fail:{}", run.id),
         drafts,
         None,
-        crate::commands::maybe_settle_legacy_command(run.settles_command, run.command, result),
+        crate::bot::run::maybe_settle_legacy_command(run.settles_command, run.command, result),
     )
     .await?;
     Ok(())
@@ -641,7 +444,7 @@ pub async fn fail_denied_run(
     state: crate::state::StateRef<'_>,
     run: &RunView,
     runs: &RunQueue,
-) -> Result<Vec<Event>, ApiError> {
+) -> Result<Vec<Event>, BotError> {
     if run.quiet || run.subagent.is_some() {
         let error = if run.subagent.is_some() {
             "You denied the action, so I stopped."
@@ -663,7 +466,7 @@ pub async fn fail_denied_run(
             run.tainted,
             false,
         )];
-        let appended = append(
+        let appended = BotError::append(
             store,
             Id::new(),
             format!("quiet.denied:{}", run.id),
@@ -693,7 +496,7 @@ pub(crate) async fn fail_resume(
     state: crate::state::StateRef<'_>,
     run: &RunView,
     runs: &RunQueue,
-) -> Result<Vec<Event>, ApiError> {
+) -> Result<Vec<Event>, BotError> {
     fail_run(
         store,
         state,
@@ -715,7 +518,7 @@ pub(crate) async fn fail_run(
     text: &str,
     error: &str,
     runs: &RunQueue,
-) -> Result<Vec<Event>, ApiError> {
+) -> Result<Vec<Event>, BotError> {
     let _gate = runs.gate(run.bot).await;
     fail_run_locked(store, state, run, text, error).await
 }
@@ -730,7 +533,7 @@ pub(crate) async fn fail_run_locked(
     run: &RunView,
     text: &str,
     error: &str,
-) -> Result<Vec<Event>, ApiError> {
+) -> Result<Vec<Event>, BotError> {
     // A stop recorded the end while this failure was on its way: the run has
     // nothing left to write and the record already says how it ended.
     if !run_is_active(state, run.id)? {
@@ -780,13 +583,13 @@ pub(crate) async fn fail_run_locked(
         run.tainted,
         false,
     ));
-    let appended = append(
+    let appended = BotError::append(
         store,
         Id::new(),
         format!("run.fail:{}", run.id),
         drafts,
         None,
-        crate::commands::maybe_settle_legacy_command(run.settles_command, run.command, result),
+        crate::bot::run::maybe_settle_legacy_command(run.settles_command, run.command, result),
     )
     .await?;
     Ok(appended.events)
@@ -796,8 +599,8 @@ pub(crate) async fn fail_run_locked(
 ///
 /// A run whose end is recorded is finished or stopped: a late reply, failure,
 /// or end must not be written after that event.
-pub(crate) fn run_is_active(state: crate::state::StateRef<'_>, run: Id) -> Result<bool, ApiError> {
-    let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+pub(crate) fn run_is_active(state: crate::state::StateRef<'_>, run: Id) -> Result<bool, BotError> {
+    let state = state.read().map_err(|_| BotError::internal("state lock"))?;
 
     Ok(state
         .runs
@@ -843,7 +646,7 @@ pub(crate) fn pinned_access(run: &RunView) -> crate::state::AccessView {
 pub(crate) fn resumed_access(
     run: &RunView,
     bot: &BotView,
-) -> Result<crate::state::AccessView, ApiError> {
+) -> Result<crate::state::AccessView, BotError> {
     let access = if run.started.is_none() {
         crate::state::AccessView {
             full_access: bot.full_access,
@@ -856,7 +659,7 @@ pub(crate) fn resumed_access(
         pinned_access(run)
     };
     if run.cwd.is_some() && !run.cwd_configured && !access.cwd_writable {
-        return Err(ApiError::conflict(
+        return Err(BotError::conflict(
             "this run was recorded before Neha marked its directory writable; send the message again",
         ));
     }
@@ -905,7 +708,7 @@ pub(crate) fn resumed_access_with(
     state: &State,
     run: &RunView,
     bot: &BotView,
-) -> Result<crate::state::AccessView, ApiError> {
+) -> Result<crate::state::AccessView, BotError> {
     let mut access = resumed_access(run, bot)?;
     if run.started.is_some() {
         // A started Run keeps what it pinned; a record written before the
@@ -1134,38 +937,60 @@ mod tests {
     async fn a_disabled_provider_or_model_is_refused_before_the_run_starts() {
         use neha::surface::ModelOverrides;
 
-        let directory = tempfile::tempdir().unwrap();
-        let home = crate::home::Home::open(directory.path()).unwrap();
-        let secrets = Secrets::for_test(&home).await.unwrap();
+        let space = crate::commands::fixtures::TestSpace::open().await;
         let owner = Id::new();
         let (provider, model, provider_view, model_view) = provider_and_model(true);
-        secrets
+        space
+            .plane
+            .secrets
             .store_provider_key(provider, "sk-test")
             .await
             .unwrap();
-        let mut state = crate::state::State::default();
-        state.providers.insert(provider, provider_view);
-        state.models.insert(model, model_view);
-        let state = crate::state::SharedState::from_state(state);
+        {
+            let mut state = space.plane.state.write().unwrap();
+            state.providers.insert(provider, provider_view);
+            state.models.insert(model, model_view);
+        }
         let bot = bot_on_model(owner, model);
 
         // The fixture resolves while both are enabled.
-        let (resolved, resolved_provider, key, _) =
-            resolve_run_model(None, &state, &secrets, None, &bot, owner, None)
-                .await
-                .unwrap();
-        assert_eq!(resolved.id, model);
-        assert_eq!(resolved_provider.id, provider);
-        assert_eq!(key, "sk-test");
+        let resolved = space
+            .deps()
+            .model
+            .resolve_run_model(
+                None,
+                &space.plane.state,
+                &space.plane.secrets,
+                &bot,
+                owner,
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(resolved.model.id, model);
+        assert_eq!(resolved.provider.id, provider);
+        assert_eq!(resolved.api_key, "sk-test");
 
-        state
+        space
+            .plane
+            .state
             .write()
             .unwrap()
             .providers
             .get_mut(&provider)
             .unwrap()
             .enabled = Some(false);
-        let error = resolve_run_model(None, &state, &secrets, None, &bot, owner, None)
+        let error = space
+            .deps()
+            .model
+            .resolve_run_model(
+                None,
+                &space.plane.state,
+                &space.plane.secrets,
+                &bot,
+                owner,
+                None,
+            )
             .await
             .unwrap_err();
         assert_eq!(error.code(), neha::error::ErrorCode::InvalidArgument);
@@ -1176,14 +1001,24 @@ mod tests {
 
         // Re-enable the Provider and disable the Model instead.
         {
-            let mut state = state.write().unwrap();
+            let mut state = space.plane.state.write().unwrap();
             state.providers.get_mut(&provider).unwrap().enabled = None;
             state.models.get_mut(&model).unwrap().overrides = Some(ModelOverrides {
                 enabled: Some(false),
                 ..ModelOverrides::default()
             });
         }
-        let error = resolve_run_model(None, &state, &secrets, None, &bot, owner, None)
+        let error = space
+            .deps()
+            .model
+            .resolve_run_model(
+                None,
+                &space.plane.state,
+                &space.plane.secrets,
+                &bot,
+                owner,
+                None,
+            )
             .await
             .unwrap_err();
         assert_eq!(error.code(), neha::error::ErrorCode::InvalidArgument);
@@ -1195,7 +1030,7 @@ mod tests {
 
     #[test]
     fn a_group_never_learns_the_acting_members_monthly_model_amounts() {
-        let refusal = crate::billing::QuotaRefusal::MemberLimitExceeded {
+        let refusal = neha_record::billing::QuotaRefusal::MemberLimitExceeded {
             spent_micro_usd: 12_340_000,
             limit_micro_usd: 20_000_000,
             resets_at: neha::time::Timestamp::UNIX_EPOCH,
@@ -1721,7 +1556,6 @@ mod tests {
                 space.plane.store.as_ref(),
                 &space.plane.state,
                 &space.plane.events,
-                &space.plane.fanout,
                 &pending,
                 &space.plane.runs,
                 &space.plane.expiry,
@@ -1762,9 +1596,8 @@ mod tests {
             None,
             &space.plane.state,
             &space.plane.secrets,
-            None,
-            None,
-            None,
+            space.deps().model.as_ref(),
+            space.deps().plane.quota.as_ref(),
             neha::time::Timestamp::now(),
             &run_view,
         )

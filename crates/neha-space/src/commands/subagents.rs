@@ -3,15 +3,14 @@
 use std::collections::BTreeMap;
 
 use neha::id::Id;
-use neha::record::EventDraft;
 use serde_json::json;
 
+use crate::bot::run::drafts::stop_drafts;
 use crate::error::ApiError;
 use crate::identity::Account;
-use crate::state::{RunStatus, RunView, State};
 use crate::store::read::{SubagentQuery, SubagentRun};
 
-use crate::bot::commands::runs::may_stop_run_identity;
+use crate::commands::runs::may_stop_run_identity;
 use crate::commands::{
     CommandContext, Outcome, append, existing, existing_outcome, json_error, store_error,
 };
@@ -264,55 +263,4 @@ async fn latest_subagent(
         return Err(ApiError::not_found("no such Subagent"));
     }
     Ok(run)
-}
-
-/// The one authoritative draft builder for stopping a Subagent.
-///
-/// The caller selects active Runs from `proj_runs` (including its Thread
-/// anchor) under the Bot gate. This builder only reads their Hot actions, which
-/// remain execution state, and ends every selected Run in one transaction.
-pub(crate) struct StopDrafts {
-    pub(crate) drafts: Vec<EventDraft>,
-    pub(crate) answer: String,
-    pub(crate) runs: Vec<Id>,
-}
-
-pub(crate) fn stop_drafts(
-    state: &State,
-    subagent: Id,
-    bot: Id,
-    chat: Id,
-    acting: Id,
-    selected: &[RunView],
-) -> Option<StopDrafts> {
-    let mut runs = selected
-        .iter()
-        .filter(|run| {
-            run.subagent == Some(subagent)
-                && run.bot == bot
-                && run.chat == chat
-                && run.acting == acting
-                && run.status.is_active()
-        })
-        .collect::<Vec<_>>();
-    runs.sort_by_key(|run| run.seq);
-    if runs.is_empty() {
-        return None;
-    }
-    let mut drafts = Vec::new();
-    for run in &runs {
-        drafts.extend(super::runs::stop_run_drafts(state, run));
-    }
-    let ids: Vec<Id> = runs.iter().map(|run| run.id).collect();
-    let answer = json!({
-        "subagent": subagent,
-        "status": RunStatus::Cancelled,
-        "runs": ids,
-    })
-    .to_string();
-    Some(StopDrafts {
-        drafts,
-        answer,
-        runs: ids,
-    })
 }

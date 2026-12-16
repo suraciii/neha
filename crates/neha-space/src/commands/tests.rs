@@ -3,6 +3,7 @@
 mod admission;
 mod approvals;
 mod board_chain;
+mod bot_error;
 mod canvas;
 mod computer_grants;
 mod computer_pairing;

@@ -4,7 +4,7 @@ use neha::id::Id;
 use neha::record::StandingWorkUpdate;
 use serde_json::{Value, json};
 
-use crate::bot::automation::{StandingOps, StandingQuota};
+use crate::bot::automation::StandingOps;
 use crate::error::ApiError;
 use crate::identity::Account;
 use crate::state::State;
@@ -22,12 +22,7 @@ fn ops<'a>(context: &'a CommandContext<'a>) -> StandingOps<'a> {
         expiry: &context.expiry,
         control: context.standing,
         server: None,
-        quota: Some(StandingQuota {
-            store: context.store,
-            delegated_models: context.delegated_models(),
-            reservations: context.quota_reservations,
-            compute_meter: context.compute_meter(),
-        }),
+        quota: Some(context),
     }
 }
 
@@ -277,12 +272,7 @@ pub(crate) async fn tool(
         expiry: log.expiry(),
         control: log.standing(),
         server: None,
-        quota: Some(StandingQuota {
-            store: plane.store.as_ref(),
-            delegated_models: plane.delegated_models(),
-            reservations: &plane.quota_reservations,
-            compute_meter: plane.compute_meter.as_ref(),
-        }),
+        quota: Some(plane.quota.as_ref()),
     };
     let command = Id::from_deterministic(0, &[b"standing-tool", action.as_uuid().as_bytes()]);
     let fingerprint = format!("standing-tool:{command}");
@@ -298,14 +288,12 @@ pub(crate) async fn tool(
     }
     // A write admits before it reads what it will change; the dispatched
     // action already checked the acting Member. Listing is a read.
-    let context = plane.context(Id::new());
-    crate::commands::admit_write_gate(
-        &context,
-        log.acting,
+    log.admit_write(
         !matches!(&call, neha_loop::tools::StandingWorkCall::List),
         false,
     )
-    .await?;
+    .await
+    .map_err(ApiError::from)?;
     let (bot, conversation, time_zone) = {
         let state = log
             .state()
@@ -406,7 +394,12 @@ pub(crate) async fn tool(
                 .get(&bot)
                 .map(|bot| bot.owner);
             for user in std::iter::once(creator).chain(owner) {
-                if !log.plane.delegated_member_active(user).await? {
+                if !log
+                    .host()
+                    .delegated_member_active(user)
+                    .await
+                    .map_err(ApiError::from)?
+                {
                     return Err(ApiError::forbidden(
                         "the standing work owner is no longer active in this Space",
                     ));

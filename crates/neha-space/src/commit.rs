@@ -6,13 +6,11 @@
 //! untouched.
 
 use neha::id::Id;
-use neha::record::{Event, EventDraft};
+use neha::record::EventDraft;
 use serde_json::Value;
 
 use crate::error::ApiError;
-use crate::store::{
-    AppendRequest, AppendResult, ProjectedStore, Projection, SecretWrite, VaultValueWrite,
-};
+use crate::store::{AppendRequest, AppendResult, ProjectedStore, SecretWrite, VaultValueWrite};
 
 #[cfg(test)]
 pub(crate) use neha_record::commit::ephemeral_vault_deletes;
@@ -104,17 +102,6 @@ pub(crate) async fn append_request(
         other => store_error(other),
     })?;
     Ok(appended)
-}
-
-pub(crate) fn apply(state: crate::state::StateRef<'_>, events: &[Event]) -> Result<(), ApiError> {
-    let mut state = state
-        .write()
-        .map_err(|_| ApiError::internal("state lock"))?;
-    for event in events {
-        state.apply(event).map_err(ApiError::internal)?;
-    }
-
-    Ok(())
 }
 
 pub(crate) fn store_error(error: crate::store::StoreError) -> ApiError {

@@ -9,8 +9,8 @@ use neha::time::Timestamp;
 use neha_loop::model::{Message as LoopMessage, Role as LoopRole, ToolSpec};
 use serde_json::Value;
 
+use crate::bot::ports::{BotModelPort, PrivateModelCall};
 use crate::bot::run::PendingRun;
-use crate::model::{ModelClient, SpaceModel};
 use crate::state::MessageView;
 #[cfg(test)]
 use crate::store::read::HistorySnapshot;
@@ -59,7 +59,8 @@ const SUMMARY_MAX_OUTPUT: u32 = 8192;
 /// replaces the span; both use the run's Provider, Model, and key, and neither
 /// usage enters the run's estimate.
 pub(crate) struct Compactor<'a> {
-    pub(crate) client: &'a ModelClient,
+    /// The Bot Model port that performs each private call.
+    pub(crate) model_port: &'a dyn BotModelPort,
     pub(crate) base_url: String,
     pub(crate) api_key: String,
     pub(crate) model: String,
@@ -81,7 +82,7 @@ pub(crate) struct Compactor<'a> {
     /// The Run budget checked before every private Provider attempt.
     pub(crate) budget: Option<&'a (dyn Fn() -> Result<(), String> + Send + Sync + 'a)>,
     /// Usage meter that gates and bills every compaction call.
-    pub(crate) meter: Option<Arc<dyn crate::billing::UsageMeter>>,
+    pub(crate) meter: Option<Arc<dyn neha_record::billing::UsageMeter>>,
     /// The Run's own cache-affinity key, so a flush reads the same warm
     /// prefix the Run's steps do.
     pub(crate) cache_key: Option<String>,
@@ -89,12 +90,12 @@ pub(crate) struct Compactor<'a> {
 
 impl<'a> Compactor<'a> {
     pub(crate) fn new(
-        model: &'a ModelClient,
+        model: &'a dyn BotModelPort,
         pending: &PendingRun,
         protocol: ProviderProtocol,
     ) -> Self {
         Self {
-            client: model,
+            model_port: model,
             base_url: pending.provider.base_url.clone(),
             api_key: pending.api_key.clone(),
             model: pending.model.name.clone(),
@@ -123,7 +124,10 @@ impl<'a> Compactor<'a> {
 
     /// Attaches a usage meter so every compaction call is quota-gated and billed.
     #[must_use]
-    pub(crate) fn with_usage_meter(mut self, meter: Arc<dyn crate::billing::UsageMeter>) -> Self {
+    pub(crate) fn with_usage_meter(
+        mut self,
+        meter: Arc<dyn neha_record::billing::UsageMeter>,
+    ) -> Self {
         self.meter = Some(meter);
         self
     }
@@ -133,28 +137,6 @@ impl<'a> Compactor<'a> {
     pub(crate) fn with_cache_key(mut self, cache_key: Option<String>) -> Self {
         self.cache_key = cache_key;
         self
-    }
-
-    fn space_model(&self) -> SpaceModel<'_> {
-        let mut model = SpaceModel::new(
-            self.client,
-            &self.base_url,
-            &self.api_key,
-            &self.model,
-            &self.provider,
-            self.protocol,
-            self.thinking.clone(),
-        )
-        .with_provider_scope(self.provider_scope)
-        .with_reads_images(self.reads_images)
-        .with_cache_key(self.cache_key.clone());
-        if let Some(guard) = self.budget {
-            model = model.with_budget_guard(guard);
-        }
-        if let Some(meter) = &self.meter {
-            model = model.with_usage_meter(Arc::clone(meter));
-        }
-        model
     }
 
     async fn complete(
@@ -173,7 +155,20 @@ impl<'a> Compactor<'a> {
             allow_empty: false,
             disable_tools,
         };
-        neha_loop::Model::complete(&self.space_model(), request).await
+        let call = PrivateModelCall {
+            base_url: &self.base_url,
+            api_key: &self.api_key,
+            model: &self.model,
+            provider: &self.provider,
+            provider_scope: self.provider_scope,
+            protocol: self.protocol,
+            thinking: self.thinking.clone(),
+            reads_images: self.reads_images,
+            cache_key: self.cache_key.clone(),
+            budget: self.budget,
+            meter: self.meter.clone(),
+        };
+        self.model_port.complete(&call, request).await
     }
 
     /// The largest reply the Model was declared able to give.
@@ -438,6 +433,7 @@ fn bot_replied_since_messages<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::ModelClient;
 
     fn message(chat: Id, thread: Option<Id>, seq: i64, at: Timestamp) -> MessageView {
         MessageView {
@@ -671,7 +667,7 @@ mod tests {
 
     fn flush_compactor<'a>(client: &'a ModelClient, base_url: String) -> Compactor<'a> {
         Compactor {
-            client,
+            model_port: client,
             base_url,
             api_key: "sk-test".to_owned(),
             model: "test-model".to_owned(),
@@ -692,7 +688,7 @@ mod tests {
     /// 400 instead of exposing its field names.
     struct DeploymentMeter;
 
-    impl crate::billing::UsageMeter for DeploymentMeter {
+    impl neha_record::billing::UsageMeter for DeploymentMeter {
         fn scope(&self) -> neha::usage::ProviderScope {
             neha::usage::ProviderScope::Deployment
         }

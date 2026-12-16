@@ -129,6 +129,11 @@ pub struct CommandPlane {
 }
 
 impl CommandPlane {
+    /// Builds the Bot-facing plane holder for this command plane.
+    pub(crate) fn plane_holder(self: &Arc<Self>) -> Arc<crate::bot::ports::PlaneHolder> {
+        crate::commands::bot_ports::plane_holder(self)
+    }
+
     /// Returns where this Space's Hosted Computers run.
     pub(crate) fn hosted_backend(&self) -> crate::computer::HostedBackend {
         crate::computer::HostedBackend::of_runtime(

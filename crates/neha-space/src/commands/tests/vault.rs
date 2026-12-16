@@ -3443,7 +3443,10 @@ async fn an_action_keeps_its_output_when_no_unreadable_entry_was_delivered() {
         "the action's own output stands: {:?}",
         result.output.text
     );
-    assert_ne!(result.output.text, super::super::VAULT_WITHHELD_SUCCESS);
+    assert_ne!(
+        result.output.text,
+        crate::bot::run::redaction::VAULT_WITHHELD_SUCCESS
+    );
 }
 
 #[tokio::test]
@@ -3855,8 +3858,6 @@ async fn a_recovered_action_records_a_value_free_failure_when_the_vault_cannot_b
     super::super::record_recovered_action(
         space.plane.store.as_ref(),
         &space.plane.state,
-        &space.plane.events,
-        &space.plane.fanout,
         &request,
         &action,
         String::new(),
@@ -4008,8 +4009,6 @@ async fn a_recovered_read_error_never_enters_the_recorded_failure() {
     super::super::record_recovered_action(
         space.plane.store.as_ref(),
         &space.plane.state,
-        &space.plane.events,
-        &space.plane.fanout,
         &request,
         &action,
         String::new(),
@@ -7374,7 +7373,7 @@ async fn ssh_create_target_resolves_the_vault_endpoint_and_refuses_conflicts() {
                 read_only: false,
             }
         };
-    let target = crate::bot::management::ssh_create_target(
+    let target = crate::bot::run::ssh_plan::ssh_create_target(
         &space.plane.state,
         owner.id,
         bot,
@@ -7390,7 +7389,7 @@ async fn ssh_create_target_resolves_the_vault_endpoint_and_refuses_conflicts() {
     assert_eq!(target.username, "ubuntu");
     assert_eq!(target.workspace, "");
 
-    let explicit = crate::bot::management::ssh_create_target(
+    let explicit = crate::bot::run::ssh_plan::ssh_create_target(
         &space.plane.state,
         owner.id,
         bot,
@@ -7426,7 +7425,7 @@ async fn ssh_create_target_resolves_the_vault_endpoint_and_refuses_conflicts() {
             "default remote directory",
         ),
     ] {
-        let error = crate::bot::management::ssh_create_target(
+        let error = crate::bot::run::ssh_plan::ssh_create_target(
             &space.plane.state,
             owner.id,
             bot,
@@ -7441,14 +7440,19 @@ async fn ssh_create_target_resolves_the_vault_endpoint_and_refuses_conflicts() {
     }
     let mut empty = arguments(None, None, None, None);
     empty.name = "   ".to_owned();
-    let error =
-        crate::bot::management::ssh_create_target(&space.plane.state, owner.id, bot, run, &empty)
-            .unwrap_err();
+    let error = crate::bot::run::ssh_plan::ssh_create_target(
+        &space.plane.state,
+        owner.id,
+        bot,
+        run,
+        &empty,
+    )
+    .unwrap_err();
     assert!(error.to_string().contains("needs a name"), "{error}");
     let mut long = arguments(None, None, None, None);
     long.name = "x".repeat(65);
     let error =
-        crate::bot::management::ssh_create_target(&space.plane.state, owner.id, bot, run, &long)
+        crate::bot::run::ssh_plan::ssh_create_target(&space.plane.state, owner.id, bot, run, &long)
             .unwrap_err();
     assert!(
         error.to_string().contains("at most 64 characters"),
@@ -7491,7 +7495,7 @@ async fn ssh_create_preflight_refuses_restricted_egress_before_any_card() {
             .unwrap(),
         )
     };
-    let target = crate::bot::management::ssh_create_target(
+    let target = crate::bot::run::ssh_plan::ssh_create_target(
         &space.plane.state,
         owner.id,
         bot,
@@ -7517,9 +7521,13 @@ async fn ssh_create_preflight_refuses_restricted_egress_before_any_card() {
             space.plane.secrets.clone(),
             crate::ssh::SshEgress::of(&context.config.policy.security),
         );
-        crate::bot::management::preflight_ssh_create(&ssh, &context.config.policy.security, &target)
-            .await
-            .unwrap_err()
+        crate::commands::bot_ports::preflight_ssh_create(
+            &ssh,
+            &context.config.policy.security,
+            &target,
+        )
+        .await
+        .unwrap_err()
     };
     assert!(
         private_refused
@@ -7537,9 +7545,13 @@ async fn ssh_create_preflight_refuses_restricted_egress_before_any_card() {
                 proxy_delegated: true,
             },
         );
-        crate::bot::management::preflight_ssh_create(&ssh, &context.config.policy.security, &target)
-            .await
-            .unwrap_err()
+        crate::commands::bot_ports::preflight_ssh_create(
+            &ssh,
+            &context.config.policy.security,
+            &target,
+        )
+        .await
+        .unwrap_err()
     };
     assert!(
         proxy_refused.to_string().contains("HTTP proxy"),

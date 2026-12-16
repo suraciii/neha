@@ -19,21 +19,23 @@ use serde_json::json;
 
 use crate::blobs::Blobs;
 use crate::bot::expiry::Expiry;
+use crate::bot::ports::BotModelPort;
 use crate::bot::run::RunDeps;
+use crate::bot::run::provider_protocol;
 use crate::bot::run::{
-    CallIndex, Compactor, Finished, InstructionState, McpCatalog, McpCredentialFuture,
-    OfferedTools, PendingRun, PromptParts, RunExecution, RunLog, RunMcpCapabilities, RunQueue,
-    RunRecorder, RunRuntime, StdioSpecFuture, TrustedMcp, bot_environment,
-    build_history_from_snapshot, cache_key_for_run, compact_history, discover_tools,
-    exceeded_budget, execute_run, finish_completion, load_history_snapshot, run_access,
-    run_is_active, screens_offered,
+    CallIndex, Compactor, Finished, InstructionState, McpCatalog, OfferedTools, PendingRun,
+    PromptParts, RunExecution, RunLog, RunQueue, RunRecorder, TrustedMcp, bot_environment,
+    build_history_from_snapshot, cache_key_for_run, compact_history, exceeded_budget, execute_run,
+    finish_completion, load_history_snapshot, run_access, run_is_active, screens_offered,
 };
-use crate::commands::provider_protocol;
+use crate::commands::runs::{
+    McpCredentialFuture, RunMcpCapabilities, RunRuntime, StdioSpecFuture, discover_tools,
+    ssh_runtime,
+};
 use crate::commands::{selected_mcp_credential, stdio_spec};
 use crate::computer_link::ComputerLinks;
 use crate::error::ApiError;
 use crate::local::{LocalPluginRoot, LocalSandboxRoot};
-use crate::model::ModelClient;
 use crate::remote::{RemoteConnector, RemoteRuntime, TIMEOUT_GRACE};
 use crate::secrets::Secrets;
 use crate::state::RunStatus;
@@ -55,7 +57,8 @@ fn lazy_connector(
     hosted: bool,
     reason: &'static str,
 ) -> Arc<RemoteConnector> {
-    let budget = deps.plane.state.read().ok().and_then(|state| {
+    let plane = crate::commands::bot_ports::command_plane(deps);
+    let budget = plane.state.read().ok().and_then(|state| {
         state
             .runs
             .get(&pending.run)
@@ -68,12 +71,12 @@ fn lazy_connector(
         pending.run,
         hosted,
         reason,
-        Arc::clone(&deps.plane.links),
-        deps.plane.worker_runtime.clone(),
-        deps.plane.compute_meter.clone(),
-        Arc::clone(&deps.plane.runs),
-        deps.plane.state.clone(),
-        deps.plane.runs.stop_changes(),
+        Arc::clone(&plane.links),
+        plane.worker_runtime.clone(),
+        plane.compute_meter.clone(),
+        Arc::clone(&plane.runs),
+        plane.state.clone(),
+        plane.runs.stop_changes(),
         budget,
     ))
 }
@@ -87,7 +90,7 @@ pub(crate) async fn finish_quiet_run(
     deps: &RunDeps,
     pending: PendingRun,
 ) -> Result<Finished, ApiError> {
-    let plane = &deps.plane;
+    let plane = crate::commands::bot_ports::command_plane(deps);
     let store: &ProjectedStore = plane.store.as_ref();
     let state: crate::state::StateRef<'_> = &plane.state;
     let blobs: &Blobs = &plane.blobs;
@@ -95,7 +98,7 @@ pub(crate) async fn finish_quiet_run(
     let local_plugins: Option<&LocalPluginRoot> = plane.local_plugins.as_ref();
     let instructions_only: bool = plane.config.skills.instructions_only;
     let secrets: &Secrets = &plane.secrets;
-    let model: &ModelClient = &deps.model;
+    let model: &dyn BotModelPort = deps.model.as_ref();
     let tool_timeout: Duration = deps.tool_timeout;
     let links: &ComputerLinks = &plane.links;
     let screens: &crate::screens::Screens = &plane.screens;
@@ -167,7 +170,7 @@ pub(crate) async fn finish_quiet_run(
             // sandbox root, and no directory the Space creates there. The
             // snapshot and its generation are read as one, under the pool's
             // change barrier.
-            match crate::bot::run::ssh_runtime(
+            match ssh_runtime(
                 Arc::clone(&plane.ssh),
                 state,
                 pending.computer,
@@ -237,7 +240,7 @@ pub(crate) async fn finish_quiet_run(
         }
     };
     let log = RunLog {
-        plane: plane.as_ref(),
+        plane: deps.plane.as_ref(),
         deps,
         bot: pending.bot.id,
         acting: pending.acting,
@@ -300,7 +303,7 @@ pub(crate) async fn finish_quiet_run(
         standing_aside: Mutex::new(None),
         granted: Mutex::new(HashMap::new()),
         last: Mutex::new(None),
-        plane: Some(Arc::clone(plane)),
+        plane: Some(crate::commands::bot_ports::command_plane_arc(deps)),
     };
     // A quiet check reads no history: its own shell result taints it while it
     // runs, and a recorded Action rebuilds that from the record. The record
@@ -448,7 +451,7 @@ pub(crate) async fn finish_quiet_run(
     // merges into this entry and the short Watcher idle window survives the
     // check. The guard is kept until the check's outcome is written.
     let _watcher_demand = if refused.is_none() && hosted_worker {
-        deps.plane.worker_runtime.as_ref().map(|worker| {
+        plane.worker_runtime.as_ref().map(|worker| {
             worker.acquire_run_demand_of_kind(
                 pending.computer,
                 pending.run,
@@ -601,17 +604,18 @@ fn build_run_usage_meter(
     deps: &RunDeps,
     pending: &PendingRun,
 ) -> Arc<crate::billing::RunUsageMeter> {
-    let (space_id, delegated_models) = match deps.plane.delegated_models() {
+    let plane = crate::commands::bot_ports::command_plane(deps);
+    let (space_id, delegated_models) = match plane.delegated_models() {
         Some((space_id, delegated)) => (Some(space_id), Some(Arc::clone(delegated))),
         // A single-Space deployment has no delegated seam but still carries
         // its stable Space identity.
-        None => (deps.plane.space_id.parse::<Id>().ok(), None),
+        None => (plane.space_id.parse::<Id>().ok(), None),
     };
     // Both kinds of Thread use the shared Conversation billing category.
     let is_group = pending.chat.is_threaded();
     let mut meter = crate::billing::RunUsageMeter::new(
-        deps.plane.store.record().clone(),
-        deps.plane.expiry.clock(),
+        plane.store.record().clone(),
+        plane.expiry.clock(),
         delegated_models,
         space_id,
         pending.acting,
@@ -626,22 +630,22 @@ fn build_run_usage_meter(
         pending.model.name.clone(),
         pending.model.pricing.clone(),
     )
-    .with_reservations(Arc::clone(&deps.plane.quota_reservations));
-    if let Some(worker) = deps.plane.worker_runtime.as_ref() {
+    .with_reservations(Arc::clone(&plane.quota_reservations));
+    if let Some(worker) = plane.worker_runtime.as_ref() {
         meter = meter.with_billing_notifier(crate::workers::billing_notifier_weak(worker));
     }
     Arc::new(meter)
 }
 
 pub(crate) async fn finish_run(deps: &RunDeps, pending: PendingRun) -> Result<Finished, ApiError> {
-    let plane = &deps.plane;
+    let plane = crate::commands::bot_ports::command_plane(deps);
     let store: &ProjectedStore = plane.store.as_ref();
     let state: crate::state::StateRef<'_> = &plane.state;
     let blobs: &Blobs = &plane.blobs;
     let local_plugins: Option<&LocalPluginRoot> = plane.local_plugins.as_ref();
     let instructions_only: bool = plane.config.skills.instructions_only;
     let secrets: &Secrets = &plane.secrets;
-    let model: &ModelClient = &deps.model;
+    let model: &dyn BotModelPort = deps.model.as_ref();
     let _events: &tokio::sync::broadcast::Sender<Event> = &plane.events;
     let links: &ComputerLinks = &plane.links;
 
@@ -677,7 +681,7 @@ pub(crate) async fn finish_run(deps: &RunDeps, pending: PendingRun) -> Result<Fi
     offer_multi_computer_tools(&mut offered, state, pending.run, pending.bot.id);
     let attempted = std::sync::Arc::new(AtomicBool::new(false));
     let log = RunLog {
-        plane: plane.as_ref(),
+        plane: deps.plane.as_ref(),
         deps,
         bot: pending.bot.id,
         acting: pending.acting,
@@ -787,7 +791,7 @@ pub(crate) async fn finish_run_with(
         offered,
         meter,
     } = input;
-    let plane = &deps.plane;
+    let plane = crate::commands::bot_ports::command_plane(deps);
     let store: &ProjectedStore = plane.store.as_ref();
     let state: crate::state::StateRef<'_> = &plane.state;
     let blobs: &Blobs = &plane.blobs;
@@ -795,7 +799,7 @@ pub(crate) async fn finish_run_with(
     let local_plugins: Option<&LocalPluginRoot> = plane.local_plugins.as_ref();
     let instructions_only: bool = plane.config.skills.instructions_only;
     let secrets: &Secrets = &plane.secrets;
-    let model: &ModelClient = &deps.model;
+    let model: &dyn BotModelPort = deps.model.as_ref();
     let events: &tokio::sync::broadcast::Sender<Event> = &plane.events;
     let tool_timeout: Duration = deps.tool_timeout;
     let links: &ComputerLinks = &plane.links;
@@ -836,7 +840,7 @@ pub(crate) async fn finish_run_with(
             // neither waits for a channel nor creates a directory on the host,
             // and the run's directory is the remote base directory. The
             // settings and their generation come from one snapshot.
-            match crate::bot::run::ssh_runtime(
+            match ssh_runtime(
                 Arc::clone(&plane.ssh),
                 state,
                 computer,
@@ -855,7 +859,8 @@ pub(crate) async fn finish_run_with(
                     return Box::pin(finish_completion(
                         store, state, &pending, outcome, runs, None,
                     ))
-                    .await;
+                    .await
+                    .map_err(ApiError::from);
                 }
             }
         }
@@ -870,7 +875,8 @@ pub(crate) async fn finish_run_with(
                 return Box::pin(finish_completion(
                     store, state, &pending, outcome, runs, None,
                 ))
-                .await;
+                .await
+                .map_err(ApiError::from);
             }
             let hosted = kind.as_deref() == Some("hosted");
             let owner = computer_view
@@ -911,7 +917,8 @@ pub(crate) async fn finish_run_with(
                 return Box::pin(finish_completion(
                     store, state, &pending, outcome, runs, None,
                 ))
-                .await;
+                .await
+                .map_err(ApiError::from);
             }
             // The sandbox sees the whole Computer Workspace at /workspace,
             // so Bots on the same Computer share its files. The run starts in
@@ -926,7 +933,8 @@ pub(crate) async fn finish_run_with(
                 return Box::pin(finish_completion(
                     store, state, &pending, outcome, runs, None,
                 ))
-                .await;
+                .await
+                .map_err(ApiError::from);
             };
             let workspace = plane
                 .runtime
@@ -966,7 +974,8 @@ pub(crate) async fn finish_run_with(
                     return Box::pin(finish_completion(
                         store, state, &pending, outcome, runs, None,
                     ))
-                    .await;
+                    .await
+                    .map_err(ApiError::from);
                 }
             }
         }
@@ -974,7 +983,7 @@ pub(crate) async fn finish_run_with(
     let prerequisite_evidence =
         crate::bot::run::load_prerequisite_evidence(store, state, pending.run).await;
     let log = RunLog {
-        plane: plane.as_ref(),
+        plane: deps.plane.as_ref(),
         deps,
         bot: pending.bot.id,
         acting: pending.acting,
@@ -1031,7 +1040,7 @@ pub(crate) async fn finish_run_with(
         standing_aside: Mutex::new(None),
         granted: Mutex::new(HashMap::new()),
         last: Mutex::new(None),
-        plane: Some(Arc::clone(plane)),
+        plane: Some(crate::commands::bot_ports::command_plane_arc(deps)),
     };
     let meter = meter.unwrap_or_else(|| build_run_usage_meter(deps, &pending));
     Box::pin(execute_run(RunExecution {
@@ -1056,6 +1065,7 @@ pub(crate) async fn finish_run_with(
         meter: Some(meter),
     }))
     .await
+    .map_err(ApiError::from)
 }
 
 /// Builds the tools one run offers through the command surface's MCP capabilities.

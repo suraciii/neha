@@ -1,0 +1,1808 @@
+//! App-side adapters implementing the Bot runtime's ports.
+//!
+//! Every concrete Space handle — the `CommandPlane`, the Model client, the
+//! Computer link table, the SSH pool, the quota seams, and the Run executor —
+//! stays in this layer. The Bot domain only sees the narrow traits in
+//! [`crate::bot::ports`].
+
+use std::any::Any;
+use std::sync::{Arc, Weak};
+use std::time::Duration;
+
+use futures_util::future::BoxFuture;
+use neha::billing::UsageMeter;
+use neha::id::Id;
+use neha::record::{Event, SshComputerConfig};
+use neha::surface::ProviderProtocol;
+use neha::time::Timestamp;
+use neha::usage::ProviderScope;
+use serde_json::Value;
+
+use crate::bot::error::BotError;
+use crate::bot::ports::{
+    BotComputerAccess, BotComputerPort, BotDeliveryDecision, BotHost, BotLinksPort, BotModelPort,
+    BotQuotaPort, BotRunExecutor, BotToolFailureStatus, BotWriteGate, PlaneHolder,
+    PrivateModelCall, ResolvedRunModel,
+};
+use crate::bot::run::RunDeps;
+use crate::bot::run::auto_review::{
+    ResolvedReviewModel, ReviewModelSource, ReviewResolution, ReviewTarget,
+};
+use crate::bot::run::ssh_plan::{SshCreatePlan, SshCreateTarget};
+use crate::commands::plane::CommandPlane;
+use crate::config::ApprovalsConfig;
+use crate::error::ApiError;
+use crate::model::{ChatMessage, ChatRequest, ChatRole, ModelClient, SpaceModel};
+use crate::secrets::Secrets;
+use crate::state::{
+    BotView, ModelView, ProviderView, SharedState, StandingWorkView, State, StateRef,
+};
+use crate::store::{ProjectedStore, RecordBackend};
+
+/// Maps one command-surface failure to the Bot domain's error.
+pub(crate) fn bot_error(error: ApiError) -> BotError {
+    match error.code() {
+        neha::error::ErrorCode::Internal => BotError::Internal,
+        neha::error::ErrorCode::InvalidArgument => {
+            BotError::InvalidArgument(error.message().to_owned())
+        }
+        neha::error::ErrorCode::NotFound => BotError::NotFound(error.message().to_owned()),
+        neha::error::ErrorCode::Forbidden => BotError::Forbidden(error.message().to_owned()),
+        neha::error::ErrorCode::Conflict => BotError::Conflict(error.message().to_owned()),
+        neha::error::ErrorCode::Unavailable => BotError::Unavailable(error.message().to_owned()),
+        neha::error::ErrorCode::IdempotencyConflict => {
+            BotError::IdempotencyConflict(error.message().to_owned())
+        }
+        neha::error::ErrorCode::UnsupportedVersion => {
+            BotError::UnsupportedVersion(error.message().to_owned())
+        }
+        _ => BotError::Internal,
+    }
+}
+
+/// Returns the `CommandPlane` one Run dependency bundle was built from.
+pub(crate) fn command_plane(deps: &RunDeps) -> &CommandPlane {
+    deps.plane
+        .app_ref::<CommandPlane>()
+        .expect("a Run dependency bundle carries its command plane")
+}
+
+/// Returns a cloned handle to the `CommandPlane` one bundle was built from.
+pub(crate) fn command_plane_arc(deps: &RunDeps) -> Arc<CommandPlane> {
+    deps.plane
+        .app_arc::<CommandPlane>()
+        .expect("a Run dependency bundle carries its command plane")
+}
+
+/// Builds the Bot-facing plane holder from a command plane.
+pub(crate) fn plane_holder(plane: &Arc<CommandPlane>) -> Arc<PlaneHolder> {
+    let links: Arc<dyn BotLinksPort> = Arc::new(PlaneLinks {
+        plane: Arc::clone(plane),
+    });
+    let computer: Arc<dyn BotComputerPort> = Arc::new(PlaneComputer {
+        plane: Arc::clone(plane),
+    });
+    let host: Arc<dyn BotHost> = plane_host(plane);
+    let quota: Arc<dyn BotQuotaPort> = Arc::new(PlaneQuota {
+        plane: Arc::clone(plane),
+    });
+    let executor: Arc<dyn BotRunExecutor> = Arc::new(PlaneExecutor {
+        plane: Arc::clone(plane),
+    });
+    let process_sessions = plane.process_sessions();
+    let app: Arc<dyn Any + Send + Sync> = plane.clone();
+    Arc::new(PlaneHolder::new(
+        Arc::clone(&plane.store),
+        plane.state.clone(),
+        plane.events.clone(),
+        Arc::clone(&plane.runs),
+        Arc::clone(&plane.locks),
+        Arc::clone(&plane.blobs),
+        Arc::clone(&plane.secrets),
+        plane.expiry.clone(),
+        Arc::clone(&plane.standing),
+        Arc::clone(&plane.closed),
+        plane.runtime.clone(),
+        process_sessions,
+        Arc::clone(&plane.config),
+        plane.local_hosted.is_some(),
+        plane.worker_runtime.is_some(),
+        links,
+        computer,
+        host,
+        quota,
+        executor,
+        app,
+    ))
+}
+
+/// Builds the Bot-facing host adapter for one command plane.
+pub(crate) fn plane_host(plane: &Arc<CommandPlane>) -> Arc<dyn BotHost> {
+    Arc::new(PlaneHost {
+        plane: Arc::downgrade(plane),
+    })
+}
+
+/// Builds one Run dependency bundle.
+pub(crate) fn run_deps(
+    plane: &Arc<CommandPlane>,
+    model: Arc<ModelClient>,
+    home_lock: Arc<dyn Any + Send + Sync>,
+    tool_timeout: Duration,
+) -> RunDeps {
+    RunDeps {
+        plane: plane_holder(plane),
+        _home_lock: home_lock,
+        model: Arc::new(PlaneModel {
+            plane: Arc::clone(plane),
+            client: model,
+        }),
+        tool_timeout,
+    }
+}
+
+/// The host adapter over the command plane.
+struct PlaneHost {
+    plane: Weak<CommandPlane>,
+}
+
+impl PlaneHost {
+    fn upgrade(&self) -> Option<Arc<CommandPlane>> {
+        self.plane.upgrade()
+    }
+}
+
+impl BotHost for PlaneHost {
+    fn publish(&self, events: &[Event]) {
+        if let Some(plane) = self.upgrade() {
+            crate::server::fanout::publish(&plane.events, &plane.state, &plane.fanout, events);
+        }
+    }
+
+    fn store_error(&self, operation: &str) {
+        crate::metrics::install().store_error(operation);
+    }
+
+    fn tool_failure(&self, tool: &str, server: bool, status: BotToolFailureStatus) {
+        let status = match status {
+            BotToolFailureStatus::Failed => crate::metrics::ToolFailureStatus::Failed,
+            BotToolFailureStatus::TimedOut => crate::metrics::ToolFailureStatus::TimedOut,
+            BotToolFailureStatus::Unknown => crate::metrics::ToolFailureStatus::Unknown,
+        };
+        crate::metrics::install().tool_failure(tool, server, status);
+    }
+
+    fn resume_if_free<'a>(&'a self, run: Id) -> BoxFuture<'a, Vec<Id>> {
+        Box::pin(async move {
+            let Some(plane) = self.upgrade() else {
+                return Vec::new();
+            };
+            crate::screens::resume_if_free(
+                crate::screens::ControlResume {
+                    state: &plane.state,
+                    screens: &plane.screens,
+                    store: &plane.store,
+                },
+                run,
+            )
+            .await
+            .into_iter()
+            .flatten()
+            .collect()
+        })
+    }
+
+    fn board_delivery<'a>(
+        &'a self,
+        bot: Id,
+        child: &'a crate::state::RunView,
+    ) -> BoxFuture<'a, Result<BotDeliveryDecision, BotError>> {
+        Box::pin(async move {
+            let Some(plane) = self.upgrade() else {
+                return Ok(BotDeliveryDecision::Ordinary);
+            };
+            let decision = plane
+                .board_delivery_locked(bot, child)
+                .await
+                .map_err(bot_error)?;
+            Ok(match decision {
+                crate::commands::DeliveryDecision::Ordinary => BotDeliveryDecision::Ordinary,
+                crate::commands::DeliveryDecision::Continue { parent } => {
+                    BotDeliveryDecision::Continue { parent }
+                }
+                crate::commands::DeliveryDecision::Wait => BotDeliveryDecision::Wait,
+                crate::commands::DeliveryDecision::Settled { chat } => {
+                    BotDeliveryDecision::Settled { chat }
+                }
+            })
+        })
+    }
+
+    fn delegated_member_active<'a>(&'a self, account: Id) -> BoxFuture<'a, Result<bool, BotError>> {
+        Box::pin(async move {
+            let Some(plane) = self.upgrade() else {
+                return Ok(false);
+            };
+            plane
+                .delegated_member_active(account)
+                .await
+                .map_err(bot_error)
+        })
+    }
+
+    fn admit_write<'a>(
+        &'a self,
+        acting: Id,
+        write: bool,
+        check_member: bool,
+    ) -> BoxFuture<'a, Result<(), BotError>> {
+        Box::pin(async move {
+            let Some(plane) = self.upgrade() else {
+                return Err(BotError::unavailable("the Space is closed"));
+            };
+            let context = plane.context(Id::new());
+            crate::commands::admit_write_gate(&context, acting, write, check_member)
+                .await
+                .map_err(bot_error)
+        })
+    }
+
+    fn schedule_container<'a>(&'a self, chat: Id) -> BoxFuture<'a, Result<Vec<Id>, String>> {
+        Box::pin(async move {
+            let Some(plane) = self.upgrade() else {
+                return Ok(Vec::new());
+            };
+            crate::commands::board::schedule_container(
+                &plane.store,
+                &plane.state,
+                plane.locks.groups(),
+                &plane.runs,
+                chat,
+            )
+            .await
+            .map_err(|error| error.to_string())
+        })
+    }
+
+    fn runtime(&self) -> Option<crate::state::SharedRuntime> {
+        Some(self.upgrade()?.runtime.clone())
+    }
+}
+
+/// The link adapter over a command plane.
+struct PlaneLinks {
+    plane: Arc<CommandPlane>,
+}
+
+impl BotLinksPort for PlaneLinks {
+    fn online(&self, computer: Id) -> bool {
+        self.plane.links.online(computer)
+    }
+
+    fn path_style(&self, computer: Id) -> neha::folder::PathStyle {
+        self.plane.links.path_style(computer)
+    }
+
+    fn hosted_workers(&self) -> bool {
+        self.plane.links.hosted_workers()
+    }
+
+    fn channel_version(&self, computer: Id) -> Option<u32> {
+        self.plane.links.channel_version(computer)
+    }
+
+    fn access_capabilities(&self, computer: Id) -> BotComputerAccess {
+        bot_computer_access(&self.plane.links, computer)
+    }
+
+    fn read_isolation(&self, computer: Id) -> Option<neha_computer::channel::ReadIsolationReport> {
+        self.plane.links.read_isolation(computer)
+    }
+
+    fn lock_revocations(&self) -> BoxFuture<'_, crate::locks::LockGuard<'_>> {
+        Box::pin(async move { self.plane.links.lock_revocations().await })
+    }
+
+    fn notify_background_changed(&self, computer: Id, acting: Option<Id>) {
+        self.plane.links.notify_background_changed(computer, acting);
+    }
+
+    fn stop_background_scope(
+        &self,
+        computer: Id,
+        bot: &str,
+        owner_key: Option<&str>,
+        session: Option<&str>,
+    ) {
+        notify_stop_scope(&self.plane.links, computer, bot, owner_key, session);
+    }
+
+    fn origin(&self, computer: Id) -> Option<String> {
+        self.plane.links.origin(computer)
+    }
+
+    fn public_host(&self) -> Option<String> {
+        self.plane.links.public_host()
+    }
+
+    fn offers_screen(&self, computer: Id, kind: &str) -> bool {
+        self.plane.links.offers_screen(computer, kind)
+    }
+
+    fn offers_apps(&self, computer: &crate::state::ComputerView, acting: Id) -> bool {
+        self.plane.links.offers_apps(computer, acting)
+    }
+
+    fn supports_local_control(&self, computer: Id) -> bool {
+        self.plane.links.supports_local_control(computer)
+    }
+}
+
+/// Returns one Computer's access capabilities in the Bot's own shape.
+fn bot_computer_access(
+    links: &crate::computer_link::ComputerLinks,
+    computer: Id,
+) -> BotComputerAccess {
+    let access = links
+        .access_capabilities(computer)
+        .unwrap_or(crate::computer_link::AccessCapabilities::UNSUPPORTED);
+    BotComputerAccess {
+        grants: access.grants,
+        full_access: access.full_access,
+        supports_cwd: access.supports_cwd,
+        path_style: access.path_style,
+        sandboxed: access.sandboxed,
+    }
+}
+
+/// Tells one Computer to end one owner's background sessions.
+fn notify_stop_scope(
+    links: &crate::computer_link::ComputerLinks,
+    computer: Id,
+    bot: &str,
+    owner_key: Option<&str>,
+    session: Option<&str>,
+) {
+    let Some(link) = links.link(computer) else {
+        return;
+    };
+    let _ = bot;
+    let _ = owner_key;
+    let _ = session;
+    if link.channel_version() < neha_computer::channel::PROCESS_BACKGROUND_VERSION {
+        return;
+    }
+    link.notify_reliably(neha_computer::HostFrame::ProcessStopScope {
+        bot: bot.to_owned(),
+        owner_key: owner_key.map(ToOwned::to_owned),
+        session: session.map(ToOwned::to_owned),
+    });
+}
+
+impl BotLinksPort for crate::computer_link::ComputerLinks {
+    fn online(&self, computer: Id) -> bool {
+        ComputerLinks::online(self, computer)
+    }
+
+    fn path_style(&self, computer: Id) -> neha::folder::PathStyle {
+        ComputerLinks::path_style(self, computer)
+    }
+
+    fn hosted_workers(&self) -> bool {
+        ComputerLinks::hosted_workers(self)
+    }
+
+    fn channel_version(&self, computer: Id) -> Option<u32> {
+        ComputerLinks::channel_version(self, computer)
+    }
+
+    fn access_capabilities(&self, computer: Id) -> BotComputerAccess {
+        bot_computer_access(self, computer)
+    }
+
+    fn read_isolation(&self, computer: Id) -> Option<neha_computer::channel::ReadIsolationReport> {
+        ComputerLinks::read_isolation(self, computer)
+    }
+
+    fn lock_revocations(&self) -> BoxFuture<'_, crate::locks::LockGuard<'_>> {
+        Box::pin(async move { ComputerLinks::lock_revocations(self).await })
+    }
+
+    fn notify_background_changed(&self, computer: Id, acting: Option<Id>) {
+        ComputerLinks::notify_background_changed(self, computer, acting);
+    }
+
+    fn stop_background_scope(
+        &self,
+        computer: Id,
+        bot: &str,
+        owner_key: Option<&str>,
+        session: Option<&str>,
+    ) {
+        notify_stop_scope(self, computer, bot, owner_key, session);
+    }
+
+    fn origin(&self, computer: Id) -> Option<String> {
+        ComputerLinks::origin(self, computer)
+    }
+
+    fn public_host(&self) -> Option<String> {
+        ComputerLinks::public_host(self)
+    }
+
+    fn offers_screen(&self, computer: Id, kind: &str) -> bool {
+        ComputerLinks::offers_screen(self, computer, kind)
+    }
+
+    fn offers_apps(&self, computer: &crate::state::ComputerView, acting: Id) -> bool {
+        ComputerLinks::offers_apps(self, computer, acting)
+    }
+
+    fn supports_local_control(&self, computer: Id) -> bool {
+        ComputerLinks::supports_local_control(self, computer)
+    }
+}
+
+use crate::computer_link::ComputerLinks;
+
+/// The SSH capability adapter over a command plane.
+struct PlaneComputer {
+    plane: Arc<CommandPlane>,
+}
+
+impl BotComputerPort for PlaneComputer {
+    fn ssh_settings_digest(&self, config: &SshComputerConfig, workspace: &str) -> String {
+        crate::ssh::settings_digest(config, workspace)
+    }
+
+    fn ssh_read_only_refusal(&self, tool: &str) -> Option<&'static str> {
+        crate::ssh::read_only_refusal(tool)
+    }
+
+    fn preflight_ssh_create<'a>(
+        &'a self,
+        target: &'a SshCreateTarget,
+    ) -> BoxFuture<'a, Result<SshCreatePlan, BotError>> {
+        Box::pin(async move {
+            preflight_ssh_create(&self.plane.ssh, &self.plane.config.policy.security, target).await
+        })
+    }
+}
+
+/// Returns the planned-settings digest for one resolved target and pinned key.
+pub(crate) fn planned_digest(target: &SshCreateTarget, host_key_fingerprint: &str) -> String {
+    crate::ssh::planned_settings_digest(&crate::ssh::PlannedSshSettings {
+        entry: target.entry,
+        sealed: target.sealed,
+        host: &target.host,
+        port: target.port,
+        username: &target.username,
+        host_key_fingerprint,
+        workspace: &target.workspace,
+        sharing: target.sharing,
+        read_only: target.read_only,
+    })
+}
+
+/// Probes an SSH host without a credential and pins the host key it presents.
+///
+/// The deployment's SSH egress policy and outbound address resolution run
+/// before the probe so an unreachable or forbidden address refuses the card
+/// with the same sentence the create command answers. No secret is read.
+pub(crate) async fn preflight_ssh_create(
+    ssh: &crate::ssh::SshPool,
+    security: &crate::net::SecurityPolicy,
+    target: &SshCreateTarget,
+) -> Result<SshCreatePlan, BotError> {
+    if let Some(refusal) = ssh.dial_refusal() {
+        return Err(BotError::invalid_argument(refusal));
+    }
+    crate::net::resolve_outbound_tcp(
+        &target.host,
+        target.port,
+        security.allow_private_endpoints,
+        &security.outbound_allowlist,
+    )
+    .await
+    .map_err(|error| BotError::invalid_argument(error.to_string()))?;
+    let probe = ssh
+        .probe(
+            None,
+            None,
+            crate::ssh::SshProbeInput {
+                host: &target.host,
+                port: target.port,
+                username: &target.username,
+                auth: None,
+                host_key_fingerprint: None,
+            },
+        )
+        .await
+        .map_err(BotError::invalid_argument)?;
+    if !probe.reachable {
+        let reason = probe
+            .error
+            .unwrap_or_else(|| format!("cannot reach {}:{}", target.host, target.port));
+        return Err(BotError::invalid_argument(reason));
+    }
+    if let Some(error) = probe.error {
+        return Err(BotError::invalid_argument(error));
+    }
+    let Some(host_key_fingerprint) = probe.host_key_fingerprint else {
+        return Err(BotError::invalid_argument(format!(
+            "{}:{} presented no host key fingerprint",
+            target.host, target.port
+        )));
+    };
+    crate::ssh::validate_settings(
+        &target.host,
+        target.port,
+        &target.username,
+        &host_key_fingerprint,
+    )
+    .map_err(BotError::invalid_argument)?;
+    let settings_digest = planned_digest(target, &host_key_fingerprint);
+    Ok(SshCreatePlan {
+        target: target.clone(),
+        host_key_fingerprint,
+        settings_digest,
+    })
+}
+
+/// The quota seams one adapter reads.
+struct QuotaSeams<'a> {
+    store: &'a ProjectedStore,
+    delegated_models: Option<(Id, &'a Arc<dyn crate::seam::DelegatedModels>)>,
+    reservations: &'a Arc<crate::billing::QuotaReservations>,
+    worker_runtime: Option<&'a crate::workers::WorkerRuntime>,
+    compute_meter: Option<&'a Arc<crate::compute_meter::ComputeMeter>>,
+}
+
+impl QuotaSeams<'_> {
+    fn draining_reason(&self, computer: Id) -> Option<String> {
+        self.worker_runtime?.draining_reason(computer)
+    }
+
+    async fn hosted_compute_billed(&self) -> bool {
+        let Some(meter) = self.compute_meter else {
+            return false;
+        };
+        meter.policy().await.rate_micro_usd_per_hour != 0
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn check_run_quota(
+        &self,
+        store: &dyn RecordBackend,
+        scope: ProviderScope,
+        model_name: &str,
+        model_priced: bool,
+        acting: Id,
+        now: Timestamp,
+        in_group: bool,
+    ) -> Result<(), BotError> {
+        let (space_id, delegated) = match self.delegated_models {
+            Some((space_id, delegated)) => (Some(space_id), Some(delegated)),
+            None => (None, None),
+        };
+        let worker_runtime = self
+            .worker_runtime
+            .map(|worker| worker as &dyn crate::billing::BillingNotifier);
+        if let Err(refusal) =
+            crate::billing::check_quota_allowed(crate::billing::QuotaCheckContext {
+                store,
+                delegated_models: delegated,
+                space_id,
+                reservations: Some(self.reservations),
+                worker_runtime,
+                scope,
+                model_name,
+                model_priced,
+                acting_user: acting,
+                now,
+            })
+            .await
+        {
+            return Err(BotError::invalid_argument(
+                crate::bot::run::quota_refusal_text(refusal, in_group),
+            ));
+        }
+        Ok(())
+    }
+
+    async fn standing_quota_refusal(
+        &self,
+        state: StateRef<'_>,
+        work: &StandingWorkView,
+        in_group: bool,
+        now: Timestamp,
+    ) -> Option<String> {
+        let (bot_model_id, local_model) = {
+            let state = state.read().ok()?;
+            let bot_model_id = state.bots.get(&work.bot).and_then(|bot| bot.model);
+            let local_model = bot_model_id.and_then(|model_id| {
+                let model = state.models.get(&model_id)?;
+                let provider = state.providers.get(&model.provider)?;
+                Some((provider.scope, model.name.clone(), model.pricing.is_some()))
+            });
+            (bot_model_id, local_model)
+        };
+        let deployment = crate::commands::load_deployment_catalog(self.delegated_models).await;
+        let target: Option<(ProviderScope, String, bool)> = if let Some(local) = local_model {
+            Some(local)
+        } else if let Some(selected_id) = bot_model_id {
+            deployment.as_ref().and_then(|catalog| {
+                catalog
+                    .models
+                    .iter()
+                    .find(|model| model.id == selected_id)
+                    .map(|model| {
+                        (
+                            ProviderScope::Deployment,
+                            model.name.clone(),
+                            model.pricing.is_some(),
+                        )
+                    })
+            })
+        } else {
+            let policy = self.store.quota_policy().await.unwrap_or_default();
+            let (effective_default, local_default, has_space_default) = {
+                let state = state.read().ok()?;
+                let effective = crate::commands::effective_space_default_model_id(
+                    &state,
+                    &policy,
+                    deployment.as_ref(),
+                );
+                let local = effective.and_then(|id| {
+                    let model = state.models.get(&id)?;
+                    let provider = state.providers.get(&model.provider)?;
+                    Some((provider.scope, model.name.clone(), model.pricing.is_some()))
+                });
+                (effective, local, state.default_model().is_some())
+            };
+            if let Some(local) = local_default {
+                Some(local)
+            } else if let Some(default_id) = effective_default
+                && let Some(model) = deployment
+                    .as_ref()
+                    .and_then(|catalog| catalog.models.iter().find(|m| m.id == default_id))
+            {
+                Some((
+                    ProviderScope::Deployment,
+                    model.name.clone(),
+                    model.pricing.is_some(),
+                ))
+            } else if effective_default.is_none()
+                && !has_space_default
+                && let Some(catalog) = deployment.as_ref()
+                && catalog.default_model_id.is_some()
+                && catalog.ever_funded
+            {
+                let model = catalog
+                    .default_model_id
+                    .and_then(|id| catalog.models.iter().find(|m| m.id == id));
+                Some((
+                    ProviderScope::Deployment,
+                    model.map_or_else(String::new, |m| m.name.clone()),
+                    model.is_none_or(|m| m.pricing.is_some()),
+                ))
+            } else {
+                None
+            }
+        };
+        let (scope, model_name, model_priced) = target?;
+        let (space_id, delegated) = match self.delegated_models {
+            Some((space_id, delegated)) => (Some(space_id), Some(delegated)),
+            None => (None, None),
+        };
+        let record = self.store.record();
+        let meter_worker = self.compute_meter.and_then(|meter| meter.worker_runtime());
+        let worker_runtime = self
+            .worker_runtime
+            .or(meter_worker.as_deref())
+            .map(|worker| worker as &dyn crate::billing::BillingNotifier);
+        if let Err(refusal) =
+            crate::billing::check_quota_allowed(crate::billing::QuotaCheckContext {
+                store: record.as_ref(),
+                delegated_models: delegated,
+                space_id,
+                reservations: Some(self.reservations),
+                worker_runtime,
+                scope,
+                model_name: &model_name,
+                model_priced,
+                acting_user: work.creator,
+                now,
+            })
+            .await
+        {
+            return Some(crate::bot::run::quota_refusal_text(refusal, in_group));
+        }
+        None
+    }
+}
+
+impl PlaneQuota {
+    fn seams(&self) -> QuotaSeams<'_> {
+        QuotaSeams {
+            store: &self.plane.store,
+            delegated_models: self.plane.delegated_models(),
+            reservations: &self.plane.quota_reservations,
+            worker_runtime: self.plane.worker_runtime.as_deref(),
+            compute_meter: self.plane.compute_meter.as_ref(),
+        }
+    }
+}
+
+/// The quota adapter over a command plane.
+struct PlaneQuota {
+    plane: Arc<CommandPlane>,
+}
+
+impl BotQuotaPort for PlaneQuota {
+    fn draining_reason(&self, computer: Id) -> Option<String> {
+        self.seams().draining_reason(computer)
+    }
+
+    fn hosted_compute_billed(&self) -> BoxFuture<'_, bool> {
+        Box::pin(async move { self.seams().hosted_compute_billed().await })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn check_run_quota<'a>(
+        &'a self,
+        store: &'a dyn RecordBackend,
+        scope: ProviderScope,
+        model_name: &'a str,
+        model_priced: bool,
+        acting: Id,
+        now: Timestamp,
+        in_group: bool,
+    ) -> BoxFuture<'a, Result<(), BotError>> {
+        Box::pin(async move {
+            self.seams()
+                .check_run_quota(
+                    store,
+                    scope,
+                    model_name,
+                    model_priced,
+                    acting,
+                    now,
+                    in_group,
+                )
+                .await
+        })
+    }
+
+    fn standing_quota_refusal<'a>(
+        &'a self,
+        state: StateRef<'a>,
+        work: &'a StandingWorkView,
+        in_group: bool,
+        now: Timestamp,
+    ) -> BoxFuture<'a, Option<String>> {
+        Box::pin(async move {
+            self.seams()
+                .standing_quota_refusal(state, work, in_group, now)
+                .await
+        })
+    }
+}
+
+impl BotWriteGate for crate::commands::CommandContext<'_> {
+    fn gate_write<'a>(
+        &'a self,
+        acting: Id,
+        write: bool,
+        check_member: bool,
+    ) -> BoxFuture<'a, Result<(), BotError>> {
+        Box::pin(async move {
+            crate::commands::admit_write_gate(self, acting, write, check_member)
+                .await
+                .map_err(bot_error)
+        })
+    }
+}
+
+/// A bare Model client fits the port for tests that exercise private Model
+/// calls without a command plane.
+impl BotModelPort for crate::model::ModelClient {
+    fn complete<'a>(
+        &'a self,
+        call: &'a PrivateModelCall<'a>,
+        request: neha_loop::ModelRequest,
+    ) -> BoxFuture<'a, Result<neha_loop::ModelReply, neha_loop::ModelFailure>> {
+        Box::pin(async move {
+            let mut model = SpaceModel::new(
+                self,
+                call.base_url,
+                call.api_key,
+                call.model,
+                call.provider,
+                call.protocol,
+                call.thinking.clone(),
+            )
+            .with_provider_scope(call.provider_scope)
+            .with_reads_images(call.reads_images)
+            .with_cache_key(call.cache_key.clone());
+            if let Some(guard) = call.budget {
+                model = model.with_budget_guard(guard);
+            }
+            if let Some(meter) = &call.meter {
+                model = model.with_usage_meter(Arc::clone(meter));
+            }
+            neha_loop::Model::complete(&model, request).await
+        })
+    }
+
+    fn resolve_review<'a>(&'a self, _acting: Id) -> BoxFuture<'a, ReviewResolution> {
+        unimplemented!("a bare Model client has no review resolution")
+    }
+
+    fn review_chat<'a>(
+        &'a self,
+        _target: &'a ReviewTarget,
+        _system: &'a str,
+        _user: &'a str,
+        _max_output: u32,
+        _draining: &'a (dyn Fn() -> Result<(), String> + Send + Sync),
+        _meter: Option<&'a dyn UsageMeter>,
+    ) -> BoxFuture<'a, Result<String, ()>> {
+        unimplemented!("a bare Model client has no review chat")
+    }
+
+    fn resolve_run_model<'a>(
+        &'a self,
+        _store: Option<&'a dyn RecordBackend>,
+        _state: StateRef<'a>,
+        _secrets: &'a Secrets,
+        _bot: &'a BotView,
+        _acting: Id,
+        _default_thinking: Option<neha::surface::ThinkingLevel>,
+    ) -> BoxFuture<'a, Result<ResolvedRunModel, BotError>> {
+        unimplemented!("a bare Model client has no run Model resolution")
+    }
+}
+
+impl BotQuotaPort for CommandPlane {
+    fn draining_reason(&self, computer: Id) -> Option<String> {
+        self.worker_runtime
+            .as_deref()
+            .and_then(|worker| worker.draining_reason(computer))
+    }
+
+    fn hosted_compute_billed(&self) -> BoxFuture<'_, bool> {
+        Box::pin(async move {
+            let Some(meter) = self.compute_meter.as_ref() else {
+                return false;
+            };
+            meter.policy().await.rate_micro_usd_per_hour != 0
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn check_run_quota<'a>(
+        &'a self,
+        store: &'a dyn RecordBackend,
+        scope: ProviderScope,
+        model_name: &'a str,
+        model_priced: bool,
+        acting: Id,
+        now: Timestamp,
+        in_group: bool,
+    ) -> BoxFuture<'a, Result<(), BotError>> {
+        Box::pin(async move {
+            let seams = QuotaSeams {
+                store: &self.store,
+                delegated_models: self.delegated_models(),
+                reservations: &self.quota_reservations,
+                worker_runtime: self.worker_runtime.as_deref(),
+                compute_meter: self.compute_meter.as_ref(),
+            };
+            seams
+                .check_run_quota(
+                    store,
+                    scope,
+                    model_name,
+                    model_priced,
+                    acting,
+                    now,
+                    in_group,
+                )
+                .await
+        })
+    }
+
+    fn standing_quota_refusal<'a>(
+        &'a self,
+        state: StateRef<'a>,
+        work: &'a StandingWorkView,
+        in_group: bool,
+        now: Timestamp,
+    ) -> BoxFuture<'a, Option<String>> {
+        Box::pin(async move {
+            let seams = QuotaSeams {
+                store: &self.store,
+                delegated_models: self.delegated_models(),
+                reservations: &self.quota_reservations,
+                worker_runtime: self.worker_runtime.as_deref(),
+                compute_meter: self.compute_meter.as_ref(),
+            };
+            seams
+                .standing_quota_refusal(state, work, in_group, now)
+                .await
+        })
+    }
+}
+
+impl BotQuotaPort for crate::commands::CommandContext<'_> {
+    fn draining_reason(&self, computer: Id) -> Option<String> {
+        self.worker?.draining_reason(computer)
+    }
+
+    fn hosted_compute_billed(&self) -> BoxFuture<'_, bool> {
+        Box::pin(async move {
+            let Some(meter) = self.compute_meter else {
+                return false;
+            };
+            meter.policy().await.rate_micro_usd_per_hour != 0
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn check_run_quota<'a>(
+        &'a self,
+        store: &'a dyn RecordBackend,
+        scope: ProviderScope,
+        model_name: &'a str,
+        model_priced: bool,
+        acting: Id,
+        now: Timestamp,
+        in_group: bool,
+    ) -> BoxFuture<'a, Result<(), BotError>> {
+        Box::pin(async move {
+            let seams = QuotaSeams {
+                store: self.store,
+                delegated_models: self.delegated_models(),
+                reservations: self.quota_reservations,
+                worker_runtime: self.worker,
+                compute_meter: self.compute_meter,
+            };
+            seams
+                .check_run_quota(
+                    store,
+                    scope,
+                    model_name,
+                    model_priced,
+                    acting,
+                    now,
+                    in_group,
+                )
+                .await
+        })
+    }
+
+    fn standing_quota_refusal<'a>(
+        &'a self,
+        state: StateRef<'a>,
+        work: &'a StandingWorkView,
+        in_group: bool,
+        now: Timestamp,
+    ) -> BoxFuture<'a, Option<String>> {
+        Box::pin(async move {
+            let seams = QuotaSeams {
+                store: self.store,
+                delegated_models: self.delegated_models(),
+                reservations: self.quota_reservations,
+                worker_runtime: self.worker,
+                compute_meter: self.compute_meter,
+            };
+            seams
+                .standing_quota_refusal(state, work, in_group, now)
+                .await
+        })
+    }
+}
+
+/// The Model adapter over a command plane and the Space's Model client.
+struct PlaneModel {
+    plane: Arc<CommandPlane>,
+    client: Arc<ModelClient>,
+}
+
+impl PlaneModel {
+    fn missing_bot_model_error(&self, bot: &BotView) -> BotError {
+        let message = match bot.model_name.as_deref() {
+            Some(name) => {
+                format!("the Bot's Model \"{name}\" is no longer available; choose another Model")
+            }
+            None => "the Bot's Model is no longer available; choose another Model".to_owned(),
+        };
+        BotError::invalid_argument(message)
+    }
+
+    fn personal_refusal(&self, refusal: crate::model::personal::Refusal) -> BotError {
+        use crate::model::personal::Refusal;
+        match refusal {
+            Refusal::Disabled => BotError::invalid_argument(
+                "Personal Providers are disabled in this Space; switch this Bot to a Space or Deployment Model",
+            ),
+            Refusal::NotOwner => BotError::invalid_argument(
+                "this Bot uses a Personal Model that is only usable by its owner",
+            ),
+            Refusal::NotPrivate => BotError::invalid_argument(
+                "a Personal Model can only run on a private Bot outside Groups; switch this Bot to a Space or Deployment Model",
+            ),
+        }
+    }
+
+    async fn resolve_run_model(
+        &self,
+        store: Option<&dyn crate::store::RecordBackend>,
+        state: StateRef<'_>,
+        secrets: &Secrets,
+        bot: &BotView,
+        acting: Id,
+        default_thinking: Option<neha::surface::ThinkingLevel>,
+    ) -> Result<ResolvedRunModel, BotError> {
+        let deployment = self.plane.delegated_models();
+        let local_lookup = |selected: Id| -> Result<Option<(ModelView, ProviderView)>, BotError> {
+            let state = state.read().map_err(|_| BotError::internal("state lock"))?;
+            let Some(model) = state.models.get(&selected).cloned() else {
+                return Ok(None);
+            };
+            let provider = state
+                .providers
+                .get(&model.provider)
+                .cloned()
+                .ok_or_else(|| {
+                    BotError::invalid_argument(
+                        "the Bot's Model has no Provider; choose another Model",
+                    )
+                })?;
+            crate::model::personal::admit(&state, bot, acting)
+                .map_err(|refusal| self.personal_refusal(refusal))?;
+            Ok(Some((model, provider)))
+        };
+
+        let (model, provider, api_key) = if let Some(selected) = bot.model {
+            if let Some((model, provider)) = local_lookup(selected)? {
+                let api_key = secrets.provider_key(provider.id).await.map_err(|_| {
+                    BotError::invalid_argument(
+                        "the Provider key is missing; connect the Provider again",
+                    )
+                })?;
+                (model, provider, api_key)
+            } else if let Some((space_id, delegated)) = deployment {
+                let runtime = delegated
+                    .resolve_runtime(space_id, selected)
+                    .await
+                    .map_err(|_| {
+                        BotError::unavailable(
+                            "the Deployment's hosted Model service is temporarily unavailable; try again later",
+                        )
+                    })?
+                    .ok_or_else(|| self.missing_bot_model_error(bot))?;
+                (runtime.model, runtime.provider, runtime.api_key)
+            } else {
+                return Err(self.missing_bot_model_error(bot));
+            }
+        } else {
+            // Inherit the Space's effective default Model:
+            // 1. Explicit Space Deployment default (if configured & still published)
+            // 2. Space Provider default Model
+            // 3. Operator's recommended Deployment default Model
+            let policy = match store {
+                Some(store) => store.quota_policy().await.unwrap_or_default(),
+                None => crate::billing::StoredQuotaPolicy::default(),
+            };
+            let mut resolved_dep = None;
+            if let Some(dep_default) = policy.default_deployment_model
+                && let Some((space_id, delegated)) = deployment
+                && let Ok(Some(runtime)) = delegated.resolve_runtime(space_id, dep_default).await
+            {
+                resolved_dep = Some((runtime.model, runtime.provider, runtime.api_key));
+            }
+            if let Some(dep) = resolved_dep {
+                dep
+            } else {
+                let space_default = {
+                    let state = state.read().map_err(|_| BotError::internal("state lock"))?;
+                    state
+                        .default_model()
+                        .filter(|model| {
+                            model
+                                .overrides
+                                .as_ref()
+                                .and_then(|overrides| overrides.enabled)
+                                != Some(false)
+                                && state
+                                    .providers
+                                    .get(&model.provider)
+                                    .is_none_or(|provider| provider.enabled != Some(false))
+                        })
+                        .cloned()
+                        .map(|model| {
+                            let provider = state.providers.get(&model.provider).cloned();
+                            (model, provider)
+                        })
+                };
+                if let Some((model, provider)) = space_default {
+                    let provider = provider.ok_or_else(|| {
+                        BotError::invalid_argument(
+                            "the Space's default Model has no Provider; ask an Admin to connect a Provider",
+                        )
+                    })?;
+                    let api_key = secrets.provider_key(provider.id).await.map_err(|_| {
+                        BotError::invalid_argument(
+                            "the Provider key is missing; connect the Provider again",
+                        )
+                    })?;
+                    (model, provider, api_key)
+                } else if let Some((space_id, delegated)) = deployment {
+                    let catalog = delegated.catalog(space_id).await.ok();
+                    let dep_id = catalog
+                        .filter(|c| c.funded || c.ever_funded)
+                        .and_then(|c| c.default_model_id);
+                    let runtime = match dep_id {
+                        Some(id) => delegated.resolve_runtime(space_id, id).await.ok().flatten(),
+                        None => None,
+                    }
+                    .ok_or_else(|| {
+                        BotError::invalid_argument(
+                            "the Space has no default Model; ask an Admin to connect a Provider",
+                        )
+                    })?;
+                    (runtime.model, runtime.provider, runtime.api_key)
+                } else {
+                    return Err(BotError::invalid_argument(
+                        "the Space has no default Model; ask an Admin to connect a Provider",
+                    ));
+                }
+            }
+        };
+
+        if provider.enabled == Some(false) {
+            return Err(BotError::invalid_argument(
+                "the Bot's Provider is disabled; enable it or choose another Model",
+            ));
+        }
+        if model
+            .overrides
+            .as_ref()
+            .and_then(|overrides| overrides.enabled)
+            == Some(false)
+        {
+            return Err(BotError::invalid_argument(
+                "the Bot's Model is disabled; choose another Model",
+            ));
+        }
+        if !model.tools {
+            return Err(BotError::invalid_argument(
+                "the Bot's Model cannot call tools",
+            ));
+        }
+        let thinking = match bot.thinking {
+            Some(level) => {
+                crate::bot::run::check_thinking_capability(&model, level)?;
+                Some(level)
+            }
+            None if model.thinks => {
+                crate::bot::run::selected_default_thinking(&model, default_thinking)
+            }
+            None => None,
+        };
+        Ok(ResolvedRunModel {
+            model,
+            provider,
+            api_key,
+            thinking,
+        })
+    }
+}
+
+impl BotModelPort for PlaneModel {
+    fn complete<'a>(
+        &'a self,
+        call: &'a PrivateModelCall<'a>,
+        request: neha_loop::ModelRequest,
+    ) -> BoxFuture<'a, Result<neha_loop::ModelReply, neha_loop::ModelFailure>> {
+        Box::pin(async move {
+            let mut model = SpaceModel::new(
+                &self.client,
+                call.base_url,
+                call.api_key,
+                call.model,
+                call.provider,
+                call.protocol,
+                call.thinking.clone(),
+            )
+            .with_provider_scope(call.provider_scope)
+            .with_reads_images(call.reads_images)
+            .with_cache_key(call.cache_key.clone());
+            if let Some(guard) = call.budget {
+                model = model.with_budget_guard(guard);
+            }
+            if let Some(meter) = &call.meter {
+                model = model.with_usage_meter(Arc::clone(meter));
+            }
+            neha_loop::Model::complete(&model, request).await
+        })
+    }
+
+    fn resolve_review<'a>(&'a self, acting: Id) -> BoxFuture<'a, ReviewResolution> {
+        Box::pin(async move {
+            let plane = &self.plane;
+            ReviewSource {
+                state: &plane.state,
+                approvals: &plane.config.approvals,
+                secrets: &plane.secrets,
+                store: plane.store.as_ref(),
+                deployment: plane.delegated_models(),
+            }
+            .resolve(acting)
+            .await
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn review_chat<'a>(
+        &'a self,
+        target: &'a ReviewTarget,
+        system: &'a str,
+        user: &'a str,
+        max_output: u32,
+        draining: &'a (dyn Fn() -> Result<(), String> + Send + Sync),
+        meter: Option<&'a dyn UsageMeter>,
+    ) -> BoxFuture<'a, Result<String, ()>> {
+        Box::pin(async move {
+            let provider = target.provider.id.to_string();
+            let request = ChatRequest {
+                base_url: &target.provider.base_url,
+                api_key: &target.api_key,
+                model: &target.model.name,
+                provider: &provider,
+                provider_scope: target.provider.scope,
+                messages: vec![
+                    ChatMessage::new(ChatRole::System, system),
+                    ChatMessage::new(ChatRole::User, user),
+                ],
+                tools: Vec::new(),
+                max_output,
+                protocol: target.protocol,
+                thinking: None,
+                thinking_map: None,
+                continuation: None,
+                allow_empty: false,
+                cache_key: None,
+                disable_tools: false,
+            };
+            match self
+                .client
+                .chat_with_controls(request, Some(draining), meter)
+                .await
+            {
+                Ok(reply) => Ok(reply.text),
+                Err(_) => Err(()),
+            }
+        })
+    }
+
+    fn resolve_run_model<'a>(
+        &'a self,
+        store: Option<&'a dyn crate::store::RecordBackend>,
+        state: StateRef<'a>,
+        secrets: &'a Secrets,
+        bot: &'a BotView,
+        acting: Id,
+        default_thinking: Option<neha::surface::ThinkingLevel>,
+    ) -> BoxFuture<'a, Result<ResolvedRunModel, BotError>> {
+        Box::pin(self.resolve_run_model(store, state, secrets, bot, acting, default_thinking))
+    }
+}
+
+/// The Run execution adapter over the command plane.
+struct PlaneExecutor {
+    plane: Arc<CommandPlane>,
+}
+
+impl BotRunExecutor for PlaneExecutor {
+    fn finish_run<'a>(
+        &'a self,
+        deps: &'a RunDeps,
+        pending: crate::bot::run::PendingRun,
+    ) -> BoxFuture<'a, Result<crate::bot::run::Finished, BotError>> {
+        Box::pin(async move {
+            let _ = &self.plane;
+            crate::commands::runs::finish_run(deps, pending)
+                .await
+                .map_err(bot_error)
+        })
+    }
+
+    fn finish_quiet_run<'a>(
+        &'a self,
+        deps: &'a RunDeps,
+        pending: crate::bot::run::PendingRun,
+    ) -> BoxFuture<'a, Result<crate::bot::run::Finished, BotError>> {
+        Box::pin(async move {
+            let _ = &self.plane;
+            crate::commands::runs::finish_quiet_run(deps, pending)
+                .await
+                .map_err(bot_error)
+        })
+    }
+
+    fn resume_run<'a>(
+        &'a self,
+        deps: &'a RunDeps,
+        run: &'a crate::state::RunView,
+        recovered_at_takeover: bool,
+    ) -> BoxFuture<'a, Result<crate::bot::run::Finished, BotError>> {
+        Box::pin(async move {
+            let _ = &self.plane;
+            crate::commands::runs::resume_run(deps, run, recovered_at_takeover)
+                .await
+                .map_err(bot_error)
+        })
+    }
+}
+
+impl BotHost for crate::server::SpaceServer {
+    fn publish(&self, events: &[Event]) {
+        crate::server::fanout::publish(&self.events, &self.state, &self.fanout, events);
+    }
+
+    fn store_error(&self, operation: &str) {
+        crate::metrics::install().store_error(operation);
+    }
+
+    fn tool_failure(&self, tool: &str, server: bool, status: BotToolFailureStatus) {
+        let status = match status {
+            BotToolFailureStatus::Failed => crate::metrics::ToolFailureStatus::Failed,
+            BotToolFailureStatus::TimedOut => crate::metrics::ToolFailureStatus::TimedOut,
+            BotToolFailureStatus::Unknown => crate::metrics::ToolFailureStatus::Unknown,
+        };
+        crate::metrics::install().tool_failure(tool, server, status);
+    }
+
+    fn resume_if_free<'a>(&'a self, run: Id) -> BoxFuture<'a, Vec<Id>> {
+        Box::pin(async move {
+            crate::screens::resume_if_free(
+                crate::screens::ControlResume {
+                    state: &self.state,
+                    screens: &self.screens,
+                    store: &self.store,
+                },
+                run,
+            )
+            .await
+            .into_iter()
+            .flatten()
+            .collect()
+        })
+    }
+
+    fn board_delivery<'a>(
+        &'a self,
+        bot: Id,
+        child: &'a crate::state::RunView,
+    ) -> BoxFuture<'a, Result<BotDeliveryDecision, BotError>> {
+        Box::pin(async move {
+            let decision = self
+                .plane
+                .board_delivery_locked(bot, child)
+                .await
+                .map_err(bot_error)?;
+            Ok(match decision {
+                crate::commands::DeliveryDecision::Ordinary => BotDeliveryDecision::Ordinary,
+                crate::commands::DeliveryDecision::Continue { parent } => {
+                    BotDeliveryDecision::Continue { parent }
+                }
+                crate::commands::DeliveryDecision::Wait => BotDeliveryDecision::Wait,
+                crate::commands::DeliveryDecision::Settled { chat } => {
+                    BotDeliveryDecision::Settled { chat }
+                }
+            })
+        })
+    }
+
+    fn delegated_member_active<'a>(&'a self, account: Id) -> BoxFuture<'a, Result<bool, BotError>> {
+        Box::pin(async move {
+            self.plane
+                .delegated_member_active(account)
+                .await
+                .map_err(bot_error)
+        })
+    }
+
+    fn admit_write<'a>(
+        &'a self,
+        acting: Id,
+        write: bool,
+        check_member: bool,
+    ) -> BoxFuture<'a, Result<(), BotError>> {
+        Box::pin(async move {
+            let context = self.plane.context(Id::new());
+            crate::commands::admit_write_gate(&context, acting, write, check_member)
+                .await
+                .map_err(bot_error)
+        })
+    }
+
+    fn schedule_container<'a>(&'a self, chat: Id) -> BoxFuture<'a, Result<Vec<Id>, String>> {
+        Box::pin(async move {
+            crate::commands::board::schedule_container(
+                &self.store,
+                &self.state,
+                self.locks.groups(),
+                &self.runs,
+                chat,
+            )
+            .await
+            .map_err(|error| error.to_string())
+        })
+    }
+
+    fn runtime(&self) -> Option<crate::state::SharedRuntime> {
+        Some(self.plane.runtime.clone())
+    }
+}
+
+/// The handles Auto review resolution reads.
+pub(crate) struct ReviewSource<'a> {
+    pub(crate) state: &'a SharedState,
+    pub(crate) approvals: &'a ApprovalsConfig,
+    pub(crate) secrets: &'a Secrets,
+    pub(crate) store: &'a ProjectedStore,
+    pub(crate) deployment: Option<(Id, &'a Arc<dyn crate::seam::DelegatedModels>)>,
+}
+
+/// One candidate resolved from Space state or the Deployment catalog.
+struct Selection {
+    model: ModelView,
+    provider: ProviderView,
+    protocol: ProviderProtocol,
+    source: ReviewModelSource,
+    deployment: bool,
+}
+
+/// The Space's explicit review Model choice as the current state sees it.
+enum SpaceChoice {
+    /// No explicit choice is recorded.
+    Absent,
+    /// The recorded id names a Space Model that is not usable.
+    Unusable,
+    /// The recorded id is not a Space Model; it may name a Deployment Model.
+    Missing(Id),
+    /// The recorded id names a usable Space Model.
+    Local(Box<Selection>),
+}
+
+impl<'a> ReviewSource<'a> {
+    /// Reads the Space's explicit choice from Hot state.
+    fn space_choice(&self) -> (Option<Id>, SpaceChoice) {
+        let Ok(state) = self.state.read() else {
+            return (None, SpaceChoice::Absent);
+        };
+        let configured = state.review_model;
+        let Some(id) = configured else {
+            return (None, SpaceChoice::Absent);
+        };
+        let choice = match state.models.get(&id) {
+            Some(model) => match state_selection(&state, model, ReviewModelSource::Space, None) {
+                Some(selection) => SpaceChoice::Local(Box::new(selection)),
+                None => SpaceChoice::Unusable,
+            },
+            None => SpaceChoice::Missing(id),
+        };
+        (configured, choice)
+    }
+
+    /// Reads the deployment-configured Model from Space state.
+    fn config_choice(&self) -> (Option<Id>, Option<Selection>) {
+        let Ok(state) = self.state.read() else {
+            return (None, None);
+        };
+        let configured = state.review_model;
+        let selection = self
+            .approvals
+            .review_model
+            .as_deref()
+            .and_then(|configured| config_selection(&state, configured));
+        (configured, selection)
+    }
+
+    /// Resolves the effective default Model, then the acting User's Personal
+    /// Model when no default is usable.
+    fn default_or_personal_choice(
+        &self,
+        acting: Id,
+        catalog: Option<&crate::seam::DeploymentModelCatalog>,
+        policy: &crate::billing::StoredQuotaPolicy,
+    ) -> (Option<Id>, Option<Selection>) {
+        let Ok(state) = self.state.read() else {
+            return (None, None);
+        };
+        let configured = state.review_model;
+        // Try each default layer in priority order. A paused or no-tools
+        // default is skipped so the next usable layer still reviews, instead
+        // of jumping straight to the Personal fallback or no reviewer at all.
+        let selection =
+            crate::model::deployment::review_default_candidates(&state, policy, catalog)
+                .into_iter()
+                .find_map(|id| match state.models.get(&id) {
+                    Some(model) => state_selection(&state, model, ReviewModelSource::Default, None),
+                    None => catalog.and_then(|catalog| {
+                        deployment_selection(catalog, id, ReviewModelSource::Default)
+                    }),
+                })
+                .or_else(|| personal_selection(&state, acting));
+        (configured, selection)
+    }
+
+    /// Resolves the Provider key or Deployment runtime for one selection.
+    async fn target_for(&self, selection: &Selection) -> Option<ReviewTarget> {
+        if selection.deployment {
+            let (space_id, delegated) = self.deployment?;
+            let runtime = delegated
+                .resolve_runtime(space_id, selection.model.id)
+                .await
+                .ok()
+                .flatten()?;
+            if crate::model::personal::is_personal(&runtime.model, &runtime.provider)
+                || !usable_model(&runtime.model, &runtime.provider)
+            {
+                return None;
+            }
+            let protocol = parse_protocol(&runtime.provider)?;
+            return Some(ReviewTarget {
+                model: runtime.model,
+                provider: runtime.provider,
+                api_key: runtime.api_key,
+                protocol,
+                source: selection.source,
+            });
+        }
+        let api_key = self
+            .secrets
+            .provider_key(selection.provider.id)
+            .await
+            .ok()?;
+        Some(ReviewTarget {
+            model: selection.model.clone(),
+            provider: selection.provider.clone(),
+            api_key,
+            protocol: selection.protocol,
+            source: selection.source,
+        })
+    }
+
+    /// Finishes one selection with its resolved source and callable target.
+    async fn finish(&self, configured: Option<Id>, selection: Selection) -> ReviewResolution {
+        let target = self.target_for(&selection).await;
+        let effective = match &target {
+            Some(target) => ResolvedReviewModel {
+                id: target.model.id,
+                name: target.model.name.clone(),
+                source: target.source,
+            },
+            None => ResolvedReviewModel {
+                id: selection.model.id,
+                name: selection.model.name.clone(),
+                source: selection.source,
+            },
+        };
+        ReviewResolution {
+            configured,
+            effective: Some(effective),
+            target,
+        }
+    }
+
+    /// Resolves Auto review's effective Model and callable target for `acting`.
+    ///
+    /// The order is the Space's explicit choice, the deployment's configured
+    /// Model, the effective Space default, and finally the acting User's own
+    /// Personal Model. A paused or disabled Provider or Model, a Model that
+    /// cannot call tools, and another User's Personal Model are skipped at
+    /// every step. A selected Model whose key or runtime is absent is still
+    /// reported as effective, but `target` is `None`, so Auto keeps Standard.
+    pub(crate) async fn resolve(&self, acting: Id) -> ReviewResolution {
+        let (configured, space) = self.space_choice();
+        let mut catalog = None;
+        let mut catalog_loaded = false;
+        match space {
+            SpaceChoice::Local(selection) => return self.finish(configured, *selection).await,
+            SpaceChoice::Missing(id) => {
+                // A recorded id outside Space state may name a Deployment
+                // Model. A failed catalog read must not silently fall down to
+                // another reviewer, so it leaves the choice unresolved.
+                match crate::model::deployment::try_load_deployment_catalog(self.deployment).await {
+                    Ok(found) => {
+                        catalog_loaded = true;
+                        catalog = found;
+                        if let Some(selection) = catalog.as_ref().and_then(|catalog| {
+                            deployment_selection(catalog, id, ReviewModelSource::Space)
+                        }) {
+                            return self.finish(configured, selection).await;
+                        }
+                    }
+                    Err(error) => {
+                        tracing::warn!(
+                            target: "neha::billing",
+                            event = "billing.deployment_catalog_failed",
+                            error = %error,
+                            "cannot load the Deployment hosted Model catalog for the recorded review Model"
+                        );
+                        return ReviewResolution {
+                            configured,
+                            effective: None,
+                            target: None,
+                        };
+                    }
+                }
+            }
+            SpaceChoice::Absent | SpaceChoice::Unusable => {}
+        }
+        let (configured, config) = self.config_choice();
+        if let Some(selection) = config {
+            return self.finish(configured, selection).await;
+        }
+        if !catalog_loaded {
+            match crate::model::deployment::try_load_deployment_catalog(self.deployment).await {
+                Ok(found) => catalog = found,
+                // A failed catalog read would hide the Deployment default and
+                // could switch the reviewer to a Personal key; fail closed.
+                Err(error) => {
+                    tracing::warn!(
+                        target: "neha::billing",
+                        event = "billing.deployment_catalog_failed",
+                        error = %error,
+                        "cannot load the Deployment hosted Model catalog for Auto review"
+                    );
+                    return ReviewResolution {
+                        configured,
+                        effective: None,
+                        target: None,
+                    };
+                }
+            }
+        }
+        let policy = self.store.quota_policy().await.unwrap_or_default();
+        let (configured, selection) =
+            self.default_or_personal_choice(acting, catalog.as_ref(), &policy);
+        match selection {
+            Some(selection) => self.finish(configured, selection).await,
+            None => ReviewResolution {
+                configured,
+                effective: None,
+                target: None,
+            },
+        }
+    }
+}
+
+/// Parses the protocol one Provider speaks.
+fn parse_protocol(provider: &ProviderView) -> Option<ProviderProtocol> {
+    serde_json::from_value(Value::String(provider.protocol.clone())).ok()
+}
+
+/// Returns whether a Provider and Model can be called for review.
+fn usable_model(model: &ModelView, provider: &ProviderView) -> bool {
+    provider.enabled != Some(false)
+        && model
+            .overrides
+            .as_ref()
+            .and_then(|overrides| overrides.enabled)
+            != Some(false)
+        && model.tools
+}
+
+/// Resolves one Model held in Space state.
+///
+/// `personal_owner` is `Some` only for the acting User's own Personal Model;
+/// every other priority rejects a Personal Model because its key belongs to
+/// one User and a review runs for another.
+fn state_selection(
+    state: &State,
+    model: &ModelView,
+    source: ReviewModelSource,
+    personal_owner: Option<Id>,
+) -> Option<Selection> {
+    let provider = state.providers.get(&model.provider)?;
+    let personal = crate::model::personal::is_personal(model, provider);
+    match personal_owner {
+        Some(owner) => {
+            if provider.owner != Some(owner) || !state.allow_personal_providers() {
+                return None;
+            }
+        }
+        None => {
+            if personal {
+                return None;
+            }
+        }
+    }
+    if !usable_model(model, provider) {
+        return None;
+    }
+    let protocol = parse_protocol(provider)?;
+    Some(Selection {
+        model: model.clone(),
+        provider: provider.clone(),
+        protocol,
+        source,
+        deployment: false,
+    })
+}
+
+/// Resolves one Deployment Model from the catalog.
+fn deployment_selection(
+    catalog: &crate::seam::DeploymentModelCatalog,
+    id: Id,
+    source: ReviewModelSource,
+) -> Option<Selection> {
+    let model = catalog.models.iter().find(|model| model.id == id)?;
+    let provider = catalog
+        .providers
+        .iter()
+        .find(|provider| provider.id == model.provider)?;
+    if crate::model::personal::is_personal(model, provider) || !usable_model(model, provider) {
+        return None;
+    }
+    let protocol = parse_protocol(provider)?;
+    Some(Selection {
+        model: model.clone(),
+        provider: provider.clone(),
+        protocol,
+        source,
+        deployment: true,
+    })
+}
+
+/// Resolves the deployment-configured review Model by identifier or name.
+fn config_selection(state: &State, configured: &str) -> Option<Selection> {
+    if let Some(model) = configured
+        .parse::<Id>()
+        .ok()
+        .and_then(|id| state.models.get(&id))
+    {
+        return state_selection(state, model, ReviewModelSource::Config, None);
+    }
+    let default = state.default_model().map(|model| model.id);
+    let mut candidates: Vec<&ModelView> = state
+        .models
+        .values()
+        .filter(|model| model.name == configured)
+        .filter(|model| state_selection(state, model, ReviewModelSource::Config, None).is_some())
+        .collect();
+    candidates.sort_by_key(|model| model.id);
+    let selected = candidates
+        .iter()
+        .find(|model| Some(model.id) == default)
+        .copied()
+        .or_else(|| candidates.first().copied())?;
+    state_selection(state, selected, ReviewModelSource::Config, None)
+}
+
+/// Resolves the acting User's own usable Personal Model, if any.
+fn personal_selection(state: &State, acting: Id) -> Option<Selection> {
+    if !state.allow_personal_providers() {
+        return None;
+    }
+    let mut candidates: Vec<&ModelView> = state
+        .models
+        .values()
+        .filter(|model| {
+            state
+                .providers
+                .get(&model.provider)
+                .is_some_and(|provider| provider.owner == Some(acting))
+        })
+        .collect();
+    candidates.sort_by_key(|model| model.id);
+    candidates
+        .into_iter()
+        .find_map(|model| state_selection(state, model, ReviewModelSource::Personal, Some(acting)))
+}

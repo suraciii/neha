@@ -1207,25 +1207,7 @@ async fn confirm_host_key(
 /// An empty value means the login directory. A non-empty value is a POSIX
 /// absolute path with no control characters, `..`, unsafe component, or
 /// unbounded length; the normalized spelling is what the record keeps.
-pub(crate) fn normalize_ssh_workspace(workspace: &str) -> Result<String, ApiError> {
-    if workspace.len() > 4096 {
-        return Err(ApiError::invalid_argument(
-            "the default remote directory must be at most 4096 bytes",
-        ));
-    }
-    if workspace.chars().any(char::is_control) {
-        return Err(ApiError::invalid_argument(
-            "the default remote directory cannot contain control characters",
-        ));
-    }
-    let workspace = workspace.trim();
-    if workspace.is_empty() {
-        return Ok(String::new());
-    }
-    neha::folder::normalize_folder_for(workspace, neha::folder::PathStyle::Posix).map_err(|error| {
-        ApiError::invalid_argument(format!("the default remote directory {}", error.reason()))
-    })
-}
+pub(crate) use crate::bot::run::ssh_plan::normalize_ssh_workspace;
 /// Creates an SSH Computer and seals its credential beside the Record.
 pub(crate) async fn computer_ssh_create(
     context: &CommandContext<'_>,
@@ -2519,7 +2501,7 @@ pub(crate) async fn computer_reset(
     // A reset clears the Workspace every background process on it still
     // writes to. End them before the clear, and delete their rows and sealed
     // launch rules so no hydration can resume a process whose files are gone.
-    if let Some(cleanup) = crate::bot::commands::bots::background_cleanup(context) {
+    if let Some(cleanup) = crate::commands::bots::background_cleanup(context) {
         cleanup.computer(computer).await;
     }
 
@@ -2850,7 +2832,7 @@ pub(crate) async fn computer_revoke(
     // Flush the stop scope before the channel is forgotten: a background
     // process outliving the credential revocation is exactly the orphan the
     // cascade exists to prevent.
-    if let Some(cleanup) = crate::bot::commands::bots::background_cleanup(context) {
+    if let Some(cleanup) = crate::commands::bots::background_cleanup(context) {
         cleanup.computer(computer).await;
     }
     context
@@ -3181,7 +3163,7 @@ pub(crate) async fn computer_stop(
     // A sleeping Desktop takes its background processes with it. Ending them
     // through the cascade keeps the durable rows in step with what the
     // Computer will no longer hold once its channel closes.
-    if let Some(cleanup) = crate::bot::commands::bots::background_cleanup(context) {
+    if let Some(cleanup) = crate::commands::bots::background_cleanup(context) {
         cleanup.computer(computer).await;
     }
     worker
@@ -3523,7 +3505,7 @@ pub(crate) async fn computer_admin_stop(
     // demand the manager would read as work; the desktop is going away, so the
     // screen goes with it. No Run waits on it: they ended above.
     context.screens.release_computer(computer);
-    if let Some(cleanup) = crate::bot::commands::bots::background_cleanup(context) {
+    if let Some(cleanup) = crate::commands::bots::background_cleanup(context) {
         cleanup.computer(computer).await;
     }
     worker
@@ -3720,7 +3702,7 @@ async fn computer_delete_with_space(
     // The Computer's Workspace is about to disappear, so its background
     // processes end first. The cascade stops them while the channel still
     // exists, then removes the rows and the sealed launch rules.
-    if let Some(cleanup) = crate::bot::commands::bots::background_cleanup(context) {
+    if let Some(cleanup) = crate::commands::bots::background_cleanup(context) {
         cleanup.computer(computer).await;
     }
     // The manager may have queued a reconcile for this Computer behind this
