@@ -73,7 +73,7 @@ model?: string | null,
  * The picture the User chose, if any.
  *
  * An absent picture gets a persisted default from the Space (currently
- * the d20 dice engine). A picture set here is validated and kept with the
+ * the gummy d20 engine). A picture set here is validated and kept with the
  * Bot.
  */
 picture?: BotPicture | null,
@@ -100,7 +100,11 @@ working_dir?: string | null, };
  * new built-in engine is a new variant here, which keeps server validation,
  * generated wire types, and the client engine registry exhaustively aligned.
  */
-export type BotPicture = { "engine": "dice",
+export type BotPicture = { "engine": "gummy",
+/**
+ * Which gummy material.
+ */
+material: GummyMaterial, } | { "engine": "dice",
 /**
  * The die colour.
  */
@@ -1568,6 +1572,11 @@ description?: string | null,
  * Whether the description goes back to none.
  */
 clear_description?: boolean, };
+
+/**
+ * The six translucent materials of Neha's gummy d20 engine (`gummy`).
+ */
+export type GummyMaterial = "raspberry" | "sea_salt" | "galaxy" | "lime" | "amber" | "peach";
 
 /**
  * One package an index offers, as a browse page states it.

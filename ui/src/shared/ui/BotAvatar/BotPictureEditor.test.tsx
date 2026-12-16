@@ -107,7 +107,7 @@ describe("BotPictureEditor", () => {
     expect(view.container.querySelectorAll("[data-colour-swatch]")).toHaveLength(11);
   });
 
-  it("shows both built-in series by default and switches between dice and grokbot with colour inheritance", () => {
+  it("shows all built-in series by default and switches between them with colour adaptation", () => {
     const [picture, setPicture] = createSignal<BotPicture>({
       engine: "dice",
       colour: "orange",
@@ -124,6 +124,7 @@ describe("BotPictureEditor", () => {
     ));
     const series = view.container.querySelectorAll<HTMLButtonElement>("[data-avatar-series]");
     expect(Array.from(series).map((b) => b.getAttribute("data-avatar-series"))).toEqual([
+      "gummy",
       "dice",
       "grokbot",
       "cat_ears",
@@ -131,7 +132,39 @@ describe("BotPictureEditor", () => {
       "pixel_guild",
     ]);
 
-    const grokbotSeries = series[1];
+    // Switch to Gummy Dice: adapts orange to amber, shows 6 named material tiles with check mark, and shuffles cleanly.
+    const gummySeries = series[0];
+    if (!gummySeries) throw new Error("missing gummy series button");
+    flush(() => fireEvent.click(gummySeries));
+    expect(picture()).toEqual({ engine: "gummy", material: "amber" });
+    expect(view.container.querySelectorAll("[data-colour-swatch]")).toHaveLength(0);
+    expect(view.container.querySelectorAll("[data-gummy-material-option]")).toHaveLength(6);
+    const amberTile = view.container.querySelector<HTMLButtonElement>(
+      '[data-gummy-material-option="amber"]',
+    );
+    expect(amberTile?.getAttribute("aria-pressed")).toBe("true");
+    expect(amberTile?.querySelector(".bpe__gummy-check")).toBeTruthy();
+
+    const seaSaltTile = view.container.querySelector<HTMLButtonElement>(
+      '[data-gummy-material-option="sea_salt"]',
+    );
+    if (!seaSaltTile) throw new Error("missing sea_salt option");
+    flush(() => fireEvent.click(seaSaltTile));
+    expect(picture()).toEqual({ engine: "gummy", material: "sea_salt" });
+    expect(seaSaltTile.querySelector(".bpe__gummy-check")).toBeTruthy();
+
+    const gummyShuffle = view.container.querySelector<HTMLButtonElement>(".bpe__shuffle-button");
+    if (!gummyShuffle) throw new Error("missing gummy shuffle button");
+    flush(() => fireEvent.click(gummyShuffle));
+    expect(picture()).not.toEqual({ engine: "gummy", material: "sea_salt" });
+
+    // Switch back to Dice (restores draft orange, 7) and continue through the remaining built-in series.
+    const diceSeries = series[1];
+    if (!diceSeries) throw new Error("missing dice series button");
+    flush(() => fireEvent.click(diceSeries));
+    expect(picture()).toEqual({ engine: "dice", colour: "orange", value: 7 });
+
+    const grokbotSeries = series[2];
     if (!grokbotSeries) throw new Error("missing grokbot series button");
     flush(() => fireEvent.click(grokbotSeries));
     const afterGrok = picture();
@@ -176,8 +209,8 @@ describe("BotPictureEditor", () => {
     expect(status.firstChild).not.toBe(firstNode);
 
     // Switch to Series A (cat_ears): inherits orange, shows 8 cats, motion preview, and 11 swatches.
-    const catEarsSeries = series[2];
-    const catCoatsSeries = series[3];
+    const catEarsSeries = series[3];
+    const catCoatsSeries = series[4];
     if (!catEarsSeries || !catCoatsSeries) throw new Error("missing cat series buttons");
     flush(() => fireEvent.click(catEarsSeries));
     const afterEars = picture();
@@ -212,7 +245,7 @@ describe("BotPictureEditor", () => {
     expect(picture()).toEqual({ engine: "cat_coats", cat: "calico" });
 
     // Switch to Pixel Guild: 16 companions, 2 named variant toggles, shuffle, no coat swatches.
-    const pixelSeries = series[4];
+    const pixelSeries = series[5];
     if (!pixelSeries) throw new Error("missing pixel_guild series button");
     flush(() => fireEvent.click(pixelSeries));
     expect(picture().engine).toBe("pixel_guild");

@@ -2621,6 +2621,68 @@ fn a_process_wake_reads_as_delivery_without_the_capability() {
 }
 
 #[test]
+fn a_gummy_bot_picture_degrades_to_dice_without_the_capability() {
+    let owner = Id::new();
+    let bot = Id::new();
+    let legacy = HashSet::from([
+        neha::surface::BOT_PICTURE_CAPABILITY.to_owned(),
+        neha::surface::BOT_PICTURE_UPDATE_CAPABILITY.to_owned(),
+    ]);
+    let capable = HashSet::from([
+        neha::surface::BOT_PICTURE_CAPABILITY.to_owned(),
+        neha::surface::BOT_PICTURE_UPDATE_CAPABILITY.to_owned(),
+        neha::surface::BOT_PICTURE_GUMMY_CAPABILITY.to_owned(),
+    ]);
+
+    for (material, expected_colour) in [
+        ("raspberry", "red"),
+        ("sea_salt", "blue"),
+        ("galaxy", "violet"),
+        ("lime", "green"),
+        ("amber", "orange"),
+        ("peach", "magenta"),
+    ] {
+        let created = event(
+            EventKind::BotCreated,
+            Author::User(owner),
+            json!({
+                "bot": bot,
+                "owner": owner,
+                "name": "Neha",
+                "computer": Id::new(),
+                "chat": Id::new(),
+                "picture": {"engine": "gummy", "material": material},
+            }),
+        );
+        assert_eq!(
+            project_event(created.clone(), &legacy).data["picture"],
+            json!({"engine": "dice", "colour": expected_colour, "value": 1})
+        );
+        assert_eq!(
+            project_event(created, &capable).data["picture"],
+            json!({"engine": "gummy", "material": material})
+        );
+
+        let updated = event(
+            EventKind::BotUpdated,
+            Author::User(owner),
+            json!({
+                "bot": bot,
+                "picture": {"engine": "gummy", "material": material},
+            }),
+        );
+        assert_eq!(
+            project_event(updated.clone(), &legacy).data["picture"],
+            json!({"engine": "dice", "colour": expected_colour, "value": 1})
+        );
+        assert_eq!(
+            project_event(updated, &capable).data["picture"],
+            json!({"engine": "gummy", "material": material})
+        );
+    }
+}
+
+#[test]
 fn working_folders_follow_the_readers_capability() {
     let owner = Id::new();
     let baseline = HashSet::new();

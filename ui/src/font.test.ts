@@ -6,6 +6,15 @@ import { describe, expect, it } from "vitest";
 import { catalogs } from "@/shared/i18n";
 import { dayLabel } from "@/shared/lib/format";
 
+describe("bundled font formats", () => {
+  it("stores every bundled .woff2 font with a real WOFF2 header", () => {
+    for (const file of ["NotoSansSC-subset.woff2", "Inter-latin.woff2", "GeistMono-latin.woff2"]) {
+      const bytes = readFileSync(resolve(process.cwd(), "public/fonts", file));
+      expect(bytes.subarray(0, 4).toString("ascii"), file).toBe("wOF2");
+    }
+  });
+});
+
 describe("bundled CJK font", () => {
   it("covers every non-ASCII character in the Chinese catalog", () => {
     const font = create(

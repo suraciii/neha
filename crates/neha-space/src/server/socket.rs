@@ -10,9 +10,9 @@ use axum::response::Response;
 use futures_util::{SinkExt, StreamExt};
 use neha::error::ErrorCode;
 use neha::surface::{
-    ClientFrame, CommandCall, MAX_FRAME_BYTES, MIN_PROTOCOL_VERSION, PROCESS_EVENTS_CAPABILITY,
-    PROTOCOL_VERSION, SUBSCRIBE_TAIL_CAPABILITY, ServerFrame, VAULT_SECURE_FORMS_CAPABILITY,
-    protocol_version_supported,
+    BOT_PICTURE_GUMMY_CAPABILITY, ClientFrame, CommandCall, MAX_FRAME_BYTES, MIN_PROTOCOL_VERSION,
+    PROCESS_EVENTS_CAPABILITY, PROTOCOL_VERSION, SUBSCRIBE_TAIL_CAPABILITY, ServerFrame,
+    VAULT_SECURE_FORMS_CAPABILITY, protocol_version_supported,
 };
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -613,6 +613,10 @@ async fn handle_socket(
                         // the ordinary unattended Run its vocabulary knows.
                         let process_events_projection =
                             projects_process_event_origins(&capabilities, &command);
+                        // A client that predates gummy Bot pictures reads them
+                        // as compatible dice pictures on wire answers.
+                        let gummy_bot_picture_projection =
+                            projects_gummy_bot_pictures(&capabilities, &command);
                         let outcome = commands::execute(&context, &account, &session, id, command)
                             .instrument(command_span.clone())
                             .await;
@@ -662,6 +666,9 @@ async fn handle_socket(
                         }
                         if process_events_projection {
                             degrade_process_event_origins(&mut result);
+                        }
+                        if gummy_bot_picture_projection {
+                            crate::audience::degrade_gummy_bot_pictures(&mut result);
                         }
                         if send(&out, ServerFrame::Confirmed { id, result }).await.is_err() {
                             break;
@@ -897,13 +904,39 @@ fn projects_process_event_origins(capabilities: &HashSet<String>, command: &Comm
         )
 }
 
+/// Whether this command's answer may carry a `BotPicture::Gummy` that a client
+/// without [`BOT_PICTURE_GUMMY_CAPABILITY`] cannot decode.
+fn projects_gummy_bot_pictures(capabilities: &HashSet<String>, command: &CommandCall) -> bool {
+    !capabilities.contains(BOT_PICTURE_GUMMY_CAPABILITY)
+        && matches!(
+            command,
+            CommandCall::BotCreate(_)
+                | CommandCall::BotUpdate(_)
+                | CommandCall::BotMove { .. }
+                | CommandCall::BotSharing(_)
+                | CommandCall::BotList
+                | CommandCall::BotShow { .. }
+                | CommandCall::BotMcpEnable { .. }
+                | CommandCall::BotMcpDisable { .. }
+                | CommandCall::BotSkillEnable { .. }
+                | CommandCall::BotSkillDisable { .. }
+                | CommandCall::ChatList
+                | CommandCall::ChatOpen { .. }
+                | CommandCall::GroupList
+                | CommandCall::GroupShow { .. }
+                | CommandCall::GroupCreate(_)
+                | CommandCall::GroupUpdate(_)
+                | CommandCall::Search(_)
+        )
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        ErrorCode, PROCESS_EVENTS_CAPABILITY, PROTOCOL_VERSION, SERVICE_RESTART, ServerFrame,
-        VaultSecureFormsProjection, background_change_is_readable, degrade_process_event_origins,
-        negotiate_hello, project_vault_secure_forms_response, projects_process_event_origins,
-        stopping_close,
+        BOT_PICTURE_GUMMY_CAPABILITY, ErrorCode, PROCESS_EVENTS_CAPABILITY, PROTOCOL_VERSION,
+        SERVICE_RESTART, ServerFrame, VaultSecureFormsProjection, background_change_is_readable,
+        degrade_process_event_origins, negotiate_hello, project_vault_secure_forms_response,
+        projects_gummy_bot_pictures, projects_process_event_origins, stopping_close,
     };
     use axum::extract::ws::Message;
     use neha::record::{Author, EventDraft, EventKind};
@@ -947,6 +980,41 @@ mod tests {
             &HashSet::new(),
             &CommandCall::ProcessSessionList(Default::default())
         ));
+    }
+
+    #[test]
+    fn an_older_client_reads_gummy_bot_pictures_as_dice_on_command_answers() {
+        assert!(projects_gummy_bot_pictures(
+            &HashSet::new(),
+            &CommandCall::BotList
+        ));
+        assert!(projects_gummy_bot_pictures(
+            &HashSet::new(),
+            &CommandCall::ChatList
+        ));
+        let capable = HashSet::from([BOT_PICTURE_GUMMY_CAPABILITY.to_owned()]);
+        assert!(!projects_gummy_bot_pictures(
+            &capable,
+            &CommandCall::BotList
+        ));
+        assert!(!projects_gummy_bot_pictures(
+            &capable,
+            &CommandCall::ChatList
+        ));
+
+        let mut result = json!({
+            "bot": {"picture": {"engine": "gummy", "material": "sea_salt"}},
+            "chats": [{"bot_picture": {"engine": "gummy", "material": "amber"}}],
+        });
+        crate::audience::degrade_gummy_bot_pictures(&mut result);
+        assert_eq!(
+            result["bot"]["picture"],
+            json!({"engine": "dice", "colour": "blue", "value": 1})
+        );
+        assert_eq!(
+            result["chats"][0]["bot_picture"],
+            json!({"engine": "dice", "colour": "orange", "value": 1})
+        );
     }
 
     /// A background change caused by one User's process never pings another

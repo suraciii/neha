@@ -115,6 +115,13 @@ pub const BOT_PICTURE_CAPABILITY: &str = "bot_picture";
 /// reader alone. The recorded event keeps it either way.
 pub const BOT_PICTURE_UPDATE_CAPABILITY: &str = "bot_picture_update";
 
+/// The capability a caller names to decode the `gummy` variant of [`BotPicture`].
+///
+/// A caller that does not name it receives a compatible `dice` picture on wire
+/// responses and Bot events instead of the closed `gummy` variant. The record
+/// keeps the true gummy material either way.
+pub const BOT_PICTURE_GUMMY_CAPABILITY: &str = "bot_picture_gummy";
+
 pub const BOT_RESPONSE_CAPABILITY: &str = "bot_response";
 /// The capability a caller names to read a Bot's Space management flag in
 /// Bot event payloads.
@@ -2472,7 +2479,7 @@ pub struct BotCreate {
     /// The picture the User chose, if any.
     ///
     /// An absent picture gets a persisted default from the Space (currently
-    /// the d20 dice engine). A picture set here is validated and kept with the
+    /// the gummy d20 engine). A picture set here is validated and kept with the
     /// Bot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub picture: Option<BotPicture>,
@@ -2503,6 +2510,11 @@ pub const DICE_MAX_VALUE: u8 = 20;
 #[ts(export_to = "surface.ts")]
 #[serde(tag = "engine", rename_all = "snake_case")]
 pub enum BotPicture {
+    /// Neha's gummy d20 engine: one of six translucent gummy materials.
+    Gummy {
+        /// Which gummy material.
+        material: GummyMaterial,
+    },
     /// Neha's d20 dice engine: a die colour and a 1 through 20 roll result.
     Dice {
         /// The die colour.
@@ -2552,12 +2564,38 @@ impl BotPicture {
                     Err("a Bot picture's d20 result is 1 through 20")
                 }
             }
-            Self::Grokbot { .. }
+            Self::Gummy { .. }
+            | Self::Grokbot { .. }
             | Self::CatEars { .. }
             | Self::CatCoats { .. }
             | Self::PixelGuild { .. } => Ok(()),
         }
     }
+}
+
+/// The six translucent materials of Neha's gummy d20 engine (`gummy`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+#[serde(rename_all = "snake_case")]
+pub enum GummyMaterial {
+    Raspberry,
+    SeaSalt,
+    Galaxy,
+    Lime,
+    Amber,
+    Peach,
+}
+
+impl GummyMaterial {
+    /// All six materials in catalogue order.
+    pub const ALL: [Self; 6] = [
+        Self::Raspberry,
+        Self::SeaSalt,
+        Self::Galaxy,
+        Self::Lime,
+        Self::Amber,
+        Self::Peach,
+    ];
 }
 
 /// The sixteen companions of the Neha Pixel Guild engine (`pixel_guild`).

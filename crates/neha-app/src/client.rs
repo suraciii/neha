@@ -14,10 +14,10 @@ use neha::id::Id;
 use neha::record::RunStatus;
 use neha::surface::MessageSendResult;
 use neha::surface::{
-    ClientFrame, CommandCall, ENTITY_DESCRIPTION_CAPABILITY, FileSummary,
-    MCP_OAUTH_CLIENT_CAPABILITY, MCP_SERVER_AUTH_REQUIRED_CAPABILITY, MODEL_PRICING_CAPABILITY,
-    PROCESS_EVENTS_CAPABILITY, PROTOCOL_VERSION, STANDING_WORK_CAPABILITY, ServerFrame,
-    VAULT_SECURE_FORMS_CAPABILITY,
+    BOT_PICTURE_GUMMY_CAPABILITY, ClientFrame, CommandCall, ENTITY_DESCRIPTION_CAPABILITY,
+    FileSummary, MCP_OAUTH_CLIENT_CAPABILITY, MCP_SERVER_AUTH_REQUIRED_CAPABILITY,
+    MODEL_PRICING_CAPABILITY, PROCESS_EVENTS_CAPABILITY, PROTOCOL_VERSION,
+    STANDING_WORK_CAPABILITY, ServerFrame, VAULT_SECURE_FORMS_CAPABILITY,
 };
 use neha_space::channel::api::{
     ChannelAuthPoll, ChannelAuthStarted, ChannelSummary, ChannelsResponse,
@@ -1696,6 +1696,7 @@ fn hello_capabilities() -> Vec<String> {
         VAULT_SECURE_FORMS_CAPABILITY.to_owned(),
         PROCESS_EVENTS_CAPABILITY.to_owned(),
         ENTITY_DESCRIPTION_CAPABILITY.to_owned(),
+        BOT_PICTURE_GUMMY_CAPABILITY.to_owned(),
     ]
 }
 
@@ -1711,6 +1712,12 @@ mod tests {
                 .iter()
                 .any(|capability| capability == neha::surface::ENTITY_DESCRIPTION_CAPABILITY),
             "the Hello carries the description capability: {capabilities:?}"
+        );
+        assert!(
+            capabilities
+                .iter()
+                .any(|capability| capability == neha::surface::BOT_PICTURE_GUMMY_CAPABILITY),
+            "the Hello carries the gummy picture capability: {capabilities:?}"
         );
     }
 

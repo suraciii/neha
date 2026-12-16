@@ -1,7 +1,7 @@
 use super::{
     BotComputer, BotCreate, BotPicture, BotPictureColour, BotUpdate, COMPACTION_CAPABILITY,
     CatCoatsId, CatEarsId, ClientFrame, CommandCall, ENTITY_DESCRIPTION_CAPABILITY, GrokbotGaze,
-    GrokbotShape, MCP_OAUTH_CLIENT_CAPABILITY, MCP_SERVER_AUTH_REQUIRED_CAPABILITY,
+    GrokbotShape, GummyMaterial, MCP_OAUTH_CLIENT_CAPABILITY, MCP_SERVER_AUTH_REQUIRED_CAPABILITY,
     MEMORY_CAPABILITY, McpAdd, MessageSend, PACKAGE_REPORT_CAPABILITY, PLAN_CAPABILITY,
     PROTOCOL_VERSION, PixelGuildCompanion, PixelGuildVariant, ProcessSessionInspect,
     ProcessSessionList, ProcessSessionStop, ProviderAdd, ProviderProtocol, SCREEN_CAPABILITY,
@@ -311,6 +311,27 @@ fn bot_create_carries_an_engine_tagged_picture_and_rejects_unknown_engines() {
     assert!(
         bad_variant.is_err(),
         "an unknown pixel guild variant is refused"
+    );
+
+    let gummy = BotPicture::Gummy {
+        material: GummyMaterial::SeaSalt,
+    };
+    let gummy_json = serde_json::to_string(&gummy).unwrap();
+    assert_eq!(
+        gummy_json,
+        "{\"engine\":\"gummy\",\"material\":\"sea_salt\"}"
+    );
+    assert_eq!(
+        serde_json::from_str::<BotPicture>(&gummy_json).unwrap(),
+        gummy
+    );
+    assert!(gummy.validate().is_ok());
+
+    let bad_material: Result<BotPicture, _> =
+        serde_json::from_str("{\"engine\":\"gummy\",\"material\":\"mint\"}");
+    assert!(
+        bad_material.is_err(),
+        "an unknown gummy material is refused"
     );
 }
 

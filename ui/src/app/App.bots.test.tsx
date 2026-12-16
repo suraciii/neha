@@ -210,7 +210,7 @@ describe("App bots", () => {
     await waitFor(() => expect(frames("bot_create")).toHaveLength(1));
     expect(frames("bot_create")[0]?.args).toMatchObject({
       name: "Nova",
-      picture: { value: 1 },
+      picture: { engine: "gummy", material: "raspberry" },
     });
     expect(frames("bot_create")[0]?.args).not.toHaveProperty("instructions");
     expect(space.creates[0]).toMatchObject({ name: "Nova" });
@@ -319,7 +319,7 @@ describe("App bots", () => {
     expect(frames("bot_create")[0]?.args).toMatchObject({
       name: "Nova",
       computer: space.computer.id,
-      picture: { value: 1 },
+      picture: { engine: "gummy", material: "raspberry" },
     });
     // The Bot's details panel says which Computer the Bot works on; the Chat
     // header no longer repeats it.
@@ -440,7 +440,7 @@ describe("App bots", () => {
     await waitFor(() => expect(frames("bot_create")).toHaveLength(1));
     expect(frames("bot_create")[0]?.args).toMatchObject({
       name: "Nova",
-      picture: { value: 1 },
+      picture: { engine: "gummy", material: "raspberry" },
     });
     expect(frames("bot_create")[0]?.args).not.toHaveProperty("computer");
   });
@@ -486,7 +486,7 @@ describe("App bots", () => {
     await waitFor(() => expect(frames("bot_create")).toHaveLength(1));
     expect(frames("bot_create")[0]?.args).toMatchObject({
       name: "Nova",
-      picture: { value: 1 },
+      picture: { engine: "gummy", material: "raspberry" },
     });
     expect(frames("bot_create")[0]?.args).not.toHaveProperty("computer");
   });
@@ -526,7 +526,7 @@ describe("App bots", () => {
     expect(frames("bot_create")[0]?.args).toMatchObject({
       name: "Nova",
       computer: space.otherComputer.id,
-      picture: { value: 1 },
+      picture: { engine: "gummy", material: "raspberry" },
     });
   });
 
@@ -701,7 +701,7 @@ describe("App bots", () => {
     await waitFor(() => expect(frames("bot_create")).toHaveLength(2));
     expect(frames("bot_create").at(-1)?.args).toMatchObject({
       name: "Nova",
-      picture: { value: 1 },
+      picture: { engine: "gummy", material: "raspberry" },
     });
   });
 
@@ -753,6 +753,43 @@ describe("App bots", () => {
     await drain();
   });
 
+  it("defaults to gummy dice and sends the chosen material", async () => {
+    history.replaceState(null, "");
+    mobile();
+    space.chats = [];
+    const view = await openBotsList();
+    chooseNewBot(view);
+    await waitFor(() => expect(document.querySelector(".roster-create")).toBeTruthy());
+
+    expect(formRoot().querySelectorAll("[data-avatar-series]")).toHaveLength(6);
+    expect(formRoot().querySelectorAll("[data-gummy-material-option]")).toHaveLength(6);
+    const preview = () => formRoot().querySelector(".create-bot__preview .bav");
+    expect(preview()?.getAttribute("data-avatar-engine")).toBe("gummy");
+    expect(preview()?.querySelector(".bav__art--gummy")?.getAttribute("data-gummy-material")).toBe(
+      "raspberry",
+    );
+
+    type(view, "bot_name", "Nora");
+    await readyToCreate(view);
+    flush(() =>
+      fireEvent.click(element<HTMLButtonElement>(doc(), '[data-gummy-material-option="sea_salt"]')),
+    );
+    expect(preview()?.querySelector(".bav__art--gummy")?.getAttribute("data-gummy-material")).toBe(
+      "sea_salt",
+    );
+
+    flush(() => fireEvent.click(pressed(view, "Create Bot")));
+    await waitFor(() => expect(frames("bot_create")).toHaveLength(1));
+    expect(frames("bot_create")[0]?.args).toMatchObject({
+      name: "Nora",
+      picture: { engine: "gummy", material: "sea_salt" },
+    });
+    expect(space.creates.at(-1)).toMatchObject({
+      name: "Nora",
+      picture: { engine: "gummy", material: "sea_salt" },
+    });
+  });
+
   it("rolls a d20 and sends the result with the chosen colour", async () => {
     history.replaceState(null, "");
     mobile();
@@ -761,9 +798,8 @@ describe("App bots", () => {
     chooseNewBot(view);
     await waitFor(() => expect(document.querySelector(".roster-create")).toBeTruthy());
 
-    // The create dialog offers all built-in series (defaulting to dice) and
-    // the eleven coat colours, opening on violet with the first roll.
-    expect(formRoot().querySelectorAll("[data-avatar-series]")).toHaveLength(5);
+    // Switching to the classic dice series offers the eleven coat colours and d20 roll.
+    flush(() => fireEvent.click(element<HTMLButtonElement>(doc(), '[data-avatar-series="dice"]')));
     expect(formRoot().querySelectorAll("[data-colour-swatch]")).toHaveLength(11);
     const preview = () => formRoot().querySelector(".create-bot__preview .bav");
     expect(preview()?.getAttribute("data-avatar-engine")).toBe("dice");
@@ -916,6 +952,7 @@ describe("App bots", () => {
     const view = await openBotsList();
     chooseNewBot(view);
     await waitFor(() => expect(document.querySelector(".roster-create")).toBeTruthy());
+    flush(() => fireEvent.click(element<HTMLButtonElement>(doc(), '[data-avatar-series="dice"]')));
 
     const shown = () =>
       formRoot().querySelector("svg[data-die-value]")?.getAttribute("data-die-value");
@@ -942,6 +979,7 @@ describe("App bots", () => {
     const view = await openBotsList();
     chooseNewBot(view);
     await waitFor(() => expect(document.querySelector(".roster-create")).toBeTruthy());
+    flush(() => fireEvent.click(element<HTMLButtonElement>(doc(), '[data-avatar-series="dice"]')));
     type(view, "bot_name", "Nova");
     await readyToCreate(view);
     flush(() =>

@@ -7,7 +7,7 @@ import type { BotSize, BotState } from "./types";
 
 export type BotPictureEngine = BotPicture["engine"];
 
-export const DEFAULT_AVATAR_ENGINE: BotPictureEngine = "dice";
+export const DEFAULT_AVATAR_ENGINE: BotPictureEngine = "gummy";
 
 export interface AvatarChangeMeta {
   /** True when the User explicitly picked a coat colour swatch. */
