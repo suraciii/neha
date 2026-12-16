@@ -352,13 +352,22 @@ pub(crate) async fn host_v15_schema_present(
 ) -> Result<bool, SchemaError> {
     sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 \
-                       FROM information_schema.columns \
-                       WHERE table_schema = current_schema() \
-                         AND table_name = 'host_spaces' \
-                         AND column_name = 'compute_pool' \
-                         AND data_type = 'text' \
-                         AND is_nullable = 'NO' \
-                         AND column_default = '''default''::text')",
+                       FROM pg_catalog.pg_attribute a \
+                       JOIN pg_catalog.pg_class c ON c.oid = a.attrelid \
+                       JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+                       JOIN pg_catalog.pg_attrdef d \
+                         ON d.adrelid = a.attrelid AND d.adnum = a.attnum \
+                       WHERE n.nspname = current_schema() \
+                         AND c.relname = 'host_spaces' \
+                         AND c.relkind IN ('r', 'p', 'v', 'f') \
+                         AND a.attname = 'compute_pool' \
+                         AND a.attnum > 0 \
+                         AND NOT a.attisdropped \
+                         AND pg_catalog.format_type(a.atttypid, a.atttypmod) = 'text' \
+                         AND a.attnotnull \
+                         AND pg_catalog.pg_get_expr(d.adbin, d.adrelid) = '''default''::text' \
+                         AND (pg_catalog.pg_has_role(c.relowner, 'USAGE') \
+                              OR pg_catalog.has_column_privilege(c.oid, a.attnum, 'SELECT, INSERT, UPDATE, REFERENCES')))",
     )
     .fetch_one(&mut *connection)
     .await
@@ -395,15 +404,21 @@ pub(crate) async fn host_v16_schema_present(
                          'auth_method', 'scopes', 'send_resource', 'created_at', 'updated_at'))) \
                  AND a.attnum > 0 AND NOT a.attisdropped) = 21 \
           AND EXISTS(SELECT 1 \
-                     FROM information_schema.table_constraints tc \
-                     JOIN information_schema.key_column_usage kcu \
-                       ON kcu.constraint_schema = tc.constraint_schema \
-                      AND kcu.constraint_name = tc.constraint_name \
-                      AND kcu.table_name = tc.table_name \
-                     WHERE tc.table_schema = current_schema() \
-                       AND tc.table_name = 'host_mcp_oauth_clients' \
-                       AND tc.constraint_type = 'UNIQUE' \
-                       AND kcu.column_name = 'url')",
+                     FROM pg_catalog.pg_constraint con \
+                     JOIN pg_catalog.pg_class c ON c.oid = con.conrelid \
+                     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+                     JOIN pg_catalog.pg_attribute att ON att.attrelid = con.conrelid \
+                     WHERE n.nspname = current_schema() \
+                       AND c.relname = 'host_mcp_oauth_clients' \
+                       AND con.contype = 'u' \
+                       AND att.attname = 'url' \
+                       AND att.attnum = ANY(con.conkey) \
+                       AND att.attnum > 0 AND NOT att.attisdropped \
+                       AND (pg_catalog.pg_has_role(c.relowner, 'USAGE') \
+                            OR pg_catalog.has_table_privilege(c.oid, 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER') \
+                            OR pg_catalog.has_any_column_privilege(c.oid, 'SELECT, INSERT, UPDATE, REFERENCES')) \
+                       AND (pg_catalog.pg_has_role(c.relowner, 'USAGE') \
+                            OR pg_catalog.has_column_privilege(c.oid, att.attnum, 'SELECT, INSERT, UPDATE, REFERENCES')))",
     )
     .fetch_one(&mut *connection)
     .await
@@ -597,6 +612,7 @@ mod tests {
         host_v15_schema_present, host_v16_schema_present, initialize, initialize_convergence,
     };
     use crate::postgres::{test_admin_pool, test_database_url, test_pool, verify_schema_versions};
+    use neha_space::postgres::drop_test_schema;
 
     #[test]
     fn host_schema_names_do_not_collide_with_space_tables() {
@@ -648,6 +664,8 @@ mod tests {
             "{error}"
         );
         pool.close().await;
+        admin.close().await;
+        drop_test_schema(&url, &schema).await.unwrap();
     }
 
     #[tokio::test]
@@ -655,7 +673,7 @@ mod tests {
         let Some(url) = test_database_url() else {
             return;
         };
-        let (_pool, schema) = test_pool(&url).await.unwrap();
+        let (pool, schema) = test_pool(&url).await.unwrap();
         let admin = test_admin_pool(&url, &schema).await.unwrap();
         initialize(&admin).await.unwrap();
         sqlx::query("DROP INDEX space_invitations_recipient")
@@ -676,6 +694,8 @@ mod tests {
         );
         drop(connection);
         admin.close().await;
+        pool.close().await;
+        drop_test_schema(&url, &schema).await.unwrap();
     }
 
     #[tokio::test]
@@ -683,7 +703,7 @@ mod tests {
         let Some(url) = test_database_url() else {
             return;
         };
-        let (_pool, schema) = test_pool(&url).await.unwrap();
+        let (pool, schema) = test_pool(&url).await.unwrap();
         let admin = test_admin_pool(&url, &schema).await.unwrap();
         initialize(&admin).await.unwrap();
         sqlx::query("ALTER TABLE host_spaces DROP COLUMN compute_pool")
@@ -730,6 +750,8 @@ mod tests {
         );
         drop(connection);
         admin.close().await;
+        pool.close().await;
+        drop_test_schema(&url, &schema).await.unwrap();
     }
 
     #[tokio::test]
@@ -737,7 +759,7 @@ mod tests {
         let Some(url) = test_database_url() else {
             return;
         };
-        let (_pool, schema) = test_pool(&url).await.unwrap();
+        let (pool, schema) = test_pool(&url).await.unwrap();
         let admin = test_admin_pool(&url, &schema).await.unwrap();
         initialize(&admin).await.unwrap();
         let mut connection = admin.acquire().await.unwrap();
@@ -780,6 +802,8 @@ mod tests {
         );
         drop(connection);
         admin.close().await;
+        pool.close().await;
+        drop_test_schema(&url, &schema).await.unwrap();
     }
 
     #[tokio::test]
@@ -909,6 +933,8 @@ mod tests {
         verify_schema_versions(&runtime).await.unwrap();
 
         converged_admin.close().await;
+        fresh_admin.close().await;
+        runtime.close().await;
         let mut cleanup = sqlx::PgConnection::connect(&url).await.unwrap();
         sqlx::query(sqlx::AssertSqlSafe(format!(
             "DROP SCHEMA {converged_schema} CASCADE"
@@ -917,6 +943,7 @@ mod tests {
         .await
         .unwrap();
         cleanup.close().await.unwrap();
+        drop_test_schema(&url, &fresh_schema).await.unwrap();
     }
 
     #[tokio::test]
@@ -924,7 +951,7 @@ mod tests {
         let Some(url) = test_database_url() else {
             return;
         };
-        let (_pool, schema) = test_pool(&url).await.unwrap();
+        let (pool, schema) = test_pool(&url).await.unwrap();
         let admin = test_admin_pool(&url, &schema).await.unwrap();
         initialize(&admin).await.unwrap();
         // A Host upgraded from #731 without running `migrate-schema --expand`
@@ -951,6 +978,8 @@ mod tests {
         );
         drop(connection);
         admin.close().await;
+        pool.close().await;
+        drop_test_schema(&url, &schema).await.unwrap();
     }
 
     #[tokio::test]
@@ -958,7 +987,7 @@ mod tests {
         let Some(url) = test_database_url() else {
             return;
         };
-        let (_pool, schema) = test_pool(&url).await.unwrap();
+        let (pool, schema) = test_pool(&url).await.unwrap();
         let admin = test_admin_pool(&url, &schema).await.unwrap();
         initialize(&admin).await.unwrap();
         sqlx::query(
@@ -1023,6 +1052,8 @@ mod tests {
 
         drop(connection);
         admin.close().await;
+        pool.close().await;
+        drop_test_schema(&url, &schema).await.unwrap();
     }
 
     #[tokio::test]
@@ -1030,7 +1061,7 @@ mod tests {
         let Some(url) = test_database_url() else {
             return;
         };
-        let (_pool, schema) = test_pool(&url).await.unwrap();
+        let (pool, schema) = test_pool(&url).await.unwrap();
         let admin = test_admin_pool(&url, &schema).await.unwrap();
         initialize(&admin).await.unwrap();
         sqlx::query(
@@ -1067,5 +1098,7 @@ mod tests {
         assert_eq!(configured, 0);
         drop(connection);
         admin.close().await;
+        pool.close().await;
+        drop_test_schema(&url, &schema).await.unwrap();
     }
 }

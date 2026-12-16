@@ -1053,8 +1053,12 @@ function createUpdater(options) {
 function createDesktopUpdater(options = {}) {
   const fs = options.fs ?? require("node:fs");
   const path = options.path ?? require("node:path");
-  const electron = options.electron ?? require("electron");
-  const app = options.app ?? electron.app;
+  // `electron` is expensive to load in a plain Node process (its first
+  // require downloads the runtime), so resolve it only when a caller actually
+  // needs something the injected options did not supply.
+  let electron = options.electron ?? null;
+  const electronApi = () => (electron ??= require("electron"));
+  const app = options.app ?? electronApi().app;
   const env = options.env ?? process.env;
   const support = options.support ?? buildSupport(app, env);
   const autoUpdater = options.autoUpdater !== undefined
@@ -1065,7 +1069,7 @@ function createDesktopUpdater(options = {}) {
   const electronAutoUpdater = options.electronAutoUpdater !== undefined
     ? options.electronAutoUpdater
     : support.supported
-      ? electron.autoUpdater ?? null
+      ? electronApi().autoUpdater ?? null
       : null;
   // electron-updater logs through this object. It is optional so the state
   // machine keeps running with fakes and in tests.
@@ -1088,7 +1092,7 @@ function createDesktopUpdater(options = {}) {
     timers,
     userDataDir: options.userDataDir ?? (() => app.getPath("userData")),
     spaceHome: options.spaceHome ?? (() => process.env.NEHA_HOME || path.join(app.getPath("userData"), "space")),
-    openExternal: options.openExternal ?? ((url) => electron.shell.openExternal(url)),
+    openExternal: options.openExternal ?? ((url) => electronApi().shell.openExternal(url)),
     waitForInstallExit: options.waitForInstallExit ?? ((signal) => /** @type {Promise<void>} */ (new Promise((resolve) => {
       if (signal.aborted || typeof app.once !== "function") {
         resolve();

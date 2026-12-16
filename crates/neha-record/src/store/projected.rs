@@ -1919,7 +1919,7 @@ impl RecordBackend for ProjectedStore {
     fn refresh_wakeup(&self) -> BoxFuture<'_, Result<(), StoreError>> {
         self.inner.record.refresh_wakeup()
     }
-    fn simulate_crash_for_test(&self) {
+    fn simulate_crash_for_test(&self) -> BoxFuture<'_, ()> {
         self.inner.record.simulate_crash_for_test()
     }
 }

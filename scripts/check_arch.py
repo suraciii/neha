@@ -16,6 +16,10 @@ Checks deterministic invariants over `crates/` with zero Rust compilation:
 6. `neha-space` 5-tier FSD layering parsed from `crates/neha-space/src/lib.rs`
    (`// Tier 1` .. `// Tier 5`) with a strict shrinking ratchet for existing
    upward edges (both new upward edges and stale allowlist entries fail).
+7. PostgreSQL catalog probes in production code of `neha-deployment`,
+   `neha-record-sql`, `neha-space`, and `neha-host` never query
+   `information_schema.`; use `pg_catalog` with the existing privilege-aware
+   schema helpers.
 """
 
 from __future__ import annotations
@@ -288,6 +292,20 @@ VAULT_FORBIDDEN_T2_MODULES = {
 # rejecting any new one.
 NEHA_SPACE_UPWARD_ALLOWLIST: frozenset[tuple[str, str]] = frozenset()
 
+# Shrinking ratchet of documented migration/diagnostic exceptions to the
+# production `information_schema.` ban. Entries are workspace-relative file
+# paths; stale entries fail. Never add an entry for a startup or read probe:
+# use `pg_catalog` and the existing privilege-aware schema helpers instead.
+INFORMATION_SCHEMA_ALLOWLIST: frozenset[str] = frozenset()
+
+INFORMATION_SCHEMA_SCAN_CRATES = (
+    "neha-deployment",
+    "neha-record-sql",
+    "neha-space",
+    "neha-host",
+)
+INFORMATION_SCHEMA_RE = re.compile(r"information_schema\.", re.IGNORECASE)
+
 CFG_START_RE = re.compile(r"#\[\s*cfg\s*\(")
 MOD_DECL_RE = re.compile(r"\b(?:pub(?:\([^)]*\))?\s+)?mod\s+([a-z0-9_]+)\s*;")
 ITEM_START_RE = re.compile(
@@ -376,8 +394,12 @@ def is_test_cfg(expr: str) -> bool:
     return False
 
 
-def strip_comments_and_strings(src: str) -> str:
-    """Blank Rust comments and non-cfg string contents, preserving line numbers."""
+def strip_comments_and_strings(src: str, *, preserve_strings: bool = False) -> str:
+    """Blank Rust comments and, unless `preserve_strings`, string contents.
+
+    Line numbers are preserved either way; `preserve_strings=True` keeps
+    literal text (for scanning string-embedded SQL) while removing comments.
+    """
     out: list[str] = []
     i = 0
     n = len(src)
@@ -428,12 +450,20 @@ def strip_comments_and_strings(src: str) -> str:
                     end = src.find(needle, j)
                     if end == -1:
                         break
-                    out.append('"' + ("\n" * src[i : end + len(needle)].count("\n")) + '"')
+                    literal = src[i : end + len(needle)]
+                    out.append(
+                        literal
+                        if preserve_strings
+                        else '"' + ("\n" * literal.count("\n")) + '"'
+                    )
                     i = end + len(needle)
                     continue
         if c == '"':
             end = _scan_quoted(src, i)
-            out.append('"' + ("\n" * src[i:end].count("\n")) + '"')
+            literal = src[i:end]
+            out.append(
+                literal if preserve_strings else '"' + ("\n" * literal.count("\n")) + '"'
+            )
             i = end
             continue
         # Character literals including '\'' and '\u{1234}' so '"' never opens a string.
@@ -444,11 +474,11 @@ def strip_comments_and_strings(src: str) -> str:
                 while k < n and src[k] != "'" and src[k] != "\n":
                     k += 1
                 if k < n and src[k] == "'":
-                    out.append("' '")
+                    out.append(src[i : k + 1] if preserve_strings else "' '")
                     i = k + 1
                     continue
             elif src[i + 2] == "'":
-                out.append("' '")
+                out.append(src[i : i + 3] if preserve_strings else "' '")
                 i = i + 3
                 continue
         out.append(c)
@@ -1302,12 +1332,55 @@ def check_neha_space_layering(
     return problems
 
 
+def check_no_information_schema(
+    root: Path,
+    allowlist: frozenset[str] = INFORMATION_SCHEMA_ALLOWLIST,
+) -> list[str]:
+    """Reject `information_schema.` queries in production PostgreSQL code."""
+    problems: list[str] = []
+    seen_allowlisted: set[str] = set()
+    for crate in INFORMATION_SCHEMA_SCAN_CRATES:
+        src_dir = root / "crates" / crate / "src"
+        if not src_dir.is_dir():
+            continue
+        test_only = collect_test_only_files(src_dir)
+        for path in sorted(src_dir.rglob("*.rs")):
+            if is_test_path(path, src_dir, test_only):
+                continue
+            raw = path.read_text(encoding="utf-8")
+            cleaned, _ = strip_cfg_test_items(
+                strip_comments_and_strings(raw, preserve_strings=True)
+            )
+            rel = path.relative_to(root).as_posix()
+            starts = _line_starts(cleaned)
+            for match in INFORMATION_SCHEMA_RE.finditer(cleaned):
+                if rel in allowlist:
+                    seen_allowlisted.add(rel)
+                    continue
+                lineno = _line_of(starts, match.start())
+                problems.append(
+                    f"{rel}:{lineno}: production code must not query `information_schema.`; "
+                    "use `pg_catalog` (`pg_class`, `pg_attribute`, `pg_namespace`, `pg_attrdef`) "
+                    "and the existing privilege-aware helpers in "
+                    "`neha_record_sql::postgres::schema` (`table_exists`, `existing_tables`, "
+                    "`column_exists`)"
+                )
+
+    for stale in sorted(allowlist - seen_allowlisted):
+        problems.append(
+            f"scripts/check_arch.py: stale INFORMATION_SCHEMA_ALLOWLIST entry {stale!r} — "
+            "no production `information_schema.` reference remains, delete it to tighten the ratchet"
+        )
+    return problems
+
+
 def run_checks(
     root: Path,
     allowlist: frozenset[tuple[str, str]] = NEHA_SPACE_UPWARD_ALLOWLIST,
     layer_allowlist: frozenset[tuple[str, str]] = WORKSPACE_LAYER_ALLOWLIST,
     *,
     with_metadata: bool = False,
+    information_schema_allowlist: frozenset[str] = INFORMATION_SCHEMA_ALLOWLIST,
 ) -> list[str]:
     problems: list[str] = []
     manifests, arch, workspace_renames, layer_problems = check_workspace_layers(
@@ -1321,6 +1394,7 @@ def run_checks(
     problems.extend(check_crate_deps(root, manifests, workspace_renames))
     problems.extend(check_control_plane_isolation(root))
     problems.extend(check_neha_space_layering(root, allowlist))
+    problems.extend(check_no_information_schema(root, information_schema_allowlist))
     return problems
 
 

@@ -19,6 +19,7 @@ use neha::role::Role;
 use neha::time::Timestamp;
 use neha_space::computer_link::AccessCapabilities;
 use neha_space::home::Home;
+use neha_space::postgres::test_pool_shared_space;
 use neha_space::server::test_support as server_test;
 use neha_space::store::{MemberQuotaWrite, QuotaPolicyWrite, SecretWrite, VaultValueWrite};
 use neha_space::test_support::expiry::{Clock, ManualClock};
@@ -30,7 +31,12 @@ use sqlx::{AssertSqlSafe, Row};
 use tempfile::TempDir;
 use tokio::sync::Mutex;
 
-static SCANNER_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// A fresh compute pool name isolates advisory-lock assertions when tests
+/// share one schema.
+fn unique_compute_pool() -> String {
+    let suffix = uuid::Uuid::new_v4().simple().to_string();
+    format!("pool-{}", &suffix[..8])
+}
 
 #[tokio::test(flavor = "multi_thread")]
 async fn cluster_node_registration_uses_the_advertised_pod_address() {
@@ -70,10 +76,14 @@ async fn cluster_node_env_child() {
         return;
     }
     let url = std::env::var("NEHA_TEST_DATABASE_URL").unwrap();
-    let (pool, _schema) = pg_test::test_pool(&url).await.unwrap();
-    let node = pg_test::ClusterNode::start((*pool).clone(), "0.0.0.0:7337".to_owned(), "default")
-        .await
-        .unwrap();
+    let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
+    let node = pg_test::ClusterNode::start(
+        (*pool).clone(),
+        "0.0.0.0:7337".to_owned(),
+        &unique_compute_pool(),
+    )
+    .await
+    .unwrap();
     let registered: String =
         sqlx::query_scalar("SELECT pod_addr FROM cluster_nodes WHERE pod_id=$1")
             .bind(node.pod_id())
@@ -98,7 +108,7 @@ impl Fixture {
             return None;
         };
         let directory = tempfile::tempdir().unwrap();
-        let (pool, schema) = pg_test::test_pool(&url).await.unwrap();
+        let (pool, schema) = test_pool_shared_space(&url).await.unwrap();
         let admin = pg_test::test_admin_pool(&url, &schema).await.unwrap();
         let space = Id::new();
         let first = open_runtime(directory.path().join("first"), Arc::clone(&pool), space)
@@ -280,7 +290,7 @@ async fn an_old_owner_is_fenced_from_every_write_and_supervisor_stop() {
     .unwrap();
     old_workers.set_epoch(first_token);
 
-    server_test::stop_heartbeat_for_test(first);
+    server_test::stop_heartbeat_for_test(first).await;
     pg_test::expire_pod_for_test(&fixture.pool, pod)
         .await
         .unwrap();
@@ -433,7 +443,7 @@ async fn a_draining_pod_is_not_preempted_until_it_expires() {
     let pod = server_test::pod_id_for_test(first).unwrap();
     let before = server_test::fencing_token_for_test(first);
     server_test::drain_for_test(first).await.unwrap();
-    server_test::stop_heartbeat_for_test(first);
+    server_test::stop_heartbeat_for_test(first).await;
     assert!(matches!(
         fixture.try_second().await,
         Err(neha_space::ServerError::Store(StoreError::AlreadyOwned))
@@ -506,7 +516,7 @@ async fn a_failed_activation_releases_its_lease_for_the_next_attempt() {
         return;
     };
     let directory = tempfile::tempdir().unwrap();
-    let (pool, _schema) = pg_test::test_pool(&url).await.unwrap();
+    let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
     let space = Id::new();
     server_test::fail_next_open_for_test(space);
     let error = server_test::open_postgres(
@@ -547,7 +557,7 @@ async fn pod_heartbeats_do_not_update_space_leases() {
         return;
     };
     let first = &fixture.first;
-    server_test::stop_heartbeat_for_test(first);
+    server_test::stop_heartbeat_for_test(first).await;
     let before = row(
         &fixture.admin,
         "SELECT n.last_heartbeat::text AS node_heartbeat, l.heartbeat_at::text AS lease_heartbeat \
@@ -579,7 +589,7 @@ async fn the_watchdog_unloads_before_the_database_lease_expires() {
         return;
     };
     let first = &fixture.first;
-    server_test::stop_heartbeat_for_test(first);
+    server_test::stop_heartbeat_for_test(first).await;
     server_test::expire_watchdog_for_test(first);
     assert!(server_test::fence_local_for_test(first).await);
     assert!(server_test::is_closed_for_test(first));
@@ -639,6 +649,7 @@ async fn a_cold_space_keeps_its_due_wakeup_for_the_elected_scanner() {
     };
     let first = &fixture.first;
     let due = Timestamp::now();
+    let scanner_pool = unique_compute_pool();
     server_test::set_next_wakeup_for_test(first, Some(due))
         .await
         .unwrap();
@@ -656,12 +667,11 @@ async fn a_cold_space_keeps_its_due_wakeup_for_the_elected_scanner() {
     server_test::wake_runtime_for_test(first);
 
     let pod = server_test::pod_id_for_test(first).unwrap();
-    server_test::stop_heartbeat_for_test(first);
+    server_test::stop_heartbeat_for_test(first).await;
     pg_test::expire_pod_for_test(&fixture.pool, pod)
         .await
         .unwrap();
-    let _scanner_serial = SCANNER_TEST_LOCK.lock().await;
-    let mut scanner = pg_test::try_wake_scanner_lock(&fixture.pool, "default")
+    let mut scanner = pg_test::try_wake_scanner_lock(&fixture.pool, &scanner_pool)
         .await
         .unwrap()
         .unwrap();
@@ -674,7 +684,7 @@ async fn a_cold_space_keeps_its_due_wakeup_for_the_elected_scanner() {
     // Once a live successor claims the Space, the scanner skips it instead of
     // spamming wake requests to an already-owned Space.
     let second = fixture.second().await;
-    let mut scanner = pg_test::try_wake_scanner_lock(&fixture.pool, "default")
+    let mut scanner = pg_test::try_wake_scanner_lock(&fixture.pool, &scanner_pool)
         .await
         .unwrap()
         .unwrap();
@@ -693,8 +703,9 @@ async fn a_crashed_owner_wakes_its_due_standing_work_after_takeover() {
         return;
     };
     let directory = tempfile::tempdir().unwrap();
-    let (pool, _schema) = pg_test::test_pool(&url).await.unwrap();
+    let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
     let space = Id::new();
+    let scanner_pool = unique_compute_pool();
     let clock = Arc::new(ManualClock::default());
     let due = clock.now();
     let control = pg_test::control_pool_from(&pool).await.unwrap();
@@ -786,12 +797,11 @@ async fn a_crashed_owner_wakes_its_due_standing_work_after_takeover() {
     assert_eq!(pg_test::next_wakeup(&pool, space).await.unwrap(), Some(due));
 
     let pod = server_test::pod_id_for_test(&first).unwrap();
-    server_test::simulate_crash_for_test(&first);
+    server_test::simulate_crash_for_test(&first).await;
     pg_test::expire_pod_for_test(&pool, pod).await.unwrap();
     drop(first);
 
-    let _scanner_serial = SCANNER_TEST_LOCK.lock().await;
-    let mut scanner = pg_test::try_wake_scanner_lock(&pool, "default")
+    let mut scanner = pg_test::try_wake_scanner_lock(&pool, &scanner_pool)
         .await
         .unwrap()
         .unwrap();
@@ -813,7 +823,7 @@ async fn a_crashed_owner_wakes_its_due_standing_work_after_takeover() {
         .await
         .unwrap(),
     );
-    let mut scanner = pg_test::try_wake_scanner_lock(&pool, "default")
+    let mut scanner = pg_test::try_wake_scanner_lock(&pool, &scanner_pool)
         .await
         .unwrap()
         .unwrap();

@@ -22,6 +22,7 @@ use crate::db::{ScopedPgTx, set_space_config};
 use crate::entities::{EntityKindName, EntityPayload};
 use crate::identity::Identity;
 use crate::postgres::cluster::ClusterNode;
+use crate::postgres::existing_tables;
 use crate::projection::{ProjectionMetadata, StoredEntityRow};
 use crate::store::postgres::{purge, read_projection, read_raw_events_from};
 use crate::store::{ProjectedStore, ProjectedStorePostgresExt as _, Store};
@@ -36,7 +37,7 @@ pub struct PgSpaceBackend {
     pool: PgPool,
     control_pool: PgPool,
     /// Cached once the schema 38 additive projection tables are observed,
-    /// avoiding 2x `information_schema.tables` queries on every offline read.
+    /// avoiding repeated catalog queries on every offline read.
     additive_projections_present: Arc<AtomicBool>,
 }
 
@@ -69,14 +70,10 @@ async fn check_additive_projections_present(
     if cached.load(Ordering::Relaxed) {
         return Ok(true);
     }
-    let present: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM information_schema.tables \
-         WHERE table_schema = current_schema() AND table_name = 'proj_file_scopes') \
-            AND EXISTS(SELECT 1 FROM information_schema.tables \
-         WHERE table_schema = current_schema() AND table_name = 'proj_message_cursors')",
-    )
-    .fetch_one(connection)
-    .await?;
+    let tables = existing_tables(connection, &["proj_file_scopes", "proj_message_cursors"])
+        .await
+        .map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
+    let present = tables.len() == 2;
     if present {
         cached.store(true, Ordering::Relaxed);
     }
@@ -919,7 +916,7 @@ mod tests {
 
     async fn fixture() -> Option<Fixture> {
         let url = crate::postgres::test_database_url()?;
-        let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let (pool, schema) = crate::postgres::test_pool_shared_space(&url).await.unwrap();
         let admin = crate::postgres::test_admin_pool(&url, &schema)
             .await
             .unwrap();
@@ -2155,21 +2152,23 @@ mod tests {
             eprintln!("skipping PostgreSQL cold provision test: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
-        let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let (pool, schema) = crate::postgres::test_pool_shared_space(&url).await.unwrap();
         let admin = crate::postgres::test_admin_pool(&url, &schema)
             .await
             .unwrap();
         let control_pool = crate::postgres::control_pool_from(&pool).await.unwrap();
         let backend = PgSpaceBackend::new((*pool).clone(), control_pool);
         let space = Id::new();
+        let compute_pool = format!("pool-{}", &space.to_string()[..8]);
         // The Host process's own `NEHA_COMPUTE_POOL` is not installed here; the
         // explicit Space pool is the only source the temporary node may use.
         let (reached, resume) = super::cold_provision_pause::install(space);
         let task = tokio::spawn({
             let backend = backend.clone();
+            let compute_pool = compute_pool.clone();
             async move {
                 backend
-                    .provision_cold(space, "owner-subject", "Owner", "pool-b")
+                    .provision_cold(space, "owner-subject", "Owner", &compute_pool)
                     .await
             }
         });
@@ -2186,7 +2185,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(
-            temporary.0, "pool-b",
+            temporary.0, compute_pool,
             "the temporary cold-start node must belong to the Space's pool"
         );
         assert!(
@@ -2201,7 +2200,8 @@ mod tests {
             .expect("cold provision task")
             .expect("cold provision result");
         let remaining: i64 =
-            sqlx::query_scalar("SELECT COUNT(*) FROM cluster_nodes WHERE compute_pool = 'pool-b'")
+            sqlx::query_scalar("SELECT COUNT(*) FROM cluster_nodes WHERE compute_pool = $1")
+                .bind(&compute_pool)
                 .fetch_one(&admin)
                 .await
                 .unwrap();
@@ -2220,7 +2220,7 @@ mod tests {
             );
             return;
         };
-        let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
         let control_pool = crate::postgres::control_pool_from(&pool).await.unwrap();
         let backend = PgSpaceBackend::new((*pool).clone(), control_pool);
         for invalid in ["", "Pool_B", "-a", "a_b", &"a".repeat(33)] {
@@ -2241,5 +2241,9 @@ mod tests {
             nodes, 0,
             "an invalid compute pool is refused before any node is registered"
         );
+        pool.close().await;
+        crate::postgres::drop_test_schema(&url, &schema)
+            .await
+            .unwrap();
     }
 }

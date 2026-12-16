@@ -90,7 +90,7 @@ mod tests {
             eprintln!("skipping PostgreSQL contract: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
-        let (pool, _schema) = test_pool(&url).await.unwrap();
+        let (pool, schema) = test_pool(&url).await.unwrap();
         let space = Id::new();
         let store = Store::open_postgres((*pool).clone(), space).await.unwrap();
         let identity = Identity::open_postgres_fenced(
@@ -183,6 +183,10 @@ mod tests {
             Seq::from_i64(1).unwrap()
         );
         reopened.close().await.unwrap();
+        pool.close().await;
+        crate::postgres::drop_test_schema(&url, &schema)
+            .await
+            .unwrap();
     }
 
     #[tokio::test]

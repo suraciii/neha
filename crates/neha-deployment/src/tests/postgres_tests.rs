@@ -5,7 +5,8 @@ use std::sync::Arc;
 use crate::postgres::{
     HOST_SCHEMA, HOST_V12_DIRECTORY_INDEXES, HOST_V16_SCHEMA, host_v12_schema_present,
     host_v13_schema_present, host_v14_schema_present, host_v15_schema_present,
-    host_v16_schema_present, initialize, test_admin_pool, test_pool, verify_schema_versions,
+    host_v16_schema_present, initialize, test_admin_pool, test_pool, test_pool_shared_host,
+    verify_schema_versions,
 };
 use neha::id::Id;
 use neha::time::Timestamp;
@@ -43,6 +44,21 @@ async fn grant_v16_host_tables_to_runtime(admin: &sqlx::PgPool, schema: &str) {
         .await
         .unwrap();
     }
+}
+
+fn unique_suffix() -> String {
+    let id = Id::new().to_string();
+    let hex: String = id.chars().filter(char::is_ascii_hexdigit).collect();
+    hex[hex.len() - 12..].to_owned()
+}
+
+fn unique_token() -> [u8; 32] {
+    let first = Id::new();
+    let second = Id::new();
+    let mut token = [0_u8; 32];
+    token[..16].copy_from_slice(first.as_uuid().as_bytes());
+    token[16..].copy_from_slice(second.as_uuid().as_bytes());
+    token
 }
 
 #[tokio::test]
@@ -162,16 +178,19 @@ async fn a_closed_space_can_be_purged_with_its_host_row() {
         eprintln!("skipping PostgreSQL purge test: NEHA_TEST_DATABASE_URL is not set");
         return;
     };
-    let (pool, _schema) = test_pool(&url).await.unwrap();
+    let (pool, _schema) = test_pool_shared_host(&url).await.unwrap();
     let space = Id::new();
+    let suffix = unique_suffix();
+    let email = format!("purge-{suffix}@example.com");
+    let address = format!("purge-{suffix}");
     let host = neha_host::HostStore::open_postgres((*pool).clone())
         .await
         .unwrap();
     let account = host
-        .create_account("purge@example.com", "Purge", "hash", true, 1)
+        .create_account(&email, "Purge", "hash", true, 1)
         .await
         .unwrap();
-    host.insert_space(space, "purge", "Purge", account.id)
+    host.insert_space(space, &address, "Purge", account.id)
         .await
         .unwrap();
     host.activate_space(space).await.unwrap();
@@ -222,21 +241,25 @@ async fn concurrent_space_reservations_have_one_quota_winner() {
         eprintln!("skipping PostgreSQL quota race test: NEHA_TEST_DATABASE_URL is not set");
         return;
     };
-    let (pool, _schema) = test_pool(&url).await.unwrap();
+    let (pool, _schema) = test_pool_shared_host(&url).await.unwrap();
     let host = Arc::new(
         neha_host::HostStore::open_postgres((*pool).clone())
             .await
             .unwrap(),
     );
+    let suffix = unique_suffix();
+    let email = format!("quota-{suffix}@example.com");
+    let first_address = format!("first-{suffix}");
+    let second_address = format!("second-{suffix}");
     let account = host
-        .create_account("quota@example.com", "Quota", "hash", true, 1)
+        .create_account(&email, "Quota", "hash", true, 1)
         .await
         .unwrap();
     let first_space = Id::new();
     let second_space = Id::new();
     let (first, second) = tokio::join!(
-        host.reserve_space(first_space, "first", "First", account.id, 1, None),
-        host.reserve_space(second_space, "second", "Second", account.id, 1, None)
+        host.reserve_space(first_space, &first_address, "First", account.id, 1, None),
+        host.reserve_space(second_space, &second_address, "Second", account.id, 1, None)
     );
     assert_eq!(first.is_ok() as u8 + second.is_ok() as u8, 1);
     assert!(
@@ -251,7 +274,7 @@ async fn concurrent_space_reservations_obey_deployment_capacity() {
         eprintln!("skipping PostgreSQL capacity race test: NEHA_TEST_DATABASE_URL is not set");
         return;
     };
-    let (pool, _schema) = test_pool(&url).await.unwrap();
+    let (pool, schema) = test_pool(&url).await.unwrap();
     let host = Arc::new(
         neha_host::HostStore::open_postgres((*pool).clone())
             .await
@@ -274,6 +297,10 @@ async fn concurrent_space_reservations_obey_deployment_capacity() {
         matches!(first, Err(neha_host::HostError::Capacity))
             || matches!(second, Err(neha_host::HostError::Capacity))
     );
+    pool.close().await;
+    neha_space::postgres::drop_test_schema(&url, &schema)
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -282,7 +309,7 @@ async fn hosting_maintenance_has_one_cross_process_owner() {
         eprintln!("skipping PostgreSQL maintenance test: NEHA_TEST_DATABASE_URL is not set");
         return;
     };
-    let (pool, _schema) = test_pool(&url).await.unwrap();
+    let (pool, schema) = test_pool(&url).await.unwrap();
     let host = neha_host::HostStore::open_postgres((*pool).clone())
         .await
         .unwrap();
@@ -305,6 +332,11 @@ async fn hosting_maintenance_has_one_cross_process_owner() {
         reacquired.is_some(),
         "the maintenance lease is reacquirable after its owner ends"
     );
+    drop(host);
+    pool.close().await;
+    neha_space::postgres::drop_test_schema(&url, &schema)
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -314,26 +346,28 @@ async fn postgres_login_rechecks_the_password_under_the_account_lock() {
     let Some(url) = neha_space::postgres::test_database_url() else {
         return;
     };
-    let (pool, _schema) = test_pool(&url).await.unwrap();
+    let (pool, schema) = test_pool_shared_host(&url).await.unwrap();
     let store = HostStore::open_postgres((*pool).clone()).await.unwrap();
     // Open the store without the short lock timeout: initialization runs
     // schema probes and control-pool setup that must not race concurrent
     // PostgreSQL tests. Only the login attempt below gets the tight timeout.
     let options = url.parse::<PgConnectOptions>().unwrap().options([
-        ("search_path", format!("{_schema},public")),
+        ("search_path", format!("{schema},public")),
         ("lock_timeout", "100ms".to_owned()),
         ("statement_timeout", "2s".to_owned()),
     ]);
     let plain_options = url
         .parse::<PgConnectOptions>()
         .unwrap()
-        .options([("search_path", format!("{_schema},public"))]);
+        .options([("search_path", format!("{schema},public"))]);
     let init_pool = build_pool(&url, Some(plain_options)).await.unwrap();
     let mut blocked_store = HostStore::open_postgres(init_pool.clone()).await.unwrap();
     let blocked_pool = build_pool(&url, Some(options)).await.unwrap();
     blocked_store.set_pool_for_test(blocked_pool.clone());
+    let email = format!("race-{}@example.com", unique_suffix());
+    let login_token = unique_token();
     let account = store
-        .create_account("race@example.com", "Race", "old-hash", false, 1)
+        .create_account(&email, "Race", "old-hash", false, 1)
         .await
         .unwrap();
     let mut locker = (*pool).clone().acquire().await.unwrap();
@@ -344,7 +378,7 @@ async fn postgres_login_rechecks_the_password_under_the_account_lock() {
         .await
         .unwrap();
     let blocked = blocked_store
-        .create_session_checked(account.id, "old-hash", None, "browser", "", &[12; 32])
+        .create_session_checked(account.id, "old-hash", None, "browser", "", &login_token)
         .await
         .unwrap_err();
     match blocked {
@@ -360,10 +394,10 @@ async fn postgres_login_rechecks_the_password_under_the_account_lock() {
         .unwrap();
     transaction.commit().await.unwrap();
     let result = store
-        .create_session_checked(account.id, "old-hash", None, "browser", "", &[12; 32])
+        .create_session_checked(account.id, "old-hash", None, "browser", "", &login_token)
         .await;
     assert!(matches!(result, Err(neha_host::HostError::AccountDisabled)));
-    assert!(store.authenticate(&[12; 32]).await.unwrap().is_none());
+    assert!(store.authenticate(&login_token).await.unwrap().is_none());
     blocked_pool.close().await;
     init_pool.close().await;
 }
@@ -375,23 +409,29 @@ async fn postgres_logout_all_serializes_login_and_reports_only_deleted_roots() {
     let Some(url) = neha_space::postgres::test_database_url() else {
         return;
     };
-    let (pool, _schema) = test_pool(&url).await.unwrap();
+    let (pool, _schema) = test_pool_shared_host(&url).await.unwrap();
     let store = HostStore::open_postgres((*pool).clone()).await.unwrap();
+    let suffix = unique_suffix();
+    let email = format!("logout-race-{suffix}@example.com");
+    let address = format!("logout-race-{suffix}");
+    let caller_token = unique_token();
+    let other_token = unique_token();
+    let login_token = unique_token();
     let account = store
-        .create_account("logout-race@example.com", "Race", "hash", false, 1)
+        .create_account(&email, "Race", "hash", false, 1)
         .await
         .unwrap();
     let caller = store
-        .create_session(account.id, "browser", "", &[20; 32])
+        .create_session(account.id, "browser", "", &caller_token)
         .await
         .unwrap();
     let other = store
-        .create_session(account.id, "cli", "Other", &[21; 32])
+        .create_session(account.id, "cli", "Other", &other_token)
         .await
         .unwrap();
     let space = Id::new();
     store
-        .reserve_space(space, "logout-race", "Race", account.id, 1, None)
+        .reserve_space(space, &address, "Race", account.id, 1, None)
         .await
         .unwrap();
     store.activate_space(space).await.unwrap();
@@ -466,7 +506,7 @@ async fn postgres_logout_all_serializes_login_and_reports_only_deleted_roots() {
     }
     let login = tokio::spawn(async move {
         let session = login_store
-            .create_session_checked(account.id, "hash", None, "browser", "", &[22; 32])
+            .create_session_checked(account.id, "hash", None, "browser", "", &login_token)
             .await?;
         match login_store
             .issue_space_session(space, account.id, session.id)
@@ -531,7 +571,7 @@ async fn control_pool_survives_a_full_business_pool() {
         return;
     };
     let max = neha_space::postgres::pool_max_connections() as usize;
-    let (pool, _schema) = test_pool(&url).await.unwrap();
+    let (pool, schema) = test_pool(&url).await.unwrap();
     let control_pool = neha_space::postgres::control_pool_from(&pool)
         .await
         .unwrap();
@@ -597,6 +637,12 @@ async fn control_pool_survives_a_full_business_pool() {
     drop((first_permit, second_permit));
     first_lease.release().await.unwrap();
     second_lease.release().await.unwrap();
+    drop(host);
+    control_pool.close().await;
+    pool.close().await;
+    neha_space::postgres::drop_test_schema(&url, &schema)
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -757,6 +803,12 @@ async fn postgres_host_v14_baseline_requires_expand_and_preserves_rows() {
     host.create_local_account("local", "Local", "hash", false, 1)
         .await
         .unwrap();
+    drop(host);
+    admin.close().await;
+    pool.close().await;
+    neha_space::postgres::drop_test_schema(&url, &schema)
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -801,7 +853,12 @@ async fn postgres_host_v14_with_v15_objects_expands_to_v16_without_advancing() {
         .await
         .unwrap();
     assert_eq!(host.schema_version(), HOST_SCHEMA_VERSION - 2);
+    drop(host);
+    admin.close().await;
     pool.close().await;
+    neha_space::postgres::drop_test_schema(&url, &schema)
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -848,7 +905,12 @@ async fn postgres_v12_host_schema_converges_directory_watermark_and_subject_inde
         .unwrap();
     assert!(store.all_spaces().await.unwrap().is_empty());
 
+    drop(store);
     admin.close().await;
+    runtime.close().await;
+    neha_space::postgres::drop_test_schema(&url, &schema)
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -856,7 +918,7 @@ async fn postgres_claim_operator_serializes_concurrent_tokens_and_reserve_space_
     let Some(url) = neha_space::postgres::test_database_url() else {
         return;
     };
-    let (pool, _schema) = test_pool(&url).await.unwrap();
+    let (pool, schema) = test_pool(&url).await.unwrap();
     let store = HostStore::open_postgres((*pool).clone()).await.unwrap();
     let expires = Timestamp::now().as_microseconds() + 60_000_000;
     let first_hash = neha_host::store::hash_token("first-operator-token");
@@ -903,5 +965,9 @@ async fn postgres_claim_operator_serializes_concurrent_tokens_and_reserve_space_
         .unwrap();
     assert_eq!(second_space.address, "beta");
 
+    drop(store);
     pool.close().await;
+    neha_space::postgres::drop_test_schema(&url, &schema)
+        .await
+        .unwrap();
 }

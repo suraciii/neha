@@ -25,13 +25,26 @@ struct Fixture {
     control: sqlx::PgPool,
     account: Id,
     space: Id,
+    cleanup: Option<(String, String)>,
 }
 
 impl Fixture {
     async fn open() -> Option<Self> {
+        Self::open_with(true).await
+    }
+
+    async fn open_isolated() -> Option<Self> {
+        Self::open_with(false).await
+    }
+
+    async fn open_with(shared: bool) -> Option<Self> {
         let url = neha_space::postgres::test_database_url()?;
         let directory = tempfile::tempdir().unwrap();
-        let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let (pool, schema) = if shared {
+            crate::postgres::test_pool_shared_host(&url).await.unwrap()
+        } else {
+            crate::postgres::test_pool(&url).await.unwrap()
+        };
         let admin = crate::postgres::test_admin_pool(&url, &schema)
             .await
             .unwrap();
@@ -39,9 +52,11 @@ impl Fixture {
         let store = HostStore::open_postgres_with_control((*pool).clone(), control.clone())
             .await
             .unwrap();
+        let suffix = uuid::Uuid::new_v4().simple().to_string();
+        let suffix = &suffix[..8];
         let account = store
             .create_account(
-                "freeze@example.com",
+                &format!("freeze-{suffix}@example.com"),
                 "Frozen",
                 "unused-password-hash",
                 false,
@@ -86,7 +101,28 @@ impl Fixture {
             control,
             account: account.id,
             space: Id::new(),
+            cleanup: (!shared).then_some((url, schema)),
         })
+    }
+
+    async fn cleanup(self) {
+        let Fixture {
+            hosting,
+            pool,
+            admin,
+            control,
+            cleanup,
+            ..
+        } = self;
+        drop(hosting);
+        pool.close().await;
+        control.close().await;
+        admin.close().await;
+        if let Some((url, schema)) = cleanup {
+            neha_space::postgres::drop_test_schema(&url, &schema)
+                .await
+                .unwrap();
+        }
     }
 
     fn account_freeze(&self) -> ControlRequest {
@@ -131,6 +167,8 @@ impl Fixture {
     }
 
     async fn seed_space(&self, space: Id, address: &str, account: Id) {
+        let suffix = uuid::Uuid::new_v4().simple().to_string();
+        let address = format!("{address}-{}", &suffix[..8]);
         sqlx::query(
             "INSERT INTO host_spaces \
              (id, address, name, owner_account_id, status, created_at, deleted_at) \
@@ -139,7 +177,7 @@ impl Fixture {
              owner_account_id = excluded.owner_account_id, status = 'active', deleted_at = NULL",
         )
         .bind(space.to_string())
-        .bind(address)
+        .bind(&address)
         .bind(account.to_string())
         .execute(&self.admin)
         .await
@@ -260,7 +298,7 @@ impl Drop for MockOwner {
 
 #[tokio::test]
 async fn retry_rediscovers_a_new_owner_after_the_old_pod_dies() {
-    let Some(fixture) = Fixture::open().await else {
+    let Some(fixture) = Fixture::open_isolated().await else {
         return;
     };
     fixture
@@ -290,11 +328,12 @@ async fn retry_rediscovers_a_new_owner_after_the_old_pod_dies() {
 
     assert_eq!(owner.state.calls.lock().unwrap().len(), 1);
     assert!(fixture.hosting.control_retries.lock().await.is_empty());
+    fixture.cleanup().await;
 }
 
 #[tokio::test]
 async fn cold_account_freeze_waits_for_activation() {
-    let Some(fixture) = Fixture::open().await else {
+    let Some(fixture) = Fixture::open_isolated().await else {
         return;
     };
     fixture
@@ -318,11 +357,12 @@ async fn cold_account_freeze_waits_for_activation() {
     fixture.hosting.retry_control_round().await.unwrap();
     assert_eq!(owner.state.calls.lock().unwrap().len(), 1);
     assert!(fixture.hosting.control_retries.lock().await.is_empty());
+    fixture.cleanup().await;
 }
 
 #[tokio::test]
 async fn retry_preserves_controls_enqueued_while_it_waits() {
-    let Some(fixture) = Fixture::open().await else {
+    let Some(fixture) = Fixture::open_isolated().await else {
         return;
     };
     fixture
@@ -371,6 +411,7 @@ async fn retry_preserves_controls_enqueued_while_it_waits() {
             .iter()
             .any(|pending| pending.request == second)
     );
+    fixture.cleanup().await;
 }
 
 #[tokio::test]
@@ -428,7 +469,7 @@ async fn a_blocked_control_retry_is_bounded_and_holds_no_cluster_lock() {
 
 #[tokio::test]
 async fn host_role_without_a_node_still_retries_controls() {
-    let Some(fixture) = Fixture::open().await else {
+    let Some(fixture) = Fixture::open_isolated().await else {
         return;
     };
     fixture
@@ -448,6 +489,7 @@ async fn host_role_without_a_node_still_retries_controls() {
         .await
         .unwrap();
     assert_eq!(owner.state.calls.lock().unwrap().len(), 1);
+    fixture.cleanup().await;
 }
 
 #[tokio::test]
@@ -500,7 +542,7 @@ async fn local_apply_failure_is_queued_with_its_target() {
 
 #[tokio::test]
 async fn owner_lookup_failure_keeps_the_retry_queue() {
-    let Some(fixture) = Fixture::open().await else {
+    let Some(fixture) = Fixture::open_isolated().await else {
         return;
     };
     let request = ControlRequest::Freeze {
@@ -514,11 +556,12 @@ async fn owner_lookup_failure_keeps_the_retry_queue() {
         .unwrap();
     fixture.hosting.retry_control_round().await.unwrap();
     assert_eq!(fixture.hosting.control_retries.lock().await.len(), 1);
+    fixture.cleanup().await;
 }
 
 #[tokio::test]
 async fn expired_worker_cleanup_controls_live_until_postgres_confirms_them() {
-    let Some(fixture) = Fixture::open().await else {
+    let Some(fixture) = Fixture::open_isolated().await else {
         return;
     };
     fixture.set_cold(1).await;
@@ -558,11 +601,12 @@ async fn expired_worker_cleanup_controls_live_until_postgres_confirms_them() {
         .unwrap();
     fixture.hosting.retry_control_round().await.unwrap();
     assert!(fixture.hosting.control_retries.lock().await.is_empty());
+    fixture.cleanup().await;
 }
 
 #[tokio::test]
 async fn postgres_session_revocation_stays_committed_when_owner_lookup_fails() {
-    let Some(fixture) = Fixture::open().await else {
+    let Some(fixture) = Fixture::open_isolated().await else {
         return;
     };
     let store = fixture.hosting.cp.store();
@@ -620,11 +664,12 @@ async fn postgres_session_revocation_stays_committed_when_owner_lookup_fails() {
         [format!("{space}/session-revoke")]
     );
     assert!(fixture.hosting.control_retries.lock().await.is_empty());
+    fixture.cleanup().await;
 }
 
 #[tokio::test]
 async fn postgres_discovery_failure_commits_no_password_change() {
-    let Some(fixture) = Fixture::open().await else {
+    let Some(fixture) = Fixture::open_isolated().await else {
         return;
     };
     let store = fixture.hosting.cp.store();
@@ -672,20 +717,24 @@ async fn postgres_discovery_failure_commits_no_password_change() {
     assert!(store.session_active(caller.id).await.unwrap());
     assert!(store.session_active(other.id).await.unwrap());
     assert!(fixture.hosting.control_retries.lock().await.is_empty());
+    fixture.cleanup().await;
 }
 
 #[tokio::test]
 async fn postgres_single_session_stop_retries_only_the_failed_space() {
-    let Some(fixture) = Fixture::open().await else {
+    let Some(fixture) = Fixture::open_isolated().await else {
         return;
     };
     let store = fixture.hosting.cp.store();
+    let suffix = uuid::Uuid::new_v4().simple().to_string();
+    let username = format!("stop-owner-{}", &suffix[..8]);
     let account = store
-        .create_local_account("stop-owner", "Owner", "hash", false, 1)
+        .create_local_account(&username, "Owner", "hash", false, 1)
         .await
         .unwrap();
+    let token_hash = neha_host::store::hash_token(&format!("stop-session-{}", &suffix[..8]));
     let session = store
-        .create_session(account.id, "browser", "", &[16; 32])
+        .create_session(account.id, "browser", "", &token_hash)
         .await
         .unwrap();
     let healthy = fixture.space;
@@ -745,6 +794,7 @@ async fn postgres_single_session_stop_retries_only_the_failed_space() {
         "the healthy Space must not receive a duplicate stop"
     );
     assert!(fixture.hosting.control_retries.lock().await.is_empty());
+    fixture.cleanup().await;
 }
 
 #[tokio::test]
@@ -753,17 +803,19 @@ async fn postgres_session_paths_set_stop_work_per_operation_for_every_space() {
         return;
     };
     let store = fixture.hosting.cp.store();
+    let suffix = uuid::Uuid::new_v4().simple().to_string();
+    let suffix = &suffix[..8];
     let single = store
-        .create_local_account("single-stop", "Single", "hash", false, 1)
+        .create_local_account(&format!("single-stop-{suffix}"), "Single", "hash", false, 1)
         .await
         .unwrap();
     let logout = store
-        .create_local_account("logout-stop", "Logout", "hash", false, 1)
+        .create_local_account(&format!("logout-stop-{suffix}"), "Logout", "hash", false, 1)
         .await
         .unwrap();
-    let reset_email = "reset-stop@example.com";
+    let reset_email = format!("reset-stop-{suffix}@example.com");
     let reset = store
-        .create_account(reset_email, "Reset", "hash", false, 1)
+        .create_account(&reset_email, "Reset", "hash", false, 1)
         .await
         .unwrap();
     let spaces = [fixture.space, Id::new()];
@@ -782,7 +834,12 @@ async fn postgres_session_paths_set_stop_work_per_operation_for_every_space() {
     }
 
     let single_session = store
-        .create_session(single.id, "browser", "", &[17; 32])
+        .create_session(
+            single.id,
+            "browser",
+            "",
+            &neha_host::store::hash_token(&format!("single-session-{suffix}")),
+        )
         .await
         .unwrap();
     fixture
@@ -801,7 +858,12 @@ async fn postgres_session_paths_set_stop_work_per_operation_for_every_space() {
     }
 
     let logout_session = store
-        .create_session(logout.id, "browser", "", &[18; 32])
+        .create_session(
+            logout.id,
+            "browser",
+            "",
+            &neha_host::store::hash_token(&format!("logout-session-{suffix}")),
+        )
         .await
         .unwrap();
     fixture
@@ -820,23 +882,28 @@ async fn postgres_session_paths_set_stop_work_per_operation_for_every_space() {
     }
 
     let verification = store
-        .create_email_code("account", reset_email, Duration::from_secs(60))
+        .create_email_code("account", &reset_email, Duration::from_secs(60))
         .await
         .unwrap();
     store
-        .verify_account_email(reset.id, reset_email, &verification)
+        .verify_account_email(reset.id, &reset_email, &verification)
         .await
         .unwrap();
     let reset_code = store
         .create_email_code(
             &neha_host::store::reset_code_purpose(reset.id),
-            reset_email,
+            &reset_email,
             Duration::from_secs(60),
         )
         .await
         .unwrap();
     store
-        .create_session(reset.id, "browser", "", &[19; 32])
+        .create_session(
+            reset.id,
+            "browser",
+            "",
+            &neha_host::store::hash_token(&format!("reset-session-{suffix}")),
+        )
         .await
         .unwrap();
     crate::runtime::with_control_plane_mut(&mut fixture.hosting, |cp| {
@@ -849,7 +916,7 @@ async fn postgres_session_paths_set_stop_work_per_operation_for_every_space() {
     fixture
         .hosting
         .cp
-        .reset_password(reset_email, &reset_code, "replacement password")
+        .reset_password(&reset_email, &reset_code, "replacement password")
         .await
         .unwrap();
     for owner in &owners {
@@ -864,7 +931,7 @@ async fn postgres_session_paths_set_stop_work_per_operation_for_every_space() {
 
 #[tokio::test]
 async fn postgres_compute_policy_changed_wakes_remote_skips_cold_and_drops_cold_retry() {
-    let Some(mut fixture) = Fixture::open().await else {
+    let Some(mut fixture) = Fixture::open_isolated().await else {
         return;
     };
     crate::runtime::with_control_plane_mut(&mut fixture.hosting, |cp| {
@@ -995,4 +1062,5 @@ async fn postgres_compute_policy_changed_wakes_remote_skips_cold_and_drops_cold_
         "retry must deliver the wake once the remote Owner is reachable"
     );
     assert!(fixture.hosting.control_retries.lock().await.is_empty());
+    fixture.cleanup().await;
 }

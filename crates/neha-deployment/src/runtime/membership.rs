@@ -17,21 +17,6 @@ use super::{
     SpaceRuntime, control, store,
 };
 
-/// How long a Cluster invitation entry waits for a cold Owner Pod to finish
-/// activating the Space before answering `MemberProvisionPending`.
-///
-/// A cold Owner opening under concurrent PostgreSQL and test load can take
-/// well over five seconds; keep the request bounded below the Gateway's
-/// thirty-second response timeout.
-#[cfg(feature = "postgres")]
-const CLUSTER_MEMBER_PROVISION_WAIT: std::time::Duration = std::time::Duration::from_secs(25);
-/// The pause between retried Cluster Member provisioning attempts.
-#[cfg(feature = "postgres")]
-const CLUSTER_MEMBER_PROVISION_RETRY: std::time::Duration = std::time::Duration::from_millis(200);
-/// The interval at which a still-cold Owner is woken again while entry waits.
-#[cfg(feature = "postgres")]
-const CLUSTER_MEMBER_PROVISION_REWAKE: std::time::Duration = std::time::Duration::from_secs(1);
-
 /// The only handoff destination a Space page understands. The URL carries a
 /// closed constant, never anything built from request input.
 const HANDOFF_SETTINGS_QUERY: &str = "to=settings";
@@ -723,7 +708,7 @@ impl Hosting {
             // The whole cold-Owner wait, including the first attempt and every
             // wake/provision call under it, is one bounded deadline below the
             // Gateway's response timeout.
-            let deadline = tokio::time::Instant::now() + CLUSTER_MEMBER_PROVISION_WAIT;
+            let deadline = tokio::time::Instant::now() + self.member_provision_wait;
             let provision = match tokio::time::timeout_at(
                 deadline,
                 self.deliver_member_provision_once(space_id, account_id, display_name),
@@ -773,6 +758,11 @@ impl Hosting {
         ) {
             return provision;
         }
+        // A stateless Host with no Gateway cannot wake or open a cold Space,
+        // so retrying the idempotent provision cannot change the answer.
+        if !self.placement.hosts_spaces() && self.gateway_url().is_none() {
+            return provision;
+        }
         let mut next_wake = tokio::time::Instant::now();
         loop {
             if !matches!(
@@ -791,15 +781,33 @@ impl Hosting {
                 matches!(provision, Ok(control::ControlDelivery::Cold)) && now >= next_wake;
             let step = async {
                 if wake_due {
-                    let _ = self.wake_space(space_id).await;
-                    next_wake = tokio::time::Instant::now() + CLUSTER_MEMBER_PROVISION_REWAKE;
+                    match self.wake_space(space_id).await {
+                        Ok(()) => {}
+                        // A Gateway network failure or transient status while
+                        // the Owner is opening is retried; the overall deadline
+                        // bounds the attempts.
+                        Err(HostingError::Message(error)) => {
+                            tracing::warn!(
+                                target: "neha::hosting",
+                                event = "hosting.space.member_provision_wake_failed",
+                                space = %space_id,
+                                error = %error,
+                                "waking the Space Owner failed; the provision will be retried"
+                            );
+                        }
+                        // Deterministic wake refusals, missing pools, and owner
+                        // state cannot be fixed by retrying the provision.
+                        Err(error) => return Err(error),
+                    }
+                    next_wake = tokio::time::Instant::now() + self.member_provision_rewake;
                 }
-                tokio::time::sleep(CLUSTER_MEMBER_PROVISION_RETRY).await;
-                self.deliver_member_provision_once(space_id, account_id, display_name)
-                    .await
+                tokio::time::sleep(self.member_provision_retry).await;
+                Ok(self
+                    .deliver_member_provision_once(space_id, account_id, display_name)
+                    .await)
             };
             match tokio::time::timeout_at(deadline, step).await {
-                Ok(updated) => {
+                Ok(Ok(updated)) => {
                     provision = updated;
                     if matches!(
                         provision,
@@ -808,6 +816,7 @@ impl Hosting {
                         return provision;
                     }
                 }
+                Ok(Err(error)) => return Err(error),
                 Err(_) => return provision,
             }
         }
@@ -903,7 +912,13 @@ impl Hosting {
                         Err(HostingError::SpaceNameTaken) => {
                             return Err(HostingError::SpaceNameTaken);
                         }
-                        Err(_) => return Err(HostingError::MemberProvisionPending),
+                        // The Owner is still opening or moving: the documented
+                        // retryable answer. A deterministic failure is surfaced
+                        // instead of being reported as a pending Owner.
+                        Err(HostingError::Unavailable(_) | HostingError::OwnerMoved) => {
+                            return Err(HostingError::MemberProvisionPending);
+                        }
+                        Err(error) => return Err(error),
                     }
                 } else {
                     self.ensure_cluster_identity(space.id, account.id, display_name)

@@ -1222,7 +1222,7 @@ async fn postgres_plugin_settings_and_oauth_clients_are_atomic_and_secret_safe()
         eprintln!("skipping PostgreSQL plugin settings test: NEHA_TEST_DATABASE_URL is not set");
         return;
     };
-    let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
+    let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
     let store = neha_host::HostStore::open_postgres((*pool).clone())
         .await
         .unwrap();
@@ -1310,4 +1310,7 @@ async fn postgres_plugin_settings_and_oauth_clients_are_atomic_and_secret_safe()
     assert!(stored.oauth_clients.is_empty());
 
     pool.close().await;
+    neha_space::postgres::drop_test_schema(&url, &schema)
+        .await
+        .unwrap();
 }

@@ -1273,8 +1273,8 @@ pub mod test_support {
 
     /// Simulates SIGKILL by stopping heartbeats without releasing the lease.
     #[cfg(feature = "postgres")]
-    pub fn simulate_crash_for_test(server: &SpaceServer) {
-        server.store.simulate_crash_for_test();
+    pub async fn simulate_crash_for_test(server: &SpaceServer) {
+        server.store.simulate_crash_for_test().await;
     }
 
     /// Starts the real Standing Work scheduler for a cold runtime.
@@ -1474,9 +1474,9 @@ pub mod test_support {
 
     /// Stops the Pod heartbeat without waiting for real time.
     #[cfg(feature = "postgres")]
-    pub fn stop_heartbeat_for_test(server: &SpaceServer) {
+    pub async fn stop_heartbeat_for_test(server: &SpaceServer) {
         if let Some(node) = server.cluster_node() {
-            node.stop_heartbeat_for_test();
+            node.stop_heartbeat_for_test().await;
         }
     }
 

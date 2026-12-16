@@ -1641,7 +1641,7 @@ mod remote_refresh_tests {
         let Some(database_url) = neha_space::postgres::test_database_url() else {
             return;
         };
-        let (pool, _schema) = crate::postgres::test_pool(&database_url)
+        let (pool, schema) = crate::postgres::test_pool(&database_url)
             .await
             .expect("a PostgreSQL test schema");
         let control = neha_space::postgres::control_pool_from(&pool)
@@ -1856,5 +1856,13 @@ mod remote_refresh_tests {
             .expect("the remote revoke");
         invitation_event(&mut socket).await;
         // Both refreshes arrived on this same still-open socket.
+        drop(socket);
+        drop(runtime);
+        space.running.shutdown().await;
+        host.running.shutdown().await;
+        pool.close().await;
+        neha_space::postgres::drop_test_schema(&database_url, &schema)
+            .await
+            .unwrap();
     }
 }

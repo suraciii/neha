@@ -2900,7 +2900,7 @@ mod projected_store_tests {
         let Some(url) = crate::postgres::test_database_url() else {
             return;
         };
-        let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
         let control = crate::postgres::control_pool_from(&pool).await.unwrap();
         let directory = tempfile::tempdir().unwrap();
         let space = Id::new();
@@ -2919,6 +2919,11 @@ mod projected_store_tests {
         assert!(server.store.shared_state().ptr_eq(&server.state));
         server.store.drain().await;
         server.store.checkpoint().await.unwrap();
+        drop(server);
+        pool.close().await;
+        crate::postgres::drop_test_schema(&url, &schema)
+            .await
+            .unwrap();
     }
 
     #[tokio::test]
@@ -3458,7 +3463,7 @@ mod cluster_fencing_ready_tests {
             eprintln!("skipping PostgreSQL ready fencing test: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
-        let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
         let control = crate::postgres::control_pool_from(&pool).await.unwrap();
         let directory = tempfile::tempdir().unwrap();
         let space = Id::new();
@@ -3477,8 +3482,13 @@ mod cluster_fencing_ready_tests {
             .expect("a PostgreSQL Space has a Pod membership")
             .expire_watchdog_for_test();
         assert_eq!(
-            ready(State(server)).await.status(),
+            ready(State(Arc::clone(&server))).await.status(),
             StatusCode::SERVICE_UNAVAILABLE
         );
+        drop(server);
+        pool.close().await;
+        crate::postgres::drop_test_schema(&url, &schema)
+            .await
+            .unwrap();
     }
 }

@@ -1153,9 +1153,19 @@ pub async fn target_columns(
     table: &str,
 ) -> Result<Vec<TargetColumn>, MigrationError> {
     let rows = sqlx::query(
-        "SELECT column_name, data_type FROM information_schema.columns \
-         WHERE table_schema = current_schema() AND table_name = $1 \
-         ORDER BY ordinal_position",
+        "SELECT a.attname::text AS column_name, \
+                pg_catalog.format_type(a.atttypid, a.atttypmod) AS data_type \
+         FROM pg_catalog.pg_attribute a \
+         JOIN pg_catalog.pg_class c ON c.oid = a.attrelid \
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = current_schema() \
+           AND c.relname = $1 \
+           AND c.relkind IN ('r', 'p', 'v', 'f') \
+           AND a.attnum > 0 \
+           AND NOT a.attisdropped \
+           AND (pg_catalog.pg_has_role(c.relowner, 'USAGE') \
+                OR pg_catalog.has_column_privilege(c.oid, a.attnum, 'SELECT, INSERT, UPDATE, REFERENCES')) \
+         ORDER BY a.attnum",
     )
     .bind(table)
     .fetch_all(&mut *connection)
@@ -1209,9 +1219,18 @@ pub async fn read_target_version(
     table: &str,
 ) -> Result<(i64, Option<i64>), MigrationError> {
     let has_minimum: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM information_schema.columns \
-         WHERE table_schema = current_schema() AND table_name = $1 \
-         AND column_name = 'min_reader_version')",
+        "SELECT EXISTS(SELECT 1 \
+         FROM pg_catalog.pg_attribute a \
+         JOIN pg_catalog.pg_class c ON c.oid = a.attrelid \
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = current_schema() \
+           AND c.relname = $1 \
+           AND c.relkind IN ('r', 'p', 'v', 'f') \
+           AND a.attname = 'min_reader_version' \
+           AND a.attnum > 0 \
+           AND NOT a.attisdropped \
+           AND (pg_catalog.pg_has_role(c.relowner, 'USAGE') \
+                OR pg_catalog.has_column_privilege(c.oid, a.attnum, 'SELECT, INSERT, UPDATE, REFERENCES')))",
     )
     .bind(table)
     .fetch_one(&mut *connection)
@@ -1354,8 +1373,15 @@ pub async fn table_exists(
     table: &str,
 ) -> Result<bool, MigrationError> {
     Ok(sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM information_schema.tables \
-         WHERE table_schema = current_schema() AND table_name = $1)",
+        "SELECT EXISTS(SELECT 1 \
+         FROM pg_catalog.pg_class c \
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = current_schema() \
+           AND c.relname = $1 \
+           AND c.relkind IN ('r', 'p', 'v', 'f') \
+           AND (pg_catalog.pg_has_role(c.relowner, 'USAGE') \
+                OR pg_catalog.has_table_privilege(c.oid, 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER') \
+                OR pg_catalog.has_any_column_privilege(c.oid, 'SELECT, INSERT, UPDATE, REFERENCES')))",
     )
     .bind(table)
     .fetch_one(&mut *connection)
@@ -2548,7 +2574,7 @@ mod tests {
             eprintln!("skipping migrated archive deadline test: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
-        let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
         let space = Id::new();
         let now = Timestamp::now();
         let last_awake_at = 1_000_000_000_000_i64;
@@ -2608,6 +2634,9 @@ mod tests {
         tx.rollback().await.unwrap();
         connection.close().await.unwrap();
         pool.close().await;
+        crate::postgres::drop_test_schema(&url, &schema)
+            .await
+            .unwrap();
     }
 
     #[tokio::test]
@@ -2615,7 +2644,7 @@ mod tests {
         let Some(url) = crate::postgres::test_database_url() else {
             return;
         };
-        let (_pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
         let admin = crate::postgres::test_admin_pool(&url, &schema)
             .await
             .unwrap();
@@ -2682,6 +2711,10 @@ mod tests {
             .unwrap()
         );
         admin.close().await;
+        pool.close().await;
+        crate::postgres::drop_test_schema(&url, &schema)
+            .await
+            .unwrap();
     }
 
     #[tokio::test]

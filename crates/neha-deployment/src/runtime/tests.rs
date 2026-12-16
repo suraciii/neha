@@ -11,6 +11,67 @@ use neha_space::home::Home;
 use neha_space::store::{AppendRequest, StoreError};
 use std::time::Duration;
 
+#[test]
+fn production_runtime_timers_match_the_documented_budgets() {
+    assert_eq!(
+        RuntimeTimers::PRODUCTION.unfreeze_timeout,
+        Duration::from_secs(10)
+    );
+    #[cfg(feature = "postgres")]
+    {
+        assert_eq!(
+            RuntimeTimers::PRODUCTION.member_provision_wait,
+            Duration::from_secs(10)
+        );
+        assert_eq!(
+            RuntimeTimers::PRODUCTION.member_provision_retry,
+            Duration::from_millis(200)
+        );
+        assert_eq!(
+            RuntimeTimers::PRODUCTION.member_provision_rewake,
+            Duration::from_secs(1)
+        );
+        assert_eq!(
+            RuntimeTimers::PRODUCTION.cluster_round_interval,
+            Duration::from_secs(1)
+        );
+    }
+}
+
+#[cfg(feature = "postgres")]
+#[test]
+fn gateway_wake_statuses_separate_transient_failures_from_deterministic_refusals() {
+    use axum::http::StatusCode;
+
+    for status in [
+        StatusCode::REQUEST_TIMEOUT,
+        StatusCode::MISDIRECTED_REQUEST,
+        StatusCode::TOO_MANY_REQUESTS,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        StatusCode::BAD_GATEWAY,
+        StatusCode::SERVICE_UNAVAILABLE,
+        StatusCode::GATEWAY_TIMEOUT,
+    ] {
+        assert!(
+            super::lifecycle::wake_status_is_transient(status),
+            "{status} must stay retryable while the Owner opens"
+        );
+    }
+    for status in [
+        StatusCode::BAD_REQUEST,
+        StatusCode::UNAUTHORIZED,
+        StatusCode::FORBIDDEN,
+        StatusCode::NOT_FOUND,
+        StatusCode::METHOD_NOT_ALLOWED,
+        StatusCode::CONFLICT,
+    ] {
+        assert!(
+            !super::lifecycle::wake_status_is_transient(status),
+            "{status} must surface instead of waiting out the provision deadline"
+        );
+    }
+}
+
 #[cfg(any(test, feature = "test-support"))]
 #[tokio::test]
 async fn cluster_worker_cleanup_requires_an_explicit_disabled_mode() {
@@ -977,7 +1038,7 @@ async fn a_fenced_pod_returns_503_over_421_and_skips_drain_checkpoint() {
         return;
     };
     let (directory, mut hosting, space) = deployment_with_space("fenced-drain").await;
-    let (pool, _schema) = neha_space::postgres::test_pool(&url).await.unwrap();
+    let (pool, _schema) = crate::postgres::test_pool_shared_host(&url).await.unwrap();
     let control = neha_space::postgres::control_pool_from(&pool)
         .await
         .unwrap();
@@ -1208,7 +1269,7 @@ async fn drain_and_passivation_release_the_lease_and_remove_the_runtime() {
         },
         store,
     );
-    let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
+    let (pool, _schema) = crate::postgres::test_pool_shared_host(&url).await.unwrap();
     for passivate in [false, true] {
         let space = Id::new();
         let control = neha_space::postgres::control_pool_from(&pool)
@@ -1278,7 +1339,7 @@ async fn fencing_clears_an_in_flight_opening_without_waiting_for_it() {
         },
         store,
     );
-    let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
+    let (pool, _schema) = crate::postgres::test_pool_shared_host(&url).await.unwrap();
     let control = neha_space::postgres::control_pool_from(&pool)
         .await
         .unwrap();
@@ -1373,7 +1434,7 @@ async fn postgres_hosting() -> Option<(tempfile::TempDir, Arc<Hosting>, Arc<sqlx
         },
         store,
     );
-    let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
+    let (pool, _schema) = crate::postgres::test_pool_shared_host(&url).await.unwrap();
     Some((directory, hosting, pool))
 }
 
@@ -1830,7 +1891,7 @@ async fn a_fenced_pod_unloads_its_space_and_rejoins_under_a_new_pod_id() {
         eprintln!("skipping PostgreSQL rejoin test: NEHA_TEST_DATABASE_URL is not set");
         return;
     };
-    let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
+    let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
     let control = neha_space::postgres::control_pool_from(&pool)
         .await
         .unwrap();
@@ -1916,6 +1977,12 @@ async fn a_fenced_pod_unloads_its_space_and_rejoins_under_a_new_pod_id() {
         token_after > token_before,
         "reopening advances the fencing token: {token_after} vs {token_before}"
     );
+    drop(reopened);
+    drop(hosting);
+    drop(node);
+    neha_space::postgres::drop_test_schema(&url, &schema)
+        .await
+        .unwrap();
 }
 
 #[cfg(all(feature = "postgres", feature = "test-support"))]
@@ -1927,7 +1994,7 @@ async fn a_slow_open_from_a_fenced_identity_is_never_published_after_rejoin() {
         );
         return;
     };
-    let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
+    let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
     let control = neha_space::postgres::control_pool_from(&pool)
         .await
         .unwrap();
@@ -1984,6 +2051,11 @@ async fn a_slow_open_from_a_fenced_identity_is_never_published_after_rejoin() {
     );
     assert!(hosting.spaces.lock().await.is_empty());
     assert!(hosting.opening.lock().await.is_empty());
+    drop(hosting);
+    drop(node);
+    neha_space::postgres::drop_test_schema(&url, &schema)
+        .await
+        .unwrap();
 }
 
 #[cfg(feature = "test-support")]
@@ -2100,7 +2172,7 @@ async fn a_fenced_unload_budget_starts_before_waiting_for_the_spaces_lock() {
         eprintln!("skipping PostgreSQL lock-budget test: NEHA_TEST_DATABASE_URL is not set");
         return;
     };
-    let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
+    let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
     let node = neha_space::postgres::cluster::ClusterNode::start(
         neha_space::postgres::heartbeat_pool_from(&pool)
             .await
@@ -2138,6 +2210,11 @@ async fn a_fenced_unload_budget_starts_before_waiting_for_the_spaces_lock() {
     );
     assert!(hosting.is_internally_fatal());
     drop(guard);
+    drop(hosting);
+    drop(node);
+    neha_space::postgres::drop_test_schema(&url, &schema)
+        .await
+        .unwrap();
 }
 
 #[cfg(all(feature = "postgres", feature = "test-support"))]
@@ -2225,4 +2302,8 @@ async fn a_rejoin_that_races_shutdown_is_not_published() {
     );
     admin.close().await;
     observer.close().await;
+    pool.close().await;
+    neha_space::postgres::drop_test_schema(&url, &schema)
+        .await
+        .unwrap();
 }

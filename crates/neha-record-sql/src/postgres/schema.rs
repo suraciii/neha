@@ -942,10 +942,18 @@ pub async fn ensure_v40_schema(connection: &mut PgConnection) -> Result<(), Sche
         "cost_micro_usd",
     ] {
         let data_type: Option<String> = sqlx::query_scalar(
-            "SELECT data_type FROM information_schema.columns \
-             WHERE table_schema = current_schema() \
-               AND table_name = 'compute_usage_records' \
-               AND column_name = $1",
+            "SELECT pg_catalog.format_type(a.atttypid, a.atttypmod) \
+             FROM pg_catalog.pg_attribute a \
+             JOIN pg_catalog.pg_class c ON c.oid = a.attrelid \
+             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+             WHERE n.nspname = current_schema() \
+               AND c.relname = 'compute_usage_records' \
+               AND c.relkind IN ('r', 'p', 'v', 'f') \
+               AND a.attname = $1 \
+               AND a.attnum > 0 \
+               AND NOT a.attisdropped \
+               AND (pg_catalog.pg_has_role(c.relowner, 'USAGE') \
+                    OR pg_catalog.has_column_privilege(c.oid, a.attnum, 'SELECT, INSERT, UPDATE, REFERENCES'))",
         )
         .bind(column)
         .fetch_optional(&mut *connection)
@@ -1775,13 +1783,22 @@ pub async fn v45_tables_present(connection: &mut PgConnection) -> Result<bool, S
 pub async fn v46_schema_present(connection: &mut PgConnection) -> Result<bool, SchemaError> {
     let column: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 \
-                       FROM information_schema.columns \
-                       WHERE table_schema = current_schema() \
-                         AND table_name = 'cluster_nodes' \
-                         AND column_name = 'compute_pool' \
-                         AND data_type = 'text' \
-                         AND is_nullable = 'NO' \
-                         AND column_default = '''default''::text')",
+                       FROM pg_catalog.pg_attribute a \
+                       JOIN pg_catalog.pg_class c ON c.oid = a.attrelid \
+                       JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+                       JOIN pg_catalog.pg_attrdef d \
+                         ON d.adrelid = a.attrelid AND d.adnum = a.attnum \
+                       WHERE n.nspname = current_schema() \
+                         AND c.relname = 'cluster_nodes' \
+                         AND c.relkind IN ('r', 'p', 'v', 'f') \
+                         AND a.attname = 'compute_pool' \
+                         AND a.attnum > 0 \
+                         AND NOT a.attisdropped \
+                         AND pg_catalog.format_type(a.atttypid, a.atttypmod) = 'text' \
+                         AND a.attnotnull \
+                         AND pg_catalog.pg_get_expr(d.adbin, d.adrelid) = '''default''::text' \
+                         AND (pg_catalog.pg_has_role(c.relowner, 'USAGE') \
+                              OR pg_catalog.has_column_privilege(c.oid, a.attnum, 'SELECT, INSERT, UPDATE, REFERENCES')))",
     )
     .fetch_one(&mut *connection)
     .await
@@ -2713,6 +2730,9 @@ mod tests {
         assert!(predicate.contains("ACTIVE_RUN_ID IS NULL"), "{definition}");
         drop(connection);
         pool.close().await;
+        crate::postgres::drop_test_schema(&url, &schema)
+            .await
+            .unwrap();
     }
 
     #[tokio::test]
@@ -2742,6 +2762,9 @@ mod tests {
             error.to_string().contains("migrate-schema --expand"),
             "{error}"
         );
+        crate::postgres::drop_test_schema(&url, &schema)
+            .await
+            .unwrap();
     }
 
     #[tokio::test]
@@ -2839,6 +2862,9 @@ mod tests {
         assert!(super::v46_schema_present(&mut connection).await.unwrap());
         drop(connection);
         crate::postgres::verify_schema_versions(&runtime)
+            .await
+            .unwrap();
+        crate::postgres::drop_test_schema(&url, &schema)
             .await
             .unwrap();
     }
@@ -2985,6 +3011,9 @@ mod tests {
                 .unwrap();
             assert!(present, "expand did not create {table}");
         }
+        crate::postgres::drop_test_schema(&url, &schema)
+            .await
+            .unwrap();
     }
     #[tokio::test]
     async fn postgres_ensure_adds_expanded_run_columns_idempotently() {
@@ -3097,6 +3126,9 @@ mod tests {
         transaction.commit().await.unwrap();
         drop(connection);
         pool.close().await;
+        crate::postgres::drop_test_schema(&url, &schema)
+            .await
+            .unwrap();
     }
 
     #[tokio::test]
@@ -3188,6 +3220,9 @@ mod tests {
             "an existing baseline keeps its physical version"
         );
         pool.close().await;
+        crate::postgres::drop_test_schema(&url, &schema)
+            .await
+            .unwrap();
     }
 
     #[tokio::test]
@@ -3286,6 +3321,9 @@ mod tests {
         transaction.commit().await.unwrap();
         drop(connection);
         pool.close().await;
+        crate::postgres::drop_test_schema(&url, &schema)
+            .await
+            .unwrap();
     }
 
     #[tokio::test]
@@ -3395,6 +3433,9 @@ mod tests {
                 .unwrap();
         assert!(present);
         pool.close().await;
+        crate::postgres::drop_test_schema(&url, &schema)
+            .await
+            .unwrap();
     }
 
     #[tokio::test]
@@ -3740,5 +3781,8 @@ mod tests {
         .await
         .unwrap();
         cleanup.close().await.unwrap();
+        crate::postgres::drop_test_schema(&url, &fresh_schema)
+            .await
+            .unwrap();
     }
 }

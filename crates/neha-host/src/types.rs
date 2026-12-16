@@ -630,6 +630,10 @@ pub enum HostingError {
     /// The captured Owner no longer owns the Space.
     #[error("the Space Owner moved")]
     OwnerMoved,
+    /// The Gateway refused a wake with a deterministic error that retrying the
+    /// same provision cannot change.
+    #[error("{0}")]
+    WakeRejected(String),
     /// A channel request reached the Owner but its commit outcome is unknown.
     #[error("the channel delivery outcome is unknown")]
     ChannelUnknown,

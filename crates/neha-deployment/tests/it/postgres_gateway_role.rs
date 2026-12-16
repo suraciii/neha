@@ -2,6 +2,7 @@
 
 use neha::id::Id;
 use neha_deployment::test_support::postgres as pg_test;
+use neha_space::postgres::drop_test_schema;
 use sqlx::Connection as _;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 
@@ -138,5 +139,9 @@ async fn the_gateway_role_reads_every_lease_but_cannot_read_space_events() {
             .expect("internal control must still find the Space");
         assert!(!placement.active);
     }
-    drop(pool);
+    drop(directory);
+    gateway.close().await;
+    admin.close().await;
+    pool.close().await;
+    drop_test_schema(&url, &schema).await.unwrap();
 }

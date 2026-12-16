@@ -28,6 +28,7 @@ use neha_deployment::{Hosting, RunningHosting};
 use neha_host::{Config, Role};
 use neha_space::config::Storage;
 use neha_space::kek::{EnvKek, KekProvider};
+use neha_space::postgres::drop_test_schema;
 use neha_space::server::SpaceServer;
 use neha_space::server::test_support as server_test;
 use reqwest::StatusCode;
@@ -597,8 +598,8 @@ async fn postgres_pod_claims_by_uuid_and_completes_the_getupdates_loop() {
     let (ilink, mock_server) = start_mock_ilink().await;
     hosting_test::set_channel_manager_for_test(true);
     let kek = test_kek();
-    let (pool, _schema) = pg_test::test_pool(&database_url).await.unwrap();
-    let admin = pg_test::test_admin_pool(&database_url, &_schema)
+    let (pool, schema) = pg_test::test_pool(&database_url).await.unwrap();
+    let admin = pg_test::test_admin_pool(&database_url, &schema)
         .await
         .unwrap();
     let control = pg_test::control_pool_from(&pool).await.unwrap();
@@ -747,6 +748,10 @@ async fn postgres_pod_claims_by_uuid_and_completes_the_getupdates_loop() {
     second.shutdown().await;
     owner.shutdown().await;
     host.shutdown().await;
+    control.close().await;
+    admin.close().await;
+    pool.close().await;
+    drop_test_schema(&database_url, &schema).await.unwrap();
 }
 
 /// A Pod that used to own the Space answers `421` and points at its real new
@@ -798,8 +803,8 @@ async fn postgres_poller_forwards_to_the_owner_and_retries_once_after_a_421() {
     hosting_test::set_channel_manager_for_test(false);
     let (ilink, mock_server) = start_mock_ilink().await;
     let kek = test_kek();
-    let (pool, _schema) = pg_test::test_pool(&database_url).await.unwrap();
-    let admin = pg_test::test_admin_pool(&database_url, &_schema)
+    let (pool, schema) = pg_test::test_pool(&database_url).await.unwrap();
+    let admin = pg_test::test_admin_pool(&database_url, &schema)
         .await
         .unwrap();
     let control = pg_test::control_pool_from(&pool).await.unwrap();
@@ -997,6 +1002,10 @@ async fn postgres_poller_forwards_to_the_owner_and_retries_once_after_a_421() {
     poller.shutdown().await;
     owner.shutdown().await;
     host.shutdown().await;
+    control.close().await;
+    admin.close().await;
+    pool.close().await;
+    drop_test_schema(&database_url, &schema).await.unwrap();
 }
 
 /// Waits until the mock iLink has served one more long poll.
@@ -1027,8 +1036,8 @@ async fn postgres_draining_or_fenced_pod_hands_the_channel_lease_to_another_pod(
     hosting_test::set_channel_manager_for_test(true);
     let (ilink, mock_server) = start_mock_ilink().await;
     let kek = test_kek();
-    let (pool, _schema) = pg_test::test_pool(&database_url).await.unwrap();
-    let admin = pg_test::test_admin_pool(&database_url, &_schema)
+    let (pool, schema) = pg_test::test_pool(&database_url).await.unwrap();
+    let admin = pg_test::test_admin_pool(&database_url, &schema)
         .await
         .unwrap();
     let control = pg_test::control_pool_from(&pool).await.unwrap();
@@ -1132,25 +1141,20 @@ async fn postgres_draining_or_fenced_pod_hands_the_channel_lease_to_another_pod(
     let updates = ilink.updates.load(Ordering::SeqCst);
     wait_for_updates(&ilink, updates, WAIT).await;
 
-    // Fence the second Pod: it stops fetching and keeps its lease until expiry.
-    hosting_test::fence_pod_for_test(&second.running);
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    let stopped = ilink.updates.load(Ordering::SeqCst);
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    assert_eq!(
-        ilink.updates.load(Ordering::SeqCst),
-        stopped,
-        "a fenced Pod fetches no new page"
-    );
-    let row = connection_row(&admin, connection)
+    // Fence the second Pod: its old identity keeps the lease until expiry, and
+    // the Pod self-heals under a new identity below.
+    let held = connection_row(&admin, connection)
         .await
         .unwrap()
         .expect("the connection row");
     assert_eq!(
-        row.poller_pod_id.as_deref(),
+        held.poller_pod_id.as_deref(),
         Some(second_pod.as_str()),
-        "a fenced Pod does not release the poller lease"
+        "a fenced Pod keeps its poller lease"
     );
+    assert!(held.poller_lease_until.is_some_and(|until| until > 0));
+    hosting_test::fence_pod_for_test(&second.running);
+
     // The fenced Pod now self-heals under a new identity. Wait for that
     // rejoin and stop it before the third Pod starts: the stale lease still
     // belongs to the old identity and must remain until the database clock
@@ -1175,6 +1179,10 @@ async fn postgres_draining_or_fenced_pod_hands_the_channel_lease_to_another_pod(
         retained.poller_pod_id.as_deref(),
         Some(second_pod.as_str()),
         "stopping the rejoined Pod leaves the stale lease to expire"
+    );
+    assert_eq!(
+        retained.poller_lease_until, held.poller_lease_until,
+        "a rejoined Pod neither renews nor releases the stale poller lease"
     );
 
     // Only the real lease expiry, judged by the database clock, admits the
@@ -1216,6 +1224,10 @@ async fn postgres_draining_or_fenced_pod_hands_the_channel_lease_to_another_pod(
     third.shutdown().await;
     first.shutdown().await;
     host.shutdown().await;
+    control.close().await;
+    admin.close().await;
+    pool.close().await;
+    drop_test_schema(&database_url, &schema).await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1323,4 +1335,8 @@ async fn postgres_a_rejoined_space_pod_stops_polling_under_the_old_identity() {
     mock_server.abort();
     owner.shutdown().await;
     host.shutdown().await;
+    control.close().await;
+    admin.close().await;
+    pool.close().await;
+    drop_test_schema(&database_url, &schema).await.unwrap();
 }

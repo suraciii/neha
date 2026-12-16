@@ -115,6 +115,7 @@ fn single_origin_config(root_upstream: SocketAddr) -> neha_gateway::Config {
         websocket_idle_timeout: Duration::from_secs(300),
         unknown_rate_limit: 2,
         unknown_rate_window: Duration::from_secs(10),
+        cold_wake_timeout: Duration::from_secs(2),
     }
 }
 
@@ -2184,6 +2185,7 @@ async fn a_stalled_root_upstream_times_out_with_504() {
         websocket_idle_timeout: Duration::from_secs(300),
         unknown_rate_limit: 2,
         unknown_rate_window: Duration::from_secs(10),
+        cold_wake_timeout: Duration::from_secs(2),
     };
     let gw_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let gateway = neha_gateway::serve_with_directory(config, gw_listener, directory)
@@ -2761,6 +2763,7 @@ async fn a_failed_directory_refresh_is_shared_by_concurrent_421s() {
         websocket_idle_timeout: Duration::from_secs(300),
         unknown_rate_limit: 2,
         unknown_rate_window: Duration::from_secs(10),
+        cold_wake_timeout: Duration::from_secs(2),
     };
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let gateway = neha_gateway::serve_with_directory(config, listener, directory.clone())
@@ -3060,6 +3063,7 @@ async fn root_retry_fails_over_upstreams_and_recovers_from_idle_keepalive_close(
         websocket_idle_timeout: Duration::from_secs(300),
         unknown_rate_limit: 2,
         unknown_rate_window: Duration::from_secs(10),
+        cold_wake_timeout: Duration::from_secs(2),
     };
     let gw_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let failover_gw = neha_gateway::serve_with_directory(config, gw_listener, directory)
@@ -3120,6 +3124,7 @@ async fn root_retry_fails_over_upstreams_and_recovers_from_idle_keepalive_close(
         websocket_idle_timeout: Duration::from_secs(300),
         unknown_rate_limit: 2,
         unknown_rate_window: Duration::from_secs(10),
+        cold_wake_timeout: Duration::from_secs(2),
     };
     let gw_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let keepalive_gw = neha_gateway::serve_with_directory(config, gw_listener, directory)
@@ -3198,6 +3203,7 @@ async fn cold_wake_on_single_replica_replacement_reaches_new_pod() {
         websocket_idle_timeout: Duration::from_secs(300),
         unknown_rate_limit: 2,
         unknown_rate_window: Duration::from_secs(10),
+        cold_wake_timeout: Duration::from_secs(2),
     };
     let gw_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let gateway = neha_gateway::serve_with_directory(config, gw_listener, directory)
@@ -3261,6 +3267,7 @@ async fn root_delete_does_not_retry_after_connection_closed_before_response() {
         websocket_idle_timeout: Duration::from_secs(300),
         unknown_rate_limit: 2,
         unknown_rate_window: Duration::from_secs(10),
+        cold_wake_timeout: Duration::from_secs(2),
     };
     let gw_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let gateway = neha_gateway::serve_with_directory(config, gw_listener, directory)

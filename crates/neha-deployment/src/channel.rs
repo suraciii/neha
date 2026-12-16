@@ -2221,7 +2221,7 @@ mod tests {
             );
             return;
         };
-        let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
         let old = neha_space::postgres::cluster::ClusterNode::start(
             neha_space::postgres::heartbeat_pool_from(&pool)
                 .await
@@ -2293,5 +2293,12 @@ mod tests {
             super::poll_allowed(&spec).await,
             "the newly published identity may poll"
         );
+        drop(hosting);
+        drop(next);
+        drop(old);
+        pool.close().await;
+        neha_space::postgres::drop_test_schema(&url, &schema)
+            .await
+            .unwrap();
     }
 }

@@ -2117,6 +2117,7 @@ if (!app.requestSingleInstanceLock()) {
     void prefetchPairings(ctx.binaryPath(), ctx.computerConfigFile()).catch(() => {});
     ctx.desktopUpdater = updater.createDesktopUpdater({
       app,
+      electron: require("electron"),
       userDataDir: ctx.userDataDir,
       spaceHome: ctx.spaceHome,
       quiesce: ctx.quiesce,

@@ -16,6 +16,7 @@ use neha_deployment::test_support::postgres as pg_test;
 use neha_deployment::{Hosting, RunningHosting};
 use neha_host::{Config, Role};
 use neha_space::config::{S3Storage, Storage};
+use neha_space::postgres::drop_test_schema;
 use neha_space::server::test_support as server_test;
 use reqwest::Client;
 use serde_json::json;
@@ -183,7 +184,7 @@ async fn hosting_keeps_a_live_draining_owner_and_takes_over_an_expired_one() {
             .fetch_one(&admin)
             .await
             .unwrap();
-    server_test::simulate_crash_for_test(&first_server);
+    server_test::simulate_crash_for_test(&first_server).await;
     sqlx::query(
         "UPDATE cluster_nodes SET last_heartbeat = now() - interval '16 seconds' \
          WHERE pod_id = $1",
@@ -224,7 +225,7 @@ async fn hosting_keeps_a_live_draining_owner_and_takes_over_an_expired_one() {
             .unwrap();
     assert_ne!(second_owner, first_owner);
 
-    server_test::simulate_crash_for_test(&second_server);
+    server_test::simulate_crash_for_test(&second_server).await;
     sqlx::query(
         "UPDATE cluster_nodes SET draining = true \
          WHERE pod_id = $1",
@@ -270,6 +271,7 @@ async fn hosting_keeps_a_live_draining_owner_and_takes_over_an_expired_one() {
     s3_task.abort();
     admin.close().await;
     pool.close().await;
+    drop_test_schema(&database_url, &schema).await.unwrap();
 }
 
 /// Runs an S3-backed test in a child process so the AWS credential variables
@@ -477,6 +479,7 @@ async fn a_fenced_space_pod_rejoins_under_a_new_pod_id_and_reopens_its_space() {
     s3_task.abort();
     admin.close().await;
     pool.close().await;
+    drop_test_schema(&database_url, &schema).await.unwrap();
 }
 
 #[derive(Clone, Default)]

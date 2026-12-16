@@ -11,7 +11,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use neha::id::Id;
 use neha_space::config::{AuthConfig, ExternalProvider, ExternalProviderKind};
-use rsa::pkcs1::EncodeRsaPrivateKey as _;
+use rsa::pkcs1::DecodeRsaPrivateKey as _;
 use rsa::traits::PublicKeyParts as _;
 use serde::Deserialize;
 use tokio::net::TcpListener;
@@ -686,12 +686,12 @@ fn test_key() -> &'static TestKey {
     static KEY: OnceLock<TestKey> = OnceLock::new();
 
     KEY.get_or_init(|| {
-        let private = rsa::PrivateKey::new(&mut rand::rng(), 2048).expect("a test RSA key");
-        let der = private.to_pkcs1_der().expect("a PKCS#1 key");
+        let der = neha_host::test_keys::RSA_2048_PKCS1_DER;
+        let private = rsa::PrivateKey::from_pkcs1_der(der).expect("a test RSA key");
 
         TestKey {
             kid: "rsa-1",
-            der: der.as_bytes().to_vec(),
+            der: der.to_vec(),
             jwk: json!({
                 "kty": "RSA",
                 "use": "sig",

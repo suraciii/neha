@@ -3323,9 +3323,11 @@ impl RecordBackend for PostgresStore {
     }
 
     #[cfg(feature = "test-support")]
-    fn simulate_crash_for_test(&self) {
-        self.lease.suppress_drop_release_for_test();
-        self.lease.node().stop_heartbeat_for_test();
+    fn simulate_crash_for_test(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            self.lease.suppress_drop_release_for_test();
+            self.lease.node().stop_heartbeat_for_test().await;
+        })
     }
 }
 
@@ -3676,7 +3678,7 @@ mod tests {
     use crate::postgres::lease::{
         expire_lease_for_test, fencing_token_for_test, stop_heartbeat_for_test,
     };
-    use crate::postgres::{test_admin_pool, test_pool, test_pool_shared_space};
+    use crate::postgres::{drop_test_schema, test_admin_pool, test_pool, test_pool_shared_space};
 
     async fn open_record(pool: PgPool, space: Id) -> Arc<PostgresStore> {
         Arc::new(PostgresStore::open(pool, space).await.unwrap())
@@ -4201,6 +4203,7 @@ mod tests {
         }
         admin.close().await;
         pool.close().await;
+        drop_test_schema(&url, &schema).await.unwrap();
     }
 
     fn spawn_append(
@@ -4719,7 +4722,7 @@ mod tests {
 
         // Expire the first owner so a second owner takes over with a newer
         // fencing token and writes its own future wakeup.
-        stop_heartbeat_for_test(&first.lease);
+        stop_heartbeat_for_test(&first.lease).await;
         expire_lease_for_test(&pool, space).await.unwrap();
         let second = PostgresStore::open((*pool).clone(), space).await.unwrap();
         let new_owner_due = Timestamp::from_microseconds(1_900_000_000_000_000).unwrap();
@@ -4778,7 +4781,7 @@ mod tests {
             Err(SqlError::AlreadyOwned)
         ));
 
-        stop_heartbeat_for_test(&store.lease);
+        stop_heartbeat_for_test(&store.lease).await;
         expire_lease_for_test(&pool, space).await.unwrap();
         purge(&pool, space).await.unwrap();
     }
@@ -4931,6 +4934,8 @@ mod tests {
             assert!(!can, "{role} must not execute the event-delete guard");
         }
         admin.close().await;
+        pool.close().await;
+        drop_test_schema(&url, &schema).await.unwrap();
     }
 
     #[tokio::test]
@@ -4979,6 +4984,9 @@ mod tests {
         crate::postgres::verify_schema_versions(&pool)
             .await
             .unwrap();
+        admin.close().await;
+        pool.close().await;
+        drop_test_schema(&url, &schema).await.unwrap();
     }
 
     #[tokio::test]
@@ -5052,7 +5060,7 @@ mod tests {
             Err(SqlError::AlreadyOwned)
         ));
 
-        stop_heartbeat_for_test(&first.lease);
+        stop_heartbeat_for_test(&first.lease).await;
         expire_lease_for_test(&pool, space).await.unwrap();
         let second = PostgresStore::open((*pool).clone(), space).await.unwrap();
         let after = fencing_token_for_test(&pool, space).await.unwrap();
@@ -5661,7 +5669,7 @@ mod tests {
             return;
         };
         // This case mutates `neha_schema`, so it needs a schema of its own.
-        let (pool, _schema) = test_pool(&url).await.unwrap();
+        let (pool, schema) = test_pool(&url).await.unwrap();
         let space = Id::new();
         // This build writes schema 46, but archive persistence is gated on the
         // fixed schema 45 baseline: a reader below 45 cannot preserve an
@@ -5735,6 +5743,9 @@ mod tests {
             .unwrap();
         assert!(record.workspace_archives_ready().await.unwrap());
         record.close().await.unwrap();
+        drop(record);
+        pool.close().await;
+        drop_test_schema(&url, &schema).await.unwrap();
     }
 
     #[tokio::test]
@@ -6591,7 +6602,7 @@ mod tests {
         // This case mutates `neha_schema`, so it needs a schema of its own:
         // the shared Space schema documents that its schema-global rows are
         // read-only for the tests that share it.
-        let (pool, _schema) = test_pool(&url).await.unwrap();
+        let (pool, schema) = test_pool(&url).await.unwrap();
         let space = Id::new();
         let store = PostgresStore::open((*pool).clone(), space).await.unwrap();
         let set_minimum_reader = |pool: &PgPool, minimum: i64| {
@@ -6620,6 +6631,9 @@ mod tests {
         set_minimum_reader(&pool, BACKGROUND_PROCESSES_SCHEMA_VERSION - 1).await;
         assert!(store.background_processes_ready().await.unwrap());
         store.close().await.unwrap();
+        drop(store);
+        pool.close().await;
+        drop_test_schema(&url, &schema).await.unwrap();
     }
 
     async fn insert_push_bot_row(
@@ -6871,7 +6885,7 @@ mod runtime_read_tests {
 
     use super::read_projection_snapshot;
     use crate::db::ScopedPgTx;
-    use crate::postgres::{test_pool, test_pool_shared_space};
+    use crate::postgres::{drop_test_schema, test_pool, test_pool_shared_space};
     use crate::store::read::{
         DeliveryContextQuery, LaneRunQuery, PendingDeliveryQuery, QueuePlaceQuery, ReadRequest,
     };
@@ -7248,9 +7262,10 @@ mod runtime_read_tests {
         let Some(url) = crate::postgres::test_database_url() else {
             return;
         };
-        // An isolated schema keeps the planner's index choice independent of
-        // rows other tests inserted into the shared schema.
-        let (pool, _schema) = test_pool(&url).await.unwrap();
+        // An isolated schema keeps the planner's index choice deterministic:
+        // on the shared schema, rows from other tests and autovacuum stats
+        // make `proj_message_cursors_chat_seq` cheaper than the thread index.
+        let (pool, schema) = test_pool(&url).await.unwrap();
         let (space, other_space) = (Id::new(), Id::new());
         let (chat, bot, acting, thread, other_thread) =
             (Id::new(), Id::new(), Id::new(), Id::new(), Id::new());
@@ -7641,6 +7656,7 @@ mod runtime_read_tests {
         tx.rollback().await.unwrap();
 
         pool.close().await;
+        drop_test_schema(&url, &schema).await.unwrap();
     }
 
     #[tokio::test]

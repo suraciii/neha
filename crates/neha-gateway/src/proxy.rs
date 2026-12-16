@@ -2424,7 +2424,7 @@ impl State {
             pool_forwarded: false,
         };
         let response = tokio::time::timeout(
-            Duration::from_secs(2),
+            self.config.cold_wake_timeout,
             self.send(head, Body::empty(), Upstream::http(addr), peer, None),
         )
         .await;
@@ -4100,6 +4100,7 @@ mod tests {
             secret: b"test-secret".to_vec(),
             trusted_proxies: Vec::new(),
             connect_timeout: Duration::from_millis(750),
+            cold_wake_timeout: Duration::from_secs(2),
             response_header_timeout: Duration::from_secs(30),
             refresh_interval: Duration::from_secs(1),
             websocket_idle_timeout: Duration::from_secs(300),

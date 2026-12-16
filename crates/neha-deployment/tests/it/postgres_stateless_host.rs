@@ -19,6 +19,7 @@ use neha_deployment::test_support::postgres as pg_test;
 use neha_deployment::{Hosting, RunningHosting};
 use neha_host::{Config, Mailer, Role};
 use neha_space::config::Storage;
+use neha_space::postgres::drop_test_schema;
 use neha_space::server::test_support as server_test;
 use neha_supervisor_client::WorkerConfig;
 use reqwest::StatusCode as HttpStatus;
@@ -604,7 +605,7 @@ async fn two_hosting_replicas_share_auth_and_cross_pod_control_child() {
         eprintln!("skipping PostgreSQL stateless Host test: NEHA_TEST_DATABASE_URL is not set");
         return;
     };
-    let (pool, _schema) = pg_test::test_pool(&database_url).await.unwrap();
+    let (pool, schema) = pg_test::test_pool(&database_url).await.unwrap();
     let control = pg_test::control_pool_from(&pool).await.unwrap();
     let mail = MailServer::start().await;
     let supervisor = Supervisor::start().await;
@@ -1026,6 +1027,8 @@ async fn two_hosting_replicas_share_auth_and_cross_pod_control_child() {
 
     first.running.shutdown().await;
     second.running.shutdown().await;
+    pool.close().await;
+    drop_test_schema(&database_url, &schema).await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1042,7 +1045,7 @@ async fn cluster_single_origin_bootstraps_the_default_and_authenticates_owner_co
     }
     let _metrics_token = RestoreMetricsToken;
     neha_space::metrics::set_token_for_test(Some("cluster-single-metrics-token"));
-    let (pool, _schema) = pg_test::test_pool(&database_url).await.unwrap();
+    let (pool, schema) = pg_test::test_pool(&database_url).await.unwrap();
     let control = pg_test::control_pool_from(&pool).await.unwrap();
 
     for origin in [
@@ -1466,6 +1469,9 @@ async fn cluster_single_origin_bootstraps_the_default_and_authenticates_owner_co
     other_owner.running.shutdown().await;
     owner.running.shutdown().await;
     host.running.shutdown().await;
+    control.close().await;
+    pool.close().await;
+    drop_test_schema(&database_url, &schema).await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1473,7 +1479,7 @@ async fn cluster_cold_invitation_entry_retries_with_the_requested_space_name() {
     let Some(database_url) = neha_space::test_support::postgres::test_database_url() else {
         return;
     };
-    let (pool, _schema) = pg_test::test_pool(&database_url).await.unwrap();
+    let (pool, schema) = pg_test::test_pool(&database_url).await.unwrap();
     let control = pg_test::control_pool_from(&pool).await.unwrap();
     let host = Node::start_single(
         tempfile::tempdir().unwrap(),
@@ -1509,6 +1515,7 @@ async fn cluster_cold_invitation_entry_retries_with_the_requested_space_name() {
             secret: SECRET.as_bytes().to_vec(),
             trusted_proxies: vec!["127.0.0.1/32".parse().unwrap()],
             connect_timeout: Duration::from_millis(750),
+            cold_wake_timeout: Duration::from_secs(2),
             response_header_timeout: Duration::from_secs(30),
             refresh_interval: Duration::from_secs(1),
             websocket_idle_timeout: Duration::from_secs(300),
@@ -1615,6 +1622,8 @@ async fn cluster_cold_invitation_entry_retries_with_the_requested_space_name() {
     gateway.shutdown().await;
     owner.running.shutdown().await;
     host.running.shutdown().await;
+    pool.close().await;
+    drop_test_schema(&database_url, &schema).await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1622,7 +1631,7 @@ async fn cluster_cold_invitation_entry_waits_out_a_slow_owner_open() {
     let Some(database_url) = neha_space::test_support::postgres::test_database_url() else {
         return;
     };
-    let (pool, _schema) = pg_test::test_pool(&database_url).await.unwrap();
+    let (pool, schema) = pg_test::test_pool(&database_url).await.unwrap();
     let control = pg_test::control_pool_from(&pool).await.unwrap();
     let host = Node::start_single(
         tempfile::tempdir().unwrap(),
@@ -1669,9 +1678,9 @@ async fn cluster_cold_invitation_entry_waits_out_a_slow_owner_open() {
         .expect("the invitation");
     let invitation_token = token(invitation["url"].as_str().unwrap());
 
-    // Hold the Owner Pod's first runtime open until after the Gateway's wake
-    // timeout, so the invitation entry must retry the idempotent provision
-    // instead of surfacing a transient pending state.
+    // Hold the Owner Pod's first runtime open until after the Gateway's
+    // injected 50 ms wake timeout, so the invitation entry must retry the
+    // idempotent provision instead of surfacing a transient pending state.
     let (open_reached, open_release) =
         neha_deployment::test_support::hosting::pause_open_for_test(space_id);
     let owner = Node::start_single(
@@ -1719,6 +1728,7 @@ async fn cluster_cold_invitation_entry_waits_out_a_slow_owner_open() {
             secret: SECRET.as_bytes().to_vec(),
             trusted_proxies: vec!["127.0.0.1/32".parse().unwrap()],
             connect_timeout: Duration::from_millis(750),
+            cold_wake_timeout: Duration::from_millis(50),
             response_header_timeout: Duration::from_secs(30),
             refresh_interval: Duration::from_secs(1),
             websocket_idle_timeout: Duration::from_secs(300),
@@ -1758,7 +1768,10 @@ async fn cluster_cold_invitation_entry_waits_out_a_slow_owner_open() {
     tokio::time::timeout(Duration::from_secs(60), open_reached.notified())
         .await
         .expect("the Owner Pod starts the paused open");
-    tokio::time::sleep(Duration::from_millis(2_500)).await;
+    // Longer than the Gateway's 50 ms cold-wake timeout: the first wake has
+    // failed while the Owner is still opening, and the Host retry budget
+    // (5 s injected) still has room to observe the finished open below.
+    tokio::time::sleep(Duration::from_millis(100)).await;
     open_release.notify_one();
     let registered = registered.await.unwrap();
     if registered.status() != HttpStatus::OK {
@@ -1783,6 +1796,8 @@ async fn cluster_cold_invitation_entry_waits_out_a_slow_owner_open() {
     gateway.shutdown().await;
     owner.running.shutdown().await;
     host.running.shutdown().await;
+    pool.close().await;
+    drop_test_schema(&database_url, &schema).await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1829,6 +1844,7 @@ async fn cluster_member_provision_pending_survives_a_lease_release_race() {
             secret: SECRET.as_bytes().to_vec(),
             trusted_proxies: vec!["127.0.0.1/32".parse().unwrap()],
             connect_timeout: Duration::from_millis(750),
+            cold_wake_timeout: Duration::from_millis(250),
             response_header_timeout: Duration::from_secs(30),
             refresh_interval: Duration::from_secs(1),
             websocket_idle_timeout: Duration::from_secs(300),
@@ -1958,7 +1974,7 @@ async fn cluster_member_provision_pending_survives_a_lease_release_race() {
     // `member_provision_pending` response. Retry the consumed invitation as the
     // same Account until the Space serves provisioning again, bound by a
     // deadline so a real regression still fails the test.
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
     let retried = loop {
         // The deadline bounds the whole attempt: a response whose status
         // arrives in time but whose body stalls must not outlive the retry
@@ -2015,6 +2031,9 @@ async fn cluster_member_provision_pending_survives_a_lease_release_race() {
     owner.running.shutdown().await;
     let host = Arc::try_unwrap(host).ok().unwrap();
     host.running.shutdown().await;
+    admin.close().await;
+    pool.close().await;
+    drop_test_schema(&database_url, &schema).await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2023,7 +2042,7 @@ async fn gateway_serves_real_single_origin_roles_before_and_after_setup() {
         eprintln!("skipping Gateway SingleOrigin role test: NEHA_TEST_DATABASE_URL is not set");
         return;
     };
-    let (pool, _schema) = pg_test::test_pool(&database_url).await.unwrap();
+    let (pool, schema) = pg_test::test_pool(&database_url).await.unwrap();
     let control = pg_test::control_pool_from(&pool).await.unwrap();
     let host_directory = tempfile::tempdir().unwrap();
     let host_ui = host_directory.path().join("ui");
@@ -2077,6 +2096,7 @@ async fn gateway_serves_real_single_origin_roles_before_and_after_setup() {
         secret: SECRET.as_bytes().to_vec(),
         trusted_proxies: Vec::new(),
         connect_timeout: Duration::from_millis(750),
+        cold_wake_timeout: Duration::from_secs(2),
         response_header_timeout: Duration::from_secs(30),
         refresh_interval: Duration::from_secs(1),
         websocket_idle_timeout: Duration::from_secs(300),
@@ -2203,6 +2223,8 @@ async fn gateway_serves_real_single_origin_roles_before_and_after_setup() {
     gateway.shutdown().await;
     owner.running.shutdown().await;
     host.running.shutdown().await;
+    pool.close().await;
+    drop_test_schema(&database_url, &schema).await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2213,7 +2235,7 @@ async fn split_role_space_pod_shares_direct_invitation_capability_through_postgr
         );
         return;
     };
-    let (pool, _schema) = pg_test::test_pool(&database_url).await.unwrap();
+    let (pool, schema) = pg_test::test_pool(&database_url).await.unwrap();
     let control = pg_test::control_pool_from(&pool).await.unwrap();
     let mail = MailServer::start().await;
 
@@ -2534,6 +2556,9 @@ async fn split_role_space_pod_shares_direct_invitation_capability_through_postgr
 
     space.running.shutdown().await;
     host.running.shutdown().await;
+    control.close().await;
+    pool.close().await;
+    drop_test_schema(&database_url, &schema).await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2541,7 +2566,7 @@ async fn host_and_space_roles_keep_their_request_planes() {
     let Some(database_url) = neha_space::test_support::postgres::test_database_url() else {
         return;
     };
-    let (pool, _schema) = pg_test::test_pool(&database_url).await.unwrap();
+    let (pool, schema) = pg_test::test_pool(&database_url).await.unwrap();
     let control = pg_test::control_pool_from(&pool).await.unwrap();
     let all = Node::start(
         tempfile::tempdir().unwrap(),
@@ -2652,6 +2677,8 @@ async fn host_and_space_roles_keep_their_request_planes() {
     all.running.shutdown().await;
     host.running.shutdown().await;
     space.running.shutdown().await;
+    pool.close().await;
+    drop_test_schema(&database_url, &schema).await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -3212,6 +3239,7 @@ async fn host_role_completes_lifecycle_through_space_pods_child() {
     host.running.shutdown().await;
     admin.close().await;
     pool.close().await;
+    drop_test_schema(&database_url, &schema).await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -3268,6 +3296,7 @@ async fn cluster_startup_refuses_missing_required_configuration() {
         );
     }
     pool.close().await;
+    drop_test_schema(&database_url, &schema).await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -3452,6 +3481,7 @@ async fn durable_worker_cleanup_survives_host_restart_and_expired_queue_entries(
     space.running.shutdown().await;
     admin.close().await;
     pool.close().await;
+    drop_test_schema(&database_url, &schema).await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -3641,6 +3671,7 @@ async fn timed_out_unfreeze_compensates_with_a_durable_freeze() {
     space.running.shutdown().await;
     admin.close().await;
     pool.close().await;
+    drop_test_schema(&database_url, &schema).await.unwrap();
 }
 
 #[derive(Clone, Default)]
@@ -3772,7 +3803,7 @@ async fn postgres_email_change_keeps_proofs_and_competing_owners_consistent() {
         eprintln!("skipping PostgreSQL email-change test: NEHA_TEST_DATABASE_URL is not set");
         return;
     };
-    let (pool, _schema) = pg_test::test_pool(&database_url).await.unwrap();
+    let (pool, schema) = pg_test::test_pool(&database_url).await.unwrap();
     let control = pg_test::control_pool_from(&pool).await.unwrap();
     let mail = MailServer::start().await;
     let node = Node::start(
@@ -4222,4 +4253,8 @@ async fn postgres_email_change_keeps_proofs_and_competing_owners_consistent() {
         .unwrap();
     assert_eq!(loser["email"], json!(loser_email));
     assert_eq!(loser["email_verified"], json!(true));
+    plain.running.shutdown().await;
+    node.running.shutdown().await;
+    pool.close().await;
+    drop_test_schema(&database_url, &schema).await.unwrap();
 }
