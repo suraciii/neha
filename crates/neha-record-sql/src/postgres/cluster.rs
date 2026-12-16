@@ -26,6 +26,8 @@ pub const HEARTBEAT: Duration = Duration::from_secs(3);
 pub const WATCHDOG: Duration = Duration::from_secs(8);
 /// How often the independent monotonic deadline task checks for self-fencing.
 const WATCHDOG_TICK: Duration = Duration::from_millis(250);
+/// How long one Pod renewal may wait for PostgreSQL before failing.
+const RENEW_TIMEOUT: Duration = Duration::from_secs(2);
 /// The transaction-scoped advisory lock that elects one wakeup scanner.
 pub const WAKE_SCANNER_LOCK: i32 = 734_220_004;
 
@@ -33,6 +35,7 @@ pub const WAKE_SCANNER_LOCK: i32 = 734_220_004;
 pub struct ClusterNode {
     pool: PgPool,
     pod_id: Uuid,
+    pod_addr: String,
     compute_pool: String,
     last_send: std::sync::Mutex<tokio::time::Instant>,
     last_success: std::sync::Mutex<tokio::time::Instant>,
@@ -96,7 +99,7 @@ impl ClusterNode {
                  compute_pool = excluded.compute_pool",
             )
             .bind(pod_id)
-            .bind(pod_addr)
+            .bind(&pod_addr)
             .bind(crate::schema::schema_build_label())
             .bind(&compute_pool)
             .execute(&pool)
@@ -109,13 +112,14 @@ impl ClusterNode {
                  last_heartbeat = now(), draining = false",
             )
             .bind(pod_id)
-            .bind(pod_addr)
+            .bind(&pod_addr)
             .execute(&pool)
             .await?;
         }
         let node = Arc::new(Self {
             pool,
             pod_id,
+            pod_addr,
             compute_pool,
             last_send: std::sync::Mutex::new(started_at),
             last_success: std::sync::Mutex::new(started_at),
@@ -137,20 +141,26 @@ impl ClusterNode {
     where
         F: Fn(Arc<Self>) -> BoxFuture<'static, Result<(), StoreError>> + Send + Sync + 'static,
     {
-        let heartbeat_node = Arc::clone(&node);
+        let heartbeat_node = Arc::downgrade(&node);
         let heartbeat = tokio::spawn(async move {
             let mut interval = tokio::time::interval(HEARTBEAT);
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 interval.tick().await;
-                *heartbeat_node
-                    .last_send
-                    .lock()
-                    .expect("Pod heartbeat send clock") = tokio::time::Instant::now();
-                let fenced = heartbeat_node.fenced_signal.notified();
+                let Some(node) = heartbeat_node.upgrade() else {
+                    break;
+                };
+                if node.is_fenced() {
+                    break;
+                }
+                *node.last_send.lock().expect("Pod heartbeat send clock") =
+                    tokio::time::Instant::now();
+                let fenced = node.fenced_signal.notified();
                 tokio::pin!(fenced);
                 tokio::select! {
-                    result = renewal(heartbeat_node.clone()) => {
+                    biased;
+                    _ = fenced => break,
+                    result = renewal(Arc::clone(&node)) => {
                         if let Err(error) = result {
                             neha_telemetry::metrics::install().cluster_heartbeat_failed();
                             tracing::warn!(
@@ -161,20 +171,22 @@ impl ClusterNode {
                             );
                         }
                     }
-                    _ = fenced => break,
                 }
-                if heartbeat_node.is_fenced() {
+                if node.is_fenced() {
                     break;
                 }
             }
         });
         *node.heartbeat.lock().expect("Pod heartbeat task") = Some(heartbeat);
-        let watchdog_node = Arc::clone(&node);
+        let watchdog_node = Arc::downgrade(&node);
         let watchdog = tokio::spawn(async move {
             let mut interval = tokio::time::interval(WATCHDOG_TICK);
             loop {
                 interval.tick().await;
-                if watchdog_node.check_watchdog() {
+                let Some(node) = watchdog_node.upgrade() else {
+                    break;
+                };
+                if node.check_watchdog() {
                     break;
                 }
             }
@@ -189,21 +201,39 @@ impl ClusterNode {
         self.pod_id
     }
 
+    /// Returns the advertised address this Pod registered with.
+    #[must_use]
+    pub fn pod_addr(&self) -> &str {
+        &self.pod_addr
+    }
+
+    /// Returns the dedicated pool this Pod uses for membership heartbeats.
+    #[must_use]
+    pub fn heartbeat_pool(&self) -> PgPool {
+        self.pool.clone()
+    }
+
     /// Returns the compute pool this Pod serves.
     #[must_use]
     pub fn compute_pool(&self) -> &str {
         &self.compute_pool
     }
 
-    /// Renews only the Pod row through the isolated control pool.
+    /// Renews only the Pod row through its dedicated heartbeat pool.
     pub async fn renew(&self) -> Result<(), StoreError> {
+        if self.is_fenced() {
+            return Err(StoreError::AlreadyOwned);
+        }
         let sent_at = tokio::time::Instant::now();
         *self.last_send.lock().expect("Pod heartbeat send clock") = sent_at;
-        let renewed =
+        let renewed = tokio::time::timeout(
+            RENEW_TIMEOUT,
             sqlx::query("UPDATE cluster_nodes SET last_heartbeat = now() WHERE pod_id = $1")
                 .bind(self.pod_id)
-                .execute(&self.pool)
-                .await?;
+                .execute(&self.pool),
+        )
+        .await
+        .map_err(|_| StoreError::Database(sqlx::Error::PoolTimedOut))??;
         if renewed.rows_affected() != 1 {
             return Err(StoreError::AlreadyOwned);
         }
@@ -239,10 +269,21 @@ impl ClusterNode {
         let now = tokio::time::Instant::now();
         let last_send = *self.last_send.lock().expect("Pod heartbeat send clock");
         let last_success = *self.last_success.lock().expect("Pod heartbeat clock");
-        let expired = now.duration_since(last_send) >= WATCHDOG
-            || now.duration_since(last_success) >= WATCHDOG;
+        let since_last_send = now.duration_since(last_send);
+        let since_last_success = now.duration_since(last_success);
+        let expired = since_last_send >= WATCHDOG || since_last_success >= WATCHDOG;
         if expired && !self.fenced.swap(true, Ordering::SeqCst) {
             neha_telemetry::metrics::install().cluster_watchdog_fenced();
+            tracing::error!(
+                target: "neha::cluster",
+                event = "cluster.watchdog_fenced",
+                pod_id = %self.pod_id,
+                since_last_send_ms =
+                    u64::try_from(since_last_send.as_millis()).unwrap_or(u64::MAX),
+                since_last_success_ms =
+                    u64::try_from(since_last_success.as_millis()).unwrap_or(u64::MAX),
+                "Pod self-fenced after heartbeat watchdog timeout"
+            );
             self.fenced_signal.notify_one();
         }
         self.is_fenced()
@@ -584,6 +625,28 @@ pub async fn fencing_token_for_test(pool: &PgPool, space_id: Id) -> Result<u64, 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    async fn wait_for_blocked_renewal(admin: &PgPool) {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                let blocked: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM pg_stat_activity \
+                     WHERE wait_event_type = 'Lock' \
+                       AND query LIKE 'UPDATE cluster_nodes SET last_heartbeat%')",
+                )
+                .fetch_one(admin)
+                .await
+                .unwrap();
+                if blocked {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the renewal reaches the locked Pod row");
+    }
 
     #[test]
     fn the_advertised_pod_address_overrides_the_listener_address() {
@@ -615,6 +678,7 @@ mod tests {
         let node = Arc::new(ClusterNode {
             pool,
             pod_id: Uuid::new_v4(),
+            pod_addr: "127.0.0.1:7337".to_owned(),
             compute_pool: "default".to_owned(),
             last_send: std::sync::Mutex::new(now),
             last_success: std::sync::Mutex::new(now),
@@ -671,37 +735,281 @@ mod tests {
             let node = Arc::clone(&node);
             async move { node.renew().await }
         });
-        tokio::time::timeout(Duration::from_secs(2), async {
-            loop {
-                let blocked: bool = sqlx::query_scalar(
-                    "SELECT EXISTS(SELECT 1 FROM pg_stat_activity \
-                     WHERE wait_event_type = 'Lock' \
-                       AND query LIKE 'UPDATE cluster_nodes SET last_heartbeat%')",
-                )
-                .fetch_one(&admin)
-                .await
-                .unwrap();
-                if blocked {
-                    break;
-                }
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("the renewal reaches the locked Pod row");
+        wait_for_blocked_renewal(&admin).await;
+        let sent_at = *node.last_send.lock().expect("Pod heartbeat send clock");
 
+        // The acknowledgement arrives after one second, inside the two-second
+        // renewal bound.
         tokio::time::pause();
-        tokio::time::advance(Duration::from_millis(7_900)).await;
+        tokio::time::advance(Duration::from_secs(1)).await;
+        tokio::time::resume();
         lock.commit().await.unwrap();
         renewing.await.unwrap().unwrap();
-        // The heartbeat loop may send its next renewal before the watchdog tick.
-        *node.last_send.lock().expect("Pod heartbeat send clock") = tokio::time::Instant::now();
-        tokio::time::advance(Duration::from_millis(100)).await;
+        assert_eq!(
+            *node.last_success.lock().expect("Pod heartbeat clock"),
+            sent_at,
+            "a slow acknowledgement credits the send instant, not the ack instant"
+        );
+
+        // A fresh send (the next heartbeat tick) must not move the deadline
+        // either: the success clock stays anchored to the earlier send.
+        tokio::time::pause();
+        let now = tokio::time::Instant::now();
+        *node.last_send.lock().expect("Pod heartbeat send clock") = now;
+        let deadline = sent_at + WATCHDOG;
+        let remaining = deadline.saturating_duration_since(now);
+        assert!(
+            remaining > Duration::from_millis(1),
+            "the acknowledgement completed before the watchdog deadline"
+        );
+        tokio::time::advance(remaining - Duration::from_millis(1)).await;
+        assert!(
+            !node.check_watchdog(),
+            "the slow-ack watchdog deadline has not expired yet"
+        );
+        tokio::time::advance(Duration::from_millis(1)).await;
         assert!(
             node.check_watchdog(),
-            "a slow acknowledgement cannot move the send-time deadline"
+            "a slow acknowledgement cannot move the send-time watchdog deadline"
+        );
+        tokio::time::resume();
+        admin.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_renewal_times_out_at_two_seconds_instead_of_waiting_for_the_watchdog() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            eprintln!(
+                "skipping PostgreSQL renewal timeout test: NEHA_TEST_DATABASE_URL is not set"
+            );
+            return;
+        };
+        let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let admin = crate::postgres::test_admin_pool(&url, &schema)
+            .await
+            .unwrap();
+        let node = ClusterNode::start((*pool).clone(), "127.0.0.1:7337".to_owned(), "default")
+            .await
+            .unwrap();
+        node.stop_heartbeat_for_test();
+        let mut lock = admin.begin().await.unwrap();
+        sqlx::query("SELECT pod_id FROM cluster_nodes WHERE pod_id = $1 FOR UPDATE")
+            .bind(node.pod_id())
+            .execute(&mut *lock)
+            .await
+            .unwrap();
+        let renewing = tokio::spawn({
+            let node = Arc::clone(&node);
+            async move { node.renew().await }
+        });
+        wait_for_blocked_renewal(&admin).await;
+        let sent_at = *node.last_send.lock().expect("Pod heartbeat send clock");
+
+        tokio::time::pause();
+        let now = tokio::time::Instant::now();
+        let deadline = sent_at + RENEW_TIMEOUT;
+        assert!(
+            now < deadline,
+            "the renewal is still waiting for its timeout"
+        );
+        let remaining = deadline.duration_since(now);
+        if remaining > Duration::from_millis(1) {
+            tokio::time::advance(remaining - Duration::from_millis(1)).await;
+        }
+        assert!(
+            !renewing.is_finished(),
+            "a renewal waits for its whole two-second timeout"
+        );
+        tokio::time::advance(Duration::from_millis(1)).await;
+        let error = renewing.await.unwrap().unwrap_err();
+        assert!(
+            matches!(error, StoreError::Database(sqlx::Error::PoolTimedOut)),
+            "a hung renewal fails at its own bound: {error:?}"
+        );
+        assert!(
+            !node.check_watchdog(),
+            "the renewal timeout fires well before the eight-second watchdog"
+        );
+        tokio::time::resume();
+
+        // Releasing the peer lock lets the next heartbeat renew normally, so a
+        // timed-out statement does not leave the pool or peer locked up.
+        lock.rollback().await.unwrap();
+        node.renew().await.unwrap();
+        admin.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_fenced_node_returns_immediately_and_sends_no_update() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            eprintln!("skipping PostgreSQL fenced renewal test: NEHA_TEST_DATABASE_URL is not set");
+            return;
+        };
+        let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let admin = crate::postgres::test_admin_pool(&url, &schema)
+            .await
+            .unwrap();
+        let node = ClusterNode::start((*pool).clone(), "127.0.0.1:7337".to_owned(), "default")
+            .await
+            .unwrap();
+        node.stop_heartbeat_for_test();
+        let before: (String, String) = sqlx::query_as(
+            "SELECT last_heartbeat::text, xmin::text FROM cluster_nodes WHERE pod_id = $1",
+        )
+        .bind(node.pod_id())
+        .fetch_one(&*pool)
+        .await
+        .unwrap();
+        let mut lock = admin.begin().await.unwrap();
+        sqlx::query("SELECT pod_id FROM cluster_nodes WHERE pod_id = $1 FOR UPDATE")
+            .bind(node.pod_id())
+            .execute(&mut *lock)
+            .await
+            .unwrap();
+
+        node.expire_watchdog_for_test();
+        assert!(node.is_fenced());
+        let result = tokio::time::timeout(Duration::from_millis(100), node.renew())
+            .await
+            .expect("a fenced node must not wait on PostgreSQL")
+            .unwrap_err();
+        assert!(
+            matches!(result, StoreError::AlreadyOwned),
+            "a fenced renewal is refused as AlreadyOwned: {result:?}"
+        );
+        lock.rollback().await.unwrap();
+        let after: (String, String) = sqlx::query_as(
+            "SELECT last_heartbeat::text, xmin::text FROM cluster_nodes WHERE pod_id = $1",
+        )
+        .bind(node.pod_id())
+        .fetch_one(&*pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            after, before,
+            "a fenced node must not UPDATE its membership row"
         );
         admin.close().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn dropping_the_last_node_handle_stops_and_exits_the_background_tasks() {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://unused")
+            .unwrap();
+        // Keep the pool's own maintenance task alive across the node drop so
+        // the task count isolates only this node's background tasks.
+        let _pool_keep = pool.clone();
+        let now = tokio::time::Instant::now();
+        let node = Arc::new(ClusterNode {
+            pool,
+            pod_id: Uuid::new_v4(),
+            pod_addr: "127.0.0.1:7337".to_owned(),
+            compute_pool: "default".to_owned(),
+            last_send: std::sync::Mutex::new(now),
+            last_success: std::sync::Mutex::new(now),
+            fenced_signal: Notify::new(),
+            fenced: AtomicBool::new(false),
+            draining: AtomicBool::new(false),
+            heartbeat: std::sync::Mutex::new(None),
+            watchdog: std::sync::Mutex::new(None),
+        });
+        let tasks_before = tokio::runtime::Handle::current()
+            .metrics()
+            .num_alive_tasks();
+        let renewals = Arc::new(AtomicUsize::new(0));
+        let renewal_count = Arc::clone(&renewals);
+        let node = ClusterNode::spawn_tasks(node, move |_| {
+            renewal_count.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Ok(()) })
+        });
+        let weak = Arc::downgrade(&node);
+
+        tokio::task::yield_now().await;
+        assert_eq!(
+            renewals.load(Ordering::SeqCst),
+            1,
+            "the heartbeat ticks immediately"
+        );
+        tokio::time::advance(HEARTBEAT).await;
+        tokio::task::yield_now().await;
+        assert_eq!(
+            renewals.load(Ordering::SeqCst),
+            2,
+            "the heartbeat renews every interval"
+        );
+
+        drop(node);
+        assert!(
+            weak.upgrade().is_none(),
+            "no background task keeps a strong reference to the node"
+        );
+        tokio::time::advance(HEARTBEAT * 3).await;
+        tokio::task::yield_now().await;
+        assert_eq!(
+            renewals.load(Ordering::SeqCst),
+            2,
+            "a dropped node stops renewing"
+        );
+        for _ in 0..10 {
+            if tokio::runtime::Handle::current()
+                .metrics()
+                .num_alive_tasks()
+                == tasks_before
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(
+            tokio::runtime::Handle::current()
+                .metrics()
+                .num_alive_tasks(),
+            tasks_before,
+            "the heartbeat and watchdog tasks exited"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_saturated_control_pool_does_not_starve_the_heartbeat_pool() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            eprintln!(
+                "skipping PostgreSQL heartbeat pool isolation test: \
+                 NEHA_TEST_DATABASE_URL is not set"
+            );
+            return;
+        };
+        let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let control = crate::postgres::control_pool_from(&pool).await.unwrap();
+        let held_first = control.acquire().await.unwrap();
+        let held_second = control.acquire().await.unwrap();
+        assert!(
+            control.try_acquire().is_none(),
+            "the control pool is saturated"
+        );
+        let heartbeat = neha_sql::postgres::heartbeat_pool_from(&pool)
+            .await
+            .unwrap();
+        let node =
+            ClusterNode::start_without_override(heartbeat, "127.0.0.1:7337".to_owned(), "default")
+                .await
+                .unwrap();
+        node.stop_heartbeat_for_test();
+        node.renew().await.unwrap();
+        let renewed: bool = sqlx::query_scalar(
+            "SELECT last_heartbeat >= now() - interval '1 second' \
+             FROM cluster_nodes WHERE pod_id = $1",
+        )
+        .bind(node.pod_id())
+        .fetch_one(&*pool)
+        .await
+        .unwrap();
+        assert!(
+            renewed,
+            "the Pod heartbeat renews through its dedicated pool while control is saturated"
+        );
+        drop(held_first);
+        drop(held_second);
     }
 
     #[tokio::test]

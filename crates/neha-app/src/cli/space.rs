@@ -1,6 +1,6 @@
 //! The `neha serve` command and the Space lifecycle it runs.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail};
 use clap::{Args, ValueEnum};
@@ -8,6 +8,12 @@ use neha_space::Home;
 use tokio::net::TcpListener;
 
 use neha_computer::signals;
+
+/// How one served process ended: a requested stop or an internal failure.
+enum ServeExit {
+    Stop(std::io::Result<signals::StopReason>),
+    Fatal(&'static str),
+}
 
 #[derive(Args)]
 pub(super) struct Serve {
@@ -318,7 +324,7 @@ pub(super) async fn run(command: Serve) -> Result<()> {
         worker_config: plan.workers.supervisor().cloned(),
         mailer,
     };
-    let running = neha_deployment::Hosting::start_with_plan(
+    let mut running = neha_deployment::Hosting::start_with_plan(
         config,
         plan,
         listener,
@@ -373,10 +379,33 @@ pub(super) async fn run(command: Serve) -> Result<()> {
         }
         None => None,
     };
-    let reason = stop
-        .wait()
-        .await
-        .context("cannot listen for a stop signal")?;
+    let exit = tokio::select! {
+        result = stop.wait() => ServeExit::Stop(result),
+        fatal = running.wait_fatal() => ServeExit::Fatal(fatal),
+    };
+    let reason = match exit {
+        ServeExit::Stop(result) => result.context("cannot listen for a stop signal")?,
+        ServeExit::Fatal(task) => {
+            tracing::error!(
+                target: "neha::space",
+                event = "space.internal_fatal",
+                task,
+                uptime_s = running_since.elapsed().as_secs(),
+                "a critical internal task stopped; exiting for a restart"
+            );
+            if tokio::time::timeout(Duration::from_secs(30), running.shutdown())
+                .await
+                .is_err()
+            {
+                tracing::warn!(
+                    target: "neha::space",
+                    event = "space.fatal_shutdown_timeout",
+                    "the bounded cleanup after an internal failure did not finish"
+                );
+            }
+            bail!("the {task} stopped unexpectedly");
+        }
+    };
     tracing::info!(
         target: "neha::space",
         event = "space.stop",
@@ -421,14 +450,36 @@ async fn run_gateway(port: u16, stop: signals::Stop) -> Result<()> {
         let addr = listener.local_addr()?;
         let (config, database) = neha_gateway::Config::from_env_with_database()
             .context("the Gateway configuration is invalid")?;
-        let running = neha_gateway::serve(config, database, listener)
+        let mut running = neha_gateway::serve(config, database, listener)
             .await
             .context("the Gateway cannot start")?;
         println!("Neha Gateway is listening on http://{addr}");
-        let reason = stop
-            .wait()
-            .await
-            .context("cannot listen for a stop signal")?;
+        let exit = tokio::select! {
+            result = stop.wait() => ServeExit::Stop(result),
+            fatal = running.wait_fatal() => ServeExit::Fatal(fatal),
+        };
+        let reason = match exit {
+            ServeExit::Stop(result) => result.context("cannot listen for a stop signal")?,
+            ServeExit::Fatal(task) => {
+                tracing::error!(
+                    target: "neha::gateway",
+                    event = "gateway.internal_fatal",
+                    task,
+                    "a critical internal task stopped; exiting for a restart"
+                );
+                if tokio::time::timeout(Duration::from_secs(15), running.shutdown())
+                    .await
+                    .is_err()
+                {
+                    tracing::warn!(
+                        target: "neha::gateway",
+                        event = "gateway.fatal_shutdown_timeout",
+                        "the bounded cleanup after an internal failure did not finish"
+                    );
+                }
+                bail!("the {task} stopped unexpectedly");
+            }
+        };
         tracing::info!(
             target: "neha::gateway",
             event = "gateway.stop",

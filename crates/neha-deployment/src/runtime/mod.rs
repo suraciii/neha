@@ -8,6 +8,8 @@ mod directory;
 mod directory_sync;
 mod dispatch;
 mod lifecycle;
+#[cfg(feature = "postgres")]
+pub(crate) use lifecycle::ClusterRejoin;
 mod membership;
 mod placement;
 mod space_routes;
@@ -88,6 +90,9 @@ pub struct DeploymentRuntime {
     pub(crate) private_roots: neha_space::config::PrivateRoots,
     /// Where Spaces execute and which request planes this process serves.
     pub(crate) placement: SpacePlacement,
+    /// Set when a critical background task exits unexpectedly or a fenced
+    /// unload wedges; `/healthz` then fails so the supervisor restarts the Pod.
+    pub(crate) internal_fatal: std::sync::atomic::AtomicBool,
     pub(crate) spaces: tokio::sync::Mutex<HashMap<Id, Arc<SpaceRuntime>>>,
     pub(crate) opening: tokio::sync::Mutex<Opening>,
     pub(crate) shutdowns: tokio::sync::Mutex<HashMap<Id, Arc<tokio::sync::Mutex<()>>>>,
@@ -570,6 +575,43 @@ pub(in crate::runtime) const GATEWAY_CONTROL_TIMEOUT: Duration = Duration::from_
 #[cfg_attr(not(feature = "postgres"), allow(dead_code))]
 const LOCAL_GATEWAY_CONTROL_TIMEOUT: Duration = Duration::from_secs(2);
 
+/// Reports an unexpected exit of a critical background task as an internal
+/// fatal failure. Normal shutdown disarms it by marking the deployment as
+/// shutting down before aborting the task.
+struct BackgroundTaskGuard(std::sync::Weak<DeploymentRuntime>);
+
+impl Drop for BackgroundTaskGuard {
+    fn drop(&mut self) {
+        if let Some(hosting) = self.0.upgrade()
+            && !hosting.cp.is_shutting_down()
+        {
+            hosting.mark_internal_fatal("hosting.background_task_exited");
+        }
+    }
+}
+
+/// Bounds one step of a background loop so a silent database failure cannot
+/// wedge the singleton task forever.
+pub(crate) async fn background_step<T>(
+    step: &'static str,
+    future: impl std::future::Future<Output = Result<T, HostingError>>,
+) -> Result<T, HostingError> {
+    match tokio::time::timeout(BACKGROUND_STEP_TIMEOUT, future).await {
+        Ok(result) => result,
+        Err(_) => {
+            tracing::warn!(
+                target: "neha::hosting",
+                event = "hosting.background_step_timeout",
+                step,
+                "a background step did not finish within its budget"
+            );
+            Err(HostingError::Message(format!(
+                "the background step {step} timed out"
+            )))
+        }
+    }
+}
+
 /// Records the last steps of a handoff so tests can assert their order.
 #[cfg(test)]
 static DRAIN_STEPS: std::sync::Mutex<Vec<(Id, &'static str)>> = std::sync::Mutex::new(Vec::new());
@@ -1030,6 +1072,39 @@ impl RunningHosting {
         )))
     }
 
+    /// Resolves when a critical internal task exits unexpectedly, naming it.
+    ///
+    /// A healthy deployment never resolves this future: the listener, the
+    /// maintenance scanner, and the Cluster fencing task run until `shutdown`
+    /// stops them. The CLI races it against the stop signal so an internal
+    /// failure exits non-zero and a process supervisor restarts the process.
+    /// Observe this once; a consumed task handle is skipped by `shutdown`.
+    pub async fn wait_fatal(&mut self) -> &'static str {
+        let Self {
+            task,
+            maintenance,
+            #[cfg(feature = "postgres")]
+            cluster_task,
+            ..
+        } = self;
+        #[cfg(feature = "postgres")]
+        let cluster = async move {
+            match cluster_task.as_mut() {
+                Some(cluster_task) => {
+                    let _ = cluster_task.await;
+                }
+                None => std::future::pending::<()>().await,
+            }
+        };
+        #[cfg(not(feature = "postgres"))]
+        let cluster = std::future::pending::<()>();
+        tokio::select! {
+            _ = task => "the HTTP listener task exited",
+            _ = maintenance => "the hosting maintenance task exited",
+            _ = cluster => "the Cluster task exited",
+        }
+    }
+
     /// Returns one open Space runtime for integration assertions.
     #[cfg(any(test, feature = "test-support"))]
     pub fn space_server_for_test(&self, space_id: Id) -> Option<Arc<SpaceServer>> {
@@ -1198,9 +1273,10 @@ impl RunningHosting {
         // their 1012 when each Space closed, so this wait is only HTTP's.
         self.hosting.cp.stop_listener();
         let mut listener = self.task;
-        if tokio::time::timeout(LISTENER_GRACE, &mut listener)
-            .await
-            .is_err()
+        if !listener.is_finished()
+            && tokio::time::timeout(LISTENER_GRACE, &mut listener)
+                .await
+                .is_err()
         {
             tracing::warn!(
                 target: "neha::cluster",
@@ -1232,7 +1308,9 @@ impl RunningHosting {
         #[cfg(feature = "postgres")]
         if let Some(task) = self.cluster_task {
             task.abort();
-            let _ = task.await;
+            if !task.is_finished() {
+                let _ = task.await;
+            }
         }
     }
 }
@@ -1247,6 +1325,27 @@ impl std::fmt::Debug for RunningHosting {
 }
 
 impl DeploymentRuntime {
+    /// Marks an unrecoverable internal failure so `/healthz` fails and the
+    /// process supervisor restarts this deployment.
+    pub(crate) fn mark_internal_fatal(&self, event: &'static str) {
+        if !self
+            .internal_fatal
+            .swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            tracing::error!(
+                target: "neha::hosting",
+                event,
+                "a critical Hosting background task stopped unexpectedly"
+            );
+        }
+    }
+
+    /// Whether a critical internal task exited or a fenced unload wedged.
+    pub(crate) fn is_internally_fatal(&self) -> bool {
+        self.internal_fatal
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     /// Returns whether this cluster's Pod IPs can reach `pool` directly.
     ///
     /// A process that hosts Spaces (Space Pod, `Role::All`, in-process)
@@ -1369,6 +1468,7 @@ impl DeploymentRuntime {
             }),
             private_roots: neha_space::config::PrivateRoots::default(),
             placement: SpacePlacement::in_process(),
+            internal_fatal: std::sync::atomic::AtomicBool::new(false),
             spaces: tokio::sync::Mutex::new(HashMap::new()),
             opening: tokio::sync::Mutex::new(HashMap::new()),
             shutdowns: tokio::sync::Mutex::new(HashMap::new()),
@@ -1728,7 +1828,7 @@ impl DeploymentRuntime {
                 if hosts_spaces {
                     cluster_node = Some(
                         neha_space::postgres::cluster::ClusterNode::start(
-                            (*pools.control).clone(),
+                            (*pools.heartbeat).clone(),
                             addr.to_string(),
                             &pool_config.compute_pool,
                         )
@@ -1834,6 +1934,7 @@ impl DeploymentRuntime {
             }),
             private_roots,
             placement,
+            internal_fatal: std::sync::atomic::AtomicBool::new(false),
             spaces: tokio::sync::Mutex::new(HashMap::new()),
             opening: tokio::sync::Mutex::new(HashMap::new()),
             shutdowns: tokio::sync::Mutex::new(HashMap::new()),
@@ -1937,7 +2038,9 @@ impl DeploymentRuntime {
             .await;
         });
         let maintenance_hosting = Arc::downgrade(&self);
+        let maintenance_guard = BackgroundTaskGuard(maintenance_hosting.clone());
         let maintenance = tokio::spawn(async move {
+            let _fatal = maintenance_guard;
             loop {
                 tokio::time::sleep(SPACE_PURGE_INTERVAL).await;
                 let Some(hosting) = maintenance_hosting.upgrade() else {
@@ -1956,13 +2059,22 @@ impl DeploymentRuntime {
         #[cfg(feature = "postgres")]
         let cluster_task = if self.placement.needs_cluster_task() {
             let cluster_hosting = Arc::downgrade(&self);
+            let cluster_guard = BackgroundTaskGuard(cluster_hosting.clone());
             Some(tokio::spawn(async move {
+                let _fatal = cluster_guard;
                 let mut ticks = 0_u8;
+                let mut rejoin = ClusterRejoin::default();
                 loop {
                     let Some(hosting) = cluster_hosting.upgrade() else {
                         break;
                     };
-                    if let Err(error) = hosting.cluster_round(ticks.is_multiple_of(5)).await {
+                    let result = hosting
+                        .cluster_round(ticks.is_multiple_of(5), &mut rejoin)
+                        .await;
+                    let fatal = hosting.is_internally_fatal();
+                    if let Err(error) = result
+                        && !fatal
+                    {
                         tracing::warn!(
                             target: "neha::cluster",
                             event = "cluster.maintenance_failed",
@@ -1971,6 +2083,9 @@ impl DeploymentRuntime {
                         );
                     }
                     drop(hosting);
+                    if fatal {
+                        break;
+                    }
                     ticks = ticks.wrapping_add(1);
                     tokio::time::sleep(Duration::from_secs(1)).await;
                 }
@@ -2169,6 +2284,7 @@ impl DeploymentRuntime {
             }),
             private_roots: neha_space::config::PrivateRoots::default(),
             placement: SpacePlacement::cluster(role, node),
+            internal_fatal: std::sync::atomic::AtomicBool::new(false),
             spaces: tokio::sync::Mutex::new(HashMap::new()),
             opening: tokio::sync::Mutex::new(HashMap::new()),
             shutdowns: tokio::sync::Mutex::new(HashMap::new()),

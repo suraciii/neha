@@ -71,6 +71,15 @@ const ABSENT_SPACE_TTL: Duration = Duration::from_secs(30);
 const OWNER_REFRESH_COOLDOWN: Duration = Duration::from_millis(250);
 const TUNNEL_BUFFER: usize = 16 * 1024;
 const SNAPSHOT_GRACE: Duration = Duration::from_secs(15);
+/// Maximum time a membership read may wait for the routing directory before
+/// the refresh fails and releases `refresh_lock`.
+const DIRECTORY_READ_TIMEOUT: Duration = Duration::from_secs(5);
+/// Static reason returned by [`RunningGateway::wait_fatal`] when the listener
+/// task ends unexpectedly.
+const LISTENER_EXIT_REASON: &str = "the Gateway listener task exited unexpectedly";
+/// Static reason returned by [`RunningGateway::wait_fatal`] when the refresh
+/// task ends unexpectedly.
+const REFRESH_EXIT_REASON: &str = "the Gateway refresh task exited unexpectedly";
 /// The least interval between directory reads triggered by `421` answers.
 ///
 /// A Space handover makes every request to the old Pod misdirect; without a
@@ -116,6 +125,10 @@ pub struct RunningGateway {
     state: Arc<State>,
     server: JoinHandle<()>,
     refresh: JoinHandle<()>,
+    /// Whether [`RunningGateway::wait_fatal`] already awaited that task.
+    server_exited: bool,
+    /// Whether [`RunningGateway::wait_fatal`] already awaited that task.
+    refresh_exited: bool,
     shutdown_tx: tokio::sync::watch::Sender<bool>,
 }
 
@@ -123,6 +136,36 @@ impl RunningGateway {
     /// Refreshes the routing directory immediately.
     pub async fn refresh(&self) -> Result<(), DirectoryError> {
         self.state.refresh().await
+    }
+
+    /// Resolves with a static reason when the listener or the routing
+    /// directory refresh task stops unexpectedly.
+    ///
+    /// Both `Ok` and panic outcomes are fatal: a healthy task runs until
+    /// [`RunningGateway::shutdown`] sets draining and stops it.
+    pub async fn wait_fatal(&mut self) -> &'static str {
+        enum Exited {
+            Server,
+            Refresh,
+        }
+        let exited = {
+            let server = &mut self.server;
+            let refresh = &mut self.refresh;
+            tokio::select! {
+                _ = server => Exited::Server,
+                _ = refresh => Exited::Refresh,
+            }
+        };
+        match exited {
+            Exited::Server => {
+                self.server_exited = true;
+                LISTENER_EXIT_REASON
+            }
+            Exited::Refresh => {
+                self.refresh_exited = true;
+                REFRESH_EXIT_REASON
+            }
+        }
     }
 
     /// Stops background refreshes for deterministic freshness tests.
@@ -210,17 +253,20 @@ impl RunningGateway {
     pub async fn shutdown(mut self) {
         self.state.draining.store(true, Ordering::SeqCst);
         let _ = self.shutdown_tx.send(true);
-        if tokio::time::timeout(SHUTDOWN_HTTP_GRACE, &mut self.server)
-            .await
-            .is_err()
+        if !self.server_exited
+            && tokio::time::timeout(SHUTDOWN_HTTP_GRACE, &mut self.server)
+                .await
+                .is_err()
         {
             // A streamed response outlived the release window. Stop waiting for
             // it so the release still finishes in bounded time.
             self.server.abort();
             let _ = self.server.await;
         }
-        self.refresh.abort();
-        let _ = self.refresh.await;
+        if !self.refresh_exited {
+            self.refresh.abort();
+            let _ = self.refresh.await;
+        }
         let _ = self.state.tunnel_shutdown.send(true);
         let mut tunnels = self
             .state
@@ -300,7 +346,13 @@ async fn start(
         .layer(Extension(state.clone()))
         .into_make_service_with_connect_info::<SocketAddr>();
     let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);
+    let server_state = Arc::clone(&state);
     let server = tokio::spawn(async move {
+        let _exit = TaskExitGuard::new(
+            Arc::clone(&server_state),
+            "gateway.listener_exited",
+            "the Gateway listener task stopped unexpectedly",
+        );
         let graceful = axum::serve(listener, router).with_graceful_shutdown(async move {
             let _ = shutdown_rx.wait_for(|shutdown| *shutdown).await;
         });
@@ -319,6 +371,11 @@ async fn start(
     // State::new already read the first snapshot.
     refresh_interval.tick().await;
     let refresh = tokio::spawn(async move {
+        let _exit = TaskExitGuard::new(
+            Arc::clone(&refresh_state),
+            "gateway.refresh_exited",
+            "the Gateway refresh task stopped unexpectedly",
+        );
         loop {
             refresh_interval.tick().await;
             if let Err(error) = refresh_state.refresh_nodes().await {
@@ -336,8 +393,46 @@ async fn start(
         state,
         server,
         refresh,
+        server_exited: false,
+        refresh_exited: false,
         shutdown_tx,
     })
+}
+
+/// Marks the Gateway fatal and logs when a background task ends unexpectedly.
+///
+/// A normal shutdown sets `draining` before stopping either task, so the guard
+/// stays silent then. A panic unwinds through this guard before the join
+/// handle reports the failure.
+struct TaskExitGuard {
+    state: Arc<State>,
+    event: &'static str,
+    message: &'static str,
+}
+
+impl TaskExitGuard {
+    fn new(state: Arc<State>, event: &'static str, message: &'static str) -> Self {
+        Self {
+            state,
+            event,
+            message,
+        }
+    }
+}
+
+impl Drop for TaskExitGuard {
+    fn drop(&mut self) {
+        if self.state.draining.load(Ordering::SeqCst) {
+            return;
+        }
+        self.state.internal_fatal.store(true, Ordering::SeqCst);
+        tracing::error!(
+            target: "neha::gateway",
+            event = self.event,
+            "{}",
+            self.message
+        );
+    }
 }
 
 struct SnapshotCell {
@@ -925,6 +1020,8 @@ struct State {
     tunnels: Mutex<Option<JoinSet<()>>>,
     tunnel_shutdown: tokio::sync::watch::Sender<bool>,
     draining: AtomicBool,
+    /// Set when the listener or refresh task ends outside a graceful shutdown.
+    internal_fatal: AtomicBool,
     #[cfg(feature = "test-support")]
     refresh_paused: AtomicBool,
     #[cfg(feature = "test-support")]
@@ -984,6 +1081,7 @@ impl State {
             tunnels: Mutex::new(Some(JoinSet::new())),
             tunnel_shutdown: tokio::sync::watch::channel(false).0,
             draining: AtomicBool::new(false),
+            internal_fatal: AtomicBool::new(false),
             #[cfg(feature = "test-support")]
             refresh_paused: AtomicBool::new(false),
             #[cfg(feature = "test-support")]
@@ -1007,7 +1105,10 @@ impl State {
     }
 
     async fn fetch_nodes(&self) -> Result<Arc<NodeSnapshot>, DirectoryError> {
-        let mut nodes = self.directory.nodes_snapshot().await?;
+        let mut nodes =
+            tokio::time::timeout(DIRECTORY_READ_TIMEOUT, self.directory.nodes_snapshot())
+                .await
+                .map_err(|_| DirectoryError("Gateway routing directory timed out".to_owned()))??;
         nodes.retain(|node| self.config.local_compute_pools.contains(&node.compute_pool));
         let snapshot = Arc::new(NodeSnapshot { nodes });
         let fetched_at = Instant::now();
@@ -1522,14 +1623,18 @@ impl State {
     }
 
     fn health(&self, ready: bool) -> Response {
-        if ready && self.draining.load(Ordering::SeqCst) {
+        let fatal = self.internal_fatal.load(Ordering::SeqCst);
+        if !ready {
+            return if fatal {
+                StatusCode::SERVICE_UNAVAILABLE.into_response()
+            } else {
+                StatusCode::OK.into_response()
+            };
+        }
+        if self.draining.load(Ordering::SeqCst) || fatal || self.snapshot().is_err() {
             return StatusCode::SERVICE_UNAVAILABLE.into_response();
         }
-        if !ready || self.snapshot().is_ok() {
-            StatusCode::OK.into_response()
-        } else {
-            StatusCode::SERVICE_UNAVAILABLE.into_response()
-        }
+        StatusCode::OK.into_response()
     }
 
     fn spawn_tunnel<F>(&self, tunnel: F)
@@ -3888,6 +3993,7 @@ mod tests {
     };
     use crate::directory::{ClusterDirectory, ClusterNode, DirectoryError, SpacePlacement};
     use axum::body::Body;
+    use axum::http::StatusCode;
     use futures_util::future::BoxFuture;
     use http_body::Body as _;
     use neha::id::Id;
@@ -3999,6 +4105,53 @@ mod tests {
             unknown_rate_limit: 20,
             unknown_rate_window: Duration::from_secs(10),
         }
+    }
+
+    fn test_directory() -> Arc<PlacementDirectory> {
+        Arc::new(PlacementDirectory {
+            nodes: Mutex::new(Vec::new()),
+            placements: Mutex::new(HashMap::new()),
+            reads: AtomicUsize::new(0),
+        })
+    }
+
+    #[tokio::test]
+    async fn graceful_shutdown_stops_the_tasks_without_marking_the_gateway_fatal() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let running = super::start(config(), listener, test_directory(), None)
+            .await
+            .unwrap();
+        let state = Arc::clone(&running.state);
+        running.shutdown().await;
+        assert!(!state.internal_fatal.load(Ordering::SeqCst));
+        assert_eq!(state.health(false).status(), StatusCode::OK);
+        assert_eq!(
+            state.health(true).status(),
+            StatusCode::SERVICE_UNAVAILABLE,
+            "a stopped Gateway stays not-ready"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unexpected_listener_exit_marks_the_gateway_fatal_and_wakes_wait_fatal() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut running = super::start(config(), listener, test_directory(), None)
+            .await
+            .unwrap();
+        let state = Arc::clone(&running.state);
+        // Ending the listener without draining simulates an unexpected exit.
+        running.shutdown_tx.send(true).unwrap();
+        let reason = tokio::time::timeout(Duration::from_secs(1), running.wait_fatal())
+            .await
+            .expect("the listener exit must resolve wait_fatal");
+        assert_eq!(reason, super::LISTENER_EXIT_REASON);
+        assert!(state.internal_fatal.load(Ordering::SeqCst));
+        assert_eq!(
+            state.health(false).status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        assert_eq!(state.health(true).status(), StatusCode::SERVICE_UNAVAILABLE);
+        running.shutdown().await;
     }
 
     #[test]

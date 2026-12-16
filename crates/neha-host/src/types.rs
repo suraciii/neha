@@ -87,6 +87,12 @@ pub(crate) const INVITATION_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60
 pub(crate) const SPACE_INVITATION_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// How often a long-running deployment checks for expired deleted Spaces.
 pub const SPACE_PURGE_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+/// The client-side budget for one background PostgreSQL step.
+///
+/// A server-side `statement_timeout` cannot fire when the database is
+/// unreachable behind a silent TCP blackhole; singleton loops bound each step
+/// here so the next round retries instead of wedging forever.
+pub const BACKGROUND_STEP_TIMEOUT: Duration = Duration::from_secs(15);
 /// Minimum interval between Cluster directory drift sweeps on the wakeup loop.
 #[cfg(feature = "postgres")]
 pub const DIRECTORY_DRIFT_CLUSTER_INTERVAL: Duration = Duration::from_secs(60);

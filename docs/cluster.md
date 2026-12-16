@@ -1580,6 +1580,13 @@ Kubernetes stops routing to a Pod as soon as graceful drain starts or the
 watchdog self-fences it. The probe reflects Pod liveness, draining, and fencing
 state rather than per-Space availability.
 
+A Pod that self-fences after missed heartbeats keeps answering `/healthz` while
+it unloads its Spaces and re-registers under a fresh `pod_id`; its old
+membership row stays until the 15-second heartbeat TTL expires, and `/readyz`
+returns to `200` once the new identity is registered. `/healthz` answers `503`
+only when an internal task has stopped or a fenced unload has wedged, so a
+process supervisor restarts it instead of leaving a zombie Pod.
+
 ## Monitor
 
 Scrape each Space process with `NEHA_METRICS_TOKEN` set. The Cluster counters

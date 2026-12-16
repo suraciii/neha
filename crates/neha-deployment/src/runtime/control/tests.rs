@@ -389,7 +389,11 @@ async fn host_role_without_a_node_still_retries_controls() {
         .hosting
         .enqueue_control(fixture.account_freeze(), None)
         .await;
-    fixture.hosting.cluster_round(false).await.unwrap();
+    fixture
+        .hosting
+        .cluster_round(false, &mut crate::runtime::ClusterRejoin::default())
+        .await
+        .unwrap();
     assert_eq!(owner.state.calls.lock().unwrap().len(), 1);
 }
 

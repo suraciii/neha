@@ -84,7 +84,16 @@ impl DeploymentRuntime {
             Err(_) => return,
         };
         for space_id in pending {
-            match self.sync_space_id(space_id).await {
+            let result =
+                match tokio::time::timeout(BACKGROUND_STEP_TIMEOUT, self.sync_space_id(space_id))
+                    .await
+                {
+                    Ok(result) => result,
+                    Err(_) => Err(HostingError::Message(
+                        "the Space directory sync timed out".to_owned(),
+                    )),
+                };
+            match result {
                 Ok(()) | Err(HostingError::NotFound(_)) => {}
                 Err(error) => {
                     self.mark_directory_sync_pending(space_id);
@@ -108,14 +117,27 @@ impl DeploymentRuntime {
         if self.cluster_fenced_or_draining() {
             return;
         }
-        let spaces = match self.cp.store.spaces_by_status("active").await {
-            Ok(spaces) => spaces,
-            Err(error) => {
+        let spaces = match tokio::time::timeout(
+            BACKGROUND_STEP_TIMEOUT,
+            self.cp.store.spaces_by_status("active"),
+        )
+        .await
+        {
+            Ok(Ok(spaces)) => spaces,
+            Ok(Err(error)) => {
                 tracing::warn!(
                     target: "neha::hosting",
                     event = "hosting.space.directory_drift_scan_failed",
                     error = %error,
                     "could not list active Spaces for directory drift recovery"
+                );
+                return;
+            }
+            Err(_) => {
+                tracing::warn!(
+                    target: "neha::hosting",
+                    event = "hosting.space.directory_drift_scan_failed",
+                    "the active-Space scan timed out"
                 );
                 return;
             }
@@ -175,14 +197,27 @@ impl DeploymentRuntime {
         let cold_watermarks = if cold_ids.is_empty() {
             HashMap::new()
         } else {
-            match self.cp.space_backend.roster_watermarks(&cold_ids).await {
-                Ok(watermarks) => watermarks,
-                Err(error) => {
+            match tokio::time::timeout(
+                BACKGROUND_STEP_TIMEOUT,
+                self.cp.space_backend.roster_watermarks(&cold_ids),
+            )
+            .await
+            {
+                Ok(Ok(watermarks)) => watermarks,
+                Ok(Err(error)) => {
                     tracing::warn!(
                         target: "neha::hosting",
                         event = "hosting.space.directory_drift_watermark_failed",
                         error = %error,
                         "could not read Space roster watermarks for drift recovery"
+                    );
+                    HashMap::new()
+                }
+                Err(_) => {
+                    tracing::warn!(
+                        target: "neha::hosting",
+                        event = "hosting.space.directory_drift_watermark_failed",
+                        "reading Space roster watermarks timed out"
                     );
                     HashMap::new()
                 }
@@ -217,7 +252,18 @@ impl DeploymentRuntime {
                 stopped_before = Some(space.id);
                 break;
             }
-            if let Err(error) = self.sync_space(&space).await
+            let synced = match tokio::time::timeout(
+                BACKGROUND_STEP_TIMEOUT,
+                self.sync_space(&space),
+            )
+            .await
+            {
+                Ok(result) => result,
+                Err(_) => Err(HostingError::Message(
+                    "the drifted Space directory sync timed out".to_owned(),
+                )),
+            };
+            if let Err(error) = synced
                 && !matches!(error, HostingError::NotFound(_))
             {
                 tracing::warn!(

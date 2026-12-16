@@ -1190,10 +1190,14 @@ async fn fencing_clears_an_in_flight_opening_without_waiting_for_it() {
     hosting.opening.lock().await.insert(space, cell);
     node.expire_watchdog_for_test();
 
-    tokio::time::timeout(Duration::from_secs(1), hosting.cluster_round(false))
-        .await
-        .expect("fencing must not wait for an in-flight OnceCell")
-        .unwrap();
+    let mut rejoin = crate::runtime::ClusterRejoin::default();
+    tokio::time::timeout(
+        Duration::from_secs(1),
+        hosting.cluster_round(false, &mut rejoin),
+    )
+    .await
+    .expect("fencing must not wait for an in-flight OnceCell")
+    .unwrap();
     assert!(
         !hosting.opening.lock().await.contains_key(&space),
         "fencing forgets the in-flight opening"
@@ -1319,7 +1323,10 @@ async fn fatal_projection_unloads_only_the_failed_space_and_releases_its_lease()
     .await
     .expect("a fatal projection cancels the Space's tracked tasks");
 
-    hosting.cluster_round(true).await.unwrap();
+    hosting
+        .cluster_round(true, &mut crate::runtime::ClusterRejoin::default())
+        .await
+        .unwrap();
 
     assert!(!hosting.spaces.lock().await.contains_key(&failed));
     assert!(hosting.spaces.lock().await.contains_key(&healthy));
@@ -1409,7 +1416,10 @@ async fn lost_lease_unload_preserves_the_new_owners_lease_and_fencing_token() {
             .is_fenced()
     );
 
-    hosting.cluster_round(false).await.unwrap();
+    hosting
+        .cluster_round(false, &mut crate::runtime::ClusterRejoin::default())
+        .await
+        .unwrap();
 
     assert!(!hosting.spaces.lock().await.contains_key(&space));
     assert_eq!(
@@ -1459,7 +1469,10 @@ async fn fencing_while_open_is_unpublished_still_aborts_the_runtime() {
 
     // Fencing clears `self.opening` without tearing down the in-flight cell.
     node.expire_watchdog_for_test();
-    hosting.cluster_round(false).await.unwrap();
+    hosting
+        .cluster_round(false, &mut crate::runtime::ClusterRejoin::default())
+        .await
+        .unwrap();
     assert!(!hosting.opening.lock().await.contains_key(&space));
     assert!(!runtime.is_closed());
 
@@ -1667,4 +1680,291 @@ async fn dispatch_gates_internal_and_single_origin_metrics_by_placement() {
             hosting.placement
         );
     }
+}
+
+#[cfg(all(feature = "postgres", feature = "test-support"))]
+async fn health_status(app: &Router, path: &'static str) -> StatusCode {
+    use axum::body::Body;
+    use axum::extract::ConnectInfo;
+    use axum::http::Request;
+    use tower::ServiceExt as _;
+    let mut request = Request::builder()
+        .uri(path)
+        .header(axum::http::header::HOST, "localhost")
+        .body(Body::empty())
+        .unwrap();
+    request
+        .extensions_mut()
+        .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40_000))));
+    app.clone().oneshot(request).await.unwrap().status()
+}
+
+#[cfg(all(feature = "postgres", feature = "test-support"))]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fenced_pod_unloads_its_space_and_rejoins_under_a_new_pod_id() {
+    let Some(url) = neha_space::postgres::test_database_url() else {
+        eprintln!("skipping PostgreSQL rejoin test: NEHA_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
+    let control = neha_space::postgres::control_pool_from(&pool)
+        .await
+        .unwrap();
+    let heartbeat = neha_space::postgres::heartbeat_pool_from(&pool)
+        .await
+        .unwrap();
+    let node = neha_space::postgres::cluster::ClusterNode::start(
+        heartbeat,
+        "127.0.0.1:7337".to_owned(),
+        "default",
+    )
+    .await
+    .unwrap();
+    let old_pod_id = node.pod_id();
+    let (_directory, mut hosting, space) = deployment_with_space("rejoin").await;
+    crate::runtime::with_runtime_mut(&mut hosting, |runtime| {
+        runtime.cluster_test_pool = Some(((*pool).clone(), control.clone()));
+        runtime.placement =
+            SpacePlacement::cluster_with_node_for_test(Role::All, Arc::clone(&node));
+    });
+    let runtime = hosting
+        .open_runtime("rejoin")
+        .await
+        .expect("the first identity opens the Space");
+    let token_before = neha_space::postgres::cluster::fencing_token_for_test(&pool, space.id)
+        .await
+        .unwrap();
+    assert!(token_before > 0);
+    let app = hosting.deployment_router();
+    assert_eq!(health_status(&app, "/readyz").await, StatusCode::OK);
+    assert_eq!(health_status(&app, "/healthz").await, StatusCode::OK);
+
+    node.expire_watchdog_for_test();
+    assert_eq!(
+        health_status(&app, "/readyz").await,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert_eq!(
+        health_status(&app, "/healthz").await,
+        StatusCode::OK,
+        "a fenced Pod stays alive while it rejoins"
+    );
+
+    let mut rejoin = ClusterRejoin::default();
+    hosting.cluster_round(false, &mut rejoin).await.unwrap();
+
+    assert!(runtime.is_closed(), "the fenced Pod closes its Space");
+    assert!(hosting.spaces.lock().await.is_empty());
+    assert!(node.is_fenced(), "the old identity stays fenced forever");
+    let next = hosting
+        .placement
+        .cluster_node()
+        .expect("a fresh identity registered");
+    assert_ne!(next.pod_id(), old_pod_id);
+    assert!(!next.is_fenced());
+    let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM cluster_nodes WHERE pod_id = ANY($1)")
+        .bind(vec![old_pod_id, next.pod_id()])
+        .fetch_one(pool.as_ref())
+        .await
+        .unwrap();
+    assert_eq!(
+        rows, 2,
+        "the old membership row is kept until its heartbeat TTL expires"
+    );
+    assert_eq!(health_status(&app, "/readyz").await, StatusCode::OK);
+    assert_eq!(health_status(&app, "/healthz").await, StatusCode::OK);
+    drop(runtime);
+
+    // The old identity's heartbeat reaches its 15s TTL; the new Owner reopens
+    // the Space and advances the fencing token.
+    neha_space::postgres::cluster::expire_pod_for_test(&pool, old_pod_id)
+        .await
+        .unwrap();
+    let reopened = hosting
+        .open_runtime("rejoin")
+        .await
+        .expect("the Space reopens under the new identity");
+    assert!(!reopened.is_closed());
+    let token_after = neha_space::postgres::cluster::fencing_token_for_test(&pool, space.id)
+        .await
+        .unwrap();
+    assert!(
+        token_after > token_before,
+        "reopening advances the fencing token: {token_after} vs {token_before}"
+    );
+}
+
+#[cfg(all(feature = "postgres", feature = "test-support"))]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slow_open_from_a_fenced_identity_is_never_published_after_rejoin() {
+    let Some(url) = neha_space::postgres::test_database_url() else {
+        eprintln!(
+            "skipping PostgreSQL cross-generation open test: NEHA_TEST_DATABASE_URL is not set"
+        );
+        return;
+    };
+    let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
+    let control = neha_space::postgres::control_pool_from(&pool)
+        .await
+        .unwrap();
+    let heartbeat = neha_space::postgres::heartbeat_pool_from(&pool)
+        .await
+        .unwrap();
+    let node = neha_space::postgres::cluster::ClusterNode::start(
+        heartbeat,
+        "127.0.0.1:7337".to_owned(),
+        "default",
+    )
+    .await
+    .unwrap();
+    let old_pod_id = node.pod_id();
+    let (_directory, mut hosting, space) = deployment_with_space("racing").await;
+    crate::runtime::with_runtime_mut(&mut hosting, |runtime| {
+        runtime.cluster_test_pool = Some(((*pool).clone(), control.clone()));
+        runtime.placement =
+            SpacePlacement::cluster_with_node_for_test(Role::All, Arc::clone(&node));
+    });
+    let (reached, release) = pause_before_publish_for_test(space.id);
+    let opener = tokio::spawn({
+        let hosting = Arc::clone(&hosting);
+        async move { hosting.open_runtime("racing").await }
+    });
+    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+        .await
+        .expect("the open reaches its publish boundary");
+
+    node.expire_watchdog_for_test();
+    hosting
+        .cluster_round(false, &mut ClusterRejoin::default())
+        .await
+        .unwrap();
+    let next = hosting
+        .placement
+        .cluster_node()
+        .expect("a fresh identity registered");
+    assert_ne!(next.pod_id(), old_pod_id);
+    assert!(
+        hosting.opening.lock().await.is_empty(),
+        "fencing forgets the stalled open"
+    );
+
+    release.notify_one();
+    let result = tokio::time::timeout(Duration::from_secs(5), opener)
+        .await
+        .expect("the stalled open finishes")
+        .expect("the opener task");
+    assert_eq!(
+        result.err(),
+        Some(StatusCode::SERVICE_UNAVAILABLE),
+        "a runtime owned by the fenced identity must not be published"
+    );
+    assert!(hosting.spaces.lock().await.is_empty());
+    assert!(hosting.opening.lock().await.is_empty());
+}
+
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn an_exited_background_task_surfaces_through_wait_fatal_and_healthz() {
+    use axum::body::Body;
+    use axum::extract::ConnectInfo;
+    use axum::http::Request;
+    use tower::ServiceExt as _;
+
+    let directory = tempfile::tempdir().unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let mut running = Hosting::start(
+        Config {
+            root: directory.path().to_path_buf(),
+            storage: Storage::Local,
+            domain: "localhost".to_owned(),
+            origin: format!("http://localhost:{port}"),
+            external_origin: None,
+            ui: None,
+            multi_space: false,
+            worker_config: None,
+            mailer: None,
+        },
+        listener,
+    )
+    .await
+    .expect("a loopback deployment starts");
+    let app = running.hosting.deployment_router();
+    let probe = |path: &'static str| {
+        let app = app.clone();
+        async move {
+            let mut request = Request::builder()
+                .uri(path)
+                .header(axum::http::header::HOST, format!("localhost:{port}"))
+                .body(Body::empty())
+                .unwrap();
+            request
+                .extensions_mut()
+                .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40_000))));
+            app.oneshot(request).await.unwrap().status()
+        }
+    };
+    assert_eq!(probe("/healthz").await, StatusCode::OK);
+    assert_eq!(probe("/readyz").await, StatusCode::OK);
+
+    // Simulate the maintenance scanner dying unexpectedly.
+    running.maintenance.abort();
+    let fatal = tokio::time::timeout(Duration::from_secs(5), running.wait_fatal())
+        .await
+        .expect("wait_fatal resolves when a critical task exits");
+    assert_eq!(fatal, "the hosting maintenance task exited");
+    assert_eq!(
+        probe("/healthz").await,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "an internal task death fails liveness"
+    );
+    assert_eq!(probe("/readyz").await, StatusCode::SERVICE_UNAVAILABLE);
+    running.shutdown().await;
+}
+
+#[cfg(all(feature = "postgres", feature = "test-support"))]
+#[tokio::test]
+async fn shutdown_after_a_fatal_cluster_task_does_not_repoll_the_consumed_handle() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = HostStore::open(directory.path()).await.unwrap();
+    let hosting = Hosting::for_test(
+        Config {
+            root: directory.path().to_path_buf(),
+            storage: Storage::Local,
+            domain: "localhost".to_owned(),
+            origin: "http://localhost".to_owned(),
+            external_origin: None,
+            ui: None,
+            multi_space: false,
+            worker_config: None,
+            mailer: None,
+        },
+        store,
+    );
+    let listener_done = Arc::new(tokio::sync::Notify::new());
+    let listener_notify = Arc::clone(&listener_done);
+    let task = tokio::spawn(async move {
+        listener_notify.notified().await;
+    });
+    let maintenance = tokio::spawn(std::future::pending());
+    let cluster_done = Arc::new(tokio::sync::Notify::new());
+    let cluster_notify = Arc::clone(&cluster_done);
+    let cluster_task = Some(tokio::spawn(async move {
+        cluster_notify.notified().await;
+    }));
+    let mut running = RunningHosting {
+        addr: SocketAddr::from(([127, 0, 0, 1], 0)),
+        hosting: Arc::clone(&hosting),
+        task,
+        maintenance,
+        setup_url: None,
+        cluster_task,
+    };
+    cluster_done.notify_one();
+    let fatal = tokio::time::timeout(Duration::from_secs(5), running.wait_fatal())
+        .await
+        .expect("the Cluster task exit is observed");
+    assert_eq!(fatal, "the Cluster task exited");
+    listener_done.notify_one();
+    running.shutdown().await;
 }

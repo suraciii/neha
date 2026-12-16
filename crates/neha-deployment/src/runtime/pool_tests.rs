@@ -1784,7 +1784,10 @@ async fn wake_round_scans_only_due_spaces_in_this_compute_pool() {
         runtime.placement = SpacePlacement::cluster_with_node_for_test(Role::Space, node);
         runtime.directory_drift.lock().unwrap().last_cluster_run = Some(std::time::Instant::now());
     });
-    hosting.cluster_round(true).await.unwrap();
+    hosting
+        .cluster_round(true, &mut crate::runtime::ClusterRejoin::default())
+        .await
+        .unwrap();
     let calls = gateway.calls();
     assert_eq!(calls.len(), 1, "only the due pool-a Space is woken");
     assert_eq!(calls[0].path, format!("/internal/spaces/{pool_a}/wake"));

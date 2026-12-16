@@ -1332,9 +1332,13 @@ impl SpaceServer {
         clock: Arc<dyn crate::clock::Clock>,
     ) -> Result<Self, ServerError> {
         let proxy = ProxyConfig::local_for_test();
+        let heartbeat = crate::postgres::heartbeat_pool_from(&pool)
+            .await
+            .map_err(|error| ServerError::Postgres(error.to_string()))?;
         let pools = Arc::new(crate::postgres::PgPools {
             business: Arc::new(pool),
             control: Arc::new(control_pool),
+            heartbeat: Arc::new(heartbeat),
         });
         Self::open_with(SpaceOptions {
             home,
@@ -2127,7 +2131,17 @@ async fn resolve_path(path: &Path) -> Result<PathBuf, std::io::Error> {
 }
 
 async fn ready(State(server): State<Arc<SpaceServer>>) -> Response {
-    if server.is_closed() {
+    #[cfg(feature = "postgres")]
+    let fenced = server.cluster_node().is_some_and(|node| node.is_fenced());
+    #[cfg(not(feature = "postgres"))]
+    let fenced = false;
+    if fenced {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({"status": "fenced"})),
+        )
+            .into_response()
+    } else if server.is_closed() {
         (
             StatusCode::SERVICE_UNAVAILABLE,
             Json(serde_json::json!({"status": "shutting_down"})),
@@ -3421,5 +3435,40 @@ mod workspace_archive_start_tests {
             "with no transfer the ordinary idle passivation still applies"
         );
         server.close();
+    }
+}
+
+#[cfg(all(test, feature = "postgres"))]
+mod cluster_fencing_ready_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn ready_reports_503_while_the_cluster_node_is_fenced() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            eprintln!("skipping PostgreSQL ready fencing test: NEHA_TEST_DATABASE_URL is not set");
+            return;
+        };
+        let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let control = crate::postgres::control_pool_from(&pool).await.unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let space = Id::new();
+        let home = crate::home::Home::open(directory.path().join("space")).unwrap();
+        let server = Arc::new(
+            crate::server::test_support::open_postgres(home, (*pool).clone(), control, space)
+                .await
+                .unwrap(),
+        );
+        assert_eq!(
+            ready(State(Arc::clone(&server))).await.status(),
+            StatusCode::OK
+        );
+        server
+            .cluster_node()
+            .expect("a PostgreSQL Space has a Pod membership")
+            .expire_watchdog_for_test();
+        assert_eq!(
+            ready(State(server)).await.status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
     }
 }

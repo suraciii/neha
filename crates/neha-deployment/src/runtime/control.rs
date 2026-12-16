@@ -858,15 +858,21 @@ impl Hosting {
         let Some(pool) = &self.cp.cluster_pool else {
             return Ok(());
         };
-        let mut transaction = pool
-            .begin()
-            .await
-            .map_err(|error| HostingError::Message(error.to_string()))?;
-        let elected: bool = sqlx::query_scalar(
-            "SELECT pg_try_advisory_xact_lock(734_220_101, hashtext(COALESCE(current_schema(), '')))",
+        let mut transaction =
+            tokio::time::timeout(neha_host::types::BACKGROUND_STEP_TIMEOUT, pool.begin())
+                .await
+                .map_err(|_| HostingError::Message("the control retry lock timed out".to_owned()))?
+                .map_err(|error| HostingError::Message(error.to_string()))?;
+        let elected: bool = tokio::time::timeout(
+            neha_host::types::BACKGROUND_STEP_TIMEOUT,
+            sqlx::query_scalar(
+                "SELECT pg_try_advisory_xact_lock(734_220_101, \
+                 hashtext(COALESCE(current_schema(), '')))",
+            )
+            .fetch_one(&mut *transaction),
         )
-        .fetch_one(&mut *transaction)
         .await
+        .map_err(|_| HostingError::Message("the control retry election timed out".to_owned()))?
         .map_err(|error| HostingError::Message(error.to_string()))?;
         if !elected {
             return Ok(());
@@ -941,9 +947,9 @@ impl Hosting {
             }
         }
         drop(queue);
-        transaction
-            .commit()
+        tokio::time::timeout(neha_host::types::BACKGROUND_STEP_TIMEOUT, transaction.commit())
             .await
+            .map_err(|_| HostingError::Message("the control retry commit timed out".to_owned()))?
             .map_err(|error| HostingError::Message(error.to_string()))?;
         Ok(())
     }

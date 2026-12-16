@@ -3,6 +3,7 @@
 #![cfg(feature = "postgres")]
 
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::body::to_bytes;
@@ -10,6 +11,7 @@ use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use neha::id::Id;
+use neha_deployment::test_support::hosting as hosting_test;
 use neha_deployment::test_support::postgres as pg_test;
 use neha_deployment::{Hosting, RunningHosting};
 use neha_host::{Config, Role};
@@ -155,54 +157,7 @@ async fn hosting_keeps_a_live_draining_owner_and_takes_over_an_expired_one() {
     )
     .await;
 
-    let token =
-        std::fs::read_to_string(host._directory.path().join("host/operator-token")).unwrap();
-    let client = Client::new();
-    let root = format!("http://{}", host.running.addr);
-    let setup = client
-        .post(format!("{root}/api/host/setup"))
-        .header("host", "neha.test")
-        .header("origin", "https://neha.test")
-        .json(&json!({
-            "token": token.trim(),
-            "email": "owner@example.com",
-            "display_name": "Owner",
-            "password": "correct horse battery staple",
-        }))
-        .send()
-        .await
-        .unwrap();
-    assert!(setup.status().is_success(), "setup: {}", setup.status());
-    let cookie = setup
-        .headers()
-        .get(axum::http::header::SET_COOKIE)
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .split(';')
-        .next()
-        .unwrap()
-        .to_owned();
-    let created = client
-        .post(format!("{root}/api/host/spaces"))
-        .header("host", "neha.test")
-        .header("origin", "https://neha.test")
-        .header("cookie", &cookie)
-        .json(&json!({"name": "Home", "address": "home"}))
-        .send()
-        .await
-        .unwrap();
-    assert!(
-        created.status().is_success(),
-        "create: {}",
-        created.status()
-    );
-    let space: serde_json::Value = created.json().await.unwrap();
-    let space = space["space"]["id"]
-        .as_str()
-        .unwrap()
-        .parse::<Id>()
-        .unwrap();
+    let space = setup_owner_and_space(&host).await;
 
     let first_server = first.running.open_runtime_for_test("home").await.unwrap();
     let master_key = first
@@ -311,6 +266,213 @@ async fn hosting_keeps_a_live_draining_owner_and_takes_over_an_expired_one() {
     second.running.shutdown().await;
     third.running.shutdown().await;
     first.running.shutdown().await;
+    host.running.shutdown().await;
+    s3_task.abort();
+    admin.close().await;
+    pool.close().await;
+}
+
+/// Runs an S3-backed test in a child process so the AWS credential variables
+/// other tests observe are never polluted by this process.
+fn rerun_isolated_s3_credentials(test_name: &str) -> bool {
+    if std::env::var_os("NEHA_TEST_S3_CREDENTIALS").is_some() {
+        return false;
+    }
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            &format!("postgres_hosting_takeover::{test_name}"),
+            "--nocapture",
+        ])
+        .env("NEHA_TEST_S3_CREDENTIALS", "1")
+        .env("AWS_ACCESS_KEY_ID", "test")
+        .env("AWS_SECRET_ACCESS_KEY", "test")
+        .env("AWS_EC2_METADATA_DISABLED", "true")
+        .status()
+        .unwrap();
+    assert!(
+        status.success(),
+        "the credential-isolated {test_name} test failed"
+    );
+    true
+}
+
+/// Sets up the first Account and creates one Space through the Host API.
+async fn setup_owner_and_space(host: &Node) -> Id {
+    let token =
+        std::fs::read_to_string(host._directory.path().join("host/operator-token")).unwrap();
+    let client = Client::new();
+    let root = format!("http://{}", host.running.addr);
+    let setup = client
+        .post(format!("{root}/api/host/setup"))
+        .header("host", "neha.test")
+        .header("origin", "https://neha.test")
+        .json(&json!({
+            "token": token.trim(),
+            "email": "owner@example.com",
+            "display_name": "Owner",
+            "password": "correct horse battery staple",
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert!(setup.status().is_success(), "setup: {}", setup.status());
+    let cookie = setup
+        .headers()
+        .get(axum::http::header::SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+    let created = client
+        .post(format!("{root}/api/host/spaces"))
+        .header("host", "neha.test")
+        .header("origin", "https://neha.test")
+        .header("cookie", &cookie)
+        .json(&json!({"name": "Home", "address": "home"}))
+        .send()
+        .await
+        .unwrap();
+    assert!(
+        created.status().is_success(),
+        "create: {}",
+        created.status()
+    );
+    let space: serde_json::Value = created.json().await.unwrap();
+    space["space"]["id"]
+        .as_str()
+        .unwrap()
+        .parse::<Id>()
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fenced_space_pod_rejoins_under_a_new_pod_id_and_reopens_its_space() {
+    if rerun_isolated_s3_credentials(
+        "a_fenced_space_pod_rejoins_under_a_new_pod_id_and_reopens_its_space",
+    ) {
+        return;
+    }
+    let Some(database_url) = neha_space::test_support::postgres::test_database_url() else {
+        eprintln!("skipping Hosting rejoin: NEHA_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let (pool, schema) = pg_test::test_pool(&database_url).await.unwrap();
+    let admin = pg_test::test_admin_pool(&database_url, &schema)
+        .await
+        .unwrap();
+    let control = pg_test::control_pool_from(&pool).await.unwrap();
+
+    let s3_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let s3_addr = s3_listener.local_addr().unwrap();
+    let s3_task = tokio::spawn(async move {
+        let app = Router::new()
+            .fallback(s3_mock)
+            .with_state(S3State::default());
+        let _ = axum::serve(s3_listener, app).await;
+    });
+    let s3 = format!("http://{s3_addr}");
+
+    let host = Node::start(
+        tempfile::tempdir().unwrap(),
+        (*pool).clone(),
+        control.clone(),
+        Role::Host,
+        &s3,
+    )
+    .await;
+    let space_pod = Node::start(
+        tempfile::tempdir().unwrap(),
+        (*pool).clone(),
+        control,
+        Role::Space,
+        &s3,
+    )
+    .await;
+    let space = setup_owner_and_space(&host).await;
+
+    let client = Client::new();
+    let pod_probe = |path: &'static str| {
+        let client = client.clone();
+        let url = format!("http://{}{}", space_pod.running.addr, path);
+        async move {
+            client
+                .get(url)
+                .header("host", "neha.test")
+                .send()
+                .await
+                .unwrap()
+                .status()
+        }
+    };
+
+    let first = space_pod
+        .running
+        .open_runtime_for_test("home")
+        .await
+        .expect("the Space opens on the first identity");
+    let token_before = pg_test::fencing_token_for_test(&pool, space).await.unwrap();
+    let old_pod_id = hosting_test::pod_id_for_test(&space_pod.running).expect("a Pod id");
+    assert_eq!(pod_probe("/readyz").await, StatusCode::OK);
+    assert_eq!(pod_probe("/healthz").await, StatusCode::OK);
+
+    hosting_test::fence_pod_for_test(&space_pod.running);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let new_pod_id = loop {
+        let current = hosting_test::pod_id_for_test(&space_pod.running).expect("a Pod id");
+        if current != old_pod_id {
+            break current;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the fenced Pod did not rejoin under a new identity within 10s"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    assert!(
+        server_test::is_closed_for_test(&first),
+        "the fenced Pod unloaded the Space"
+    );
+    drop(first);
+    let old_pod_uuid = old_pod_id.parse::<Uuid>().unwrap();
+    let new_pod_uuid = new_pod_id.parse::<Uuid>().unwrap();
+    let rows: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM cluster_nodes WHERE pod_id = ANY($1) \
+         AND last_heartbeat >= now() - interval '16 seconds'",
+    )
+    .bind(vec![old_pod_uuid, new_pod_uuid])
+    .fetch_one(&admin)
+    .await
+    .unwrap();
+    assert_eq!(
+        rows, 2,
+        "the fenced old row is retained until its TTL beside the new identity"
+    );
+    assert_eq!(
+        pod_probe("/readyz").await,
+        StatusCode::OK,
+        "the rejoined Pod is Ready"
+    );
+    assert_eq!(pod_probe("/healthz").await, StatusCode::OK);
+
+    pg_test::expire_pod_for_test(&pool, old_pod_uuid)
+        .await
+        .unwrap();
+    let reopened = space_pod
+        .running
+        .open_runtime_for_test("home")
+        .await
+        .expect("the new identity reopens the Space");
+    let token_after = pg_test::fencing_token_for_test(&pool, space).await.unwrap();
+    assert!(
+        token_after > token_before,
+        "reopening advances the fencing token: {token_after} vs {token_before}"
+    );
+    drop(reopened);
+    space_pod.running.shutdown().await;
     host.running.shutdown().await;
     s3_task.abort();
     admin.close().await;

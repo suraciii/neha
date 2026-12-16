@@ -155,18 +155,19 @@ impl Manager {
             self.offline.clear();
             return Ok(());
         }
-        let spaces = hosting
-            .cp
-            .store
-            .all_spaces()
-            .await?
-            .into_iter()
-            .filter(|space| {
-                space.status == STATUS_ACTIVE
-                    && space.deleted_at.is_none()
-                    && space.compute_pool == hosting.compute_pool
-            })
-            .collect::<Vec<_>>();
+        let spaces = tokio::time::timeout(
+            neha_host::types::BACKGROUND_STEP_TIMEOUT,
+            hosting.cp.store.all_spaces(),
+        )
+        .await
+        .map_err(|_| HostingError::Message("the channel Space scan timed out".to_owned()))??
+        .into_iter()
+        .filter(|space| {
+            space.status == STATUS_ACTIVE
+                && space.deleted_at.is_none()
+                && space.compute_pool == hosting.compute_pool
+        })
+        .collect::<Vec<_>>();
         let live = spaces.iter().map(|space| space.id).collect::<HashSet<_>>();
         self.offline.retain(|space, _| live.contains(space));
         // A task that lost its lease or finished its work must not keep the
@@ -1167,21 +1168,30 @@ pub(crate) async fn cluster_pods(hosting: &Arc<DeploymentRuntime>) -> (Vec<Strin
     let Some(pool) = hosting.cp.store.control_pool() else {
         return (Vec::new(), None);
     };
-    let pods = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "SELECT pod_id::text FROM cluster_nodes \
-          WHERE compute_pool = $1 \
-            AND last_heartbeat >= now() - interval '{CLUSTER_LEASE_TTL_SECS} seconds' \
-            AND NOT draining AND pod_addr <> '' \
-          ORDER BY pod_id"
-    )))
-    .bind(hosting.compute_pool.as_str())
-    .fetch_all(&pool)
+    let pods = tokio::time::timeout(
+        neha_host::types::BACKGROUND_STEP_TIMEOUT,
+        sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT pod_id::text FROM cluster_nodes \
+              WHERE compute_pool = $1 \
+                AND last_heartbeat >= now() - interval '{CLUSTER_LEASE_TTL_SECS} seconds' \
+                AND NOT draining AND pod_addr <> '' \
+              ORDER BY pod_id"
+        )))
+        .bind(hosting.compute_pool.as_str())
+        .fetch_all(&pool),
+    )
     .await
+    .ok()
+    .and_then(Result::ok)
     .unwrap_or_default();
-    let now = sqlx::query_scalar::<_, i64>("SELECT (EXTRACT(EPOCH FROM now()) * 1000000)::BIGINT")
-        .fetch_one(&pool)
-        .await
-        .ok();
+    let now = tokio::time::timeout(
+        neha_host::types::BACKGROUND_STEP_TIMEOUT,
+        sqlx::query_scalar::<_, i64>("SELECT (EXTRACT(EPOCH FROM now()) * 1000000)::BIGINT")
+            .fetch_one(&pool),
+    )
+    .await
+    .ok()
+    .and_then(Result::ok);
     (pods, now)
 }
 

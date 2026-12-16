@@ -249,7 +249,10 @@ async fn release_row_scoped(
 
 impl Drop for LeaseInner {
     fn drop(&mut self) {
-        if self.released.load(Ordering::SeqCst) {
+        if self.released.load(Ordering::SeqCst)
+            || self.lost.load(Ordering::SeqCst)
+            || self.node.is_fenced()
+        {
             return;
         }
         let space_id = self.space_id;
@@ -335,4 +338,101 @@ pub async fn fencing_token_for_test(
             StoreError::Database(error) => error,
             other => sqlx::Error::Protocol(other.to_string()),
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    async fn lease_owner(pool: &PgPool, space_id: Id) -> Option<Uuid> {
+        let mut tx = ScopedPgTx::begin_read(pool, space_id).await.unwrap();
+        let owner: Option<Uuid> =
+            sqlx::query_scalar("SELECT owner_pod_id FROM space_leases WHERE space_id = $1")
+                .bind(*space_id.as_uuid())
+                .fetch_one(tx.conn_mut())
+                .await
+                .unwrap();
+        tx.commit().await.unwrap();
+        owner
+    }
+
+    #[tokio::test]
+    async fn dropping_a_fenced_or_lost_lease_leaves_the_lease_row_owned() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            eprintln!("skipping PostgreSQL lease drop test: NEHA_TEST_DATABASE_URL is not set");
+            return;
+        };
+        let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let control_pool = crate::postgres::control_pool_from(&pool).await.unwrap();
+        let heartbeat = neha_sql::postgres::heartbeat_pool_from(&pool)
+            .await
+            .unwrap();
+        let node =
+            ClusterNode::start_without_override(heartbeat, "127.0.0.1:7337".to_owned(), "default")
+                .await
+                .unwrap();
+        node.stop_heartbeat_for_test();
+
+        let released_space = Id::new();
+        let released = SpaceLease::acquire(control_pool.clone(), released_space, Arc::clone(&node))
+            .await
+            .unwrap();
+        let lost_space = Id::new();
+        let lost = SpaceLease::acquire(control_pool.clone(), lost_space, Arc::clone(&node))
+            .await
+            .unwrap();
+        let fenced_space = Id::new();
+        let fenced = SpaceLease::acquire(control_pool.clone(), fenced_space, Arc::clone(&node))
+            .await
+            .unwrap();
+
+        // Positive control: dropping an ordinary lease still spawns the
+        // best-effort release.
+        drop(released);
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while lease_owner(&pool, released_space).await.is_some() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("a normal drop still releases the lease row");
+
+        lost.inner.lost.store(true, Ordering::SeqCst);
+        let tasks_before = tokio::runtime::Handle::current()
+            .metrics()
+            .num_alive_tasks();
+        drop(lost);
+        assert_eq!(
+            tokio::runtime::Handle::current()
+                .metrics()
+                .num_alive_tasks(),
+            tasks_before,
+            "a lost lease must not spawn a release task"
+        );
+        assert_eq!(
+            lease_owner(&pool, lost_space).await,
+            Some(node.pod_id()),
+            "a lost lease row still belongs to the original Pod"
+        );
+
+        node.expire_watchdog_for_test();
+        assert!(node.is_fenced());
+        let tasks_before = tokio::runtime::Handle::current()
+            .metrics()
+            .num_alive_tasks();
+        drop(fenced);
+        assert_eq!(
+            tokio::runtime::Handle::current()
+                .metrics()
+                .num_alive_tasks(),
+            tasks_before,
+            "a fenced lease must not spawn a release task"
+        );
+        assert_eq!(
+            lease_owner(&pool, fenced_space).await,
+            Some(node.pod_id()),
+            "a fenced lease row still belongs to the original Pod"
+        );
+    }
 }
