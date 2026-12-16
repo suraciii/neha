@@ -383,6 +383,9 @@ pub(super) async fn run(command: Serve) -> Result<()> {
         result = stop.wait() => ServeExit::Stop(result),
         fatal = running.wait_fatal() => ServeExit::Fatal(fatal),
     };
+    if let Some(task) = relay_task {
+        task.abort();
+    }
     let reason = match exit {
         ServeExit::Stop(result) => result.context("cannot listen for a stop signal")?,
         ServeExit::Fatal(task) => {
@@ -413,9 +416,6 @@ pub(super) async fn run(command: Serve) -> Result<()> {
         uptime_s = running_since.elapsed().as_secs(),
         "the deployment is stopping"
     );
-    if let Some(task) = relay_task {
-        task.abort();
-    }
     if deployment == neha_space::DeploymentMode::Standalone {
         // A Hosted single-Space deployment drains for one Model attempt. A
         // user who presses Ctrl-C again during that wait means "stop now":
