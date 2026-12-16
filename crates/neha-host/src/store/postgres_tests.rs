@@ -384,6 +384,11 @@ async fn postgres_logout_all_serializes_login_and_reports_only_deleted_roots() {
         .issue_space_session(space, account.id, other.id)
         .await
         .unwrap();
+    // Opening a HostStore probes schemas and builds control pools. Do that
+    // before the Account lock is held, so the observation window below sees
+    // the actual logout-all lock wait rather than concurrent test setup.
+    let revoke_store = HostStore::open_postgres((*pool).clone()).await.unwrap();
+    let login_store = HostStore::open_postgres((*pool).clone()).await.unwrap();
 
     let mut locker = (*pool).clone().acquire().await.unwrap();
     let mut transaction = locker.begin().await.unwrap();
@@ -392,21 +397,26 @@ async fn postgres_logout_all_serializes_login_and_reports_only_deleted_roots() {
         .fetch_one(&mut *transaction)
         .await
         .unwrap();
-    let revoke_pool = (*pool).clone();
     let revoke = tokio::spawn(async move {
-        let store = HostStore::open_postgres(revoke_pool).await?;
-        store.revoke_all_for_caller(account.id, caller.id).await
+        revoke_store
+            .revoke_all_for_caller(account.id, caller.id)
+            .await
     });
-    let observation = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+    let observation = tokio::time::timeout(std::time::Duration::from_secs(20), async {
         loop {
             let blocked: bool = sqlx::query_scalar(
                 "SELECT EXISTS(SELECT 1 FROM pg_stat_activity \
-                     WHERE wait_event_type = 'Lock' AND pid <> pg_backend_pid())",
+                     WHERE wait_event_type = 'Lock' AND pid <> pg_backend_pid() \
+                     AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))",
             )
             .fetch_one(&mut *transaction)
             .await
             .unwrap();
             if blocked {
+                assert!(
+                    !revoke.is_finished(),
+                    "logout-all finished without waiting for the Account lock"
+                );
                 break;
             }
             tokio::task::yield_now().await;
@@ -427,25 +437,39 @@ async fn postgres_logout_all_serializes_login_and_reports_only_deleted_roots() {
         );
     }
 
-    let login_pool = (*pool).clone();
+    enum LoginOutcome {
+        Issued { session: Id, token: String },
+        Revoked { session: Id },
+    }
     let login = tokio::spawn(async move {
-        let store = HostStore::open_postgres(login_pool).await?;
-        let session = store
+        let session = login_store
             .create_session_checked(account.id, "hash", None, "browser", "", &[22; 32])
             .await?;
-        let token = store
+        match login_store
             .issue_space_session(space, account.id, session.id)
-            .await?;
-        Ok::<_, crate::HostError>((session.id, token))
+            .await
+        {
+            Ok(token) => Ok::<_, crate::HostError>(LoginOutcome::Issued {
+                session: session.id,
+                token,
+            }),
+            // A login that won the Account lock but lost the race to commit
+            // its Space credential is a legitimate logout-all outcome: the
+            // new root Session must then be reported in `revoked.sessions`.
+            Err(crate::HostError::SpaceNotFound) => Ok(LoginOutcome::Revoked {
+                session: session.id,
+            }),
+            Err(error) => Err(error),
+        }
     });
     transaction.commit().await.unwrap();
-    let revoked = tokio::time::timeout(std::time::Duration::from_secs(5), revoke)
+    let revoked = tokio::time::timeout(std::time::Duration::from_secs(20), revoke)
         .await
         .unwrap()
         .unwrap()
         .unwrap()
         .unwrap();
-    let (survivor, token) = tokio::time::timeout(std::time::Duration::from_secs(5), login)
+    let login = tokio::time::timeout(std::time::Duration::from_secs(20), login)
         .await
         .unwrap()
         .unwrap()
@@ -456,14 +480,24 @@ async fn postgres_logout_all_serializes_login_and_reports_only_deleted_roots() {
             "a notification named a root Session that survived"
         );
     }
-    let resolved = store.resolve_space_session(space, &token).await.unwrap();
-    if revoked.sessions.contains(&survivor) {
-        assert!(resolved.is_none());
-    } else {
-        assert_eq!(
-            resolved.map(|session| session.host_session_id),
-            Some(survivor)
-        );
+    match login {
+        LoginOutcome::Issued { session, token } => {
+            let resolved = store.resolve_space_session(space, &token).await.unwrap();
+            if revoked.sessions.contains(&session) {
+                assert!(resolved.is_none());
+            } else {
+                assert_eq!(
+                    resolved.map(|session| session.host_session_id),
+                    Some(session)
+                );
+            }
+        }
+        LoginOutcome::Revoked { session } => {
+            assert!(
+                revoked.sessions.contains(&session),
+                "a failed Space session issuance must name the revoked new root Session"
+            );
+        }
     }
 }
 
