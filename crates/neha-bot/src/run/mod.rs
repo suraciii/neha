@@ -1,0 +1,104 @@
+//! The Bot Run engine: the queue, execution, recording, and recovery of Runs.
+//!
+//! A Run is one persistent `(Bot, Conversation, Acting User)` execution. The
+//! record is the queue: [`queue`] owns the per-Bot pump, `lifecycle` owns the
+//! queue-side start and failure writes, `execute` owns the Model loop's
+//! request lifecycle, `journal` records each step and tool answer, and
+//! `prompt`, `action`, `recovery`, and `canvas` build what the Model
+//! reads and answers. `redaction`, `drafts`, `naming`, `ssh_plan`, and
+//! `management_call` hold the pure rules the Run engine and the delivery layer
+//! share. The command surface supplies its MCP capabilities, recovery planner,
+//! and Computer runtime through narrow traits.
+
+mod action;
+pub use action::{MAX_ANSWER_BYTES, page_reference};
+pub mod admission;
+pub mod auto_review;
+pub mod canvas;
+pub mod drafts;
+mod execute;
+pub mod journal;
+mod lifecycle;
+pub mod management_call;
+pub mod model;
+pub mod naming;
+pub mod process_wake;
+mod prompt;
+pub mod queue;
+pub use queue::*;
+mod recovery;
+pub mod redaction;
+pub mod ssh_plan;
+
+pub use execute::{OfferedTools, ScreenOffer, UnavailableMcp};
+
+pub use model::{check_thinking_capability, provider_protocol, selected_default_thinking};
+
+pub use execute::Finished;
+pub use execute::{
+    ActionScrubber, RunActionRuntime, RunExecution, RunRecoveryPlanner, bot_environment,
+    cache_key_for_run, compact_history, execute_run, finish_completion, finish_recovered_final,
+    load_resume_continuation, maybe_settle_legacy_command, replay_pictures, restore_loaded_tools,
+    run_access, screens_offered,
+};
+#[cfg(any(test, feature = "test-support"))]
+pub use execute::{
+    pause_recovered_final, pause_recovered_final_for_test, pause_wait_before_record_for_test,
+    verify_recovered_action,
+};
+#[cfg(test)]
+pub use execute::{
+    record_recovered_action, recorded_pictures, screens_offered_in, unrecoverable_action_reply,
+};
+pub use journal::ExposedMcpTool;
+#[cfg(test)]
+pub use journal::FlushedNote;
+pub use journal::finish_run;
+#[cfg(feature = "test-support")]
+pub use journal::memory_pause;
+#[cfg(test)]
+pub use journal::mid_run_cut;
+pub use journal::{
+    CallIndex, Compactor, InstructionState, McpCatalog, PromptParts, ReasoningRedactor, RunLog,
+    RunRecorder, TrustedMcp, exceeded_budget,
+};
+#[cfg(test)]
+pub use journal::{
+    MAX_TOOL_NAME_BYTES, deliveries_in_thread, mcp_call_identity_matches, plan_credential_request,
+};
+#[cfg(test)]
+pub use lifecycle::fail_queued_run;
+#[cfg(test)]
+pub use lifecycle::resumed_access;
+pub use lifecycle::{ContinuePlan, PendingRun, RecoveryPlan};
+pub use lifecycle::{
+    fail_resume, fail_run, fail_run_locked, known_usage, quota_refusal_text,
+    resume_pending_with_billing, run_is_active,
+};
+pub use prompt::PrerequisiteEvidence;
+#[cfg(test)]
+pub use prompt::delivery_text;
+pub use prompt::guide_visible;
+pub use prompt::load_prerequisite_evidence;
+pub use prompt::run_tools_and_skills;
+pub use prompt::snapshot_message_text;
+pub use prompt::{
+    HistoryCursor, build_history_from_snapshot, history_cursors_from_snapshot,
+    history_messages_from_snapshot, load_history_snapshot, subagent_history_from_snapshot,
+};
+#[cfg(test)]
+pub use prompt::{
+    build_history, compaction_span, compaction_span_from_snapshot, history_messages,
+    history_messages_for_run, memory_prompt, memory_prompt_for, model_message, prompt_for,
+    system_prompt,
+};
+#[cfg(test)]
+pub use recovery::prepare_recovery as plan_recovery;
+#[cfg(test)]
+pub use recovery::{
+    REPLAYED_MEMORY_RESULT, a_write_can_be_verified, allows_silent, append_replay, is_memory_call,
+    is_plan_call, recorded_model_name,
+};
+pub use recovery::{
+    RecordedToolNames, RecoveryInput, prepare_recovery_snapshot, prepare_resume as plan_resume,
+};

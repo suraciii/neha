@@ -192,6 +192,7 @@ pub(crate) use crate::commands::runs::prepare_recovery;
 use crate::commands::runs::prepare_resume;
 #[cfg(test)]
 pub(crate) use crate::commands::runs::reasoning_row;
+#[allow(unused_imports)]
 pub(crate) use crate::commands::runs::resume_run;
 pub(crate) use crate::commands::runs::stop_end_events;
 #[cfg(test)]

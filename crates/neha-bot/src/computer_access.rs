@@ -1,0 +1,502 @@
+//! The single authority for which Computer one Run may act on.
+//!
+//! A Bot lives on exactly one Home Computer. A Computer's owner may also grant
+//! that Bot use of another Computer they own. Every path that offers, approves,
+//! or executes a Computer action reads this module, so the five conditions a
+//! grant needs cannot drift apart:
+//!
+//! 1. the Bot belongs to the acting User;
+//! 2. the Computer belongs to the acting User;
+//! 3. a Computer Grant names this `(Computer, Bot)` pair;
+//! 4. the Conversation is the acting User's own private Chat;
+//! 5. the Run came from the acting User, not from Automation or a Subagent.
+
+use neha::id::Id;
+use neha::record::RunOrigin;
+
+use neha_record::state::{BotView, RunView, State};
+
+/// How a Run reaches one Computer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ComputerUseKind {
+    /// The Bot's Home Computer, always available.
+    Home,
+    /// A Computer Grant, available only under the five conditions.
+    Granted,
+}
+
+/// Why a Run may not use one Computer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ComputerUseError {
+    /// The Run acts for someone other than the Bot's owner.
+    NotBotOwner,
+    /// No such Computer.
+    NotFound,
+    /// The Computer belongs to someone other than the acting User.
+    NotComputerOwner,
+    /// No grant names this `(Computer, Bot)` pair.
+    NotGranted,
+    /// A grant applies only in a private, attended Chat.
+    RequiresPrivateAttendedChat,
+    /// This version grants Local and SSH Computers only.
+    NotGrantable,
+}
+
+impl ComputerUseError {
+    /// The sentence a Model or a client reads.
+    #[must_use]
+    pub const fn message(self) -> &'static str {
+        match self {
+            Self::NotBotOwner => "only the Bot's owner may use its granted Computers",
+            Self::NotFound => "that Computer does not exist",
+            Self::NotComputerOwner => "the Computer belongs to someone else",
+            Self::NotGranted => "this Bot has no grant for that Computer",
+            Self::RequiresPrivateAttendedChat => {
+                "a granted Computer applies only in the owner's own Chat during an attended Run"
+            }
+            Self::NotGrantable => {
+                "only a Local Computer or an SSH Computer can be granted to a Bot in this version"
+            }
+        }
+    }
+}
+
+/// Returns how one Run reaches a target Computer, or why it may not.
+pub fn resolve_run_computer_use(
+    state: &State,
+    run: &RunView,
+    bot: &BotView,
+    target: Id,
+) -> Result<ComputerUseKind, ComputerUseError> {
+    let home = home_computer(run, bot);
+    if target == home {
+        return Ok(ComputerUseKind::Home);
+    }
+    if run.acting != bot.owner {
+        return Err(ComputerUseError::NotBotOwner);
+    }
+    let computer = state
+        .computers
+        .get(&target)
+        .ok_or(ComputerUseError::NotFound)?;
+    if computer.owner != run.acting {
+        return Err(ComputerUseError::NotComputerOwner);
+    }
+    // A Local Computer fences its folders through its daemon; an SSH Computer
+    // has no fence at all, so its approval card is the boundary instead. A
+    // Hosted Computer is refused: a grant must never wake a billed Worker.
+    if !matches!(computer.kind.as_str(), "local" | "ssh") {
+        return Err(ComputerUseError::NotGrantable);
+    }
+    if !state.has_computer_grant(target, bot.id) {
+        return Err(ComputerUseError::NotGranted);
+    }
+    // Cross-Computer access belongs only to a private Chat, never a Board Thread.
+    if run.origin != RunOrigin::User || !state.chats.contains_key(&run.chat) {
+        return Err(ComputerUseError::RequiresPrivateAttendedChat);
+    }
+    Ok(ComputerUseKind::Granted)
+}
+
+/// The Computer a Run acts on when no action names one.
+#[must_use]
+pub fn home_computer(run: &RunView, bot: &BotView) -> Id {
+    run.computer.unwrap_or(bot.computer)
+}
+
+/// The Computers a Run may name beside its Home Computer, in record order.
+///
+/// An empty answer is the ordinary single-Computer Run: its prompt and tools
+/// stay exactly what they always were.
+#[must_use]
+pub fn eligible_granted_computers(state: &State, run: &RunView, bot: &BotView) -> Vec<Id> {
+    if run.acting != bot.owner
+        || run.origin != RunOrigin::User
+        || !state.chats.contains_key(&run.chat)
+    {
+        return Vec::new();
+    }
+    state
+        .granted_computers(bot.id)
+        .into_iter()
+        .filter(|computer| {
+            state
+                .computers
+                .get(computer)
+                .is_some_and(|view| view.owner == run.acting && view.id != home_computer(run, bot))
+        })
+        .collect()
+}
+
+/// Resolves the `computer` argument one tool call carries.
+///
+/// Absent names the Home Computer. A value may be an exact identifier or a
+/// name that names exactly one Computer the Run may use.
+pub fn resolve_tool_target(
+    state: &State,
+    run: &RunView,
+    bot: &BotView,
+    arguments: &serde_json::Value,
+) -> Result<Id, String> {
+    let home = home_computer(run, bot);
+    let Some(named) = arguments
+        .get("computer")
+        .or_else(|| arguments.get("to_computer"))
+        .and_then(|value| value.as_str())
+    else {
+        return Ok(home);
+    };
+    resolve_named_computer(state, run, bot, Some(named))
+}
+
+/// Resolves one optional Computer name or id.
+///
+/// Absent or empty names the Home Computer. A name must name exactly one
+/// Computer among the Home and granted ones.
+pub fn resolve_named_computer(
+    state: &State,
+    run: &RunView,
+    bot: &BotView,
+    named: Option<&str>,
+) -> Result<Id, String> {
+    let home = home_computer(run, bot);
+    let Some(named) = named else {
+        return Ok(home);
+    };
+    let named = named.trim();
+    if named.is_empty() {
+        return Ok(home);
+    }
+    let target = if let Ok(id) = named.parse::<Id>() {
+        id
+    } else {
+        let mut matches: Vec<Id> = std::iter::once(home)
+            .chain(eligible_granted_computers(state, run, bot))
+            .filter(|computer| {
+                state
+                    .computers
+                    .get(computer)
+                    .is_some_and(|view| view.name.eq_ignore_ascii_case(named))
+            })
+            .collect();
+        match matches.len() {
+            0 => return Err(format!("there is no Computer named {named:?}")),
+            1 => matches.remove(0),
+            _ => {
+                return Err(format!(
+                    "more than one Computer is named {named:?}; pass its exact ID"
+                ));
+            }
+        }
+    };
+    resolve_run_computer_use(state, run, bot, target)
+        .map_err(|error| error.message().to_owned())?;
+    Ok(target)
+}
+
+/// Returns whether a Run read something outside the target Computer.
+///
+/// A tool result from an MCP server, or any earlier Computer action that ran
+/// on another Computer, is content the target Computer never produced. A Run
+/// that acts only on the target Computer is not tainted by its own reads: a
+/// User who asks the Bot to tidy files on their laptop must not answer a card
+/// for every command.
+///
+/// The one-time pivot also reads the unified taint sources that reach no
+/// Computer Action: a Watcher trigger, a Subagent delivery the Run consumed,
+/// and a `subagent_list` detail read. Those answer with text the target
+/// machine never produced, so a Run that read one has crossed a boundary even
+/// when every Action it recorded ran on the target.
+#[must_use]
+pub fn tainted_outside_computer(state: &State, run: &RunView, target: Id) -> bool {
+    let Some(view) = state.runs.get(&run.id) else {
+        return false;
+    };
+    // A process wake's input was produced by a program on the Computer, not
+    // by a person. Nothing in it may reach a second Computer without the
+    // User's one-time answer.
+    if view.origin == RunOrigin::ProcessEvent {
+        return true;
+    }
+    // A Home action records no target, so an action without one belongs to the
+    // Run's Home Computer; a record written before Grants existed has no target
+    // on any action and every one of them is the Home Computer's.
+    let home = state
+        .bots
+        .get(&run.bot)
+        .map(|bot| run.computer.unwrap_or(bot.computer));
+    // A Subagent continuation turn replays the private history of the earlier
+    // turns in its prompt, and every Subagent Run receives its delegated
+    // prompt from its parent Run. Either an unproven prior turn or a tainted
+    // parent makes this Run's input external even when it calls no new tool.
+    if let Some(subagent) = view.subagent {
+        if let Some(parent_id) = view.subagent_parent
+            && let Some(parent) = state.runs.get(&parent_id)
+            && parent.id != view.id
+            && parent.subagent.is_none()
+            && (crate::run::auto_review::parent_hot_taint(state, parent_id).0
+                || tainted_outside_computer(state, parent, target))
+        {
+            return true;
+        }
+        if state.runs.values().any(|prior| {
+            prior.id != view.id
+                && prior.subagent == Some(subagent)
+                && prior.chat == view.chat
+                && prior.bot == view.bot
+                && prior.acting == view.acting
+                && prior.seq < view.seq
+                && prior.tainted != Some(false)
+        }) {
+            return true;
+        }
+    }
+    let action_tainted = view.actions.iter().any(|action| {
+        if action.server.is_some() {
+            return true;
+        }
+        // A Library Page read is external text even though it reaches no
+        // Computer. It taints a later pivot to a granted Local or SSH Computer
+        // exactly as a shell read of the same Page would; a Thread read or a
+        // refused Page read carries no external body.
+        if action.finished
+            && action.status == neha::record::ActionStatus::Succeeded
+            && crate::run::auto_review::reads_library_page(&action.tool, &action.arguments)
+        {
+            return true;
+        }
+        if !is_computer_action_tool(&action.tool) {
+            return false;
+        }
+        // A transfer ran on both ends. The content it brought crosses from its
+        // source even though the recorded target is the destination. A card
+        // records the source it approved, and that identity outranks a name: a
+        // Computer renamed after the copy could otherwise make it look local.
+        // Only a copy no card recorded (a lasting Allow rule ran it) falls back
+        // to the names the call carries; a source the record cannot supply
+        // counts as outside the target.
+        if action.tool == "transfer_file" {
+            let recorded = state
+                .approvals
+                .iter()
+                .find(|approval| approval.action == action.id)
+                .map(|approval| approval.transfer_from);
+            let source = match recorded {
+                Some(Some(source)) => source,
+                Some(None) => return true,
+                None => {
+                    let named = action
+                        .arguments
+                        .get("from_computer")
+                        .and_then(|value| value.as_str());
+                    let Some(bot) = state.bots.get(&run.bot) else {
+                        return true;
+                    };
+                    match resolve_named_computer(state, run, bot, named) {
+                        Ok(source) => source,
+                        Err(_) => return true,
+                    }
+                }
+            };
+            return source != target;
+        }
+        match action.computer {
+            Some(computer) => computer != target,
+            None => home.is_none_or(|home| home != target),
+        }
+    });
+    if action_tainted {
+        return true;
+    }
+    // A Watcher's quiet check answers with command output the Run reads as
+    // its trigger; no Action records it, so the scan above cannot see it.
+    if crate::run::auto_review::watcher_trigger(view) {
+        return true;
+    }
+    state.run_replies(run.id).iter().any(|reply| {
+        // A consumed delivery is text the child produced. Only a child known
+        // clean leaves the target alone; a child that left Hot cannot prove
+        // itself clean, so it fails closed like the taint scan does.
+        let delivered = reply.consumed_deliveries.iter().any(|child| {
+            state
+                .runs
+                .get(child)
+                .is_none_or(|child| child.tainted != Some(false))
+        });
+        // A detail read carries the child's durable flag. A plain list and a
+        // definite refusal carry no external text, so they stay clean.
+        let read = reply.calls.iter().any(|call| {
+            call.server.is_none()
+                && call.tool == neha_loop::tools::SUBAGENT_LIST
+                && call
+                    .arguments
+                    .get("subagent")
+                    .is_some_and(|subagent| !subagent.is_null())
+                && state
+                    .subagent_answers
+                    .get(&(run.id, reply.step, call.call.clone()))
+                    .and_then(|answer| crate::run::auto_review::subagent_detail_taint(answer))
+                    == Some(true)
+        });
+        delivered || read
+    })
+}
+
+/// The earlier turns and parent evidence of one Subagent whose history may be
+/// cold.
+pub struct SubagentHistory {
+    chat: Id,
+    bot: Id,
+    acting: Id,
+    subagent: Id,
+    before: neha::seq::Seq,
+    known: std::collections::HashMap<Id, Option<bool>>,
+    hot_tainted: bool,
+    cold_flags: Vec<Id>,
+}
+
+/// Captures the identity and Hot evidence of a Subagent's parent Run and
+/// earlier turns without cloning the whole State.
+pub fn subagent_history(state: &State, run: &RunView) -> Option<SubagentHistory> {
+    let subagent = run.subagent?;
+    let mut known = std::collections::HashMap::new();
+    let mut hot_tainted = false;
+    let mut cold_flags = Vec::new();
+    if let Some(parent_id) = run.subagent_parent {
+        let (parent_tainted, parent_cold) =
+            crate::run::auto_review::parent_hot_taint(state, parent_id);
+        hot_tainted |= parent_tainted;
+        cold_flags.extend(parent_cold);
+    }
+    for prior in state.runs.values().filter(|other| {
+        other.id != run.id
+            && other.subagent == Some(subagent)
+            && other.chat == run.chat
+            && other.bot == run.bot
+            && other.acting == run.acting
+            && other.seq < run.seq
+    }) {
+        known.insert(prior.id, prior.tainted);
+        hot_tainted |= prior.tainted != Some(false);
+    }
+    Some(SubagentHistory {
+        chat: run.chat,
+        bot: run.bot,
+        acting: run.acting,
+        subagent,
+        before: run.seq,
+        known,
+        hot_tainted,
+        cold_flags,
+    })
+}
+
+/// Resolves whether a Subagent's parent Run and earlier turns are proven clean.
+///
+/// A parent or prior turn the record no longer returns fails closed; a query
+/// failure is treated the same way. The Hot answer is already enough to ask.
+pub async fn subagent_history_tainted(
+    reader: &neha_record::store::StoreReader,
+    history: &SubagentHistory,
+) -> bool {
+    if history.hot_tainted {
+        return true;
+    }
+    if crate::run::auto_review::cold_flags_tainted(reader, &history.cold_flags).await {
+        return true;
+    }
+    let query = neha_record::store::read::SubagentQuery {
+        chat: Some(history.chat),
+        bot: Some(history.bot),
+        acting: Some(history.acting),
+        subagent: Some(history.subagent),
+        thread: None,
+        limit: None,
+        active_only: false,
+    };
+    let Ok(batch) = reader.subagent_runs(query).await else {
+        return true;
+    };
+    let mut returned = std::collections::HashSet::new();
+    for prior in batch.runs.iter().filter(|prior| prior.seq < history.before) {
+        returned.insert(prior.id);
+        let flag = history
+            .known
+            .get(&prior.id)
+            .copied()
+            .flatten()
+            .or(prior.tainted);
+        if flag != Some(false) {
+            return true;
+        }
+    }
+    history.known.keys().any(|id| !returned.contains(id))
+}
+
+/// Whether one tool name is an execution or write action.
+///
+/// A read is ordinary work wherever it runs. A write or an execution is what
+/// can change the machine, so the cross-boundary guard asks about those.
+#[must_use]
+pub fn is_execution_or_write(tool: &str) -> bool {
+    matches!(
+        tool,
+        "shell"
+            | "write_file"
+            | "run_skill_script"
+            | "transfer_file"
+            | "process_start"
+            | "process_write"
+    ) || tool.starts_with("app_")
+}
+
+/// Whether one tool name runs as a Computer action.
+///
+/// A Record tool (`list_computers`, memory, plan, Vault, a Question) reaches no
+/// Computer and cannot taint one, even though its Event names no target.
+#[must_use]
+pub fn is_computer_action_tool(tool: &str) -> bool {
+    matches!(
+        tool,
+        "shell"
+            | "read_file"
+            | "write_file"
+            | "list_files"
+            | "run_skill_script"
+            | "screenshot"
+            | "screen_act"
+            | "transfer_file"
+            | "process_start"
+            | "process_read"
+            | "process_write"
+            | "process_stop"
+            | "process_list"
+    ) || tool.starts_with("app_")
+}
+
+/// Whether one call must raise the one-time cross-boundary card.
+///
+/// A granted Computer and a Home SSH host are the only targets that ask: both
+/// are machines without a sandbox that a Run reaches directly. The Run must
+/// have read from outside the target, and the call must be able to change the
+/// machine. A Home Local or Hosted Computer keeps its own fence, so an outside
+/// read alone never raises a card there. A file copy between two filesystems
+/// always asks, whatever the Run read.
+///
+/// `reaches_machine` says the target runs actions on a machine the Run reached
+/// rather than a sandbox: a Local Computer or an SSH Computer, never a Hosted
+/// one.
+#[must_use]
+pub fn requires_cross_boundary_card(
+    tool: &str,
+    granted: bool,
+    home_ssh: bool,
+    reaches_machine: bool,
+    tainted: bool,
+) -> bool {
+    tool == "transfer_file"
+        || ((granted || home_ssh) && reaches_machine && tainted && is_execution_or_write(tool))
+}
+
+#[cfg(test)]
+mod tests;

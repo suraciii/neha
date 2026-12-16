@@ -168,19 +168,6 @@ fn is_real_directory(path: &std::path::Path) -> bool {
         .unwrap_or(false)
 }
 
-impl RunQueue {
-    /// Wakes the Bot's pump, starting one when it is not running.
-    ///
-    /// The record already holds the run, so a lost wake-up, or a pump that
-    /// ended after a store failure, is healed by the next wake or start.
-    ///
-    /// This is the original entry point. The pump itself receives only the
-    /// narrow run-dependency bundle.
-    pub fn enqueue(&self, server: &Arc<SpaceServer>, bot: Id) {
-        self.enqueue_deps(&server.run_deps(), bot);
-    }
-}
-
 /// Returns the `host[:port]` authority of one public origin.
 fn authority_of(value: &str) -> Option<String> {
     let url = reqwest::Url::parse(value).ok()?;
@@ -849,6 +836,13 @@ impl SpaceServer {
         };
         let space_id = space_id.unwrap_or_else(|| store.space_scope().to_owned());
         let runtime = SharedRuntime::default();
+        runtime
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .process_sessions
+            .set_manager_factory(Arc::new(
+                crate::commands::bot_ports::SpaceProcessManagerFactory,
+            ));
         store.set_commit_reactor(crate::board::commit_reactor());
         store.add_commit_observer({
             let runtime = Arc::clone(&runtime);

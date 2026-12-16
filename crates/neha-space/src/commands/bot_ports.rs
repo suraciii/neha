@@ -18,11 +18,13 @@ use neha::time::Timestamp;
 use neha::usage::ProviderScope;
 use serde_json::Value;
 
+use crate::blobs::Blobs;
 use crate::bot::error::BotError;
 use crate::bot::ports::{
-    BotComputerAccess, BotComputerPort, BotDeliveryDecision, BotHost, BotLinksPort, BotModelPort,
-    BotQuotaPort, BotRunExecutor, BotToolFailureStatus, BotWriteGate, PlaneHolder,
-    PrivateModelCall, ResolvedRunModel,
+    BotBlobPort, BotComputerAccess, BotComputerPort, BotDeliveryDecision, BotHost, BotLinksPort,
+    BotModelPort, BotProcessManager, BotProcessManagerFactory, BotQuotaPort, BotRunExecutor,
+    BotSecrets, BotToolFailureStatus, BotWriteGate, PlaneHolder, PrivateModelCall,
+    ResolvedRunModel,
 };
 use crate::bot::run::RunDeps;
 use crate::bot::run::auto_review::{
@@ -90,6 +92,8 @@ pub(crate) fn plane_holder(plane: &Arc<CommandPlane>) -> Arc<PlaneHolder> {
         plane: Arc::clone(plane),
     });
     let process_sessions = plane.process_sessions();
+    let blobs: Arc<dyn BotBlobPort> = Arc::new(PlaneBlob(Arc::clone(&plane.blobs)));
+    let secrets: Arc<dyn BotSecrets> = Arc::clone(&plane.secrets) as Arc<dyn BotSecrets>;
     let app: Arc<dyn Any + Send + Sync> = plane.clone();
     Arc::new(PlaneHolder::new(
         Arc::clone(&plane.store),
@@ -97,14 +101,15 @@ pub(crate) fn plane_holder(plane: &Arc<CommandPlane>) -> Arc<PlaneHolder> {
         plane.events.clone(),
         Arc::clone(&plane.runs),
         Arc::clone(&plane.locks),
-        Arc::clone(&plane.blobs),
-        Arc::clone(&plane.secrets),
+        blobs,
+        secrets,
         plane.expiry.clone(),
         Arc::clone(&plane.standing),
         Arc::clone(&plane.closed),
         plane.runtime.clone(),
         process_sessions,
-        Arc::clone(&plane.config),
+        plane.config.limits,
+        plane.config.approvals.clone(),
         plane.local_hosted.is_some(),
         plane.worker_runtime.is_some(),
         links,
@@ -114,6 +119,105 @@ pub(crate) fn plane_holder(plane: &Arc<CommandPlane>) -> Arc<PlaneHolder> {
         executor,
         app,
     ))
+}
+
+/// The blob store adapter over the Space's concrete store.
+pub(crate) struct PlaneBlob(pub(crate) Arc<Blobs>);
+
+impl BotBlobPort for PlaneBlob {
+    fn get<'a>(&'a self, digest: &'a str) -> BoxFuture<'a, Result<Vec<u8>, String>> {
+        Box::pin(async move { self.0.get(digest).await.map_err(|error| error.to_string()) })
+    }
+
+    fn put_slice<'a>(&'a self, bytes: &'a [u8]) -> BoxFuture<'a, Result<String, String>> {
+        Box::pin(async move {
+            self.0
+                .put_slice(bytes)
+                .await
+                .map_err(|error| error.to_string())
+        })
+    }
+}
+
+impl BotSecrets for Secrets {
+    fn legacy_import_pending(&self) -> bool {
+        Secrets::legacy_import_pending(self)
+    }
+
+    fn put_named_secret<'a>(
+        &'a self,
+        name: &'a str,
+        value: &'a [u8],
+    ) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            Secrets::put_named_secret(self, name, value)
+                .await
+                .map_err(|error| error.to_string())
+        })
+    }
+
+    fn get_named_secret<'a>(
+        &'a self,
+        name: &'a str,
+    ) -> BoxFuture<'a, Result<Option<String>, String>> {
+        Box::pin(async move {
+            Secrets::get_named_secret(self, name)
+                .await
+                .map_err(|error| error.to_string())
+        })
+    }
+
+    fn delete_named_secret<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            Secrets::delete_named_secret(self, name)
+                .await
+                .map_err(|error| error.to_string())
+        })
+    }
+}
+
+/// The in-process process manager adapter for one local Computer.
+pub(crate) struct SpaceProcessManager {
+    inner: Arc<neha_computer::ProcessManager>,
+}
+
+impl BotProcessManager for SpaceProcessManager {
+    fn attach_events(&self) -> tokio::sync::mpsc::UnboundedReceiver<neha::computer::SessionEvent> {
+        self.inner.attach_events()
+    }
+
+    fn reclaim_expired_background(&self) -> usize {
+        self.inner.reclaim_expired_background()
+    }
+
+    fn stop_scope(&self, bot: &str, owner_key: Option<&str>, session: Option<&str>) {
+        self.inner.stop_scope(bot, owner_key, session);
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+/// The factory building one in-process process manager per local Computer.
+pub(crate) struct SpaceProcessManagerFactory;
+
+impl BotProcessManagerFactory for SpaceProcessManagerFactory {
+    fn new_manager(&self, scope: String) -> Arc<dyn BotProcessManager> {
+        Arc::new(SpaceProcessManager {
+            inner: Arc::new(neha_computer::ProcessManager::with_scope(scope)),
+        })
+    }
+}
+
+/// Recovers the concrete process manager behind one Bot port handle.
+pub(crate) fn local_process_manager(
+    manager: &Arc<dyn BotProcessManager>,
+) -> Option<Arc<neha_computer::ProcessManager>> {
+    manager
+        .as_any()
+        .downcast_ref::<SpaceProcessManager>()
+        .map(|manager| Arc::clone(&manager.inner))
 }
 
 /// Builds the Bot-facing host adapter for one command plane.
@@ -467,6 +571,10 @@ impl BotComputerPort for PlaneComputer {
             preflight_ssh_create(&self.plane.ssh, &self.plane.config.policy.security, target).await
         })
     }
+
+    fn picture_from_jpeg(&self, bytes: Vec<u8>) -> Option<neha::computer::Picture> {
+        neha_computer::picture::from_jpeg(bytes)
+    }
 }
 
 /// Returns the planned-settings digest for one resolved target and pinned key.
@@ -804,9 +912,12 @@ impl BotWriteGate for crate::commands::CommandContext<'_> {
     }
 }
 
-/// A bare Model client fits the port for tests that exercise private Model
-/// calls without a command plane.
-impl BotModelPort for crate::model::ModelClient {
+/// A bare Model client wrapped so it fits the port for tests that exercise
+/// private Model calls without a command plane.
+#[allow(dead_code)]
+pub(crate) struct BareModelClient(pub(crate) ModelClient);
+
+impl BotModelPort for BareModelClient {
     fn complete<'a>(
         &'a self,
         call: &'a PrivateModelCall<'a>,
@@ -814,7 +925,7 @@ impl BotModelPort for crate::model::ModelClient {
     ) -> BoxFuture<'a, Result<neha_loop::ModelReply, neha_loop::ModelFailure>> {
         Box::pin(async move {
             let mut model = SpaceModel::new(
-                self,
+                &self.0,
                 call.base_url,
                 call.api_key,
                 call.model,
@@ -855,7 +966,6 @@ impl BotModelPort for crate::model::ModelClient {
         &'a self,
         _store: Option<&'a dyn RecordBackend>,
         _state: StateRef<'a>,
-        _secrets: &'a Secrets,
         _bot: &'a BotView,
         _acting: Id,
         _default_thinking: Option<neha::surface::ThinkingLevel>,
@@ -1040,7 +1150,6 @@ impl PlaneModel {
         &self,
         store: Option<&dyn crate::store::RecordBackend>,
         state: StateRef<'_>,
-        secrets: &Secrets,
         bot: &BotView,
         acting: Id,
         default_thinking: Option<neha::surface::ThinkingLevel>,
@@ -1067,11 +1176,16 @@ impl PlaneModel {
 
         let (model, provider, api_key) = if let Some(selected) = bot.model {
             if let Some((model, provider)) = local_lookup(selected)? {
-                let api_key = secrets.provider_key(provider.id).await.map_err(|_| {
-                    BotError::invalid_argument(
-                        "the Provider key is missing; connect the Provider again",
-                    )
-                })?;
+                let api_key = self
+                    .plane
+                    .secrets
+                    .provider_key(provider.id)
+                    .await
+                    .map_err(|_| {
+                        BotError::invalid_argument(
+                            "the Provider key is missing; connect the Provider again",
+                        )
+                    })?;
                 (model, provider, api_key)
             } else if let Some((space_id, delegated)) = deployment {
                 let runtime = delegated
@@ -1133,11 +1247,16 @@ impl PlaneModel {
                             "the Space's default Model has no Provider; ask an Admin to connect a Provider",
                         )
                     })?;
-                    let api_key = secrets.provider_key(provider.id).await.map_err(|_| {
-                        BotError::invalid_argument(
-                            "the Provider key is missing; connect the Provider again",
-                        )
-                    })?;
+                    let api_key =
+                        self.plane
+                            .secrets
+                            .provider_key(provider.id)
+                            .await
+                            .map_err(|_| {
+                                BotError::invalid_argument(
+                                    "the Provider key is missing; connect the Provider again",
+                                )
+                            })?;
                     (model, provider, api_key)
                 } else if let Some((space_id, delegated)) = deployment {
                     let catalog = delegated.catalog(space_id).await.ok();
@@ -1292,12 +1411,11 @@ impl BotModelPort for PlaneModel {
         &'a self,
         store: Option<&'a dyn crate::store::RecordBackend>,
         state: StateRef<'a>,
-        secrets: &'a Secrets,
         bot: &'a BotView,
         acting: Id,
         default_thinking: Option<neha::surface::ThinkingLevel>,
     ) -> BoxFuture<'a, Result<ResolvedRunModel, BotError>> {
-        Box::pin(self.resolve_run_model(store, state, secrets, bot, acting, default_thinking))
+        Box::pin(self.resolve_run_model(store, state, bot, acting, default_thinking))
     }
 }
 

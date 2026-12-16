@@ -61,6 +61,13 @@ impl TestSpace {
             .unwrap();
         let state = store.shared_state();
         let runtime = SharedRuntime::default();
+        runtime
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .process_sessions
+            .set_manager_factory(Arc::new(
+                crate::commands::bot_ports::SpaceProcessManagerFactory,
+            ));
         store.set_commit_reactor(crate::board::commit_reactor());
         store.add_commit_observer({
             let runtime = Arc::clone(&runtime);

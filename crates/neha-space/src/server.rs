@@ -2228,7 +2228,10 @@ pub mod test_support {
 
     /// Wakes one Bot's pump so an installed test pause can reach its barrier.
     pub fn wake_for_test(running: &Running, bot: neha::id::Id) {
-        running.server.runs.enqueue(&running.server, bot);
+        running
+            .server
+            .runs
+            .enqueue_deps(&running.server.run_deps(), bot);
     }
 
     /// Installs a pause before the Computer's next Action is written.
