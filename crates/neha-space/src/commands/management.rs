@@ -1,24 +1,20 @@
 //! Space management Bot tools backed by the real command handlers.
 
-use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use neha::id::Id;
-use neha::record::{
-    ApprovalReason, ComputerSharing, GroupMemberRef, GroupPrincipal, McpScope, RunStatus,
-    SkillLibrary, TaskState,
-};
+use neha::record::{ApprovalReason, GroupPrincipal, McpScope, RunStatus, SkillLibrary, TaskState};
 use neha::surface::{
     BotCreate, BotUpdate, ComputerSshCreate, ComputerSshProbe, GroupCreate, GroupUpdate,
 };
 use neha_loop::tools::{
     AddComputerArguments, AddSshComputerArguments, BoardCanvasMode, BoardCanvasWriteArguments,
     CreateBoardArguments, ReadBoardArguments, ReadContextArguments, SPACE_ADD_SSH_COMPUTER,
-    SpaceManagementCall, UpdateBoardArguments, is_space_management_read,
+    SpaceManagementCall, is_space_management_read,
 };
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
 use crate::bot::run::RunLog;
+use crate::bot::run::management_call::tool_fingerprint;
+use crate::bot::run::ssh_plan::{SshCreateTarget, planned_digest, ssh_create_target};
 use crate::commands::plane::CommandPlane;
 use crate::commands::responses::BoardLibraryResult;
 use crate::error::ApiError;
@@ -76,7 +72,7 @@ async fn serve(
     let call_for_steps = call.clone();
     let (result, queued) = match call {
         SpaceManagementCall::CreateBot(arguments) => {
-            let outcome = crate::bot::commands::bots::bot_create(
+            let outcome = crate::commands::bots::bot_create(
                 &context,
                 &account,
                 command,
@@ -96,7 +92,7 @@ async fn serve(
             (Ok(outcome.result), outcome.queued)
         }
         SpaceManagementCall::UpdateBot(arguments) => {
-            let outcome = crate::bot::commands::bots::bot_update(
+            let outcome = crate::commands::bots::bot_update(
                 &context,
                 &account,
                 command,
@@ -137,14 +133,9 @@ async fn serve(
                     "a Bot cannot delete the Bot running this call",
                 ));
             }
-            let outcome = crate::bot::commands::bots::bot_delete(
-                &context,
-                &account,
-                command,
-                fingerprint,
-                bot,
-            )
-            .await?;
+            let outcome =
+                crate::commands::bots::bot_delete(&context, &account, command, fingerprint, bot)
+                    .await?;
             (Ok(outcome.result), outcome.queued)
         }
         SpaceManagementCall::CreateGroup(arguments) => {
@@ -293,7 +284,7 @@ async fn serve(
             (Ok(outcome.result), outcome.queued)
         }
         SpaceManagementCall::MoveBot(arguments) => {
-            let outcome = crate::bot::commands::bots::bot_move(
+            let outcome = crate::commands::bots::bot_move(
                 &context,
                 &account,
                 command,
@@ -1008,217 +999,6 @@ async fn run_add_computer(
     }
 }
 
-/// The resolved endpoint and settings one SSH Computer create was planned for.
-#[derive(Clone, Debug)]
-pub(crate) struct SshCreateTarget {
-    /// The Vault entry the credential is read from.
-    pub(crate) entry: Id,
-    /// The sealed generation the planned Vault value names.
-    pub(crate) sealed: Option<Id>,
-    /// The Run a one-off entry belongs to; `None` for a persistent entry.
-    pub(crate) ephemeral_run: Option<Id>,
-    /// The trimmed Computer name.
-    pub(crate) name: String,
-    /// The resolved host.
-    pub(crate) host: String,
-    /// The resolved TCP port.
-    pub(crate) port: u16,
-    /// The resolved sign-in account.
-    pub(crate) username: String,
-    /// The normalized default remote directory; empty uses the login directory.
-    pub(crate) workspace: String,
-    /// Who may use the Computer.
-    pub(crate) sharing: ComputerSharing,
-    /// Whether the Space refuses every action that runs or writes there.
-    pub(crate) read_only: bool,
-}
-
-/// The pinned host key and settings digest an `space_add_ssh_computer` card
-/// records and its execution compares against.
-#[derive(Clone, Debug)]
-pub(crate) struct SshCreatePlan {
-    /// The endpoint and settings the card was made for.
-    pub(crate) target: SshCreateTarget,
-    /// The host key fingerprint the preflight probe observed.
-    pub(crate) host_key_fingerprint: String,
-    /// The digest binding the entry, endpoint, pin, and settings.
-    pub(crate) settings_digest: String,
-}
-
-/// Resolves one `space_add_ssh_computer` call against the Vault entry's public
-/// metadata without opening its ciphertext.
-///
-/// Explicit endpoint arguments must agree with the values the Vault entry
-/// stores; an omitted one takes the entry's value, and a missing port defaults
-/// to 22. The name is trimmed and the workspace normalized exactly as the
-/// create command will record them. A non-SSH, passphrase-only, missing, or
-/// unavailable entry is refused before any card is offered.
-pub(crate) fn ssh_create_target(
-    state: crate::state::StateRef<'_>,
-    acting: Id,
-    bot: Id,
-    run: Id,
-    arguments: &AddSshComputerArguments,
-) -> Result<SshCreateTarget, ApiError> {
-    let credential =
-        crate::vault::usable_ssh_credential(state, acting, bot, run, &arguments.credential)
-            .map_err(ApiError::invalid_argument)?;
-    let name = arguments.name.trim().to_owned();
-    if name.is_empty() {
-        return Err(ApiError::invalid_argument("a Computer needs a name"));
-    }
-    if name.chars().count() > 64 {
-        return Err(ApiError::invalid_argument(
-            "a Computer name is at most 64 characters",
-        ));
-    }
-    let workspace = crate::commands::computers::normalize_ssh_workspace(
-        arguments.workspace.as_deref().unwrap_or(""),
-    )?;
-    let host = resolve_ssh_endpoint(
-        "host",
-        arguments.host.as_deref(),
-        credential.host.as_deref(),
-        &arguments.credential,
-    )?;
-    let username = resolve_ssh_endpoint(
-        "username",
-        arguments.username.as_deref(),
-        credential.username.as_deref(),
-        &arguments.credential,
-    )?;
-    let port = match (arguments.port, credential.port) {
-        (Some(port), Some(stored)) if port != stored => {
-            return Err(ApiError::invalid_argument(format!(
-                "the Vault entry {:?} is for port {stored}; omit port or pass the same value",
-                arguments.credential
-            )));
-        }
-        (Some(port), _) => port,
-        (None, Some(stored)) => stored,
-        (None, None) => 22,
-    };
-    if port == 0 {
-        return Err(ApiError::invalid_argument(
-            "the port must be between 1 and 65535",
-        ));
-    }
-    Ok(SshCreateTarget {
-        entry: credential.entry,
-        sealed: credential.sealed,
-        ephemeral_run: credential.ephemeral_run,
-        name,
-        host,
-        port,
-        username,
-        workspace,
-        sharing: arguments.sharing,
-        read_only: arguments.read_only,
-    })
-}
-
-/// Resolves one endpoint setting from an explicit argument or the Vault entry.
-fn resolve_ssh_endpoint(
-    what: &str,
-    explicit: Option<&str>,
-    stored: Option<&str>,
-    entry_name: &str,
-) -> Result<String, ApiError> {
-    let explicit = explicit.map(str::trim).filter(|value| !value.is_empty());
-    match (explicit, stored) {
-        (Some(declared), Some(stored)) if declared != stored => {
-            Err(ApiError::invalid_argument(format!(
-                "the Vault entry {entry_name:?} is for {what} {stored:?}; omit {what} or pass the same value"
-            )))
-        }
-        (Some(declared), _) => Ok(declared.to_owned()),
-        (None, Some(stored)) => Ok(stored.to_owned()),
-        (None, None) => Err(ApiError::invalid_argument(format!(
-            "the Vault entry {entry_name:?} names no {what}; give {what} with the call"
-        ))),
-    }
-}
-
-/// Returns the planned-settings digest for one resolved target and pinned key.
-fn planned_digest(target: &SshCreateTarget, host_key_fingerprint: &str) -> String {
-    crate::ssh::planned_settings_digest(&crate::ssh::PlannedSshSettings {
-        entry: target.entry,
-        sealed: target.sealed,
-        host: &target.host,
-        port: target.port,
-        username: &target.username,
-        host_key_fingerprint,
-        workspace: &target.workspace,
-        sharing: target.sharing,
-        read_only: target.read_only,
-    })
-}
-
-/// Probes an SSH host without a credential and pins the host key it presents.
-///
-/// The deployment's SSH egress policy and outbound address resolution run
-/// before the probe so an unreachable or forbidden address refuses the card
-/// with the same sentence the create command answers. No secret is read.
-pub(crate) async fn preflight_ssh_create(
-    ssh: &crate::ssh::SshPool,
-    security: &crate::net::SecurityPolicy,
-    target: &SshCreateTarget,
-) -> Result<SshCreatePlan, ApiError> {
-    if let Some(refusal) = ssh.dial_refusal() {
-        return Err(ApiError::invalid_argument(refusal));
-    }
-    crate::net::resolve_outbound_tcp(
-        &target.host,
-        target.port,
-        security.allow_private_endpoints,
-        &security.outbound_allowlist,
-    )
-    .await
-    .map_err(|error| ApiError::invalid_argument(error.to_string()))?;
-    let probe = ssh
-        .probe(
-            None,
-            None,
-            crate::ssh::SshProbeInput {
-                host: &target.host,
-                port: target.port,
-                username: &target.username,
-                auth: None,
-                host_key_fingerprint: None,
-            },
-        )
-        .await
-        .map_err(ApiError::invalid_argument)?;
-    if !probe.reachable {
-        let reason = probe
-            .error
-            .unwrap_or_else(|| format!("cannot reach {}:{}", target.host, target.port));
-        return Err(ApiError::invalid_argument(reason));
-    }
-    if let Some(error) = probe.error {
-        return Err(ApiError::invalid_argument(error));
-    }
-    let Some(host_key_fingerprint) = probe.host_key_fingerprint else {
-        return Err(ApiError::invalid_argument(format!(
-            "{}:{} presented no host key fingerprint",
-            target.host, target.port
-        )));
-    };
-    crate::ssh::validate_settings(
-        &target.host,
-        target.port,
-        &target.username,
-        &host_key_fingerprint,
-    )
-    .map_err(ApiError::invalid_argument)?;
-    let settings_digest = planned_digest(target, &host_key_fingerprint);
-    Ok(SshCreatePlan {
-        target: target.clone(),
-        host_key_fingerprint,
-        settings_digest,
-    })
-}
-
 /// Reads the pinned host key and planned-settings digest from the decided
 /// `space_add_ssh_computer` approval for one action.
 fn ssh_approval_pin(
@@ -1728,13 +1508,6 @@ fn check_authority_state(state: &State, log: &RunLog<'_>) -> Result<(), ApiError
         ));
     }
     Ok(())
-}
-
-/// Returns the digest of one management call, stable across a replay.
-pub(crate) fn tool_fingerprint(call: &SpaceManagementCall) -> String {
-    let bytes = serde_json::to_vec(call).unwrap_or_default();
-    let digest = Sha256::digest(bytes);
-    format!("v1:{}", URL_SAFE_NO_PAD.encode(digest))
 }
 
 /// Returns a refusal that names no object the acting User cannot read.
@@ -2496,218 +2269,10 @@ fn list_capabilities(state: &State, log: &RunLog<'_>) -> Value {
     json!({"models": models, "skills": skills, "mcp_servers": mcps})
 }
 
-/// Returns a member's stable display name for an Approval summary.
-fn member_name(state: &State, acting: Id, member: GroupMemberRef) -> String {
-    match member {
-        GroupMemberRef::User { id } => state
-            .users
-            .get(&id)
-            .map_or_else(|| id.to_string(), |user| user.display_name.clone()),
-        // A Bot the acting User cannot use keeps its identifier: the card must
-        // not name an object that User cannot read.
-        GroupMemberRef::Bot { id } => state
-            .bots
-            .get(&id)
-            .filter(|bot| bot.access.allows(bot.owner, acting))
-            .map_or_else(|| id.to_string(), |bot| bot.name.clone()),
-    }
-}
-
-/// Returns a principal's stable display name for an Approval summary.
-fn principal_name(state: &State, acting: Id, principal: GroupPrincipal) -> String {
-    match principal {
-        GroupPrincipal::User { id } => member_name(state, acting, GroupMemberRef::User { id }),
-        GroupPrincipal::Bot { id } => member_name(state, acting, GroupMemberRef::Bot { id }),
-        GroupPrincipal::Everyone => "Everyone".to_owned(),
-    }
-}
-
-/// Reads names for a management Approval without exposing private content.
-///
-/// A Bot or Group the acting User does not own or manage contributes no name:
-/// the Approval must not tell a reader about an object it cannot see.
-pub(crate) fn summary_names(
-    state: &State,
-    acting: Id,
-    call: &SpaceManagementCall,
-) -> (Option<String>, Option<String>) {
-    match call {
-        SpaceManagementCall::UpdateBot(arguments) => (
-            state
-                .owned_bot(arguments.bot, acting)
-                .map(|bot| bot.name.clone()),
-            None,
-        ),
-        SpaceManagementCall::DeleteBot { bot } => (
-            state.owned_bot(*bot, acting).map(|bot| bot.name.clone()),
-            None,
-        ),
-        SpaceManagementCall::AddGroupMember(arguments)
-        | SpaceManagementCall::RemoveGroupMember(arguments) => {
-            let Some(group) = managed_group(state, arguments.group, acting) else {
-                return (None, None);
-            };
-            (
-                Some(group.name.clone()),
-                Some(member_name(state, acting, arguments.member)),
-            )
-        }
-        SpaceManagementCall::SetGroupGrant(arguments) => {
-            let Some(group) = managed_group(state, arguments.group, acting) else {
-                return (None, None);
-            };
-            (
-                Some(group.name.clone()),
-                Some(principal_name(state, acting, arguments.principal)),
-            )
-        }
-        SpaceManagementCall::RevokeGroupGrant(arguments) => {
-            let Some(group) = managed_group(state, arguments.group, acting) else {
-                return (None, None);
-            };
-            (
-                Some(group.name.clone()),
-                Some(principal_name(state, acting, arguments.principal)),
-            )
-        }
-        SpaceManagementCall::SubscribeGroupBot(arguments) => {
-            let Some(group) = managed_group(state, arguments.group, acting) else {
-                return (None, None);
-            };
-            let bot = state
-                .can_use_bot(arguments.bot, acting)
-                .map(|bot| bot.name.clone());
-            (Some(group.name.clone()), bot)
-        }
-        SpaceManagementCall::UpdateBoard(arguments) => board_summary(
-            state,
-            acting,
-            arguments.board,
-            first_board_principal(arguments),
-        ),
-        SpaceManagementCall::UpdateGroup(arguments) => (
-            managed_group(state, arguments.group, acting).map(|group| group.name.clone()),
-            None,
-        ),
-        SpaceManagementCall::DeleteBoard { board } => board_summary(state, acting, *board, None),
-        SpaceManagementCall::RouteToBoard(arguments) => {
-            board_summary(state, acting, arguments.board, None)
-        }
-        SpaceManagementCall::GrantComputer(arguments)
-        | SpaceManagementCall::UngrantComputer(arguments) => (
-            owned_computer_name(state, acting, arguments.computer),
-            state
-                .owned_bot(arguments.bot, acting)
-                .map(|bot| bot.name.clone()),
-        ),
-        SpaceManagementCall::MoveBot(arguments) => (
-            state
-                .owned_bot(arguments.bot, acting)
-                .map(|bot| bot.name.clone()),
-            None,
-        ),
-        SpaceManagementCall::AddComputer(_) | SpaceManagementCall::AddSshComputer(_) => {
-            (None, None)
-        }
-        SpaceManagementCall::CreateBoard(_) | SpaceManagementCall::CreateBot(_) => (None, None),
-        SpaceManagementCall::ListBots
-        | SpaceManagementCall::ListComputers
-        | SpaceManagementCall::ListGroups
-        | SpaceManagementCall::ListBoards
-        | SpaceManagementCall::ReadBoard(_)
-        | SpaceManagementCall::ReadContext(_)
-        | SpaceManagementCall::ListCapabilities
-        | SpaceManagementCall::Info
-        | SpaceManagementCall::CreateGroup(_) => (None, None),
-    }
-}
-
-/// Returns the Group the acting User manages, when it exists.
-fn managed_group(state: &State, group: Id, acting: Id) -> Option<&crate::state::GroupView> {
-    state
-        .groups
-        .get(&group)
-        .filter(|group| manages_group(state, group.id, acting))
-}
-
-/// Reads a Board's name and one Grant principal for the card.
-fn board_summary(
-    state: &State,
-    acting: Id,
-    board: Id,
-    principal: Option<GroupPrincipal>,
-) -> (Option<String>, Option<String>) {
-    let board = state
-        .boards
-        .get(&board)
-        .filter(|board| state.reads_board(board.board, acting).is_some());
-    let Some(board) = board else {
-        return (None, None);
-    };
-    (
-        Some(board.name.clone()),
-        principal.map(|principal| principal_name(state, acting, principal)),
-    )
-}
-
-/// Returns the one Grant change a Board update names, when it names one.
-fn first_board_principal(arguments: &UpdateBoardArguments) -> Option<GroupPrincipal> {
-    if arguments.grants.len() == 1 {
-        return Some(arguments.grants[0].principal);
-    }
-    if arguments.revoke_grants.len() == 1 {
-        return Some(arguments.revoke_grants[0]);
-    }
-    None
-}
-
-/// Returns a User's display name, or its identifier when it left the Space.
-pub(crate) fn user_name(state: &State, user: Id) -> String {
-    state
-        .users
-        .get(&user)
-        .map_or_else(|| user.to_string(), |user| user.display_name.clone())
-}
-
-/// Returns a Bot's name only when the acting User may use it.
-pub(crate) fn visible_bot_name(state: &State, acting: Id, bot: Id) -> String {
-    state
-        .can_use_bot(bot, acting)
-        .map_or_else(|| bot.to_string(), |view| view.name.clone())
-}
-
-/// Returns a Computer's name only when the acting User owns it.
-pub(crate) fn owned_computer_name(state: &State, acting: Id, computer: Id) -> Option<String> {
-    state
-        .computers
-        .get(&computer)
-        .filter(|view| view.owner == acting)
-        .map(|view| view.name.clone())
-}
-
-/// Returns a Computer's name when the acting User owns it, or its identifier.
-pub(crate) fn visible_computer_name(state: &State, acting: Id, computer: Id) -> String {
-    owned_computer_name(state, acting, computer).unwrap_or_else(|| computer.to_string())
-}
-
-/// Returns a principal as a card label, naming its kind.
-pub(crate) fn principal_label(state: &State, acting: Id, principal: GroupPrincipal) -> String {
-    match principal {
-        GroupPrincipal::User { id } => format!("User {:?}", user_name(state, id)),
-        GroupPrincipal::Bot { id } => format!("Bot {:?}", visible_bot_name(state, acting, id)),
-        GroupPrincipal::Everyone => "Everyone".to_owned(),
-    }
-}
-
-/// Returns whether the acting User manages a Group.
-fn manages_group(state: &State, group: Id, acting: Id) -> bool {
-    state
-        .group_role(group, acting)
-        .is_some_and(|role| role.includes(neha::record::GroupRole::Manage))
-}
-
 #[cfg(test)]
 mod tests {
+    use neha_loop::tools::UpdateBoardArguments;
+
     use super::*;
 
     #[test]

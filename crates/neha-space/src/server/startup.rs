@@ -2539,7 +2539,7 @@ async fn record_recovered_management(
         else {
             continue;
         };
-        let expected = crate::bot::management::tool_fingerprint(&call);
+        let expected = crate::bot::run::management_call::tool_fingerprint(&call);
         // A single command records its answer under the action's own id. A
         // composed Board write records the answer after its steps, so a stop
         // in between leaves every step command behind; rebuild the answer from
@@ -2555,7 +2555,7 @@ async fn record_recovered_management(
                 result
             }
             None => {
-                let Some(result) = crate::bot::management::recover_composite(
+                let Some(result) = crate::commands::management::recover_composite(
                     plane, action.id, run.acting, &call, &expected,
                 )
                 .await?

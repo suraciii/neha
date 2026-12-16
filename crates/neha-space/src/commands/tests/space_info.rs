@@ -166,7 +166,7 @@ async fn the_management_tool_reads_the_same_summary() {
         },
         history_cursors: Vec::new(),
     };
-    let answer = crate::bot::management::tool(
+    let answer = crate::commands::management::tool(
         &space.plane,
         &log,
         Id::new(),

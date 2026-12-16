@@ -29,7 +29,7 @@ use super::mcp::{
 };
 use super::mcp_tools::{CachedTool, cached_tool};
 use super::{CommandContext, Outcome, ensure_result_size};
-use crate::bot::commands::runs::CommandMcp;
+use crate::commands::runs::CommandMcp;
 
 /// The fixed answer a relayed request gives when its server cannot be reached.
 ///

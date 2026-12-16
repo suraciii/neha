@@ -2,7 +2,10 @@
 //!
 //! Reasoning capture normalization/truncation, Computer action result scrubbing,
 //! and app Card construction live here, while the authoritative secret matching
-//! and scrubbing rules live in [`crate::vault::SecretSet`].
+//! and scrubbing rules live in [`crate::vault::SecretSet`]. The session
+//! scrubbers a process read, a wake snapshot, and a client terminal inspect
+//! share also live here, so the Run runtime and the process wake path agree on
+//! one rule.
 
 use neha::id::Id;
 use neha::record::{APP_CARD_KIND, CardData};
@@ -10,9 +13,26 @@ use neha_computer::{ActionResult, ActionStatus, ToolOutput};
 use neha_loop::model::ReasoningCapture;
 use serde_json::Value;
 
-use crate::commands::{VAULT_WITHHELD_FAILURE, VAULT_WITHHELD_SUCCESS};
+use crate::bot::process_sessions::LaunchSecrets;
+use crate::secrets::Secrets;
+use crate::state::State;
 use crate::store::{MAX_REASONING_BYTES, MAX_REASONING_PREVIEW_CHARS, ReasoningRow};
-use crate::vault::SecretSet;
+use crate::vault::{
+    SecretSet, VaultSelection, VaultValueRef, open_stored_vault_value, scrub_field_values,
+};
+
+/// The note a guarded action's successful result carries when its output is
+/// withheld.
+///
+/// The text is deliberately neutral: the Model reads it, and a Vault diagnosis
+/// would tell a Bot which entry became unreadable and invite it to probe. The
+/// status still says what happened to the action.
+pub(crate) const VAULT_WITHHELD_SUCCESS: &str = "the action ran, but its output was withheld";
+/// The failure a guarded action records when its output is withheld.
+///
+/// Neutral for the same reason as [`VAULT_WITHHELD_SUCCESS`]: no Vault
+/// diagnosis reaches the Model.
+pub(crate) const VAULT_WITHHELD_FAILURE: &str = "the action failed, and its output was withheld";
 
 /// The beginning of an overlong reasoning text that is kept.
 const REASONING_HEAD_BYTES: usize = 16 * 1024;
@@ -152,6 +172,175 @@ impl crate::bot::process_sessions::PrefixScrubber for Scrubbed {
         }
         point
     }
+}
+
+/// Builds the scrubber one managed process answer is read through.
+///
+/// This is the one authority a `process_read`, a wake snapshot, and a client's
+/// terminal inspect share: the session's launch rules plus the Vault values
+/// the target Computer may hold. `secret` is the caller's own run token, when
+/// it has one; a client inspect has none, and the launch token is still
+/// scrubbed because it was installed in the session's environment.
+pub(crate) fn process_scrubber(
+    secret: Option<&str>,
+    launch: &LaunchSecrets,
+    current: &[String],
+) -> Scrubbed {
+    let mut values = launch.values.clone();
+    values.extend_from_slice(current);
+    if let Some(token) = &launch.token
+        && secret != Some(token.as_str())
+    {
+        values.push(token.clone());
+    }
+    Scrubbed::new(secret, &values)
+}
+
+/// Resolves the scrubber one client's read of a recorded process uses.
+///
+/// The set is the session's launch rules joined with every Vault value this
+/// Computer may hold for the acting User, current and historical. `None` means
+/// the Space cannot name every value, so the caller must withhold the output
+/// instead of answering it.
+pub(crate) async fn inspect_scrubber(
+    state: crate::state::StateRef<'_>,
+    store: &dyn crate::store::RecordBackend,
+    secrets: Option<&Secrets>,
+    acting: Id,
+    computer: Id,
+    launch: &LaunchSecrets,
+) -> Option<Scrubbed> {
+    let values = redaction_values(
+        state,
+        store,
+        secrets,
+        acting,
+        computer,
+        &VaultSelection::default(),
+    )
+    .await?;
+    Some(process_scrubber(None, launch, &values))
+}
+
+/// Returns every current and historical value one result must be scrubbed with.
+///
+/// `None` means the Space cannot name all values the Computer may hold, so the
+/// caller must withhold the text rather than persist a partial scrub.
+pub(crate) async fn redaction_values(
+    state: crate::state::StateRef<'_>,
+    store: &dyn crate::store::RecordBackend,
+    secrets: Option<&Secrets>,
+    acting: Id,
+    computer: Id,
+    selection: &VaultSelection,
+) -> Option<Vec<String>> {
+    let Some(secrets) = secrets else {
+        return Some(selection.values.clone());
+    };
+    let previous = {
+        let state = state.read().ok()?;
+        previously_exposed(&state, computer, acting, selection)
+    };
+    let mut values = selection.values.clone();
+    values.extend(historical_values(state, store, secrets, acting, previous).await?);
+    // One value carried by several entries is searched once.
+    values.sort_unstable();
+    values.dedup();
+    Some(values)
+}
+
+/// The entries of this run's User this Computer was exposed to before.
+fn previously_exposed(
+    state: &State,
+    computer: Id,
+    acting: Id,
+    selection: &VaultSelection,
+) -> Vec<VaultValueRef> {
+    state
+        .vault_uses_on(computer)
+        .into_iter()
+        .filter(|entry| !selection.entries.contains(entry))
+        .filter_map(|entry| {
+            let view = state.vault_entry(entry)?;
+            let strict = selection
+                .unreadable
+                .iter()
+                .find(|secret| {
+                    secret.entry == entry && state.vault_use_seen(secret.entry, computer)
+                })
+                .map(|secret| secret.sealed);
+            (view.owner == acting).then_some(VaultValueRef {
+                entry,
+                owner: view.owner,
+                sealed: view.sealed,
+                strict,
+            })
+        })
+        .collect()
+}
+
+/// Opens the historical values this Computer may still hold.
+pub(crate) async fn historical_values(
+    state: crate::state::StateRef<'_>,
+    store: &dyn crate::store::RecordBackend,
+    secrets: &Secrets,
+    acting: Id,
+    mut previous: Vec<VaultValueRef>,
+) -> Option<Vec<String>> {
+    if previous.is_empty() {
+        return Some(Vec::new());
+    }
+    let ids: Vec<Id> = previous.iter().map(|value| value.entry).collect();
+    let rows = store.vault_values_for(&ids).await.ok()?;
+    let mut values = Vec::with_capacity(previous.len());
+    for selected in previous.drain(..) {
+        let opened = open_stored_vault_value(
+            secrets,
+            selected.entry,
+            selected.owner,
+            selected.sealed,
+            &rows,
+        );
+        let current = {
+            let state = state.read().ok()?;
+            state
+                .vault_entry(selected.entry)
+                .filter(|view| view.owner == acting)
+                .map(|view| {
+                    (
+                        VaultValueRef {
+                            entry: view.entry,
+                            owner: view.owner,
+                            sealed: view.sealed,
+                            strict: None,
+                        },
+                        view.entry_schema(),
+                    )
+                })
+        };
+        let Some((current, schema)) = current else {
+            // Deleted and foreign entries are not this run's history.
+            continue;
+        };
+        // An entry that was unreadable in the action's selection must keep
+        // the generation that selection named: a replacement makes the
+        // value the Computer already holds impossible to name.
+        if let Some(expected) = selected.strict
+            && current.sealed != expected
+        {
+            return None;
+        }
+        if current.owner != selected.owner || current.sealed != selected.sealed {
+            // A generation change makes the value the Computer may hold
+            // impossible to name; scrubbing the new value would not help.
+            return None;
+        }
+        // The scrubber registers each secret field, never the JSON envelope
+        // that carries them.
+        values.extend(scrub_field_values(schema.as_ref(), &opened.ok()?)?);
+    }
+
+    Some(values)
 }
 
 /// Builds the bounded row stored for one normalized Provider capture.

@@ -999,7 +999,7 @@ pub(super) async fn task_cancel(
         let chain = resolve_claim(context.store, context.state, &binding_task).await?;
         let result = json!({"task": task_id, "state": TaskState::Canceled});
         let (mut drafts, confirmation) = if let Some(run) = &active {
-            let (drafts, confirmation) = crate::bot::commands::runs::stop_end_events(context, run)?;
+            let (drafts, confirmation) = crate::commands::runs::stop_end_events(context, run)?;
             (
                 drafts,
                 Some((run.settles_command, run.command, confirmation)),
@@ -1373,7 +1373,7 @@ pub(crate) async fn board_grant(
     // A revoked Board Grant must not leave the affected background processes
     // running in a Conversation their User (or Bot) can no longer act in.
     if role.is_none()
-        && let Some(cleanup) = crate::bot::commands::bots::background_cleanup(context)
+        && let Some(cleanup) = crate::commands::bots::background_cleanup(context)
     {
         // A User whose explicit Grant is revoked still posts through a
         // Board-wide Post Grant; only a User who reaches Post solely through
@@ -1418,7 +1418,7 @@ pub(crate) async fn board_grant(
     // while keeping a User who still posts through Everyone and explicit Post
     // holders / the Owner.
     if role.is_some_and(|role| !role.includes(GroupRole::Post))
-        && let Some(cleanup) = crate::bot::commands::bots::background_cleanup(context)
+        && let Some(cleanup) = crate::commands::bots::background_cleanup(context)
     {
         match principal {
             GroupPrincipal::User { id } => {
@@ -1620,7 +1620,7 @@ async fn stop_board_and_append(
     }
     // An archived or deleted Board keeps no background process: its Thread is
     // no longer addressable, so a surviving process could never wake anyone.
-    if let Some(cleanup) = crate::bot::commands::bots::background_cleanup(context) {
+    if let Some(cleanup) = crate::commands::bots::background_cleanup(context) {
         cleanup.chat(board).await;
     }
     Ok(Outcome {

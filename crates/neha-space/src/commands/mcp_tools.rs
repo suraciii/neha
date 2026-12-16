@@ -19,7 +19,7 @@ use crate::mcp::McpTool;
 use crate::vault::SecretSet;
 
 use super::{CommandContext, MAX_COMMAND_RESULT_BYTES, Outcome, ensure_result_size};
-use crate::bot::commands::runs::CommandMcp;
+use crate::commands::runs::CommandMcp;
 
 /// How long one successful tool listing stays fresh.
 const CACHE_TTL: Duration = Duration::from_secs(30);

@@ -16,8 +16,8 @@ use crate::conversation::drafts::{MessageDraft, file_added};
 use crate::mcp::{McpCredentialError, ResolvedMcpCredential, refresh_after_rejection};
 use crate::vault::SecretSet;
 
-use super::redaction::scrubbed_app_card;
 use super::runtime::RedactingRuntime;
+use crate::bot::run::redaction::scrubbed_app_card;
 
 /// The extension a File of one image media type takes.
 pub(crate) fn media_extension(media_type: &str) -> &'static str {

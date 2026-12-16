@@ -2242,7 +2242,7 @@ pub mod test_support {
     /// Installs a pause after a process frame's last awaited preparation and
     /// before its final check; returns (reached, release).
     pub fn pause_process_dispatch_for_test(run: neha::id::Id) -> (Arc<Notify>, Arc<Notify>) {
-        crate::bot::commands::runs::pause_process_dispatch_for_test(run)
+        crate::commands::runs::pause_process_dispatch_for_test(run)
     }
 
     /// Makes the next connection of one Computer fail the check its link's

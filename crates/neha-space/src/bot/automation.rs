@@ -2220,7 +2220,5 @@ impl SpaceServer {
     }
 }
 
-pub(crate) mod commands;
-
 #[cfg(test)]
 mod tests;

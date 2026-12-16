@@ -47,7 +47,7 @@ use neha::diagnostics::scrub_error;
 
 use super::execution::{FinishInput, finish_quiet_run, finish_run_with, offered_tools};
 #[cfg(test)]
-use super::redaction::Scrubbed;
+use crate::bot::run::redaction::Scrubbed;
 
 /// Continues a run ready to resume after a settled wait (Approval, Question,
 /// Credential request, or screen control) or crash recovery.

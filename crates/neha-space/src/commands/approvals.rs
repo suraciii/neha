@@ -14,7 +14,7 @@ use crate::error::ApiError;
 use crate::identity::Account;
 use crate::state::{RunStatus, State};
 
-use crate::bot::commands::runs::offered_tools;
+use crate::commands::runs::offered_tools;
 use crate::commands::{
     CommandContext, CommandEnvelope, Outcome, append, can_use_bot_or_not_found, grants_with_for,
     json_error, recorded_outcome, replay_owned, store_error,

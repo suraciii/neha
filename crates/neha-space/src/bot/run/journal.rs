@@ -135,17 +135,14 @@ pub(crate) struct PromptParts {
 }
 
 /// The guidance a successful Handoff returns so the Model ends its turn.
-pub(in crate::bot) const HANDOFF_NOTE: &str =
+pub(crate) const HANDOFF_NOTE: &str =
     "Handoff recorded and target Bot queued. End your turn now without sending another message.";
 
 /// Returns the Bot members a Run in `chat` may hand work to.
 ///
 /// A member whose Bot the state does not hold cannot be named, so it is
 /// absent: every refusal then lists only Bots the Group can resolve.
-pub(in crate::bot) fn group_bot_members(
-    state: &State,
-    chat: Id,
-) -> Result<Vec<(Id, String)>, LoopError> {
+pub(crate) fn group_bot_members(state: &State, chat: Id) -> Result<Vec<(Id, String)>, LoopError> {
     // Handoff targets belong to this Thread's container, including a Board.
     let (members, _) = state
         .threaded_members(chat)
@@ -168,7 +165,7 @@ pub(in crate::bot) fn group_bot_members(
 /// are refused with the Group's Bot names and ids, so the Model can correct
 /// the call on its next step. The source Bot is not offered as a target: a
 /// Handoff to itself is refused by the Handoff write.
-pub(in crate::bot) fn resolve_handoff_target(
+pub(crate) fn resolve_handoff_target(
     members: &[(Id, String)],
     source: Id,
     to: &str,
@@ -3644,7 +3641,7 @@ impl RunRecorder<'_> {
             // without the state lock held.
             let ssh_target = match &management {
                 neha_loop::tools::SpaceManagementCall::AddSshComputer(arguments) => {
-                    match crate::bot::management::ssh_create_target(
+                    match crate::bot::run::ssh_plan::ssh_create_target(
                         self.log.state(),
                         run.acting,
                         run.bot,
@@ -3665,7 +3662,7 @@ impl RunRecorder<'_> {
         // host key it presents. It runs between two state reads, never while
         // the state lock is held.
         let ssh_plan = match &ssh_target {
-            Some(target) => match crate::bot::management::preflight_ssh_create(
+            Some(target) => match crate::bot::run::ssh_plan::preflight_ssh_create(
                 &self.log.plane.ssh,
                 &self.log.plane.config.policy.security,
                 target,
@@ -4767,7 +4764,7 @@ impl RunRecorder<'_> {
                 .filter_map(|id| state.runs.get(id))
                 .cloned()
                 .collect::<Vec<_>>();
-            crate::bot::commands::subagents::stop_drafts(
+            crate::bot::run::drafts::stop_drafts(
                 &state,
                 subagent,
                 bot,

@@ -217,15 +217,15 @@ pub(super) fn space_management_summary(
     state: &State,
     acting: Id,
     call: &neha_loop::tools::SpaceManagementCall,
-    ssh_create: Option<&crate::bot::management::SshCreatePlan>,
+    ssh_create: Option<&crate::bot::run::ssh_plan::SshCreatePlan>,
 ) -> String {
     use neha::record::{GroupMemberRef, GroupPrincipal, GroupRole};
     use neha_loop::tools::SpaceManagementCall as Management;
 
-    let user = |id| crate::bot::management::user_name(state, id);
-    let bot = |id| crate::bot::management::visible_bot_name(state, acting, id);
+    let user = |id| crate::bot::run::naming::user_name(state, id);
+    let bot = |id| crate::bot::run::naming::visible_bot_name(state, acting, id);
     let principal = |principal: GroupPrincipal| {
-        crate::bot::management::principal_label(state, acting, principal)
+        crate::bot::run::naming::principal_label(state, acting, principal)
     };
     let role = |role: GroupRole| match role {
         GroupRole::Read => "read",
@@ -240,7 +240,7 @@ pub(super) fn space_management_summary(
         neha::record::GroupBotSubscription::Mentions => "mentions",
         neha::record::GroupBotSubscription::NewThreads => "new threads",
     };
-    let (named, secondary) = crate::bot::management::summary_names(state, acting, call);
+    let (named, secondary) = crate::bot::run::naming::summary_names(state, acting, call);
     let text = match call {
         Management::CreateBot(arguments) => {
             let computer = match arguments.computer {
@@ -501,11 +501,11 @@ pub(super) fn space_management_summary(
             let from = state
                 .owned_bot(arguments.bot, acting)
                 .map(|bot| {
-                    crate::bot::management::visible_computer_name(state, acting, bot.computer)
+                    crate::bot::run::naming::visible_computer_name(state, acting, bot.computer)
                 })
                 .unwrap_or_else(|| "its current Computer".to_owned());
             let to =
-                crate::bot::management::visible_computer_name(state, acting, arguments.computer);
+                crate::bot::run::naming::visible_computer_name(state, acting, arguments.computer);
             format!(
                 "Move Bot {:?} from Computer {:?} to Computer {:?}",
                 named.unwrap_or_else(|| arguments.bot.to_string()),

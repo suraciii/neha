@@ -2296,7 +2296,7 @@ async fn package_removal_serializes_with_rule_addition() {
         },
         bot,
         neha::record::RuleEffect::Allow,
-        crate::bot::commands::approvals::RuleInput {
+        crate::commands::approvals::RuleInput {
             tool: "shell".to_owned(),
             command_prefix: None,
             path_prefix: None,

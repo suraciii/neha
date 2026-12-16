@@ -2384,7 +2384,7 @@ mod tests {
         use neha_computer::{ProcessChunk, ProcessReply};
 
         let secret = "vault-ring-wrap-secret-9876543210";
-        let scrubber = crate::bot::commands::runs::Scrubbed::new(None, &[secret.to_owned()]);
+        let scrubber = crate::bot::run::redaction::Scrubbed::new(None, &[secret.to_owned()]);
         let sessions = ProcessSessions::default();
         let computer = Id::new();
 
@@ -2571,7 +2571,7 @@ mod tests {
         // must hold chunk 1 and strip the entire overlapping chain on chunk 2.
         let overlap_secret = "s1234567890s";
         let overlap_scrubber =
-            crate::bot::commands::runs::Scrubbed::new(None, &[overlap_secret.to_owned()]);
+            crate::bot::run::redaction::Scrubbed::new(None, &[overlap_secret.to_owned()]);
         let fourth_computer = Id::new();
         let overlap_chunk_1 = ProcessReply {
             watch_id: None,
@@ -2713,7 +2713,7 @@ mod tests {
 
         // A read from that boundary answers the next bytes; the gap flag only
         // holds a suffix that could complete a secret.
-        let scrubber = crate::bot::commands::runs::Scrubbed::empty();
+        let scrubber = crate::bot::run::redaction::Scrubbed::empty();
         let reply = neha_computer::ProcessReply {
             watch_id: None,
             session: "bg-1".to_owned(),
@@ -3150,7 +3150,7 @@ mod tests {
                 stderr_cursor: 7,
             }],
         );
-        let scrubber = crate::bot::commands::runs::Scrubbed::empty();
+        let scrubber = crate::bot::run::redaction::Scrubbed::empty();
         let reply = ProcessReply {
             watch_id: None,
             session: "bg-1".to_owned(),
@@ -3196,7 +3196,7 @@ mod tests {
         use neha_computer::{ProcessChunk, ProcessReply};
 
         let secret = "vault-reconnect-secret-1234567890";
-        let scrubber = crate::bot::commands::runs::Scrubbed::new(None, &[secret.to_owned()]);
+        let scrubber = crate::bot::run::redaction::Scrubbed::new(None, &[secret.to_owned()]);
         let sessions = ProcessSessions::default();
         let computer = Id::new();
         let bot = Id::new();

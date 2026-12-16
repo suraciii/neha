@@ -2,9 +2,9 @@
 //!
 //! [`RedactingRuntime`] delivers each action's Vault entries, records the use,
 //! runs the action on its Computer, and scrubs the result with the run's
-//! [`super::redaction`] rule. It also serves the calls the Space answers itself
-//! and stands aside while a User holds the Bot's screen. The MCP answers it
-//! records live in [`super::mcp`].
+//! [`crate::bot::run::redaction`] rule. It also serves the calls the Space
+//! answers itself and stands aside while a User holds the Bot's screen. The
+//! MCP answers it records live in [`super::mcp`].
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -31,15 +31,19 @@ use crate::commands::plane::CommandPlane;
 use crate::local::LocalPluginRoot;
 use crate::remote::RemoteConnector;
 use crate::secrets::Secrets;
-use crate::state::State;
 use crate::state::StateAccess as _;
-use crate::vault::{VaultSelection, VaultValueRef, open_stored_vault_value, secret_environment};
+#[cfg(test)]
+use crate::vault::VaultValueRef;
+use crate::vault::{VaultSelection, secret_environment};
 
 #[cfg(any(test, feature = "test-support"))]
 use crate::commands::pause_after_screen_check;
 
-use super::redaction::{
-    Scrubbed, reasoning_row, reasoning_row_with, redacted_result, withheld_vault_result,
+#[cfg(test)]
+use crate::bot::run::redaction::historical_values;
+use crate::bot::run::redaction::{
+    Scrubbed, process_scrubber, reasoning_row, reasoning_row_with, redacted_result,
+    redaction_values, withheld_vault_result,
 };
 
 /// Why a direct SSH action is refused when the bound runtime's snapshot no
@@ -1699,178 +1703,6 @@ async fn selected_vault_values(
     }
 
     Ok(selection)
-}
-
-/// Builds the scrubber one managed process answer is read through.
-///
-/// This is the one authority a `process_read`, a wake snapshot, and a client's
-/// terminal inspect share: the session's launch rules plus the Vault values
-/// the target Computer may hold. `secret` is the caller's own run token, when
-/// it has one; a client inspect has none, and the launch token is still
-/// scrubbed because it was installed in the session's environment.
-pub(crate) fn process_scrubber(
-    secret: Option<&str>,
-    launch: &LaunchSecrets,
-    current: &[String],
-) -> Scrubbed {
-    let mut values = launch.values.clone();
-    values.extend_from_slice(current);
-    if let Some(token) = &launch.token
-        && secret != Some(token.as_str())
-    {
-        values.push(token.clone());
-    }
-    Scrubbed::new(secret, &values)
-}
-
-/// Resolves the scrubber one client's read of a recorded process uses.
-///
-/// The set is the session's launch rules joined with every Vault value this
-/// Computer may hold for the acting User, current and historical. `None` means
-/// the Space cannot name every value, so the caller must withhold the output
-/// instead of answering it.
-pub(crate) async fn inspect_scrubber(
-    state: crate::state::StateRef<'_>,
-    store: &dyn crate::store::RecordBackend,
-    secrets: Option<&Secrets>,
-    acting: Id,
-    computer: Id,
-    launch: &LaunchSecrets,
-) -> Option<Scrubbed> {
-    let values = redaction_values(
-        state,
-        store,
-        secrets,
-        acting,
-        computer,
-        &VaultSelection::default(),
-    )
-    .await?;
-    Some(process_scrubber(None, launch, &values))
-}
-
-/// Returns every current and historical value one result must be scrubbed with.
-///
-/// `None` means the Space cannot name all values the Computer may hold, so the
-/// caller must withhold the text rather than persist a partial scrub.
-async fn redaction_values(
-    state: crate::state::StateRef<'_>,
-    store: &dyn crate::store::RecordBackend,
-    secrets: Option<&Secrets>,
-    acting: Id,
-    computer: Id,
-    selection: &VaultSelection,
-) -> Option<Vec<String>> {
-    let Some(secrets) = secrets else {
-        return Some(selection.values.clone());
-    };
-    let previous = {
-        let state = state.read().ok()?;
-        previously_exposed(&state, computer, acting, selection)
-    };
-    let mut values = selection.values.clone();
-    values.extend(historical_values(state, store, secrets, acting, previous).await?);
-    // One value carried by several entries is searched once.
-    values.sort_unstable();
-    values.dedup();
-    Some(values)
-}
-
-/// The entries of this run's User this Computer was exposed to before.
-fn previously_exposed(
-    state: &State,
-    computer: Id,
-    acting: Id,
-    selection: &VaultSelection,
-) -> Vec<VaultValueRef> {
-    state
-        .vault_uses_on(computer)
-        .into_iter()
-        .filter(|entry| !selection.entries.contains(entry))
-        .filter_map(|entry| {
-            let view = state.vault_entry(entry)?;
-            let strict = selection
-                .unreadable
-                .iter()
-                .find(|secret| {
-                    secret.entry == entry && state.vault_use_seen(secret.entry, computer)
-                })
-                .map(|secret| secret.sealed);
-            (view.owner == acting).then_some(VaultValueRef {
-                entry,
-                owner: view.owner,
-                sealed: view.sealed,
-                strict,
-            })
-        })
-        .collect()
-}
-
-/// Opens the historical values this Computer may still hold.
-async fn historical_values(
-    state: crate::state::StateRef<'_>,
-    store: &dyn crate::store::RecordBackend,
-    secrets: &Secrets,
-    acting: Id,
-    mut previous: Vec<VaultValueRef>,
-) -> Option<Vec<String>> {
-    if previous.is_empty() {
-        return Some(Vec::new());
-    }
-    let ids: Vec<Id> = previous.iter().map(|value| value.entry).collect();
-    let rows = store.vault_values_for(&ids).await.ok()?;
-    let mut values = Vec::with_capacity(previous.len());
-    for selected in previous.drain(..) {
-        let opened = open_stored_vault_value(
-            secrets,
-            selected.entry,
-            selected.owner,
-            selected.sealed,
-            &rows,
-        );
-        let current = {
-            let state = state.read().ok()?;
-            state
-                .vault_entry(selected.entry)
-                .filter(|view| view.owner == acting)
-                .map(|view| {
-                    (
-                        VaultValueRef {
-                            entry: view.entry,
-                            owner: view.owner,
-                            sealed: view.sealed,
-                            strict: None,
-                        },
-                        view.entry_schema(),
-                    )
-                })
-        };
-        let Some((current, schema)) = current else {
-            // Deleted and foreign entries are not this run's history.
-            continue;
-        };
-        // An entry that was unreadable in the action's selection must keep
-        // the generation that selection named: a replacement makes the
-        // value the Computer already holds impossible to name.
-        if let Some(expected) = selected.strict
-            && current.sealed != expected
-        {
-            return None;
-        }
-        if current.owner != selected.owner || current.sealed != selected.sealed {
-            // A generation change makes the value the Computer may hold
-            // impossible to name; scrubbing the new value would not help.
-            return None;
-        }
-        // The scrubber registers each secret field, never the JSON envelope
-        // that carries them.
-        values.extend(crate::vault::scrub_field_values(
-            schema.as_ref(),
-            &opened.ok()?,
-        )?);
-    }
-
-    Some(values)
 }
 
 /// The Vault-aware reasoning scrubber used by one Run execution.
@@ -3724,7 +3556,7 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                             "the Standing Work run is gone".to_owned(),
                         ));
                     };
-                    match crate::bot::automation::commands::tool(log, action, call).await {
+                    match crate::commands::standing::tool(log, action, call).await {
                         Ok(value) => Ok(ActionResult::succeeded(ToolOutput::full(
                             serde_json::to_string(&value).unwrap_or_else(|_| "{}".to_owned()),
                         ))),
@@ -3742,7 +3574,7 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                             "the Space management command plane is gone".to_owned(),
                         ));
                     };
-                    match crate::bot::management::tool(plane, log, action, call).await {
+                    match crate::commands::management::tool(plane, log, action, call).await {
                         Ok(value) => Ok(ActionResult::succeeded(ToolOutput::full(
                             serde_json::to_string(&value).unwrap_or_else(|_| "{}".to_owned()),
                         ))),
@@ -4088,6 +3920,7 @@ mod tests {
         DIRECT_SSH_DECISION_CHANGED, RedactingRuntime, RunRuntime, background_start_refusal,
         watch_budget_refusal,
     };
+    use crate::bot::run::redaction::process_scrubber;
     use crate::bot::run::{McpCatalog, PromptParts, RunLog};
     use crate::commands::fixtures::{TestSpace, ask, bot_view, run_view};
     use crate::computer_link::{AccessCapabilities, Answer, ComputerLink, ScreenDeclaration};
@@ -5431,7 +5264,7 @@ mod tests {
             token: None,
             values: vec![secret.to_owned()],
         });
-        let scrubber = super::process_scrubber(None, &launch, &[]);
+        let scrubber = process_scrubber(None, &launch, &[]);
         let reply = neha_computer::ProcessReply {
             watch_id: None,
             session: "bg-1".to_owned(),

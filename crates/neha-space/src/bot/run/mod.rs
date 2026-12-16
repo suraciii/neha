@@ -5,22 +5,29 @@
 //! queue-side start and failure writes, `execute` owns the Model loop's
 //! request lifecycle, `journal` records each step and tool answer, and
 //! `prompt`, `action`, `recovery`, and `canvas` build what the Model
-//! reads and answers. The command surface supplies its MCP capabilities,
-//! recovery planner, and Computer runtime through narrow traits.
+//! reads and answers. `redaction`, `drafts`, `naming`, `ssh_plan`, and
+//! `management_call` hold the pure rules the Run engine and the delivery layer
+//! share. The command surface supplies its MCP capabilities, recovery planner,
+//! and Computer runtime through narrow traits.
 
 mod action;
 pub(crate) use action::{MAX_ANSWER_BYTES, page_reference};
 pub(crate) mod admission;
 pub(crate) mod auto_review;
 pub(crate) mod canvas;
+pub(crate) mod drafts;
 mod execute;
 pub(crate) mod journal;
 mod lifecycle;
+pub(crate) mod management_call;
+pub(crate) mod naming;
 pub(crate) mod process_wake;
 mod prompt;
 pub(crate) mod queue;
 pub(crate) use queue::*;
 mod recovery;
+pub(crate) mod redaction;
+pub(crate) mod ssh_plan;
 
 pub(crate) use execute::{McpDiscoveryFailure, ScreenOffer, UnavailableMcp, discover_server_tools};
 

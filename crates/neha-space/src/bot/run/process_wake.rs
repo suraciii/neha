@@ -298,7 +298,7 @@ pub(crate) async fn enqueue(
     // a wake can never record a value the read path would have removed.
     let scrubber = match launch.as_deref() {
         Some(launch) => {
-            crate::bot::commands::runs::inspect_scrubber(
+            crate::bot::run::redaction::inspect_scrubber(
                 &plane.state,
                 plane.store.as_ref(),
                 Some(&plane.secrets),
@@ -388,7 +388,7 @@ fn thread_is_waiting(state: &crate::state::State, row: &BackgroundProcessRow) ->
 fn wake_text(
     row: &BackgroundProcessRow,
     kind: &WakeKind<'_>,
-    scrubber: Option<&crate::bot::commands::runs::Scrubbed>,
+    scrubber: Option<&crate::bot::run::redaction::Scrubbed>,
 ) -> String {
     let mut text = String::new();
     let stop_reason = match kind {
@@ -565,7 +565,7 @@ pub(crate) fn has_final_output(snapshot: Option<&str>) -> bool {
 fn append_snapshot(
     text: &mut String,
     snapshot: Option<&str>,
-    scrubber: Option<&crate::bot::commands::runs::Scrubbed>,
+    scrubber: Option<&crate::bot::run::redaction::Scrubbed>,
     can_read: bool,
 ) {
     let Some(snapshot) = snapshot.filter(|snapshot| !snapshot.trim().is_empty()) else {
@@ -607,8 +607,8 @@ mod tests {
         EndStage, MAX_PROCESS_AUTO_WAKES, MAX_WAKE_SNAPSHOT_BYTES, WakeKind, WakeOutcome,
         append_snapshot, floor_char_boundary, wake_text,
     };
-    use crate::bot::commands::runs::Scrubbed;
     use crate::bot::process_events::USER_STOPPED_REASON;
+    use crate::bot::run::redaction::Scrubbed;
     use crate::store::background::{BackgroundProcessRow, BackgroundProcessStatus};
     use neha::id::Id;
 
