@@ -89,7 +89,9 @@ def test_cluster_rust_enables_chaos() -> None:
         "crates/neha-record-sql/src/schema.rs",
         "crates/neha-record-sql/src/postgres/lease.rs",
         "crates/neha-record-sql/src/store/postgres.rs",
-        "crates/neha-host/src/runtime/lifecycle.rs",
+        "crates/neha-host/src/control_plane/mod.rs",
+        "crates/neha-deployment/src/runtime/lifecycle.rs",
+        "crates/neha-deployment/src/postgres/mod.rs",
         "crates/neha-space/src/server/startup.rs",
         "crates/neha-space/src/workers.rs",
         "crates/neha-gateway/src/lib.rs",
@@ -132,7 +134,8 @@ def test_platform_runtime_covers_the_neha_binary_and_probe() -> None:
 def test_service_crate_changes_skip_the_platform_runtime_probe() -> None:
     for path in (
         "crates/neha-space/src/commands/bots.rs",
-        "crates/neha-host/src/runtime/lifecycle.rs",
+        "crates/neha-host/src/control_plane/mod.rs",
+        "crates/neha-deployment/src/runtime/lifecycle.rs",
         "crates/neha-gateway/src/lib.rs",
         "crates/neha-sql/src/lib.rs",
         "crates/neha-record/src/state.rs",

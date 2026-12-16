@@ -203,7 +203,7 @@ pub(super) async fn run(command: Serve) -> Result<()> {
         // A Local Space always serves its own stable loopback host; --domain
         // and NEHA_PUBLIC_URL add the external origin in front of it instead
         // of replacing it.
-        neha_host::local_domain(home.root())
+        neha_deployment::local_domain(home.root())
     } else {
         match &domain {
             Some(raw) => raw.split(':').next().unwrap_or(raw).to_owned(),
@@ -236,7 +236,7 @@ pub(super) async fn run(command: Serve) -> Result<()> {
     if deployment.is_cluster() && !multi_space {
         let url = reqwest::Url::parse(&origin)
             .context("a Cluster SingleOrigin deployment needs one public HTTPS origin")?;
-        neha_host::validate_cluster_single_origin_origin(deployment, multi_space, &url)?;
+        neha_deployment::validate_cluster_single_origin_origin(deployment, multi_space, &url)?;
     }
     let hosting_role = match role {
         Role::All => neha_host::Role::All,
@@ -255,7 +255,7 @@ pub(super) async fn run(command: Serve) -> Result<()> {
         worker_config: plan.workers.supervisor().cloned(),
         mailer,
     };
-    let running = neha_host::Hosting::start_with_plan(
+    let running = neha_deployment::Hosting::start_with_plan(
         config,
         plan,
         listener,

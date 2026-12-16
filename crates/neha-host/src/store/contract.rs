@@ -53,7 +53,7 @@ struct PostgresFixture;
 #[cfg(feature = "postgres")]
 impl ContractFixture for PostgresFixture {
     fn skip_reason() -> Option<&'static str> {
-        if neha_space::postgres::test_database_url().is_none() {
+        if neha_sql::postgres::test_database_url().is_none() {
             Some("NEHA_TEST_DATABASE_URL is not set")
         } else {
             None
@@ -61,7 +61,7 @@ impl ContractFixture for PostgresFixture {
     }
 
     async fn open() -> ContractStores {
-        let url = neha_space::postgres::test_database_url().unwrap();
+        let url = neha_sql::postgres::test_database_url().unwrap();
         let shared =
             std::env::var("NEHA_TEST_DATABASE_SHARED_SCHEMA").is_ok_and(|value| value == "1");
         let (pool, _schema) = if shared {
@@ -1456,7 +1456,7 @@ async fn security_passkey_authenticator_and_device_login_contract<F: ContractFix
 }
 
 async fn compute_and_deployment_billing_contract<F: ContractFixture>() {
-    use neha_space::server::{ComputeUsageDebit, DeploymentUsageDebit};
+    use neha::seam::{ComputeUsageDebit, DeploymentUsageDebit};
 
     let fixture = F::open().await;
     let host = &fixture.host;

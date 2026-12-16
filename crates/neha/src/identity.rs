@@ -38,6 +38,10 @@ pub const MAX_PAIR_ATTEMPTS: usize = 10;
 /// The characters of a pairing code.
 const CODE_CHARS: usize = 8;
 
+/// The unambiguous characters a pairing code is drawn from.
+#[doc(hidden)]
+pub const CODE_ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+
 #[doc(hidden)]
 pub fn normalize_code(code: &str) -> String {
     code.chars()
@@ -63,6 +67,16 @@ pub fn random_base64(bytes: usize) -> String {
     let mut value = vec![0_u8; bytes];
     rand::rng().fill_bytes(&mut value);
     URL_SAFE_NO_PAD.encode(value)
+}
+
+/// Returns a fresh human-typed pairing or device code.
+#[doc(hidden)]
+pub fn random_code() -> String {
+    use rand::RngExt as _;
+    let mut rng = rand::rng();
+    (0..CODE_CHARS)
+        .map(|_| CODE_ALPHABET[rng.random_range(0..CODE_ALPHABET.len())] as char)
+        .collect()
 }
 
 /// Membership or pairing storage failed.

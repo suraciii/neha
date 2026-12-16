@@ -15,7 +15,7 @@
 
 mod protocol;
 
-pub(crate) use protocol::{
+pub use protocol::{
     AuthorizeRequest, GitHubEndpoints, IdTokenRules, Identity, OidcEndpoints, ProtocolError,
     TokenSet, authorize_url, build_client, discover, exchange_code, github_authorize_url,
     github_exchange_code, github_primary_verified_email, github_user, pkce_pair, random_token,
@@ -26,9 +26,9 @@ pub(crate) use protocol::{
 ///
 /// Present only when the deployment configures at least one provider, so the
 /// no-provider case costs nothing and cannot reach the network by accident.
-pub(crate) struct ExternalSignIn {
+pub struct ExternalSignIn {
     client: reqwest::Client,
-    egress: neha_space::net::SecurityPolicy,
+    egress: neha_net::net::SecurityPolicy,
 }
 
 impl ExternalSignIn {
@@ -37,9 +37,9 @@ impl ExternalSignIn {
     /// A provider the Operator configured must be usable: a client the outbound
     /// policy refuses fails the start instead of leaving every sign-in to fail
     /// at run time.
-    pub(crate) fn new(
-        auth: &neha_space::config::AuthConfig,
-        security: neha_space::net::SecurityPolicy,
+    pub fn new(
+        auth: &neha::config::AuthConfig,
+        security: neha_net::net::SecurityPolicy,
     ) -> Result<Option<Self>, String> {
         if auth.providers.is_empty() {
             return Ok(None);
@@ -60,13 +60,13 @@ impl ExternalSignIn {
     }
 
     /// The one client every provider request uses.
-    pub(crate) fn client(&self) -> &reqwest::Client {
+    pub fn client(&self) -> &reqwest::Client {
         &self.client
     }
 
     /// The outbound policy the client already enforces, for the request-time
     /// checks that a resolved URL still needs.
-    pub(crate) fn egress(&self) -> &neha_space::net::SecurityPolicy {
+    pub fn egress(&self) -> &neha_net::net::SecurityPolicy {
         &self.egress
     }
 }
@@ -81,27 +81,27 @@ impl ExternalSignIn {
 /// exactly what a log line must never hold, so its `Debug` names the fields and
 /// prints fixed placeholders instead.
 #[derive(Clone, serde::Deserialize, serde::Serialize)]
-pub(crate) struct PendingSignIn {
+pub struct PendingSignIn {
     /// The provider this authorization belongs to.
-    pub(crate) provider_id: String,
+    pub provider_id: String,
     /// The digest of the secret bound to the browser that started it.
-    pub(crate) binding: String,
+    pub binding: String,
     /// The PKCE verifier the token request must present.
-    pub(crate) verifier: String,
+    pub verifier: String,
     /// The OIDC nonce the `id_token` must repeat.
-    pub(crate) nonce: Option<String>,
+    pub nonce: Option<String>,
     /// The same-origin path to return to after a successful sign-in.
-    pub(crate) return_to: Option<String>,
+    pub return_to: Option<String>,
     /// An Account invitation token to redeem with the new Account.
-    pub(crate) invite: Option<String>,
+    pub invite: Option<String>,
     /// A Space invitation token to redeem with the new Account.
-    pub(crate) space_invite: Option<String>,
+    pub space_invite: Option<String>,
     /// The signed-in Account adding this identity, when the ceremony links one
     /// rather than signing in.
-    pub(crate) link_account_id: Option<String>,
+    pub link_account_id: Option<String>,
     /// The Session that Account held when it started, so a later Session on the
     /// same Account cannot finish the ceremony.
-    pub(crate) link_session_id: Option<String>,
+    pub link_session_id: Option<String>,
 }
 
 impl std::fmt::Debug for PendingSignIn {
@@ -130,17 +130,17 @@ impl std::fmt::Debug for PendingSignIn {
 /// identity therefore waits here for one same-origin request from the browser
 /// that started the link, which is the only place the Session is verified.
 #[derive(Clone, serde::Deserialize, serde::Serialize)]
-pub(crate) struct PendingLink {
+pub struct PendingLink {
     /// The Account that started the link.
-    pub(crate) account_id: String,
+    pub account_id: String,
     /// The Session that started it.
-    pub(crate) session_id: String,
+    pub session_id: String,
     /// The provider the identity came from.
-    pub(crate) provider_id: String,
+    pub provider_id: String,
     /// The provider's stable subject.
-    pub(crate) subject: String,
+    pub subject: String,
     /// The address the provider proved, when it proved one.
-    pub(crate) email: Option<String>,
+    pub email: Option<String>,
 }
 
 impl std::fmt::Debug for PendingLink {
@@ -160,8 +160,8 @@ impl std::fmt::Debug for PendingLink {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use neha_space::config::{AuthConfig, ExternalProvider, ExternalProviderKind};
-    use neha_space::net::SecurityPolicy;
+    use neha::config::{AuthConfig, ExternalProvider, ExternalProviderKind};
+    use neha_net::net::SecurityPolicy;
 
     fn provider() -> ExternalProvider {
         ExternalProvider {

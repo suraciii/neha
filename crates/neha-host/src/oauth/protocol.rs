@@ -41,8 +41,8 @@ use jsonwebtoken::jwk::{
     AlgorithmParameters, EllipticCurve, Jwk, JwkSet, KeyAlgorithm, KeyOperations, PublicKeyUse,
 };
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header};
-use neha_space::config::{MicrosoftTenantMode, is_tenant_id};
-use neha_space::net::{EgressResolver, SecurityPolicy, endpoint_is_allowed};
+use neha::config::{MicrosoftTenantMode, is_tenant_id};
+use neha_net::net::{EgressResolver, SecurityPolicy, endpoint_is_allowed};
 use rand::Rng as _;
 use serde::Deserialize;
 use serde::de::Deserializer;
@@ -90,7 +90,7 @@ const MICROSOFT_ISSUER_VERSION: &str = "v2.0";
 /// Microsoft verifies the address of a personal account when the account is
 /// created, so a token from this tenant proves its `email` claim without the
 /// `email_verified` claim Entra ID does not publish.
-pub(crate) const MICROSOFT_CONSUMER_TENANT_ID: &str = "9188040d-6c67-4c5b-b112-36a304b66dad";
+pub const MICROSOFT_CONSUMER_TENANT_ID: &str = "9188040d-6c67-4c5b-b112-36a304b66dad";
 
 /// Builds the one HTTP client every external sign-in request uses.
 ///
@@ -104,7 +104,7 @@ pub(crate) const MICROSOFT_CONSUMER_TENANT_ID: &str = "9188040d-6c67-4c5b-b112-3
 /// `None` means the deployment configured an outbound proxy this build cannot
 /// parse: external sign-in then answers its refusal instead of quietly reaching
 /// the provider directly.
-pub(crate) fn build_client(policy: &SecurityPolicy) -> Option<reqwest::Client> {
+pub fn build_client(policy: &SecurityPolicy) -> Option<reqwest::Client> {
     let mut builder = reqwest::Client::builder()
         .user_agent(USER_AGENT)
         .timeout(REQUEST_TIMEOUT)
@@ -138,7 +138,7 @@ pub(crate) fn build_client(policy: &SecurityPolicy) -> Option<reqwest::Client> {
 /// Every message is locally defined. A refusal names our classification and a
 /// status code only; the provider's answer body never enters one.
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum ProtocolError {
+pub enum ProtocolError {
     /// The endpoint was unreachable, the request timed out, TLS failed, or the
     /// provider answered a server error.
     #[error("the identity provider could not be reached")]
@@ -155,7 +155,7 @@ fn refused(message: impl Into<String>) -> ProtocolError {
 
 /// The OIDC discovery endpoints this layer uses.
 #[derive(Clone, Debug)]
-pub(crate) struct OidcEndpoints {
+pub struct OidcEndpoints {
     /// The issuer identifier the discovery document published.
     pub issuer: String,
     /// Where the browser starts the authorization request.
@@ -172,8 +172,8 @@ pub(crate) struct OidcEndpoints {
 ///
 /// The published issuer must name the issuer that was asked for, with one
 /// trailing slash tolerated. Every published endpoint must be an acceptable
-/// address under [`Egress`].
-pub(crate) async fn discover(
+/// address under [`neha_net::net::SecurityPolicy`].
+pub async fn discover(
     client: &reqwest::Client,
     issuer: &str,
     egress: &SecurityPolicy,
@@ -255,7 +255,7 @@ fn published_endpoint(
 }
 
 /// One authorization request, before it is sent to the browser.
-pub(crate) struct AuthorizeRequest<'a> {
+pub struct AuthorizeRequest<'a> {
     /// The authorization endpoint the browser opens.
     pub authorization_endpoint: &'a str,
     /// The client identifier this deployment registered.
@@ -273,7 +273,7 @@ pub(crate) struct AuthorizeRequest<'a> {
 }
 
 /// Builds the URL the browser opens for an OIDC authorization request.
-pub(crate) fn authorize_url(
+pub fn authorize_url(
     request: &AuthorizeRequest<'_>,
     egress: &SecurityPolicy,
 ) -> Result<String, ProtocolError> {
@@ -308,14 +308,14 @@ fn authorization_url(
 }
 
 /// A fresh PKCE verifier and its S256 challenge.
-pub(crate) fn pkce_pair() -> (String, String) {
+pub fn pkce_pair() -> (String, String) {
     let verifier = random_token();
     let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
     (verifier, challenge)
 }
 
 /// A 32-byte random value as base64url without padding.
-pub(crate) fn random_token() -> String {
+pub fn random_token() -> String {
     let mut bytes = [0_u8; RANDOM_BYTES];
     rand::rng().fill_bytes(&mut bytes);
     URL_SAFE_NO_PAD.encode(bytes)
@@ -323,7 +323,7 @@ pub(crate) fn random_token() -> String {
 
 /// The tokens one code exchange returned.
 #[derive(Clone, Default)]
-pub(crate) struct TokenSet {
+pub struct TokenSet {
     /// The signed identity token, when the provider issued one.
     pub id_token: Option<String>,
     /// The bearer token the UserInfo endpoint accepts.
@@ -350,7 +350,7 @@ impl std::fmt::Debug for TokenSet {
 
 /// Exchanges one authorization code for tokens with `client_secret_post`.
 #[allow(clippy::too_many_arguments)] // The wire request has this shape.
-pub(crate) async fn exchange_code(
+pub async fn exchange_code(
     client: &reqwest::Client,
     endpoints: &OidcEndpoints,
     client_id: &str,
@@ -394,7 +394,7 @@ pub(crate) async fn exchange_code(
 
 /// The identity facts one external sign-in establishes.
 #[derive(Clone, PartialEq, Eq)]
-pub(crate) struct Identity {
+pub struct Identity {
     /// The provider's stable subject identifier.
     pub subject: String,
     /// The account email the provider asserts, when it asserts one.
@@ -423,7 +423,7 @@ impl std::fmt::Debug for Identity {
 }
 
 /// Everything one `id_token` verification checks.
-pub(crate) struct IdTokenRules<'a> {
+pub struct IdTokenRules<'a> {
     /// The issuer expected in `iss`, or the Microsoft sentinel it stands in for.
     pub expected_issuer: &'a str,
     /// The client identifier `aud` must name.
@@ -447,7 +447,7 @@ pub(crate) struct IdTokenRules<'a> {
 /// RS256, ES256, and ES384 are accepted. Then `iss`, `aud`, `exp`, `nbf`, and
 /// `nonce` are checked. When the token carries no email and the provider
 /// publishes a UserInfo endpoint, one UserInfo request completes the identity.
-pub(crate) async fn verify_id_token(
+pub async fn verify_id_token(
     client: &reqwest::Client,
     endpoints: &OidcEndpoints,
     token: &str,
@@ -1401,7 +1401,7 @@ fn microsoft_published_tenant(published: &reqwest::Url, requested: &reqwest::Url
         return false;
     }
     let published_tenant = published[0];
-    if !neha_space::config::is_tenant_id(published_tenant) {
+    if !neha::config::is_tenant_id(published_tenant) {
         return false;
     }
     requested[0] == "consumers" && published_tenant == MICROSOFT_CONSUMER_TENANT_ID
@@ -1409,7 +1409,7 @@ fn microsoft_published_tenant(published: &reqwest::Url, requested: &reqwest::Url
 
 /// The GitHub OAuth 2.0 endpoints one sign-in calls.
 #[derive(Clone, Debug)]
-pub(crate) struct GitHubEndpoints {
+pub struct GitHubEndpoints {
     /// Where the browser starts the authorization request.
     pub authorize: String,
     /// Where a code is exchanged for an access token.
@@ -1433,7 +1433,7 @@ impl Default for GitHubEndpoints {
 
 /// The stable facts one GitHub sign-in establishes.
 #[derive(Clone, PartialEq, Eq)]
-pub(crate) struct GitHubUser {
+pub struct GitHubUser {
     /// The numeric account id as text; `login` is mutable and never the subject.
     pub subject: String,
     /// The account's current login name.
@@ -1457,7 +1457,7 @@ impl std::fmt::Debug for GitHubUser {
 /// GitHub's OAuth 2.0 authorization takes no nonce. Its code exchange ignores
 /// the PKCE verifier, and the challenge still rides along so a server that
 /// adopts PKCE binds the code to this browser without a change here.
-pub(crate) async fn github_authorize_url(
+pub async fn github_authorize_url(
     request: &AuthorizeRequest<'_>,
     endpoints: &GitHubEndpoints,
     egress: &SecurityPolicy,
@@ -1485,7 +1485,7 @@ pub(crate) async fn github_authorize_url(
 
 /// Exchanges one GitHub authorization code for an access token.
 #[allow(clippy::too_many_arguments)] // The wire request has this shape.
-pub(crate) async fn github_exchange_code(
+pub async fn github_exchange_code(
     client: &reqwest::Client,
     endpoints: &GitHubEndpoints,
     client_id: &str,
@@ -1524,7 +1524,7 @@ pub(crate) async fn github_exchange_code(
 }
 
 /// Reads the authenticated GitHub profile.
-pub(crate) async fn github_user(
+pub async fn github_user(
     client: &reqwest::Client,
     endpoints: &GitHubEndpoints,
     access_token: &str,
@@ -1557,7 +1557,7 @@ pub(crate) async fn github_user(
 }
 
 /// Reads the verified primary email of the authenticated GitHub account.
-pub(crate) async fn github_primary_verified_email(
+pub async fn github_primary_verified_email(
     client: &reqwest::Client,
     endpoints: &GitHubEndpoints,
     access_token: &str,

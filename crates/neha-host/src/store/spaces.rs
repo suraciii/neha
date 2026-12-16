@@ -1,8 +1,8 @@
 //! Unified Space directory, Membership, Space invitation, and cross-Host lock
 //! persistence on [`HostStore`].
 //!
-//! Every query runs through [`neha_space::db::Sql`] and
-//! [`neha_space::db::DbExec`] against the shared `host_*` and `space_*` tables
+//! Every query runs through [`neha_sql::db::Sql`] and
+//! [`neha_sql::db::DbExec`] against the shared `host_*` and `space_*` tables
 //! so SQLite and PostgreSQL execute the same contracts.
 
 use std::collections::HashMap;
@@ -12,8 +12,8 @@ use neha::id::Id;
 use neha::seq::Seq;
 use neha::time::Timestamp;
 #[cfg(feature = "postgres")]
-use neha_space::db::DbTx;
-use neha_space::db::{DbExec, LockKey, Sql, batch_chunks, is_unique_violation};
+use neha_sql::db::DbTx;
+use neha_sql::db::{DbExec, LockKey, Sql, batch_chunks, is_unique_violation};
 #[cfg(feature = "postgres")]
 use sqlx::Row as _;
 
@@ -783,13 +783,11 @@ impl HostStore {
     /// or a schema has not finished the rolling-upgrade contract.
     /// SQLite/Local deployments have no Cluster contract.
     #[cfg(feature = "postgres")]
-    pub(crate) async fn compute_pool_allocation_blocker(
-        &self,
-    ) -> Result<Option<String>, HostError> {
+    pub async fn compute_pool_allocation_blocker(&self) -> Result<Option<String>, HostError> {
         let StorePool::Postgres { pool, .. } = &self.pool else {
             return Ok(None);
         };
-        let space_schema = neha_space::schema::COMPUTE_POOLS_SPACE_SCHEMA_VERSION;
+        let space_schema = neha::schema::COMPUTE_POOLS_SPACE_SCHEMA_VERSION;
         let host_schema = crate::COMPUTE_POOLS_HOST_SCHEMA_VERSION;
         let sql = "SELECT \
                (SELECT version FROM neha_schema LIMIT 1) AS space_version, \
@@ -857,7 +855,7 @@ impl HostStore {
         if labels.iter().any(|label| {
             label
                 .as_deref()
-                .and_then(neha_space::schema::parse_schema_build_label)
+                .and_then(neha::schema::parse_schema_build_label)
                 .is_none_or(|version| version < space_schema)
         }) {
             return Ok(Some(
@@ -871,9 +869,7 @@ impl HostStore {
 
     /// A Local or Standalone backend has no Cluster contract to gate on.
     #[cfg(not(feature = "postgres"))]
-    pub(crate) async fn compute_pool_allocation_blocker(
-        &self,
-    ) -> Result<Option<String>, HostError> {
+    pub async fn compute_pool_allocation_blocker(&self) -> Result<Option<String>, HostError> {
         Ok(None)
     }
 
@@ -1567,7 +1563,7 @@ impl HostStore {
     }
 
     /// Writes one directory in the transaction that already owns its Space lock.
-    pub(crate) async fn apply_space_directory_locked(
+    pub async fn apply_space_directory_locked(
         &self,
         lock: HostSpaceDirectoryLock,
         space_id: Id,
@@ -1618,7 +1614,7 @@ impl HostStore {
     /// against the freshly synced rows, and commits the departure atomically
     /// under the caller's held directory lock.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) async fn sync_and_depart_space_member_locked(
+    pub async fn sync_and_depart_space_member_locked(
         &self,
         lock: HostSpaceDirectoryLock,
         space_id: Id,
@@ -2554,7 +2550,7 @@ impl HostStore {
 
     /// Lists the live direct invitations addressed to `recipient`, newest
     /// first, with the Space name and inviter each reveals.
-    pub(crate) async fn received_space_invitations(
+    pub async fn received_space_invitations(
         &self,
         recipient: &str,
         now: i64,
@@ -2585,7 +2581,7 @@ impl HostStore {
     }
 
     /// Counts the live direct invitations addressed to `recipient`.
-    pub(crate) async fn count_received_space_invitations(
+    pub async fn count_received_space_invitations(
         &self,
         recipient: &str,
         now: i64,
@@ -3402,57 +3398,15 @@ impl HostStore {
 
     /// Returns the PostgreSQL control pool, when this deployment has one.
     #[cfg(feature = "postgres")]
-    pub(crate) fn control_pool(&self) -> Option<sqlx::PgPool> {
+    pub fn control_pool(&self) -> Option<sqlx::PgPool> {
         match &self.pool {
             StorePool::Sqlite(_) => None,
             StorePool::Postgres { control_pool, .. } => Some(control_pool.clone()),
         }
     }
 
-    /// Invalidates a Space's old owner before a lifecycle action.
-    pub(crate) async fn bump_space_fencing(&self, space_id: Id) -> Result<u64, HostError> {
-        match &self.pool {
-            StorePool::Sqlite(_) => {
-                let _ = space_id;
-                Ok(0)
-            }
-            #[cfg(feature = "postgres")]
-            StorePool::Postgres { control_pool, .. } => {
-                neha_space::postgres::cluster::bump_fencing_token(control_pool, space_id)
-                    .await
-                    .map_err(|error| HostError::Invalid(error.to_string()))
-            }
-        }
-    }
-
-    /// Bumps the fencing epoch and persists the Worker cleanup it requires.
-    pub(crate) async fn bump_space_fencing_with_worker_cleanup(
-        &self,
-        space_id: Id,
-        keep_data: bool,
-    ) -> Result<u64, HostError> {
-        match &self.pool {
-            StorePool::Sqlite(_) => {
-                let _ = (space_id, keep_data);
-                Ok(0)
-            }
-            #[cfg(feature = "postgres")]
-            StorePool::Postgres { control_pool, .. } => {
-                neha_space::postgres::cluster::bump_fencing_token_with_worker_cleanup(
-                    control_pool,
-                    space_id,
-                    keep_data,
-                )
-                .await
-                .map_err(|error| HostError::Invalid(error.to_string()))
-            }
-        }
-    }
-
     /// Takes the cross-process maintenance lease when the backend has one.
-    pub(crate) async fn try_maintenance_lock(
-        &self,
-    ) -> Result<Option<HostMaintenanceLock>, HostError> {
+    pub async fn try_maintenance_lock(&self) -> Result<Option<HostMaintenanceLock>, HostError> {
         match &self.pool {
             StorePool::Sqlite(_) => Ok(Some(HostMaintenanceLock::Local)),
             #[cfg(feature = "postgres")]
@@ -3482,7 +3436,7 @@ impl HostStore {
     /// lock key, so Pods of the previous release and this one stay mutually
     /// exclusive on the default pool. Every other pool adds its name to the
     /// hash input, so distinct pools run their maintenance concurrently.
-    pub(crate) async fn try_pool_maintenance_lock(
+    pub async fn try_pool_maintenance_lock(
         &self,
         compute_pool: &str,
     ) -> Result<Option<HostMaintenanceLock>, HostError> {
@@ -3518,7 +3472,7 @@ impl HostStore {
     }
 
     /// Serializes ownership transfers against Membership departures across Hosts.
-    pub(crate) async fn lock_space_transfer(
+    pub async fn lock_space_transfer(
         &self,
         space_id: Id,
     ) -> Result<HostSpaceTransferLock, HostError> {
@@ -3547,7 +3501,7 @@ impl HostStore {
 
     /// Upgrades a held transfer lock into a directory lock on the same
     /// database transaction without acquiring a second pool connection.
-    pub(crate) async fn upgrade_transfer_to_directory_lock(
+    pub async fn upgrade_transfer_to_directory_lock(
         &self,
         lock: HostSpaceTransferLock,
         space_id: Id,
@@ -3576,7 +3530,7 @@ impl HostStore {
     }
 
     /// Serializes one Space's Record read and directory write across Hosts.
-    pub(crate) async fn lock_space_directory(
+    pub async fn lock_space_directory(
         &self,
         space_id: Id,
     ) -> Result<HostSpaceDirectoryLock, HostError> {
@@ -3610,7 +3564,7 @@ impl HostStore {
 /// Reads a Membership inside the caller's transaction. The Owner fallback
 /// keeps Spaces made before the Membership table usable without inventing
 /// Member rows for them.
-pub(super) async fn space_membership_in(
+pub async fn space_membership_in(
     exec: &mut DbExec<'_>,
     space_id: Id,
     account_id: Id,
@@ -3637,10 +3591,7 @@ pub(super) async fn space_membership_in(
 }
 
 /// Reads the permanent address reservation inside the caller's transaction.
-pub(super) async fn sealed_address_in(
-    exec: &mut DbExec<'_>,
-    address: &str,
-) -> Result<bool, HostError> {
+pub async fn sealed_address_in(exec: &mut DbExec<'_>, address: &str) -> Result<bool, HostError> {
     let mut q = exec.sql();
     q.push("SELECT 1 FROM sealed_addresses WHERE address = ")
         .bind(address);
@@ -3689,7 +3640,7 @@ async fn set_space_member_subjects_in(
 impl HostStore {
     /// Writes a recipient identifier onto an existing link invitation so the
     /// contract tests can prove the received inbox ignores bearer-token rows.
-    pub(crate) async fn set_space_invitation_recipient_for_test(
+    pub async fn set_space_invitation_recipient_for_test(
         &self,
         invitation_id: Id,
         recipient: &str,

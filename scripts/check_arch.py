@@ -103,6 +103,7 @@ FORBIDDEN_CRATE_DEPS: dict[str, tuple[set[str], str]] = {
             "neha-host",
             "neha-host-api",
             "neha-gateway",
+            "neha-deployment",
             "neha-supervisor-docker",
             "neha-supervisor-k8s",
             "webauthn-rs",
@@ -110,6 +111,19 @@ FORBIDDEN_CRATE_DEPS: dict[str, tuple[set[str], str]] = {
             "kube",
         },
         "keep `neha-space` strictly below Control Plane, Gateway, and Kubernetes RBAC; use `neha_space::seam`",
+    ),
+    "neha-host": (
+        {
+            "neha-space",
+            "neha-space-api",
+            "neha-record-sql",
+            "neha-bot",
+            "neha-vault",
+            "neha-mcp",
+            "neha-channel",
+            "neha-computer",
+        },
+        "keep `neha-host` the pure Control Plane; the Deployment runtime lives in `neha-deployment`",
     ),
     "neha-loop": (
         {"neha-bot"},

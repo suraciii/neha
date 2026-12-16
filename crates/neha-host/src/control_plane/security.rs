@@ -20,8 +20,8 @@ use super::{
 use crate::authenticator;
 use crate::passkey::normalize_passkey_name;
 use crate::passkey::{PasskeyError, PasskeyView, Passkeys, Principal};
-use neha_space::auth_state::{self, AuthStateBackend, RateLimitPermit};
-use neha_space::identity::SessionClient;
+use neha::auth_state::{self, AuthStateBackend, RateLimitPermit};
+use neha::seam::SessionClient;
 
 /// The result of checking a password at the Control Plane.
 #[derive(Clone, Debug)]
@@ -42,7 +42,7 @@ pub enum HostLogin {
 
 /// The seed shown once when Authenticator setup starts.
 #[derive(Serialize)]
-pub(crate) struct AuthenticatorStart {
+pub struct AuthenticatorStart {
     /// The `otpauth` URI a QR code carries.
     pub uri: String,
     /// The base32 seed, returned only by this answer.
@@ -50,7 +50,7 @@ pub(crate) struct AuthenticatorStart {
 }
 
 /// The two shared password-login budgets reserved before authentication work.
-pub(crate) struct LoginBudget {
+pub struct LoginBudget {
     identifier: String,
     source_key: String,
     account: RateLimitPermit,
@@ -62,11 +62,7 @@ pub(crate) struct LoginBudget {
 /// `scope` keeps the ceremonies of two origins apart in the shared transient
 /// state: a challenge held for the loopback RP ID must not be readable under
 /// the external RP ID, and each origin keeps its own ceremony budget.
-pub(crate) fn passkeys(
-    origin: &str,
-    state: Arc<dyn AuthStateBackend>,
-    scope: &str,
-) -> Option<Passkeys> {
+pub fn passkeys(origin: &str, state: Arc<dyn AuthStateBackend>, scope: &str) -> Option<Passkeys> {
     let origin = Url::parse(origin).ok()?;
     Passkeys::with_backend(&origin, state, scope).ok()
 }
@@ -78,10 +74,7 @@ impl ControlPlane {
     /// A Local Space with remote access serves two origins, and a WebAuthn
     /// credential is bound to the RP ID of the origin that created it. The
     /// ceremony must therefore run under the origin the browser reached.
-    pub(crate) fn passkeys(
-        &self,
-        headers: &axum::http::HeaderMap,
-    ) -> Result<&Passkeys, HostingError> {
+    pub fn passkeys(&self, headers: &axum::http::HeaderMap) -> Result<&Passkeys, HostingError> {
         let external = self
             .request_origin(headers)
             .is_some_and(|origin| origin.kind == super::HostOriginKind::External);
@@ -94,7 +87,7 @@ impl ControlPlane {
     }
 
     /// Normalizes the identifier selected by deployment policy.
-    pub(crate) fn normalize_identifier(&self, identifier: &str) -> Result<String, HostingError> {
+    pub fn normalize_identifier(&self, identifier: &str) -> Result<String, HostingError> {
         if self.policy.security.require_email {
             Ok(super::store::normalize_email(identifier)?)
         } else {
@@ -103,7 +96,7 @@ impl ControlPlane {
     }
 
     /// Reserves one non-refunding per-IP slot for open Account registration.
-    pub(crate) async fn reserve_open_register(&self, source: IpAddr) -> Result<(), HostingError> {
+    pub async fn reserve_open_register(&self, source: IpAddr) -> Result<(), HostingError> {
         let source_key = format!("ip:{source}");
         let reserved = self
             .auth_state
@@ -124,7 +117,7 @@ impl ControlPlane {
     }
 
     /// Reserves the same Account and source budgets used by password login.
-    pub(crate) async fn reserve_login_attempt(
+    pub async fn reserve_login_attempt(
         &self,
         source: IpAddr,
         identifier: &str,
@@ -178,10 +171,7 @@ impl ControlPlane {
     }
 
     /// Clears failed attempts after a successful sign-in.
-    pub(crate) async fn settle_login_success(
-        &self,
-        budget: &LoginBudget,
-    ) -> Result<(), HostingError> {
+    pub async fn settle_login_success(&self, budget: &LoginBudget) -> Result<(), HostingError> {
         self.auth_state
             .clear_rate("hosting-login", &budget.identifier)
             .await
@@ -198,10 +188,7 @@ impl ControlPlane {
     }
 
     /// Returns only this attempt's reservations without clearing older failures.
-    pub(crate) async fn refund_login_attempt(
-        &self,
-        budget: &LoginBudget,
-    ) -> Result<(), HostingError> {
+    pub async fn refund_login_attempt(&self, budget: &LoginBudget) -> Result<(), HostingError> {
         self.auth_state
             .refund_rate(
                 "hosting-login",
@@ -222,7 +209,7 @@ impl ControlPlane {
     }
 
     /// Starts adding a passkey to the signed-in Account.
-    pub(crate) async fn start_passkey_registration(
+    pub async fn start_passkey_registration(
         &self,
         headers: &axum::http::HeaderMap,
         account: &HostAccount,
@@ -247,7 +234,7 @@ impl ControlPlane {
     }
 
     /// Stores a verified registration and returns its Account-facing view.
-    pub(crate) async fn finish_passkey_registration(
+    pub async fn finish_passkey_registration(
         &self,
         headers: &axum::http::HeaderMap,
         account: &HostAccount,
@@ -288,7 +275,7 @@ impl ControlPlane {
     }
 
     /// Lists the caller's passkeys and their live Session counts.
-    pub(crate) async fn list_passkeys(
+    pub async fn list_passkeys(
         &self,
         account: Id,
         session: Id,
@@ -297,7 +284,7 @@ impl ControlPlane {
     }
 
     /// Renames one of the caller's passkeys.
-    pub(crate) async fn rename_passkey(
+    pub async fn rename_passkey(
         &self,
         account: Id,
         session: Id,
@@ -319,7 +306,7 @@ impl ControlPlane {
     }
 
     /// Removes a passkey and broadcasts every Session revocation it caused.
-    pub(crate) async fn remove_passkey(
+    pub async fn remove_passkey(
         &self,
         account: Id,
         credential_id: &[u8],
@@ -335,7 +322,7 @@ impl ControlPlane {
     }
 
     /// Starts passkey sign-in under the password login's shared budgets.
-    pub(crate) async fn start_passkey_login(
+    pub async fn start_passkey_login(
         &self,
         headers: &axum::http::HeaderMap,
         source: IpAddr,
@@ -386,7 +373,7 @@ impl ControlPlane {
     }
 
     /// Finishes passkey sign-in and creates an ordinary Host Session.
-    pub(crate) async fn finish_passkey_login(
+    pub async fn finish_passkey_login(
         &self,
         headers: &axum::http::HeaderMap,
         source: IpAddr,
@@ -437,7 +424,7 @@ impl ControlPlane {
     }
 
     /// Starts Authenticator enrollment, replaying the same waiting seed on retry.
-    pub(crate) async fn start_authenticator(
+    pub async fn start_authenticator(
         &self,
         account: &HostAccount,
     ) -> Result<AuthenticatorStart, HostingError> {
@@ -482,11 +469,7 @@ impl ControlPlane {
     }
 
     /// Confirms the waiting seed with a fresh RFC 6238 step.
-    pub(crate) async fn confirm_authenticator(
-        &self,
-        account: Id,
-        code: &str,
-    ) -> Result<(), HostingError> {
+    pub async fn confirm_authenticator(&self, account: Id, code: &str) -> Result<(), HostingError> {
         self.require_authenticator_schema()?;
         if !self.authenticators.reserve_confirmation(account).await {
             return Err(HostingError::RateLimited);
@@ -530,11 +513,7 @@ impl ControlPlane {
     }
 
     /// Removes the caller's Authenticator with a current code.
-    pub(crate) async fn remove_authenticator(
-        &self,
-        account: Id,
-        code: &str,
-    ) -> Result<(), HostingError> {
+    pub async fn remove_authenticator(&self, account: Id, code: &str) -> Result<(), HostingError> {
         if !self.authenticators.reserve_confirmation(account).await {
             return Err(HostingError::RateLimited);
         }
@@ -560,7 +539,7 @@ impl ControlPlane {
     }
 
     /// Completes a password-plus-Authenticator sign-in exactly once.
-    pub(crate) async fn finish_authenticator_login(
+    pub async fn finish_authenticator_login(
         &self,
         source: IpAddr,
         challenge: &str,
@@ -630,7 +609,7 @@ impl ControlPlane {
     }
 
     /// Resets another Account's Authenticator under Operator authority.
-    pub(crate) async fn reset_authenticator(
+    pub async fn reset_authenticator(
         &self,
         operator: &HostAccount,
         account: Id,
@@ -651,7 +630,7 @@ impl ControlPlane {
     }
 
     /// Returns whether the Account has a confirmed Authenticator.
-    pub(crate) async fn has_authenticator(&self, account: Id) -> Result<bool, HostingError> {
+    pub async fn has_authenticator(&self, account: Id) -> Result<bool, HostingError> {
         Ok(self.store.has_authenticator(account).await?)
     }
 
@@ -661,7 +640,7 @@ impl ControlPlane {
     /// without touching the Account or revealing whether another Account owns the
     /// requested address. The step is spent under the same monotonic rule as
     /// sign-in, so the same code never authorizes a second change.
-    pub(crate) async fn confirm_authenticator_step(
+    pub async fn confirm_authenticator_step(
         &self,
         account: Id,
         code: &str,
@@ -692,7 +671,7 @@ impl ControlPlane {
     }
 
     /// Starts a CLI device login with per-source admission.
-    pub(crate) async fn start_device_login(
+    pub async fn start_device_login(
         &self,
         source: IpAddr,
         client: &str,
@@ -706,7 +685,7 @@ impl ControlPlane {
                 "hosting-device-start",
                 &source_key,
                 60,
-                neha_space::ticket::MAX_PAIR_ATTEMPTS as u32,
+                neha::identity::MAX_PAIR_ATTEMPTS as u32,
                 10_000,
                 auth_state::unix_micros_now(),
             )
@@ -720,8 +699,8 @@ impl ControlPlane {
             .reserve_rate(
                 "hosting-device-pending",
                 &source_key,
-                neha_space::identity::PAIRING_TTL_SECS,
-                u32::try_from(neha_space::identity::MAX_PENDING_PER_SOURCE).unwrap_or(2),
+                neha::identity::PAIRING_TTL_SECS,
+                u32::try_from(neha::identity::MAX_PENDING_PER_SOURCE).unwrap_or(2),
                 10_000,
                 auth_state::unix_micros_now(),
             )
@@ -757,7 +736,7 @@ impl ControlPlane {
                 &device_code_key(&started.code),
                 binding,
                 Timestamp::now().as_microseconds()
-                    + neha_space::identity::PAIRING_TTL_SECS.saturating_mul(1_000_000),
+                    + neha::identity::PAIRING_TTL_SECS.saturating_mul(1_000_000),
             )
             .await
             .map_err(|error| HostingError::Message(error.to_string()))?;
@@ -765,7 +744,7 @@ impl ControlPlane {
     }
 
     /// Polls a CLI device login without returning its token.
-    pub(crate) async fn poll_device_login(
+    pub async fn poll_device_login(
         &self,
         source: IpAddr,
         device: &str,
@@ -800,7 +779,7 @@ impl ControlPlane {
                 "hosting-device-code",
                 &format!("account:{account}"),
                 60,
-                neha_space::ticket::MAX_PAIR_ATTEMPTS as u32,
+                neha::identity::MAX_PAIR_ATTEMPTS as u32,
                 10_000,
                 auth_state::unix_micros_now(),
             )
@@ -830,7 +809,7 @@ impl ControlPlane {
     }
 
     /// Previews the terminal named by a pending code.
-    pub(crate) async fn preview_device_login(
+    pub async fn preview_device_login(
         &self,
         account: Id,
         code: &str,
@@ -865,7 +844,7 @@ impl ControlPlane {
     }
 
     /// Approves a code and creates its ordinary CLI Host Session.
-    pub(crate) async fn approve_device_login(
+    pub async fn approve_device_login(
         self: &Arc<Self>,
         account: &HostAccount,
         session: &HostSession,
@@ -914,11 +893,7 @@ impl ControlPlane {
     }
 
     /// Declines a pending device code.
-    pub(crate) async fn deny_device_login(
-        &self,
-        account: Id,
-        code: &str,
-    ) -> Result<(), HostingError> {
+    pub async fn deny_device_login(&self, account: Id, code: &str) -> Result<(), HostingError> {
         let permit = self.reserve_device_attempt(account).await?;
         let denied = self
             .store
@@ -988,7 +963,7 @@ impl ControlPlane {
     /// Seals an Authenticator seed with the Control Plane key and Account AAD.
     fn seal_authenticator(&self, account: Id, seed: &[u8]) -> Result<Vec<u8>, HostingError> {
         let aad = authenticator_aad(account);
-        neha_space::crypto::seal(&self.key, seed, &aad).map_err(|_| {
+        neha_crypto::crypto::seal(&self.key, seed, &aad).map_err(|_| {
             HostingError::Message("the Authenticator seed cannot be sealed".to_owned())
         })
     }
@@ -996,13 +971,13 @@ impl ControlPlane {
     /// Opens an Authenticator seed only under its Account's associated data.
     fn open_authenticator(&self, account: Id, sealed: &[u8]) -> Result<Vec<u8>, HostingError> {
         let aad = authenticator_aad(account);
-        neha_space::crypto::open(&self.key, sealed, &aad)
+        neha_crypto::crypto::open(&self.key, sealed, &aad)
             .map_err(|_| HostingError::Message("the Authenticator seed cannot be read".to_owned()))
     }
 }
 
 /// The associated data that binds a sealed seed to one Account.
-pub(crate) fn authenticator_aad(account: Id) -> Vec<u8> {
+pub fn authenticator_aad(account: Id) -> Vec<u8> {
     let mut aad = b"neha/host-totp/v1\0".to_vec();
     aad.extend_from_slice(account.to_string().as_bytes());
     aad

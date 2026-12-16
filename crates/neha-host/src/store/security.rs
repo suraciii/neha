@@ -4,9 +4,9 @@
 use std::time::Duration;
 
 use neha::id::Id;
+use neha::identity::{MAX_PENDING_PAIRINGS, PAIRING_TTL_SECS};
 use neha::time::Timestamp;
-use neha_space::db::{DbExec, LockKey, is_unique_violation};
-use neha_space::identity::{MAX_PENDING_PAIRINGS, PAIRING_TTL_SECS};
+use neha_sql::db::{DbExec, LockKey, is_unique_violation};
 use subtle::ConstantTimeEq as _;
 
 use super::accounts::lock_account;
@@ -265,7 +265,7 @@ impl HostStore {
 
     /// Re-reads and updates a verified credential while inserting its Session.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) async fn finish_passkey_sign_in(
+    pub async fn finish_passkey_sign_in(
         &self,
         account: Id,
         credential_id: &[u8],

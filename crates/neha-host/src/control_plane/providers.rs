@@ -85,14 +85,14 @@ impl ControlPlane {
 
     fn seal_provider_key(&self, provider_id: Id, api_key: &str) -> Result<Vec<u8>, HostingError> {
         let aad = provider_key_aad(provider_id);
-        neha_space::crypto::seal(&self.key, api_key.as_bytes(), &aad).map_err(|_| {
+        neha_crypto::crypto::seal(&self.key, api_key.as_bytes(), &aad).map_err(|_| {
             HostingError::Message("cannot seal the Deployment Provider API key".to_owned())
         })
     }
 
     fn open_provider_key(&self, provider_id: Id, sealed: &[u8]) -> Result<String, HostingError> {
         let aad = provider_key_aad(provider_id);
-        let bytes = neha_space::crypto::open(&self.key, sealed, &aad).map_err(|_| {
+        let bytes = neha_crypto::crypto::open(&self.key, sealed, &aad).map_err(|_| {
             HostingError::Message("cannot open the Deployment Provider API key".to_owned())
         })?;
         String::from_utf8(bytes).map_err(|_| {
@@ -710,10 +710,7 @@ impl ControlPlane {
     }
 
     /// Builds the Space-facing Deployment Model catalog for one Space.
-    pub(crate) async fn delegated_catalog(
-        &self,
-        space_id: Id,
-    ) -> Result<DeploymentCatalog, String> {
+    pub async fn delegated_catalog(&self, space_id: Id) -> Result<DeploymentCatalog, String> {
         let config = self
             .store
             .deployment_config()
@@ -792,7 +789,7 @@ impl ControlPlane {
 
     /// Resolves one published Deployment Model and transiently unseals its API
     /// key in memory for an in-process Space runtime call.
-    pub(crate) async fn delegated_resolve_runtime(
+    pub async fn delegated_resolve_runtime(
         &self,
         model_id: Id,
     ) -> Result<Option<ResolvedDeploymentModel>, String> {

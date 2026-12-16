@@ -601,7 +601,7 @@ impl ControlPlane {
     /// Sends the Operator connectivity test. The caller gates Operator
     /// authority; validation and rate limiting follow an ordinary code request,
     /// and only a gateway failure reports upstream detail.
-    pub(crate) async fn send_test_mail(
+    pub async fn send_test_mail(
         &self,
         _operator: &HostAccount,
         source: IpAddr,
@@ -1014,7 +1014,7 @@ impl ControlPlane {
     /// Fails closed with [`HostingError::DirectoryUnavailable`] (HTTP 503) when
     /// the default Space directory cannot be synced, preventing a deposed
     /// SingleOrigin Owner from acting on stale cached `is_operator` state.
-    pub(crate) async fn require_fresh_operator(
+    pub async fn require_fresh_operator(
         &self,
         operator: &HostAccount,
         message: &'static str,
@@ -1057,7 +1057,7 @@ impl ControlPlane {
         }
     }
 
-    pub(crate) fn invalid_email_code() -> HostingError {
+    pub fn invalid_email_code() -> HostingError {
         HostingError::Message("the email code is not valid or has expired".to_owned())
     }
 
@@ -1176,7 +1176,7 @@ impl ControlPlane {
 
     /// Returns the address a request came from, reading a trusted proxy's
     /// forwarded address when the peer is one.
-    pub(crate) fn client_ip(
+    pub fn client_ip(
         &self,
         peer: IpAddr,
         method: &axum::http::Method,
@@ -1202,7 +1202,7 @@ impl ControlPlane {
         Ok(token)
     }
 
-    pub(crate) async fn issue_host_session(
+    pub async fn issue_host_session(
         &self,
         account: Id,
         kind: &str,
@@ -1246,11 +1246,7 @@ impl ControlPlane {
 
     /// Revokes the other Sessions as one change. The caller remains signed in
     /// and the account's work continues, as with a single Session revocation.
-    pub(super) async fn revoke_other_sessions(
-        &self,
-        account: Id,
-        caller: Id,
-    ) -> Result<(), HostingError> {
+    pub async fn revoke_other_sessions(&self, account: Id, caller: Id) -> Result<(), HostingError> {
         let space_ids = self.account_space_ids(account).await?;
         let revoked = self
             .store

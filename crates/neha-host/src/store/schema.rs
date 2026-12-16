@@ -16,7 +16,7 @@ use super::{DATABASE_FILE, HostError, SCHEMA_VERSION};
 /// Used as the single authoritative catalog by offline SQLite-to-PostgreSQL
 /// migration (`migrate.rs`) and dual-backend schema parity/contract tests.
 #[cfg(any(feature = "postgres", test))]
-pub(crate) const HOST_SHARED_TABLES: [&str; 23] = [
+pub const HOST_SHARED_TABLES: [&str; 23] = [
     "host_accounts",
     "host_sessions",
     "host_spaces",
@@ -191,7 +191,7 @@ const SQLITE_HOST_SCHEMA: [&str; 40] = [
 ];
 
 /// Opens and initializes the SQLite Control Plane database under `root/host`.
-pub(super) async fn open_sqlite(root: &Path) -> Result<SqlitePool, HostError> {
+pub async fn open_sqlite(root: &Path) -> Result<SqlitePool, HostError> {
     let directory = root.join("host");
     std::fs::create_dir_all(&directory)?;
     let options = SqliteConnectOptions::new()
@@ -209,7 +209,7 @@ pub(super) async fn open_sqlite(root: &Path) -> Result<SqlitePool, HostError> {
 }
 
 /// Opens an existing SQLite Control Plane database without creating or migrating it.
-pub(super) async fn open_sqlite_offline(root: &Path) -> Result<(SqlitePool, i64), HostError> {
+pub async fn open_sqlite_offline(root: &Path) -> Result<(SqlitePool, i64), HostError> {
     let path = root.join("host").join(DATABASE_FILE);
     let metadata = std::fs::symlink_metadata(&path).map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
@@ -376,12 +376,12 @@ async fn unified_layout_present(tx: &mut sqlx::SqliteConnection) -> Result<bool,
 }
 
 /// One column from a SQLite table snapshot: `(name, type, not_null, pk_order)`.
-#[cfg(all(test, feature = "postgres"))]
-pub(crate) type HostColumnSnapshot = (String, String, bool, i64);
+#[cfg(all(any(test, feature = "test-support"), feature = "postgres"))]
+pub type HostColumnSnapshot = (String, String, bool, i64);
 
 /// One explicit index from a SQLite snapshot: `(name, table, columns, predicate, sql, unique)`.
-#[cfg(all(test, feature = "postgres"))]
-pub(crate) type HostIndexSnapshot = (
+#[cfg(all(any(test, feature = "test-support"), feature = "postgres"))]
+pub type HostIndexSnapshot = (
     String,
     String,
     Vec<Option<String>>,
@@ -391,16 +391,16 @@ pub(crate) type HostIndexSnapshot = (
 );
 
 /// The SQLite catalog shape of a freshly initialized Host database.
-#[cfg(all(test, feature = "postgres"))]
-pub(crate) struct HostSchemaSnapshot {
+#[cfg(all(any(test, feature = "test-support"), feature = "postgres"))]
+pub struct HostSchemaSnapshot {
     pub tables: std::collections::BTreeMap<String, Vec<HostColumnSnapshot>>,
     pub indexes: Vec<HostIndexSnapshot>,
     pub unique: std::collections::BTreeMap<String, Vec<Vec<String>>>,
 }
 
 /// Opens a temporary Host database and returns its initialized SQLite shape.
-#[cfg(all(test, feature = "postgres"))]
-pub(crate) async fn schema_snapshot(root: &Path) -> HostSchemaSnapshot {
+#[cfg(all(any(test, feature = "test-support"), feature = "postgres"))]
+pub async fn schema_snapshot(root: &Path) -> HostSchemaSnapshot {
     let pool = open_sqlite(root)
         .await
         .expect("a fresh SQLite Host database");

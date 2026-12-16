@@ -5,10 +5,8 @@
 //! for a code, a signed-in computer approves that code through the same
 //! endpoint the command line uses, and only then does the server mint the
 //! token, store its hash, and deliver it in an `HttpOnly` cookie. The pending
-//! request lives in [`AuthStateBackend`], so the ceremony needs no database
-//! schema change in either backend.
-//!
-//! [AuthStateBackend]: neha_space::auth_state::AuthStateBackend
+//! request lives in [`crate::auth_state::AuthStateBackend`], so the ceremony needs
+//! no database schema change in either backend.
 
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -23,11 +21,11 @@ use super::{
     ControlPlane, DeviceApproval, DeviceLoginPreview, DevicePreviewSpace, HostAccount, HostError,
     HostSession, HostingError, store,
 };
-use neha_space::auth_state::{self, RateLimitPermit};
-use neha_space::identity;
+use neha::auth_state::{self, RateLimitPermit};
+use neha::identity;
 
 /// How long a computer's pairing nonce stays usable, in seconds.
-pub(crate) const PAIR_TTL_SECS: i64 = 300;
+pub const PAIR_TTL_SECS: i64 = 300;
 /// How many pairing nonces one Account may hold at once.
 const MAX_PAIRS_PER_ACCOUNT: usize = 5;
 
@@ -68,7 +66,7 @@ static CONNECT_STATUS_PAUSES: std::sync::Mutex<
 /// start.
 #[cfg(any(test, feature = "test-support"))]
 #[allow(dead_code)]
-pub(crate) fn pause_connect_bind_for_test(nonce: &str) -> ConnectPause {
+pub fn pause_connect_bind_for_test(nonce: &str) -> ConnectPause {
     let pause = (
         std::sync::Arc::new(tokio::sync::Notify::new()),
         std::sync::Arc::new(tokio::sync::Notify::new()),
@@ -101,7 +99,7 @@ async fn pause_connect_bind(nonce: &str) {
 /// scopes the pause so concurrent tests never capture each other's read.
 #[cfg(any(test, feature = "test-support"))]
 #[allow(dead_code)]
-pub(crate) fn pause_connect_status_for_test(nonce: &str) -> ConnectPause {
+pub fn pause_connect_status_for_test(nonce: &str) -> ConnectPause {
     let pause = (
         std::sync::Arc::new(tokio::sync::Notify::new()),
         std::sync::Arc::new(tokio::sync::Notify::new()),
@@ -174,35 +172,35 @@ fn take_connect_failure(key: &str, failure: &ConnectFailure) -> bool {
 /// Fails the next deployment-wide pending reservation for one pairing nonce.
 #[cfg(any(test, feature = "test-support"))]
 #[allow(dead_code)]
-pub(crate) fn fail_next_connect_global_reservation_for_test(nonce: &str) {
+pub fn fail_next_connect_global_reservation_for_test(nonce: &str) {
     inject_connect_failure(nonce, ConnectFailure::GlobalReservation);
 }
 
 /// Fails the next write of one transient-state kind for one pairing nonce.
 #[cfg(any(test, feature = "test-support"))]
 #[allow(dead_code)]
-pub(crate) fn fail_next_connect_write_for_test(nonce: &str, kind: &str) {
+pub fn fail_next_connect_write_for_test(nonce: &str, kind: &str) {
     inject_connect_failure(nonce, ConnectFailure::Write(kind.to_owned()));
 }
 
 /// Fails the next pairing-decision write for one pairing nonce.
 #[cfg(any(test, feature = "test-support"))]
 #[allow(dead_code)]
-pub(crate) fn fail_next_connect_pair_decision_for_test(nonce: &str) {
+pub fn fail_next_connect_pair_decision_for_test(nonce: &str) {
     inject_connect_failure(nonce, ConnectFailure::PairDecision);
 }
 
 /// Fails the next approving-Account lookup for one device.
 #[cfg(any(test, feature = "test-support"))]
 #[allow(dead_code)]
-pub(crate) fn fail_next_connect_account_lookup_for_test(device: &str) {
+pub fn fail_next_connect_account_lookup_for_test(device: &str) {
     inject_connect_failure(device, ConnectFailure::AccountLookup);
 }
 
 /// Fails the next browser-Session write for one device.
 #[cfg(any(test, feature = "test-support"))]
 #[allow(dead_code)]
-pub(crate) fn fail_next_connect_session_create_for_test(device: &str) {
+pub fn fail_next_connect_session_create_for_test(device: &str) {
     inject_connect_failure(device, ConnectFailure::SessionCreate);
 }
 
@@ -307,7 +305,7 @@ impl std::fmt::Debug for ConnectDevice {
 }
 
 /// The pairing nonce and QR link a desktop dialog opens with.
-pub(crate) struct ConnectPair {
+pub struct ConnectPair {
     /// The one-time nonce riding in the QR link.
     pub nonce: String,
     /// The URL the phone opens.
@@ -317,7 +315,7 @@ pub(crate) struct ConnectPair {
 }
 
 /// What the desktop dialog sees for its pairing nonce.
-pub(crate) struct ConnectPairStatus {
+pub struct ConnectPairStatus {
     /// `idle`, `waiting`, `approved`, `denied`, or `expired`.
     pub state: &'static str,
     /// The phone's displayed code, when one waits.
@@ -329,7 +327,7 @@ pub(crate) struct ConnectPairStatus {
 }
 
 /// The code and binding material a phone receives when it starts.
-pub(crate) struct ConnectStart {
+pub struct ConnectStart {
     /// The poll identifier (not a credential by itself).
     pub device: String,
     /// The secret the `HttpOnly` binding cookie carries.
@@ -341,7 +339,7 @@ pub(crate) struct ConnectStart {
 }
 
 /// The phone's poll answer.
-pub(crate) enum ConnectPoll {
+pub enum ConnectPoll {
     /// Still waiting for a decision.
     Pending,
     /// Approved for one Account; the caller sets the delivered Session.
@@ -363,7 +361,7 @@ fn state_unavailable() -> HostingError {
 
 impl ControlPlane {
     /// Opens one pairing nonce for the signed-in computer.
-    pub(crate) async fn create_connect_pair(
+    pub async fn create_connect_pair(
         &self,
         account: Id,
         connect_base: &str,
@@ -412,7 +410,7 @@ impl ControlPlane {
     }
 
     /// Returns what the desktop dialog should show for its nonce.
-    pub(crate) async fn connect_pair_status(
+    pub async fn connect_pair_status(
         &self,
         account: Id,
         nonce: &str,
@@ -491,8 +489,8 @@ impl ControlPlane {
     ///
     /// A missing or spent nonce is not an error: the phone still receives a
     /// code, and a signed-in client may approve it by typing the code.
-    #[cfg(test)]
-    pub(crate) async fn start_browser_connect(
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn start_browser_connect(
         &self,
         source: IpAddr,
         client_name: &str,
@@ -508,7 +506,7 @@ impl ControlPlane {
     /// invitation is a way in, and the approval page can then show the Space
     /// and the person inviting before anyone decides anything.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) async fn start_browser_connect_with(
+    pub async fn start_browser_connect_with(
         &self,
         source: IpAddr,
         client_name: &str,
@@ -567,7 +565,7 @@ impl ControlPlane {
         let code_digest =
             URL_SAFE_NO_PAD.encode(store::hash_token(&identity::normalize_code(&code)));
         let poll_digest = URL_SAFE_NO_PAD.encode(store::hash_token(&secret));
-        let expires_at = now + neha_space::identity::PAIRING_TTL_SECS * 1_000_000;
+        let expires_at = now + neha::identity::PAIRING_TTL_SECS * 1_000_000;
         let state = ConnectState::Pending;
         let stored = ConnectDevice {
             code_digest: code_digest.clone(),
@@ -640,7 +638,7 @@ impl ControlPlane {
             device,
             secret,
             code,
-            expires_in: u64::try_from(neha_space::identity::PAIRING_TTL_SECS).unwrap_or(900),
+            expires_in: u64::try_from(neha::identity::PAIRING_TTL_SECS).unwrap_or(900),
         })
     }
 
@@ -748,7 +746,7 @@ impl ControlPlane {
     }
 
     /// Polls one pending browser sign-in.
-    pub(crate) async fn poll_browser_connect(
+    pub async fn poll_browser_connect(
         &self,
         source: IpAddr,
         device: &str,
@@ -873,7 +871,7 @@ impl ControlPlane {
     /// The approving Account is the viewer: an invitation it already consumed
     /// still names the Space it joined, so a new Account that registered from
     /// the invitation page can finish the same approval.
-    pub(crate) async fn preview_browser_connect(
+    pub async fn preview_browser_connect(
         &self,
         viewer: Id,
         code: &str,
@@ -921,7 +919,7 @@ impl ControlPlane {
     }
 
     /// Approves one pending browser code for an Account.
-    pub(crate) async fn approve_browser_connect(
+    pub async fn approve_browser_connect(
         self: &Arc<Self>,
         account: &HostAccount,
         session: &HostSession,
@@ -1007,7 +1005,7 @@ impl ControlPlane {
     }
 
     /// Declines one pending browser code.
-    pub(crate) async fn deny_browser_connect(&self, code: &str) -> Result<bool, HostingError> {
+    pub async fn deny_browser_connect(&self, code: &str) -> Result<bool, HostingError> {
         let Some(device) = self.connect_device_of_code(code).await? else {
             return Ok(false);
         };
@@ -1135,8 +1133,8 @@ impl ControlPlane {
             .reserve_rate(
                 GLOBAL_PENDING_KIND,
                 "pending",
-                neha_space::identity::PAIRING_TTL_SECS,
-                u32::try_from(neha_space::identity::MAX_PENDING_PAIRINGS).unwrap_or(16),
+                neha::identity::PAIRING_TTL_SECS,
+                u32::try_from(neha::identity::MAX_PENDING_PAIRINGS).unwrap_or(16),
                 1,
                 now,
             )
@@ -1203,7 +1201,7 @@ impl ControlPlane {
                 kind,
                 source_key,
                 60,
-                u32::try_from(neha_space::ticket::MAX_PAIR_ATTEMPTS).unwrap_or(10),
+                u32::try_from(neha::identity::MAX_PAIR_ATTEMPTS).unwrap_or(10),
                 10_000,
                 auth_state::unix_micros_now(),
             )
@@ -1226,8 +1224,8 @@ impl ControlPlane {
             .reserve_rate(
                 "hosting-connect-pending",
                 source_key,
-                neha_space::identity::PAIRING_TTL_SECS,
-                u32::try_from(neha_space::identity::MAX_PENDING_PER_SOURCE).unwrap_or(2),
+                neha::identity::PAIRING_TTL_SECS,
+                u32::try_from(neha::identity::MAX_PENDING_PER_SOURCE).unwrap_or(2),
                 10_000,
                 auth_state::unix_micros_now(),
             )
@@ -1267,7 +1265,7 @@ impl ControlPlane {
 }
 
 /// Returns whether one client name is safe to store and display.
-pub(crate) fn valid_client_name(value: &str) -> bool {
+pub fn valid_client_name(value: &str) -> bool {
     !value.is_empty() && value.len() <= 256 && !value.chars().any(char::is_control)
 }
 
@@ -1276,7 +1274,7 @@ pub(crate) fn valid_client_name(value: &str) -> bool {
 /// The answer is deliberately coarse: it names the platform and browser a
 /// person recognizes, never the full User-Agent, and an unknown agent reads as
 /// one generic browser.
-pub(crate) fn client_name_from_user_agent(user_agent: Option<&str>) -> String {
+pub fn client_name_from_user_agent(user_agent: Option<&str>) -> String {
     let Some(user_agent) = user_agent else {
         return "Browser".to_owned();
     };

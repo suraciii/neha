@@ -9,7 +9,6 @@ use std::time::Duration;
 
 use neha::id::Id;
 use neha::time::Timestamp;
-use rand::RngExt as _;
 use sha2::{Digest, Sha256};
 use sqlx::Connection as _;
 use sqlx::sqlite::{
@@ -35,7 +34,7 @@ pub use account::Account;
 pub use neha::identity::{
     IdentityError, MAX_DISPLAY_NAME_CHARS, MAX_PAIR_ATTEMPTS, MAX_PENDING_PAIRINGS,
     MAX_PENDING_PER_SOURCE, PAIRING_POLL_SECS, PAIRING_TTL_SECS, display_code, normalize_code,
-    random_base64,
+    random_base64, random_code,
 };
 pub use pairing::{
     MAX_CODE_TRIES, PairingAttempts, PairingClaim, PairingRequest, PairingStart, PairingState,
@@ -54,12 +53,6 @@ pub const MAX_LOCAL_TICKETS_PER_OWNER: i64 = 8;
 
 /// The bytes of a random pairing device identifier.
 const DEVICE_BYTES: usize = 16;
-
-/// The characters of a pairing code.
-const CODE_CHARS: usize = 8;
-
-/// Base32 without the characters that look alike: `I` and `O`, `0` and `1`.
-const CODE_ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
 enum IdentityPool {
     Sqlite(SqlitePool),
@@ -596,14 +589,6 @@ pub(crate) fn now() -> i64 {
     Timestamp::now().as_microseconds()
 }
 
-#[doc(hidden)]
-pub fn random_code() -> String {
-    let mut rng = rand::rng();
-    (0..CODE_CHARS)
-        .map(|_| CODE_ALPHABET[rng.random_range(0..CODE_ALPHABET.len())] as char)
-        .collect()
-}
-
 /// What the integration tests need from inside this module.
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
@@ -613,7 +598,7 @@ pub mod test_support {
     use crate::identity::{Identity, IdentityError, IdentityPool, PairingStart};
 
     /// The characters a pairing code is drawn from.
-    pub const CODE_ALPHABET: &[u8] = super::CODE_ALPHABET;
+    pub const CODE_ALPHABET: &[u8] = neha::identity::CODE_ALPHABET;
 
     /// The statements that create a version-one record.
     pub const VERSION_ONE_STATEMENTS: [&str; 6] = crate::schema::VERSION_ONE_STATEMENTS;

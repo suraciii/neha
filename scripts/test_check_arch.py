@@ -187,6 +187,39 @@ def test_forbidden_crate_dependencies_including_renamed_packages() -> None:
         assert "crates/neha/Cargo.toml: forbidden dependency `neha-space`" in joined, joined
 
 
+def test_host_is_pure_control_plane_and_space_cannot_depend_on_deployment() -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        clean_repo(root)
+        write(
+            root,
+            "crates/neha-host/Cargo.toml",
+            '[package]\nname = "neha-host"\n'
+            '[package.metadata.arch]\nlayer = "app"\n'
+            '[dependencies]\n'
+            'neha-space = { path = "../neha-space" }\n'
+            'neha-channel = { path = "../neha-channel" }\n'
+            'neha-record-sql = { path = "../neha-record-sql" }\n'
+            'neha-mcp = { path = "../neha-mcp" }\n',
+        )
+        write(
+            root,
+            "crates/neha-space/Cargo.toml",
+            '[package]\nname = "neha-space"\n'
+            '[package.metadata.arch]\nlayer = "app"\n'
+            '[dependencies]\n'
+            'neha = { path = "../neha" }\n'
+            'neha-deployment = { path = "../neha-deployment" }\n',
+        )
+        problems = check_arch.run_checks(root, frozenset(), frozenset())
+        joined = "\n".join(problems)
+        for bad in ("neha-space", "neha-channel", "neha-record-sql", "neha-mcp"):
+            assert f"crates/neha-host/Cargo.toml: forbidden dependency `{bad}`" in joined, joined
+        assert (
+            "crates/neha-space/Cargo.toml: forbidden dependency `neha-deployment`" in joined
+        ), joined
+
+
 def test_control_plane_isolation_including_super_and_group_imports() -> None:
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)

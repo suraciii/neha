@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use neha::id::Id;
 use neha::time::Timestamp;
-use neha_space::db::{DbExec, LockKey, batch_chunks, is_unique_violation};
+use neha_sql::db::{DbExec, LockKey, batch_chunks, is_unique_violation};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq as _;
 
@@ -22,11 +22,11 @@ use super::{
 };
 
 /// The explicit column list every `HostAccount` read expects.
-pub(super) const SELECT_ACCOUNTS: &str = "SELECT id, email, username, display_name, password_hash, \
+pub const SELECT_ACCOUNTS: &str = "SELECT id, email, username, display_name, password_hash, \
      is_operator, space_quota, status, email_verified, created_at FROM host_accounts ";
 
 /// Serializes per-Account mutations on PostgreSQL (no-op on SQLite under `BEGIN IMMEDIATE`).
-pub(super) async fn lock_account(exec: &mut DbExec<'_>, account: Id) -> Result<(), HostError> {
+pub async fn lock_account(exec: &mut DbExec<'_>, account: Id) -> Result<(), HostError> {
     if exec.dialect().is_postgres() {
         let mut q = exec.sql();
         q.push("SELECT id FROM host_accounts WHERE id = ")
@@ -43,7 +43,7 @@ pub(super) async fn lock_account(exec: &mut DbExec<'_>, account: Id) -> Result<(
 /// successful verification must roll back the `used_at` update with the rest
 /// of its writes, while returning `Ok(false)` on a wrong guess expects the
 /// caller to commit so the attempt counter advances.
-pub(super) async fn verify_code_tx(
+pub async fn verify_code_tx(
     exec: &mut DbExec<'_>,
     purpose: &str,
     email: &str,
@@ -97,7 +97,7 @@ pub(super) async fn verify_code_tx(
 /// The insert runs inside the transaction that creates the Account, so a
 /// registration through an identity provider either links the identity or
 /// creates nothing.
-pub(super) async fn link_registered_identity(
+pub async fn link_registered_identity(
     exec: &mut DbExec<'_>,
     account: Id,
     identity: Option<(&str, &str)>,
@@ -927,7 +927,7 @@ impl HostStore {
 
     /// Changes a password and revokes every root and Space Session in one
     /// transaction, returning exactly the Sessions and credentials it removed.
-    pub(crate) async fn reset_password(
+    pub async fn reset_password(
         &self,
         account_id: Id,
         email: &str,
