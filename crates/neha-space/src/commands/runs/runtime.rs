@@ -6039,4 +6039,37 @@ mod tests {
         assert!(error.output.text.contains("[truncated]"));
         assert!(!error.output.text.contains("vault-secret-456"));
     }
+
+    #[test]
+    fn computer_mcp_text_crossing_the_result_limit_is_scrubbed_before_bounding() {
+        use neha_computer::channel::{McpContentBlock, McpToolResult};
+
+        let limit = neha_computer::local::mcp::MAX_RESULT_TEXT_BYTES;
+        let secret = "vault-secret-456";
+        let text = format!(
+            "{}vault-secret-456{}",
+            "a".repeat(limit - 8),
+            "z".repeat(100)
+        );
+        let scrubber =
+            crate::bot::run::redaction::Scrubbed::new(Some("run-token-123"), &[secret.to_owned()]);
+        let (result, _) = super::computer_mcp_action_result(
+            McpToolResult {
+                content: vec![McpContentBlock::Text { text }],
+                is_error: false,
+            },
+            &scrubber,
+        );
+        assert_eq!(result.status, neha_computer::ActionStatus::Succeeded);
+        assert!(result.output.text.len() <= limit);
+        assert!(!result.output.text.contains(secret));
+        assert!(
+            !result.output.text.contains("vault-"),
+            "no partial secret prefix survives the Space bound"
+        );
+        assert!(
+            result.output.text.contains("[truncated]"),
+            "the Space bounds only after scrubbing"
+        );
+    }
 }

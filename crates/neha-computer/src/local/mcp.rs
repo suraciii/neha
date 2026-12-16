@@ -63,6 +63,15 @@ pub const MAX_TOOL_DESCRIPTION_BYTES: usize = 4 * 1024;
 pub const MAX_INPUT_SCHEMA_BYTES: usize = 64 * 1024;
 /// The most text one tool result carries back to the Space.
 pub const MAX_RESULT_TEXT_BYTES: usize = 256 * 1024;
+/// Static note replacing any server text or error that exceeds the result
+/// limit. It never carries a server-supplied prefix, because the Space scrubs
+/// Vault values only after this Computer answers.
+const MCP_OMITTED_TEXT: &str =
+    "[the MCP server's answer was omitted: it exceeded the Computer MCP result limit]";
+/// Static note for an oversized configuration error (which never includes
+/// the server's text).
+const MCP_CONFIG_ERROR_OMITTED: &str =
+    "this Computer's mcp.json is not usable: the error text exceeded the Computer MCP result limit";
 /// The most inline images one tool result carries back to the Space.
 pub const MAX_RESULT_IMAGES: usize = 4;
 /// The largest single JSON-RPC line this client accepts from a server.
@@ -577,6 +586,10 @@ struct ServerSlot {
 struct CancelToken {
     sender: watch::Sender<bool>,
     cancelled: AtomicBool,
+    /// The request this token belongs to, when it is a request token rather
+    /// than the host-wide shutdown token. Test hooks match on this so only
+    /// the installed request can pause.
+    request_id: Option<u64>,
 }
 
 impl CancelToken {
@@ -585,7 +598,14 @@ impl CancelToken {
         Self {
             sender,
             cancelled: AtomicBool::new(false),
+            request_id: None,
         }
+    }
+
+    fn for_request(request_id: u64) -> Self {
+        let mut token = Self::new();
+        token.request_id = Some(request_id);
+        token
     }
 
     fn cancel(&self) {
@@ -645,23 +665,23 @@ type BarrierPause = (Arc<tokio::sync::Barrier>, Arc<tokio::sync::Barrier>);
 #[cfg(test)]
 type AfterBeginPause = (u64, Arc<tokio::sync::Barrier>, Arc<tokio::sync::Barrier>);
 #[cfg(test)]
-static BEGIN_REQUEST_PAUSE: Mutex<Option<BeginPause>> = Mutex::new(None);
+static BEGIN_REQUEST_PAUSE: Mutex<Option<(u64, BeginPause)>> = Mutex::new(None);
 #[cfg(test)]
 static AFTER_BEGIN_PAUSE: Mutex<Option<AfterBeginPause>> = Mutex::new(None);
 #[cfg(test)]
-static WRITE_PAUSE: Mutex<Option<BarrierPause>> = Mutex::new(None);
+static WRITE_PAUSE: Mutex<Option<(u64, BarrierPause)>> = Mutex::new(None);
 #[cfg(test)]
 static CALL_WAIT_NOTIFY: Mutex<Option<(u64, tokio::sync::oneshot::Sender<()>)>> = Mutex::new(None);
 
 #[cfg(test)]
-fn pause_begin_request_for_test() -> BeginPause {
+fn pause_begin_request_for_test(request_id: u64) -> BeginPause {
     let pair = (
         Arc::new(std::sync::Barrier::new(2)),
         Arc::new(std::sync::Barrier::new(2)),
     );
     *BEGIN_REQUEST_PAUSE
         .lock()
-        .unwrap_or_else(|error| error.into_inner()) = Some(pair.clone());
+        .unwrap_or_else(|error| error.into_inner()) = Some((request_id, pair.clone()));
     pair
 }
 
@@ -679,14 +699,14 @@ fn pause_call_after_begin_for_test(request_id: u64) -> BarrierPause {
 }
 
 #[cfg(test)]
-fn pause_write_for_test() -> BarrierPause {
+fn pause_write_for_test(request_id: u64) -> BarrierPause {
     let pair = (
         Arc::new(tokio::sync::Barrier::new(2)),
         Arc::new(tokio::sync::Barrier::new(2)),
     );
     *WRITE_PAUSE
         .lock()
-        .unwrap_or_else(|error| error.into_inner()) = Some(pair.clone());
+        .unwrap_or_else(|error| error.into_inner()) = Some((request_id, pair.clone()));
     pair
 }
 
@@ -700,11 +720,17 @@ fn notify_call_wait_for_test(request_id: u64) -> tokio::sync::oneshot::Receiver<
 }
 
 #[cfg(test)]
-fn wait_begin_request_pause() {
-    let hook = BEGIN_REQUEST_PAUSE
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .take();
+fn wait_begin_request_pause(request_id: u64) {
+    let hook = {
+        let mut slot = BEGIN_REQUEST_PAUSE
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if slot.as_ref().is_some_and(|(id, _)| *id == request_id) {
+            slot.take().map(|(_, pair)| pair)
+        } else {
+            None
+        }
+    };
     if let Some((entered, release)) = hook {
         entered.wait();
         release.wait();
@@ -730,11 +756,20 @@ async fn wait_after_begin_pause(request_id: u64) {
 }
 
 #[cfg(test)]
-async fn wait_write_pause() {
-    let hook = WRITE_PAUSE
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .take();
+async fn wait_write_pause(request_id: Option<u64>) {
+    let Some(request_id) = request_id else {
+        return;
+    };
+    let hook = {
+        let mut slot = WRITE_PAUSE
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if slot.as_ref().is_some_and(|(id, _)| *id == request_id) {
+            slot.take().map(|(_, pair)| pair)
+        } else {
+            None
+        }
+    };
     if let Some((entered, release)) = hook {
         entered.wait().await;
         release.wait().await;
@@ -1197,11 +1232,12 @@ impl McpHost {
 
     fn ready(&self) -> Result<(), String> {
         if let Some(error) = &self.inner.config_error {
-            return Err(bound_text(
-                &format!("this Computer's mcp.json is not usable: {error}"),
-                MAX_RESULT_TEXT_BYTES,
-            )
-            .0);
+            let detail = format!("this Computer's mcp.json is not usable: {error}");
+            return Err(if detail.len() > MAX_RESULT_TEXT_BYTES {
+                MCP_CONFIG_ERROR_OMITTED.to_owned()
+            } else {
+                detail
+            });
         }
         if self.inner.shutdown.load(Ordering::SeqCst) {
             return Err("this Computer is shutting down".to_owned());
@@ -1233,8 +1269,8 @@ impl McpHost {
             .map(|index| requests.early.remove(index))
             .is_some();
         #[cfg(test)]
-        wait_begin_request_pause();
-        let token = Arc::new(CancelToken::new());
+        wait_begin_request_pause(request_id);
+        let token = Arc::new(CancelToken::for_request(request_id));
         if early {
             token.cancel();
         }
@@ -1720,11 +1756,11 @@ async fn exchange(
                 .get("message")
                 .and_then(Value::as_str)
                 .unwrap_or("the server reported an error");
-            let (bounded, _) = bound_text(
-                &format!("the MCP server reported an error: {message}"),
-                MAX_RESULT_TEXT_BYTES,
-            );
-            return Err(RpcFailure::Server(bounded));
+            let prefix = "the MCP server reported an error: ";
+            if prefix.len().saturating_add(message.len()) > MAX_RESULT_TEXT_BYTES {
+                return Err(RpcFailure::Server(MCP_OMITTED_TEXT.to_owned()));
+            }
+            return Err(RpcFailure::Server(format!("{prefix}{message}")));
         }
         if let Some(result) = object.get("result") {
             return Ok(result.clone());
@@ -1782,7 +1818,7 @@ where
         .map_err(|_| RpcFailure::Protocol("the MCP request could not be encoded".to_owned()))?;
     bytes.push(b'\n');
     #[cfg(test)]
-    wait_write_pause().await;
+    wait_write_pause(cancel.and_then(|token| token.request_id)).await;
     if stopped(cancel, shutdown) {
         return Err(RpcFailure::Cancelled);
     }
@@ -1848,13 +1884,15 @@ fn parse_tool(value: &Value) -> Option<McpToolInfo> {
     if name.is_empty() || name.len() > 256 || name.contains('\0') {
         return None;
     }
-    let description = truncate_utf8(
-        value
-            .get("description")
-            .and_then(Value::as_str)
-            .unwrap_or_default(),
-        MAX_TOOL_DESCRIPTION_BYTES,
-    );
+    let description = value
+        .get("description")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let description = if description.len() > MAX_TOOL_DESCRIPTION_BYTES {
+        MCP_OMITTED_TEXT.to_owned()
+    } else {
+        description.to_owned()
+    };
     let schema = value
         .get("inputSchema")
         .filter(|schema| schema.is_object())
@@ -1883,7 +1921,12 @@ fn parse_tool(value: &Value) -> Option<McpToolInfo> {
     })
 }
 
-/// Parses one `tools/call` result into bounded text and inline pictures.
+/// Parses one `tools/call` result into complete text and inline pictures.
+///
+/// Server text is returned whole while it fits the result limit. Text that
+/// would exceed the limit is omitted whole and replaced with a static note:
+/// the Space scrubs Vault values only after this Computer answers, so cutting
+/// a server's text here could let half a secret cross the boundary.
 fn parse_call_result(config: &ServerConfig, result: &Value) -> Result<McpToolResult, String> {
     let is_error = result
         .get("isError")
@@ -1895,34 +1938,46 @@ fn parse_call_result(config: &ServerConfig, result: &Value) -> Result<McpToolRes
         .cloned()
         .unwrap_or_default();
     let mut content = Vec::new();
-    let mut text_budget = MAX_RESULT_TEXT_BYTES;
+    let mut text_bytes = 0_usize;
     let mut images = 0_usize;
-    let push_text = |content: &mut Vec<McpContentBlock>, text_budget: &mut usize, text: String| {
-        if *text_budget == 0 {
+    let mut omitted = false;
+    let push_text = |content: &mut Vec<McpContentBlock>,
+                     text_bytes: &mut usize,
+                     omitted: &mut bool,
+                     text: String| {
+        if *omitted {
+            return;
+        }
+        if content.len() >= 128 {
+            *omitted = true;
             return;
         }
         let clean = redact_text(config, &text);
-        let (bounded, used) = bound_text(&clean, *text_budget);
-        *text_budget = text_budget.saturating_sub(used);
-        if !bounded.is_empty() {
-            content.push(McpContentBlock::Text { text: bounded });
+        if clean.len().saturating_add(*text_bytes) > MAX_RESULT_TEXT_BYTES {
+            *omitted = true;
+            return;
+        }
+        *text_bytes += clean.len();
+        if !clean.is_empty() {
+            content.push(McpContentBlock::Text { text: clean });
         }
     };
     if blocks.is_empty() && !result.is_null() {
         let rendered = serde_json::to_string(result).unwrap_or_default();
-        push_text(&mut content, &mut text_budget, rendered);
+        push_text(&mut content, &mut text_bytes, &mut omitted, rendered);
     }
     for block in &blocks {
         match block.get("type").and_then(Value::as_str) {
             Some("text") => {
                 let text = block.get("text").and_then(Value::as_str).unwrap_or("");
-                push_text(&mut content, &mut text_budget, text.to_owned());
+                push_text(&mut content, &mut text_bytes, &mut omitted, text.to_owned());
             }
             Some("image") => {
                 if images >= MAX_RESULT_IMAGES {
                     push_text(
                         &mut content,
-                        &mut text_budget,
+                        &mut text_bytes,
+                        &mut omitted,
                         "[an image was omitted: too many images in one result]".to_owned(),
                     );
                     continue;
@@ -1935,7 +1990,8 @@ fn parse_call_result(config: &ServerConfig, result: &Value) -> Result<McpToolRes
                     }
                     Err(reason) => push_text(
                         &mut content,
-                        &mut text_budget,
+                        &mut text_bytes,
+                        &mut omitted,
                         format!("[an image from the MCP server could not be used: {reason}]"),
                     ),
                 }
@@ -1944,15 +2000,22 @@ fn parse_call_result(config: &ServerConfig, result: &Value) -> Result<McpToolRes
                 let rendered = serde_json::to_string(block).unwrap_or_default();
                 push_text(
                     &mut content,
-                    &mut text_budget,
+                    &mut text_bytes,
+                    &mut omitted,
                     format!("[{kind} content] {rendered}"),
                 );
             }
             None => {
                 let rendered = serde_json::to_string(block).unwrap_or_default();
-                push_text(&mut content, &mut text_budget, rendered);
+                push_text(&mut content, &mut text_bytes, &mut omitted, rendered);
             }
         }
+    }
+    if omitted {
+        content.clear();
+        content.push(McpContentBlock::Text {
+            text: MCP_OMITTED_TEXT.to_owned(),
+        });
     }
     Ok(McpToolResult { content, is_error })
 }
@@ -1998,33 +2061,6 @@ fn image_block(data: &str) -> Result<WirePicture, String> {
     })
 }
 
-/// Truncates to at most `limit` UTF-8 bytes on a character boundary.
-fn truncate_utf8(text: &str, limit: usize) -> String {
-    if text.len() <= limit {
-        return text.to_owned();
-    }
-    let mut end = limit;
-    while end > 0 && !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    text[..end].to_owned()
-}
-
-/// Bounds one text block and returns how many bytes of the budget it used.
-fn bound_text(text: &str, budget: usize) -> (String, usize) {
-    if text.len() <= budget {
-        return (text.to_owned(), text.len());
-    }
-    let marker = "\n[truncated]";
-    if budget <= marker.len() {
-        return (truncate_utf8(text, budget), budget);
-    }
-    let mut bounded = truncate_utf8(text, budget - marker.len());
-    bounded.push_str(marker);
-    let used = bounded.len().min(budget);
-    (truncate_utf8(&bounded, budget), used)
-}
-
 /// Removes the server's configured environment values from text a server
 /// returned.
 ///
@@ -2052,7 +2088,11 @@ fn redact_text(config: &ServerConfig, text: &str) -> String {
 
 fn redact_failure(config: &ServerConfig, message: String) -> String {
     let clean = redact_text(config, &message);
-    bound_text(&clean, MAX_RESULT_TEXT_BYTES).0
+    if clean.len() > MAX_RESULT_TEXT_BYTES {
+        MCP_OMITTED_TEXT.to_owned()
+    } else {
+        clean
+    }
 }
 
 #[cfg(windows)]
@@ -2284,6 +2324,9 @@ mod tests {
         use super::super::*;
         use std::io::Write as _;
 
+        const BEGIN_HOOK_ID: u64 = 0x5eed_0050;
+        const WRITE_HOOK_ID: u64 = 0x5eed_0051;
+
         const FAKE_SERVER: &str = r#"
 import base64, json, os, struct, sys, time, zlib
 
@@ -2374,6 +2417,18 @@ for line in sys.stdin:
             send({"jsonrpc": "2.0", "id": mid, "error": {
                 "code": -32000,
                 "message": "e" * (300 * 1024),
+            }})
+        elif name == "boundary":
+            text = "a" * (256 * 1024 - 8) + "vault-secret-456" + "z" * 100
+            send({"jsonrpc": "2.0", "id": mid, "result": {
+                "content": [{"type": "text", "text": text}],
+                "isError": False,
+            }})
+        elif name == "huge":
+            text = "x" * (1024 * 1024)
+            send({"jsonrpc": "2.0", "id": mid, "result": {
+                "content": [{"type": "text", "text": text}],
+                "isError": False,
             }})
         elif name == "slow":
             if marker:
@@ -2699,12 +2754,12 @@ for line in sys.stdin:
         async fn a_cancel_arriving_during_request_registration_is_not_lost() {
             let directory = tempfile::tempdir().unwrap();
             let host = load_host(directory.path());
-            let (begin_entered, begin_release) = pause_begin_request_for_test();
-            let (after_entered, after_release) = pause_call_after_begin_for_test(50);
+            let (begin_entered, begin_release) = pause_begin_request_for_test(BEGIN_HOOK_ID);
+            let (after_entered, after_release) = pause_call_after_begin_for_test(BEGIN_HOOK_ID);
             let call = {
                 let host = host.clone();
                 tokio::spawn(async move {
-                    host.call(50, "fake", "echo", json!({"text": "never"}))
+                    host.call(BEGIN_HOOK_ID, "fake", "echo", json!({"text": "never"}))
                         .await
                 })
             };
@@ -2713,7 +2768,7 @@ for line in sys.stdin:
             // cancel must wait for it instead of slipping an early mark in.
             let cancel = {
                 let host = host.clone();
-                tokio::spawn(async move { host.cancel(50) })
+                tokio::spawn(async move { host.cancel(BEGIN_HOOK_ID) })
             };
             begin_release.wait();
             after_entered.wait().await;
@@ -2743,16 +2798,16 @@ for line in sys.stdin:
             // Warm the server so the next write is the `tools/call` frame
             // rather than the handshake.
             host.list_tools("fake").await.unwrap();
-            let (write_entered, write_release) = pause_write_for_test();
+            let (write_entered, write_release) = pause_write_for_test(WRITE_HOOK_ID);
             let call = {
                 let host = host.clone();
                 tokio::spawn(async move {
-                    host.call(51, "fake", "echo", json!({"text": "never"}))
+                    host.call(WRITE_HOOK_ID, "fake", "echo", json!({"text": "never"}))
                         .await
                 })
             };
             write_entered.wait().await;
-            host.cancel(51);
+            host.cancel(WRITE_HOOK_ID);
             write_release.wait().await;
             let result = tokio::time::timeout(Duration::from_secs(5), call)
                 .await
@@ -2866,8 +2921,45 @@ for line in sys.stdin:
                 "the server error is capped: {} bytes",
                 error.len()
             );
-            assert!(error.contains("[truncated]"), "the cap is marked");
-            assert!(error.starts_with("the MCP server reported an error: "));
+            assert_eq!(
+                error, MCP_OMITTED_TEXT,
+                "an oversized error is omitted whole"
+            );
+            assert!(
+                !error.starts_with("the MCP server reported an error:"),
+                "no server prefix survives"
+            );
+            host.shutdown().await;
+        }
+
+        #[tokio::test]
+        async fn text_crossing_the_result_limit_is_omitted_without_a_prefix() {
+            let directory = tempfile::tempdir().unwrap();
+            let host = load_host(directory.path());
+            let boundary = host.call(54, "fake", "boundary", json!({})).await.unwrap();
+            assert_eq!(
+                boundary.content,
+                vec![McpContentBlock::Text {
+                    text: MCP_OMITTED_TEXT.to_owned()
+                }],
+                "the whole text is replaced, never a prefix up to the boundary"
+            );
+            let rendered = format!("{boundary:?}");
+            assert!(
+                !rendered.contains("vault-secret-456") && !rendered.contains("vault-"),
+                "a secret crossing the limit leaves no prefix in the answer"
+            );
+            let huge = host.call(55, "fake", "huge", json!({})).await.unwrap();
+            assert_eq!(
+                huge.content,
+                vec![McpContentBlock::Text {
+                    text: MCP_OMITTED_TEXT.to_owned()
+                }]
+            );
+            assert!(
+                format!("{huge:?}").len() < 1024,
+                "a 1 MiB server answer never reaches the channel or record"
+            );
             host.shutdown().await;
         }
     }
