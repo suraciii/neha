@@ -76,6 +76,7 @@ sad-web-push = { version = "0.12", default-features = false }
 p256 = { version = "0.14", features = ["ecdh", "ecdsa"] }
 
 [dev-dependencies]
+neha-bot = { path = "../neha-bot", features = ["test-support"] }
 neha-record = { path = "../neha-record", features = ["test-support"] }
 neha-record-sql = { path = "../neha-record-sql", features = ["test-support"] }
 aes-gcm.workspace = true
