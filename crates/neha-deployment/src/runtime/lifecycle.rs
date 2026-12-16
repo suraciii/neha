@@ -96,6 +96,19 @@ impl DeploymentRuntime {
         )
     }
 
+    /// Returns the per-Space gate that serializes publication against orphan
+    /// opening reclamation.
+    async fn publish_gate(&self, id: Id) -> Arc<tokio::sync::Mutex<()>> {
+        let mut gates = self.publish_gates.lock().await;
+        if let Some(gate) = gates.get(&id).and_then(std::sync::Weak::upgrade) {
+            return gate;
+        }
+        gates.retain(|_, gate| gate.strong_count() > 0);
+        let gate = Arc::new(tokio::sync::Mutex::new(()));
+        gates.insert(id, Arc::downgrade(&gate));
+        gate
+    }
+
     /// Removes a Space from the serving maps and stops its runtime.
     pub(crate) async fn stop_space_runtime(&self, id: Id) {
         // Freeze and delete both stop one Space; the second waits for the
@@ -726,6 +739,19 @@ impl DeploymentRuntime {
     ) {
         let shutdown = self.shutdown_lock(id).await;
         let _shutdown = shutdown.lock().await;
+        self.abort_unpublished_locked(id, cell, runtime, drain_handoff)
+            .await;
+    }
+
+    /// Aborts a runtime that must not be published; the caller holds
+    /// `shutdowns[id]`.
+    async fn abort_unpublished_locked(
+        self: &Arc<Self>,
+        id: Id,
+        cell: &OpeningCell,
+        runtime: &Arc<SpaceRuntime>,
+        drain_handoff: bool,
+    ) {
         let still_owns_cell = {
             let opening = self.opening.lock().await;
             opening
@@ -943,6 +969,12 @@ impl DeploymentRuntime {
                         StatusCode::SERVICE_UNAVAILABLE
                     });
                 }
+                // Publication and orphan reclamation share the per-Space
+                // publication gate: reclamation only aborts while holding the
+                // gate, and a runtime inserted into `spaces` under the gate is
+                // published and must never be aborted by reclamation.
+                let gate = self.publish_gate(space.id).await;
+                let _gate = gate.lock().await;
                 let mut spaces = self.spaces.lock().await;
                 // Another request may have won the insertion while this one
                 // waited for the shared open: it is the serving runtime unless
@@ -978,7 +1010,10 @@ impl DeploymentRuntime {
                 }
                 if runtime.is_closed_or_lost_ownership() {
                     drop(spaces);
-                    let deleted = matches!(self.current_open_space_row(space.id).await, Ok(current) if !active(&current));
+                    let deleted = matches!(
+                        self.current_open_space_row(space.id).await,
+                        Ok(current) if !active(&current)
+                    );
                     self.abort_unpublished_open(space.id, &cell, runtime, false)
                         .await;
                     return Err(if deleted {
@@ -1101,10 +1136,9 @@ impl DeploymentRuntime {
     /// Reclaims initialized openings that were never published because the
     /// requesting client went away, so their background tasks and lease do not
     /// leak until the Space is opened again.
-    #[cfg(feature = "postgres")]
     pub(super) async fn reclaim_orphaned_opening(self: &Arc<Self>) {
-        let published: HashSet<Id> = self.spaces.lock().await.keys().copied().collect();
         let candidates = {
+            let published: HashSet<Id> = self.spaces.lock().await.keys().copied().collect();
             let opening = self.opening.lock().await;
             opening
                 .iter()
@@ -1113,7 +1147,27 @@ impl DeploymentRuntime {
                 .collect::<Vec<_>>()
         };
         for (id, cell) in candidates {
-            let Some(Ok(runtime)) = cell.get() else {
+            #[cfg(test)]
+            super::pause_reclaim_orphan_before_lock(id).await;
+            let gate = self.publish_gate(id).await;
+            let _gate = gate.lock().await;
+            // Publication holds the same gate until its runtime is in `spaces`
+            // (or aborted), so check under it: a runtime that reached the
+            // serving map is published and must never be aborted here.
+            if self.spaces.lock().await.contains_key(&id) {
+                continue;
+            }
+            let current = {
+                let opening = self.opening.lock().await;
+                opening
+                    .get(&id)
+                    .filter(|current| Arc::ptr_eq(current, &cell))
+                    .cloned()
+            };
+            let Some(current) = current else {
+                continue;
+            };
+            let Some(Ok(runtime)) = current.get() else {
                 // A failed initialization left an empty cache entry behind;
                 // drop it so the next request retries the open.
                 let mut opening = self.opening.lock().await;
@@ -1126,10 +1180,8 @@ impl DeploymentRuntime {
                 continue;
             };
             let runtime = Arc::clone(runtime);
-            // The publishing request may have inserted it after the snapshot.
-            if self.spaces.lock().await.contains_key(&id) {
-                continue;
-            }
+            // Teardown is serialized through `shutdowns[id]`; the publication
+            // gate held above guarantees no publisher can insert meanwhile.
             self.abort_unpublished_open(id, &cell, &runtime, false)
                 .await;
         }

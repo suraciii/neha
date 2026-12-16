@@ -1223,6 +1223,7 @@ async fn mark_reauth(spec: &PollSpec) -> Result<(), String> {
             .get(&spec.space)
             .map(|runtime| std::sync::Arc::clone(&runtime.server));
         if let Some(server) = server
+            && server.channels.ensure_loaded().await.is_ok()
             && server
                 .channels
                 .connection(spec.connection)
@@ -1261,6 +1262,7 @@ async fn pause_connection(spec: &PollSpec, reason: &str) -> Result<(), String> {
             .get(&spec.space)
             .map(|runtime| std::sync::Arc::clone(&runtime.server));
         if let Some(server) = server {
+            let _ = server.channels.ensure_loaded().await;
             server
                 .channels
                 .mark_paused(spec.connection, spec.generation, reason, until)
@@ -1477,6 +1479,16 @@ impl DeploymentRuntime {
         // token live after the database row was revoked.
         let runtime = self.spaces.lock().await.get(&space).cloned();
         if let Some(runtime) = runtime {
+            runtime
+                .server
+                .channels
+                .ensure_loaded()
+                .await
+                .map_err(|error| {
+                    HostingError::Message(format!(
+                        "the Space's channel connections could not be read: {error}"
+                    ))
+                })?;
             let mut users = runtime
                 .server
                 .channels
@@ -1570,6 +1582,16 @@ impl DeploymentRuntime {
         inbound: ChannelInbound,
     ) -> Result<(), HostingError> {
         let mut runtime = self.spaces.lock().await.get(&space).cloned();
+        // A runtime whose store failed or whose lease moved ownership is dead
+        // even while it lingers in the serving map. Drop this reference and
+        // take the normal wake path, whose `open_runtime` evicts the dead
+        // runtime and builds a fresh one. A draining runtime stays on its
+        // normal path: its in-flight delivery is still allowed to settle.
+        if runtime.as_ref().is_some_and(|runtime| {
+            !runtime.is_draining_store_closed() && runtime.is_closed_or_lost_ownership()
+        }) {
+            runtime = None;
+        }
         if runtime.is_none() {
             match self.wake_space_local(space).await {
                 Ok(()) => {}
@@ -1598,6 +1620,13 @@ impl DeploymentRuntime {
                 "the Space Owner has no open runtime".to_owned(),
             ));
         };
+        if !runtime.is_draining_store_closed() && runtime.is_closed_or_lost_ownership() {
+            // The wake path did not replace the dead runtime (the Space is
+            // deleted or inactive). Do not deliver to a closed store.
+            return Err(HostingError::Unavailable(
+                "the Space runtime is closed and could not be reopened".to_owned(),
+            ));
+        }
         neha_space::commands::channel_inbound::handle(&runtime.server, inbound)
             .await
             .map_err(|error| HostingError::Message(error.to_string()))
@@ -2020,6 +2049,167 @@ mod tests {
         assert_eq!(super::longpoll_timeout_ms(Some(1)), 35_000 + 15_000);
         assert_eq!(super::longpoll_timeout_ms(Some(45_000)), 45_000 + 15_000);
         assert_eq!(super::longpoll_timeout_ms(Some(u64::MAX)), 60_000 + 15_000);
+    }
+
+    #[tokio::test]
+    async fn local_delivery_reopens_a_closed_cached_runtime() {
+        use neha::record::{Author, EventDraft, EventKind};
+        use neha_space::store::RecordBackend as _;
+
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let store = HostStore::open(directory.path())
+            .await
+            .expect("the Host store");
+        let hosting = Hosting::for_test(
+            Config {
+                root: directory.path().to_path_buf(),
+                storage: Storage::Local,
+                domain: "localhost".to_owned(),
+                origin: "http://localhost".to_owned(),
+                external_origin: None,
+                ui: None,
+                multi_space: false,
+                worker_config: None,
+                mailer: None,
+            },
+            store,
+        );
+        let owner = hosting
+            .cp
+            .store
+            .create_account("channel-owner@example.com", "Owner", "unused", true, 1)
+            .await
+            .expect("the Owner Account");
+        let space = hosting
+            .cp
+            .store
+            .insert_space(Id::new(), "channel-reopen", "Channel Space", owner.id)
+            .await
+            .expect("a Space");
+        hosting
+            .cp
+            .store
+            .activate_space(space.id)
+            .await
+            .expect("the Space is active");
+
+        // Seed an active channel connection for one User, then reopen
+        // once so the Space's Channels cache loads the connection.
+        let runtime = hosting
+            .open_runtime(&space.address)
+            .await
+            .expect("the Space opens");
+        let user = {
+            let state = neha_space::server::test_support::state(&runtime.server);
+            let state = state.read().expect("the Space state");
+            *state
+                .users
+                .keys()
+                .next()
+                .expect("the Space has an Owner user")
+        };
+        let connection = Id::new();
+        let now = neha_space::channel::now_micros();
+        runtime
+            .server
+            .store
+            .record()
+            .save_channel_connection(neha_space::store::StoredChannelConnection {
+                id: connection,
+                user_id: user,
+                channel_kind: "weixin".to_owned(),
+                target_bot_id: None,
+                external_bot_id: "bot@external.example".to_owned(),
+                external_user_id: "user@external.example".to_owned(),
+                base_url: "http://127.0.0.1:1".to_owned(),
+                sync_cursor: String::new(),
+                last_context_token: String::new(),
+                last_inbound_at: Some(now),
+                sync_mode: "smart".to_owned(),
+                status: "active".to_owned(),
+                token_generation: 1,
+                paused_until: None,
+                last_error: None,
+                poller_pod_id: None,
+                poller_lease_until: None,
+                created_at: now,
+                updated_at: now,
+            })
+            .await
+            .expect("the connection is seeded");
+        drop(runtime);
+        hosting.stop_space_runtime(space.id).await;
+        let dead = hosting
+            .open_runtime(&space.address)
+            .await
+            .expect("the Space reopens");
+        assert!(
+            dead.server.channels.connection(connection).is_some(),
+            "the reopened runtime loaded the channel connection"
+        );
+
+        // A fatal projection failure closes the cached runtime while it stays
+        // in the serving map until the next open evicts it.
+        neha_space::server::test_support::fail_after_apply_for_test(&dead.server);
+        neha_space::server::test_support::append_for_test(
+            &dead.server,
+            neha_space::store::AppendRequest::new(
+                Id::new(),
+                "fatal-projection".to_owned(),
+                vec![EventDraft::new(
+                    EventKind::InvitationChanged,
+                    Author::User(Id::new()),
+                    serde_json::json!({}),
+                )],
+            ),
+        )
+        .await
+        .expect_err("the injected fatal failure closes the runtime");
+        assert!(dead.is_closed_or_lost_ownership());
+        assert!(!dead.is_draining_store_closed());
+        // Only the serving map holds the dead runtime; delivery must evict it
+        // and open a fresh runtime instead of reusing the closed one.
+        let old = Arc::downgrade(&dead);
+        drop(dead);
+
+        hosting
+            .deliver_channel_inbound_local(
+                space.id,
+                neha_space::channel::ChannelInbound {
+                    connection,
+                    sender_id: "user@external.example".to_owned(),
+                    message_id: "message-recovered".to_owned(),
+                    text: Some("hello".to_owned()),
+                    files: Vec::new(),
+                    quoted_text: None,
+                    context_token: "context-recovered".to_owned(),
+                    received_at_ms: 1_700_000_000_000,
+                },
+            )
+            .await
+            .expect("the reopened Space receives the inbound message");
+
+        let current = hosting
+            .spaces
+            .lock()
+            .await
+            .get(&space.id)
+            .cloned()
+            .expect("a live runtime is cached");
+        assert!(
+            old.upgrade().is_none(),
+            "the dead cached runtime was evicted and torn down"
+        );
+        assert!(!current.is_closed_or_lost_ownership());
+        assert_eq!(
+            current
+                .server
+                .channels
+                .connection(connection)
+                .expect("the connection is cached in the reopened runtime")
+                .last_context_token,
+            "context-recovered"
+        );
     }
 
     #[cfg(feature = "postgres")]

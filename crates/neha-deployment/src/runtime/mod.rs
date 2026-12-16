@@ -102,6 +102,9 @@ pub struct DeploymentRuntime {
     pub(crate) wake_cursor: std::sync::Mutex<Option<Id>>,
     pub(crate) opening: tokio::sync::Mutex<Opening>,
     pub(crate) shutdowns: tokio::sync::Mutex<HashMap<Id, Arc<tokio::sync::Mutex<()>>>>,
+    /// Per-Space gates serializing runtime publication against orphan-opening
+    /// reclamation without blocking teardown locks.
+    pub(crate) publish_gates: SpaceLocks,
     pub(crate) member_cleanups: MemberCleanupLocks,
     pub(crate) member_cleanup_tasks: tokio::sync::Mutex<HashSet<Id>>,
     pub(crate) restores: RestoreLocks,
@@ -754,6 +757,42 @@ pub(crate) async fn pause_before_publish(id: Id) {
 #[cfg(test)]
 pub(crate) async fn pause_opening_admission(id: Id) {
     let pause = OPENING_ADMISSION_PAUSES
+        .lock()
+        .ok()
+        .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&id)));
+    if let Some((reached, release)) = pause {
+        reached.notify_one();
+        release.notified().await;
+    }
+}
+
+/// Pauses the next orphan-opening reclamation after it snapshots candidates
+/// and before it claims the per-Space publication gate.
+#[cfg(test)]
+static RECLAIM_ORPHAN_PAUSES: std::sync::Mutex<Option<HashMap<Id, OpenGatePause>>> =
+    std::sync::Mutex::new(None);
+
+/// Pauses the next orphan-opening reclamation after it snapshots candidates
+/// and before it claims the per-Space publication gate.
+#[cfg(test)]
+pub(crate) fn pause_reclaim_orphan_for_test(id: Id) -> OpenGatePause {
+    let pause = (
+        Arc::new(tokio::sync::Notify::new()),
+        Arc::new(tokio::sync::Notify::new()),
+    );
+    RECLAIM_ORPHAN_PAUSES
+        .lock()
+        .expect("the reclaim pause lock")
+        .get_or_insert_with(HashMap::new)
+        .insert(id, pause.clone());
+    pause
+}
+
+/// Pauses the next orphan-opening reclamation before it claims the publication
+/// gate for one candidate.
+#[cfg(test)]
+pub(crate) async fn pause_reclaim_orphan_before_lock(id: Id) {
+    let pause = RECLAIM_ORPHAN_PAUSES
         .lock()
         .ok()
         .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&id)));
@@ -1534,6 +1573,7 @@ impl DeploymentRuntime {
             wake_cursor: std::sync::Mutex::new(None),
             opening: tokio::sync::Mutex::new(HashMap::new()),
             shutdowns: tokio::sync::Mutex::new(HashMap::new()),
+            publish_gates: tokio::sync::Mutex::new(HashMap::new()),
             member_cleanups: tokio::sync::Mutex::new(HashMap::new()),
             member_cleanup_tasks: tokio::sync::Mutex::new(HashSet::new()),
             restores: tokio::sync::Mutex::new(HashMap::new()),
@@ -2003,6 +2043,7 @@ impl DeploymentRuntime {
             wake_cursor: std::sync::Mutex::new(None),
             opening: tokio::sync::Mutex::new(HashMap::new()),
             shutdowns: tokio::sync::Mutex::new(HashMap::new()),
+            publish_gates: tokio::sync::Mutex::new(HashMap::new()),
             member_cleanups: tokio::sync::Mutex::new(HashMap::new()),
             member_cleanup_tasks: tokio::sync::Mutex::new(HashSet::new()),
             restores: tokio::sync::Mutex::new(HashMap::new()),
@@ -2356,6 +2397,7 @@ impl DeploymentRuntime {
             wake_cursor: std::sync::Mutex::new(None),
             opening: tokio::sync::Mutex::new(HashMap::new()),
             shutdowns: tokio::sync::Mutex::new(HashMap::new()),
+            publish_gates: tokio::sync::Mutex::new(HashMap::new()),
             member_cleanups: tokio::sync::Mutex::new(HashMap::new()),
             member_cleanup_tasks: tokio::sync::Mutex::new(HashSet::new()),
             restores: tokio::sync::Mutex::new(HashMap::new()),

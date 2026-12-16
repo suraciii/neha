@@ -194,26 +194,27 @@ async fn wait_for_reset_gate(_gate: ResetGate) {}
 ///
 /// Every early return, panic, or task abort drops the guard, which records
 /// `Failed`; only [`Self::finish`] records the outcome the body produced. The
-/// table cannot be left `Running` by a task that no longer exists.
-struct ResetFinishGuard<'a> {
-    supervisor: &'a Supervisor,
-    computer: &'a str,
-    space_id: Option<&'a str>,
+/// guard owns its `Arc` and key so it exists before the task is spawned and
+/// moves into the task future: an abort before the task's first poll drops the
+/// future, and with it this guard, instead of leaving the generation
+/// `Running` with no owner.
+struct ResetFinishGuard {
+    supervisor: Arc<Supervisor>,
+    key: ComputerKey,
     generation: u64,
     finished: bool,
 }
 
-impl<'a> ResetFinishGuard<'a> {
+impl ResetFinishGuard {
     fn new(
-        supervisor: &'a Supervisor,
-        computer: &'a str,
-        space_id: Option<&'a str>,
+        supervisor: &Arc<Supervisor>,
+        computer: &str,
+        space_id: Option<&str>,
         generation: u64,
     ) -> Self {
         Self {
-            supervisor,
-            computer,
-            space_id,
+            supervisor: Arc::clone(supervisor),
+            key: (space_id.map(str::to_owned), computer.to_owned()),
             generation,
             finished: false,
         }
@@ -221,22 +222,29 @@ impl<'a> ResetFinishGuard<'a> {
 
     fn finish(mut self, complete: bool) -> Result<(), Error> {
         self.finished = true;
-        self.supervisor
-            .finish_reset(self.computer, self.space_id, self.generation, complete)
+        self.supervisor.finish_reset(
+            &self.key.1,
+            self.key.0.as_deref(),
+            self.generation,
+            complete,
+        )
     }
 }
 
-impl Drop for ResetFinishGuard<'_> {
+impl Drop for ResetFinishGuard {
     fn drop(&mut self) {
         if !self.finished
-            && let Err(error) =
-                self.supervisor
-                    .finish_reset(self.computer, self.space_id, self.generation, false)
+            && let Err(error) = self.supervisor.finish_reset(
+                &self.key.1,
+                self.key.0.as_deref(),
+                self.generation,
+                false,
+            )
         {
             tracing::warn!(
                 target: "neha::supervisor",
                 event = "supervisor.worker.reset_finish_failed",
-                computer_id = self.computer,
+                computer_id = self.key.1,
                 generation = self.generation,
                 error_message = %error,
                 "a background reset could not record its failure"
@@ -904,6 +912,10 @@ impl Supervisor {
             return Err(Error::Conflict("stop the Worker before reset".to_owned()));
         }
         let generation = self.begin_reset(computer, space_id)?;
+        // The guard exists before the task is spawned and moves into the task
+        // future, so even a task aborted before its first poll still drops it
+        // and settles the generation instead of leaving `Running` behind.
+        let finish = ResetFinishGuard::new(self, computer, space_id, generation);
         #[cfg(all(test, unix))]
         let gate = self.reset_gate.lock().unwrap().take();
         #[cfg(not(all(test, unix)))]
@@ -917,9 +929,9 @@ impl Supervisor {
                     operation,
                     &computer,
                     space_id.as_deref(),
-                    generation,
                     existing,
                     gate,
+                    finish,
                 )
                 .await
         });
@@ -939,12 +951,12 @@ impl Supervisor {
         operation: Operation,
         computer: &str,
         space_id: Option<&str>,
-        generation: u64,
         existing: Option<Value>,
         gate: ResetGate,
+        finish: ResetFinishGuard,
     ) -> Result<(), Error> {
         let _operation = operation;
-        let finish = ResetFinishGuard::new(self, computer, space_id, generation);
+        let generation = finish.generation;
         wait_for_reset_gate(gate).await;
         let result = match &self.settings.storage {
             StorageBackend::PerComputerVolume { volume_prefix } => {
@@ -4436,6 +4448,38 @@ mod tests {
             "an aborted reset task must not leave the generation running"
         );
         assert!(supervisor.delete_worker(COMPUTER, None, 0).await.unwrap());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_reset_aborted_before_its_first_poll_records_failed_and_can_be_retried() {
+        let fake = Fake::new();
+        fake.seed_owned_volume(COMPUTER);
+        fake.seed_worker(COMPUTER, false, "image-sha");
+        let supervisor = supervisor(Arc::clone(&fake), true);
+        let started = supervisor
+            .start_reset_worker(COMPUTER, None, 0)
+            .await
+            .unwrap();
+        assert_eq!(started.generation, 1);
+        assert!(
+            fake.calls_matching("/volumes/").is_empty(),
+            "the spawned task has not been polled yet"
+        );
+        // Abort without yielding first: the task future never runs its body,
+        // so only a guard already created and captured before spawn can settle
+        // the generation.
+        started.completion.abort();
+        assert!(started.completion.await.unwrap_err().is_cancelled());
+        assert_eq!(
+            supervisor.reset_status(COMPUTER, None).unwrap(),
+            (ResetState::Failed, 1),
+            "an abort before the first poll must still settle the generation"
+        );
+        assert_eq!(supervisor.reset_worker(COMPUTER, None, 0).await.unwrap(), 2);
+        assert_eq!(
+            supervisor.reset_status(COMPUTER, None).unwrap(),
+            (ResetState::Complete, 2)
+        );
     }
 
     #[tokio::test]

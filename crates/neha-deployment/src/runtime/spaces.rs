@@ -130,6 +130,12 @@ impl DeploymentRuntime {
         // every Pod self-heals its own failed role/transfer syncs even when
         // another Pod holds the cross-process maintenance lease.
         self.retry_pending_directory_syncs().await;
+        if self.placement.hosts_spaces() {
+            // Reclaim opens whose request was cancelled after initialization
+            // but before publication; it is Pod-local state and needs no
+            // cross-process maintenance lease.
+            self.reclaim_orphaned_opening().await;
+        }
         if !self.placement.hosts_spaces() {
             // A stateless Host holds no compute-pool lease, but it creates
             // `creating` rows across its pools; forget the ones a crashed

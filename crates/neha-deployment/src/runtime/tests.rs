@@ -198,6 +198,65 @@ async fn cluster_round_reclaims_an_initialized_orphaned_open() {
     drop(directory);
 }
 
+#[cfg(any(test, feature = "test-support"))]
+#[tokio::test]
+async fn orphan_reclamation_never_aborts_a_runtime_that_published() {
+    let (directory, hosting, space) = deployment_with_space("reclaim-race").await;
+    let runtime = hosting
+        .open_runtime("reclaim-race")
+        .await
+        .expect("the Space opens");
+    // Leave the initialized runtime only in its opening cell: a client that
+    // went away before publication produced this state.
+    assert!(hosting.spaces.lock().await.remove(&space.id).is_some());
+    let (reached, release) = crate::runtime::pause_reclaim_orphan_for_test(space.id);
+    let reclaim_hosting = Arc::clone(&hosting);
+    let reclaim = tokio::spawn(async move { reclaim_hosting.reclaim_orphaned_opening().await });
+    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+        .await
+        .expect("the reclamation snapshot pauses before claiming the publication gate");
+    // The open publishes the runtime after the reclamation snapshot but before
+    // the reclamation claims the per-Space publication gate.
+    let published = hosting
+        .open_runtime("reclaim-race")
+        .await
+        .expect("the open publishes the runtime");
+    assert!(Arc::ptr_eq(&runtime, &published));
+    release.notify_one();
+    tokio::time::timeout(Duration::from_secs(5), reclaim)
+        .await
+        .expect("the reclamation finishes")
+        .expect("the reclaim task");
+    assert!(
+        !runtime.is_closed(),
+        "reclamation must not abort a runtime that reached the serving map"
+    );
+    let cached = hosting.spaces.lock().await.get(&space.id).cloned();
+    assert!(cached.is_some_and(|current| Arc::ptr_eq(&current, &runtime)));
+    // A later sweep sees the runtime as published and keeps it open.
+    hosting.maintenance_round().await.unwrap();
+    assert!(!runtime.is_closed());
+    assert!(hosting.spaces.lock().await.contains_key(&space.id));
+    drop(directory);
+}
+
+#[cfg(any(test, feature = "test-support"))]
+#[tokio::test]
+async fn maintenance_round_reclaims_an_initialized_orphaned_open() {
+    let (directory, hosting, space) = deployment_with_space("local-orphan-open").await;
+    let runtime = hosting
+        .open_runtime("local-orphan-open")
+        .await
+        .expect("the Space opens");
+    assert!(hosting.spaces.lock().await.remove(&space.id).is_some());
+    assert!(hosting.opening.lock().await.contains_key(&space.id));
+    hosting.maintenance_round().await.unwrap();
+    assert!(!hosting.opening.lock().await.contains_key(&space.id));
+    assert!(runtime.is_closed());
+    assert_eq!(runtime.background_tasks_running_for_test(), 0);
+    drop(directory);
+}
+
 #[tokio::test]
 async fn a_draining_pod_serves_its_held_spaces_and_answers_a_released_one_with_bare_421() {
     let (directory, hosting, space) = deployment_with_space("held").await;

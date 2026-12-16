@@ -159,7 +159,7 @@ pub(super) enum ForwarderEnd {
     /// socket stays open.
     QueueClosed,
     /// The forwarder ended cleanly: it sent its final protocol frame, its queue
-    /// was superseded, or a checked send ended; the socket stays open.
+    /// was superseded, or its output closed; the socket stays open.
     Completed,
     /// The record could not be read; the socket must close.
     StoreFailed,
@@ -265,6 +265,7 @@ pub(super) fn spawn_forwarder(
                     return ForwarderEnd::Completed;
                 }
                 Err(StreamError::Closed) => return ForwarderEnd::Completed,
+                Err(StreamError::SessionGone) => return ForwarderEnd::SessionGone,
                 Err(StreamError::Store) => return ForwarderEnd::StoreFailed,
             };
         #[cfg(any(test, feature = "test-support"))]
@@ -284,6 +285,7 @@ pub(super) fn spawn_forwarder(
                     }
                     Err(StreamError::Store) => return ForwarderEnd::StoreFailed,
                     Err(StreamError::Closed) => return ForwarderEnd::Completed,
+                    Err(StreamError::SessionGone) => return ForwarderEnd::SessionGone,
                 }
                 continue;
             }
@@ -312,6 +314,9 @@ pub(super) fn spawn_forwarder(
                             }
                             Err(StreamError::Store) => return ForwarderEnd::StoreFailed,
                             Err(StreamError::Closed) => return ForwarderEnd::Completed,
+                            Err(StreamError::SessionGone) => {
+                                return ForwarderEnd::SessionGone;
+                            }
                         }
                         continue;
                     }
@@ -341,6 +346,9 @@ pub(super) fn spawn_forwarder(
                             }
                             Err(StreamError::Store) => return ForwarderEnd::StoreFailed,
                             Err(StreamError::Closed) => return ForwarderEnd::Completed,
+                            Err(StreamError::SessionGone) => {
+                                return ForwarderEnd::SessionGone;
+                            }
                         }
                         continue;
                     }
@@ -439,9 +447,9 @@ async fn send_checked(
     if let Some((server, account, session)) = live {
         match server.session_is_live_with_source(account, session).await {
             Ok(true) => {}
-            // A removed session is answered by the socket's own revocation and
-            // command paths, so the subscription only stops sending.
-            Ok(false) => return Err(StreamError::Closed),
+            // A removed session ends the socket with Unauthorized instead of
+            // leaving it heartbeating until its next check.
+            Ok(false) => return Err(StreamError::SessionGone),
             // A liveness check that cannot reach its authority is a dependency
             // failure: end the connection so the client reconnects.
             Err(_) => return Err(StreamError::Store),
@@ -566,6 +574,7 @@ pub(crate) enum StreamError {
     Store,
     Oversized(neha::seq::Seq),
     Closed,
+    SessionGone,
 }
 
 fn frame_fits(frame: &ServerFrame) -> bool {
@@ -2568,7 +2577,7 @@ mod tests {
         for cursor in [Seq::ZERO, Seq::from_i64(last.as_i64() - 2).unwrap()] {
             assert!(matches!(
                 recover_at(&context, last, cursor).await,
-                Err(StreamError::Closed)
+                Err(StreamError::SessionGone)
             ));
             assert!(frames.try_recv().is_err());
         }

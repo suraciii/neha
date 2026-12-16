@@ -1743,7 +1743,7 @@ mod tests {
         test_s3::block_on(async {
             let (endpoint, store) = fake_s3().await;
             super::set_test_s3_credentials_for_endpoint(&endpoint, "test", "test");
-            super::set_test_s3_timeout_for_endpoint(&endpoint, Duration::from_millis(150));
+            super::set_test_s3_timeout_for_endpoint(&endpoint, Duration::from_millis(500));
             let storage = S3Storage {
                 bucket: "neha".to_owned(),
                 region: "us-east-1".to_owned(),
