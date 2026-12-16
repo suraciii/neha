@@ -885,10 +885,31 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     const approval = typeof event.data.approval === "string" ? event.data.approval : null;
     host.forgetAnswerable("approvals", approval);
     const audience = "conversation" in event.data ? event.data : null;
+    const lasting =
+      "lasting" in event.data && typeof event.data.lasting === "boolean"
+        ? event.data.lasting
+        : undefined;
     const conversation =
       audience && typeof audience.conversation === "string" ? audience.conversation : null;
+    const rememberDecision = (decided: boolean) => {
+      if (!approval) return;
+      host.setChatState((draft) => {
+        draft.approvalDecisions = {
+          ...draft.approvalDecisions,
+          [approval]: {
+            decided,
+            ...(lasting === undefined ? {} : { lasting }),
+          },
+        };
+      });
+    };
     if (approval && audience && typeof audience.decided === "boolean") {
-      host.attention.noteApprovalEvent(approval, { seq: event.seq, decided: audience.decided });
+      rememberDecision(audience.decided);
+      host.attention.noteApprovalEvent(approval, {
+        seq: event.seq,
+        decided: audience.decided,
+        lasting,
+      });
       host.attention.applyApprovalEvents();
     }
     if (approval && conversation && typeof audience?.decided === "boolean") {
@@ -910,7 +931,10 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
       host.setBoardContentEvents((count) => count + 1);
     }
     const allow = "allow" in event.data ? event.data.allow : null;
-    if (approval && run) host.attention.applyDecision(approval, run, allow === true, event.seq);
+    if (approval && typeof allow === "boolean") rememberDecision(allow === true);
+    if (approval && run) {
+      host.attention.applyDecision(approval, run, allow === true, event.seq, lasting);
+    }
     if (run) host.background.setBackgroundStatus(run, "running");
     // An answer, allowed or denied, lets its Run work again: a deny rejects
     // this one action and the Run continues without the User's consent. The

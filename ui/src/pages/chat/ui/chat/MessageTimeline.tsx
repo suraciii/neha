@@ -429,7 +429,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
   // trust: the Bot's owner may make a lasting answer there.
   const soloGroup = () => props.group != null && isSoloOwnerGroup(props.group, props.account.id);
   // The owner of the target Computer may answer its first-use card with
-  // "always allow all my Bots", even when the conversation is shared.
+  // "allow all my Bots", even when the conversation is shared.
   const machineOwnerFirstUse = (card: Approval) =>
     card.reason === "first_use_local" &&
     (props.computers ?? []).some(
@@ -459,7 +459,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
         homeComputer={props.bot?.computer ?? null}
         botName={bot()?.name ?? status.botName()}
         botPicture={bot()?.picture ?? props.bot?.picture ?? undefined}
-        group={!!props.group}
+        group={!soloGroup() && !!props.group}
         pending={false}
         readOnly={unavailable()}
         onOpenApprovalsSettings={props.onOpenApprovalsSettings}

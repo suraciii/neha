@@ -92,8 +92,6 @@ test("preload exposes exact allowlisted bridge keys per page kind", () => {
     "hostedRoot",
     "localComputerId",
     "localComputerStatus",
-    "localOnboardingComplete",
-    "localOnboardingPending",
     "notify",
     "onLocalComputerCode",
     "onLocalComputerState",
@@ -183,9 +181,9 @@ test("a trusted page keeps the list bridge", () => {
   assert.equal(typeof exposed.nehaDesktop.setTimeZone, "function");
   assert.equal(typeof exposed.nehaDesktop.getPreferences, "function");
   assert.equal(typeof exposed.nehaDesktop.onPreferencesChanged, "function");
-  // The folder picker and Local Space onboarding belong only to a Space page;
-  // a trusted page cannot open the picker or read the onboarding state.
-  for (const name of ["pickLocalFolder", "localOnboardingPending", "localOnboardingComplete"]) {
+  // The folder picker belongs only to a Space page; a trusted page cannot
+  // open the picker.
+  for (const name of ["pickLocalFolder"]) {
     assert.equal(exposed.nehaDesktop[name], undefined, name);
   }
   assert.equal(typeof exposed.nehaUpdater.state, "function");

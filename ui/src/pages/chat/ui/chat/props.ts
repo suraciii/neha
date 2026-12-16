@@ -173,6 +173,9 @@ export interface ChatViewProps {
   // banner shows can retry that read.
   readFailed?: boolean;
   onRetryWorkspace?: () => void;
+  // Re-reads the Computer list after the desktop shell reports this machine's
+  // Local Computer connected, so an offline Chat updates without a reload.
+  onRefreshComputers?: () => Promise<void> | void;
   // The draft the composer holds for this Chat. The page keeps one per Chat, so
   // a Chat the User returns to shows the text they left in it.
   draft: string;

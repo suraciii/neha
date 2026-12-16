@@ -383,10 +383,15 @@ describe("ApprovalsSection Local Computers", () => {
       name: "Execution policy · Workstation",
     }) as HTMLSelectElement;
     expect(select.value).toBe("ask_first");
+    const hint = () => view.container.querySelector(".approvals-computer__hint")?.textContent;
+    expect(hint()).toBe(
+      "One confirmation for each Bot on this computer, then that Bot runs directly.",
+    );
 
     flush(() => fireEvent.change(select, { target: { value: "allow" } }));
     expect(select.value).toBe("allow");
     expect(select.disabled).toBe(true);
+    expect(hint()).toContain("Runs routine mutations directly");
     await waitFor(() =>
       expect(onSetExecutionPolicy).toHaveBeenCalledWith(
         expect.objectContaining({ id: "p1" }),
@@ -396,6 +401,9 @@ describe("ApprovalsSection Local Computers", () => {
     settle(false);
     await waitFor(() => expect(select.value).toBe("ask_first"));
     expect(select.disabled).toBe(false);
+    expect(hint()).toBe(
+      "One confirmation for each Bot on this computer, then that Bot runs directly.",
+    );
     expect(view.getByRole("alert").textContent).toBe("The execution policy was not saved.");
 
     accept = true;
@@ -407,6 +415,7 @@ describe("ApprovalsSection Local Computers", () => {
       ),
     );
     await waitFor(() => expect(select.value).toBe("ask_every"));
+    expect(hint()).toBe("Reads run directly; each command and file write asks first.");
     expect(view.queryByRole("alert")).toBeNull();
   });
 });

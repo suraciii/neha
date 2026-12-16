@@ -27,7 +27,6 @@ import ConnectHintBanner from "@/app/shell/ConnectHintBanner";
 import { type ConsoleLinks, fetchSpaceInvitationCount } from "@/app/shell/consoleLinks";
 import FaultBoundary from "@/app/shell/FaultBoundary";
 import GroupSettingsSheet from "@/app/shell/GroupSettingsSheet";
-import LocalOnboarding from "@/app/shell/LocalOnboarding";
 import Offline from "@/app/shell/Offline";
 import PageExpired from "@/app/shell/PageExpired";
 import PaneResizer from "@/app/shell/PaneResizer";
@@ -86,7 +85,7 @@ import {
   returnToFromLocation,
   safeReturnTo,
 } from "@/shared/authentication";
-import { localSpacePage, spacePageBridge } from "@/shared/desktop";
+import { spacePageBridge } from "@/shared/desktop";
 import { t, useCatalog } from "@/shared/i18n";
 import { computerDisplayName } from "@/shared/lib/computerIdentity";
 import { lastKnownDeploymentMode, rememberDeploymentMode } from "@/shared/lib/deploymentMode";
@@ -98,6 +97,7 @@ import {
   takeBrowserConnectHint,
 } from "@/shared/lib/pwa";
 import { runDetailsEnabled } from "@/shared/lib/runDetails";
+import { failureLooksLikeOfflineComputer } from "@/shared/lib/runFailure";
 import { isSoloOwnerBoard, isSoloOwnerContainer } from "@/shared/lib/soloContainer";
 
 const ConsoleApp = lazy(() => import("@/pages/console"));
@@ -147,7 +147,23 @@ export default function App() {
     try {
       const computers = await commands.command("computer_list");
       if (generation !== computersGeneration) return null;
+      const offlineError = shellState.error ? messageFor(shellState.error) : null;
       updateChat({ computers });
+      // A refresh that shows the Computer now online makes an offline refusal
+      // left on the page stale; drop only that error, never another failure.
+      if (
+        offlineError !== null &&
+        failureLooksLikeOfflineComputer(offlineError) &&
+        computers.some((known) => {
+          if (known.kind !== "local" || !known.online) return false;
+          const names = [known.name, computerDisplayName(known, computers)];
+          return names.some(
+            (name) => typeof name === "string" && name !== "" && offlineError.includes(name),
+          );
+        })
+      ) {
+        updateShell({ error: null });
+      }
       updateSettings({ computersStatus: "ready" });
       return computers;
     } catch (reason) {
@@ -256,10 +272,6 @@ export default function App() {
   let chatRuntime!: ReturnType<typeof createChatRuntime>;
   let recordFeed!: ReturnType<typeof createRecordFeed>;
   let session!: ReturnType<typeof createSession>;
-  // The Local Space's first run states what running Bots on this computer
-  // allows, and asks once. A browser, a remote Space, and an older shell never
-  // see it; the desktop shell answers whether this profile still needs it.
-  const [localOnboarding, setLocalOnboarding] = createSignal(false);
   // The one-step device link belongs to the page until a decision. Keeping it
   // outside the settings store lets a signed-out browser sign in without losing
   // the code, while leaving the URL keeps nothing behind.
@@ -522,7 +534,6 @@ export default function App() {
       if (!settingsOpen() || settingsSection() !== "approvals") return;
       void refreshApprovalPreferences().catch(() => {});
     },
-    localOnboardingOpen: () => localOnboarding(),
     // Only a Board this page knows, or the Board it has open, owns the Board
     // content stream. A conversation the page has not read yet could be an
     // ordinary Chat or Group arriving before the workspace lists; those events
@@ -1033,36 +1044,6 @@ export default function App() {
       if (workspace !== "ready" || account === null) return;
       const pending = takeBrowserConnectHint();
       if (pending && browserConnectHintApplies()) setHomeConnectHint(true);
-    },
-  );
-
-  let localOnboardingChecked: string | null = null;
-  createEffect(
-    () => [ready(), offline(), shellState.workspace, shellState.account?.id ?? null] as const,
-    ([isReady, isOffline, workspace, accountId]) => {
-      if (accountId === null) {
-        localOnboardingChecked = null;
-        setLocalOnboarding(false);
-        return;
-      }
-      if (!isReady || isOffline || workspace !== "ready") return;
-      if (localOnboardingChecked === accountId) return;
-      if (!localSpacePage()) return;
-      const bridge = spacePageBridge();
-      if (!bridge?.localOnboardingPending || !bridge.localOnboardingComplete) return;
-      localOnboardingChecked = accountId;
-      void bridge
-        .localOnboardingPending()
-        .then(async (pending) => {
-          if (!pending) return;
-          // The step names the Local Computer, so read the list before showing
-          // it; a failed read still shows the step in its waiting state.
-          await refreshComputers().catch(() => undefined);
-          if (shellState.account?.id === accountId) setLocalOnboarding(true);
-        })
-        .catch(() => {
-          // A shell that cannot answer leaves the first run in the app.
-        });
     },
   );
 
@@ -1682,17 +1663,6 @@ export default function App() {
                 >
                   {(account) => (
                     <>
-                      <Show when={localOnboarding()}>
-                        <LocalOnboarding
-                          accountId={account().id}
-                          computers={chatState.computers}
-                          commands={commands}
-                          onRefresh={async () => {
-                            await refreshComputers();
-                          }}
-                          onCompleted={() => setLocalOnboarding(false)}
-                        />
-                      </Show>
                       <div
                         class={`${shellClass()}${
                           view() === "board" && boardTask() !== null && !isMobile()
@@ -1862,6 +1832,7 @@ export default function App() {
                               computers={() => chatState.computers}
                               credentials={() => Object.values(chatState.requests)}
                               attention={() => attentionEntries()}
+                              approvalDecisions={() => chatState.approvalDecisions}
                               vaultEntries={() => settingsState.vault}
                               onVaultChanged={refreshVault}
                               onOpenBotChat={(bot) => {

@@ -73,6 +73,8 @@ export interface ChatState {
   // Each Approval's request cursor, kept apart from the card's last event
   // cursor so the stream can place the card where it was asked.
   approvalSeqs: Record<string, string>;
+  // Each Approval's latest answer another client reported, by approval.
+  approvalDecisions: Record<string, ApprovalDecision>;
   // Question Cards, by Question, with the record's answer or expiry.
   questions: Record<string, QuestionView>;
   // Every Group Approval this page knows, including the bounded projections
@@ -162,6 +164,14 @@ export interface QuestionDraft {
   text: string;
 }
 
+// The latest answer another client reported for an Approval, kept so a Board
+// Task Thread can finish a Card it already shows after the waiting list stops
+// naming it.
+export interface ApprovalDecision {
+  decided: boolean;
+  lasting?: boolean;
+}
+
 export function emptyChatState(): ChatState {
   return {
     bots: [],
@@ -176,6 +186,7 @@ export function emptyChatState(): ChatState {
     files: {},
     approvals: [],
     approvalSeqs: {},
+    approvalDecisions: {},
     questions: {},
     groupApprovals: {},
     credentials: [],
@@ -426,12 +437,14 @@ export function answerApproval(
   approval: string,
   allow: boolean,
   seq?: string,
+  lasting?: boolean,
 ) {
   setChat((draft) => {
     const known = draft.approvals.find((card) => card.approval === approval);
     if (known) {
       known.decided = allow;
       if (seq) known.seq = seq;
+      if (lasting !== undefined) known.decidedLasting = lasting;
     }
   });
 }

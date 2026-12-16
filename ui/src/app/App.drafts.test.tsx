@@ -6,7 +6,16 @@ import { describe, expect, it, vi } from "vitest";
 import type { FileSummary } from "@/shared/api";
 import { ApiError, api, ProtocolError } from "@/shared/api";
 import { appCard, appHtml, serveFiles, space } from "@/test/fakeSpace";
-import { drain, element, mobile, openChat, renderApp, useView, type View } from "@/test/view";
+import {
+  drain,
+  element,
+  mobile,
+  openChat,
+  record,
+  renderApp,
+  useView,
+  type View,
+} from "@/test/view";
 
 vi.mock("@/shared/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/shared/api")>()),
@@ -298,6 +307,46 @@ describe("App with a draft for each Chat", () => {
     // Nothing was sent, so the composer takes its text back.
     await waitFor(() => expect(draftText(view)).toBe("please work"));
     expect(space.sent).toEqual([]);
+  });
+
+  it("clears an offline refusal once the refreshed Computer is online", async () => {
+    const view = await openChat();
+    const offline = Object.assign(
+      new Error("Workstation is offline, so nothing can run there now"),
+      { code: "unavailable", status: 503 },
+    );
+    space.refuse.message_send = offline;
+    type(view, "please work");
+    submit(view);
+    await waitFor(() =>
+      expect(view.container.querySelector('[role="alert"] .banner__text')?.textContent).toContain(
+        "Workstation is offline, so nothing can run there now",
+      ),
+    );
+
+    delete space.refuse.message_send;
+    record("neha.computer.updated", { computer: "p1", sharing: "shared" });
+    await waitFor(() =>
+      expect(view.container.querySelector('[role="alert"] .banner__text')).toBeNull(),
+    );
+
+    // A different failure survives a Computer refresh.
+    space.refuse.message_send = Object.assign(new Error("The Provider rejected the credential."), {
+      code: "provider",
+      status: 400,
+    });
+    type(view, "please work");
+    submit(view);
+    await waitFor(() =>
+      expect(view.container.querySelector('[role="alert"] .banner__text')?.textContent).toContain(
+        "The Provider rejected the credential.",
+      ),
+    );
+    record("neha.computer.updated", { computer: "p1", sharing: "shared" });
+    await drain();
+    expect(view.container.querySelector('[role="alert"] .banner__text')?.textContent).toContain(
+      "The Provider rejected the credential.",
+    );
   });
 
   it("takes its text back when the reader leaves while the upload is held", async () => {

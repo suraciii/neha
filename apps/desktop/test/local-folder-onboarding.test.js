@@ -1,6 +1,5 @@
-// The native folder picker and Local Space onboarding bridge: the main
-// process decides which Space may open the picker and keeps the onboarding
-// state on disk for the Local Space page alone.
+// The native folder picker bridge: the main process decides which Space may
+// open the picker.
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -334,62 +333,4 @@ test("a failed folder dialog releases the single-flight lock for a later call", 
   main.setOpenDialogResult({ canceled: false, filePaths: ["/projects/after-reject"] });
   assert.equal(await pick(eventOf(local)), "/projects/after-reject");
   assert.equal(main.openDialogs.length, 4);
-});
-
-test("Local Space onboarding is pending until completed for this desktop profile", async (t) => {
-  const main = loadMain(t);
-  const handlers = register(main);
-  const pending = handlers.get(CHANNELS.localOnboardingPending);
-  const complete = handlers.get(CHANNELS.localOnboardingComplete);
-  const local = localSpace(main);
-  activate(main, "local");
-  pair(path.join(main.home, "computer", "computer.json"), ACME);
-  const remote = spaceSender(main, ACME, ACME);
-  const launcher = { isDestroyed: () => false };
-  main.context.launcherView = { webContents: launcher };
-  const file = path.join(main.home, "local-onboarding.json");
-
-  assert.equal(await pending(eventOf(local)), true);
-  assert.equal(await pending(eventOf(remote)), false);
-  assert.equal(
-    await pending({ sender: launcher, senderFrame: { url: "neha://ui/desktop.html" } }),
-    false,
-  );
-  assert.deepEqual(await complete(eventOf(remote)), { ok: false });
-  assert.deepEqual(
-    await complete({ sender: launcher, senderFrame: { url: "neha://ui/desktop.html" } }),
-    { ok: false },
-  );
-
-  // A subframe, a destroyed frame, and a frame navigated off the Local Space
-  // origin cannot read or complete the step.
-  const subframe = { ...local.mainFrame, routingId: local.mainFrame.routingId + 1 };
-  assert.equal(await pending(eventOf(local, subframe)), false);
-  assert.deepEqual(await complete(eventOf(local, subframe)), { ok: false });
-  const destroyed = { ...local.mainFrame, isDestroyed: () => true };
-  assert.equal(await pending(eventOf(local, destroyed)), false);
-  assert.deepEqual(await complete(eventOf(local, destroyed)), { ok: false });
-  local.mainFrame.url = "https://login.example.com/";
-  assert.equal(await pending(eventOf(local)), false);
-  assert.deepEqual(await complete(eventOf(local)), { ok: false });
-  local.mainFrame.url = `${LOCAL_ORIGIN}/`;
-  assert.equal(fs.existsSync(file), false, "a refused page writes nothing");
-  assert.equal(await pending(eventOf(local)), true);
-
-  assert.deepEqual(await complete(eventOf(local)), { ok: true });
-  assert.equal(await pending(eventOf(local)), false);
-  assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), { completed: true });
-
-  // A new shell context for the same profile reads the saved completion.
-  const reopened = loadMain(t, { home: main.home });
-  const reopenedHandlers = register(reopened);
-  const reopenedLocal = localSpace(reopened);
-  const reopenedPending = reopenedHandlers.get(CHANNELS.localOnboardingPending);
-  assert.equal(await reopenedPending(eventOf(reopenedLocal)), false);
-
-  // A missing or damaged record is pending again instead of crashing.
-  fs.writeFileSync(file, "not json");
-  assert.equal(await reopenedPending(eventOf(reopenedLocal)), true);
-  fs.writeFileSync(file, JSON.stringify({ completed: false }));
-  assert.equal(await reopenedPending(eventOf(reopenedLocal)), true);
 });

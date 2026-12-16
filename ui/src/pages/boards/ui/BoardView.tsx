@@ -67,6 +67,8 @@ interface BoardViewProps {
   credentials: VaultRequest[];
   // The caller's answerable requests across readable Boards.
   attention?: AttentionEntry[];
+  // The latest answer another client reported for an Approval, by approval.
+  approvalDecisions?: () => Record<string, { decided: boolean; lasting?: boolean }>;
   vaultEntries: VaultEntry[];
   // Re-reads the User's Vault after a Board Credential Card answers.
   onVaultChanged: () => void;
@@ -1008,6 +1010,7 @@ export default function BoardView(props: BoardViewProps) {
                   bots={props.bots}
                   computers={props.computers}
                   credentials={props.credentials}
+                  approvalDecisions={props.approvalDecisions}
                   vaultEntries={props.vaultEntries}
                   onVaultChanged={props.onVaultChanged}
                   onOpenBotChat={props.onOpenBotChat}

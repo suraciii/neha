@@ -2920,7 +2920,7 @@ describe("App Groups", () => {
     expect(element(view, ".chat__attention").textContent).toContain("Waiting for you");
     expect(rowState(view)).toBe("Waiting for you");
     expect(view.baseElement.querySelector(".approval__actions")).toBeTruthy();
-    expect(view.baseElement.textContent).not.toContain("Always allow all my Bots");
+    expect(view.baseElement.textContent).not.toContain("Allow all my Bots");
     fireEvent.click(button(view, "Allow once"));
     await waitFor(() => expect(space.decisions).toHaveLength(1));
     expect(space.decisions[0]).toEqual({ approval: "a1", allow: true, lasting: false });
@@ -2947,7 +2947,7 @@ describe("App Groups", () => {
     };
     space.groupApprovals = [approval];
     const view = await openGroup([], { ...groupFixture(), status: "waiting" });
-    fireEvent.click(button(view, "Always allow all my Bots on this computer"));
+    fireEvent.click(button(view, "Allow all my Bots"));
     await waitFor(() => expect(space.decisions).toHaveLength(1));
     expect(space.decisions[0]).toEqual({ approval: "a1", allow: true, lasting: true });
   });
@@ -2980,7 +2980,7 @@ describe("App Groups", () => {
       },
     ];
     const view = await openGroup([], solo);
-    fireEvent.click(button(view, "Always allow all my Bots on this computer"));
+    fireEvent.click(button(view, "Allow all my Bots"));
     await waitFor(() => expect(space.decisions).toHaveLength(1));
     expect(space.decisions[0]).toEqual({ approval: "a1", allow: true, lasting: true });
   });

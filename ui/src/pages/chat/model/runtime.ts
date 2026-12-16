@@ -190,9 +190,6 @@ export interface ChatRuntimeDeps {
   // Re-reads the approval preferences after another client changed the
   // Space's review Model, so Approvals updates without a reload.
   refreshApprovalPreferences?: () => void;
-  // Whether the Local Space's first-run onboarding dialog is on screen. A
-  // Computer notice that arrives while it waits is never dropped.
-  localOnboardingOpen?: () => boolean;
   // Whether a conversation belongs to a standalone Board, so its Messages and
   // Files refresh the Board surfaces instead of a private Chat projection.
   isBoardConversation: (conversation: string) => boolean;
@@ -469,7 +466,6 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     invalidateBotReads: () => botPage.invalidateBotReads(),
     reloadPageBot: (bot) => botPage.reloadPageBot(bot),
     computerChangeGeneration: () => computerChangeGeneration,
-    localOnboardingOpen: deps.localOnboardingOpen,
   });
   const { refreshComputers, refreshOpenComputers, refreshAfterResume, refreshComputer } = computers;
 

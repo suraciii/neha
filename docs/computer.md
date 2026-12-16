@@ -223,7 +223,7 @@ Each line gives one Computer's id, name, kind, sharing, state, and workspace. Th
 
 Every User owns a Default Computer. On a Space that can provide Hosted Computers it is the shared Hosted Computer named `Space Computer`; it appears in the list once the Space has created it, which happens the first time a Bot needs one. On a worker-backed Space, open **Default Computer** in **Settings → Personal Computers** to wake or stop it. **Settings → Space Computers** shows it in the Admin's Hosted Computers list.
 
-When a Local Deployment can provide no Hosted Computer, the Owner's Default Computer is a Local Computer recorded the first time Neha is offered. The desktop app starts and pairs this machine whenever its Local Space opens, without a `neha` command on `PATH`; there is no separate Connect or Stop step. On the first Local Space start while this machine is still at Ask first, the page shows one explicit acknowledgment before its Bots run natively; confirming it sets Allow and offers an optional default working folder, as [the execution policy](#the-execution-policy) describes. The Bot's Chat works before the daemon connects, and Computer tools answer offline only until it does.
+When a Local Deployment can provide no Hosted Computer, the Owner's Default Computer is a Local Computer recorded the first time Neha is offered. The desktop app starts and pairs this machine whenever its Local Space opens, without a `neha` command on `PATH`; there is no separate Connect or Stop step. A new Local Computer starts at Ask first, so the first action there asks in the Bot's Chat, where the owner can choose **Allow all my Bots** or **Only this Bot**; the optional default working folder is in **Settings → Personal Computers**, as [the execution policy](#the-execution-policy) describes. The Bot's Chat works before the daemon connects, and Computer tools answer offline only until it does.
 
 Put your Local Computer's id from the list above in `COMPUTER_ID`, and create a Bot on it:
 
@@ -253,7 +253,7 @@ Ask the Bot to work and check where the work ran:
 target/debug/neha chat send --bot "$RUNNER_ID" "pwd; echo hi > a.txt"
 ```
 
-The first action on this Local Computer follows its execution policy. A machine paired with `neha computer pair` starts at Ask first, so the Bot waits once until you answer; choose **Always allow all my Bots on this computer** to run later actions directly. On a desktop Local Space still at Ask first, confirming the first-run acknowledgment sets Allow instead, so its first Chat message runs without a card. A Bot moved to another Local Computer follows that machine's policy in turn. [Approvals](approvals.md) covers the card and the commands.
+The first action on this Local Computer follows its execution policy. A new machine starts at Ask first, so the Bot waits once until you answer; choose **Allow all my Bots** to set the machine's policy to Allow, or **Only this Bot** to allow that Bot there. A desktop Local Space asks on that first action in Chat instead of at startup. A Bot moved to another Local Computer follows that machine's policy in turn. [Approvals](approvals.md) covers the card and the commands.
 
 ## The Hosted Computer
 
@@ -481,7 +481,7 @@ Each Local Computer has one execution policy, which only its owner sets in Setti
 | Ask every | Reads run; each execution or write asks, unless an Approval rule or the global mode allows it. |
 | Paused | Every new action is refused. The pairing stays connected, so resuming needs no new pairing. |
 
-An unallowed machine starts at Ask first, so its first action asks once; **Always allow all my Bots on this computer** on that card, or the policy control in **Settings → Approvals**, records the owner's consent. On the first desktop Local Space start, the Local Space page shows one explicit acknowledgment only while this machine's policy is still Ask first (an older Space that reports no policy counts as Ask first): Bots may run commands and read and write files as the current system user in private conversations and personal groups, changeable later in **Settings → Approvals**. Confirming it sets this Local Computer to Allow and offers an optional default working folder with the desktop folder picker, which becomes the Computer's default working folder, so the first Chat message runs without a card. **Not now** keeps the current policy, which is Ask first on a new Computer; a machine whose policy is already Allow, Ask every, or Paused keeps that policy and skips the prompt. A machine paired to a Hosted Space also starts at Ask first; pairing a Local Computer from a remote Space does not change its policy, so a new or upgraded Space never gains silent access to the machine. Change the policy in **Settings → Approvals**, or from the CLI (`disabled` is **Paused** there):
+An unallowed machine starts at Ask first, so its first action asks once; **Allow all my Bots** on that card, or the policy control in **Settings → Approvals**, records the owner's consent. On a desktop Local Space there is no startup dialog: the confirmation appears in the Chat where the Bot first reaches the machine, and the owner can set an optional default working folder in **Settings → Personal Computers**. A machine paired to a Hosted Space also starts at Ask first; pairing a Local Computer from a remote Space does not change its policy, so a new or upgraded Space never gains silent access to the machine. Change the policy in **Settings → Approvals**, or from the CLI (`disabled` is **Paused** there):
 
 ```bash
 target/debug/neha computer policy <computer-id> allow
@@ -784,7 +784,7 @@ The machine ends the command it was running when the channel drops. macOS cleans
 - A Hosted Computer runs its sandbox actions without asking unless an Ask rule names one; [Approvals](approvals.md) covers the gate for an action it runs.
 - An independent human reviewer of approvals is not available.
 - A background process's terminal is a read-only snapshot. A Computer's owner can stop another User's process but cannot read its terminal, label, command, or working directory.
-- The desktop app enables this computer's Local Computer after your consent when you start **This computer** and sign in to the Local Space. Its [execution policy](#the-execution-policy) can pause or resume it at any time.
+- The desktop app starts this computer's Local Computer when you start **This computer** and sign in to the Local Space; its first action asks for your consent in Chat, and its [execution policy](#the-execution-policy) can pause or resume it at any time.
 - Local application control has no completed real-machine acceptance. Background operation and macOS TCC responsible-process behavior must be checked for each supported launch path.
 
 ## Use an installed coding-agent CLI

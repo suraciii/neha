@@ -1304,12 +1304,22 @@ describe("a standalone Board", () => {
       expect(space.decisions).toContainEqual({ approval: "a1", allow: true, lasting: false }),
     );
     await waitFor(() =>
-      expect(view.container.querySelectorAll(".board-thread__requests .approval")).toHaveLength(1),
+      expect(
+        view.container.querySelector('[data-approval="a1"] .approval__outcome')?.textContent,
+      ).toBe("Allowed once"),
     );
+    expect(view.container.querySelectorAll(".board-thread__requests .approval")).toHaveLength(2);
+    await drain();
     flush(() => fireEvent.click(button(view, "Deny")));
     await waitFor(() =>
       expect(space.decisions).toContainEqual({ approval: "a2", allow: false, lasting: false }),
     );
+    await waitFor(() =>
+      expect(
+        view.container.querySelector('[data-approval="a2"] .approval__outcome')?.textContent,
+      ).toBe("Action denied"),
+    );
+    expect(view.container.querySelector(".board-thread__requests .approval__actions")).toBeNull();
   });
 
   it("opens Settings → Approvals from a Board Task's Approval Card", async () => {
@@ -1348,9 +1358,14 @@ describe("a standalone Board", () => {
     await waitFor(() =>
       expect(view.container.querySelector(".board-thread__requests .approval")).toBeTruthy(),
     );
-    flush(() => fireEvent.click(button(view, "Always allow all my Bots on this computer")));
+    flush(() => fireEvent.click(button(view, "Allow all my Bots")));
     await waitFor(() =>
       expect(space.decisions).toContainEqual({ approval: "a1", allow: true, lasting: true }),
+    );
+    await waitFor(() =>
+      expect(
+        view.container.querySelector('[data-approval="a1"] .approval__outcome')?.textContent,
+      ).toBe("Allowed · all your Bots can run on this computer"),
     );
   });
 
@@ -1366,10 +1381,15 @@ describe("a standalone Board", () => {
       expect(view.container.querySelector(".board-thread__requests .approval")).toBeTruthy(),
     );
     // The default Board has a second human member, so no lasting answer shows.
-    expect(view.container.textContent).not.toContain("Always allow all my Bots");
+    expect(view.container.textContent).not.toContain("Allow all my Bots");
     flush(() => fireEvent.click(button(view, "Allow once")));
     await waitFor(() =>
       expect(space.decisions).toContainEqual({ approval: "a1", allow: true, lasting: false }),
+    );
+    await waitFor(() =>
+      expect(
+        view.container.querySelector('[data-approval="a1"] .approval__outcome')?.textContent,
+      ).toBe("Allowed once"),
     );
   });
 
@@ -1387,10 +1407,60 @@ describe("a standalone Board", () => {
     await waitFor(() =>
       expect(view.container.querySelector(".board-thread__requests .approval")).toBeTruthy(),
     );
-    flush(() => fireEvent.click(button(view, "Always allow all my Bots on this computer")));
+    flush(() => fireEvent.click(button(view, "Allow all my Bots")));
     await waitFor(() =>
       expect(space.decisions).toContainEqual({ approval: "a1", allow: true, lasting: true }),
     );
+    await waitFor(() =>
+      expect(
+        view.container.querySelector('[data-approval="a1"] .approval__outcome')?.textContent,
+      ).toBe("Allowed · all your Bots can run on this computer"),
+    );
+  });
+
+  it("keeps a Board Task's Approval Card and shows another client's answer", async () => {
+    waitingBoard();
+    space.approvals = [
+      approvalFixture({
+        approval: "a1",
+        lasting_scope: { local_computer: { computer: "c1" } },
+      }),
+      approvalFixture({ approval: "a2", action: "act2", reason: "rule", rule: "rule1" }),
+    ];
+    const view = await openBoardTask();
+    await waitFor(() =>
+      expect(view.container.querySelectorAll(".board-thread__requests .approval")).toHaveLength(2),
+    );
+
+    // Another client answers both; the Space's waiting list no longer carries
+    // either Card, and a live decision event is the only word about them.
+    space.approvals = [];
+    record("neha.approval.decided", {
+      approval: "a1",
+      run: "r1",
+      allow: true,
+      lasting: true,
+      user: "u1",
+      rule: null,
+    });
+    record("neha.approval.decided", {
+      approval: "a2",
+      run: "r1",
+      allow: false,
+      lasting: false,
+      user: "u1",
+      rule: null,
+    });
+    await waitFor(() =>
+      expect(
+        view.container.querySelector('[data-approval="a1"] .approval__outcome')?.textContent,
+      ).toBe("Allowed · all your Bots can run on this computer"),
+    );
+    expect(
+      view.container.querySelector('[data-approval="a2"] .approval__outcome')?.textContent,
+    ).toBe("Action denied");
+    expect(view.container.querySelectorAll(".board-thread__requests .approval")).toHaveLength(2);
+    expect(view.container.querySelector(".board-thread__requests .approval__actions")).toBeNull();
   });
 
   it("declines a Credential request in the Task Thread", async () => {

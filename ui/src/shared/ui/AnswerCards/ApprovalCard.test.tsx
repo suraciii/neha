@@ -199,7 +199,7 @@ describe("ApprovalCard", () => {
   it("asks a question about the Bot, not a tool identifier", () => {
     const first = card(firstUse);
     expect(element(first.container, ".approval__head").textContent).toContain(
-      "Allow Scout to run commands and read or write files on this computer?",
+      "Allow Scout to use this computer?",
     );
     // The Bot's picture stands beside the question.
     expect(first.container.querySelector(".approval .bav")).not.toBeNull();
@@ -218,10 +218,10 @@ describe("ApprovalCard", () => {
     // still asks what the whole native access covers.
     const local = card({ ...firstUse, reason: "first_use_local", tool: "screenshot" });
     expect(element(local.container, ".approval__head").textContent).toContain(
-      "Allow Scout to run commands and read or write files on this computer?",
+      "Allow Scout to use this computer?",
     );
     expect(element(local.container, ".approval__reason").textContent).toBe(
-      "Scout runs directly on this computer, not in a sandbox: commands and file changes use the computer owner's account permissions. The owner can change this any time in Settings → Approvals.",
+      "Scout will read and write files and run commands directly on this computer. This applies once.",
     );
 
     const other = card({ ...firstUse, reason: "rule", tool: "screenshot" });
@@ -538,6 +538,140 @@ describe("ApprovalCard", () => {
     expect(denied.container.querySelector(".approval__actions")).toBeNull();
   });
 
+  it("shows the first-use outcome that matches the answer the User gave", () => {
+    const scope = { local_computer: { computer: "c1" } };
+    const allowedAll = card({
+      ...firstUse,
+      lasting_scope: scope,
+      lasting_scope_display: scope,
+      decided: true,
+      decidedLasting: true,
+    });
+    expect(element(allowedAll.container, ".approval__outcome").textContent).toBe(
+      "Allowed · all your Bots can run on this computer",
+    );
+
+    const allowedThisBot = card({
+      ...firstUse,
+      lasting_scope: scope,
+      lasting_scope_display: scope,
+      decided: true,
+      decidedLasting: false,
+    });
+    expect(element(allowedThisBot.container, ".approval__outcome").textContent).toBe(
+      "Allowed · Scout can use this computer",
+    );
+
+    expect(
+      card({
+        ...firstUse,
+        decided: true,
+        decidedLasting: false,
+      }).container.querySelector(".approval__outcome")?.textContent,
+    ).toBe("Allowed once");
+
+    const sharedOnce = card(
+      {
+        ...firstUse,
+        lasting_scope: scope,
+        lasting_scope_display: scope,
+        decided: true,
+        decidedLasting: false,
+      },
+      false,
+      true,
+      [],
+      undefined,
+      { group: true, machineOwnerFirstUse: true },
+    );
+    expect(element(sharedOnce.container, ".approval__outcome").textContent).toBe("Allowed once");
+
+    const generic = card({ ...firstUse, decided: true });
+    expect(element(generic.container, ".approval__outcome").textContent).toBe("Action approved");
+  });
+
+  it("offers the three first-use confirmation shapes", () => {
+    const scope = { local_computer: { computer: "c1" } };
+    const allowance: Approval = {
+      ...firstUse,
+      lasting_scope: scope,
+      lasting_scope_display: scope,
+    };
+    const ownerDecisions: unknown[][] = [];
+    const owner = render(() => (
+      <ApprovalCard
+        approval={allowance}
+        botName="Scout"
+        pending={false}
+        onDecide={(_approval, allow, lasting) => {
+          ownerDecisions.push([allow, lasting]);
+        }}
+      />
+    ));
+    expect(element(owner.container, ".approval__head h2").textContent).toBe(
+      "Allow Scout to use this computer?",
+    );
+    expect(element(owner.container, ".approval__reason").textContent).toBe(
+      "Scout will read and write files and run commands directly on your computer.",
+    );
+    expect(owner.container.querySelector(".approval__scope")).toBeNull();
+    expect(buttons(owner.container).map((button) => button.textContent)).toEqual([
+      "Allow all my Bots",
+      "Only this Bot",
+      "Deny",
+    ]);
+    expect(element(owner.container, ".approval__actions .btn--primary").textContent).toBe(
+      "Allow all my Bots",
+    );
+    expect(element(owner.container, ".approval__actions .btn--quiet").textContent).toBe(
+      "Only this Bot",
+    );
+    flush(() => fireEvent.click(button(owner.container, "Allow all my Bots")));
+    flush(() => fireEvent.click(button(owner.container, "Only this Bot")));
+    flush(() => fireEvent.click(button(owner.container, "Deny")));
+    expect(ownerDecisions).toEqual([
+      [true, true],
+      [true, false],
+      [false, false],
+    ]);
+
+    const shared = card(allowance, false, true, [], undefined, {
+      group: true,
+      machineOwnerFirstUse: true,
+    });
+    expect(element(shared.container, ".approval__reason").textContent).toBe(
+      "Scout will read and write files and run commands directly on your computer.",
+    );
+    expect(element(shared.container, ".approval__scope").textContent).toBe(
+      "Allowing all your Bots applies only to your own Chats and personal Groups; shared spaces still ask.",
+    );
+    expect(buttons(shared.container).map((button) => button.textContent)).toEqual([
+      "Allow once",
+      "Allow all my Bots",
+      "Deny",
+    ]);
+    expect(element(shared.container, ".approval__actions .btn--primary").textContent).toBe(
+      "Allow once",
+    );
+    expect(element(shared.container, ".approval__actions .btn--quiet").textContent).toBe(
+      "Allow all my Bots",
+    );
+
+    const once = card({ ...firstUse, tool: "write_file", summary: "write_file: a.txt" });
+    expect(element(once.container, ".approval__reason").textContent).toBe(
+      "Scout will read and write files and run commands directly on this computer. This applies once.",
+    );
+    expect(once.container.querySelector(".approval__scope")).toBeNull();
+    expect(buttons(once.container).map((button) => button.textContent)).toEqual([
+      "Allow once",
+      "Deny",
+    ]);
+    expect(element(once.container, ".approval__actions .btn--primary").textContent).toBe(
+      "Allow once",
+    );
+    expect(once.container.querySelector(".approval__actions .btn--quiet")).toBeNull();
+  });
+
   it("lets the machine owner persist the machine's policy from a shared container", () => {
     const allowance = {
       ...firstUse,
@@ -557,7 +691,7 @@ describe("ApprovalCard", () => {
     });
     expect(buttons(owner.container).map((button) => button.textContent)).toEqual([
       "Allow once",
-      "Always allow all my Bots on this computer",
+      "Allow all my Bots",
       "Deny",
     ]);
   });
@@ -568,12 +702,10 @@ describe("ApprovalCard", () => {
       lasting_scope: { local_computer: { computer: "c1" } },
       lasting_scope_display: { local_computer: { computer: "c1" } },
     });
-    expect(element(owner.container, ".approval__scope").textContent).toBe(
-      "Always allow covers: every Bot of yours on this Local Computer",
-    );
+    expect(owner.container.querySelector(".approval__scope")).toBeNull();
     expect(buttons(owner.container).map((button) => button.textContent)).toEqual([
-      "Allow once",
-      "Always allow all my Bots on this computer",
+      "Allow all my Bots",
+      "Only this Bot",
       "Deny",
     ]);
 
@@ -603,7 +735,7 @@ describe("ApprovalCard", () => {
     expect(screen.container.querySelector(".approval__actions")).toBeNull();
     // The card keeps what it asked, so the reader knows what ended.
     expect(element(screen.container, ".approval__head h2").textContent).toBe(
-      "Allow Scout to run commands and read or write files on this computer?",
+      "Allow Scout to use this computer?",
     );
   });
 

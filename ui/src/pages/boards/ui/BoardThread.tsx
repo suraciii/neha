@@ -8,6 +8,7 @@ import type {
   Commands,
   Computer,
   FileSummary,
+  GroupApproval,
   Message,
   QuestionDecision,
   QuestionView,
@@ -20,7 +21,7 @@ import type {
 } from "@/shared/api";
 import { localComputerId as readLocalComputerId } from "@/shared/desktop";
 import { type MessageKey, t } from "@/shared/i18n";
-import { isAudienceApproval } from "@/shared/lib/approvals";
+import { isAudienceApproval, mergeApprovals, mergeGroupApprovals } from "@/shared/lib/approvals";
 import { computerCanControl } from "@/shared/lib/computerControl";
 import { botDisplayName } from "@/shared/lib/computerIdentity";
 import {
@@ -66,6 +67,10 @@ interface BoardThreadProps {
   files: Record<string, FileSummary>;
   // Every credential request the page knows; the Board's own are read here.
   credentials: VaultRequest[];
+  // The latest answer another client reported for an Approval, by approval.
+  // A Board's waiting list stops naming an answered Card, so this Thread
+  // updates the Card it still shows instead of dropping it.
+  approvalDecisions?: () => Record<string, { decided: boolean; lasting?: boolean }>;
   vaultEntries: VaultEntry[];
   // Re-reads the User's Vault after a saved or granted entry.
   onVaultChanged: () => void;
@@ -131,7 +136,7 @@ export default function BoardThread(props: BoardThreadProps) {
   // solo Group's trust. A shared or archived Board keeps one-time answers.
   const soloBoard = () => isSoloOwnerBoard(props.board, props.account.id);
   // The owner of the target Computer may answer its first-use card with
-  // "always allow all my Bots", even in a shared Board.
+  // "allow all my Bots", even in a shared Board.
   const machineOwnerFirstUse = (card: Approval | ApprovalAudienceView) =>
     "reason" in card &&
     card.reason === "first_use_local" &&
@@ -184,7 +189,13 @@ export default function BoardThread(props: BoardThreadProps) {
         : props.commands.command("run_show", { run: props.task.active_run }).catch(() => null),
     ]);
     if (current !== cardsGeneration) return;
-    setApprovals(Array.isArray(approvalRows) ? approvalRows : []);
+    const listed = Array.isArray(approvalRows)
+      ? (approvalRows as Array<Approval | ApprovalAudienceView>)
+      : [];
+    const decisions = props.approvalDecisions?.() ?? {};
+    const decided = (card: Approval | ApprovalAudienceView) =>
+      withApprovalDecision(card, decisions[card.approval]);
+    setApprovals((shown) => mergeBoardApprovals(listed.map(decided), shown.map(decided)));
     setQuestions(Array.isArray(questionRows) ? questionRows : []);
     setWait(runRow?.waiting ?? null);
     setRunBot(runRow?.bot ?? null);
@@ -224,6 +235,19 @@ export default function BoardThread(props: BoardThreadProps) {
         void load();
         void loadCards();
       }
+    },
+  );
+
+  // Another client's answer reaches this Thread through the record's decision
+  // map even when the Board event itself does not reload the list.
+  createEffect(
+    () => props.approvalDecisions?.(),
+    (decisions) => {
+      if (!decisions) return;
+      setApprovals((cards) => {
+        const next = cards.map((card) => withApprovalDecision(card, decisions[card.approval]));
+        return next.some((card, index) => card !== cards[index]) ? next : cards;
+      });
     },
   );
 
@@ -314,17 +338,14 @@ export default function BoardThread(props: BoardThreadProps) {
     }
   }
 
-  // The waiting Cards. A Card is shown only to a reader whose answer the Space
-  // accepts: Post or Manage for Approvals and Questions, and the Acting User
-  // for Credential, Space-management, and Control requests.
-  // A Board's Approval list carries the Acting User's complete Card and a
-  // bounded audience projection for every other member. The projection never
-  // offers another member's answer: its `can_answer` and `waiting_on` decide,
-  // exactly as a Group Thread does.
-  const waitingApprovals = () =>
+  // The Approval Cards this reader sees: waiting ones and the answers made in
+  // this Thread, kept with the exact first-use outcome. A Board's Approval
+  // list carries the Acting User's complete Card and a bounded audience
+  // projection for every other member. The projection never offers another
+  // member's answer: its `can_answer` and `waiting_on` decide, exactly as a
+  // Group Thread does.
+  const readableApprovals = () =>
     approvals().filter((approval) => {
-      if (approval.decided === true || approval.decided === false) return false;
-      if (approval.expired === true) return false;
       if (approval.thread != null && approval.thread !== props.task.thread) return false;
       if (isAudienceApproval(approval)) return true;
       return (
@@ -332,6 +353,16 @@ export default function BoardThread(props: BoardThreadProps) {
         approval.reason !== "space_management"
       );
     });
+  const waitingApprovals = () =>
+    readableApprovals().filter(
+      (approval) =>
+        approval.decided !== true && approval.decided !== false && approval.expired !== true,
+    );
+  const answeredApprovals = () =>
+    readableApprovals().filter(
+      (approval) => approval.decided === true || approval.decided === false,
+    );
+  const shownApprovals = () => [...waitingApprovals(), ...answeredApprovals()];
   const waitingQuestions = () => {
     const ids = messageIds();
     return questions().filter(
@@ -378,6 +409,7 @@ export default function BoardThread(props: BoardThreadProps) {
       waitingCredentials().length +
       (takeover() === null ? 0 : 1) >
     0;
+  const requestCards = () => waitingCards() || answeredApprovals().length > 0;
 
   async function decideApproval(
     approval: Approval | ApprovalAudienceView,
@@ -388,13 +420,21 @@ export default function BoardThread(props: BoardThreadProps) {
     setBusyApproval(approval.approval);
     setCardError(null);
     try {
+      const sentLasting = (soloBoard() || machineOwnerFirstUse(approval)) && lasting;
       await props.commands.command("approval_decide", {
         approval: approval.approval,
         allow,
         // Only a solo Board offers a lasting answer, plus the machine owner's
         // own first-use answer, which sets that machine's policy.
-        lasting: (soloBoard() || machineOwnerFirstUse(approval)) && lasting,
+        lasting: sentLasting,
       });
+      setApprovals((cards) =>
+        cards.map((card) => {
+          if (card.approval !== approval.approval) return card;
+          if (isAudienceApproval(card)) return { ...card, decided: allow };
+          return { ...card, decided: allow, decidedLasting: sentLasting };
+        }),
+      );
       await loadCards();
       props.onTaskChanged();
     } catch (reason) {
@@ -840,13 +880,13 @@ export default function BoardThread(props: BoardThreadProps) {
           </p>
         </Show>
         <Show when={!error() && !loading()}>
-          <Show when={!archived() && waitingCards()}>
+          <Show when={!archived() && requestCards()}>
             <section class="board-thread__requests" aria-label={t("boards.thread.requests")}>
               <h2 class="board-thread__requests-title">{t("boards.thread.requests")}</h2>
               <Show when={!canPost() && waitingApprovals().length > 0}>
                 <p class="board-thread__note">{t("boards.thread.waitingApproval")}</p>
               </Show>
-              <For each={waitingApprovals()}>
+              <For each={shownApprovals()}>
                 {(approval) =>
                   isAudienceApproval(approval) ? (
                     <GroupApprovalCard
@@ -1119,4 +1159,53 @@ export default function BoardThread(props: BoardThreadProps) {
       </Show>
     </section>
   );
+}
+
+// Keeps the answers this Thread showed while a reread lists only what still
+// waits. The Space omits an answered Card from that list and its answer
+// carries no lasting field on the list path, so the Card in memory keeps the
+// outcome and a Card rebuilt from a read without it falls back to the generic
+// answer word.
+function mergeBoardApprovals(
+  listed: Array<Approval | ApprovalAudienceView>,
+  shown: Array<Approval | ApprovalAudienceView>,
+): Array<Approval | ApprovalAudienceView> {
+  const merged = new Map<string, Approval | ApprovalAudienceView>();
+  for (const card of mergeApprovals(
+    listed.filter((card): card is Approval => !isAudienceApproval(card)),
+    shown.filter((card): card is Approval => !isAudienceApproval(card)),
+  )) {
+    merged.set(card.approval, card);
+  }
+  for (const card of mergeGroupApprovals(
+    listed.filter(isAudienceApproval) as GroupApproval[],
+    shown.filter(isAudienceApproval) as GroupApproval[],
+  )) {
+    merged.set(card.approval, card);
+  }
+  return [...merged.values()].sort((left, right) => left.approval.localeCompare(right.approval));
+}
+
+// Applies a decision another client reported to the Card this Thread still
+// shows, keeping a known lasting outcome when the decision names one.
+function withApprovalDecision(
+  card: Approval | ApprovalAudienceView,
+  decision: { decided: boolean; lasting?: boolean } | undefined,
+): Approval | ApprovalAudienceView {
+  if (!decision) return card;
+  if (isAudienceApproval(card)) {
+    return card.decided === decision.decided ? card : { ...card, decided: decision.decided };
+  }
+  const lasting = decision.lasting;
+  if (
+    card.decided === decision.decided &&
+    (lasting === undefined || card.decidedLasting === lasting)
+  ) {
+    return card;
+  }
+  return {
+    ...card,
+    decided: decision.decided,
+    ...(lasting === undefined ? {} : { decidedLasting: lasting }),
+  };
 }
