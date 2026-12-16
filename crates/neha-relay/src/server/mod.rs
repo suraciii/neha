@@ -4,6 +4,7 @@
 mod forward;
 mod limits;
 mod registry;
+mod timed_io;
 
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
@@ -18,12 +19,18 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use futures_util::{SinkExt as _, StreamExt as _};
+use hyper::body::Incoming;
+use hyper::service::service_fn;
+use hyper_util::rt::TokioIo;
 use thiserror::Error;
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use tokio_util::compat::TokioAsyncReadCompatExt as _;
+use tower::ServiceExt as _;
+
+use timed_io::TimedIo;
 
 use crate::config::{Config, ConfigError, TokenAuthError, TokenIdentity, TokenStore};
 use crate::protocol::{
@@ -199,17 +206,12 @@ pub async fn start(config: Config) -> Result<RunningRelay, RelayError> {
     let internal_router = Router::new()
         .route("/internal/allow-tls", get(allow_tls))
         .with_state(Arc::clone(&state));
-    let mut public_shutdown = state.shutdown.subscribe();
-    let public_task = tokio::spawn(async move {
-        let _ = axum::serve(
-            public_listener,
-            public_router.into_make_service_with_connect_info::<SocketAddr>(),
-        )
-        .with_graceful_shutdown(async move {
-            wait_flag(&mut public_shutdown).await;
-        })
-        .await;
-    });
+    let public_shutdown = state.shutdown.subscribe();
+    let public_task = tokio::spawn(serve_public(
+        public_listener,
+        public_router,
+        public_shutdown,
+    ));
     let mut internal_shutdown = state.shutdown.subscribe();
     let internal_task = tokio::spawn(async move {
         let _ = axum::serve(internal_listener, internal_router)
@@ -225,6 +227,67 @@ pub async fn start(config: Config) -> Result<RunningRelay, RelayError> {
         public_task,
         internal_task,
     })
+}
+
+/// Accepts public connections and serves each with the public router.
+///
+/// Every accepted socket is wrapped in [`TimedIo`] before hyper drives it,
+/// so the slow-write and idle guards cover ordinary HTTP bodies as well as
+/// upgraded WebSockets. The visitor address reaches handlers through the
+/// same `ConnectInfo` extension axum's listener used to install.
+async fn serve_public(listener: TcpListener, router: Router, mut shutdown: watch::Receiver<bool>) {
+    let mut connections = tokio::task::JoinSet::new();
+    loop {
+        tokio::select! {
+            () = wait_flag(&mut shutdown) => break,
+            Some(_) = connections.join_next(), if !connections.is_empty() => {}
+            accepted = listener.accept() => match accepted {
+                Ok((stream, peer)) => {
+                    let _ = stream.set_nodelay(true);
+                    let router = router.clone();
+                    connections.spawn(async move {
+                        let service = service_fn(move |request: axum::http::Request<Incoming>| {
+                            let router = router.clone();
+                            async move {
+                                let (mut parts, body) = request.into_parts();
+                                parts.extensions.insert(ConnectInfo(peer));
+                                let request = axum::http::Request::from_parts(
+                                    parts,
+                                    Body::new(body),
+                                );
+                                let response = router
+                                    .oneshot(request)
+                                    .await
+                                    .unwrap_or_else(|never| match never {});
+                                Ok::<_, std::convert::Infallible>(response)
+                            }
+                        });
+                        let connection = hyper::server::conn::http1::Builder::new()
+                            .serve_connection(TokioIo::new(TimedIo::new(stream)), service)
+                            .with_upgrades();
+                        if let Err(error) = connection.await {
+                            tracing::debug!(
+                                target: "neha::relay",
+                                event = "relay.public.connection_failed",
+                                error = %error,
+                                "a public connection ended with an error"
+                            );
+                        }
+                    });
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        target: "neha::relay",
+                        event = "relay.public.accept_failed",
+                        error = %error,
+                        "the public listener could not accept a connection"
+                    );
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            }
+        }
+    }
+    while connections.join_next().await.is_some() {}
 }
 
 async fn wait_flag(receiver: &mut watch::Receiver<bool>) {
@@ -383,7 +446,7 @@ async fn session(mut socket: WebSocket, state: Arc<ServerState>, identity: Optio
             refuse(
                 &mut socket,
                 &HandshakeMessage::Error {
-                    code: ERROR_AUTH_FAILED.to_owned(),
+                    code: ERROR_PROTOCOL.to_owned(),
                     message: "the auth message did not arrive in time".to_owned(),
                 },
             )
@@ -436,10 +499,10 @@ async fn session(mut socket: WebSocket, state: Arc<ServerState>, identity: Optio
     };
     let slug = verified.slug;
     let external_origin = state.config.domain.external_origin(&slug);
-    let (open_tx, open_rx) = mpsc::unbounded_channel();
+    let max_streams = state.config.limits.max_streams_per_tunnel;
+    let (open_tx, open_rx) = mpsc::channel(max_streams);
     let (cancel_tx, mut cancel_rx) = watch::channel(false);
     let token = identity.map(|identity| (identity.key, identity.max_active_tunnels));
-    let max_streams = state.config.limits.max_streams_per_tunnel;
     let registered = state
         .registry
         .lock()
@@ -537,33 +600,46 @@ enum DriverEvent {
 }
 
 /// Drives Yamux and serves outbound stream requests until either side ends.
+///
+/// At most one request waits for yamux's acknowledgement backlog, and the
+/// channel is bounded by the tunnel's stream limit, so slow or unresponsive
+/// tunnels cannot grow an unbounded queue of streams to open. A request whose
+/// caller gave up is dropped without opening a stream.
 async fn drive_server(
     mut connection: yamux::Connection<tokio_util::compat::Compat<tokio::io::DuplexStream>>,
-    mut open_rx: mpsc::UnboundedReceiver<registry::OpenRequest>,
+    mut open_rx: mpsc::Receiver<registry::OpenRequest>,
 ) {
-    let mut pending = std::collections::VecDeque::new();
+    let mut pending: Option<registry::OpenRequest> = None;
     loop {
         let event = std::future::poll_fn(|cx| -> std::task::Poll<DriverEvent> {
             loop {
+                if let Some(request) = pending.take() {
+                    if request.reply.is_closed() {
+                        continue;
+                    }
+                    match connection.poll_new_outbound(cx) {
+                        std::task::Poll::Ready(result) => {
+                            let _ = request
+                                .reply
+                                .send(result.map_err(|error| error.to_string()));
+                            continue;
+                        }
+                        std::task::Poll::Pending => {
+                            pending = Some(request);
+                            break;
+                        }
+                    }
+                }
                 match open_rx.poll_recv(cx) {
-                    std::task::Poll::Ready(Some(request)) => pending.push_back(request),
+                    std::task::Poll::Ready(Some(request)) => {
+                        if !request.reply.is_closed() {
+                            pending = Some(request);
+                        }
+                    }
                     std::task::Poll::Ready(None) => {
                         return std::task::Poll::Ready(DriverEvent::OpenClosed);
                     }
                     std::task::Poll::Pending => break,
-                }
-            }
-            while let Some(request) = pending.pop_front() {
-                match connection.poll_new_outbound(cx) {
-                    std::task::Poll::Ready(result) => {
-                        let _ = request
-                            .reply
-                            .send(result.map_err(|error| error.to_string()));
-                    }
-                    std::task::Poll::Pending => {
-                        pending.push_front(request);
-                        break;
-                    }
                 }
             }
             match connection.poll_next_inbound(cx) {

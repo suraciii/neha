@@ -209,6 +209,12 @@ pub(super) async fn run(command: Serve) -> Result<()> {
             if multi_space || deployment != neha_space::DeploymentMode::Local {
                 bail!("--relay is only available to a Local single-Space deployment");
             }
+            if std::env::var("NEHA_TRUSTED_PROXIES").is_ok_and(|value| !value.trim().is_empty()) {
+                bail!(
+                    "--relay cannot be combined with NEHA_TRUSTED_PROXIES: the relay forwards the \
+                     visitor address itself"
+                );
+            }
             let relay_url = neha_relay::relay_url::parse_relay_url(value)
                 .map_err(|error| anyhow::anyhow!("{error}"))?;
             let key_path = home.root().join("host").join("relay.key");

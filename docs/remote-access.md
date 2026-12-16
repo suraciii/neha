@@ -20,7 +20,7 @@ You need:
 
 ## Neha Relay
 
-Self-hosting is the supported path in this build. The official hosted relay is not configured in this build, so `neha serve --relay official` stops with `the official Neha relay is not configured in this build; pass the relay URL`. The desktop app does not prefill an official address; enter the relay URL you run.
+Self-hosting is the supported path in this build. The official hosted relay is not configured in this build, so `neha serve --relay official` stops with `the official Neha relay is not configured in this build; pass the relay URL`. No official address is prefilled; enter the relay URL you run.
 
 Store the relay's invite token in an owner-only file:
 
@@ -41,7 +41,7 @@ NEHA_HOME=/srv/neha/home neha serve \
   --ui ui/dist
 ```
 
-There is no `--relay-token` flag: on the command line pass the token's path with `--relay-token-file`. `NEHA_RELAY_URL` sets the relay origin and `NEHA_RELAY_TOKEN` supplies the token value directly through the environment, so the token stays out of shell history. The relay URL must be an `https://` origin; a bare host is treated as `https://relay.example.com`. `--relay` applies only to a Local single-Space and cannot be combined with `--domain` or `NEHA_PUBLIC_URL`. [Run a Neha Relay](relay.md) covers the relay server, the token file, and the trust boundary.
+There is no `--relay-token` flag: on the command line pass the token's path with `--relay-token-file`. `NEHA_RELAY_URL` sets the relay origin and `NEHA_RELAY_TOKEN` supplies the token value directly through the environment, so the token stays out of shell history. The relay URL must be an `https://` origin; a bare host is treated as `https://relay.example.com`. `--relay` applies only to a Local single-Space and cannot be combined with `--domain`, `NEHA_PUBLIC_URL`, or a non-empty `NEHA_TRUSTED_PROXIES`. [Run a Neha Relay](relay.md) covers the relay server, the token file, and the trust boundary.
 
 The Space prints its relay state on standard output:
 
@@ -53,7 +53,7 @@ Relay status: auth_failed
 
 `connected` names the external origin the Space serves. `auth_failed` means the relay refused the token; the Space stops retrying. `disconnected` means the Space is retrying with backoff. The loopback address keeps working in every state, and the QR dialog and `neha connect-qr` print the full relay address.
 
-In the desktop app, open the menu or tray menu and choose **Remote access settings…**. Choose the relay connection (the default; no official address is prefilled), enter your relay URL and invite token, save, and choose **Test connection**. Only the app's trusted windows can change these settings; a Space page cannot.
+This build connects a relay from the `neha serve` command above; the desktop app's Remote Access page gains the relay connection fields in a follow-up update. Only the app's trusted windows can change remote access settings; a Space page cannot.
 
 ## Tailscale Serve
 
@@ -113,7 +113,7 @@ Startup refuses a value that is not a canonical HTTPS origin. That includes a va
 
 The loopback address always stays served. The external address is added beside it, not instead of it, so `Local Computer` pairing and the desktop app keep working on the computer.
 
-To use Tailscale Serve or a proxy through the desktop app instead, open **Remote access settings…**, open the advanced proxy option, and enter the external HTTPS address, such as `https://my-pc.tailnet.ts.net`. Keep the local port at `7337` unless another program uses it. For a proxy, the app restarts the Local Space on that fixed port; if the port is already in use, the app says so and asks you to choose another one, and never falls back to a random port silently. For a relay, the app keeps a loopback port and connects out. Keep **Keep this computer awake while Remote Access is on** enabled so the phone keeps reaching the Space while the screen is off. The menu then shows the state and offers **Connect phone…**, which opens the Local Space's Account settings and its QR dialog, and **Turn off Remote Access**.
+To use Tailscale Serve or a proxy through the desktop app instead, open **Remote access settings…**, open the advanced proxy option, and enter the external HTTPS address, such as `https://my-pc.tailnet.ts.net`. Keep the local port at `7337` unless another program uses it. For a proxy, the app restarts the Local Space on that fixed port; if the port is already in use, the app says so and asks you to choose another one, and never falls back to a random port silently. The follow-up desktop relay connection keeps a loopback port and connects out. Keep **Keep this computer awake while Remote Access is on** enabled so the phone keeps reaching the Space while the screen is off. The menu then shows the state and offers **Connect phone…**, which opens the Local Space's Account settings and its QR dialog, and **Turn off Remote Access**.
 
 ## Trust the proxy
 

@@ -2,7 +2,7 @@
 
 A Neha Relay gives a Local Space a public HTTPS address of the form `https://<slug>.<relay-domain>`. The computer that runs the Space opens an outbound tunnel to the relay, so it needs no inbound port, no port forward, and no public IP address.
 
-Self-hosting is the supported path in this build. The official hosted relay is not configured in this build, so `neha serve --relay official` stops with `the official Neha relay is not configured in this build; pass the relay URL`. The desktop app does not prefill an official address; enter the relay URL you run.
+Self-hosting is the supported path in this build. The official hosted relay is not configured in this build, so `neha serve --relay official` stops with `the official Neha relay is not configured in this build; pass the relay URL`. No official address is prefilled; enter the relay URL you run.
 
 This guide deploys the relay with Docker Compose and Caddy, describes the `relay.toml` settings and invite tokens, shows a single-binary systemd service, and connects a computer with `neha serve --relay`. [Reach a Local Space from a phone or another computer](remote-access.md) covers the phone side and the QR connection.
 
@@ -36,7 +36,7 @@ The first record serves the relay's own origin and its `/healthz` and `/v1/auth-
    cp .env.example .env
    ```
 
-3. Edit `.env` and set `NEHA_RELAY_DOMAIN=relay.example.com` and a long random `NEHA_RELAY_TOKEN`. For example, generate a token with:
+3. Edit `.env` and set `NEHA_RELAY_DOMAIN=relay.example.com` and a long random `NEHA_RELAY_TOKEN` (the template leaves it empty so an unedited copy refuses to start in token mode). For example, generate a token with:
 
    ```bash
    openssl rand -hex 32
@@ -86,7 +86,7 @@ If Cloudflare hosts the DNS records, set both `A` records to **DNS only** (grey 
 
 You can put the relay behind Caddy, Nginx, or another proxy you already run, for example when you already hold a wildcard certificate for `*.relay.example.com`.
 
-- Forward `<slug>.<relay-domain>` traffic to the relay's public listener, default `127.0.0.1:8080`, and preserve the original `Host` header, including its port when you test on one.
+- Forward `<slug>.<relay-domain>` traffic to the relay's public listener, default `0.0.0.0:8080`; on the same host set `listen = "127.0.0.1:8080"` or keep port 8080 private, and preserve the original `Host` header, including its port when you test on one.
 - Pass WebSocket upgrades and overwrite `X-Forwarded-For` with the connecting visitor's address.
 - Set `trust_proxy = true` in `relay.toml` or `NEHA_RELAY_TRUST_PROXY=true`; leave it `false` when clients connect directly. A trusted proxy's `X-Forwarded-For` decides the per-address hourly byte cap.
 - Keep the internal listener private. With a wildcard certificate, nothing needs `/internal/allow-tls`, so the default `127.0.0.1:8081` can stay on loopback. If your proxy uses Caddy's `on_demand_tls`, set its ask URL to `http://127.0.0.1:8081/internal/allow-tls` when Caddy runs on the same host.
@@ -230,7 +230,7 @@ ProtectHome=true
 WantedBy=multi-user.target
 ```
 
-Caddy on the same host uses `on_demand_tls { ask http://127.0.0.1:8081/internal/allow-tls }` and `reverse_proxy 127.0.0.1:8080`. `journalctl -u neha-relay -f` shows the listener and request logs on standard error.
+Caddy on the same host uses `on_demand_tls { ask http://127.0.0.1:8081/internal/allow-tls }` and `reverse_proxy 127.0.0.1:8080`. `journalctl -u neha-relay -f` shows the listener and relay diagnostics on standard error; raise `RUST_LOG=neha::relay=debug` for more detail.
 
 ## Connect a computer
 
@@ -257,9 +257,9 @@ NEHA_HOME=/srv/neha/home neha serve \
 
 - The relay URL must be an `https://` origin with no path, query, fragment, or credentials. A bare host such as `relay.example.com` is treated as `https://relay.example.com`.
 - `--relay official` fails in this build because no official relay is configured; pass your self-hosted relay URL instead.
-- `--relay` is available only for a Local single-Space and cannot be combined with `--domain` or `NEHA_PUBLIC_URL`.
-- On first use the Space writes an Ed25519 key to `$NEHA_HOME/host/relay.key` with mode `0600`. Its public key derives the stable 16-character slug, so the computer keeps `https://<slug>.<relay-domain>` across restarts and relay changes. The key is not stored in the Space database or its backup; keep it with the home.
-- The Space keeps its loopback listener on `--port`. The desktop app starts the Space with `--port 0`, so the loopback port stays random while the external relay origin is fixed.
+- `--relay` is available only for a Local single-Space and cannot be combined with `--domain`, `NEHA_PUBLIC_URL`, or a non-empty `NEHA_TRUSTED_PROXIES`: the relay forwards the visitor address itself, so trusting forwarded headers would let the internet choose it.
+- On first use the Space writes an Ed25519 key to `$NEHA_HOME/host/relay.key` with mode `0600`. Its public key derives the stable 16-character slug, so the computer keeps `https://<slug>.<relay-domain>` across restarts and relay changes. The key is not stored in the Space database or its backup (deployment backup skips it, and a forced restore keeps the target home's existing key); keep it with the home.
+- The Space keeps its loopback listener on `--port`. Start it with `--port 0` so the loopback port stays random while the external relay origin is fixed.
 
 The Space prints its relay state on standard output and keeps the local loopback connection working:
 
@@ -273,7 +273,7 @@ Relay status: auth_failed
 
 In the Space, open **Settings → Personal → Account & security → Connect phone**, or run `neha connect-qr`. The QR link uses the relay origin, so the phone opens `https://<slug>.<relay-domain>/connect?pair=<nonce>`. [Reach a Local Space from a phone or another computer](remote-access.md#connect-a-phone-with-a-qr-code) covers the approval steps.
 
-In the desktop app, open the menu or tray menu and choose **Remote access settings…**. Choose the relay connection (the default; no official address is prefilled), enter your relay URL and invite token, save, and choose **Test connection**. The desktop app watches the `Relay status:` lines and probes the external origin once the tunnel is connected.
+This build connects a relay from the `neha serve` command above; the desktop app's Remote Access page gains the same relay URL and invite token fields in a follow-up update and does not prefill an official address.
 
 ## Security and trust boundary
 
@@ -281,7 +281,7 @@ A Neha Relay is an L7 relay, not an end-to-end encrypted pipe. TLS ends at Caddy
 
 `HttpOnly` keeps cookies away from page JavaScript. It does not hide them from the relay or proxy that terminates TLS. A compromised or untrusted relay could read or replay a session cookie, so run your own relay or use one whose operator you trust. If a relay or proxy is compromised, sign out all sessions or change the password from a trusted client. The Space still verifies the `Host` against its relay origin and, with `NEHA_TRUSTED_PROXIES` empty in relay mode, ignores internet `X-Forwarded-For` headers when it counts sign-in attempts.
 
-The relay keeps no database and does not store Space records, Files, messages, or credentials at rest. Its memory holds the live slug-to-tunnel map and hourly byte counters; the default limits bound that memory and the server's bandwidth. The relay holds the single `NEHA_RELAY_TOKEN` in its environment or `relay.toml`, and `tokens.toml` stores only SHA-256 hashes. Protect `.env` or `relay.toml` with mode `0600` where possible, and never commit the plaintext token.
+The relay keeps no database and does not store Space records, Files, messages, or credentials at rest. Its memory holds the live slug-to-tunnel map and hourly byte counters; the default limits bound that memory and the server's bandwidth. The counters track at most 4096 visitor addresses per hour; at that cap, the oldest address's counter is evicted to make room, so a flood of addresses can reset one old counter but never refuses new visitors or grows memory. The relay holds the single `NEHA_RELAY_TOKEN` in its environment or `relay.toml`, and `tokens.toml` stores only SHA-256 hashes. Protect `.env` or `relay.toml` with mode `0600` where possible, and never commit the plaintext token.
 
 An invite token lets its holder open and keep tunnels through your relay. Anyone with the token can consume that token's active tunnel slots until you remove the entry from `tokens.toml` or change `NEHA_RELAY_TOKEN`. Prefer one `tokens.toml` entry per person, so removing one token does not disconnect every other computer.
 

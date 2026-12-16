@@ -19,6 +19,7 @@ use neha_relay::client::{
     ClientOptions, ClientOutcome, ClientStatus, RelayIdentity, StreamFuture, run_client,
 };
 use neha_relay::config::{AuthMode, Config, generate_token};
+use neha_relay::protocol::{ERROR_PROTOCOL, HandshakeMessage};
 use neha_relay::server::start;
 use neha_relay::tunnel::TunnelStream;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -432,4 +433,44 @@ async fn auth_mode_off_accepts_a_tokenless_tunnel() {
     assert_eq!(get_root(relay.public_addr(), &host).await.body, "open");
     client.task.abort();
     relay.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_handshake_protocol_error_retries_instead_of_stopping() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a fake relay listener");
+    let addr = listener.local_addr().expect("a fake relay address");
+    let router = Router::new().route(
+        "/v1/tunnel",
+        get(|ws: WebSocketUpgrade| async move {
+            ws.on_upgrade(|mut socket| async move {
+                let refused = HandshakeMessage::Error {
+                    code: ERROR_PROTOCOL.to_owned(),
+                    message: "the auth message did not arrive in time".to_owned(),
+                };
+                let text = serde_json::to_string(&refused).expect("an error frame");
+                let _ = socket.send(WsMessage::Text(text.into())).await;
+                let _ = socket.send(WsMessage::Close(None)).await;
+            })
+        }),
+    );
+    let fake = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut client = spawn_client(
+        dir.path().join("relay.key"),
+        relay_url(addr),
+        None,
+        Router::new(),
+    );
+    wait_status(&mut client.statuses, ClientStatus::Disconnected).await;
+    tokio::task::yield_now().await;
+    assert!(
+        !client.task.is_finished(),
+        "a transient protocol error keeps the client retrying instead of stopping"
+    );
+    client.task.abort();
+    fake.abort();
 }

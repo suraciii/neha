@@ -77,7 +77,10 @@ async fn backup_and_restore_round_trip_data_permissions_and_invalidate_credentia
     );
     assert_eq!(manifest["space_schema_version"], neha_space::SCHEMA_VERSION);
     assert_eq!(manifest["space_count"], 1);
-    assert_eq!(manifest["skipped"], json!(["service.pid", "service.sock"]));
+    assert_eq!(
+        manifest["skipped"],
+        json!(["host/relay.key", "service.pid", "service.sock"])
+    );
     manifest["created_at"]
         .as_str()
         .expect("created_at")
@@ -114,6 +117,8 @@ async fn backup_and_restore_round_trip_data_permissions_and_invalidate_credentia
             assert!(listed.contains_key(required));
         }
     }
+    assert!(!listed.contains_key("host/relay.key"));
+    assert!(!fixture.snapshot.join("host/relay.key").exists());
     assert_eq!(listed["scripts/run.sh"]["mode"], 0o755);
     assert_eq!(listed["config/secret.env"]["mode"], 0o600);
     assert!(listed.contains_key(&format!("spaces/{SPACE_ID}/db/neha.sqlite3")));
@@ -154,6 +159,7 @@ async fn backup_and_restore_round_trip_data_permissions_and_invalidate_credentia
     );
     assert!(!restored.join("service.sock").exists());
     assert!(!restored.join("service.pid").exists());
+    assert!(!restored.join("host/relay.key").exists());
     assert_eq!(
         fs::read_to_string(restored.join("runtime.sock/keep.txt")).expect("socket directory data"),
         "socket directory"
@@ -598,6 +604,8 @@ async fn restore_requires_force_and_keeps_the_previous_data_beside_the_target() 
     let target = fixture._root.path().join("restored");
     fs::create_dir(&target).expect("a non-empty target");
     fs::write(target.join("old.txt"), "old data").expect("old data");
+    fs::create_dir(target.join("host")).expect("the target host directory");
+    write_private(&target.join("host/relay.key"), b"device-kept-relay-key");
 
     assert_failure(&restore(&fixture.snapshot, &target, false));
     assert_eq!(
@@ -610,6 +618,11 @@ async fn restore_requires_force_and_keeps_the_previous_data_beside_the_target() 
     assert_success(&output);
     assert!(!target.join("old.txt").exists());
     assert!(target.join("config/secret.env").is_file());
+    assert_eq!(
+        fs::read(target.join("host/relay.key")).expect("the existing relay key survives"),
+        b"device-kept-relay-key"
+    );
+    assert_eq!(mode(&target.join("host/relay.key")), 0o600);
     let previous = previous_data_directories(fixture._root.path(), &target);
     assert_eq!(previous.len(), 1);
     assert_eq!(
@@ -750,6 +763,7 @@ async fn seeded_fixture() -> Fixture {
         b"#!/bin/sh\necho ok\n",
     );
     set_mode(&fixture.data.join("scripts/run.sh"), 0o755);
+    write_private(&fixture.data.join("host/relay.key"), b"device-relay-key");
     write_private(&fixture.data.join("service.sock"), b"socket");
     write_private(&fixture.data.join("service.pid"), b"1234");
     write_private(

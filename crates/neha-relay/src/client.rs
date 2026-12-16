@@ -329,8 +329,30 @@ async fn connect_once(
             external_origin,
             max_streams,
         } => {
-            if slug != identity.slug || !external_origin.starts_with("https://") || max_streams == 0
-            {
+            let valid_origin = url::Url::parse(&external_origin).is_ok_and(|url| {
+                url.scheme() == "https"
+                    && url.host_str().is_some()
+                    && url.username().is_empty()
+                    && url.password().is_none()
+                    && url.path() == "/"
+                    && url.query().is_none()
+                    && url.fragment().is_none()
+            });
+            let origin_matches =
+                match crate::relay_url::relay_external_origin(&options.relay_url, &identity.slug) {
+                    Ok(expected) => expected == external_origin,
+                    Err(crate::relay_url::RelayUrlError::NotDnsHost) => true,
+                    Err(_) => false,
+                };
+            if slug != identity.slug || !valid_origin || !origin_matches || max_streams == 0 {
+                tracing::warn!(
+                    target: "neha::relay",
+                    event = "relay.client.welcome_rejected",
+                    slug = %slug,
+                    external_origin = %external_origin,
+                    max_streams,
+                    "the relay welcome did not match the local tunnel identity"
+                );
                 return Attempt::Ended { connected: false };
             }
             max_streams

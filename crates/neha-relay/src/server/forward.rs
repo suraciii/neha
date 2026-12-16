@@ -3,6 +3,7 @@
 
 use std::collections::HashSet;
 use std::error::Error as StdError;
+use std::future::Future as _;
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
 use std::sync::Arc;
@@ -189,7 +190,7 @@ async fn open_stream(
     slug: &str,
 ) -> Option<yamux::Stream> {
     let (reply, response) = oneshot::channel();
-    if session.open.send(OpenRequest { reply }).is_err() {
+    if session.open.try_send(OpenRequest { reply }).is_err() {
         return None;
     }
     match tokio::time::timeout(OPEN_STREAM_TIMEOUT, response).await {
@@ -392,6 +393,32 @@ impl std::fmt::Debug for LimitExceeded {
 
 impl StdError for LimitExceeded {}
 
+struct BodyIdle {
+    direction: &'static str,
+}
+
+impl std::fmt::Display for BodyIdle {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "the {} streamed no data for {} seconds",
+            self.direction,
+            IDLE_TIMEOUT.as_secs()
+        )
+    }
+}
+
+impl std::fmt::Debug for BodyIdle {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("BodyIdle")
+            .field("direction", &self.direction)
+            .finish()
+    }
+}
+
+impl StdError for BodyIdle {}
+
 /// Charges each streamed data frame to the visitor and holds the stream permit.
 struct CountedBody<B> {
     inner: B,
@@ -399,6 +426,7 @@ struct CountedBody<B> {
     ip: IpAddr,
     _permit: Option<OwnedSemaphorePermit>,
     direction: &'static str,
+    idle: Pin<Box<tokio::time::Sleep>>,
 }
 
 impl<B> CountedBody<B> {
@@ -415,6 +443,7 @@ impl<B> CountedBody<B> {
             ip,
             _permit: permit,
             direction,
+            idle: Box::pin(tokio::time::sleep(IDLE_TIMEOUT)),
         }
     }
 }
@@ -434,6 +463,7 @@ where
         let this = self.get_mut();
         match Pin::new(&mut this.inner).poll_frame(cx) {
             Poll::Ready(Some(Ok(frame))) => {
+                this.idle.as_mut().reset(Instant::now() + IDLE_TIMEOUT);
                 if let Some(data) = frame.data_ref()
                     && !this
                         .limiter
@@ -447,7 +477,12 @@ where
             }
             Poll::Ready(Some(Err(error))) => Poll::Ready(Some(Err(error.into()))),
             Poll::Ready(None) => Poll::Ready(None),
-            Poll::Pending => Poll::Pending,
+            Poll::Pending => match this.idle.as_mut().poll(cx) {
+                Poll::Ready(()) => Poll::Ready(Some(Err(Box::new(BodyIdle {
+                    direction: this.direction,
+                })))),
+                Poll::Pending => Poll::Pending,
+            },
         }
     }
 

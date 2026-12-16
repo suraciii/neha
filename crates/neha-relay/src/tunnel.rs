@@ -32,13 +32,17 @@ pub enum StreamReadError {
 ///
 /// Each stream keeps the Yamux 256 KiB receive window, and the connection's
 /// total window is capped at one window per allowed stream, so one tunnel's
-/// buffered bytes are bounded by its stream limit.
+/// buffered bytes are bounded by its stream limit. The stream ceiling carries
+/// one extra slot: a response body can release its stream permit before Yamux
+/// removes the closed stream, and the headroom keeps that hand-over from
+/// making `poll_new_outbound` return the fatal `TooManyStreams` error.
 #[must_use]
 pub fn yamux_config(max_streams: usize) -> yamux::Config {
     let max_streams = max_streams.clamp(1, MAX_STREAMS_CEILING);
+    let yamux_streams = max_streams.saturating_add(1);
     let mut config = yamux::Config::default();
-    config.set_max_num_streams(max_streams);
-    config.set_max_connection_receive_window(Some(max_streams * STREAM_WINDOW_BYTES));
+    config.set_max_num_streams(yamux_streams);
+    config.set_max_connection_receive_window(Some(yamux_streams * STREAM_WINDOW_BYTES));
     config
 }
 

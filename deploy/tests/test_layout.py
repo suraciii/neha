@@ -370,7 +370,8 @@ class DeploymentLayoutTests(unittest.TestCase):
 
         env = (relay_root / ".env.example").read_text(encoding="utf-8")
         self.assertIn("NEHA_RELAY_DOMAIN=relay.example.com", env)
-        self.assertIn("NEHA_RELAY_TOKEN=", env)
+        self.assertIn("NEHA_RELAY_TOKEN=\n", env)
+        self.assertNotIn("change-me", env)
         self.assertIn("openssl rand", env)
         self.assertIn("NEHA_RELAY_TOKENS_FILE=", env)
 

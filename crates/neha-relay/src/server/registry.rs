@@ -22,7 +22,7 @@ pub(super) struct SessionHandle {
     /// The token that authenticated this tunnel, when auth mode is `token`.
     pub token_key: Option<String>,
     /// Requests the session driver to open a stream.
-    pub open: mpsc::UnboundedSender<OpenRequest>,
+    pub open: mpsc::Sender<OpenRequest>,
     /// Bounds the tunnel's simultaneous streams.
     pub streams: Arc<Semaphore>,
     /// Tells the session task to stop (replaced, or shutting down).
@@ -59,7 +59,7 @@ impl Registry {
         token: Option<(String, usize)>,
         max_tunnels: usize,
         max_streams: usize,
-        open: mpsc::UnboundedSender<OpenRequest>,
+        open: mpsc::Sender<OpenRequest>,
         cancel: watch::Sender<bool>,
     ) -> Result<(u64, Option<SessionHandle>), RegisterError> {
         let token_key = token.as_ref().map(|(key, _)| key.clone());
@@ -135,11 +135,8 @@ impl Registry {
 mod tests {
     use super::*;
 
-    fn open_pair() -> (
-        mpsc::UnboundedSender<OpenRequest>,
-        mpsc::UnboundedReceiver<OpenRequest>,
-    ) {
-        mpsc::unbounded_channel()
+    fn open_pair() -> (mpsc::Sender<OpenRequest>, mpsc::Receiver<OpenRequest>) {
+        mpsc::channel(4)
     }
 
     #[test]
