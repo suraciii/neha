@@ -37,6 +37,28 @@ use serde::Deserialize;
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::sync::mpsc;
 
+/// What the screen state machine needs from the Space that hosts it.
+///
+/// The lease and control rules live in this Tier 2 module, while the Space
+/// server that owns the handles is Tier 5. The control paths reach the server
+/// through this narrow seam instead of holding the server type.
+pub(crate) trait ScreenHost: Send + Sync {
+    /// The live screen sessions this Space serves.
+    fn screens(&self) -> &Screens;
+    /// The shared projection and its runtime.
+    fn state(&self) -> &crate::state::SharedState;
+    /// The live Computer link table.
+    fn links(&self) -> &crate::computer_link::ComputerLinks;
+    /// The Bot run queue that resumes waiting Runs.
+    fn runs(&self) -> &neha_bot::run::RunQueue;
+    /// The dependencies a resumed Run pump needs.
+    fn run_deps(&self) -> neha_bot::run::RunDeps;
+    /// The Worker runtime when this Space hosts Worker-backed Computers.
+    fn worker_runtime(&self) -> Option<&Arc<crate::workers::WorkerRuntime>>;
+    /// The projected Record store.
+    fn store(&self) -> &crate::store::ProjectedStore;
+}
+
 #[cfg(any(test, feature = "test-support"))]
 type ReleasePause = (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
 #[cfg(any(test, feature = "test-support"))]
@@ -606,9 +628,9 @@ impl Screens {
     ///
     /// Readers stop immediately. A failed release leaves the lease in place for
     /// an idempotent cleanup retry instead of stranding a Run waiting on it.
-    pub(crate) async fn close_account(
+    pub(crate) async fn close_account<S: ScreenHost + ?Sized>(
         &self,
-        server: &Arc<crate::server::SpaceServer>,
+        server: &Arc<S>,
         account: Id,
     ) -> Result<usize, crate::store::StoreError> {
         let (sessions, mut controls) = {
@@ -651,13 +673,13 @@ impl Screens {
             };
             #[cfg(any(test, feature = "test-support"))]
             pause_account_release(account).await;
-            let settled = control::control_resume_drafts(&server.state, computer, bot)?;
+            let settled = control::control_resume_drafts(server.state(), computer, bot)?;
             let resumed = control::record_control_change(server, &change, settled).await?;
             self.release_held(computer, bot, account);
-            control::notify_control_change(&server.links, &server.state, &change);
+            control::notify_control_change(server.links(), server.state(), &change);
             drop(ordering);
             for bot in resumed {
-                server.runs.enqueue_deps(&server.run_deps(), bot);
+                server.runs().enqueue_deps(&server.run_deps(), bot);
             }
         }
         Ok(cancelled)

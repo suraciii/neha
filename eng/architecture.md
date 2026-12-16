@@ -4,7 +4,7 @@ This page states the shape of Neha: what runs where, how the parts talk, and whe
 
 ## Forms and processes
 
-Neha is one Rust codebase running as a Control Plane (identity, credentials, Space directory, Deployment credit/compute policy) and one or more Space runtimes (each the sole writer of its Record).
+Neha is one Rust codebase running as a Control Plane (identity, credentials, Space directory, Deployment credit/compute policy) and one or more Space runtimes (each the sole writer of its Record). The Control Plane lives in `neha-host`; `neha-deployment` owns the live Deployment runtime that composes it with Space runtimes.
 
 | Form | Processes | How it reaches the Deployment |
 | --- | --- | --- |
@@ -56,7 +56,7 @@ Clients, Computers, Model providers, and MCP servers use four isolated planes th
 
 - **Command surface**: Typed WebSocket commands and Record event stream between a Space and GUI/CLI; Files travel over HTTP. Rust types are the single source of truth (`crates/neha-wire` generates `ui/src/generated`, checked by `just wire-types`). See [Space](../specs/space/README.md).
 - **Computer channel**: Local Computers and Workers dial out over HTTPS/WSS (screens use dedicated outbound WebSockets); SSH Computers are dialed by the Space. See [Computer](../specs/computer/README.md).
-- **Model access**: Model calls leave from the Space via provider-neutral adapters (OpenAI Chat Completions, OpenAI Responses, Anthropic Messages). Hosted Deployments resolve Deployment Models, credit balances, and Hosted Compute policy through `neha_space::seam`. See [Model and Billing](../specs/model-billing.md).
+- **Model access**: Model calls leave from the Space via provider-neutral adapters (OpenAI Chat Completions, OpenAI Responses, Anthropic Messages). Hosted Deployments resolve Deployment Models, credit balances, and Hosted Compute policy through the domain seam (`neha::seam`, re-exported by `neha-space` and `neha-host`). See [Model and Billing](../specs/model-billing.md).
 - **Tool access**: MCP calls leave from the Space with Vault credentials that never reach a Computer or Bot. See [Plugin](../specs/plugin.md).
 
 ## Record, storage, and extensions
@@ -70,20 +70,34 @@ Clients, Computers, Model providers, and MCP servers use four isolated planes th
 
 ```text
 crates/
-  neha/                    domain, Record, and command-surface types; zero sibling deps, no I/O
-  neha-space-api/          Space projections and command response wire contracts; no I/O
-  neha-host-api/           Control Plane HTTP wire contracts; no I/O
-  neha-loop/               built-in Bot loop
-  neha-channel/            external Chat channel protocol clients
-  neha-mcp/                MCP clients, plugins, package indexes, skills, secret scrubbing
-  neha-space/              Space runtime: Record, projections, Bot adapter, HTTP/WS server
-  neha-host/               Control Plane: Accounts, Sessions, keys, directory, credits, migrations
-  neha-gateway/            stateless Cluster HTTP/WS router
-  neha-supervisor-docker/  Docker Worker Supervisor (Local and Standalone)
-  neha-supervisor-k8s/     Kubernetes Worker Supervisor (`kube-rs`)
-  neha-computer/           resident Computer (`daemon` feature builds `neha-worker`)
-  neha-app/                `neha` CLI and server binary
-  neha-wire/               TypeScript wire type generator
+  neha/                    domain: Record and command-surface types, config, identity, seam, schema versions, SpaceBackend contracts; zero sibling deps, no I/O
+  neha-loop/               domain: built-in Bot loop and tool-loop protocol types
+  neha-record/             domain: Record state, projections, commit rules, Conversation drafts/routing, billing and approval-text rules
+  neha-vault/              domain: Vault selection, secret scrubbing, and SSH metadata validation rules
+  neha-bot/                domain: Bot runtime engine, ports, automation/expiry rules, process sessions/events, and the Run queue/loop
+  neha-space-api/          app (api): Space projections and command response wire contracts; no I/O
+  neha-host-api/           app (api): Control Plane HTTP wire contracts; no I/O
+  neha-sql/                infra (base): SQLx connection-pool, transaction, and RLS primitives
+  neha-crypto/             infra (base): AEAD and key-derivation primitives
+  neha-net/                infra (base): HTTP/egress policy, proxy, authority, and TLS transport primitives
+  neha-telemetry/          infra (base): metrics and diagnostics
+  neha-sandbox/            infra (base): local sandbox runtime and process isolation
+  neha-blob/               infra: File blob store (OpenDAL)
+  neha-channel/            infra: external Chat channel protocol clients
+  neha-computer/           infra: resident Computer (`daemon` feature builds `neha-worker`)
+  neha-mcp/                infra: MCP clients, plugins, package indexes, skills, secret scrubbing
+  neha-model-client/       infra: Model provider clients, catalogs, and SSE streaming
+  neha-record-sql/         infra: SQLite/PostgreSQL Record store, schema, and migrations
+  neha-ssh/                infra: SSH client and credential wrapper
+  neha-supervisor-client/  infra: Supervisor HTTP client and Worker lifecycle contracts
+  neha-space/              app: Space runtime, HTTP/WS surface, Bot delivery adapters, and the 5-tier Space app
+  neha-host/               app: pure Control Plane: Accounts, Sessions, keys, directory, credits, OAuth/OIDC, and the HostStore contract
+  neha-deployment/         app: Deployment runtime: live Space lifecycle, channel host, offline migration, and joint Host+Space PostgreSQL schema
+  neha-gateway/            app: stateless Cluster HTTP/WS router
+  neha-supervisor-docker/  app: Docker Worker Supervisor (Local and Standalone)
+  neha-supervisor-k8s/     app: Kubernetes Worker Supervisor (`kube-rs`)
+  neha-app/                app: `neha` CLI and server binary
+  neha-wire/               app: TypeScript wire type generator
 apps/desktop/              Electron shell (outside Cargo workspace)
 apps/android/              Capacitor shell (outside Cargo workspace; Space runs in bridge-free WebView)
 ui/                        Solid client shared by Web, Desktop, and Android
@@ -101,6 +115,8 @@ app (composition root, delivery shells, wire contracts *-api, binaries)
  └── wires ─────────► infra  (heavy I/O & protocol adapters; implement domain ports)
 ```
 
+The domain layer contains `neha`, `neha-loop`, `neha-record`, `neha-vault`, and `neha-bot`. The infra base capability crates are `neha-sql`, `neha-crypto`, `neha-net`, `neha-telemetry`, and `neha-sandbox`; the infra adapters are `neha-blob`, `neha-channel`, `neha-computer`, `neha-mcp`, `neha-model-client`, `neha-record-sql`, `neha-ssh`, and `neha-supervisor-client`. The app layer contains `neha-space`, `neha-host`, `neha-deployment`, `neha-gateway`, `neha-supervisor-docker`, `neha-supervisor-k8s`, `neha-app`, `neha-wire`, and the `*-api` wire crates.
+
 Four rules govern layer boundaries and crate dependencies:
 
 1. **`domain` stays free of heavy I/O and upper layers**: `domain` crates (such as `neha` and `neha-loop`) must not depend directly or transitively on `infra`, `app`, `*-api`, or heavy I/O crates (such as `sqlx`, `opendal`, `russh`, `axum`, `reqwest`, `opentelemetry`, or `kube`; [`scripts/check_arch.py`](../scripts/check_arch.py) holds the authoritative list). Peer domains within `domain` follow the one-way relationships in [CONTEXT.md](../CONTEXT.md#relationships).
@@ -110,9 +126,9 @@ Four rules govern layer boundaries and crate dependencies:
 
 ### Enforced boundaries
 
-- **Rust 3-layer workspace matrix, transitive purity, and `neha-space` 5-tier FSD (`just check-arch`, `just check-arch-metadata`)**: [`scripts/check_arch.py`](../scripts/check_arch.py) validates `[package.metadata.arch]` on every workspace member, enforces the `domain` / `infra` / `app` dependency rules with a shrinking ratchet for legacy edges, and checks transitive layer and heavy-I/O purity through `cargo metadata --all-features`. It also bans catch-all crate suffixes and new `neha-space-*` prefixes, enforces explicit forbidden crate dependencies (`neha` zero sibling deps; `neha-space` below Control Plane, Gateway, and Kubernetes RBAC; `neha-computer` and Supervisors decoupled from Space/Host), isolates `neha-host::control_plane` from Space runtime handles, restricts `board` to Tier 5 and `vault` from Tier 1 / Computer / SSH / Billing / Board, and maintains the shrinking ratchet over legacy upward edges across the 5 tiers in `crates/neha-space/src/lib.rs`.
-- **Single-wrapper external dependency bans (`just deny`)**: [`deny.toml`](../deny.toml) restricts heavy external libraries (such as `kube`, `webauthn-rs`, `opendal`, and `russh`) to a single designated wrapper crate via `[bans]` `wrappers`.
-- **Control Plane layering (`neha-host`)**: `control_plane` owns Accounts, Sessions, directory, Providers, and credits without touching Space runtimes; `runtime` implements `neha_space::seam` and drives Space lifecycles.
+- **Rust 3-layer workspace matrix, transitive purity, and `neha-space` 5-tier FSD (`just check-arch`, `just check-arch-metadata`)**: [`scripts/check_arch.py`](../scripts/check_arch.py) validates `[package.metadata.arch]` on every workspace member, enforces the `domain` / `infra` / `app` dependency rules, and checks transitive layer and heavy-I/O purity through `cargo metadata --all-features`. The `WORKSPACE_LAYER_ALLOWLIST` and `NEHA_SPACE_UPWARD_ALLOWLIST` ratchets are both empty; any new legacy edge fails the gate. It also bans catch-all crate suffixes and new `neha-space-*` prefixes, enforces explicit forbidden crate dependencies (`neha` zero sibling deps; domain purity for `neha-record`, `neha-vault`, and `neha-bot`; `neha-space` below Control Plane, Gateway, Kubernetes RBAC, and Deployment; `neha-host` below Space, Record SQL, Bot, Vault, MCP, Channel, and Computer; `neha-computer` and Supervisors decoupled from Space/Host), isolates `neha-host::control_plane` from Space runtime handles, restricts `board` to Tier 5 and `vault` from Tier 1 / Computer / SSH / Billing / Board, and checks the 5-tier Space layering in `crates/neha-space/src/lib.rs`.
+- **Single-wrapper external dependency bans (`just deny`)**: [`deny.toml`](../deny.toml) restricts heavy external libraries (such as `kube`, `webauthn-rs`, `jsonwebtoken`, `lettre`, `opendal`, `russh`, `russh-sftp`, `opentelemetry-prometheus`, `sad-web-push`, and `eventsource-stream`) to a single designated wrapper crate via `[bans]` `wrappers`.
+- **Control Plane and Deployment layering (`neha-host`, `neha-deployment`)**: `neha-host` is the pure Control Plane; `control_plane` owns Accounts, Sessions, directory, Providers, and credits without touching Space runtimes, and `neha-host` does not depend on `neha-space`, `neha-record-sql`, `neha-channel`, or `neha-mcp`. `neha-deployment` is the app-layer Deployment runtime: it owns the live Space lifecycle, channel host, offline migration, and joint Host+Space PostgreSQL schema, and implements `HostState` for its runtime. `neha-space` and `neha-host` cannot depend on each other, and `neha-space` cannot depend on `neha-deployment`.
 - **Browser client FSD (`just ui-check`)**: `ui/src` enforces `app -> pages -> shared` with Steiger (`ui/steiger.config.js`). See [ui/README.md](../ui/README.md).
 
 ## Adding a crate and toolchain

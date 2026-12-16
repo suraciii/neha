@@ -1449,18 +1449,19 @@ impl SpaceServer {
             .route("/api/diagnostics", get(diagnostics))
             .route("/api/logout", post(logout))
             .route("/api/push", get(push_status))
-            .route("/api/channels", get(crate::channel::api::list))
+            .route("/api/channels", get(crate::commands::channel_api::list))
             .route(
                 "/api/channels/weixin/auth/start",
-                post(crate::channel::api::auth_start),
+                post(crate::commands::channel_api::auth_start),
             )
             .route(
                 "/api/channels/weixin/auth/{auth}",
-                get(crate::channel::api::auth_poll),
+                get(crate::commands::channel_api::auth_poll),
             )
             .route(
                 "/api/channels/{kind}",
-                patch(crate::channel::api::patch).delete(crate::channel::api::disconnect),
+                patch(crate::commands::channel_api::patch)
+                    .delete(crate::commands::channel_api::disconnect),
             )
             .route(
                 "/api/push/subscriptions",

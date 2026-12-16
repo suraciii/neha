@@ -86,7 +86,7 @@ HEAVY_IO_CRATES = frozenset({
 
 # Shrinking ratchet of legacy workspace crate edges violating the 3-layer
 # contract. Never add new entries here; delete each entry in the PR that
-# removes the edge (stale entries fail).
+# removes the edge (stale entries fail). Empty since the migration completed.
 WORKSPACE_LAYER_ALLOWLIST: frozenset[tuple[str, str]] = frozenset()
 
 # Crates that may not depend on ANY sibling workspace member crate. Checked
@@ -274,16 +274,9 @@ VAULT_FORBIDDEN_T2_MODULES = {
 # Shrinking ratchet of existing production upward edges (and the single
 # `billing -> workers` cycle) in `crates/neha-space/src/`. Never add new entries
 # here; remove an entry in the same PR that removes the edge (stale entries fail).
-NEHA_SPACE_UPWARD_ALLOWLIST: frozenset[tuple[str, str]] = frozenset({
-    ("crates/neha-space/src/channel/api.rs", "server"),
-    ("crates/neha-space/src/channel/inbound.rs", "commands"),
-    ("crates/neha-space/src/channel/inbound.rs", "server"),
-    ("crates/neha-space/src/channel/outbound.rs", "server"),
-    ("crates/neha-space/src/remote.rs", "bot"),
-    ("crates/neha-space/src/screens.rs", "server"),
-    ("crates/neha-space/src/screens/control.rs", "server"),
-    ("crates/neha-space/src/workers.rs", "server"),
-})
+# Empty since PR 4.2: every upward edge is gone, and the empty set keeps
+# rejecting any new one.
+NEHA_SPACE_UPWARD_ALLOWLIST: frozenset[tuple[str, str]] = frozenset()
 
 CFG_START_RE = re.compile(r"#\[\s*cfg\s*\(")
 MOD_DECL_RE = re.compile(r"\b(?:pub(?:\([^)]*\))?\s+)?mod\s+([a-z0-9_]+)\s*;")

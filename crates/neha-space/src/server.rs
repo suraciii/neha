@@ -231,6 +231,59 @@ impl Deref for SpaceServer {
     }
 }
 
+impl crate::screens::ScreenHost for SpaceServer {
+    fn screens(&self) -> &crate::screens::Screens {
+        &self.plane.screens
+    }
+
+    fn state(&self) -> &crate::state::SharedState {
+        &self.plane.state
+    }
+
+    fn links(&self) -> &crate::computer_link::ComputerLinks {
+        &self.plane.links
+    }
+
+    fn runs(&self) -> &neha_bot::run::RunQueue {
+        &self.plane.runs
+    }
+
+    fn run_deps(&self) -> neha_bot::run::RunDeps {
+        SpaceServer::run_deps(self)
+    }
+
+    fn worker_runtime(&self) -> Option<&Arc<crate::workers::WorkerRuntime>> {
+        self.plane.worker_runtime.as_ref()
+    }
+
+    fn store(&self) -> &crate::store::ProjectedStore {
+        &self.plane.store
+    }
+}
+
+impl crate::workers::WorkerResetHost for SpaceServer {
+    fn settle_reset_command<'a>(
+        &'a self,
+        command: Id,
+        result: serde_json::Value,
+    ) -> BoxFuture<'a, Result<(), StoreError>> {
+        Box::pin(async move { self.plane.store.settle_command(command, result).await })
+    }
+
+    fn finish_reset_state(&self, computer: Id, command: Id, failed: bool) {
+        if let Ok(mut runtime) = self.plane.runtime.lock() {
+            if failed {
+                runtime.mark_reset_failed(command);
+            }
+            runtime.end_reset(computer);
+        }
+    }
+
+    fn wake_reset_runs(&self) {
+        self.plane.runs.wake_all_deps(&SpaceServer::run_deps(self));
+    }
+}
+
 /// Counts one accepted upgrade from its response until its task ends.
 ///
 /// The stop waits for these tasks themselves: each one holds a server handle,

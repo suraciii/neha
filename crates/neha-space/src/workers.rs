@@ -31,14 +31,16 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
+use futures_util::future::BoxFuture;
+
 use neha::id::Id;
 use neha::time::Timestamp;
 
-use crate::server::SpaceServer;
 use crate::state::SharedRuntime;
 use neha::diagnostics::scrub_error;
 
 use crate::computer_link::ComputerLinks;
+use crate::store::StoreError;
 use crate::store::archive::{WorkspaceArchiveRow, WorkspaceArchiveState};
 
 /// How long a manual Wake holds a Desktop awake without work.
@@ -166,6 +168,27 @@ pub(crate) struct BillingRecheck {
 /// phase, and the manual holds that keep a Desktop awake without work.
 /// Run demand per Computer: `computer -> { run -> demand }`.
 type RunDemands = Mutex<HashMap<Id, HashMap<Id, RunDemand>>>;
+
+/// What a Worker reset needs from the Space that hosts the Worker runtime.
+///
+/// The Worker manager is Tier 2 and the Space server is Tier 5, so background
+/// reset recovery settles its command, releases its live mark, and wakes
+/// waiting Runs through this narrow seam.
+pub(crate) trait WorkerResetHost: Send + Sync {
+    /// Settles the reset command once its completion is confirmed.
+    fn settle_reset_command<'a>(
+        &'a self,
+        command: Id,
+        result: serde_json::Value,
+    ) -> BoxFuture<'a, Result<(), StoreError>>;
+
+    /// Ends the live reset state, marking the command failed when the reset
+    /// failed.
+    fn finish_reset_state(&self, computer: Id, command: Id, failed: bool);
+
+    /// Wakes every waiting Run after the reset mark is released.
+    fn wake_reset_runs(&self);
+}
 
 /// Why one Run holds demand for a Hosted Computer's Worker.
 ///
@@ -1992,7 +2015,11 @@ impl WorkerRuntime {
     }
 
     /// Resolves a reset whose original command returned an unknown result.
-    pub(super) async fn reconcile_reset(&self, server: &SpaceServer, computer: Id) {
+    pub(super) async fn reconcile_reset<H: WorkerResetHost + ?Sized>(
+        &self,
+        server: &H,
+        computer: Id,
+    ) {
         let tracking = self.resets.lock().ok().and_then(|resets| {
             resets
                 .values()
@@ -2042,8 +2069,7 @@ impl WorkerRuntime {
         // would let a same-id retry take it over and clear the new work.
         if outcome.is_ok()
             && let Err(error) = server
-                .store
-                .settle_command(tracking.command, tracking.result.clone())
+                .settle_reset_command(tracking.command, tracking.result.clone())
                 .await
         {
             // Keep the mark and the tracking, so the next pass retries the
@@ -2062,14 +2088,9 @@ impl WorkerRuntime {
         if !self.is_current_reset(computer, tracking.op_id) {
             return;
         }
-        if let Ok(mut runtime) = server.runtime.lock() {
-            if outcome.is_err() {
-                runtime.mark_reset_failed(tracking.command);
-            }
-            runtime.end_reset(computer);
-        }
+        server.finish_reset_state(computer, tracking.command, outcome.is_err());
         self.forget_reset(computer, tracking.op_id);
-        server.runs.wake_all_deps(&server.run_deps());
+        server.wake_reset_runs();
         match outcome {
             Ok(()) => tracing::info!(
                 target: "neha::worker",

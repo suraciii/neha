@@ -16,8 +16,8 @@ use neha::record::{Author, QuestionDecision, RunStatus};
 use neha::surface::{CommandCall, FileSummary, MessageSend, MessageSendResult};
 use neha_channel::{InboundMedia, MediaKind};
 
-use super::outbound;
-use super::{ChannelConnection, ChannelInbound, ChannelStatus};
+use super::channel_outbound as outbound;
+use crate::channel::{ChannelConnection, ChannelInbound, ChannelStatus};
 use crate::commands::{FileUpload, Outcome};
 use crate::error::ApiError;
 use crate::identity::{Account, Session};
@@ -152,7 +152,11 @@ pub async fn handle(server: &Arc<SpaceServer>, inbound: ChannelInbound) -> Resul
     }
     server
         .channels
-        .record_inbound(connection.id, &inbound.context_token, super::now_micros())
+        .record_inbound(
+            connection.id,
+            &inbound.context_token,
+            crate::channel::now_micros(),
+        )
         .await?;
     // The reply needs the context this message just recorded, so read the
     // connection state back after the write instead of answering with the
@@ -161,7 +165,7 @@ pub async fn handle(server: &Arc<SpaceServer>, inbound: ChannelInbound) -> Resul
         connection = updated;
     }
     let account = server.plane.acting_account(connection.user_id)?;
-    let now = super::now_micros();
+    let now = crate::channel::now_micros();
     let session = Session {
         id: Id::new(),
         kind: "channel".to_owned(),

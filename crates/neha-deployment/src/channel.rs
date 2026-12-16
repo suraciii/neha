@@ -1437,7 +1437,7 @@ impl DeploymentRuntime {
                 "the Space Owner has no open runtime".to_owned(),
             ));
         };
-        neha_space::channel::inbound::handle(&runtime.server, inbound)
+        neha_space::commands::channel_inbound::handle(&runtime.server, inbound)
             .await
             .map_err(|error| HostingError::Message(error.to_string()))
     }

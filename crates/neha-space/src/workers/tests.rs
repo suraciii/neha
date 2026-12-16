@@ -1108,7 +1108,7 @@ async fn an_empty_machine_reset_settles_through_recovery() {
     assert_eq!(runtime.tracked_reset_computers(), vec![computer]);
     let reads_before = reads.load(Ordering::SeqCst);
 
-    runtime.reconcile_reset(&server, computer).await;
+    runtime.reconcile_reset(server.as_ref(), computer).await;
 
     assert!(
         runtime.tracked_reset_computers().is_empty(),

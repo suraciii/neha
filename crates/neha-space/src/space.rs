@@ -308,7 +308,7 @@ impl OpeningSpace {
             },
             cursor,
         ));
-        self.tasks.track(crate::channel::outbound::spawn(
+        self.tasks.track(crate::commands::channel_outbound::spawn(
             Arc::clone(&self.server),
             cursor,
         ));
@@ -783,7 +783,7 @@ impl Running {
             },
             push_cursor,
         ));
-        tasks.track(crate::channel::outbound::spawn(
+        tasks.track(crate::commands::channel_outbound::spawn(
             Arc::clone(&server),
             push_cursor,
         ));

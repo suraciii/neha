@@ -1338,7 +1338,7 @@ mod tests {
 
     #[test]
     fn an_immediate_typing_report_needs_a_live_connection() {
-        use crate::channel::outbound::typing_ready;
+        use crate::commands::channel_outbound::typing_ready;
 
         let mut ready = connection("active", "ctx", Some(1));
         ready.token = Some("token".to_owned());
