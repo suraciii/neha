@@ -287,6 +287,13 @@ function fixtureEntries(css: string): FlatRule[] {
 // The standard page header and its error/note lines spend the page gutter
 // horizontally; the inline header variant and PageViewer's own chrome are
 // exempt. Widths (`.page__body`) are verified in the browser, not here.
+const PAGE_HEAD_CUSTOM_CHROME = new Set([
+  "automations-page__head",
+  "run-details__head",
+  "bot-panel__head",
+]);
+const PAGE_HEAD_OWN_CHROME = new Set(["page-viewer__head"]);
+
 function pageGutterFindings(entries: FlatRule[]): string[] {
   const findings: string[] = [];
   const exactGutter = /^var\(\s*--gutter-page\s*\)$/;
@@ -297,13 +304,18 @@ function pageGutterFindings(entries: FlatRule[]): string[] {
         !targetClasses(selector).includes("page__head--inline") &&
         !normalizedSelector(selector).includes(".board-view__detailpane--docked"),
     );
+    const customHead = entry.selectors.some(
+      (selector) =>
+        [...PAGE_HEAD_CUSTOM_CHROME].some((name) => targetClasses(selector).includes(name)) &&
+        !targetClasses(selector).some((name) => PAGE_HEAD_OWN_CHROME.has(name)),
+    );
     const notice = entry.selectors.some(
       (selector) => targetsRole(selector, "page__error") || targetsRole(selector, "page__note"),
     );
-    if (!head && !notice) continue;
+    if (!head && !customHead && !notice) continue;
     for (const declaration of entry.declarations) {
       let values: string[] = [];
-      if (head) {
+      if (head || customHead) {
         if (declaration.prop === "padding") values = horizontalBoxValues(declaration.value);
         else if (
           declaration.prop === "padding-inline" ||
@@ -328,7 +340,8 @@ function pageGutterFindings(entries: FlatRule[]): string[] {
         }
       }
       for (const value of values) {
-        if (exactGutter.test(value)) continue;
+        if ((head || notice) && exactGutter.test(value)) continue;
+        if (customHead && !head && !notice && value.includes("--gutter-page")) continue;
         findings.push(
           `${entry.path}: ${entry.selectors.join(", ")} ${declaration.prop}: ${declaration.value}`,
         );
@@ -1119,6 +1132,11 @@ describe("the stylesheet invariants", () => {
           .page__head:not(.page__head--inline) { padding-inline: 12px; }
         }
         .page__error { margin-inline-start: 22px; }
+        .run-details__head { padding: 8px calc(var(--gutter-page) + var(--safe-right)) 8px calc(var(--gutter-page) + var(--safe-left)); }
+        .bot-panel__head { padding: 0 max(var(--gutter-page), calc((100% - 642px) / 2)); }
+        .automations-page__head { padding-block: 8px 6px; }
+        .page-viewer__head { padding: 8px 20px; }
+        .run-details__head { padding-inline: 14px; }
       }
     `;
     expect(pageGutterFindings(fixtureEntries(spacing))).toEqual([
@@ -1126,6 +1144,7 @@ describe("the stylesheet invariants", () => {
       "fixture.css: .page__note margin: 8px 14px 0",
       "fixture.css: .page__head:not(.page__head--inline) padding-inline: 12px",
       "fixture.css: .page__error margin-inline-start: 22px",
+      "fixture.css: .run-details__head padding-inline: 14px",
     ]);
   });
 

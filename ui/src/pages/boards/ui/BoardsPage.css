@@ -438,7 +438,7 @@
     min-height: 0;
     overflow-y: auto;
     overscroll-behavior: contain;
-    padding: var(--sp-4) 20px var(--sp-7);
+    padding: var(--sp-4) var(--gutter-page) var(--sp-7);
   }
 
   .board-view__detailpane--docked {
