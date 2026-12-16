@@ -57,6 +57,7 @@ test("preload exposes exact allowlisted bridge keys per page kind", () => {
     "setLocale",
     "setRemoteAccess",
     "setTimeZone",
+    "showPhonePairing",
     "testRemoteAccess",
     "waitRemoteLogin",
   ]);
@@ -106,6 +107,7 @@ test("preload exposes exact allowlisted bridge keys per page kind", () => {
     "retryLocalComputer",
     "setLocale",
     "setTimeZone",
+    "spaceOpenRemoteAccess",
   ]);
 });
 
@@ -123,6 +125,7 @@ test("a Space page can open its root but never receives the Space list", async (
     assert.equal(exposed.nehaDesktop[name], undefined, name);
   }
   assert.equal(typeof exposed.nehaDesktop.onOpenPhoneConnect, "function");
+  assert.equal(typeof exposed.nehaDesktop.spaceOpenRemoteAccess, "function");
   await exposed.nehaDesktop.hostedRoot();
   assert.deepEqual(calls[0], ["desktop:hosted-root"]);
   assert.deepEqual(await exposed.nehaDesktop.localComputerId("p1"), { ok: true });
@@ -164,6 +167,8 @@ test("a Space page can open its root but never receives the Space list", async (
   assert.deepEqual(JSON.parse(JSON.stringify(preferences)), [{ locale: "zh-CN" }]);
   stopPreferences();
   assert.equal(removed.at(-1), "desktop:preferences-changed");
+  assert.deepEqual(await exposed.nehaDesktop.spaceOpenRemoteAccess(), { ok: true });
+  assert.deepEqual(calls[10], ["desktop:space-open-remote-access"]);
   assert.equal(exposed.nehaDesktop.platform, undefined);
 });
 
@@ -176,6 +181,7 @@ test("a trusted page keeps the list bridge", () => {
   assert.equal(typeof exposed.nehaDesktop.remoteAccess, "function");
   assert.equal(typeof exposed.nehaDesktop.setRemoteAccess, "function");
   assert.equal(typeof exposed.nehaDesktop.testRemoteAccess, "function");
+  assert.equal(typeof exposed.nehaDesktop.showPhonePairing, "function");
   assert.equal(typeof exposed.nehaDesktop.onRemoteAccessChanged, "function");
   assert.equal(typeof exposed.nehaDesktop.setLocale, "function");
   assert.equal(typeof exposed.nehaDesktop.setTimeZone, "function");
@@ -186,6 +192,7 @@ test("a trusted page keeps the list bridge", () => {
   for (const name of ["pickLocalFolder"]) {
     assert.equal(exposed.nehaDesktop[name], undefined, name);
   }
+  assert.equal(exposed.nehaDesktop.spaceOpenRemoteAccess, undefined);
   assert.equal(typeof exposed.nehaUpdater.state, "function");
   assert.equal(typeof exposed.nehaUpdater.onChanged, "function");
   assert.equal(exposed.nehaDesktop.platform, "darwin");

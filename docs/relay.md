@@ -2,7 +2,7 @@
 
 A Neha Relay gives a Local Space a public HTTPS address of the form `https://<slug>.<relay-domain>`. The computer that runs the Space opens an outbound tunnel to the relay, so it needs no inbound port, no port forward, and no public IP address.
 
-Self-hosting is the supported path in this build. The official hosted relay is not configured in this build, so `neha serve --relay official` stops with `the official Neha relay is not configured in this build; pass the relay URL`. No official address is prefilled; enter the relay URL you run.
+Self-hosting is the supported path in this build. The official hosted relay is not configured in this build, so `neha serve --relay official` stops with `the official Neha relay is not configured in this build; pass the relay URL`. Neither the desktop app nor the command prefills an official address; enter the relay URL you run.
 
 This guide deploys the relay with Docker Compose and Caddy, describes the `relay.toml` settings and invite tokens, shows a single-binary systemd service, and connects a computer with `neha serve --relay`. [Reach a Local Space from a phone or another computer](remote-access.md) covers the phone side and the QR connection.
 
@@ -259,7 +259,7 @@ NEHA_HOME=/srv/neha/home neha serve \
 - `--relay official` fails in this build because no official relay is configured; pass your self-hosted relay URL instead.
 - `--relay` is available only for a Local single-Space and cannot be combined with `--domain`, `NEHA_PUBLIC_URL`, or a non-empty `NEHA_TRUSTED_PROXIES`: the relay forwards the visitor address itself, so trusting forwarded headers would let the internet choose it.
 - On first use the Space writes an Ed25519 key to `$NEHA_HOME/host/relay.key` with mode `0600`. Its public key derives the stable 16-character slug, so the computer keeps `https://<slug>.<relay-domain>` across restarts and relay changes. The key is not stored in the Space database or its backup (deployment backup skips it, and a forced restore keeps the target home's existing key); keep it with the home.
-- The Space keeps its loopback listener on `--port`. Start it with `--port 0` so the loopback port stays random while the external relay origin is fixed.
+- The Space keeps its loopback listener on `--port`. Start it with `--port 0` (the desktop app does) so the loopback port stays random while the external relay origin is fixed.
 
 The Space prints its relay state on standard output and keeps the local loopback connection working:
 
@@ -273,7 +273,7 @@ Relay status: auth_failed
 
 In the Space, open **Settings → Personal → Account & security → Connect phone**, or run `neha connect-qr`. The QR link uses the relay origin, so the phone opens `https://<slug>.<relay-domain>/connect?pair=<nonce>`. [Reach a Local Space from a phone or another computer](remote-access.md#connect-a-phone-with-a-qr-code) covers the approval steps.
 
-This build connects a relay from the `neha serve` command above; the desktop app's Remote Access page gains the same relay URL and invite token fields in a follow-up update and does not prefill an official address.
+In the desktop app, open the menu or tray menu and choose **Remote access settings…**, enable Remote Access, keep **Neha Relay** (the default; no official address is prefilled), enter this relay's URL and invite token, and save. The app stores the token in its user-data directory with owner-only permissions, starts the Local Space with `--port 0` and the relay flags, and watches the `Relay status:` lines: it shows connecting, connected (with the health-check latency), reconnecting, or that the relay refused the token. Once connected, **Show phone pairing QR** opens the Local Space's pairing dialog; **Own HTTPS proxy** is under **Advanced**. The relay and its TLS proxy see decrypted traffic and cookies, so use a relay you run or trust.
 
 ## Security and trust boundary
 

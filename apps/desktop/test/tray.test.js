@@ -211,6 +211,10 @@ test("the tray folds Remote Access into a submenu with only actionable items", (
   remote.submenu[3].click();
   assert.deepEqual(calls, { settings: 1, phone: 1, off: 1 });
 
+  tray.update({ remoteAccess: { enabled: true, mode: "relay", port: 7337, hasLocalSpace: true } });
+  const relay = native.menu.find((item) => item.label?.startsWith("Remote Access:"));
+  assert.equal(relay.label, "Remote Access: On (relay)");
+
   tray.update({ remoteAccess: { enabled: false, port: 7337, hasLocalSpace: true } });
   const remoteOff = native.menu.find((item) => item.label?.startsWith("Remote Access:"));
   assert.equal(remoteOff.label, "Remote Access: Off");

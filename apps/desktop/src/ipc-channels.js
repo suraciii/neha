@@ -17,6 +17,9 @@ const CHANNELS = Object.freeze({
   remoteAccess: "desktop:remote-access",
   remoteAccessSet: "desktop:remote-access-set",
   remoteAccessTest: "desktop:remote-access-test",
+  // A trusted launcher asks the shell to open the Local Space's Connect phone
+  // dialog through the same path as the native menu.
+  remoteAccessShowPairing: "desktop:remote-access-show-pairing",
   // The shell tells an open trusted launcher that a save or the native
   // Turn off changed the settings; the page re-reads `remoteAccess()`.
   remoteAccessChanged: "desktop:remote-access-changed",
@@ -52,6 +55,9 @@ const CHANNELS = Object.freeze({
   notificationOpen: "desktop:notification-open",
   // The shell asks the Local Space page to open its Connect phone dialog.
   spaceOpenPhoneConnect: "desktop:space-open-phone-connect",
+  // The Local Space page asks the shell to open Remote Access settings; a
+  // Hosted Space or subframe never reaches it.
+  spaceOpenRemoteAccess: "desktop:space-open-remote-access",
 
   // The shell's language and time-zone preferences, shared by the trusted
   // pages and every Space page; a broadcast tells open pages that they changed.

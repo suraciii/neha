@@ -238,6 +238,47 @@
     padding-bottom: var(--sp-2);
   }
 
+  /* The QR is the dialog's first view; the long link and typed-code fallback
+     stay folded beneath it so a phone scan needs no reading. */
+  .phone-connect__qr {
+    display: grid;
+    justify-items: center;
+    gap: var(--sp-2);
+    padding: var(--sp-2) 0 var(--sp-3);
+    text-align: center;
+  }
+
+  .phone-connect__qr .invite__qr {
+    width: 220px;
+    height: 220px;
+  }
+
+  .phone-connect__fallback {
+    display: grid;
+    gap: var(--sp-2);
+    padding-top: var(--sp-2);
+    border-top: 1px solid var(--line-soft);
+  }
+
+  .phone-connect__fallback > summary {
+    display: inline-flex;
+    align-items: center;
+    min-height: var(--h-ctl-md);
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    cursor: pointer;
+  }
+
+  .phone-connect__fallback > summary:hover {
+    color: var(--ink);
+  }
+
+  .phone-connect__fallback-body {
+    display: grid;
+    gap: var(--sp-3);
+    padding-bottom: var(--sp-2);
+  }
+
   /* The code a waiting phone shows: one large mono group the reader compares
      against the phone's screen. */
   .phone-connect__code {

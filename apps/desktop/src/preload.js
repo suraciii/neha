@@ -22,6 +22,7 @@ const CHANNELS = Object.freeze({
   remoteAccess: "desktop:remote-access",
   remoteAccessSet: "desktop:remote-access-set",
   remoteAccessTest: "desktop:remote-access-test",
+  remoteAccessShowPairing: "desktop:remote-access-show-pairing",
   remoteAccessChanged: "desktop:remote-access-changed",
   spacesRoot: "desktop:spaces-root",
   spacesOpenRoot: "desktop:spaces-open-root",
@@ -49,6 +50,7 @@ const CHANNELS = Object.freeze({
   spaceNotify: "desktop:space-notify",
   notificationOpen: "desktop:notification-open",
   spaceOpenPhoneConnect: "desktop:space-open-phone-connect",
+  spaceOpenRemoteAccess: "desktop:space-open-remote-access",
   getPreferences: "desktop:get-preferences",
   setLocale: "desktop:set-locale",
   setTimeZone: "desktop:set-time-zone",
@@ -82,8 +84,8 @@ if (pageKind === "trusted" && window.location.protocol === "neha:") {
     // Remote Access is a Local Space setting the trusted launcher owns. The
     // probe runs in the main process; a Space page never receives these.
     remoteAccess: () => ipcRenderer.invoke(CHANNELS.remoteAccess),
-    setRemoteAccess: (config) =>
-      ipcRenderer.invoke(CHANNELS.remoteAccessSet, {
+    setRemoteAccess: (config) => {
+      const payload = {
         enabled: config?.enabled === true,
         externalOrigin: typeof config?.externalOrigin === "string" ? config.externalOrigin : "",
         port: config?.port,
@@ -94,12 +96,23 @@ if (pageKind === "trusted" && window.location.protocol === "neha:") {
           config?.trustedProxies === undefined
             ? undefined
             : String(config.trustedProxies),
-      }),
+      };
+      // An older page omits mode and relayUrl; leaving them off keeps the
+      // legacy proxy payload. A new invite token is write-only and only
+      // crosses when the page passes a string.
+      if (typeof config?.mode === "string") payload.mode = config.mode;
+      if (typeof config?.relayUrl === "string") payload.relayUrl = config.relayUrl;
+      if (typeof config?.relayToken === "string") payload.relayToken = config.relayToken;
+      return ipcRenderer.invoke(CHANNELS.remoteAccessSet, payload);
+    },
     testRemoteAccess: (origin) =>
       ipcRenderer.invoke(
         CHANNELS.remoteAccessTest,
         origin === undefined ? undefined : String(origin),
       ),
+    // The connected relay view's primary action opens the Local Space's
+    // pairing dialog through the same path as the native menu.
+    showPhonePairing: () => ipcRenderer.invoke(CHANNELS.remoteAccessShowPairing),
     // A save from the native menu or another trusted window can change the
     // settings while this page is open. The payload is the new view so the
     // page can re-render without another request.
@@ -235,6 +248,9 @@ if (pageKind === "trusted" && window.location.protocol === "neha:") {
       ipcRenderer.on(CHANNELS.spaceOpenPhoneConnect, listener);
       return () => ipcRenderer.removeListener(CHANNELS.spaceOpenPhoneConnect, listener);
     },
+    // The Local Space page opens the shell's Remote Access settings; the main
+    // process refuses Hosted Spaces and subframes.
+    spaceOpenRemoteAccess: () => ipcRenderer.invoke(CHANNELS.spaceOpenRemoteAccess),
     onSpaceAttention: (callback) => {
       const listener = (_event, payload) => callback(payload);
       ipcRenderer.on(CHANNELS.spaceAttention, listener);

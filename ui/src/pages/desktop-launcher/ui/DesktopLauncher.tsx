@@ -80,7 +80,8 @@ export default function DesktopLauncher() {
   const remoteSummaryHost = () => {
     const summary = remoteSummary();
     if (!summary?.enabled) return "";
-    const trimmed = summary.externalOrigin.trim();
+    const trimmed =
+      summary.mode === "relay" ? summary.relayUrl.trim() : summary.externalOrigin.trim();
     return trimmed ? hostLabel(trimmed) : "";
   };
   const remoteSummaryStatus = () => {

@@ -1387,11 +1387,155 @@ function trayIconPath() {
 
 // ------------------------------------------------------------- remote access ---
 
+/** The file holding the relay invite token; a page only learns whether it exists. */
+function relayTokenFile() {
+  return path.join(ctx.userDataDir(), "relay-token");
+}
+
+/** Reads the saved relay token for its existence alone, never logging it. */
+function savedRelayToken() {
+  try {
+    const token = fs.readFileSync(ctx.relayTokenFile(), "utf8").trim();
+    return token === "" ? null : token;
+  } catch {
+    return null;
+  }
+}
+
+/** Whether one usable relay invite token is saved on this computer. */
+function hasRelayToken() {
+  return savedRelayToken() !== null;
+}
+
+/** Validates a write-only relay token from a trusted save. */
+function parseRelayToken(value) {
+  if (typeof value !== "string") {
+    return { ok: false, message: "The relay invite token must be text." };
+  }
+  if (/[\r\n\0]/.test(value)) {
+    return {
+      ok: false,
+      message: "The relay invite token must be a single line without control characters.",
+    };
+  }
+  const token = value.trim();
+  if (token === "") {
+    return { ok: false, message: "Enter the relay invite token." };
+  }
+  return { ok: true, token };
+}
+
+/**
+ * Writes the relay token atomically with owner-only permissions.
+ *
+ * The temporary file lives in the same directory as the target so the rename
+ * replaces it in one step; a failed write removes the temporary file and
+ * leaves any previous token untouched.
+ */
+function writeRelayToken(token) {
+  const target = ctx.relayTokenFile();
+  const dir = path.dirname(target);
+  fs.mkdirSync(dir, { recursive: true });
+  const temp = path.join(dir, `.relay-token-${process.pid}-${randomBytes(6).toString("hex")}`);
+  let fd;
+  try {
+    fd = fs.openSync(temp, "wx", 0o600);
+    fs.writeFileSync(fd, `${token}\n`, "utf8");
+    fs.fsyncSync(fd);
+    fs.closeSync(fd);
+    fd = undefined;
+    fs.chmodSync(temp, 0o600);
+    fs.renameSync(temp, target);
+  } catch (error) {
+    if (fd !== undefined) {
+      try {
+        fs.closeSync(fd);
+      } catch {}
+    }
+    try {
+      fs.unlinkSync(temp);
+    } catch {}
+    throw error;
+  }
+}
+
+/** The relay connection state reported by the Local Space child. */
+let relayStatus = null;
+let relayOrigin = null;
+let relayLatencyMs = null;
+let relayProbeGeneration = 0;
+
+/**
+ * Records one relay state and tells the open trusted launcher when it changed.
+ *
+ * Every change advances the probe generation so a health check from an older
+ * connection can never write its latency into a newer state.
+ */
+function setRelayState(status, origin = null, latency = null) {
+  const changed =
+    relayStatus !== status || relayOrigin !== origin || relayLatencyMs !== latency;
+  relayStatus = status;
+  relayOrigin = origin;
+  relayLatencyMs = latency;
+  relayProbeGeneration += 1;
+  if (changed) broadcastRemoteAccessChanged(ctx.remoteAccessView());
+}
+
+/**
+ * Reports the Local Space child's relay connection to the trusted launcher.
+ *
+ * `connected` broadcasts immediately and warms Caddy's on-demand certificate
+ * through the origin's `/healthz`; a failed probe logs only its safe class and
+ * keeps the QR action available. The token never reaches this state.
+ */
+const relayReporter = {
+  connecting() {
+    setRelayState("connecting", null, null);
+  },
+  connected(origin) {
+    const value = typeof origin === "string" ? origin : "";
+    setRelayState("connected", value === "" ? null : value, null);
+    if (value === "") {
+      ctx.log("the relay connected without an external origin");
+      return;
+    }
+    const generation = relayProbeGeneration;
+    void probeRemoteAccess(value, { timeoutMs: 15_000, fetch: lib.fetch }).then(
+      (result) => {
+        if (generation !== relayProbeGeneration) return;
+        if (relayStatus !== "connected" || relayOrigin !== value) return;
+        if ("reason" in result) {
+          ctx.log(`the relay health probe failed: ${result.reason}`);
+          return;
+        }
+        relayLatencyMs = result.latencyMs;
+        broadcastRemoteAccessChanged(ctx.remoteAccessView());
+      },
+      () => {
+        if (generation !== relayProbeGeneration) return;
+        if (relayStatus !== "connected" || relayOrigin !== value) return;
+        ctx.log("the relay health probe failed: unreachable");
+      },
+    );
+  },
+  disconnected() {
+    setRelayState("disconnected", null, null);
+  },
+  authFailed() {
+    setRelayState("auth_failed", null, null);
+  },
+  reset() {
+    setRelayState(null, null, null);
+  },
+};
+ctx.relayReporter = relayReporter;
+
 /** What the native menu and tray read to label Remote Access. */
 function remoteAccessStatus() {
   const config = selection.remoteAccessConfig(ctx.model);
   return {
     enabled: config.enabled,
+    mode: config.mode,
     port: config.port,
     // Connect phone is a Local Space action; without a saved entry there is
     // no Space to open and the launcher is the place to start one.
@@ -1402,18 +1546,25 @@ function remoteAccessStatus() {
 /** The saved Remote Access settings plus what the running shell knows. */
 function remoteAccessView() {
   const config = selection.remoteAccessConfig(ctx.model);
+  const running = Boolean(ctx.server);
+  const relayActive = config.enabled && config.mode === "relay" && running;
   return {
     ...config,
     localOrigin:
       typeof ctx.localOrigin === "string" && ctx.localOrigin !== "" ? ctx.localOrigin : null,
-    running: Boolean(ctx.server),
+    running,
     // The UI explains the real behavior of closing the window, not the
-    // preference alone: Windows and Linux always quit with the last window.
+    // preference alone: macOS and Windows keep running in the tray, while
+    // Linux quits with the last window.
     quitOnClose: !keepsRunningOnClose({
       platform: process.platform,
       quitOnClose: ctx.model.quitOnClose,
       capture: Boolean(process.env.NEHA_DESKTOP_CAPTURE),
     }),
+    hasRelayToken: hasRelayToken(),
+    relayStatus: relayActive ? relayStatus : null,
+    relayOrigin: relayActive && relayStatus === "connected" ? relayOrigin : null,
+    relayLatencyMs: relayActive && relayStatus === "connected" ? relayLatencyMs : null,
   };
 }
 
@@ -1459,36 +1610,89 @@ function setRemoteAccess(input) {
  *
  * The settings are validated here, never in the page alone, and a change to a
  * running Local Space restarts it once so the fixed port and injected
- * environment take effect. A refusal keeps the saved model untouched. A
- * restart that fails still keeps the settings and returns a warning, so the
- * trusted page can offer Try again instead of pretending the Space runs.
+ * environment or relay arguments take effect. A write-only invite token is
+ * stored atomically before the restart that needs it; a token change alone
+ * restarts a running relay Space. A refusal keeps the saved model and token
+ * untouched. A restart that fails still keeps the settings and returns a
+ * warning, so the trusted page can offer Try again instead of pretending the
+ * Space runs.
  */
 async function applyRemoteAccess(input) {
   const previous = selection.remoteAccessConfig(ctx.model);
   const validated = selection.validateRemoteAccess(input, previous);
   if ("message" in validated) return { ok: false, message: validated.message };
   const next = validated.config;
-  const same = selection.sameRemoteAccess(previous, next);
+  const rawToken =
+    typeof input === "object" && input !== null
+      ? /** @type {Record<string, any>} */ (input).relayToken
+      : undefined;
+  let token = null;
+  if (rawToken !== undefined) {
+    const parsed = parseRelayToken(rawToken);
+    if ("message" in parsed) return { ok: false, message: parsed.message };
+    token = parsed.token;
+  }
+  if (next.enabled && next.mode === "relay" && token === null && !hasRelayToken()) {
+    return {
+      ok: false,
+      message: "Enter the relay invite token before enabling Relay Remote Access.",
+    };
+  }
+  const sameConfig = selection.sameRemoteAccess(previous, next);
+  const tokenChanged = token !== null;
+  const same = sameConfig && !tokenChanged;
   const hasLocalSpace = Boolean(ctx.model.local);
   // Re-saving an enabled setting whose Local Space is not running is a retry:
   // the page's Try again must actually start a process. A running Space may
   // also be stopped because its last restart failed; then any save, including
   // turning Remote Access off, must start it again. Both are Local Space
   // actions, so neither happens without a saved Local Space entry.
-  const retryStopped = same && next.enabled && !ctx.server && hasLocalSpace;
+  const retryStopped = sameConfig && next.enabled && !ctx.server && hasLocalSpace;
   const needsStart =
     hasLocalSpace && !ctx.server && (retryStopped || Boolean(ctx.localSpaceNeedsStart));
   // Only a change the child fixes at launch restarts a running Space:
-  // preventSleep and drafts saved while Remote Access is off do not.
-  const restartNeeded = selection.needsSpaceRestart(previous, next);
+  // preventSleep and drafts saved while Remote Access is off do not. A new
+  // relay token changes what the running relay child reads, so it restarts it.
+  const restartNeeded =
+    selection.needsSpaceRestart(previous, next) ||
+    (tokenChanged && next.enabled && next.mode === "relay");
   if (same && !needsStart) {
     ctx.updateSleepPrevention();
     return { ok: true, view: ctx.remoteAccessView() };
   }
-  ctx.writeModel(selection.withRemoteAccess(ctx.model, next));
+  // The token and the saved list are two files. Write the token first, but
+  // restore it when the list write is refused so a failed save leaves both
+  // the model and the token exactly as they were.
+  const previousToken = tokenChanged ? savedRelayToken() : null;
+  if (tokenChanged) {
+    try {
+      writeRelayToken(token);
+    } catch (error) {
+      ctx.log("the relay invite token could not be saved:", error?.code || "I/O error");
+      return { ok: false, message: "The relay invite token could not be saved." };
+    }
+  }
+  try {
+    ctx.writeModel(selection.withRemoteAccess(ctx.model, next));
+  } catch (error) {
+    if (tokenChanged) {
+      try {
+        if (previousToken === null) fs.rmSync(ctx.relayTokenFile(), { force: true });
+        else writeRelayToken(previousToken);
+      } catch (rollbackError) {
+        ctx.log(
+          "the relay invite token could not be restored:",
+          rollbackError?.code || "I/O error",
+        );
+      }
+    }
+    throw error;
+  }
   ctx.log(
     next.enabled
-      ? `Remote Access is on at 127.0.0.1:${next.port} for ${next.externalOrigin}`
+      ? next.mode === "relay"
+        ? `Remote Access is on via relay ${next.relayUrl}`
+        : `Remote Access is on at 127.0.0.1:${next.port} for ${next.externalOrigin}`
       : "Remote Access is off",
   );
   let warning;
@@ -1767,6 +1971,7 @@ const shellFunctions = {
   readLimited,
   readModel,
   refreshSystemLocale,
+  relayTokenFile,
   rememberRoot,
   remoteAccessStatus,
   remoteAccessView,

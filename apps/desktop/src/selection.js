@@ -14,7 +14,13 @@ const LOCAL_KEY = "local";
 /**
  * The saved Remote Access settings.
  *
- * @typedef {{ enabled: boolean, externalOrigin: string, port: number, preventSleep: boolean, trustedProxies: string }} RemoteAccessConfig
+ * `relay` connects this computer to a self-hosted relay; `proxy` exposes the
+ * fixed loopback port through an HTTPS reverse proxy. `relayUrl` and
+ * `externalOrigin` each belong to one mode and are kept while the other is in
+ * use, so switching back does not lose the last usable address.
+ *
+ * @typedef {"relay" | "proxy"} RemoteAccessMode
+ * @typedef {{ enabled: boolean, mode: RemoteAccessMode, relayUrl: string, externalOrigin: string, port: number, preventSleep: boolean, trustedProxies: string }} RemoteAccessConfig
  */
 
 /**
@@ -28,6 +34,8 @@ const LOCAL_KEY = "local";
  */
 const REMOTE_ACCESS_DEFAULTS = Object.freeze({
   enabled: false,
+  mode: "relay",
+  relayUrl: "",
   externalOrigin: "",
   port: 7337,
   preventSleep: true,
@@ -152,6 +160,53 @@ function normalizeExternalOrigin(value) {
 }
 
 /**
+ * Canonicalizes the HTTPS origin of the self-hosted relay this computer dials.
+ *
+ * A relay is a public DNS host that terminates TLS with a certificate for its
+ * name; an IP literal, loopback name, credentials, path, query, or fragment
+ * cannot be one. No official relay is prefilled: the saved form starts empty
+ * and the User names the relay they run or trust.
+ *
+ * @param {unknown} value
+ * @returns {string}
+ */
+function normalizeRelayUrl(value) {
+  let url;
+  try {
+    url = new URL(String(value).trim());
+  } catch {
+    throw new Error("enter a relay address such as https://relay.example.com");
+  }
+  if (url.protocol !== "https:") {
+    throw new Error("the relay address must use https");
+  }
+  if (url.username || url.password) {
+    throw new Error("the relay address must not carry credentials");
+  }
+  if (url.pathname !== "/" || url.search || url.hash) {
+    throw new Error("use only the relay origin: no path, query, or fragment");
+  }
+  const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (isIP(host) !== 0) {
+    throw new Error("the relay address must name a DNS host, not an IP address");
+  }
+  if (!isExternalHost(host)) {
+    throw new Error("the relay address must not name this computer; use your relay's public DNS name");
+  }
+  const labels = host.split(".");
+  if (
+    host.length === 0 ||
+    host.length > 253 ||
+    labels.length < 2 ||
+    !labels.every((label) => HOSTNAME_LABEL.test(label))
+  ) {
+    throw new Error("the relay address must name a public DNS host such as relay.example.com");
+  }
+  // `origin` drops the default port and the trailing slash.
+  return url.origin;
+}
+
+/**
  * A saved Remote Access record with every field present and usable.
  *
  * @returns {RemoteAccessConfig}
@@ -170,6 +225,15 @@ function emptyRemoteAccess() {
 function readRemoteAccess(value) {
   if (typeof value !== "object" || value === null) return emptyRemoteAccess();
   const saved = /** @type {Record<string, any>} */ (value);
+  const enabled = saved.enabled === true;
+  // A record saved before modes existed with Remote Access on was a proxy
+  // setting; an off record keeps the new default (relay) for the next enable.
+  const mode =
+    saved.mode === "relay" || saved.mode === "proxy"
+      ? saved.mode
+      : enabled
+        ? "proxy"
+        : "relay";
   const port =
     Number.isInteger(saved.port) &&
     saved.port >= REMOTE_ACCESS_PORT_MIN &&
@@ -191,8 +255,19 @@ function readRemoteAccess(value) {
       // start refuses it explicitly instead of starting a broken proxy.
     }
   }
+  let relayUrl = "";
+  if (typeof saved.relayUrl === "string" && saved.relayUrl.trim() !== "") {
+    try {
+      relayUrl = normalizeRelayUrl(saved.relayUrl);
+    } catch {
+      // A hand-edited relay address stays empty; enabling relay mode then
+      // asks for a usable address instead of dialing a broken one.
+    }
+  }
   return {
-    enabled: saved.enabled === true,
+    enabled,
+    mode,
+    relayUrl,
     externalOrigin,
     port,
     preventSleep: saved.preventSleep !== false,
@@ -216,6 +291,8 @@ function sameRemoteAccess(left, right) {
   const b = readRemoteAccess(right);
   return (
     a.enabled === b.enabled &&
+    a.mode === b.mode &&
+    a.relayUrl === b.relayUrl &&
     a.externalOrigin === b.externalOrigin &&
     a.port === b.port &&
     a.preventSleep === b.preventSleep &&
@@ -239,6 +316,8 @@ function needsSpaceRestart(previous, next) {
   const b = readRemoteAccess(next);
   if (a.enabled !== b.enabled) return true;
   if (!b.enabled) return false;
+  if (a.mode !== b.mode) return true;
+  if (b.mode === "relay") return a.relayUrl !== b.relayUrl;
   return (
     a.port !== b.port ||
     a.externalOrigin !== b.externalOrigin ||
@@ -263,6 +342,22 @@ function validateRemoteAccess(input, previous = REMOTE_ACCESS_DEFAULTS) {
     typeof input === "object" && input !== null ? input : {}
   );
   const enabled = source.enabled === true;
+  /** @type {RemoteAccessMode} */
+  let mode;
+  if (source.mode !== undefined) {
+    if (source.mode !== "relay" && source.mode !== "proxy") {
+      return { ok: false, message: "Remote Access mode must be relay or proxy" };
+    }
+    mode = source.mode;
+  } else if (source.externalOrigin !== undefined && source.relayUrl === undefined) {
+    // A payload from a shell or page that predates relay mode names only the
+    // proxy address; it keeps validating as the proxy setting it is.
+    mode = "proxy";
+  } else if (source.relayUrl !== undefined && source.externalOrigin === undefined) {
+    mode = "relay";
+  } else {
+    mode = prior.mode;
+  }
   const port = source.port === undefined ? prior.port : source.port;
   if (!Number.isInteger(port) || port < REMOTE_ACCESS_PORT_MIN || port > REMOTE_ACCESS_PORT_MAX) {
     return {
@@ -286,29 +381,70 @@ function validateRemoteAccess(input, previous = REMOTE_ACCESS_DEFAULTS) {
   const preventSleep =
     source.preventSleep === undefined ? prior.preventSleep : source.preventSleep === true;
   /** @type {string} */
+  let relayUrl;
+  /** @type {string} */
   let externalOrigin;
-  if (enabled) {
-    const candidate = source.externalOrigin === undefined ? prior.externalOrigin : source.externalOrigin;
-    try {
-      externalOrigin = normalizeExternalOrigin(candidate);
-    } catch (error) {
-      return { ok: false, message: error.message };
-    }
-  } else {
-    // Keep the last usable address even while a partly typed field is left
-    // behind: a disable must not erase what turning it on again needs.
+  if (mode === "relay") {
+    // The proxy address is dormant while relay mode is selected; keep the
+    // last usable one so switching back does not start from an empty field.
     externalOrigin = prior.externalOrigin;
     if (typeof source.externalOrigin === "string" && source.externalOrigin.trim() !== "") {
       try {
         externalOrigin = normalizeExternalOrigin(source.externalOrigin);
       } catch {
-        // Fall back to the saved address below.
+        // Keep the saved proxy address.
+      }
+    }
+    if (enabled) {
+      const candidate = source.relayUrl === undefined ? prior.relayUrl : source.relayUrl;
+      try {
+        relayUrl = normalizeRelayUrl(candidate);
+      } catch (error) {
+        return { ok: false, message: error.message };
+      }
+    } else {
+      relayUrl = prior.relayUrl;
+      if (typeof source.relayUrl === "string" && source.relayUrl.trim() !== "") {
+        try {
+          relayUrl = normalizeRelayUrl(source.relayUrl);
+        } catch {
+          // Keep the saved relay address.
+        }
+      }
+    }
+  } else {
+    relayUrl = prior.relayUrl;
+    if (typeof source.relayUrl === "string" && source.relayUrl.trim() !== "") {
+      try {
+        relayUrl = normalizeRelayUrl(source.relayUrl);
+      } catch {
+        // Keep the saved relay address.
+      }
+    }
+    if (enabled) {
+      const candidate =
+        source.externalOrigin === undefined ? prior.externalOrigin : source.externalOrigin;
+      try {
+        externalOrigin = normalizeExternalOrigin(candidate);
+      } catch (error) {
+        return { ok: false, message: error.message };
+      }
+    } else {
+      // Keep the last usable address even while a partly typed field is left
+      // behind: a disable must not erase what turning it on again needs.
+      externalOrigin = prior.externalOrigin;
+      if (typeof source.externalOrigin === "string" && source.externalOrigin.trim() !== "") {
+        try {
+          externalOrigin = normalizeExternalOrigin(source.externalOrigin);
+        } catch {
+          // Fall back to the saved address above.
+        }
       }
     }
   }
   return {
     ok: true,
-    config: { enabled, externalOrigin, port, preventSleep, trustedProxies },
+    config: { enabled, mode, relayUrl, externalOrigin, port, preventSleep, trustedProxies },
   };
 }
 
@@ -1519,6 +1655,7 @@ module.exports = {
   isSingleOriginRoot,
   isSpaceToRootTarget,
   normalizeExternalOrigin,
+  normalizeRelayUrl,
   nextAfterRemoval,
   normalizeRemoteUrl,
   originKey,

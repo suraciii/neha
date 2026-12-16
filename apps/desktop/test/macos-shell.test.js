@@ -222,7 +222,8 @@ test("macOS shows the updater controls in the app menu and a ready update menu",
   assert.equal(menu.at(-1).label, "Update Available");
 });
 
-test("non-macOS keeps the existing Neha, Local Computer, Edit structure", () => {
+test("non-macOS keeps the Neha, Local Computer, Edit structure and Windows offers Quit on close", () => {
+  const trayPlatform = (platform) => platform === "darwin" || platform === "win32";
   for (const platform of ["linux", "win32"]) {
     const menu = buildMenuTemplate(menuState({ platform }));
     assert.deepEqual(
@@ -242,6 +243,7 @@ test("non-macOS keeps the existing Neha, Local Computer, Edit structure", () => 
         "Add a Space…",
         "separator",
         "Remote Access",
+        ...(trayPlatform(platform) ? ["Quit when window closes"] : []),
         "Open Logs Folder",
         "separator",
         "Quit Neha",
@@ -253,6 +255,38 @@ test("non-macOS keeps the existing Neha, Local Computer, Edit structure", () => 
       [["Online", false], ["Stop Local Computer", true]],
     );
   }
+});
+
+test("Windows offers the Quit when window closes checkbox and Linux does not", () => {
+  let linuxChecks = 0;
+  const linux = buildMenuTemplate(menuState({
+    platform: "linux",
+    quitOnClose: false,
+    onQuitOnClose: () => (linuxChecks += 1),
+  }));
+  assert.equal(
+    linux[0].submenu.some((item) => item.label === "Quit when window closes"),
+    false,
+  );
+
+  let checked;
+  const winMenu = buildMenuTemplate(menuState({
+    platform: "win32",
+    quitOnClose: true,
+    onQuitOnClose: (value) => (checked = value),
+  }));
+  const preference = winMenu[0].submenu.find((item) => item.label === "Quit when window closes");
+  assert.equal(preference.type, "checkbox");
+  assert.equal(preference.checked, true);
+  preference.click({ checked: false });
+  assert.equal(checked, false);
+  assert.equal(linuxChecks, 0);
+
+  const winDefault = buildMenuTemplate(menuState({ platform: "win32" }));
+  assert.equal(
+    winDefault[0].submenu.find((item) => item.label === "Quit when window closes").checked,
+    false,
+  );
 });
 
 test("both platforms show Remote Access status and only actionable items", () => {
@@ -315,33 +349,43 @@ test("buildMenuTemplate localizes labels for zh-CN", () => {
   const winMenu = buildMenuTemplate(menuState({ platform: "win32", locale: "zh-CN", driverLabels: null }));
   assert.equal(winMenu[0].submenu.at(-1).label, "退出 Neha");
   assert.equal(winMenu[0].submenu.at(-1).role, "quit");
+  assert.equal(
+    winMenu[0].submenu.find((item) => item.label === "关闭窗口时退出").type,
+    "checkbox",
+  );
+  const linuxMenu = buildMenuTemplate(menuState({ platform: "linux", locale: "zh-CN", driverLabels: null }));
+  assert.equal(
+    linuxMenu[0].submenu.some((item) => item.label === "关闭窗口时退出"),
+    false,
+  );
 });
 
 test("window close and all-windows-closed rules cover their truth tables", () => {
+  const trayPlatform = (platform) => platform === "darwin" || platform === "win32";
   for (const platform of ["darwin", "linux", "win32"]) {
     for (const capture of [false, true]) {
-      for (const quitOnClose of [false, true]) {
+      for (const quitOnClose of [undefined, false, true]) {
         assert.equal(
           keepsRunningOnClose({ platform, quitOnClose, capture }),
-          platform === "darwin" && !quitOnClose && !capture,
+          trayPlatform(platform) && quitOnClose !== true && !capture,
           JSON.stringify({ platform, quitOnClose, capture }),
         );
       }
     }
-    for (const quitting of [false, true]) {
-      for (const quitOnClose of [false, true]) {
+    for (const quitting of [undefined, false, true]) {
+      for (const quitOnClose of [undefined, false, true]) {
         for (const capture of [false, true]) {
           assert.equal(
             hidesOnClose({ platform, quitting, quitOnClose, capture }),
-            platform === "darwin" && !quitting && !quitOnClose && !capture,
+            trayPlatform(platform) && !quitting && quitOnClose !== true && !capture,
             JSON.stringify({ platform, quitting, quitOnClose, capture }),
           );
         }
       }
-      for (const quitOnClose of [false, true]) {
+      for (const quitOnClose of [undefined, false, true]) {
         assert.equal(
           quitsWhenAllWindowsClosed({ platform, quitting, quitOnClose }),
-          platform !== "darwin" || quitOnClose || quitting,
+          !trayPlatform(platform) || quitOnClose === true || quitting === true,
           JSON.stringify({ platform, quitting, quitOnClose }),
         );
       }

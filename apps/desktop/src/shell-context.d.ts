@@ -111,6 +111,14 @@ export interface ShellContext {
   refreshPicker?: () => any;
   refreshSpaceLists?: () => any;
   refreshSystemLocale?: () => any;
+  relayReporter?: {
+    connecting(): void;
+    connected(origin: string): void;
+    disconnected(): void;
+    authFailed(): void;
+    reset(): void;
+  };
+  relayTokenFile?: () => string;
   remoteAccessStatus?: () => any;
   remoteAccessView?: () => any;
   registerIpc?: () => any;

@@ -9,9 +9,17 @@
  * line protocol testable without spawning a Space.
  *
  * @param {string} line
- * @returns {{ listening?: string, setup?: string, browser?: string } | null}
+ * @returns {{ listening?: string, setup?: string, browser?: string, relay?: "connected" | "disconnected" | "auth_failed", relayOrigin?: string } | null}
  */
 function parseStartupLine(line) {
+  const relay = line.match(/Relay status: (connected|disconnected|auth_failed)(?:[ \t]+(\S+))?/);
+  if (relay) {
+    if (relay[1] === "connected") {
+      return relay[2] ? { relay: "connected", relayOrigin: relay[2] } : null;
+    }
+    return { relay: /** @type {"disconnected" | "auth_failed"} */ (relay[1]) };
+  }
+
   const listening = line.match(/Neha is listening on (http:\/\/\S+)/);
   if (listening) return { listening: listening[1] };
 

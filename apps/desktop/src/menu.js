@@ -19,7 +19,7 @@ function buildMenuTemplate({
   canStopAllComputers = false,
   canStopComputer = false,
   showComputerSummary = false,
-  remoteAccess = /** @type {{ enabled?: boolean, port?: number, hasLocalSpace?: boolean }} */ ({
+  remoteAccess = /** @type {{ enabled?: boolean, mode?: string, port?: number, hasLocalSpace?: boolean }} */ ({
     enabled: false,
     port: 7337,
   }),
@@ -115,7 +115,13 @@ function buildMenuTemplate({
   const hasLocalSpace = remoteAccess?.hasLocalSpace !== false;
   const remoteAccessItems = remoteAccessOn
     ? [
-      { label: copy.remoteAccessOn(remoteAccess.port), enabled: false },
+      {
+        label:
+          remoteAccess.mode === "relay"
+            ? copy.remoteAccessOnRelay
+            : copy.remoteAccessOn(remoteAccess.port),
+        enabled: false,
+      },
       ...(hasLocalSpace ? [{ label: copy.connectPhone, click: onConnectPhone }] : []),
       { label: copy.remoteAccessSettings, click: onRemoteAccessSettings },
       { type: "separator" },
@@ -126,6 +132,12 @@ function buildMenuTemplate({
       { label: copy.remoteAccessSettings, click: onRemoteAccessSettings },
     ];
   const remoteAccessMenu = { label: copy.menuRemoteAccess, submenu: remoteAccessItems };
+  const quitOnCloseItem = {
+    label: copy.menuQuitOnClose,
+    type: "checkbox",
+    checked: quitOnClose === true,
+    click: (item) => onQuitOnClose(item.checked),
+  };
 
   if (platform === "darwin") {
     return [
@@ -134,12 +146,7 @@ function buildMenuTemplate({
         submenu: [
           { label: copy.menuAbout, role: "about" },
           ...settings,
-          {
-            label: copy.menuQuitOnClose,
-            type: "checkbox",
-            checked: quitOnClose === true,
-            click: (item) => onQuitOnClose(item.checked),
-          },
+          quitOnCloseItem,
           { label: copy.menuOpenLogsFolder, click: onOpenLogsFolder },
           ...updateItems,
           { type: "separator" },
@@ -191,6 +198,7 @@ function buildMenuTemplate({
         { label: copy.menuAddSpace, click: onAddSpace },
         { type: "separator" },
         remoteAccessMenu,
+        ...(platform === "win32" ? [quitOnCloseItem] : []),
         { label: copy.menuOpenLogsFolder, click: onOpenLogsFolder },
         ...updateItems,
         { type: "separator" },

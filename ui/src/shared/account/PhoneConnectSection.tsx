@@ -1,6 +1,7 @@
 import { createEffect, createSignal, onCleanup, onSettled, Show } from "solid-js";
 import { api, type ConnectPairResponse, type DeploymentConfig } from "@/shared/api";
 import { formatDeviceCode, normalizeDeviceCode } from "@/shared/authentication";
+import { spacePageBridge } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
 import { connectRateLimited, connectRequestGone } from "@/shared/lib/connect";
 import DialogShell from "@/shared/ui/DialogShell";
@@ -44,6 +45,19 @@ export default function PhoneConnectSection(props: {
   // an external origin, or a Hosted single-Space deployment. The client only
   // shows the entry it can complete.
   const available = () => props.deployment?.connect_enabled === true;
+  const canOpenRemoteAccess = () => typeof spacePageBridge()?.spaceOpenRemoteAccess === "function";
+
+  async function openRemoteAccess(): Promise<void> {
+    const bridge = spacePageBridge();
+    const open = bridge?.spaceOpenRemoteAccess;
+    if (typeof open !== "function") return;
+    try {
+      await open.call(bridge);
+    } catch {
+      // An older shell that cannot open the view leaves the note readable.
+    }
+  }
+
   return (
     <Show when={available() || localSingle()}>
       <Show
@@ -55,9 +69,27 @@ export default function PhoneConnectSection(props: {
               <span>{t("settings.account.phone.disabled")}</span>
               <Icon name="chevron-down" size="sm" />
             </summary>
-            <p class="panel__note">
-              {t("settings.account.phone.off", { command: "neha serve --domain <host>" })}
-            </p>
+            <div class="settings-account__device-body">
+              <Show
+                when={canOpenRemoteAccess()}
+                fallback={
+                  <p class="panel__note">
+                    {t("settings.account.phone.off", { command: "neha serve --domain <host>" })}
+                  </p>
+                }
+              >
+                <p class="panel__note">{t("settings.account.phone.offDesktop")}</p>
+                <div class="invite__actions">
+                  <button
+                    class="btn btn--quiet"
+                    type="button"
+                    onClick={() => void openRemoteAccess()}
+                  >
+                    {t("settings.account.phone.openRemoteAccess")}
+                  </button>
+                </div>
+              </Show>
+            </div>
           </details>
         }
       >
@@ -388,17 +420,20 @@ function PhoneConnectDialog(props: { onClose: () => void }) {
         <Show when={state() === "idle" && pair()}>
           {(answer) => (
             <>
-              <div class="invite">
-                <div class="invite__details">
-                  <p class="panel__note">{t("settings.account.phone.scan")}</p>
+              <div class="phone-connect__qr">
+                <p class="panel__note">{t("settings.account.phone.scan")}</p>
+                <QrCode value={answer().connect_url} label={t("settings.account.phone.qr")} />
+              </div>
+              <details class="phone-connect__fallback">
+                <summary>{t("settings.account.phone.cantScan")}</summary>
+                <div class="phone-connect__fallback-body">
                   <div class="field">
                     <span class="field__label">{t("settings.account.phone.url")}</span>
                     <code class="invite__link mono">{answer().connect_url}</code>
                   </div>
+                  {manualEntry()}
                 </div>
-                <QrCode value={answer().connect_url} label={t("settings.account.phone.qr")} />
-              </div>
-              {manualEntry()}
+              </details>
             </>
           )}
         </Show>

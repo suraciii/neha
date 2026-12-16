@@ -13,7 +13,7 @@ function createTray({
   status = "Offline",
   canStopComputer = false,
   spaces = [],
-  remoteAccess = /** @type {{ enabled?: boolean, port?: number, hasLocalSpace?: boolean }} */ ({
+  remoteAccess = /** @type {{ enabled?: boolean, mode?: string, port?: number, hasLocalSpace?: boolean }} */ ({
     enabled: false,
     port: 7337,
   }),
@@ -99,7 +99,9 @@ function createTray({
         ...(stops.length > 0 ? [{ type: "separator" }] : []),
         {
           label: remoteAccessOn
-            ? copy.remoteAccessOn(currentRemoteAccess.port)
+            ? currentRemoteAccess.mode === "relay"
+              ? copy.remoteAccessOnRelay
+              : copy.remoteAccessOn(currentRemoteAccess.port)
             : copy.remoteAccessOff,
           submenu: remoteAccessSubmenu,
         },
