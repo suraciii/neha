@@ -480,8 +480,8 @@ async fn read_version(
 mod tests {
     use std::process::Command;
 
-    use neha_space::postgres::PostgresError;
     use neha_space::postgres::schema::{RETIRED_SPACE_TABLES, SPACE_TABLES};
+    use neha_space::postgres::{PostgresError, drop_test_schema};
     use neha_space::schema::{
         SCHEMA_VERSION, V37_TABLES, V38_TABLES, V40_TABLES, V44_TABLES, V45_TABLES,
     };
@@ -738,6 +738,9 @@ mod tests {
             "{refused}"
         );
         transaction.rollback().await.unwrap();
+        admin.close().await;
+        runtime.close().await;
+        drop_test_schema(&url, &schema).await.unwrap();
     }
 
     #[tokio::test]
@@ -745,7 +748,7 @@ mod tests {
         let Some(url) = test_database_url() else {
             return;
         };
-        let (_runtime, schema) = test_pool(&url).await.unwrap();
+        let (runtime, schema) = test_pool(&url).await.unwrap();
         let admin = test_admin_pool(&url, &schema).await.unwrap();
         for statement in [
             "ALTER TABLE host_spaces DROP COLUMN IF EXISTS compute_pool",
@@ -775,6 +778,8 @@ mod tests {
         );
         transaction.rollback().await.unwrap();
         admin.close().await;
+        runtime.close().await;
+        drop_test_schema(&url, &schema).await.unwrap();
     }
 
     #[tokio::test]
@@ -958,6 +963,9 @@ mod tests {
         assert_eq!(report.space_min_reader_version, SCHEMA_VERSION);
         assert_eq!(report.updated_spaces, 0);
         transaction.commit().await.unwrap();
+        admin.close().await;
+        runtime.close().await;
+        drop_test_schema(&url, &schema).await.unwrap();
     }
 
     #[tokio::test]
@@ -1032,6 +1040,9 @@ mod tests {
         }
         transaction.commit().await.unwrap();
         verify_schema_versions(&admin).await.unwrap();
+        admin.close().await;
+        runtime.close().await;
+        drop_test_schema(&url, &schema).await.unwrap();
     }
 
     #[tokio::test]
@@ -1736,6 +1747,10 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(tombstone, (1, true), "purge keeps the fencing tombstone");
+        drop(connection);
+        admin.close().await;
+        runtime.close().await;
+        drop_test_schema(&url, &schema).await.unwrap();
     }
 
     #[tokio::test]
@@ -1958,6 +1973,9 @@ mod tests {
             .unwrap();
         assert_eq!(deleted, 1);
         transaction.commit().await.unwrap();
+        admin.close().await;
+        runtime.close().await;
+        drop_test_schema(&url, &schema).await.unwrap();
     }
 
     #[tokio::test]
@@ -2064,5 +2082,8 @@ mod tests {
         .await
         .unwrap();
         assert!(!guard, "refused contract created the event-delete guard");
+        admin.close().await;
+        runtime.close().await;
+        drop_test_schema(&url, &schema).await.unwrap();
     }
 }

@@ -875,6 +875,39 @@ test("wires the injected logger into the production updater", () => {
   }
 });
 
+test("an unsupported build constructs the production updater without loading Electron", () => {
+  const Module = require("node:module");
+  const originalLoad = Module._load;
+  Module._load = function (request, ...args) {
+    if (request === "electron") throw new Error("electron must not be loaded");
+    return originalLoad.call(this, request, ...args);
+  };
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "neha-updater-no-electron-"));
+  try {
+    const app = {
+      isPackaged: true,
+      getVersion: () => "2026.12.1",
+      getPath: () => home,
+    };
+    const updater = createDesktopUpdater({
+      app,
+      support: { supported: false, reason: "development" },
+      fs,
+      path,
+      userDataDir: () => home,
+      spaceHome: () => path.join(home, "space"),
+      currentVersion: "2026.12.1",
+      log: () => {},
+      openExternal: async () => {},
+    });
+    assert.equal(updater.getState().status, STATUS.IDLE);
+    updater.dispose();
+  } finally {
+    Module._load = originalLoad;
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test("a background check never replaces a newer staged update", async (t) => {
   const h = harness(t, { currentVersion: "2026.12.1" });
   const { updater, fake } = h.make("2026.12.3");

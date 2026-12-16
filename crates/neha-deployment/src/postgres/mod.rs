@@ -75,6 +75,23 @@ pub async fn startup_database_with_resources(
 
 /// Reads both the Space and Host baseline versions without performing owner DDL.
 pub async fn verify_schema_versions(pool: &PgPool) -> Result<(), PostgresError> {
+    #[cfg(any(test, feature = "test-support"))]
+    let cache_key = {
+        // Shared read-only Host test schemas never drift within one test
+        // process; skip repeated catalog probes after the first success.
+        let mut connection = pool.acquire().await?;
+        let (database, schema): (String, String) =
+            sqlx::query_as("SELECT current_database()::text, current_schema()::text")
+                .fetch_one(&mut *connection)
+                .await?;
+        let key = shared_host_verify_cache::key(&database, &schema, host_build_schema_version());
+        if let Some(key) = &key
+            && shared_host_verify_cache::contains(key)
+        {
+            return Ok(());
+        }
+        key
+    };
     neha_space::postgres::verify_schema_versions(pool).await?;
     let mut connection = pool.acquire().await?;
     let supported = host_build_schema_version();
@@ -101,7 +118,41 @@ pub async fn verify_schema_versions(pool: &PgPool) -> Result<(), PostgresError> 
             )));
         }
     }
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(key) = cache_key {
+        shared_host_verify_cache::insert(key);
+    }
     Ok(())
+}
+
+#[cfg(any(test, feature = "test-support"))]
+mod shared_host_verify_cache {
+    use std::collections::HashSet;
+    use std::sync::{Mutex, OnceLock};
+
+    static COMPLETED: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+
+    pub(super) fn key(database: &str, schema: &str, supported: i64) -> Option<String> {
+        schema
+            .starts_with("neha_test_host_shared_")
+            .then(|| format!("{database}/{schema}@{supported}"))
+    }
+
+    pub(super) fn contains(key: &str) -> bool {
+        COMPLETED
+            .get_or_init(|| Mutex::new(HashSet::new()))
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .contains(key)
+    }
+
+    pub(super) fn insert(key: String) {
+        COMPLETED
+            .get_or_init(|| Mutex::new(HashSet::new()))
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(key);
+    }
 }
 
 /// Creates an isolated Space + Host schema and runtime pool for tests.
@@ -124,11 +175,40 @@ pub async fn test_pool_shared(url: &str) -> Result<(Arc<PgPool>, String), Postgr
     .await
 }
 
+/// Creates or reuses one deterministic read-only Host + Space test schema.
+///
+/// Callers must isolate rows with fresh random keys (`space_id`, `account_id`,
+/// `email`, `pod_id`, unique `compute_pool` names) and must never mutate
+/// schema DDL, triggers, roles, or schema-global tables. Schema initialization
+/// runs once under an advisory lock and reaches the schema through a
+/// per-connection `search_path`, never `ALTER DATABASE`.
+#[cfg(any(test, feature = "test-support"))]
+pub async fn test_pool_shared_host(url: &str) -> Result<(Arc<PgPool>, String), PostgresError> {
+    let schema = format!(
+        "neha_test_host_shared_v{}_{}",
+        neha_space::schema::SCHEMA_VERSION,
+        neha_host::HOST_SCHEMA_VERSION
+    );
+    neha_space::postgres::test_pool_shared_schema_with(
+        url,
+        &schema,
+        734_220_007,
+        &[
+            ("neha_schema", neha_space::schema::SCHEMA_VERSION),
+            ("host_schema", neha_host::HOST_SCHEMA_VERSION),
+        ],
+        &["events"],
+        |connection| Box::pin(async move { schema::initialize_connection(connection).await }),
+    )
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         initialize, test_admin_pool, test_database_url, test_pool, verify_schema_versions,
     };
+    use neha_space::postgres::drop_test_schema;
 
     #[tokio::test]
     async fn postgres_fresh_and_expanded_baselines_keep_their_version_matrix() {
@@ -136,7 +216,7 @@ mod tests {
             eprintln!("skipping PostgreSQL version matrix test: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
-        let (_runtime, schema) = test_pool(&url).await.unwrap();
+        let (runtime, schema) = test_pool(&url).await.unwrap();
         let admin = test_admin_pool(&url, &schema).await.unwrap();
         let space: (i64, i64) =
             sqlx::query_as("SELECT version, min_reader_version FROM neha_schema")
@@ -193,6 +273,9 @@ mod tests {
                 neha_host::HOST_SCHEMA_VERSION
             )
         );
+        admin.close().await;
+        runtime.close().await;
+        drop_test_schema(&url, &schema).await.unwrap();
     }
 
     #[tokio::test]
@@ -201,7 +284,7 @@ mod tests {
             eprintln!("skipping PostgreSQL host-version test: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
-        let (pool, _schema) = test_pool(&url).await.unwrap();
+        let (pool, schema) = test_pool(&url).await.unwrap();
         sqlx::query("UPDATE host_schema SET version = $1")
             .bind(99_999_i64)
             .execute(&*pool)
@@ -218,5 +301,7 @@ mod tests {
             .execute(&*pool)
             .await
             .unwrap();
+        pool.close().await;
+        drop_test_schema(&url, &schema).await.unwrap();
     }
 }

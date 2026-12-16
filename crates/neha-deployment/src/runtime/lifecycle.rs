@@ -1669,17 +1669,25 @@ impl DeploymentRuntime {
         timeout: Duration,
     ) -> Result<(), HostingError> {
         let path = format!("/internal/spaces/{id}/wake");
-        let target = Self::internal_target(gateway, &path, None)?;
-        let response = self
-            .signed_internal_post(&target, timeout)?
+        // A malformed Gateway origin or missing signing secret is a
+        // configuration error that retrying the same request cannot fix.
+        let target = Self::internal_target(gateway, &path, None)
+            .map_err(|error| HostingError::WakeRejected(error.to_string()))?;
+        let request = self
+            .signed_internal_post(&target, timeout)
+            .map_err(|error| HostingError::WakeRejected(error.to_string()))?;
+        let response = request
             .send()
             .await
             .map_err(|error| HostingError::Message(format!("the Gateway wake failed: {error}")))?;
-        if !response.status().is_success() {
-            return Err(HostingError::Message(format!(
-                "the Gateway wake returned {}",
-                response.status()
-            )));
+        let status = response.status();
+        if !status.is_success() {
+            let message = format!("the Gateway wake returned {status}");
+            return Err(if wake_status_is_transient(status) {
+                HostingError::Message(message)
+            } else {
+                HostingError::WakeRejected(message)
+            });
         }
         Ok(())
     }
@@ -1812,4 +1820,21 @@ impl DeploymentRuntime {
         );
         HostingError::NotificationPending
     }
+}
+
+/// Whether a Gateway wake refusal may clear while the cold Owner opens.
+///
+/// Server errors, request timeouts, misdirected-owner handovers, and throttling
+/// are retried within the provision deadline; a deterministic refusal such as a
+/// bad signature or an unknown route is surfaced instead of being masked as a
+/// pending Owner.
+#[cfg(feature = "postgres")]
+pub(super) fn wake_status_is_transient(status: StatusCode) -> bool {
+    status.is_server_error()
+        || matches!(
+            status,
+            StatusCode::REQUEST_TIMEOUT
+                | StatusCode::MISDIRECTED_REQUEST
+                | StatusCode::TOO_MANY_REQUESTS
+        )
 }

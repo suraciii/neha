@@ -18,6 +18,9 @@ pub mod types;
 
 #[doc(hidden)]
 pub use auth::password;
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub mod test_keys;
 pub use auth::state as auth_state;
 pub use auth::{authenticator, passkey};
 pub use control_plane::address;

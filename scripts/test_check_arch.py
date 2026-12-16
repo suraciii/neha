@@ -864,6 +864,108 @@ def test_cli_entry_passes_on_real_repo() -> None:
     assert "architecture checks passed" in result.stdout
 
 
+def test_information_schema_guard_rejects_production_sql() -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        clean_repo(root)
+        write(
+            root,
+            "crates/neha-space/src/store.rs",
+            "// information_schema.tables in a comment is allowed\n"
+            'pub const SQL: &str = "SELECT data_type FROM Information_Schema.columns";\n'
+            "#[cfg(test)]\n"
+            "mod tests {\n"
+            '    const SQL: &str = "SELECT * FROM information_schema.tables";\n'
+            "}\n"
+            "#[cfg(test)]\n"
+            'fn test_only() -> &\'static str { "SELECT * FROM information_schema.columns" }\n',
+        )
+        write(
+            root,
+            "crates/neha-host/src/routes.rs",
+            "pub fn probe() -> &'static str { \"select * from information_schema.tables\" }\n",
+        )
+        write(
+            root,
+            "crates/neha-deployment/src/postgres/probe.rs",
+            'pub const SQL: &str = "SELECT * FROM information_schema.columns";\n',
+        )
+        problems = check_arch.run_checks(root, frozenset(), frozenset())
+        assert len(problems) == 3, problems
+        assert (
+            "crates/neha-deployment/src/postgres/probe.rs:1: production code must not query "
+            "`information_schema.`"
+            in problems[0]
+        ), problems
+        assert (
+            "crates/neha-space/src/store.rs:2: production code must not query `information_schema.`"
+            in problems[1]
+        ), problems
+        assert (
+            "crates/neha-host/src/routes.rs:1: production code must not query `information_schema.`"
+            in problems[2]
+        ), problems
+        assert "pg_catalog" in problems[0] and "existing_tables" in problems[0], problems
+
+
+def test_information_schema_guard_ignores_comments_and_test_only_files() -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        clean_repo(root)
+        write(
+            root,
+            "crates/neha-space/src/ssh.rs",
+            "// information_schema.tables\n"
+            "/* information_schema.columns */\n"
+            "pub fn ok() {}\n",
+        )
+        write(
+            root,
+            "crates/neha-space/src/bot.rs",
+            "use crate::vault;\n#[cfg(test)]\nmod probe_tests;\n",
+        )
+        write(
+            root,
+            "crates/neha-space/src/bot/probe_tests.rs",
+            'pub const SQL: &str = "SELECT * FROM information_schema.columns";\n',
+        )
+        write(
+            root,
+            "crates/neha-space/src/tests/probe.rs",
+            'pub const SQL: &str = "SELECT * FROM information_schema.tables";\n',
+        )
+        write(
+            root,
+            "crates/neha-space/src/workers.rs",
+            "// information_schema.columns only in a comment\npub fn ok() {}\n",
+        )
+        problems = check_arch.run_checks(root, frozenset(), frozenset())
+        assert problems == [], problems
+
+
+def test_information_schema_allowlist_ratchet() -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        clean_repo(root)
+        write(
+            root,
+            "crates/neha-space/src/store.rs",
+            'pub const SQL: &str = "SELECT * FROM information_schema.tables";\n',
+        )
+        allowed = frozenset({"crates/neha-space/src/store.rs"})
+        assert check_arch.check_no_information_schema(root, allowed) == []
+        problems = check_arch.check_no_information_schema(
+            root,
+            frozenset({
+                "crates/neha-space/src/store.rs",
+                "crates/neha-space/src/ssh.rs",
+            }),
+        )
+        assert len(problems) == 1, problems
+        assert "stale INFORMATION_SCHEMA_ALLOWLIST entry" in problems[0], problems
+        assert "crates/neha-space/src/ssh.rs" in problems[0], problems
+
+
 def test_bot_domain_dependency_boundaries() -> None:
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
@@ -962,6 +1064,9 @@ def main() -> int:
         test_record_domain_and_sql_adapter_dependency_boundaries,
         test_vault_domain_and_space_external_import_boundaries,
         test_bot_domain_dependency_boundaries,
+        test_information_schema_guard_rejects_production_sql,
+        test_information_schema_guard_ignores_comments_and_test_only_files,
+        test_information_schema_allowlist_ratchet,
         test_cli_entry_passes_on_real_repo,
     )
     for test in tests:

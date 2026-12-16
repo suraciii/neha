@@ -2164,6 +2164,10 @@ async fn postgres_startup_opens_after_expand_and_refuses_without_the_additive_pr
         .await
         .unwrap();
     pool.close().await;
+    admin.close().await;
+    crate::postgres::drop_test_schema(&url, &schema)
+        .await
+        .unwrap();
 }
 
 #[cfg(feature = "postgres")]
@@ -2200,7 +2204,7 @@ async fn postgres_multi_chat_file_projections_match_seq0_rebuild() {
     let Some(url) = crate::postgres::test_database_url() else {
         return;
     };
-    let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
+    let (pool, _schema) = crate::postgres::test_pool_shared_space(&url).await.unwrap();
     let space = Id::new();
     let record = Arc::new(Store::open_postgres((*pool).clone(), space).await.unwrap());
     let projected = ProjectedStore::open(record.clone()).await.unwrap();
@@ -2292,7 +2296,7 @@ async fn postgres_manifest_eighteen_rebuild_replays_historical_cli_bridges() {
     let Some(url) = crate::postgres::test_database_url() else {
         return;
     };
-    let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
+    let (pool, _schema) = crate::postgres::test_pool_shared_space(&url).await.unwrap();
     let space = Id::new();
     let owner = Id::new();
     let computer = Id::new();
@@ -2439,7 +2443,7 @@ async fn postgres_manifest_three_takeover_rebuilds_the_cursor_log_each_time() {
     let Some(url) = crate::postgres::test_database_url() else {
         return;
     };
-    let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
+    let (pool, _schema) = crate::postgres::test_pool_shared_space(&url).await.unwrap();
     let space = Id::new();
     let owner = Id::new();
     let bot = Id::new();
@@ -2656,6 +2660,9 @@ async fn postgres_missing_core_projection_table_refuses_serve_and_startup() {
     assert!(error.to_string().contains("expand"), "{error}");
     admin.close().await;
     pool.close().await;
+    crate::postgres::drop_test_schema(&url, &schema)
+        .await
+        .unwrap();
 }
 
 async fn marker(pool: &sqlx::SqlitePool, key: &str) -> Option<String> {
@@ -3551,6 +3558,10 @@ async fn postgres_rebuild_failure_leaves_no_marker_and_retry_converges() {
         .await
         .unwrap();
     admin.close().await;
+    pool.close().await;
+    crate::postgres::drop_test_schema(&url, &schema)
+        .await
+        .unwrap();
 }
 
 /// Appends active-run metadata, decided active-run Approval/Question, answered

@@ -1520,8 +1520,8 @@ impl Store {
 
     /// Simulates process death without running the Drop release safety net.
     #[cfg(feature = "test-support")]
-    pub(crate) fn simulate_crash_for_test(&self) {
-        self.backend.simulate_crash_for_test();
+    pub(crate) async fn simulate_crash_for_test(&self) {
+        self.backend.simulate_crash_for_test().await;
     }
 
     /// Makes the next planned append use the production marker gate even in a
@@ -2383,7 +2383,7 @@ impl RecordBackend for Store {
     fn refresh_wakeup(&self) -> BoxFuture<'_, Result<(), StoreError>> {
         self.backend.refresh_wakeup()
     }
-    fn simulate_crash_for_test(&self) {
+    fn simulate_crash_for_test(&self) -> BoxFuture<'_, ()> {
         self.backend.simulate_crash_for_test()
     }
 }

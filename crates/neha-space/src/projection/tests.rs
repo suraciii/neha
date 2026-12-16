@@ -4910,8 +4910,17 @@ async fn postgres_projection_writes_are_atomic_rls_scoped_and_chunked() {
             .await
             .unwrap();
     assert_eq!(fts_table, None, "PostgreSQL must not have an FTS table");
-    let gin_indexes: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM pg_indexes WHERE schemaname = current_schema() AND tablename = 'proj_messages' AND indexdef ILIKE '%USING gin%'")
-        .fetch_one(&admin).await.unwrap();
+    // Materialize after the schema/table filter so `pg_get_indexdef` never
+    // opens an index from another test schema that is concurrently dropping.
+    let gin_indexes: i64 = sqlx::query_scalar(
+        "WITH indexes AS MATERIALIZED ( \
+             SELECT indexdef FROM pg_indexes \
+             WHERE schemaname = current_schema() AND tablename = 'proj_messages' \
+         ) SELECT COUNT(*) FROM indexes WHERE indexdef ILIKE '%USING gin%'",
+    )
+    .fetch_one(&admin)
+    .await
+    .unwrap();
     assert_eq!(gin_indexes, 0, "must not create a PostgreSQL GIN index");
 
     sqlx::query("CREATE COLLATION neha_projection_en_us (provider = icu, locale = 'en-US')")
@@ -5183,6 +5192,10 @@ async fn postgres_projection_writes_are_atomic_rls_scoped_and_chunked() {
         tx.commit().await.unwrap();
     }
     admin.close().await;
+    pool.close().await;
+    crate::postgres::drop_test_schema(&url, &schema)
+        .await
+        .unwrap();
 }
 
 #[tokio::test]

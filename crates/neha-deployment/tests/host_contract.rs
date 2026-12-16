@@ -19,11 +19,63 @@ use neha_host::{HostError, HostStore, RegistrationMode, SpaceLeave};
 struct ContractStores {
     _directory: TempDir,
     host: Arc<HostStore>,
+    #[cfg(feature = "postgres")]
+    postgres: Option<PostgresCleanup>,
 }
 
 #[cfg(feature = "postgres")]
-static PG_CONTRACT_LOCK: std::sync::LazyLock<Arc<tokio::sync::Mutex<()>>> =
-    std::sync::LazyLock::new(|| Arc::new(tokio::sync::Mutex::new(())));
+struct PostgresCleanup {
+    url: String,
+    schema: String,
+    pool: Arc<sqlx::PgPool>,
+    drop_schema: bool,
+}
+
+impl ContractStores {
+    async fn finish(self) {
+        #[cfg(feature = "postgres")]
+        let cleanup = self.postgres;
+        drop(self.host);
+        drop(self._directory);
+        #[cfg(feature = "postgres")]
+        if let Some(cleanup) = cleanup {
+            cleanup.pool.close().await;
+            if cleanup.drop_schema {
+                neha_space::postgres::drop_test_schema(&cleanup.url, &cleanup.schema)
+                    .await
+                    .unwrap();
+            }
+        }
+    }
+}
+
+fn unique_suffix() -> String {
+    let id = Id::new().to_string();
+    let hex: String = id.chars().filter(char::is_ascii_hexdigit).collect();
+    // UUID v7 starts with the timestamp; the trailing digits carry the random bits.
+    hex[hex.len() - 12..].to_owned()
+}
+
+fn unique_email(prefix: &str) -> String {
+    format!("{prefix}-{}@example.com", unique_suffix())
+}
+
+fn unique_username(prefix: &str) -> String {
+    format!("{prefix}-{}", unique_suffix())
+}
+
+fn unique_address(prefix: &str) -> String {
+    format!("{prefix}-{}", unique_suffix())
+}
+
+fn unique_token() -> [u8; 32] {
+    let first = Id::new();
+    let second = Id::new();
+    let mut token = [0_u8; 32];
+    token[..16].copy_from_slice(first.as_uuid().as_bytes());
+    token[16..].copy_from_slice(second.as_uuid().as_bytes());
+    token
+}
 
 trait ContractFixture {
     async fn open() -> ContractStores;
@@ -42,6 +94,8 @@ impl ContractFixture for SqliteFixture {
         ContractStores {
             _directory: directory,
             host,
+            #[cfg(feature = "postgres")]
+            postgres: None,
         }
     }
 }
@@ -50,42 +104,62 @@ impl ContractFixture for SqliteFixture {
 struct PostgresFixture;
 
 #[cfg(feature = "postgres")]
+struct PostgresIsolatedFixture;
+
+#[cfg(feature = "postgres")]
+fn postgres_skip_reason() -> Option<&'static str> {
+    if neha_sql::postgres::test_database_url().is_none() {
+        Some("NEHA_TEST_DATABASE_URL is not set")
+    } else {
+        None
+    }
+}
+
+#[cfg(feature = "postgres")]
+async fn open_postgres_contract(isolated: bool) -> ContractStores {
+    let url = neha_sql::postgres::test_database_url().unwrap();
+    let (pool, schema) = if isolated {
+        neha_deployment::test_support::postgres::test_pool(&url)
+            .await
+            .unwrap()
+    } else {
+        neha_deployment::test_support::postgres::test_pool_shared_host(&url)
+            .await
+            .unwrap()
+    };
+    let directory = tempdir().unwrap();
+    let host = Arc::new(HostStore::open_postgres((*pool).clone()).await.unwrap());
+    ContractStores {
+        _directory: directory,
+        host,
+        postgres: Some(PostgresCleanup {
+            url,
+            schema,
+            pool: Arc::clone(&pool),
+            drop_schema: isolated,
+        }),
+    }
+}
+
+#[cfg(feature = "postgres")]
 impl ContractFixture for PostgresFixture {
     fn skip_reason() -> Option<&'static str> {
-        if neha_sql::postgres::test_database_url().is_none() {
-            Some("NEHA_TEST_DATABASE_URL is not set")
-        } else {
-            None
-        }
+        postgres_skip_reason()
     }
 
     async fn open() -> ContractStores {
-        let url = neha_sql::postgres::test_database_url().unwrap();
-        let shared =
-            std::env::var("NEHA_TEST_DATABASE_SHARED_SCHEMA").is_ok_and(|value| value == "1");
-        let (pool, _schema) = if shared {
-            let _open_lock = PG_CONTRACT_LOCK.lock().await;
-            let (pool, _schema) = neha_deployment::test_support::postgres::test_pool_shared(&url)
-                .await
-                .unwrap();
-            for table in neha_host::store::schema::HOST_SHARED_TABLES {
-                sqlx::query(sqlx::AssertSqlSafe(format!("DELETE FROM {table}")))
-                    .execute(&*pool)
-                    .await
-                    .unwrap();
-            }
-            (pool, _schema)
-        } else {
-            neha_deployment::test_support::postgres::test_pool(&url)
-                .await
-                .unwrap()
-        };
-        let directory = tempdir().unwrap();
-        let host = Arc::new(HostStore::open_postgres((*pool).clone()).await.unwrap());
-        ContractStores {
-            _directory: directory,
-            host,
-        }
+        open_postgres_contract(false).await
+    }
+}
+
+#[cfg(feature = "postgres")]
+impl ContractFixture for PostgresIsolatedFixture {
+    fn skip_reason() -> Option<&'static str> {
+        postgres_skip_reason()
+    }
+
+    async fn open() -> ContractStores {
+        open_postgres_contract(true).await
     }
 }
 
@@ -1065,6 +1139,7 @@ async fn hosting_enforces_accounts_memberships_quota_and_retention<F: ContractFi
             .await
             .unwrap()
     );
+    fixture.finish().await;
 }
 
 async fn host_provider_and_model_default_updates_are_atomic_and_preserve_config<
@@ -1278,6 +1353,7 @@ async fn host_provider_and_model_default_updates_are_atomic_and_preserve_config<
     assert_eq!(config.default_model_id, None);
     assert_eq!(config.updated_at, 700);
     assert_sibling_config(&config);
+    fixture.finish().await;
 }
 
 async fn security_passkey_authenticator_and_device_login_contract<F: ContractFixture>() {
@@ -1289,11 +1365,23 @@ async fn security_passkey_authenticator_and_device_login_contract<F: ContractFix
 
     // confirmed_authenticators lists only confirmed Authenticator seeds.
     let pending_auth = host
-        .create_local_account("pending-auth", "Pending Auth", "hash", false, 1)
+        .create_local_account(
+            &unique_username("pending-auth"),
+            "Pending Auth",
+            "hash",
+            false,
+            1,
+        )
         .await
         .unwrap();
     let confirmed_auth = host
-        .create_local_account("confirmed-auth", "Confirmed Auth", "hash", false, 1)
+        .create_local_account(
+            &unique_username("confirmed-auth"),
+            "Confirmed Auth",
+            "hash",
+            false,
+            1,
+        )
         .await
         .unwrap();
     host.put_authenticator(pending_auth.id, b"pending-seed", 1)
@@ -1325,16 +1413,28 @@ async fn security_passkey_authenticator_and_device_login_contract<F: ContractFix
 
     // device_approval returns only an unexpired approval bound to the matching Account.
     let approver = host
-        .create_local_account("approver", "Approver", "hash", false, 1)
+        .create_local_account(&unique_username("approver"), "Approver", "hash", false, 1)
         .await
         .unwrap();
     let other = host
-        .create_local_account("other-approver", "Other", "hash", false, 1)
+        .create_local_account(
+            &unique_username("other-approver"),
+            "Other",
+            "hash",
+            false,
+            1,
+        )
         .await
         .unwrap();
     let now = Timestamp::now().as_microseconds();
+    let aprover_device_token = unique_token();
     let started = host
-        .begin_device_login(now, "Laptop", &[30; 32], &hash_token("poll-30"))
+        .begin_device_login(
+            now,
+            "Laptop",
+            &aprover_device_token,
+            &hash_token(&format!("poll-30-{}", unique_suffix())),
+        )
         .await
         .unwrap();
     assert!(
@@ -1372,28 +1472,37 @@ async fn security_passkey_authenticator_and_device_login_contract<F: ContractFix
 
     // Disabled Accounts are refused on both passkey sign-in and device-login approval.
     let disabled = host
-        .create_local_account("disabled-sec", "Disabled", "hash", false, 1)
+        .create_local_account(
+            &unique_username("disabled-sec"),
+            "Disabled",
+            "hash",
+            false,
+            1,
+        )
         .await
         .unwrap();
     let session = host
-        .create_session(disabled.id, "browser", "Web", &[31; 32])
+        .create_session(disabled.id, "browser", "Web", &unique_token())
         .await
         .unwrap();
-    host.add_passkey(disabled.id, session.id, b"disabled-cred", "{}", None)
+    let disabled_credential = format!("disabled-cred-{}", unique_suffix()).into_bytes();
+    host.add_passkey(disabled.id, session.id, &disabled_credential, "{}", None)
         .await
         .unwrap();
+    let disabled_device_token = unique_token();
     let device = host
-        .begin_device_login(now, "CLI", &[32; 32], &[33; 32])
+        .begin_device_login(now, "CLI", &disabled_device_token, &unique_token())
         .await
         .unwrap();
+    let disabled_sign_in_token = unique_token();
     host.disable_account(disabled.id).await.unwrap();
     assert!(matches!(
         host.finish_passkey_sign_in(
             disabled.id,
-            b"disabled-cred",
+            &disabled_credential,
             "browser",
             "Web",
-            &[34; 32],
+            &disabled_sign_in_token,
             Box::new(|_| Ok(None)),
         )
         .await,
@@ -1404,22 +1513,29 @@ async fn security_passkey_authenticator_and_device_login_contract<F: ContractFix
             .await,
         Err(HostError::AccountDisabled)
     ));
-    assert!(host.authenticate(&[32; 32]).await.unwrap().is_none());
-    assert!(host.authenticate(&[34; 32]).await.unwrap().is_none());
+    assert!(
+        host.authenticate(&disabled_device_token)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        host.authenticate(&disabled_sign_in_token)
+            .await
+            .unwrap()
+            .is_none()
+    );
 
     // Identity link/unlink guard counts only sign-in methods the deployment offers.
+    let guarded_email = unique_email("guard");
+    let guarded_subject = format!("guard-subject-{}", unique_suffix());
     let guarded = host
-        .create_account("guard@example.com", "Guard", "a-hash", false, 1)
+        .create_account(&guarded_email, "Guard", "a-hash", false, 1)
         .await
         .unwrap();
-    host.link_identity(
-        guarded.id,
-        "corp",
-        "guard-subject",
-        Some("guard@example.com"),
-    )
-    .await
-    .unwrap();
+    host.link_identity(guarded.id, "corp", &guarded_subject, Some(&guarded_email))
+        .await
+        .unwrap();
     let link = host.identities(guarded.id).await.unwrap()[0].id;
     assert!(matches!(
         host.unlink_identity(guarded.id, link, false, false, &["corp"])
@@ -1437,9 +1553,14 @@ async fn security_passkey_authenticator_and_device_login_contract<F: ContractFix
         Err(HostError::IdentityMissing)
     ));
     assert_eq!(host.identities(guarded.id).await.unwrap().len(), 1);
-    host.link_identity(guarded.id, "ghost", "guard-ghost", None)
-        .await
-        .unwrap();
+    host.link_identity(
+        guarded.id,
+        "ghost",
+        &format!("guard-ghost-{}", unique_suffix()),
+        None,
+    )
+    .await
+    .unwrap();
     assert!(matches!(
         host.unlink_identity(guarded.id, link, false, false, &["corp"])
             .await,
@@ -1453,6 +1574,7 @@ async fn security_passkey_authenticator_and_device_login_contract<F: ContractFix
         .await
         .unwrap();
     assert!(host.identities(guarded.id).await.unwrap().is_empty());
+    fixture.finish().await;
 }
 
 async fn compute_and_deployment_billing_contract<F: ContractFixture>() {
@@ -1725,6 +1847,7 @@ async fn compute_and_deployment_billing_contract<F: ContractFixture>() {
             .collect::<Vec<_>>(),
         vec![20_000, 15_000]
     );
+    fixture.finish().await;
 }
 
 async fn operator_claim_invitations_and_email_lifecycle_contract<F: ContractFixture>() {
@@ -1768,6 +1891,7 @@ async fn operator_claim_invitations_and_email_lifecycle_contract<F: ContractFixt
                 .await,
             Err(HostError::AlreadyInitialized)
         ));
+        local_fixture.finish().await;
     }
 
     // 2. Email Operator claim (with setup-token replacement) and account listing.
@@ -2289,78 +2413,98 @@ async fn operator_claim_invitations_and_email_lifecycle_contract<F: ContractFixt
             .as_deref(),
         Some("verified-move@example.com")
     );
+    fixture.finish().await;
 }
 
 async fn sessions_handoffs_and_offline_recovery_contract<F: ContractFixture>() {
     let fixture = F::open().await;
     let host = &fixture.host;
+    let alice_email = unique_email("alice");
+    let alice_moved_email = unique_email("alice-moved");
 
     // 1. create_session_checked rejects stale password hash and moved email.
     let alice = host
-        .create_account("alice@example.com", "Alice", "old-hash", false, 2)
+        .create_account(&alice_email, "Alice", "old-hash", false, 2)
         .await
         .unwrap();
+    let alice_main_token = unique_token();
     let s0 = host
-        .create_session(alice.id, "browser", "Main", &[1; 32])
+        .create_session(alice.id, "browser", "Main", &alice_main_token)
         .await
         .unwrap();
     host.set_password_hash(alice.id, "new-hash").await.unwrap();
     assert!(matches!(
-        host.create_session_checked(alice.id, "old-hash", None, "browser", "Stale", &[2; 32])
-            .await,
+        host.create_session_checked(
+            alice.id,
+            "old-hash",
+            None,
+            "browser",
+            "Stale",
+            &unique_token(),
+        )
+        .await,
         Err(HostError::AccountDisabled)
     ));
     let _s1 = host
         .create_session_checked(
             alice.id,
             "new-hash",
-            Some("alice@example.com"),
+            Some(alice_email.as_str()),
             "browser",
             "Checked",
-            &[3; 32],
+            &unique_token(),
         )
         .await
         .unwrap();
-    host.change_email(alice.id, s0.id, "alice-moved@example.com")
+    host.change_email(alice.id, s0.id, &alice_moved_email)
         .await
         .unwrap()
         .unwrap();
+    let old_address_token = unique_token();
     assert!(matches!(
         host.create_session_checked(
             alice.id,
             "new-hash",
-            Some("alice@example.com"),
+            Some(alice_email.as_str()),
             "browser",
             "OldAddr",
-            &[4; 32],
+            &old_address_token,
         )
         .await,
         Err(HostError::AccountDisabled)
     ));
-    assert!(host.authenticate(&[4; 32]).await.unwrap().is_none());
+    assert!(
+        host.authenticate(&old_address_token)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let s2_token = unique_token();
     let s2 = host
         .create_session_checked(
             alice.id,
             "new-hash",
-            Some("alice-moved@example.com"),
+            Some(alice_moved_email.as_str()),
             "cli",
             "Terminal",
-            &[5; 32],
+            &s2_token,
         )
         .await
         .unwrap();
 
     // 2. sessions_for metadata, session_ids, touch_session, scoped revocations, revoke_all.
-    host.add_passkey(alice.id, s0.id, b"pk-cred", "{}", Some("Key"))
+    let passkey_credential = format!("pk-cred-{}", unique_suffix()).into_bytes();
+    host.add_passkey(alice.id, s0.id, &passkey_credential, "{}", Some("Key"))
         .await
         .unwrap();
+    let passkey_token = unique_token();
     let pk_s = host
         .finish_passkey_sign_in(
             alice.id,
-            b"pk-cred",
+            &passkey_credential,
             "browser",
             "Passkey Web",
-            &[6; 32],
+            &passkey_token,
             Box::new(|_| Ok(None)),
         )
         .await
@@ -2370,17 +2514,19 @@ async fn sessions_handoffs_and_offline_recovery_contract<F: ContractFixture>() {
     let pk_row = live.iter().find(|s| s.id == pk_s.id).unwrap();
     assert_eq!(pk_row.kind, "browser");
     assert_eq!(pk_row.name, "Passkey Web");
-    assert_eq!(pk_row.passkey_id, Some(b"pk-cred".to_vec()));
+    assert_eq!(pk_row.passkey_id, Some(passkey_credential));
     assert_eq!(host.session_ids(alice.id).await.unwrap().len(), 3);
     host.touch_session(s2.id).await.unwrap();
     assert!(host.session_active(s2.id).await.unwrap());
 
+    let bob_email = unique_email("bob");
     let bob = host
-        .create_account("bob@example.com", "Bob", "hash", false, 1)
+        .create_account(&bob_email, "Bob", "hash", false, 1)
         .await
         .unwrap();
+    let space_address = unique_address("sess-space");
     let space = host
-        .insert_space(Id::new(), "sess-space", "Sess Space", alice.id)
+        .insert_space(Id::new(), &space_address, "Sess Space", alice.id)
         .await
         .unwrap();
     host.activate_space(space.id).await.unwrap();
@@ -2424,11 +2570,11 @@ async fn sessions_handoffs_and_offline_recovery_contract<F: ContractFixture>() {
     assert!(host.session_ids(alice.id).await.unwrap().is_empty());
 
     let bob_s1 = host
-        .create_session(bob.id, "browser", "B1", &[7; 32])
+        .create_session(bob.id, "browser", "B1", &unique_token())
         .await
         .unwrap();
     let _bob_s2 = host
-        .create_session(bob.id, "cli", "B2", &[8; 32])
+        .create_session(bob.id, "cli", "B2", &unique_token())
         .await
         .unwrap();
     host.issue_space_session(space.id, bob.id, bob_s1.id)
@@ -2445,21 +2591,23 @@ async fn sessions_handoffs_and_offline_recovery_contract<F: ContractFixture>() {
     host.revoke_all(Id::new()).await.unwrap();
 
     // 3. Handoffs, Space sessions, resolution, and per-Space revocation.
+    let space2_address = unique_address("sess-space-b");
     let space2 = host
-        .insert_space(Id::new(), "sess-space-2", "Sess Space 2", alice.id)
+        .insert_space(Id::new(), &space2_address, "Sess Space 2", alice.id)
         .await
         .unwrap();
     host.activate_space(space2.id).await.unwrap();
     let h1 = host
-        .create_session(alice.id, "browser", "H1", &[10; 32])
+        .create_session(alice.id, "browser", "H1", &unique_token())
         .await
         .unwrap();
     let h2 = host
-        .create_session(bob.id, "browser", "H2", &[11; 32])
+        .create_session(bob.id, "browser", "H2", &unique_token())
         .await
         .unwrap();
+    let outsider_email = unique_email("outsider");
     let outsider = host
-        .create_account("outsider@example.com", "Outsider", "hash", false, 1)
+        .create_account(&outsider_email, "Outsider", "hash", false, 1)
         .await
         .unwrap();
     assert_eq!(
@@ -2472,22 +2620,30 @@ async fn sessions_handoffs_and_offline_recovery_contract<F: ContractFixture>() {
     );
 
     let now = Timestamp::now().as_microseconds();
+    let missing_handoff_hash = unique_token();
     assert!(matches!(
-        host.create_handoff(&[20; 32], space.id, outsider.id, h1.id, now + 60_000_000)
-            .await,
+        host.create_handoff(
+            &missing_handoff_hash,
+            space.id,
+            outsider.id,
+            h1.id,
+            now + 60_000_000
+        )
+        .await,
         Err(HostError::SpaceNotFound)
     ));
-    host.create_handoff(&[21; 32], space.id, alice.id, h1.id, now - 1)
+    let expired_handoff_hash = unique_token();
+    host.create_handoff(&expired_handoff_hash, space.id, alice.id, h1.id, now - 1)
         .await
         .unwrap();
     assert!(
-        host.consume_handoff(&[21; 32], space.id)
+        host.consume_handoff(&expired_handoff_hash, space.id)
             .await
             .unwrap()
             .is_none()
     );
 
-    let handoff_hash = [22; 32];
+    let handoff_hash = unique_token();
     host.create_handoff(&handoff_hash, space.id, alice.id, h1.id, now + 60_000_000)
         .await
         .unwrap();
@@ -2577,25 +2733,35 @@ async fn sessions_handoffs_and_offline_recovery_contract<F: ContractFixture>() {
     );
 
     // 4. Offline password and Authenticator recovery clear Sessions, Space credentials, and handoffs.
+    let ada_username = unique_username("ada");
     let ada = host
-        .create_local_account("ada", "Ada", "old-hash", true, 1)
+        .create_local_account(&ada_username, "Ada", "old-hash", true, 1)
         .await
         .unwrap();
+    let ada_session_token = unique_token();
     let ada_session = host
-        .create_session(ada.id, "cli", "Terminal", &[50; 32])
+        .create_session(ada.id, "cli", "Terminal", &ada_session_token)
         .await
         .unwrap();
+    let home_address = unique_address("home");
     let home = host
-        .insert_space(Id::new(), "home", "Home", ada.id)
+        .insert_space(Id::new(), &home_address, "Home", ada.id)
         .await
         .unwrap();
     host.activate_space(home.id).await.unwrap();
     host.issue_space_session(home.id, ada.id, ada_session.id)
         .await
         .unwrap();
-    host.create_handoff(&[51; 32], home.id, ada.id, ada_session.id, now + 60_000_000)
-        .await
-        .unwrap();
+    let first_recovery_handoff = unique_token();
+    host.create_handoff(
+        &first_recovery_handoff,
+        home.id,
+        ada.id,
+        ada_session.id,
+        now + 60_000_000,
+    )
+    .await
+    .unwrap();
     host.put_authenticator(ada.id, b"sealed-seed", now)
         .await
         .unwrap();
@@ -2603,7 +2769,7 @@ async fn sessions_handoffs_and_offline_recovery_contract<F: ContractFixture>() {
         .await
         .unwrap();
     assert!(matches!(
-        host.create_session_checked(ada.id, "old-hash", None, "cli", "X", &[52; 32])
+        host.create_session_checked(ada.id, "old-hash", None, "cli", "X", &unique_token(),)
             .await,
         Err(HostError::AuthenticatorRequired)
     ));
@@ -2625,7 +2791,7 @@ async fn sessions_handoffs_and_offline_recovery_contract<F: ContractFixture>() {
     assert!(host.authenticator(ada.id).await.unwrap().is_some());
     assert!(host.sessions_for(ada.id).await.unwrap().is_empty());
     assert!(
-        host.consume_handoff(&[51; 32], home.id)
+        host.consume_handoff(&first_recovery_handoff, home.id)
             .await
             .unwrap()
             .is_none()
@@ -2638,11 +2804,12 @@ async fn sessions_handoffs_and_offline_recovery_contract<F: ContractFixture>() {
     );
 
     let ada_session2 = host
-        .create_session(ada.id, "cli", "Terminal 2", &[53; 32])
+        .create_session(ada.id, "cli", "Terminal 2", &unique_token())
         .await
         .unwrap();
+    let second_recovery_handoff = unique_token();
     host.create_handoff(
-        &[54; 32],
+        &second_recovery_handoff,
         home.id,
         ada.id,
         ada_session2.id,
@@ -2661,7 +2828,7 @@ async fn sessions_handoffs_and_offline_recovery_contract<F: ContractFixture>() {
     assert!(host.authenticator(ada.id).await.unwrap().is_none());
     assert!(host.sessions_for(ada.id).await.unwrap().is_empty());
     assert!(
-        host.consume_handoff(&[54; 32], home.id)
+        host.consume_handoff(&second_recovery_handoff, home.id)
             .await
             .unwrap()
             .is_none()
@@ -2672,33 +2839,41 @@ async fn sessions_handoffs_and_offline_recovery_contract<F: ContractFixture>() {
             .unwrap()
             .is_none()
     );
+    fixture.finish().await;
 }
 
 async fn spaces_invitations_and_memberships_contract<F: ContractFixture>() {
     let fixture = F::open().await;
     let host = &fixture.host;
+    let suffix = unique_suffix();
+    let alice_login = format!("Alice-{suffix}");
+    let alice_username = format!("alice-{suffix}");
 
     // 1. Local ASCII case-folded usernames, nullable email, and validation boundaries.
     let alice = host
-        .create_local_account("Alice", "Alice", "hash", false, 1)
+        .create_local_account(&alice_login, "Alice", "hash", false, 1)
         .await
         .unwrap();
     assert_eq!(alice.email, None);
-    assert_eq!(alice.username.as_deref(), Some("alice"));
-    let (found, hash) = host.account_by_username("ALICE").await.unwrap().unwrap();
+    assert_eq!(alice.username.as_deref(), Some(alice_username.as_str()));
+    let (found, hash) = host
+        .account_by_username(&alice_username.to_ascii_uppercase())
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(found.id, alice.id);
     assert_eq!(hash, "hash");
     assert!(matches!(
-        host.create_local_account("alice", "Duplicate", "hash", false, 1)
+        host.create_local_account(&alice_username, "Duplicate", "hash", false, 1)
             .await,
         Err(HostError::UsernameTaken)
     ));
     let upper_unicode = host
-        .create_local_account("Ä", "Upper", "hash", false, 1)
+        .create_local_account(&format!("Ä{suffix}"), "Upper", "hash", false, 1)
         .await
         .unwrap();
     let lower_unicode = host
-        .create_local_account("ä", "Lower", "hash", false, 1)
+        .create_local_account(&format!("ä{suffix}"), "Lower", "hash", false, 1)
         .await
         .unwrap();
     assert_ne!(upper_unicode.id, lower_unicode.id);
@@ -2715,14 +2890,21 @@ async fn spaces_invitations_and_memberships_contract<F: ContractFixture>() {
         Err(HostError::InvalidUsername(_))
     ));
 
+    let owner_email = format!("owner-{suffix}@example.com");
     let owner = host
-        .create_account(" Owner@Example.COM ", "Owner", "hash", true, 5)
+        .create_account(
+            &format!(" Owner-{suffix}@Example.COM "),
+            "Owner",
+            "hash",
+            true,
+            5,
+        )
         .await
         .unwrap();
-    assert_eq!(owner.email.as_deref(), Some("owner@example.com"));
+    assert_eq!(owner.email.as_deref(), Some(owner_email.as_str()));
     assert_eq!(owner.username, None);
     assert_eq!(
-        host.account_by_email("OWNER@example.com")
+        host.account_by_email(&owner_email.to_ascii_uppercase())
             .await
             .unwrap()
             .unwrap()
@@ -2732,26 +2914,29 @@ async fn spaces_invitations_and_memberships_contract<F: ContractFixture>() {
     );
 
     // 2. Space lifecycle: insert, reserve (quota, capacity, sealed address), queries, status, rename, delete, restore.
+    let main_address = unique_address("main-space");
     let main_space = host
-        .insert_space(Id::new(), "main-space", "Before", owner.id)
+        .insert_space(Id::new(), &main_address, "Before", owner.id)
         .await
         .unwrap();
     assert_eq!(main_space.status, "creating");
     assert_eq!(
-        host.space_by_address("main-space")
+        host.space_by_address(&main_address)
             .await
             .unwrap()
             .unwrap()
             .id,
         main_space.id
     );
-    assert!(!host.address_free("main-space").await.unwrap());
-    assert!(host.address_free("unused-addr").await.unwrap());
+    assert!(!host.address_free(&main_address).await.unwrap());
+    let unused_address = unique_address("unused-addr");
+    assert!(host.address_free(&unused_address).await.unwrap());
     assert_eq!(
         host.spaces_by_status("creating")
             .await
             .unwrap()
             .iter()
+            .filter(|s| s.id == main_space.id)
             .map(|s| s.id)
             .collect::<Vec<_>>(),
         vec![main_space.id]
@@ -2766,8 +2951,16 @@ async fn spaces_invitations_and_memberships_contract<F: ContractFixture>() {
     host.activate_space(main_space.id).await.unwrap();
 
     // Reservation holds the last quota slot even while creating; deployment capacity caps total Spaces.
+    let alice_space_address = unique_address("alice-one");
     let alice_space = host
-        .reserve_space(Id::new(), "alice-one", "Alice One", alice.id, 1, None)
+        .reserve_space(
+            Id::new(),
+            &alice_space_address,
+            "Alice One",
+            alice.id,
+            1,
+            None,
+        )
         .await
         .unwrap();
     assert!(matches!(
@@ -2797,6 +2990,7 @@ async fn spaces_invitations_and_memberships_contract<F: ContractFixture>() {
             .await
             .unwrap()
             .iter()
+            .filter(|s| s.id == main_space.id)
             .map(|s| s.id)
             .collect::<Vec<_>>(),
         vec![main_space.id]
@@ -2823,7 +3017,7 @@ async fn spaces_invitations_and_memberships_contract<F: ContractFixture>() {
             .await,
         Err(HostError::ConfirmationMismatch)
     ));
-    assert!(!host.sealed_address("main-space").await.unwrap());
+    assert!(!host.sealed_address(&main_address).await.unwrap());
 
     let deleted = host
         .delete_space(main_space.id, owner.id, "After", now)
@@ -2841,45 +3035,53 @@ async fn spaces_invitations_and_memberships_contract<F: ContractFixture>() {
             .await
             .unwrap()
             .iter()
+            .filter(|s| s.id == main_space.id || s.id == alice_space.id)
             .map(|s| s.id)
             .collect::<Vec<_>>(),
         vec![alice_space.id]
     );
-    assert_eq!(host.all_space_rows().await.unwrap().len(), 2);
+    let our_rows = host
+        .all_space_rows()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|s| s.id == main_space.id || s.id == alice_space.id)
+        .map(|s| s.id)
+        .collect::<Vec<_>>();
+    assert_eq!(our_rows.len(), 2);
+    assert!(our_rows.contains(&main_space.id));
+    assert!(our_rows.contains(&alice_space.id));
     assert_eq!(
         host.deleted_spaces()
             .await
             .unwrap()
             .iter()
+            .filter(|s| s.id == main_space.id || s.id == alice_space.id)
             .map(|s| s.id)
             .collect::<Vec<_>>(),
         vec![main_space.id]
     );
-    assert!(host.sealed_address("main-space").await.unwrap());
-    assert!(
-        host.addresses()
-            .await
-            .unwrap()
-            .contains(&"main-space".to_owned())
-    );
+    assert!(host.sealed_address(&main_address).await.unwrap());
+    assert!(host.addresses().await.unwrap().contains(&main_address));
     assert!(matches!(
-        host.reserve_space(Id::new(), "main-space", "Reuse", owner.id, 10, None)
+        host.reserve_space(Id::new(), &main_address, "Reuse", owner.id, 10, None)
             .await,
         Err(HostError::AddressTaken)
     ));
 
     // Releasing a sealed address never frees one owned by an existing Space row.
-    assert!(host.release_sealed_address("main-space").await.unwrap());
-    assert!(!host.release_sealed_address("main-space").await.unwrap());
-    assert!(!host.address_free("main-space").await.unwrap());
+    assert!(host.release_sealed_address(&main_address).await.unwrap());
+    assert!(!host.release_sealed_address(&main_address).await.unwrap());
+    assert!(!host.address_free(&main_address).await.unwrap());
     let restored = host.restore_deleted_space(main_space.id).await.unwrap();
     assert_eq!(restored.status, "active");
     assert_eq!(restored.deleted_at, None);
-    assert!(!host.address_free("main-space").await.unwrap());
+    assert!(!host.address_free(&main_address).await.unwrap());
 
     // After purging a deleted Space row, its sealed address still blocks reserve_space until released.
+    let sealed_address = unique_address("sealed-only");
     let purged = host
-        .reserve_space(Id::new(), "sealed-only", "Sealed", owner.id, 10, None)
+        .reserve_space(Id::new(), &sealed_address, "Sealed", owner.id, 10, None)
         .await
         .unwrap();
     host.activate_space(purged.id).await.unwrap();
@@ -2887,21 +3089,16 @@ async fn spaces_invitations_and_memberships_contract<F: ContractFixture>() {
         .await
         .unwrap();
     host.delete_space_row(purged.id).await.unwrap();
-    assert!(host.sealed_address("sealed-only").await.unwrap());
-    assert!(!host.address_free("sealed-only").await.unwrap());
-    assert!(
-        host.addresses()
-            .await
-            .unwrap()
-            .contains(&"sealed-only".to_owned())
-    );
+    assert!(host.sealed_address(&sealed_address).await.unwrap());
+    assert!(!host.address_free(&sealed_address).await.unwrap());
+    assert!(host.addresses().await.unwrap().contains(&sealed_address));
     assert!(matches!(
-        host.reserve_space(Id::new(), "sealed-only", "Reuse", owner.id, 10, None)
+        host.reserve_space(Id::new(), &sealed_address, "Reuse", owner.id, 10, None)
             .await,
         Err(HostError::AddressTaken)
     ));
-    assert!(host.release_sealed_address("sealed-only").await.unwrap());
-    assert!(host.address_free("sealed-only").await.unwrap());
+    assert!(host.release_sealed_address(&sealed_address).await.unwrap());
+    assert!(host.address_free(&sealed_address).await.unwrap());
 
     // 3. Space invitations, rollback preserving email code, and Local Space registration.
     let (inv_tok, inv) = host
@@ -3072,24 +3269,22 @@ async fn spaces_invitations_and_memberships_contract<F: ContractFixture>() {
 
     // Failed register_space_account rolls back every write and keeps its email code.
     let reg_purpose = space_invitation_code_purpose(reg_inv.id);
+    let newmember_email = unique_email("newmember");
     let reg_code = host
-        .create_email_code(
-            &reg_purpose,
-            "newmember@example.com",
-            Duration::from_secs(60),
-        )
+        .create_email_code(&reg_purpose, &newmember_email, Duration::from_secs(60))
         .await
         .unwrap();
-    host.create_session(owner.id, "browser", "Collide", &[42; 32])
+    let collide_token = unique_token();
+    host.create_session(owner.id, "browser", "Collide", &collide_token)
         .await
         .unwrap();
     assert!(
         host.register_space_account(
             &reg_tok,
-            "newmember@example.com",
+            &newmember_email,
             "New Member",
             "pw-hash",
-            &[42; 32],
+            &collide_token,
             Some(&reg_code),
             true,
             None,
@@ -3098,7 +3293,7 @@ async fn spaces_invitations_and_memberships_contract<F: ContractFixture>() {
         .is_err()
     );
     assert!(
-        host.account_by_email("newmember@example.com")
+        host.account_by_email(&newmember_email)
             .await
             .unwrap()
             .is_none()
@@ -3112,18 +3307,19 @@ async fn spaces_invitations_and_memberships_contract<F: ContractFixture>() {
             .3
     );
     assert!(
-        host.check_email_code(&reg_purpose, "newmember@example.com", &reg_code)
+        host.check_email_code(&reg_purpose, &newmember_email, &reg_code)
             .await
             .unwrap(),
         "rolled-back registration must preserve its email code"
     );
+    let register_token = unique_token();
     let (reg_acct, reg_sess, reg_space) = host
         .register_space_account(
             &reg_tok,
-            "newmember@example.com",
+            &newmember_email,
             "New Member",
             "pw-hash",
-            &[43; 32],
+            &register_token,
             Some(&reg_code),
             true,
             None,
@@ -3147,7 +3343,7 @@ async fn spaces_invitations_and_memberships_contract<F: ContractFixture>() {
     );
     assert!(
         !host
-            .check_email_code(&reg_purpose, "newmember@example.com", &reg_code)
+            .check_email_code(&reg_purpose, &newmember_email, &reg_code)
             .await
             .unwrap()
     );
@@ -3157,13 +3353,24 @@ async fn spaces_invitations_and_memberships_contract<F: ContractFixture>() {
         .create_space_invitation(owner.id, main_space.id, Duration::from_secs(60), None, 1)
         .await
         .unwrap();
+    let colleague_login = format!("Colleague-{suffix}");
+    let colleague_username = format!("colleague-{suffix}");
     let (colleague, local_sess, joined_space) = host
-        .register_local_space_account(&local_tok, "Colleague", "Colleague", "hash", &[44; 32])
+        .register_local_space_account(
+            &local_tok,
+            &colleague_login,
+            "Colleague",
+            "hash",
+            &unique_token(),
+        )
         .await
         .unwrap();
     assert_eq!(joined_space, main_space.id);
     assert_eq!(colleague.email, None);
-    assert_eq!(colleague.username.as_deref(), Some("colleague"));
+    assert_eq!(
+        colleague.username.as_deref(),
+        Some(colleague_username.as_str())
+    );
     assert_eq!(local_sess.kind, "space-invitation");
     assert_eq!(local_sess.name, "Space invitation");
     let (dup_local_tok, _) = host
@@ -3171,8 +3378,14 @@ async fn spaces_invitations_and_memberships_contract<F: ContractFixture>() {
         .await
         .unwrap();
     assert!(matches!(
-        host.register_local_space_account(&dup_local_tok, "COLLEAGUE", "Dup", "hash", &[45; 32])
-            .await,
+        host.register_local_space_account(
+            &dup_local_tok,
+            &colleague_login.to_ascii_uppercase(),
+            "Dup",
+            "hash",
+            &unique_token(),
+        )
+        .await,
         Err(HostError::UsernameTaken)
     ));
 
@@ -3204,7 +3417,7 @@ async fn spaces_invitations_and_memberships_contract<F: ContractFixture>() {
         Err(HostError::SpaceOwnerCannotLeave)
     ));
     let alice_sess = host
-        .create_session(alice.id, "browser", "Alice", &[46; 32])
+        .create_session(alice.id, "browser", "Alice", &unique_token())
         .await
         .unwrap();
     host.issue_space_session(main_space.id, alice.id, alice_sess.id)
@@ -3271,29 +3484,35 @@ async fn spaces_invitations_and_memberships_contract<F: ContractFixture>() {
             .unwrap()
             .contains(&main_space.id)
     );
+    fixture.finish().await;
 }
 
 async fn received_direct_invitations_are_recipient_scoped_and_one_use<F: ContractFixture>() {
     let fixture = F::open().await;
     let host = &fixture.host;
+    let owner_email = unique_email("owner");
+    let member_email = unique_email("member");
+    let invitee_email = unique_email("invitee");
+    let outsider_email = unique_email("outsider");
+    let direct_address = unique_address("direct-space");
     let owner = host
-        .create_account("owner@example.com", "Owner", "hash", true, 5)
+        .create_account(&owner_email, "Owner", "hash", true, 5)
         .await
         .unwrap();
     let member = host
-        .create_account("member@example.com", "Member", "hash", false, 1)
+        .create_account(&member_email, "Member", "hash", false, 1)
         .await
         .unwrap();
     let invitee = host
-        .create_account("invitee@example.com", "Invitee", "hash", false, 1)
+        .create_account(&invitee_email, "Invitee", "hash", false, 1)
         .await
         .unwrap();
     let outsider = host
-        .create_account("outsider@example.com", "Outsider", "hash", false, 1)
+        .create_account(&outsider_email, "Outsider", "hash", false, 1)
         .await
         .unwrap();
     let space = host
-        .reserve_space(Id::new(), "direct-space", "Direct", owner.id, 5, None)
+        .reserve_space(Id::new(), &direct_address, "Direct", owner.id, 5, None)
         .await
         .unwrap();
     host.activate_space(space.id).await.unwrap();
@@ -3306,7 +3525,7 @@ async fn received_direct_invitations_are_recipient_scoped_and_one_use<F: Contrac
             space.id,
             Duration::from_secs(60),
             None,
-            "invitee@example.com",
+            &invitee_email,
             None,
         )
         .await,
@@ -3319,14 +3538,17 @@ async fn received_direct_invitations_are_recipient_scoped_and_one_use<F: Contrac
             space.id,
             Duration::from_secs(60),
             Some("hello"),
-            "invitee@example.com",
+            &invitee_email,
             Some(request_id),
         )
         .await
         .unwrap();
     assert_eq!(invitation.id, request_id);
     assert_eq!(invitation.kind, SpaceInvitationKind::Direct);
-    assert_eq!(invitation.recipient.as_deref(), Some("invitee@example.com"));
+    assert_eq!(
+        invitation.recipient.as_deref(),
+        Some(invitee_email.as_str())
+    );
     assert_eq!(invitation.max_uses, 1);
     assert_eq!(invitation.use_count, 0);
     let replay = host
@@ -3335,7 +3557,7 @@ async fn received_direct_invitations_are_recipient_scoped_and_one_use<F: Contrac
             space.id,
             Duration::from_secs(60),
             Some("hello"),
-            "invitee@example.com",
+            &invitee_email,
             Some(request_id),
         )
         .await
@@ -3347,7 +3569,7 @@ async fn received_direct_invitations_are_recipient_scoped_and_one_use<F: Contrac
             space.id,
             Duration::from_secs(60),
             Some("hello"),
-            "outsider@example.com",
+            &outsider_email,
             Some(request_id),
         )
         .await,
@@ -3361,7 +3583,7 @@ async fn received_direct_invitations_are_recipient_scoped_and_one_use<F: Contrac
             space.id,
             Duration::from_secs(60),
             None,
-            "invitee@example.com",
+            &invitee_email,
             None,
         )
         .await,
@@ -3370,28 +3592,28 @@ async fn received_direct_invitations_are_recipient_scoped_and_one_use<F: Contrac
 
     // 2. The inbox is recipient-scoped and joins the Space and inviter.
     let received = host
-        .received_space_invitations("invitee@example.com", now)
+        .received_space_invitations(&invitee_email, now)
         .await
         .unwrap();
     assert_eq!(received.len(), 1);
     assert_eq!(received[0].invitation.id, invitation.id);
     assert_eq!(received[0].space_name, "Direct");
-    assert_eq!(received[0].space_address, "direct-space");
+    assert_eq!(received[0].space_address, direct_address);
     assert_eq!(received[0].inviter, "Owner");
     assert_eq!(
-        host.count_received_space_invitations("invitee@example.com", now)
+        host.count_received_space_invitations(&invitee_email, now)
             .await
             .unwrap(),
         1
     );
     assert!(
-        host.received_space_invitations("outsider@example.com", now)
+        host.received_space_invitations(&outsider_email, now)
             .await
             .unwrap()
             .is_empty()
     );
     assert_eq!(
-        host.count_received_space_invitations("outsider@example.com", now)
+        host.count_received_space_invitations(&outsider_email, now)
             .await
             .unwrap(),
         0
@@ -3399,14 +3621,14 @@ async fn received_direct_invitations_are_recipient_scoped_and_one_use<F: Contrac
 
     // 3. Accepting is scoped to the named recipient and consumable once.
     assert!(matches!(
-        host.accept_received_space_invitation(invitation.id, outsider.id, "outsider@example.com")
+        host.accept_received_space_invitation(invitation.id, outsider.id, &outsider_email)
             .await,
         Err(HostError::Invitation(
             "the invitation is not valid or has expired"
         ))
     ));
     let (accepted, inserted) = host
-        .accept_received_space_invitation(invitation.id, invitee.id, "invitee@example.com")
+        .accept_received_space_invitation(invitation.id, invitee.id, &invitee_email)
         .await
         .unwrap();
     assert!(inserted);
@@ -3420,18 +3642,18 @@ async fn received_direct_invitations_are_recipient_scoped_and_one_use<F: Contrac
         Some("member")
     );
     let (replayed, inserted) = host
-        .accept_received_space_invitation(invitation.id, invitee.id, "invitee@example.com")
+        .accept_received_space_invitation(invitation.id, invitee.id, &invitee_email)
         .await
         .unwrap();
     assert!(!inserted);
     assert_eq!(replayed.used_by, Some(invitee.id));
     assert!(matches!(
-        host.accept_received_space_invitation(invitation.id, member.id, "invitee@example.com")
+        host.accept_received_space_invitation(invitation.id, member.id, &invitee_email)
             .await,
         Err(HostError::InvitationNotPending)
     ));
     assert_eq!(
-        host.count_received_space_invitations("invitee@example.com", now)
+        host.count_received_space_invitations(&invitee_email, now)
             .await
             .unwrap(),
         0
@@ -3444,25 +3666,25 @@ async fn received_direct_invitations_are_recipient_scoped_and_one_use<F: Contrac
             space.id,
             Duration::from_secs(60),
             None,
-            "outsider@example.com",
+            &outsider_email,
             None,
         )
         .await
         .unwrap();
-    host.decline_received_space_invitation(declined.id, outsider.id, "outsider@example.com")
+    host.decline_received_space_invitation(declined.id, outsider.id, &outsider_email)
         .await
         .unwrap();
-    host.decline_received_space_invitation(declined.id, outsider.id, "outsider@example.com")
+    host.decline_received_space_invitation(declined.id, outsider.id, &outsider_email)
         .await
         .unwrap();
     assert!(
-        host.received_space_invitations("outsider@example.com", now)
+        host.received_space_invitations(&outsider_email, now)
             .await
             .unwrap()
             .is_empty()
     );
     assert!(matches!(
-        host.decline_received_space_invitation(declined.id, invitee.id, "invitee@example.com")
+        host.decline_received_space_invitation(declined.id, invitee.id, &invitee_email)
             .await,
         Err(HostError::Invitation(
             "the invitation is not valid or has expired"
@@ -3508,7 +3730,7 @@ async fn received_direct_invitations_are_recipient_scoped_and_one_use<F: Contrac
             space.id,
             Duration::ZERO,
             None,
-            "outsider@example.com",
+            &outsider_email,
             None,
         )
         .await
@@ -3516,40 +3738,61 @@ async fn received_direct_invitations_are_recipient_scoped_and_one_use<F: Contrac
     assert!(!expired.is_exhausted());
     let after_expiry = Timestamp::now().as_microseconds();
     assert!(
-        host.received_space_invitations("outsider@example.com", after_expiry)
+        host.received_space_invitations(&outsider_email, after_expiry)
             .await
             .unwrap()
             .is_empty()
     );
     assert!(matches!(
-        host.accept_received_space_invitation(expired.id, outsider.id, "outsider@example.com")
+        host.accept_received_space_invitation(expired.id, outsider.id, &outsider_email)
             .await,
         Err(HostError::InvitationNotPending)
     ));
     assert!(matches!(
-        host.decline_received_space_invitation(expired.id, outsider.id, "outsider@example.com")
+        host.decline_received_space_invitation(expired.id, outsider.id, &outsider_email)
             .await,
         Err(HostError::InvitationNotPending)
     ));
+    fixture.finish().await;
 }
 
 async fn direct_invitations_enforce_active_state_and_per_space_limits<F: ContractFixture>() {
     let fixture = F::open().await;
     let host = &fixture.host;
+    let owner_email = unique_email("owner");
+    let invitee_email = unique_email("invitee");
+    let disabled_email = unique_email("disabled");
+    let pending_email = unique_email("pending");
+    let another_email = unique_email("another");
+    let member_email = unique_email("member");
+    let local_username = unique_username("localuser");
+    let future_email = unique_email("future");
+    let limit_over_email = unique_email("limit-over");
+    let direct_state_address = unique_address("direct-state");
+    let member_space_address = unique_address("member-space");
+    let limit_space_address = unique_address("limit-space");
+    let other_limit_address = unique_address("other-limit");
     let owner = host
-        .create_account("owner@example.com", "Owner", "hash", true, 5)
+        .create_account(&owner_email, "Owner", "hash", true, 5)
         .await
         .unwrap();
     let invitee = host
-        .create_account("invitee@example.com", "Invitee", "hash", false, 1)
+        .create_account(&invitee_email, "Invitee", "hash", false, 1)
         .await
         .unwrap();
     let disabled = host
-        .create_account("disabled@example.com", "Disabled", "hash", false, 1)
+        .create_account(&disabled_email, "Disabled", "hash", false, 1)
         .await
         .unwrap();
     let space = host
-        .reserve_space(Id::new(), "direct-state", "Direct State", owner.id, 5, None)
+        .reserve_space(
+            Id::new(),
+            &direct_state_address,
+            "Direct State",
+            owner.id,
+            5,
+            None,
+        )
         .await
         .unwrap();
     host.activate_space(space.id).await.unwrap();
@@ -3561,7 +3804,7 @@ async fn direct_invitations_enforce_active_state_and_per_space_limits<F: Contrac
             space.id,
             Duration::from_secs(3600),
             None,
-            "disabled@example.com",
+            &disabled_email,
             None,
         )
         .await
@@ -3570,19 +3813,15 @@ async fn direct_invitations_enforce_active_state_and_per_space_limits<F: Contrac
         .await
         .unwrap();
     assert!(matches!(
-        host.accept_received_space_invitation(
-            disabled_invitation.id,
-            disabled.id,
-            "disabled@example.com"
-        )
-        .await,
+        host.accept_received_space_invitation(disabled_invitation.id, disabled.id, &disabled_email)
+            .await,
         Err(HostError::Invitation("the Account is no longer available"))
     ));
     assert!(matches!(
         host.decline_received_space_invitation(
             disabled_invitation.id,
             disabled.id,
-            "disabled@example.com"
+            &disabled_email
         )
         .await,
         Err(HostError::Invitation("the Account is no longer available"))
@@ -3606,20 +3845,20 @@ async fn direct_invitations_enforce_active_state_and_per_space_limits<F: Contrac
             space.id,
             Duration::from_secs(3600),
             None,
-            "invitee@example.com",
+            &invitee_email,
             None,
         )
         .await
         .unwrap();
     let (accepted, inserted) = host
-        .accept_received_space_invitation(invitation.id, invitee.id, "invitee@example.com")
+        .accept_received_space_invitation(invitation.id, invitee.id, &invitee_email)
         .await
         .unwrap();
     assert!(inserted);
     assert_eq!(accepted.used_by, Some(invitee.id));
     host.leave_space(space.id, invitee.id).await.unwrap();
     assert!(matches!(
-        host.accept_received_space_invitation(invitation.id, invitee.id, "invitee@example.com")
+        host.accept_received_space_invitation(invitation.id, invitee.id, &invitee_email)
             .await,
         Err(HostError::InvitationNotPending)
     ));
@@ -3631,7 +3870,7 @@ async fn direct_invitations_enforce_active_state_and_per_space_limits<F: Contrac
             space.id,
             Duration::from_secs(3600),
             None,
-            "pending@example.com",
+            &pending_email,
             None,
         )
         .await
@@ -3643,29 +3882,36 @@ async fn direct_invitations_enforce_active_state_and_per_space_limits<F: Contrac
             space.id,
             Duration::from_secs(3600),
             None,
-            "another@example.com",
+            &another_email,
             None,
         )
         .await,
         Err(HostError::Invitation("the Space is no longer available"))
     ));
     assert!(matches!(
-        host.decline_received_space_invitation(pending.id, invitee.id, "pending@example.com")
+        host.decline_received_space_invitation(pending.id, invitee.id, &pending_email)
             .await,
         Err(HostError::Invitation("no such Space"))
     ));
 
     // The anti-enumeration Member check runs in the creating transaction.
     let member = host
-        .create_account("member@example.com", "Member", "hash", false, 1)
+        .create_account(&member_email, "Member", "hash", false, 1)
         .await
         .unwrap();
     let local = host
-        .create_local_account("LocalUser", "Local User", "hash", false, 1)
+        .create_local_account(&local_username, "Local User", "hash", false, 1)
         .await
         .unwrap();
     let member_space = host
-        .reserve_space(Id::new(), "member-space", "Member Space", owner.id, 5, None)
+        .reserve_space(
+            Id::new(),
+            &member_space_address,
+            "Member Space",
+            owner.id,
+            5,
+            None,
+        )
         .await
         .unwrap();
     host.activate_space(member_space.id).await.unwrap();
@@ -3675,7 +3921,11 @@ async fn direct_invitations_enforce_active_state_and_per_space_limits<F: Contrac
     host.ensure_space_member(member_space.id, local.id, "member")
         .await
         .unwrap();
-    for recipient in ["member@example.com", "localuser", "owner@example.com"] {
+    for recipient in [
+        member_email.as_str(),
+        local_username.as_str(),
+        owner_email.as_str(),
+    ] {
         assert!(
             matches!(
                 host.create_direct_space_invitation(
@@ -3699,13 +3949,13 @@ async fn direct_invitations_enforce_active_state_and_per_space_limits<F: Contrac
             member_space.id,
             Duration::from_secs(3600),
             Some("future"),
-            "future@example.com",
+            &future_email,
             Some(request_id),
         )
         .await
         .unwrap();
     let future = host
-        .create_account("future@example.com", "Future", "hash", false, 1)
+        .create_account(&future_email, "Future", "hash", false, 1)
         .await
         .unwrap();
     host.ensure_space_member(member_space.id, future.id, "member")
@@ -3717,7 +3967,7 @@ async fn direct_invitations_enforce_active_state_and_per_space_limits<F: Contrac
             member_space.id,
             Duration::from_secs(3600),
             Some("future"),
-            "future@example.com",
+            &future_email,
             Some(request_id),
         )
         .await
@@ -3729,7 +3979,7 @@ async fn direct_invitations_enforce_active_state_and_per_space_limits<F: Contrac
             member_space.id,
             Duration::from_secs(3600),
             None,
-            "future@example.com",
+            &future_email,
             None,
         )
         .await,
@@ -3738,7 +3988,14 @@ async fn direct_invitations_enforce_active_state_and_per_space_limits<F: Contrac
 
     // Pending direct invitations have a per-Space cap.
     let limit_space = host
-        .reserve_space(Id::new(), "limit-space", "Limit Space", owner.id, 5, None)
+        .reserve_space(
+            Id::new(),
+            &limit_space_address,
+            "Limit Space",
+            owner.id,
+            5,
+            None,
+        )
         .await
         .unwrap();
     host.activate_space(limit_space.id).await.unwrap();
@@ -3748,7 +4005,7 @@ async fn direct_invitations_enforce_active_state_and_per_space_limits<F: Contrac
             limit_space.id,
             Duration::from_secs(3600),
             None,
-            &format!("limit-{index}@example.com"),
+            &format!("limit-{index}-{}@example.com", unique_suffix()),
             None,
         )
         .await
@@ -3760,14 +4017,14 @@ async fn direct_invitations_enforce_active_state_and_per_space_limits<F: Contrac
             limit_space.id,
             Duration::from_secs(3600),
             None,
-            "limit-over@example.com",
+            &limit_over_email,
             None,
         )
         .await,
         Err(HostError::InvitationLimitReached)
     ));
     let other_space = host
-        .reserve_space(Id::new(), "other-limit", "Other", owner.id, 5, None)
+        .reserve_space(Id::new(), &other_limit_address, "Other", owner.id, 5, None)
         .await
         .unwrap();
     host.activate_space(other_space.id).await.unwrap();
@@ -3776,30 +4033,36 @@ async fn direct_invitations_enforce_active_state_and_per_space_limits<F: Contrac
         other_space.id,
         Duration::from_secs(3600),
         None,
-        "limit-over@example.com",
+        &limit_over_email,
         None,
     )
     .await
     .expect("the cap is per Space");
+    fixture.finish().await;
 }
 
 async fn received_direct_invitations_filter_member_state_and_token_rows<F: ContractFixture>() {
     let fixture = F::open().await;
     let host = &fixture.host;
+    let owner_email = unique_email("owner");
+    let member_email = unique_email("member");
+    let leaver_email = unique_email("leaver");
+    let token_email = unique_email("token");
+    let inbox_address = unique_address("inbox-filter");
     let owner = host
-        .create_account("owner@example.com", "Owner", "hash", true, 5)
+        .create_account(&owner_email, "Owner", "hash", true, 5)
         .await
         .unwrap();
     let member = host
-        .create_account("member@example.com", "Member", "hash", false, 1)
+        .create_account(&member_email, "Member", "hash", false, 1)
         .await
         .unwrap();
     let leaver = host
-        .create_account("leaver@example.com", "Leaver", "hash", false, 1)
+        .create_account(&leaver_email, "Leaver", "hash", false, 1)
         .await
         .unwrap();
     let space = host
-        .reserve_space(Id::new(), "inbox-filter", "Inbox Filter", owner.id, 5, None)
+        .reserve_space(Id::new(), &inbox_address, "Inbox Filter", owner.id, 5, None)
         .await
         .unwrap();
     host.activate_space(space.id).await.unwrap();
@@ -3812,13 +4075,13 @@ async fn received_direct_invitations_filter_member_state_and_token_rows<F: Contr
             space.id,
             Duration::from_secs(3600),
             None,
-            "member@example.com",
+            &member_email,
             None,
         )
         .await
         .unwrap();
     assert_eq!(
-        host.count_received_space_invitations("member@example.com", now)
+        host.count_received_space_invitations(&member_email, now)
             .await
             .unwrap(),
         1
@@ -3827,7 +4090,7 @@ async fn received_direct_invitations_filter_member_state_and_token_rows<F: Contr
         .await
         .unwrap();
     assert!(
-        host.received_space_invitations("member@example.com", now)
+        host.received_space_invitations(&member_email, now)
             .await
             .unwrap()
             .is_empty(),
@@ -3835,7 +4098,7 @@ async fn received_direct_invitations_filter_member_state_and_token_rows<F: Contr
         member_invitation.id
     );
     assert_eq!(
-        host.count_received_space_invitations("member@example.com", now)
+        host.count_received_space_invitations(&member_email, now)
             .await
             .unwrap(),
         0
@@ -3849,7 +4112,7 @@ async fn received_direct_invitations_filter_member_state_and_token_rows<F: Contr
             space.id,
             Duration::from_secs(3600),
             None,
-            "leaver@example.com",
+            &leaver_email,
             None,
         )
         .await
@@ -3859,13 +4122,13 @@ async fn received_direct_invitations_filter_member_state_and_token_rows<F: Contr
         .unwrap();
     host.leave_space(space.id, leaver.id).await.unwrap();
     assert!(
-        host.received_space_invitations("leaver@example.com", now)
+        host.received_space_invitations(&leaver_email, now)
             .await
             .unwrap()
             .is_empty()
     );
     assert_eq!(
-        host.count_received_space_invitations("leaver@example.com", now)
+        host.count_received_space_invitations(&leaver_email, now)
             .await
             .unwrap(),
         0
@@ -3879,7 +4142,7 @@ async fn received_direct_invitations_filter_member_state_and_token_rows<F: Contr
             space.id,
             Duration::from_secs(3600),
             None,
-            "token@example.com",
+            &token_email,
             None,
         )
         .await
@@ -3888,65 +4151,74 @@ async fn received_direct_invitations_filter_member_state_and_token_rows<F: Contr
         .create_space_invitation(owner.id, space.id, Duration::from_secs(3600), None, 1)
         .await
         .unwrap();
-    host.set_space_invitation_recipient_for_test(link.id, "token@example.com")
+    host.set_space_invitation_recipient_for_test(link.id, &token_email)
         .await
         .unwrap();
     let received = host
-        .received_space_invitations("token@example.com", now)
+        .received_space_invitations(&token_email, now)
         .await
         .unwrap();
     assert_eq!(received.len(), 1);
     assert_eq!(received[0].invitation.id, direct.id);
     assert_eq!(
-        host.count_received_space_invitations("token@example.com", now)
+        host.count_received_space_invitations(&token_email, now)
             .await
             .unwrap(),
         1
     );
+    fixture.finish().await;
 }
 
 async fn spaces_carry_their_compute_pool_without_leaking_it<F: ContractFixture>() {
     let fixture = F::open().await;
     let host = &fixture.host;
+    let owner_email = unique_email("pool-owner");
+    let suffix = unique_suffix();
+    let pool_a = format!("pool-a-{suffix}");
+    let pool_b = format!("pool-b-{suffix}");
+    let default_address = unique_address("default-pool");
+    let pool_space_address = unique_address("pool-space");
+    let pool_b_address = unique_address("pool-b-space");
+    let bad_pool_address = unique_address("bad-pool");
     let owner = host
-        .create_account("pool-owner@example.com", "Pool Owner", "hash", false, 4)
+        .create_account(&owner_email, "Pool Owner", "hash", false, 4)
         .await
         .unwrap();
     let default_space = host
-        .insert_space(Id::new(), "default-pool", "Default Pool", owner.id)
+        .insert_space(Id::new(), &default_address, "Default Pool", owner.id)
         .await
         .unwrap();
     assert_eq!(default_space.compute_pool, "default");
     let pool_space = host
         .reserve_space_in_pool(
             Id::new(),
-            "pool-space",
+            &pool_space_address,
             "Pool Space",
             owner.id,
             4,
             None,
-            "pool-a",
+            &pool_a,
         )
         .await
         .unwrap();
-    assert_eq!(pool_space.compute_pool, "pool-a");
+    assert_eq!(pool_space.compute_pool, pool_a);
     let inserted = host
-        .insert_space_in_pool(Id::new(), "pool-b-space", "Pool B", owner.id, "pool-b")
+        .insert_space_in_pool(Id::new(), &pool_b_address, "Pool B", owner.id, &pool_b)
         .await
         .unwrap();
-    assert_eq!(inserted.compute_pool, "pool-b");
+    assert_eq!(inserted.compute_pool, pool_b);
 
     assert_eq!(
         host.space(inserted.id).await.unwrap().unwrap().compute_pool,
-        "pool-b"
+        pool_b
     );
     assert_eq!(
-        host.space_by_address("pool-space")
+        host.space_by_address(&pool_space_address)
             .await
             .unwrap()
             .unwrap()
             .compute_pool,
-        "pool-a"
+        pool_a
     );
     assert_eq!(
         host.spaces_by_status("creating")
@@ -3956,7 +4228,7 @@ async fn spaces_carry_their_compute_pool_without_leaking_it<F: ContractFixture>(
             .find(|space| space.id == inserted.id)
             .unwrap()
             .compute_pool,
-        "pool-b"
+        pool_b
     );
     for space in [default_space.id, pool_space.id, inserted.id] {
         host.activate_space(space).await.unwrap();
@@ -3968,22 +4240,35 @@ async fn spaces_carry_their_compute_pool_without_leaking_it<F: ContractFixture>(
         .into_iter()
         .map(|space| (space.id, space.compute_pool))
         .collect();
-    assert!(listed.contains(&(pool_space.id, "pool-a".to_owned())));
-    assert!(listed.contains(&(inserted.id, "pool-b".to_owned())));
+    assert!(listed.contains(&(pool_space.id, pool_a.clone())));
+    assert!(listed.contains(&(inserted.id, pool_b.clone())));
 
     for invalid in ["", "Upper", "-leading", "has space", &"a".repeat(33)] {
         assert!(matches!(
-            host.insert_space_in_pool(Id::new(), "bad-pool", "Bad", owner.id, invalid)
+            host.insert_space_in_pool(Id::new(), &bad_pool_address, "Bad", owner.id, invalid)
                 .await,
             Err(HostError::Invalid(_))
         ));
         assert!(matches!(
-            host.reserve_space_in_pool(Id::new(), "bad-pool", "Bad", owner.id, 4, None, invalid)
-                .await,
+            host.reserve_space_in_pool(
+                Id::new(),
+                &bad_pool_address,
+                "Bad",
+                owner.id,
+                4,
+                None,
+                invalid
+            )
+            .await,
             Err(HostError::Invalid(_))
         ));
     }
-    assert!(host.space_by_address("bad-pool").await.unwrap().is_none());
+    assert!(
+        host.space_by_address(&bad_pool_address)
+            .await
+            .unwrap()
+            .is_none()
+    );
 
     let json = serde_json::to_value(&pool_space).unwrap();
     assert!(
@@ -4002,127 +4287,116 @@ async fn spaces_carry_their_compute_pool_without_leaking_it<F: ContractFixture>(
     for invalid in ["", "A", "-a", "a_b", "a.b", &"a".repeat(33)] {
         assert!(!valid_compute_pool(invalid), "{invalid}");
     }
+    fixture.finish().await;
 }
 
-macro_rules! host_storage_contract_tests {
-    ($name:ident, $fixture:ty) => {
-        mod $name {
-            use super::ContractFixture as _;
-
-            fn skip_reason() -> Option<&'static str> {
-                <$fixture>::skip_reason()
+macro_rules! contract_test {
+    ($fixture:ty, $name:ident) => {
+        #[tokio::test]
+        async fn $name() {
+            if let Some(reason) = <$fixture as super::ContractFixture>::skip_reason() {
+                eprintln!("skipping contract: {reason}");
+                return;
             }
-
-            #[tokio::test]
-            async fn hosting_enforces_accounts_memberships_quota_and_retention() {
-                if let Some(reason) = skip_reason() {
-                    eprintln!("skipping PostgreSQL contract: {reason}");
-                    return;
-                }
-                super::hosting_enforces_accounts_memberships_quota_and_retention::<$fixture>()
-                    .await;
-            }
-
-            #[tokio::test]
-            async fn host_provider_and_model_default_updates_are_atomic_and_preserve_config() {
-                if let Some(reason) = skip_reason() {
-                    eprintln!("skipping PostgreSQL contract: {reason}");
-                    return;
-                }
-                super::host_provider_and_model_default_updates_are_atomic_and_preserve_config::<
-                    $fixture,
-                >()
-                .await;
-            }
-
-            #[tokio::test]
-            async fn security_passkey_authenticator_and_device_login_contract() {
-                if let Some(reason) = skip_reason() {
-                    eprintln!("skipping PostgreSQL contract: {reason}");
-                    return;
-                }
-                super::security_passkey_authenticator_and_device_login_contract::<$fixture>().await;
-            }
-
-            #[tokio::test]
-            async fn compute_and_deployment_billing_contract() {
-                if let Some(reason) = skip_reason() {
-                    eprintln!("skipping PostgreSQL contract: {reason}");
-                    return;
-                }
-                super::compute_and_deployment_billing_contract::<$fixture>().await;
-            }
-
-            #[tokio::test]
-            async fn operator_claim_invitations_and_email_lifecycle_contract() {
-                if let Some(reason) = skip_reason() {
-                    eprintln!("skipping PostgreSQL contract: {reason}");
-                    return;
-                }
-                super::operator_claim_invitations_and_email_lifecycle_contract::<$fixture>().await;
-            }
-
-            #[tokio::test]
-            async fn sessions_handoffs_and_offline_recovery_contract() {
-                if let Some(reason) = skip_reason() {
-                    eprintln!("skipping PostgreSQL contract: {reason}");
-                    return;
-                }
-                super::sessions_handoffs_and_offline_recovery_contract::<$fixture>().await;
-            }
-
-            #[tokio::test]
-            async fn spaces_invitations_and_memberships_contract() {
-                if let Some(reason) = skip_reason() {
-                    eprintln!("skipping PostgreSQL contract: {reason}");
-                    return;
-                }
-                super::spaces_invitations_and_memberships_contract::<$fixture>().await;
-            }
-
-            #[tokio::test]
-            async fn received_direct_invitations_are_recipient_scoped_and_one_use() {
-                if let Some(reason) = skip_reason() {
-                    eprintln!("skipping PostgreSQL contract: {reason}");
-                    return;
-                }
-                super::received_direct_invitations_are_recipient_scoped_and_one_use::<$fixture>()
-                    .await;
-            }
-
-            #[tokio::test]
-            async fn direct_invitations_enforce_active_state_and_per_space_limits() {
-                if let Some(reason) = skip_reason() {
-                    eprintln!("skipping PostgreSQL contract: {reason}");
-                    return;
-                }
-                super::direct_invitations_enforce_active_state_and_per_space_limits::<$fixture>()
-                    .await;
-            }
-
-            #[tokio::test]
-            async fn received_direct_invitations_filter_member_state_and_token_rows() {
-                if let Some(reason) = skip_reason() {
-                    eprintln!("skipping PostgreSQL contract: {reason}");
-                    return;
-                }
-                super::received_direct_invitations_filter_member_state_and_token_rows::<$fixture>()
-                    .await;
-            }
-
-            #[tokio::test]
-            async fn spaces_carry_their_compute_pool_without_leaking_it() {
-                if let Some(reason) = skip_reason() {
-                    eprintln!("skipping PostgreSQL contract: {reason}");
-                    return;
-                }
-                super::spaces_carry_their_compute_pool_without_leaking_it::<$fixture>().await;
-            }
+            super::$name::<$fixture>().await;
         }
     };
 }
 
-host_storage_contract_tests!(sqlite, crate::SqliteFixture);
+mod sqlite {
+    contract_test!(
+        super::SqliteFixture,
+        hosting_enforces_accounts_memberships_quota_and_retention
+    );
+    contract_test!(
+        super::SqliteFixture,
+        host_provider_and_model_default_updates_are_atomic_and_preserve_config
+    );
+    contract_test!(
+        super::SqliteFixture,
+        security_passkey_authenticator_and_device_login_contract
+    );
+    contract_test!(
+        super::SqliteFixture,
+        compute_and_deployment_billing_contract
+    );
+    contract_test!(
+        super::SqliteFixture,
+        operator_claim_invitations_and_email_lifecycle_contract
+    );
+    contract_test!(
+        super::SqliteFixture,
+        sessions_handoffs_and_offline_recovery_contract
+    );
+    contract_test!(
+        super::SqliteFixture,
+        spaces_invitations_and_memberships_contract
+    );
+    contract_test!(
+        super::SqliteFixture,
+        received_direct_invitations_are_recipient_scoped_and_one_use
+    );
+    contract_test!(
+        super::SqliteFixture,
+        direct_invitations_enforce_active_state_and_per_space_limits
+    );
+    contract_test!(
+        super::SqliteFixture,
+        received_direct_invitations_filter_member_state_and_token_rows
+    );
+    contract_test!(
+        super::SqliteFixture,
+        spaces_carry_their_compute_pool_without_leaking_it
+    );
+}
 
 #[cfg(feature = "postgres")]
-host_storage_contract_tests!(postgres, crate::PostgresFixture);
+mod postgres {
+    // Deployment-global/singleton tests keep an isolated schema so first-Operator
+    // claims, the deployment config row, and global listings stay deterministic.
+    contract_test!(
+        super::PostgresIsolatedFixture,
+        hosting_enforces_accounts_memberships_quota_and_retention
+    );
+    contract_test!(
+        super::PostgresIsolatedFixture,
+        host_provider_and_model_default_updates_are_atomic_and_preserve_config
+    );
+    contract_test!(
+        super::PostgresIsolatedFixture,
+        compute_and_deployment_billing_contract
+    );
+    contract_test!(
+        super::PostgresIsolatedFixture,
+        operator_claim_invitations_and_email_lifecycle_contract
+    );
+    contract_test!(
+        super::PostgresIsolatedFixture,
+        spaces_invitations_and_memberships_contract
+    );
+    // Row-isolated tests share the deterministic read-only Host schema.
+    contract_test!(
+        super::PostgresFixture,
+        security_passkey_authenticator_and_device_login_contract
+    );
+    contract_test!(
+        super::PostgresFixture,
+        sessions_handoffs_and_offline_recovery_contract
+    );
+    contract_test!(
+        super::PostgresFixture,
+        received_direct_invitations_are_recipient_scoped_and_one_use
+    );
+    contract_test!(
+        super::PostgresFixture,
+        direct_invitations_enforce_active_state_and_per_space_limits
+    );
+    contract_test!(
+        super::PostgresFixture,
+        received_direct_invitations_filter_member_state_and_token_rows
+    );
+    contract_test!(
+        super::PostgresFixture,
+        spaces_carry_their_compute_pool_without_leaking_it
+    );
+}

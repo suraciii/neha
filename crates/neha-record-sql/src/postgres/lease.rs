@@ -304,8 +304,8 @@ pub async fn expire_lease_for_test(pool: &PgPool, space_id: Id) -> Result<(), sq
 /// Stops renewal while a test controls expiry.
 #[cfg(any(test, feature = "test-support"))]
 #[allow(dead_code)]
-pub fn stop_heartbeat_for_test(lease: &SpaceLease) {
-    lease.inner.node.stop_heartbeat_for_test();
+pub async fn stop_heartbeat_for_test(lease: &SpaceLease) {
+    lease.inner.node.stop_heartbeat_for_test().await;
 }
 
 /// Runs the Pod heartbeat through its reserved-capacity path.
@@ -363,7 +363,7 @@ mod tests {
             eprintln!("skipping PostgreSQL lease drop test: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
-        let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
         let control_pool = crate::postgres::control_pool_from(&pool).await.unwrap();
         let heartbeat = neha_sql::postgres::heartbeat_pool_from(&pool)
             .await
@@ -372,7 +372,7 @@ mod tests {
             ClusterNode::start_without_override(heartbeat, "127.0.0.1:7337".to_owned(), "default")
                 .await
                 .unwrap();
-        node.stop_heartbeat_for_test();
+        node.stop_heartbeat_for_test().await;
 
         let released_space = Id::new();
         let released = SpaceLease::acquire(control_pool.clone(), released_space, Arc::clone(&node))
@@ -434,5 +434,11 @@ mod tests {
             Some(node.pod_id()),
             "a fenced lease row still belongs to the original Pod"
         );
+        drop(node);
+        drop(control_pool);
+        pool.close().await;
+        crate::postgres::drop_test_schema(&url, &schema)
+            .await
+            .unwrap();
     }
 }

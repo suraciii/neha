@@ -1620,7 +1620,7 @@ mod tests {
     use jsonwebtoken::{EncodingKey, Header as JwtHeader, encode};
     use p256::elliptic_curve::sec1::ToSec1Point as _;
     use p256::pkcs8::EncodePrivateKey as _;
-    use rsa::pkcs1::EncodeRsaPrivateKey as _;
+    use rsa::pkcs1::DecodeRsaPrivateKey as _;
     use rsa::traits::PublicKeyParts as _;
     use serde::Deserialize;
     use serde_json::{Value, json};
@@ -1995,12 +1995,12 @@ mod tests {
         static KEY: OnceLock<TestKey> = OnceLock::new();
 
         KEY.get_or_init(|| {
-            let private = rsa::PrivateKey::new(&mut rand::rng(), 2048).expect("a test RSA key");
-            let der = private.to_pkcs1_der().expect("a PKCS#1 key");
+            let der = crate::test_keys::RSA_2048_PKCS1_DER;
+            let private = rsa::PrivateKey::from_pkcs1_der(der).expect("a test RSA key");
 
             TestKey {
                 kid: "rsa-1",
-                encoding: EncodingKey::from_rsa_der(der.as_bytes()),
+                encoding: EncodingKey::from_rsa_der(der),
                 jwk: json!({
                     "kty": "RSA",
                     "use": "sig",

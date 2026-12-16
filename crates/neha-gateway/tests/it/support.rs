@@ -131,6 +131,7 @@ pub fn base_config(root_upstreams: Vec<String>) -> Config {
         secret: SECRET.to_vec(),
         trusted_proxies: Vec::new(),
         connect_timeout: std::time::Duration::from_millis(750),
+        cold_wake_timeout: std::time::Duration::from_secs(2),
         response_header_timeout: std::time::Duration::from_secs(30),
         refresh_interval: std::time::Duration::from_secs(300),
         websocket_idle_timeout: std::time::Duration::from_secs(300),

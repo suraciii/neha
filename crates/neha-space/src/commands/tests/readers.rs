@@ -71,7 +71,20 @@ impl Fixture {
     #[cfg(feature = "postgres")]
     async fn postgres() -> Option<Self> {
         let url = crate::postgres::test_database_url()?;
+        let (pool, schema) = crate::postgres::test_pool_shared_space(&url).await.unwrap();
+        Some(Self::open_postgres(url, pool, schema).await)
+    }
+
+    /// Opens an isolated schema for a contract that runs schema DDL.
+    #[cfg(feature = "postgres")]
+    async fn postgres_isolated() -> Option<Self> {
+        let url = crate::postgres::test_database_url()?;
         let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+        Some(Self::open_postgres(url, pool, schema).await)
+    }
+
+    #[cfg(feature = "postgres")]
+    async fn open_postgres(url: String, pool: Arc<sqlx::PgPool>, schema: String) -> Self {
         let control = crate::postgres::control_pool_from(&pool).await.unwrap();
         let directory = tempfile::tempdir().unwrap();
         let home = Home::open(directory.path()).unwrap();
@@ -102,7 +115,7 @@ impl Fixture {
         )
         .await
         .unwrap();
-        Some(Self::Postgres {
+        Self::Postgres {
             _directory: directory,
             home,
             running,
@@ -110,7 +123,7 @@ impl Fixture {
             space,
             schema,
             url,
-        })
+        }
     }
 
     fn running(&self) -> &Running {
@@ -171,6 +184,19 @@ impl Fixture {
             #[cfg(feature = "postgres")]
             Self::Postgres { running, .. } => running.shutdown().await,
         }
+    }
+
+    /// Shuts down the server and drops this fixture's isolated test schema.
+    #[cfg(feature = "postgres")]
+    async fn shutdown_and_drop_schema(self) {
+        let (url, schema) = match &self {
+            Self::Postgres { url, schema, .. } => (url.clone(), schema.clone()),
+            Self::Sqlite { .. } => unreachable!("only the PostgreSQL fixture owns a schema"),
+        };
+        self.shutdown().await;
+        crate::postgres::drop_test_schema(&url, &schema)
+            .await
+            .unwrap();
     }
 
     /// Stops and reopens one PostgreSQL Space on the same Home and Space id.
@@ -4201,12 +4227,14 @@ async fn sqlite_projection_run_readers_contract() {
 #[cfg(feature = "postgres")]
 #[tokio::test(flavor = "multi_thread")]
 async fn postgres_projection_run_readers_contract() {
-    let Some(fixture) = Fixture::postgres().await else {
+    // The contract asserts planner index selection, which reads table
+    // statistics; accumulated rows in the shared schema can change the plan.
+    let Some(fixture) = Fixture::postgres_isolated().await else {
         return;
     };
     run_contract(&fixture).await;
     fixture.assert_wrong_space_is_invisible(Id::new()).await;
-    fixture.shutdown().await;
+    fixture.shutdown_and_drop_schema().await;
 }
 
 fn usage(uncached_input: u64) -> neha::usage::Usage {
@@ -4388,11 +4416,11 @@ async fn sqlite_projection_usage_and_plugin_contract() {
 #[cfg(feature = "postgres")]
 #[tokio::test(flavor = "multi_thread")]
 async fn postgres_projection_usage_and_plugin_contract() {
-    let Some(fixture) = Fixture::postgres().await else {
+    let Some(fixture) = Fixture::postgres_isolated().await else {
         return;
     };
     usage_and_plugin_contract(&fixture).await;
-    fixture.shutdown().await;
+    fixture.shutdown_and_drop_schema().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

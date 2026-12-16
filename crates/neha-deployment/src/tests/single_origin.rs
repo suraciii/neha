@@ -1511,7 +1511,7 @@ async fn postgres_offline_refresh_cannot_overwrite_a_cross_host_transfer() {
         eprintln!("skipping PostgreSQL directory ordering test: NEHA_TEST_DATABASE_URL is not set");
         return;
     };
-    let (pool, _schema) = crate::postgres::test_pool(&database_url).await.unwrap();
+    let (pool, schema) = crate::postgres::test_pool(&database_url).await.unwrap();
     let control = neha_space::postgres::control_pool_from(&pool)
         .await
         .unwrap();
@@ -1698,6 +1698,10 @@ async fn postgres_offline_refresh_cannot_overwrite_a_cross_host_transfer() {
     drop(server);
     second.shutdown().await;
     first.shutdown().await;
+    pool.close().await;
+    neha_space::postgres::drop_test_schema(&database_url, &schema)
+        .await
+        .unwrap();
 }
 
 #[cfg(feature = "postgres")]
@@ -1709,7 +1713,7 @@ async fn postgres_leave_reconciles_with_a_two_connection_business_pool() {
         );
         return;
     };
-    let (pool, _schema) = crate::postgres::test_pool(&database_url).await.unwrap();
+    let (pool, schema) = crate::postgres::test_pool(&database_url).await.unwrap();
     let pool = Arc::new(
         sqlx::postgres::PgPoolOptions::new()
             .max_connections(2)
@@ -1815,6 +1819,9 @@ async fn postgres_leave_reconciles_with_a_two_connection_business_pool() {
     drop(server);
     running.shutdown().await;
     pool.close().await;
+    neha_space::postgres::drop_test_schema(&database_url, &schema)
+        .await
+        .unwrap();
 }
 
 #[cfg(feature = "postgres")]
@@ -1824,7 +1831,7 @@ async fn postgres_host_retry_finishes_a_reserved_default_without_opening_a_space
         eprintln!("skipping PostgreSQL Host recovery test: NEHA_TEST_DATABASE_URL is not set");
         return;
     };
-    let (pool, _schema) = crate::postgres::test_pool(&database_url).await.unwrap();
+    let (pool, schema) = crate::postgres::test_pool(&database_url).await.unwrap();
     let control = neha_space::postgres::control_pool_from(&pool)
         .await
         .unwrap();
@@ -1930,6 +1937,10 @@ async fn postgres_host_retry_finishes_a_reserved_default_without_opening_a_space
     second.shutdown().await;
     space.shutdown().await;
     first.shutdown().await;
+    pool.close().await;
+    neha_space::postgres::drop_test_schema(&database_url, &schema)
+        .await
+        .unwrap();
 }
 
 #[cfg(feature = "postgres")]
@@ -1941,7 +1952,7 @@ async fn postgres_host_retry_after_the_cold_cursor_is_idempotent() {
         );
         return;
     };
-    let (pool, _schema) = crate::postgres::test_pool(&database_url).await.unwrap();
+    let (pool, schema) = crate::postgres::test_pool(&database_url).await.unwrap();
     let control = neha_space::postgres::control_pool_from(&pool)
         .await
         .unwrap();
@@ -2102,6 +2113,10 @@ async fn postgres_host_retry_after_the_cold_cursor_is_idempotent() {
     second.shutdown().await;
     space.shutdown().await;
     first.shutdown().await;
+    pool.close().await;
+    neha_space::postgres::drop_test_schema(&database_url, &schema)
+        .await
+        .unwrap();
 }
 
 #[cfg(feature = "postgres")]
@@ -2113,7 +2128,7 @@ async fn postgres_concurrent_cold_creates_keep_the_control_pool_available() {
         );
         return;
     };
-    let (pool, _schema) = crate::postgres::test_pool(&database_url).await.unwrap();
+    let (pool, schema) = crate::postgres::test_pool(&database_url).await.unwrap();
     let control = neha_space::postgres::control_pool_from(&pool)
         .await
         .unwrap();
@@ -2199,6 +2214,10 @@ async fn postgres_concurrent_cold_creates_keep_the_control_pool_available() {
             .unwrap()
     );
     running.shutdown().await;
+    pool.close().await;
+    neha_space::postgres::drop_test_schema(&database_url, &schema)
+        .await
+        .unwrap();
 }
 
 #[tokio::test]

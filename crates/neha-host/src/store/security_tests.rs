@@ -4,57 +4,89 @@ use neha::id::Id;
 
 use super::{DeviceLoginState, HostError, HostStore};
 
+fn unique_suffix() -> String {
+    let id = Id::new().to_string();
+    let hex: String = id.chars().filter(char::is_ascii_hexdigit).collect();
+    hex[hex.len() - 12..].to_owned()
+}
+
+fn unique_username(prefix: &str) -> String {
+    format!("{prefix}-{}", unique_suffix())
+}
+
+fn unique_address(prefix: &str) -> String {
+    format!("{prefix}-{}", unique_suffix())
+}
+
+fn unique_token() -> [u8; 32] {
+    let first = Id::new();
+    let second = Id::new();
+    let mut token = [0_u8; 32];
+    token[..16].copy_from_slice(first.as_uuid().as_bytes());
+    token[16..].copy_from_slice(second.as_uuid().as_bytes());
+    token
+}
+
+fn unique_bytes(prefix: &str) -> Vec<u8> {
+    format!("{prefix}-{}", unique_suffix()).into_bytes()
+}
+
 /// Exercises passkey storage, live Session counts, and revocation atomically.
 pub async fn passkey_contract(store: &HostStore) {
     let account = store
-        .create_local_account("alice", "Alice", "hash", false, 2)
+        .create_local_account(&unique_username("alice"), "Alice", "hash", false, 2)
         .await
         .expect("the Account");
     let other = store
-        .create_local_account("bob", "Bob", "hash", false, 1)
+        .create_local_account(&unique_username("bob"), "Bob", "hash", false, 1)
         .await
         .expect("another Account");
+    let other_token = unique_token();
     let other_session = store
-        .create_session(other.id, "browser", "Other", &[12; 32])
+        .create_session(other.id, "browser", "Other", &other_token)
         .await
         .expect("the other Session");
+    let session_token = unique_token();
     let session = store
-        .create_session(account.id, "browser", "Web", &[1; 32])
+        .create_session(account.id, "browser", "Web", &session_token)
         .await
         .expect("the authorizing Session");
+    let credential = unique_bytes("credential");
     let stored = store
-        .add_passkey(account.id, session.id, b"credential", "{}", Some(" Phone "))
+        .add_passkey(account.id, session.id, &credential, "{}", Some(" Phone "))
         .await
         .expect("the passkey");
     assert_eq!(stored.name.as_deref(), Some(" Phone "));
     assert_eq!(store.passkeys(account.id).await.expect("passkeys").len(), 1);
     assert!(
         !store
-            .rename_passkey(other.id, other_session.id, b"credential", Some("Other"))
+            .rename_passkey(other.id, other_session.id, &credential, Some("Other"))
             .await
             .expect("another Account cannot rename it")
     );
     assert!(
         store
-            .rename_passkey(account.id, session.id, b"credential", Some("Work phone"))
+            .rename_passkey(account.id, session.id, &credential, Some("Work phone"))
             .await
             .expect("rename")
     );
+    let signed_in_token = unique_token();
     let signed_in = store
         .finish_passkey_sign_in(
             account.id,
-            b"credential",
+            &credential,
             "browser",
             "Web",
-            &[2; 32],
+            &signed_in_token,
             Box::new(|_| Ok(None)),
         )
         .await
         .expect("the passkey Session");
-    assert_eq!(signed_in.passkey_id, Some(b"credential".to_vec()));
+    assert_eq!(signed_in.passkey_id, Some(credential.clone()));
     let space_id = Id::new();
+    let space_address = unique_address("security");
     store
-        .reserve_space(space_id, "security", "Security", account.id, 2, None)
+        .reserve_space(space_id, &space_address, "Security", account.id, 2, None)
         .await
         .expect("the Space");
     store
@@ -75,7 +107,7 @@ pub async fn passkey_contract(store: &HostStore) {
     assert_eq!(views[0].name.as_deref(), Some("Work phone"));
 
     let revoked = store
-        .remove_passkey(account.id, b"credential")
+        .remove_passkey(account.id, &credential)
         .await
         .expect("remove the passkey")
         .expect("the passkey existed");
@@ -91,7 +123,7 @@ pub async fn passkey_contract(store: &HostStore) {
     );
     assert!(
         store
-            .authenticate(&[2; 32])
+            .authenticate(&signed_in_token)
             .await
             .expect("authentication")
             .is_none()
@@ -101,7 +133,7 @@ pub async fn passkey_contract(store: &HostStore) {
 /// Exercises sealed Authenticator storage and monotonic step consumption.
 pub async fn authenticator_contract(store: &HostStore) {
     let account = store
-        .create_local_account("totpuser", "TOTP User", "hash", false, 1)
+        .create_local_account(&unique_username("totpuser"), "TOTP User", "hash", false, 1)
         .await
         .expect("the Account");
     let sealed = b"nonce-ciphertext-tag".to_vec();
@@ -162,6 +194,7 @@ pub async fn authenticator_contract(store: &HostStore) {
             .await
             .expect("a confirmed seed cannot be replaced")
     );
+    let step_token = unique_token();
     let session = store
         .finish_authenticator_sign_in(
             account.id,
@@ -171,7 +204,7 @@ pub async fn authenticator_contract(store: &HostStore) {
             None,
             "cli",
             "Workstation",
-            &[3; 32],
+            &step_token,
         )
         .await
         .expect("the second-step Session");
@@ -186,7 +219,7 @@ pub async fn authenticator_contract(store: &HostStore) {
                 None,
                 "cli",
                 "Workstation",
-                &[4; 32],
+                &unique_token(),
             )
             .await,
         Err(HostError::InvalidCode)
@@ -217,7 +250,7 @@ pub async fn authenticator_contract(store: &HostStore) {
 
     // A proof step advances the same monotonic acceptance point as sign-in.
     let stepped = store
-        .create_local_account("stepped", "Stepped", "hash", false, 1)
+        .create_local_account(&unique_username("stepped"), "Stepped", "hash", false, 1)
         .await
         .expect("an Account with steps");
     store
@@ -257,16 +290,24 @@ pub async fn authenticator_contract(store: &HostStore) {
 /// Exercises the complete CLI device-code lifecycle and expiry.
 pub async fn device_login_contract(store: &HostStore) {
     let account = store
-        .create_local_account("deviceuser", "Device User", "hash", false, 1)
+        .create_local_account(
+            &unique_username("deviceuser"),
+            "Device User",
+            "hash",
+            false,
+            1,
+        )
         .await
         .expect("the Account");
     let now = neha::time::Timestamp::now().as_microseconds();
+    let login_token = unique_token();
+    let poll_secret = format!("poll-secret-{}", unique_suffix());
     let started = store
         .begin_device_login(
             now,
             "Workstation",
-            &[5; 32],
-            &super::hash_token("poll-secret"),
+            &login_token,
+            &super::hash_token(&poll_secret),
         )
         .await
         .expect("start the device login");
@@ -279,7 +320,7 @@ pub async fn device_login_contract(store: &HostStore) {
     assert!((899..=900).contains(&preview.expires_in));
     assert_eq!(
         store
-            .poll_device_login(&started.device, "poll-secret", now)
+            .poll_device_login(&started.device, &poll_secret, now)
             .await
             .expect("poll"),
         Some(DeviceLoginState::Pending)
@@ -306,7 +347,7 @@ pub async fn device_login_contract(store: &HostStore) {
     assert!(retried.already_bound);
     assert_eq!(
         store
-            .poll_device_login(&started.device, "poll-secret", now)
+            .poll_device_login(&started.device, &poll_secret, now)
             .await
             .expect("approved poll"),
         Some(DeviceLoginState::Approved {
@@ -314,7 +355,7 @@ pub async fn device_login_contract(store: &HostStore) {
         })
     );
     let (authenticated, session) = store
-        .authenticate(&[5; 32])
+        .authenticate(&login_token)
         .await
         .expect("the CLI token authenticates")
         .expect("the live CLI Session");
@@ -323,7 +364,12 @@ pub async fn device_login_contract(store: &HostStore) {
     assert_eq!(session.name, "Workstation");
 
     let denied = store
-        .begin_device_login(now, "Denied", &[7; 32], &super::hash_token("poll-secret"))
+        .begin_device_login(
+            now,
+            "Denied",
+            &unique_token(),
+            &super::hash_token(&poll_secret),
+        )
         .await
         .expect("start a denial");
     assert!(
@@ -334,7 +380,7 @@ pub async fn device_login_contract(store: &HostStore) {
     );
     assert_eq!(
         store
-            .poll_device_login(&denied.device, "poll-secret", now)
+            .poll_device_login(&denied.device, &poll_secret, now)
             .await
             .expect("denied poll"),
         Some(DeviceLoginState::Denied)
@@ -347,7 +393,12 @@ pub async fn device_login_contract(store: &HostStore) {
     );
 
     let expired = store
-        .begin_device_login(now, "Expired", &[9; 32], &super::hash_token("poll-secret"))
+        .begin_device_login(
+            now,
+            "Expired",
+            &unique_token(),
+            &super::hash_token(&poll_secret),
+        )
         .await
         .expect("start an expiry");
     let later = now + 15 * 60 * 1_000_000;
@@ -360,7 +411,7 @@ pub async fn device_login_contract(store: &HostStore) {
     );
     assert!(
         store
-            .poll_device_login(&expired.device, "poll-secret", later)
+            .poll_device_login(&expired.device, &poll_secret, later)
             .await
             .expect("expired poll")
             .is_none()

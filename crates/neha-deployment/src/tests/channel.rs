@@ -774,7 +774,7 @@ async fn postgres_channel_election_reads_pod_ids_and_skips_stale_or_draining_nod
         eprintln!("skipping PostgreSQL Channel election test: NEHA_TEST_DATABASE_URL is not set");
         return;
     };
-    let (pool, _schema) = crate::postgres::test_pool(&database_url)
+    let (pool, schema) = crate::postgres::test_pool(&database_url)
         .await
         .expect("an isolated PostgreSQL schema");
     let control = neha_space::postgres::control_pool_from(&pool)
@@ -874,5 +874,9 @@ async fn postgres_channel_election_reads_pod_ids_and_skips_stale_or_draining_nod
         .execute(&control)
         .await
         .expect("the temporary nodes are removed");
-    drop(running);
+    running.shutdown().await;
+    pool.close().await;
+    neha_space::postgres::drop_test_schema(&database_url, &schema)
+        .await
+        .unwrap();
 }

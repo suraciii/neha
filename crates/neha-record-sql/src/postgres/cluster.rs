@@ -306,15 +306,24 @@ impl ClusterNode {
         self.is_fenced()
     }
 
-    /// Stops the heartbeat after a test controls expiry directly.
+    /// Stops the heartbeat and watchdog tasks and waits for both to finish, so
+    /// no in-flight renewal can race an expiry a test controls directly.
     #[cfg(any(test, feature = "test-support"))]
     #[allow(dead_code)]
-    pub fn stop_heartbeat_for_test(&self) {
-        if let Some(heartbeat) = self.heartbeat.lock().expect("Pod heartbeat task").take() {
+    pub async fn stop_heartbeat_for_test(&self) {
+        let heartbeat = self.heartbeat.lock().expect("Pod heartbeat task").take();
+        let watchdog = self.watchdog.lock().expect("Pod watchdog task").take();
+        if let Some(heartbeat) = &heartbeat {
             heartbeat.abort();
         }
-        if let Some(watchdog) = self.watchdog.lock().expect("Pod watchdog task").take() {
+        if let Some(watchdog) = &watchdog {
             watchdog.abort();
+        }
+        if let Some(heartbeat) = heartbeat {
+            let _ = heartbeat.await;
+        }
+        if let Some(watchdog) = watchdog {
+            let _ = watchdog.await;
         }
     }
 
@@ -644,14 +653,16 @@ mod tests {
     use super::*;
     use std::sync::atomic::AtomicUsize;
 
-    async fn wait_for_blocked_renewal(admin: &PgPool) {
+    async fn wait_for_blocked_renewal(admin: &PgPool, admin_pid: i32) {
         tokio::time::timeout(Duration::from_secs(2), async {
             loop {
                 let blocked: bool = sqlx::query_scalar(
                     "SELECT EXISTS(SELECT 1 FROM pg_stat_activity \
                      WHERE wait_event_type = 'Lock' \
+                       AND $1 = ANY(pg_blocking_pids(pid)) \
                        AND query LIKE 'UPDATE cluster_nodes SET last_heartbeat%')",
                 )
+                .bind(admin_pid)
                 .fetch_one(admin)
                 .await
                 .unwrap();
@@ -663,6 +674,13 @@ mod tests {
         })
         .await
         .expect("the renewal reaches the locked Pod row");
+    }
+
+    /// A fresh compute pool name isolates advisory-lock assertions when tests
+    /// share one schema.
+    fn unique_compute_pool() -> String {
+        let suffix = Uuid::new_v4().simple().to_string();
+        format!("pool-{}", &suffix[..8])
     }
 
     #[test]
@@ -734,15 +752,23 @@ mod tests {
             eprintln!("skipping PostgreSQL slow-ack test: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
+        // The barrier below is scoped to this transaction with pg_blocking_pids
+        // (so another test's blocked heartbeat cannot satisfy it), and the test
+        // keeps an isolated schema with an explicit drop.
         let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
         let admin = crate::postgres::test_admin_pool(&url, &schema)
             .await
             .unwrap();
-        let node = ClusterNode::start((*pool).clone(), "127.0.0.1:7337".to_owned(), "default")
+        let compute_pool = unique_compute_pool();
+        let node = ClusterNode::start((*pool).clone(), "127.0.0.1:7337".to_owned(), &compute_pool)
             .await
             .unwrap();
-        node.stop_heartbeat_for_test();
+        node.stop_heartbeat_for_test().await;
         let mut lock = admin.begin().await.unwrap();
+        let admin_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *lock)
+            .await
+            .unwrap();
         sqlx::query("SELECT pod_id FROM cluster_nodes WHERE pod_id = $1 FOR UPDATE")
             .bind(node.pod_id())
             .execute(&mut *lock)
@@ -752,7 +778,7 @@ mod tests {
             let node = Arc::clone(&node);
             async move { node.renew().await }
         });
-        wait_for_blocked_renewal(&admin).await;
+        wait_for_blocked_renewal(&admin, admin_pid).await;
         let sent_at = *node.last_send.lock().expect("Pod heartbeat send clock");
 
         // The acknowledgement arrives after one second, inside the two-second
@@ -791,6 +817,11 @@ mod tests {
         );
         tokio::time::resume();
         admin.close().await;
+        drop(node);
+        pool.close().await;
+        crate::postgres::drop_test_schema(&url, &schema)
+            .await
+            .unwrap();
     }
 
     #[tokio::test]
@@ -808,8 +839,12 @@ mod tests {
         let node = ClusterNode::start((*pool).clone(), "127.0.0.1:7337".to_owned(), "default")
             .await
             .unwrap();
-        node.stop_heartbeat_for_test();
+        node.stop_heartbeat_for_test().await;
         let mut lock = admin.begin().await.unwrap();
+        let admin_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *lock)
+            .await
+            .unwrap();
         sqlx::query("SELECT pod_id FROM cluster_nodes WHERE pod_id = $1 FOR UPDATE")
             .bind(node.pod_id())
             .execute(&mut *lock)
@@ -819,7 +854,7 @@ mod tests {
             let node = Arc::clone(&node);
             async move { node.renew().await }
         });
-        wait_for_blocked_renewal(&admin).await;
+        wait_for_blocked_renewal(&admin, admin_pid).await;
         let sent_at = *node.last_send.lock().expect("Pod heartbeat send clock");
 
         tokio::time::pause();
@@ -854,6 +889,11 @@ mod tests {
         lock.rollback().await.unwrap();
         node.renew().await.unwrap();
         admin.close().await;
+        drop(node);
+        pool.close().await;
+        crate::postgres::drop_test_schema(&url, &schema)
+            .await
+            .unwrap();
     }
 
     #[tokio::test]
@@ -869,7 +909,7 @@ mod tests {
         let node = ClusterNode::start((*pool).clone(), "127.0.0.1:7337".to_owned(), "default")
             .await
             .unwrap();
-        node.stop_heartbeat_for_test();
+        node.stop_heartbeat_for_test().await;
         let before: (String, String) = sqlx::query_as(
             "SELECT last_heartbeat::text, xmin::text FROM cluster_nodes WHERE pod_id = $1",
         )
@@ -907,6 +947,10 @@ mod tests {
             "a fenced node must not UPDATE its membership row"
         );
         admin.close().await;
+        pool.close().await;
+        crate::postgres::drop_test_schema(&url, &schema)
+            .await
+            .unwrap();
     }
 
     #[tokio::test(start_paused = true)]
@@ -996,7 +1040,7 @@ mod tests {
             );
             return;
         };
-        let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
         let control = crate::postgres::control_pool_from(&pool).await.unwrap();
         let held_first = control.acquire().await.unwrap();
         let held_second = control.acquire().await.unwrap();
@@ -1011,7 +1055,7 @@ mod tests {
             ClusterNode::start_without_override(heartbeat, "127.0.0.1:7337".to_owned(), "default")
                 .await
                 .unwrap();
-        node.stop_heartbeat_for_test();
+        node.stop_heartbeat_for_test().await;
         node.renew().await.unwrap();
         let renewed: bool = sqlx::query_scalar(
             "SELECT last_heartbeat >= now() - interval '1 second' \
@@ -1027,6 +1071,12 @@ mod tests {
         );
         drop(held_first);
         drop(held_second);
+        drop(node);
+        drop(control);
+        pool.close().await;
+        crate::postgres::drop_test_schema(&url, &schema)
+            .await
+            .unwrap();
     }
 
     #[tokio::test]
@@ -1035,15 +1085,20 @@ mod tests {
             eprintln!("skipping PostgreSQL due_wakeups_in test: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
-        let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let (pool, _schema) = crate::postgres::test_pool_shared_space(&url).await.unwrap();
         let unowned_space = Id::new();
         let owned_space = Id::new();
         let expired_space = Id::new();
         let past = Timestamp::from_microseconds(1_700_000_000_000_000).unwrap();
+        let scanner_pool = unique_compute_pool();
 
-        let live_node = ClusterNode::start((*pool).clone(), "127.0.0.1:7337".to_owned(), "default")
-            .await
-            .unwrap();
+        let live_node = ClusterNode::start(
+            (*pool).clone(),
+            "127.0.0.1:7337".to_owned(),
+            &unique_compute_pool(),
+        )
+        .await
+        .unwrap();
         let owned_lease = crate::postgres::lease::SpaceLease::acquire(
             (*pool).clone(),
             owned_space,
@@ -1052,9 +1107,13 @@ mod tests {
         .await
         .unwrap();
 
-        let dead_node = ClusterNode::start((*pool).clone(), "127.0.0.1:7338".to_owned(), "default")
-            .await
-            .unwrap();
+        let dead_node = ClusterNode::start(
+            (*pool).clone(),
+            "127.0.0.1:7338".to_owned(),
+            &unique_compute_pool(),
+        )
+        .await
+        .unwrap();
         let _expired_lease = crate::postgres::lease::SpaceLease::acquire(
             (*pool).clone(),
             expired_space,
@@ -1062,7 +1121,7 @@ mod tests {
         )
         .await
         .unwrap();
-        dead_node.stop_heartbeat_for_test();
+        dead_node.stop_heartbeat_for_test().await;
         expire_pod_for_test(&pool, dead_node.pod_id())
             .await
             .unwrap();
@@ -1073,7 +1132,7 @@ mod tests {
         }
         tx.commit().await.unwrap();
 
-        let mut scanner = try_wake_scanner_lock(&pool, "default")
+        let mut scanner = try_wake_scanner_lock(&pool, &scanner_pool)
             .await
             .unwrap()
             .unwrap();
@@ -1089,7 +1148,7 @@ mod tests {
 
         // Once the live owner releases its lease, the due wakeup becomes visible.
         owned_lease.release().await.unwrap();
-        let mut scanner = try_wake_scanner_lock(&pool, "default")
+        let mut scanner = try_wake_scanner_lock(&pool, &scanner_pool)
             .await
             .unwrap()
             .unwrap();
@@ -1104,24 +1163,25 @@ mod tests {
             eprintln!("skipping PostgreSQL compute pool test: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
-        let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
-        let node = ClusterNode::start((*pool).clone(), "127.0.0.1:7337".to_owned(), "pool-a")
+        let (pool, _schema) = crate::postgres::test_pool_shared_space(&url).await.unwrap();
+        let compute_pool = unique_compute_pool();
+        let node = ClusterNode::start((*pool).clone(), "127.0.0.1:7337".to_owned(), &compute_pool)
             .await
             .unwrap();
-        node.stop_heartbeat_for_test();
+        node.stop_heartbeat_for_test().await;
         let row: (String, Option<String>) =
             sqlx::query_as("SELECT compute_pool, app_version FROM cluster_nodes WHERE pod_id = $1")
                 .bind(node.pod_id())
                 .fetch_one(&*pool)
                 .await
                 .unwrap();
-        assert_eq!(row.0, "pool-a");
+        assert_eq!(row.0, compute_pool);
         assert_eq!(
             row.1.as_deref(),
             Some(crate::schema::schema_build_label().as_str()),
             "a current build registers its app version"
         );
-        assert_eq!(node.compute_pool(), "pool-a");
+        assert_eq!(node.compute_pool(), compute_pool.as_str());
         assert!(
             ClusterNode::start((*pool).clone(), "127.0.0.1:7337".to_owned(), "Pool_A")
                 .await
@@ -1175,11 +1235,12 @@ mod tests {
             return;
         }
         let url = std::env::var("NEHA_TEST_DATABASE_URL").expect("the probe database URL");
-        let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
-        let node = ClusterNode::start((*pool).clone(), "127.0.0.1:7337".to_owned(), "pool-a")
+        let (pool, _schema) = crate::postgres::test_pool_shared_space(&url).await.unwrap();
+        let compute_pool = unique_compute_pool();
+        let node = ClusterNode::start((*pool).clone(), "127.0.0.1:7337".to_owned(), &compute_pool)
             .await
             .unwrap();
-        node.stop_heartbeat_for_test();
+        node.stop_heartbeat_for_test().await;
         let row: (String, Option<String>) =
             sqlx::query_as("SELECT compute_pool, app_version FROM cluster_nodes WHERE pod_id = $1")
                 .bind(node.pod_id())
@@ -1191,7 +1252,7 @@ mod tests {
             "an N-1 insert leaves the compute pool at the column default"
         );
         assert_eq!(row.1, None, "an N-1 insert omits app_version");
-        assert_eq!(node.compute_pool(), "pool-a");
+        assert_eq!(node.compute_pool(), compute_pool.as_str());
     }
 
     #[tokio::test]
@@ -1202,7 +1263,9 @@ mod tests {
             );
             return;
         };
-        let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let (pool, _schema) = crate::postgres::test_pool_shared_space(&url).await.unwrap();
+        let pool_a = unique_compute_pool();
+        let pool_b = unique_compute_pool();
 
         // An N-1 scanner holds the historical default key.
         let mut legacy = pool.begin().await.unwrap();
@@ -1221,18 +1284,18 @@ mod tests {
                 .is_none(),
             "the default pool shares the legacy scanner lock key"
         );
-        let pool_a = try_wake_scanner_lock(&pool, "pool-a")
+        let pool_a_lock = try_wake_scanner_lock(&pool, &pool_a)
             .await
             .unwrap()
             .expect("a non-default pool uses its own lock key");
         assert!(
-            try_wake_scanner_lock(&pool, "pool-a")
+            try_wake_scanner_lock(&pool, &pool_a)
                 .await
                 .unwrap()
                 .is_none(),
             "one pool has one scanner at a time"
         );
-        let pool_b = try_wake_scanner_lock(&pool, "pool-b")
+        let pool_b_lock = try_wake_scanner_lock(&pool, &pool_b)
             .await
             .unwrap()
             .expect("different pools scan independently");
@@ -1241,8 +1304,8 @@ mod tests {
         // transaction only queues its rollback on the returned pooled
         // connection, which runs asynchronously in the background; the
         // advisory lock can still be held when the next statement asks for it.
-        pool_a.rollback().await.unwrap();
-        pool_b.rollback().await.unwrap();
+        pool_a_lock.rollback().await.unwrap();
+        pool_b_lock.rollback().await.unwrap();
 
         // Holding the exact non-default key blocks only that pool.
         let mut manual = pool.begin().await.unwrap();
@@ -1251,20 +1314,20 @@ mod tests {
              hashtext(COALESCE(current_schema(), '') || ':' || $2))",
         )
         .bind(WAKE_SCANNER_LOCK)
-        .bind("pool-a")
+        .bind(pool_a.as_str())
         .fetch_one(&mut *manual)
         .await
         .unwrap();
         assert!(held);
         assert!(
-            try_wake_scanner_lock(&pool, "pool-a")
+            try_wake_scanner_lock(&pool, &pool_a)
                 .await
                 .unwrap()
                 .is_none(),
             "the non-default key is the schema-scoped pool name"
         );
         assert!(
-            try_wake_scanner_lock(&pool, "pool-b")
+            try_wake_scanner_lock(&pool, &pool_b)
                 .await
                 .unwrap()
                 .is_some(),

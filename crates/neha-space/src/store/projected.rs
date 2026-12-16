@@ -1000,6 +1000,10 @@ mod tests {
         let appended = projected.append(failing).await.unwrap();
         assert_eq!(appended.events[0].seq, Seq::from_i64(2).unwrap());
         admin.close().await;
+        pool.close().await;
+        crate::postgres::drop_test_schema(&url, &schema)
+            .await
+            .unwrap();
     }
 
     #[cfg(feature = "postgres")]
@@ -1324,6 +1328,10 @@ mod tests {
             assert_eq!(decoys, 1200, "prefix delete must keep unrelated rows");
         }
         admin.close().await;
+        pool.close().await;
+        crate::postgres::drop_test_schema(&url, &schema)
+            .await
+            .unwrap();
     }
 
     #[cfg(feature = "postgres")]

@@ -110,8 +110,14 @@ pub async fn read_projection_metadata(
     let mut tables_q = exec.sql();
     if exec.dialect().is_postgres() {
         tables_q.push(
-            "SELECT table_name::text FROM information_schema.tables \
-             WHERE table_schema = current_schema()",
+            "SELECT c.relname::text \
+             FROM pg_catalog.pg_class c \
+             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+             WHERE n.nspname = current_schema() \
+               AND c.relkind IN ('r', 'p', 'v', 'f') \
+               AND (pg_catalog.pg_has_role(c.relowner, 'USAGE') \
+                    OR pg_catalog.has_table_privilege(c.oid, 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER') \
+                    OR pg_catalog.has_any_column_privilege(c.oid, 'SELECT, INSERT, UPDATE, REFERENCES'))",
         );
     } else {
         tables_q.push("SELECT name FROM sqlite_master WHERE type = 'table'");

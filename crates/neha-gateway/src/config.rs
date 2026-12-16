@@ -216,6 +216,9 @@ pub struct Config {
     pub trusted_proxies: Vec<IpNet>,
     /// The backend TCP connect timeout.
     pub connect_timeout: Duration,
+    /// How long a cold-wake request to a Space Pod may take before the
+    /// Gateway fails the request and retries another Pod.
+    pub cold_wake_timeout: Duration,
     /// The maximum wait for upstream response headers after request progress stops.
     pub response_header_timeout: Duration,
     /// The Cluster directory refresh interval.
@@ -276,6 +279,8 @@ impl Config {
         }
         let connect_timeout =
             duration_millis_env("NEHA_GATEWAY_CONNECT_TIMEOUT_MS", 750, 500, 1_000)?;
+        let cold_wake_timeout =
+            duration_millis_env("NEHA_GATEWAY_COLD_WAKE_TIMEOUT_MS", 2_000, 100, 30_000)?;
         let response_header_timeout = parse_response_header_timeout(
             optional("NEHA_GATEWAY_RESPONSE_HEADER_TIMEOUT_SECONDS")?.as_deref(),
         )?;
@@ -295,6 +300,7 @@ impl Config {
             secret,
             trusted_proxies,
             connect_timeout,
+            cold_wake_timeout,
             response_header_timeout,
             refresh_interval,
             websocket_idle_timeout,

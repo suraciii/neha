@@ -301,6 +301,11 @@ async fn the_real_gateway_process_routes_retries_and_rejects_forged_owners() {
         .execute(&admin)
         .await
         .unwrap();
+    admin.close().await;
+    pool.close().await;
+    neha_space::postgres::drop_test_schema(&database_url, &schema)
+        .await
+        .unwrap();
     drop(pool);
 }
 
@@ -472,6 +477,11 @@ async fn the_gateway_directory_loads_only_local_compute_pool_nodes() {
     sqlx::query("DELETE FROM cluster_nodes WHERE pod_id=ANY($1)")
         .bind([pod_a, pod_b])
         .execute(&admin)
+        .await
+        .unwrap();
+    admin.close().await;
+    pool.close().await;
+    neha_space::postgres::drop_test_schema(&database_url, &schema)
         .await
         .unwrap();
     drop(pool);
@@ -718,6 +728,11 @@ async fn a_real_cluster_space_use_handshake_crosses_the_gateway() {
     v6_forwarder.abort();
     v4_forwarder.abort();
     s3.abort();
+    admin.close().await;
+    pool.close().await;
+    neha_space::postgres::drop_test_schema(&database_url, &schema)
+        .await
+        .unwrap();
     drop(pool);
 }
 

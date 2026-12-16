@@ -120,6 +120,18 @@ pub struct DeploymentRuntime {
     pub(crate) containerized: bool,
     pub(crate) database_plan: neha_space::DatabasePlan,
     pub(crate) unfreeze_timeout: Duration,
+    /// The overall wait for a cold Cluster Owner to provision a Member.
+    #[cfg(feature = "postgres")]
+    pub(crate) member_provision_wait: Duration,
+    /// The pause between retried Cluster Member provisioning attempts.
+    #[cfg(feature = "postgres")]
+    pub(crate) member_provision_retry: Duration,
+    /// The interval between wakes of a still-cold Owner while entry waits.
+    #[cfg(feature = "postgres")]
+    pub(crate) member_provision_rewake: Duration,
+    /// The interval between Cluster maintenance rounds.
+    #[cfg(feature = "postgres")]
+    pub(crate) cluster_round_interval: Duration,
     /// This process's compute pool (`NEHA_COMPUTE_POOL`).
     pub(crate) compute_pool: String,
     /// The compute pools new Spaces may be assigned to (`NEHA_COMPUTE_POOLS`).
@@ -140,6 +152,64 @@ pub struct DeploymentRuntime {
 
 /// The historical name of the Deployment runtime.
 pub type Hosting = DeploymentRuntime;
+
+/// The bounded waits and cadences one runtime uses for lifecycle and Cluster
+/// coordination.
+#[derive(Clone, Copy)]
+struct RuntimeTimers {
+    /// How long a cross-pool unfreeze waits for the Space Pod to activate.
+    unfreeze_timeout: Duration,
+    /// The overall wait for a cold Cluster Owner to provision a Member.
+    #[cfg(feature = "postgres")]
+    member_provision_wait: Duration,
+    /// The pause between retried Cluster Member provisioning attempts.
+    #[cfg(feature = "postgres")]
+    member_provision_retry: Duration,
+    /// The interval between wakes of a still-cold Owner while entry waits.
+    #[cfg(feature = "postgres")]
+    member_provision_rewake: Duration,
+    /// The interval between Cluster maintenance rounds.
+    #[cfg(feature = "postgres")]
+    cluster_round_interval: Duration,
+}
+
+impl RuntimeTimers {
+    /// Production budgets: bounded below the Gateway's thirty-second response
+    /// timeout while leaving a cold Owner room to open.
+    const PRODUCTION: Self = Self {
+        unfreeze_timeout: Duration::from_secs(10),
+        #[cfg(feature = "postgres")]
+        member_provision_wait: Duration::from_secs(10),
+        #[cfg(feature = "postgres")]
+        member_provision_retry: Duration::from_millis(200),
+        #[cfg(feature = "postgres")]
+        member_provision_rewake: Duration::from_secs(1),
+        #[cfg(feature = "postgres")]
+        cluster_round_interval: Duration::from_secs(1),
+    };
+
+    /// Short budgets for integration fixtures so no test waits out a
+    /// production timer.
+    #[cfg(any(test, all(feature = "postgres", feature = "test-support")))]
+    const FOR_TEST: Self = Self {
+        // 300 ms and the old 2 s budget both flaked under 8-way hosted CI
+        // PostgreSQL load while a Space Pod was activating; keep a bounded
+        // budget that is short of the 10 s production timeout but ample for a
+        // loaded runner.
+        unfreeze_timeout: Duration::from_secs(5),
+        // 1 s still timed out in hosted CI and eight-way local runs when
+        // `cluster_cold_invitation_entry_waits_out_a_slow_owner_open` opened
+        // the Owner Pod under load; keep a bounded budget below production.
+        #[cfg(feature = "postgres")]
+        member_provision_wait: Duration::from_secs(5),
+        #[cfg(feature = "postgres")]
+        member_provision_retry: Duration::from_millis(25),
+        #[cfg(feature = "postgres")]
+        member_provision_rewake: Duration::from_millis(50),
+        #[cfg(feature = "postgres")]
+        cluster_round_interval: Duration::from_millis(25),
+    };
+}
 
 /// Runs `f` with unique access to a test Deployment's runtime fields.
 ///
@@ -1490,6 +1560,7 @@ impl DeploymentRuntime {
             neha_host::oauth::ExternalSignIn::new(&auth, policy.security.clone())
                 .expect("an empty provider list builds no client");
         let key = [7; 32];
+        let timers = RuntimeTimers::FOR_TEST;
         store.set_subject_key(key);
         let hosting = Arc::new(Self {
             cp: Arc::new(ControlPlane {
@@ -1548,7 +1619,15 @@ impl DeploymentRuntime {
             kek: None,
             containerized: false,
             database_plan: neha_space::DatabasePlan::Sqlite,
-            unfreeze_timeout: Duration::from_secs(20),
+            unfreeze_timeout: timers.unfreeze_timeout,
+            #[cfg(feature = "postgres")]
+            member_provision_wait: timers.member_provision_wait,
+            #[cfg(feature = "postgres")]
+            member_provision_retry: timers.member_provision_retry,
+            #[cfg(feature = "postgres")]
+            member_provision_rewake: timers.member_provision_rewake,
+            #[cfg(feature = "postgres")]
+            cluster_round_interval: timers.cluster_round_interval,
             compute_pool: pool_config.compute_pool,
             compute_pools: pool_config.compute_pools,
             local_compute_pools: pool_config.local_compute_pools,
@@ -1687,6 +1766,7 @@ impl DeploymentRuntime {
             Role::All,
             neha_space::config::PrivateRoots::default(),
             auth,
+            RuntimeTimers::FOR_TEST,
         )
         .await
     }
@@ -1700,7 +1780,16 @@ impl DeploymentRuntime {
         role: Role,
         private_roots: neha_space::config::PrivateRoots,
     ) -> Result<RunningHosting, HostingError> {
-        Self::start_with_plan_and_auth(config, plan, listener, role, private_roots, None).await
+        Self::start_with_plan_and_auth(
+            config,
+            plan,
+            listener,
+            role,
+            private_roots,
+            None,
+            RuntimeTimers::PRODUCTION,
+        )
+        .await
     }
 
     async fn start_with_plan_and_auth(
@@ -1710,6 +1799,7 @@ impl DeploymentRuntime {
         role: Role,
         private_roots: neha_space::config::PrivateRoots,
         auth: Option<neha_space::config::AuthConfig>,
+        timers: RuntimeTimers,
     ) -> Result<RunningHosting, HostingError> {
         let deployment = plan.deployment;
         if !deployment.is_cluster() && role != Role::All {
@@ -2021,7 +2111,15 @@ impl DeploymentRuntime {
             kek,
             containerized,
             database_plan,
-            unfreeze_timeout: Duration::from_secs(20),
+            unfreeze_timeout: timers.unfreeze_timeout,
+            #[cfg(feature = "postgres")]
+            member_provision_wait: timers.member_provision_wait,
+            #[cfg(feature = "postgres")]
+            member_provision_retry: timers.member_provision_retry,
+            #[cfg(feature = "postgres")]
+            member_provision_rewake: timers.member_provision_rewake,
+            #[cfg(feature = "postgres")]
+            cluster_round_interval: timers.cluster_round_interval,
             compute_pool: pool_config.compute_pool,
             compute_pools: pool_config.compute_pools,
             local_compute_pools: pool_config.local_compute_pools,
@@ -2126,6 +2224,7 @@ impl DeploymentRuntime {
         });
         #[cfg(feature = "postgres")]
         let cluster_task = if self.placement.needs_cluster_task() {
+            let cluster_round_interval = self.cluster_round_interval;
             let cluster_hosting = Arc::downgrade(&self);
             let cluster_guard = BackgroundTaskGuard(cluster_hosting.clone());
             Some(tokio::spawn(async move {
@@ -2155,7 +2254,7 @@ impl DeploymentRuntime {
                         break;
                     }
                     ticks = ticks.wrapping_add(1);
-                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    tokio::time::sleep(cluster_round_interval).await;
                 }
             }))
         } else {
@@ -2318,6 +2417,7 @@ impl DeploymentRuntime {
         } else {
             0
         };
+        let timers = RuntimeTimers::FOR_TEST;
         let hosting = Arc::new(Self {
             cp: Arc::new(ControlPlane {
                 policy,
@@ -2374,7 +2474,15 @@ impl DeploymentRuntime {
             kek,
             containerized: false,
             database_plan: neha_space::DatabasePlan::Sqlite,
-            unfreeze_timeout: Duration::from_secs(20),
+            unfreeze_timeout: timers.unfreeze_timeout,
+            #[cfg(feature = "postgres")]
+            member_provision_wait: timers.member_provision_wait,
+            #[cfg(feature = "postgres")]
+            member_provision_retry: timers.member_provision_retry,
+            #[cfg(feature = "postgres")]
+            member_provision_rewake: timers.member_provision_rewake,
+            #[cfg(feature = "postgres")]
+            cluster_round_interval: timers.cluster_round_interval,
             compute_pool: pool_config.compute_pool,
             compute_pools: pool_config.compute_pools,
             local_compute_pools: pool_config.local_compute_pools,

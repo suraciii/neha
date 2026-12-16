@@ -22,15 +22,22 @@ struct Facts {
 /// libproc answers zero bytes both for a process that is gone and for a query
 /// it could not complete; `errno` separates the two. Only `ESRCH` means the
 /// process is gone, and nothing else is read as that.
-fn facts(pid: i32) -> Identity<Facts> {
+///
+/// XNU skips an unreaped zombie with `arg = 0` and answers `ESRCH`, hiding a
+/// child that has exited but is still reserved by the kernel. `include_zombie`
+/// passes `arg = 1` so the zombie lookup returns the real birth time and state;
+/// only [`birth`] needs that. Live-process callers keep `include_zombie = false`
+/// and treat an ended process as gone.
+fn facts(pid: i32, include_zombie: bool) -> Identity<Facts> {
     let mut info = MaybeUninit::<libc::proc_bsdinfo>::uninit();
     let len = size_of_val(&info) as i32;
+    let arg = if include_zombie { 1 } else { 0 };
     // SAFETY: the buffer is exactly the structure requested by PROC_PIDTBSDINFO.
     let read = unsafe {
         libc::proc_pidinfo(
             pid,
             libc::PROC_PIDTBSDINFO,
-            0,
+            arg,
             info.as_mut_ptr().cast(),
             len,
         )
@@ -43,17 +50,21 @@ fn facts(pid: i32) -> Identity<Facts> {
     }
     // SAFETY: proc_pidinfo filled the complete structure.
     let info = unsafe { info.assume_init() };
+    let ended = info.pbi_status == libc::SZOMB;
+    if ended && !include_zombie {
+        return Identity::Gone;
+    }
     Identity::Live(Facts {
         parent: info.pbi_ppid as i32,
         birth: (info.pbi_start_tvsec, info.pbi_start_tvusec),
-        ended: info.pbi_status == libc::SZOMB,
+        ended,
     })
 }
 
 /// Returns one process's parent and birth identity, or why the platform
 /// could not.
 fn identity(pid: i32) -> Identity<(i32, Birth)> {
-    facts(pid).map(|facts| (facts.parent, facts.birth))
+    facts(pid, false).map(|facts| (facts.parent, facts.birth))
 }
 
 fn children(parent: i32) -> Vec<i32> {
@@ -77,16 +88,17 @@ fn children(parent: i32) -> Vec<i32> {
     }
 }
 
-/// Returns one process's birth identity, when it is alive.
+/// Returns one process's birth identity while its PID is still reserved.
 ///
 /// The birth time is what makes a recorded process id trustworthy after the
 /// kernel reuses it; a signal path compares the identity it captured at spawn
-/// with this answer before it signals. A start refuses on `None`: the child
-/// is unreaped at that point, so a session whose leader cannot be named must
-/// not begin.
+/// with this answer before it signals. A start refuses on `None`: the just
+/// spawned child is unreaped at that point, and an unreaped zombie still holds
+/// its PID, so reading the zombie's birth time lets a session whose leader
+/// exited immediately begin instead of refusing it.
 pub fn birth(pid: u32) -> Option<Birth> {
-    match identity(pid as i32) {
-        Identity::Live((_, birth)) => Some(birth),
+    match facts(pid as i32, true) {
+        Identity::Live(facts) => Some(facts.birth),
         Identity::Gone | Identity::Unknown => None,
     }
 }
@@ -113,7 +125,7 @@ pub fn presence(pid: u32, birth: Birth) -> Identity<()> {
 /// reserved: nothing the kernel starts in the meantime can have that id or
 /// start a process group named after it.
 pub fn exited_unreaped(pid: u32) -> bool {
-    match facts(pid as i32) {
+    match facts(pid as i32, false) {
         Identity::Gone => true,
         Identity::Live(facts) => facts.ended,
         // A query that failed says nothing: the caller keeps waiting.
@@ -250,5 +262,26 @@ mod tests {
         parent.wait().unwrap();
         tree.finish();
         assert_eq!(output.read(&mut [0]).unwrap(), 0);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_unreaped_zombie_reports_its_birth_but_is_not_present() {
+        let mut child = Command::new("/usr/bin/true").spawn().unwrap();
+        let pid = child.id();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !exited_unreaped(pid) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the child did not become an unreaped zombie"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let birth = birth(pid).expect("an unreaped zombie still reports its birth time");
+        assert!(
+            matches!(presence(pid, birth), Identity::Gone),
+            "a zombie must never look live to presence()"
+        );
+        child.wait().unwrap();
     }
 }

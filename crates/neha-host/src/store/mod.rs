@@ -941,8 +941,16 @@ impl HostStore {
         control_pool: sqlx::PgPool,
     ) -> Result<Self, HostError> {
         let schema_version = verify_host_schema_version(&control_pool).await?;
+        // Tests open several Hosts and Pods in one process; sixteen idle lock
+        // connections per Host multiplied across fixtures and exhausted the
+        // shared PostgreSQL server. Production keeps its full pool.
+        let directory_lock_connections = if cfg!(any(test, feature = "test-support")) {
+            4
+        } else {
+            16
+        };
         let directory_lock_pool = sqlx::postgres::PgPoolOptions::new()
-            .max_connections(16)
+            .max_connections(directory_lock_connections)
             .connect_with(control_pool.connect_options().as_ref().clone())
             .await?;
         Ok(Self {

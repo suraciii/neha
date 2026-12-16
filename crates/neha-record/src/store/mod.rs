@@ -1490,7 +1490,9 @@ pub trait RecordBackend: ReadBackend + Send + Sync {
         Box::pin(async { Ok(()) })
     }
     /// Simulates process death without running the Drop release safety net.
-    fn simulate_crash_for_test(&self) {}
+    fn simulate_crash_for_test(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async {})
+    }
 }
 
 /// A cloneable reader over the record.
@@ -2675,7 +2677,7 @@ impl RecordBackend for Arc<dyn RecordBackend> {
     fn refresh_wakeup(&self) -> BoxFuture<'_, Result<(), StoreError>> {
         (**self).refresh_wakeup()
     }
-    fn simulate_crash_for_test(&self) {
+    fn simulate_crash_for_test(&self) -> BoxFuture<'_, ()> {
         (**self).simulate_crash_for_test()
     }
 }
