@@ -28,6 +28,7 @@ use crate::picture::Picture;
 #[cfg(any(windows, test))]
 mod clixml;
 mod fs;
+pub mod mcp;
 mod process;
 mod process_sessions;
 #[cfg(unix)]

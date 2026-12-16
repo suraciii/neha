@@ -20,12 +20,12 @@ use neha::record::ScreenGeometry;
 
 pub use neha::computer::{
     APP_OBSERVE_VERSION, AccessFrame, AppControlDriver, CANCEL_VERSION, CHANNEL_VERSION,
-    CONTROL_INPUT_VERSION, LOCAL_NATIVE_VERSION, MIN_CHANNEL_VERSION, PERMISSION_REQUEST_VERSION,
-    PROCESS_BACKGROUND_VERSION, PROCESS_CWD_WAIT_VERSION, PROCESS_PEEK_VERSION, PROCESS_VERSION,
-    ProcessReadView, ProcessSignal, ReadIsolationReport, SCREEN_GEOMETRY_VERSION,
-    SECRET_FILES_VERSION, SECRET_SCREEN_VERSION, SyncedProcessSession, WRITE_WORKING_DIR_VERSION,
-    WatchReason,
-};
+    COMPUTER_MCP_VERSION, CONTROL_INPUT_VERSION, LOCAL_NATIVE_VERSION, MIN_CHANNEL_VERSION,
+    McpContentBlock, McpServerInfo, McpServerState, McpToolInfo, McpToolResult,
+    PERMISSION_REQUEST_VERSION, PROCESS_BACKGROUND_VERSION, PROCESS_CWD_WAIT_VERSION,
+    PROCESS_PEEK_VERSION, PROCESS_VERSION, ProcessReadView, ProcessSignal, ReadIsolationReport,
+    SCREEN_GEOMETRY_VERSION, SECRET_FILES_VERSION, SECRET_SCREEN_VERSION, SyncedProcessSession,
+    WRITE_WORKING_DIR_VERSION, WatchReason, WirePicture,};
 
 /// Whether a cursor is at its default zero, so a frame omits it.
 ///
@@ -530,6 +530,36 @@ pub enum HostFrame {
         /// The event to inject.
         event: ControlEvent,
     },
+    /// Lists the tools one Computer-local MCP server offers.
+    ///
+    /// Only the server's configured name crosses the channel: its command,
+    /// arguments, working directory, and environment stay on the owner's
+    /// machine. A Space sends this frame only to a Computer that speaks
+    /// [`COMPUTER_MCP_VERSION`].
+    McpList {
+        /// The id the Space assigned this request.
+        id: u64,
+        /// The configured server whose tools to list.
+        server: String,
+    },
+    /// Calls one tool of a Computer-local MCP server.
+    ///
+    /// The call carries no environment, credential, or secret: a Computer
+    /// MCP server runs with the machine's own state and the owner's explicit
+    /// local configuration, never with a Space Vault credential. A Space sends
+    /// this frame only to a Computer that speaks [`COMPUTER_MCP_VERSION`].
+    McpCall {
+        /// The id the Space assigned this request.
+        id: u64,
+        /// The Bot whose call this is.
+        bot: String,
+        /// The configured server to call.
+        server: String,
+        /// The tool's original name in that server.
+        tool: String,
+        /// The arguments the server receives.
+        arguments: serde_json::Value,
+    },
     /// Cancels an action or file transfer the Space stopped waiting for.
     ///
     /// The Computer drops the matching queued frame or ends the running action
@@ -561,8 +591,9 @@ impl HostFrame {
             | Self::ProcessStop { id, .. }
             | Self::ProcessList { id, .. }
             | Self::SetScreenGeometry { id, .. }
-            | Self::PermissionRequest { id, .. } => Some(*id),
-            Self::Welcome
+            | Self::PermissionRequest { id, .. }
+            | Self::McpList { id, .. }
+            | Self::McpCall { id, .. } => Some(*id),            Self::Welcome
             | Self::QueryPermissions
             | Self::Cancel { .. }
             | Self::ProcessStopRun { .. }
@@ -676,23 +707,6 @@ impl Drop for ControlEvent {
 
 fn zeroize_text(text: &mut String) {
     text.zeroize();
-}
-
-/// One picture a screenshot result carries.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WirePicture {
-    /// The media type, such as `image/jpeg`.
-    pub media_type: String,
-    /// The bytes, as URL-safe base64 without padding.
-    pub bytes: String,
-    /// The picture's width.
-    pub width: u32,
-    /// The picture's height.
-    pub height: u32,
-    /// The display width this picture was scaled from.
-    pub display_width: u32,
-    /// The display height this picture was scaled from.
-    pub display_height: u32,
 }
 
 /// The operating system a Computer runs, as its greeting names it.
@@ -818,7 +832,14 @@ pub enum DeviceFrame {
         /// for the legacy CLI fallback, and `none` when neither is usable.
         #[serde(default)]
         app_control_driver: AppControlDriver,
-    },
+        /// The Computer-local MCP servers this machine has configured, with
+        /// only their names, state, and known tool count.
+        ///
+        /// Absent from a greeting written before the field existed; an older
+        /// daemon carries none and the Space treats its machine as having no
+        /// Computer MCP servers.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        mcp_servers: Vec<McpServerInfo>,    },
     /// Replaces this channel's permission observations after a query.
     Permissions {
         /// The complete current list, including an empty list.
@@ -841,6 +862,30 @@ pub enum DeviceFrame {
         /// picture says the action failed instead.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         picture: Option<WirePicture>,
+    },
+    /// Returns the tools one Computer-local MCP server offers.
+    McpTools {
+        /// The id of the request this answers.
+        id: u64,
+        /// The configured server whose tools this lists.
+        server: String,
+        /// The tools the server listed; absent when listing failed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tools: Option<Vec<McpToolInfo>>,
+        /// Why the server could not list its tools; absent on success.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// Returns the result of one Computer-local MCP tool call.
+    McpResult {
+        /// The id of the request this answers.
+        id: u64,
+        /// The content blocks the server returned.
+        #[serde(default)]
+        content: Vec<McpContentBlock>,
+        /// Whether the server reported the call as a tool-level error.
+        #[serde(default)]
+        is_error: bool,
     },
     /// Returns a file's bytes (a File take response).
     Bytes {
@@ -1049,13 +1094,13 @@ mod tests {
 
     use super::{
         APP_OBSERVE_VERSION, AppControlDriver, CANCEL_VERSION, CHANNEL_VERSION,
-        CONTROL_INPUT_VERSION, ControlEvent, DeviceFrame, HostFrame, LOCAL_NATIVE_VERSION,
-        MAX_CHANNEL_FRAME_BYTES, MAX_CONTROL_TEXT_BYTES, MAX_CONTROL_TEXT_CHARS,
-        MIN_CHANNEL_VERSION, PERMISSION_REQUEST_VERSION, PROCESS_BACKGROUND_VERSION,
-        PROCESS_CWD_WAIT_VERSION, PROCESS_PEEK_VERSION, PROCESS_VERSION, PlatformOs,
-        ProcessReadView, ProcessSignal, SCREEN_GEOMETRY_VERSION, SECRET_SCREEN_VERSION,
-        SyncedProcessSession, WRITE_WORKING_DIR_VERSION, WatchReason, WireAction, WirePicture,
-    };
+        COMPUTER_MCP_VERSION, CONTROL_INPUT_VERSION, ControlEvent, DeviceFrame, HostFrame,
+        LOCAL_NATIVE_VERSION, MAX_CHANNEL_FRAME_BYTES, MAX_CONTROL_TEXT_BYTES,
+        MAX_CONTROL_TEXT_CHARS, MIN_CHANNEL_VERSION, PERMISSION_REQUEST_VERSION,
+        PROCESS_BACKGROUND_VERSION, PROCESS_CWD_WAIT_VERSION, PROCESS_PEEK_VERSION,
+        PROCESS_VERSION, PlatformOs, ProcessReadView, ProcessSignal, SCREEN_GEOMETRY_VERSION,
+        SECRET_SCREEN_VERSION, SyncedProcessSession, WRITE_WORKING_DIR_VERSION, WatchReason,
+        WireAction, WirePicture,    };
     use crate::action::{Action, ActionResult, ActionStatus, ToolOutput};
     use neha::record::ScreenGeometry;
 
@@ -1064,9 +1109,9 @@ mod tests {
     }
 
     #[test]
-    fn the_channel_is_pinned_to_version_twenty_two_and_a_64_mib_frame() {
-        assert_eq!(CHANNEL_VERSION, 22);
-        assert_eq!(MIN_CHANNEL_VERSION, 18);
+    fn the_channel_is_pinned_to_version_twenty_three_and_a_64_mib_frame() {
+        assert_eq!(CHANNEL_VERSION, 23);
+        assert_eq!(COMPUTER_MCP_VERSION, 23);        assert_eq!(MIN_CHANNEL_VERSION, 18);
         assert_eq!(APP_OBSERVE_VERSION, 22);
         assert_eq!(PERMISSION_REQUEST_VERSION, 22);
         assert_eq!(WRITE_WORKING_DIR_VERSION, 21);
@@ -1087,6 +1132,7 @@ mod tests {
         const { assert!(PROCESS_PEEK_VERSION <= CHANNEL_VERSION) };
         const { assert!(CONTROL_INPUT_VERSION <= CHANNEL_VERSION) };
         const { assert!(SCREEN_GEOMETRY_VERSION <= CHANNEL_VERSION) };
+        const { assert!(COMPUTER_MCP_VERSION <= CHANNEL_VERSION) };
         const { assert!(LOCAL_NATIVE_VERSION <= CHANNEL_VERSION) };
         const { assert!(MIN_CHANNEL_VERSION <= WRITE_WORKING_DIR_VERSION) };
         const { assert!(WRITE_WORKING_DIR_VERSION <= CHANNEL_VERSION) };
@@ -1982,6 +2028,7 @@ mod tests {
                     origin: None,
                     connection: None,
                     app_control_driver: AppControlDriver::None,
+                    mcp_servers: vec![],
                 },
                 json!({
                     "type": "hello",
@@ -2386,6 +2433,7 @@ mod tests {
             origin: None,
             connection: None,
             app_control_driver: AppControlDriver::None,
+            mcp_servers: vec![],
         };
         let json = serde_json::to_value(&hello).unwrap();
         assert_eq!(json["supports_text_input"], true);
@@ -2487,7 +2535,12 @@ mod tests {
 
 #[cfg(test)]
 mod working_dir_fallback_tests {
-    use super::{AccessFrame, HostFrame, WireAction};
+    use serde_json::json;
+
+    use super::{
+        AccessFrame, CHANNEL_VERSION, DeviceFrame, HostFrame, McpContentBlock, McpServerInfo,
+        McpServerState, McpToolInfo, PlatformOs, WireAction, WirePicture,
+    };
 
     #[test]
     fn an_action_working_dir_fallback_defaults_off_and_round_trips() {
@@ -2603,5 +2656,204 @@ mod working_dir_fallback_tests {
         let text = serde_json::to_string(&plain).unwrap();
         assert!(!text.contains("working_dir_fallback"), "{text}");
         assert!(!text.contains("working_dir"), "{text}");
+    }
+
+    #[test]
+    fn computer_mcp_frames_carry_only_their_declared_fields() {
+        let list = HostFrame::McpList {
+            id: 41,
+            server: "chrome-devtools".to_owned(),
+        };
+        let json = serde_json::to_value(&list).unwrap();
+        assert_eq!(
+            json,
+            json!({ "type": "mcp_list", "id": 41, "server": "chrome-devtools" })
+        );
+        assert_eq!(serde_json::from_value::<HostFrame>(json).unwrap(), list);
+
+        let call = HostFrame::McpCall {
+            id: 42,
+            bot: "bot-1".to_owned(),
+            server: "playwright".to_owned(),
+            tool: "browser_navigate".to_owned(),
+            arguments: json!({ "url": "https://example.com" }),
+        };
+        let json = serde_json::to_value(&call).unwrap();
+        assert_eq!(
+            json,
+            json!({
+                "type": "mcp_call",
+                "id": 42,
+                "bot": "bot-1",
+                "server": "playwright",
+                "tool": "browser_navigate",
+                "arguments": { "url": "https://example.com" },
+            })
+        );
+        // The wire shape itself has no place for a Space credential: a frame
+        // cannot carry an env, credential, or secret field.
+        let keys: Vec<&str> = json
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        for field in [
+            "env",
+            "secret",
+            "secrets",
+            "credential",
+            "token",
+            "headers",
+            "url",
+        ] {
+            assert!(
+                !keys.contains(&field),
+                "a Computer MCP frame has no {field}"
+            );
+        }
+        assert_eq!(serde_json::from_value::<HostFrame>(json).unwrap(), call);
+        assert_eq!(list.request_id(), Some(41));
+        assert_eq!(call.request_id(), Some(42));
+    }
+
+    #[test]
+    fn computer_mcp_answers_round_trip_text_and_a_bounded_picture() {
+        let picture = WirePicture {
+            media_type: "image/jpeg".to_owned(),
+            bytes: "AAEC/w".to_owned(),
+            width: 640,
+            height: 480,
+            display_width: 640,
+            display_height: 480,
+        };
+        let tools = DeviceFrame::McpTools {
+            id: 51,
+            server: "chrome-devtools".to_owned(),
+            tools: Some(vec![McpToolInfo {
+                name: "take_screenshot".to_owned(),
+                description: "Capture the page.".to_owned(),
+                input_schema: json!({ "type": "object", "properties": {} }),
+                read_only_hint: Some(true),
+                destructive_hint: false,
+            }]),
+            error: None,
+        };
+        let json = serde_json::to_value(&tools).unwrap();
+        assert_eq!(
+            json,
+            json!({
+                "type": "mcp_tools",
+                "id": 51,
+                "server": "chrome-devtools",
+                "tools": [{
+                    "name": "take_screenshot",
+                    "description": "Capture the page.",
+                    "input_schema": { "type": "object", "properties": {} },
+                    "read_only_hint": true,
+                }],
+            })
+        );
+        assert_eq!(serde_json::from_value::<DeviceFrame>(json).unwrap(), tools);
+
+        let result = DeviceFrame::McpResult {
+            id: 52,
+            content: vec![
+                McpContentBlock::Text {
+                    text: "captured".to_owned(),
+                },
+                McpContentBlock::Image {
+                    picture: picture.clone(),
+                },
+            ],
+            is_error: false,
+        };
+        let json = serde_json::to_value(&result).unwrap();
+        assert_eq!(
+            json,
+            json!({
+                "type": "mcp_result",
+                "id": 52,
+                "content": [
+                    { "type": "text", "text": "captured" },
+                    { "type": "image", "picture": {
+                        "media_type": "image/jpeg",
+                        "bytes": "AAEC/w",
+                        "width": 640,
+                        "height": 480,
+                        "display_width": 640,
+                        "display_height": 480,
+                    }},
+                ],
+                "is_error": false,
+            })
+        );
+        assert_eq!(serde_json::from_value::<DeviceFrame>(json).unwrap(), result);
+
+        let failed = DeviceFrame::McpTools {
+            id: 53,
+            server: "broken".to_owned(),
+            tools: None,
+            error: Some("the MCP server did not answer in time".to_owned()),
+        };
+        let json = serde_json::to_value(&failed).unwrap();
+        assert_eq!(
+            json,
+            json!({
+                "type": "mcp_tools",
+                "id": 53,
+                "server": "broken",
+                "error": "the MCP server did not answer in time",
+            })
+        );
+    }
+
+    #[test]
+    fn a_greeting_reports_configured_mcp_servers_without_credentials() {
+        let hello = DeviceFrame::Hello {
+            version: CHANNEL_VERSION,
+            computer: "computer-1".to_owned(),
+            workspace: "/home/me/.neha/workspace".to_owned(),
+            sandbox: false,
+            supports_grants: Some(false),
+            supports_full_access: Some(true),
+            supports_cwd: Some(true),
+            path_style: None,
+            supports_screen: Some(true),
+            supports_local_viewing: true,
+            supports_local_control: true,
+            supports_app_control: false,
+            supports_text_input: true,
+            supports_horizontal_wheel: true,
+            os: Some(PlatformOs::Linux),
+            read_isolation: None,
+            permissions: vec![],
+            origin: None,
+            connection: None,
+            mcp_servers: vec![McpServerInfo {
+                name: "chrome-devtools".to_owned(),
+                state: McpServerState::Idle,
+                tool_count: None,
+            }],
+        };
+        let text = serde_json::to_string(&hello).unwrap();
+        assert!(text.contains("\"mcp_servers\""), "{text}");
+        assert!(text.contains("\"state\":\"idle\""), "{text}");
+        assert_eq!(serde_json::from_str::<DeviceFrame>(&text).unwrap(), hello);
+
+        // A version 21 daemon's greeting has no field and still decodes.
+        let old: DeviceFrame = serde_json::from_value(json!({
+            "type": "hello",
+            "version": 21,
+            "computer": "computer-1",
+            "workspace": "/home/me/.neha/workspace",
+            "sandbox": false,
+            "permissions": [],
+        }))
+        .unwrap();
+        let DeviceFrame::Hello { mcp_servers, .. } = old else {
+            panic!("an old greeting decodes as a Hello");
+        };
+        assert!(mcp_servers.is_empty());
     }
 }

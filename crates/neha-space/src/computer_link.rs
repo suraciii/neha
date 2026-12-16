@@ -20,7 +20,9 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use neha::id::Id;
 use neha::record::ScreenGeometry;
-use neha_computer::channel::{DeviceFrame, HostFrame, PlatformOs, WirePicture};
+use neha_computer::channel::{
+    DeviceFrame, HostFrame, McpContentBlock, McpServerInfo, McpToolInfo, PlatformOs, WirePicture,
+};
 use neha_computer::{Action, ActionResult, ActionStatus};
 #[cfg(feature = "test-support")]
 use tokio::sync::Notify;
@@ -239,8 +241,31 @@ pub enum Answer {
         /// Why it could not apply the size; absent on success.
         error: Option<String>,
     },
+    /// The Computer listed one MCP server's tools.
+    McpTools {
+        /// The tools listed; empty when the server reported an error.
+        tools: Vec<McpToolInfo>,
+        /// Why the server could not list its tools.
+        error: Option<String>,
+    },
+    /// The Computer answered one Computer-local MCP tool call.
+    McpResult {
+        /// The bounded content blocks returned.
+        content: Vec<McpResultBlock>,
+        /// Whether the server reported a tool-level error.
+        is_error: bool,
+    },
     /// The channel went away before it answered.
     Gone(String),
+}
+
+/// One content block a Computer-local MCP result carried to the Space.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum McpResultBlock {
+    /// A text block.
+    Text(String),
+    /// An inline picture, bounded by the shared picture limits.
+    Picture(PictureBytes),
 }
 
 /// How an authorized request ended.
@@ -294,6 +319,9 @@ pub struct ComputerLink {
     writer_stopped: watch::Sender<bool>,
     /// The writer's abort handle; the socket handler owns its join.
     writer_abort: Mutex<Option<tokio::task::AbortHandle>>,
+    /// The Computer-local MCP servers its greeting reported, by name,
+    /// state, and known tool count (never commands or credentials).
+    mcp_servers: Mutex<Vec<McpServerInfo>>,
 }
 
 /// The screen capabilities this machine declared in its current greeting.
@@ -396,7 +424,53 @@ impl ComputerLink {
             closer,
             writer_stopped,
             writer_abort: Mutex::new(None),
+            mcp_servers: Mutex::new(Vec::new()),
         }
+    }
+
+    /// Records the Computer-local MCP servers one greeting reported.
+    pub fn set_mcp_servers(&self, servers: Vec<McpServerInfo>) {
+        *self.mcp_servers.lock().expect("computer mcp lock") = servers;
+    }
+
+    /// The Computer-local MCP servers this channel reported.
+    #[must_use]
+    pub fn mcp_servers(&self) -> Vec<McpServerInfo> {
+        self.mcp_servers.lock().expect("computer mcp lock").clone()
+    }
+
+    /// Lists one configured Computer-local MCP server's tools.
+    pub async fn mcp_list(&self, id: u64, server: &str) -> Answer {
+        self.request(
+            id,
+            HostFrame::McpList {
+                id,
+                server: server.to_owned(),
+            },
+        )
+        .await
+    }
+
+    /// Calls one tool of a configured Computer-local MCP server.
+    pub async fn mcp_call(
+        &self,
+        id: u64,
+        bot: Id,
+        server: &str,
+        tool: &str,
+        arguments: serde_json::Value,
+    ) -> Answer {
+        self.request(
+            id,
+            HostFrame::McpCall {
+                id,
+                bot: bot.to_string(),
+                server: server.to_owned(),
+                tool: tool.to_owned(),
+                arguments,
+            },
+        )
+        .await
     }
 
     pub(crate) fn declared_screen(&self) -> Option<bool> {
@@ -1030,6 +1104,37 @@ pub fn answer(frame: DeviceFrame) -> Option<(u64, Answer)> {
         DeviceFrame::ScreenGeometryApplied { id, error } => {
             Some((id, Answer::ScreenGeometryApplied { error }))
         }
+        DeviceFrame::McpTools {
+            id, tools, error, ..
+        } => Some((
+            id,
+            Answer::McpTools {
+                tools: tools.unwrap_or_default(),
+                error,
+            },
+        )),
+        DeviceFrame::McpResult {
+            id,
+            content,
+            is_error,
+        } => Some((
+            id,
+            Answer::McpResult {
+                content: content
+                    .into_iter()
+                    .map(|block| match block {
+                        McpContentBlock::Text { text } => McpResultBlock::Text(text),
+                        McpContentBlock::Image { picture } => match decode_picture(picture) {
+                            Some(picture) => McpResultBlock::Picture(picture),
+                            None => McpResultBlock::Text(
+                                "[an image from the MCP server could not be decoded]".to_owned(),
+                            ),
+                        },
+                    })
+                    .collect(),
+                is_error,
+            },
+        )),
         // A screen's outcome belongs to its own connection: the Space reads
         // these frames to tell a waiting viewer what happened.
         DeviceFrame::ScreenFailed { .. }
@@ -1319,6 +1424,32 @@ impl ComputerLinks {
     /// Whether the acting account may operate this Computer's applications.
     pub(crate) fn offers_apps(&self, computer: &crate::state::ComputerView, acting: Id) -> bool {
         computer.owner == acting && self.app_control(computer.id, &computer.kind)
+    }
+
+    /// Whether the acting account may use this Computer's local MCP servers.
+    ///
+    /// Only the machine's owner decides what its MCP servers run, and only a
+    /// live channel speaking [`neha::computer::COMPUTER_MCP_VERSION`] can
+    /// serve them; an SSH Computer dials no daemon and runs none.
+    pub(crate) fn offers_computer_mcp(
+        &self,
+        computer: &crate::state::ComputerView,
+        acting: Id,
+    ) -> bool {
+        computer.kind != "ssh"
+            && computer.owner == acting
+            && self
+                .link(computer.id)
+                .is_some_and(|link| link.channel_version() >= neha::computer::COMPUTER_MCP_VERSION)
+    }
+
+    /// The Computer-local MCP servers this Computer's current greeting
+    /// reported.
+    #[must_use]
+    pub fn mcp_servers(&self, computer: Id) -> Vec<McpServerInfo> {
+        self.link(computer)
+            .map(|link| link.mcp_servers())
+            .unwrap_or_default()
     }
 
     /// Only the isolated Hosted desktop offers screen actions and remote control.

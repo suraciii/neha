@@ -331,6 +331,7 @@ pub(super) fn vault_runtime<'a>(
         standing_aside: Mutex::new(None),
         granted: Mutex::new(std::collections::HashMap::new()),
         last: Mutex::new(None),
+        mcp_picture: Mutex::new(None),
         plane: None,
     }
 }

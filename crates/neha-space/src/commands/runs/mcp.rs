@@ -9,7 +9,8 @@ use crate::local::LocalPluginRoot;
 use crate::mcp::{McpCredentialError, ResolvedMcpCredential, refresh_after_rejection};
 use crate::secrets::Secrets;
 use neha_bot::run::{
-    ExposedMcpTool, McpCatalog, OfferedTools, ScreenOffer, UnavailableMcp, run_tools_and_skills,
+    ComputerMcpSource, ExposedMcpTool, McpCatalog, OfferedTools, ScreenOffer, UnavailableMcp,
+    run_tools_and_skills,
 };
 
 use neha::id::Id;
@@ -1268,9 +1269,18 @@ pub(crate) async fn discover_tools(
                 ui_resource: tool.ui_resource,
                 read_only_hint: tool.read_only_hint,
                 destructive_hint: tool.destructive_hint,
+                computer: None,
             });
         }
     }
+    // A Bot's Home Computer may configure MCP servers of its own. They join
+    // the same catalog as `computer:<server>` groups so `load_tools` loads
+    // them on demand, while their calls run on that Computer without any
+    // Space Vault credential.
+    let (computer_found, computer_unavailable) =
+        discover_computer_mcp(state, links, bot, acting, run).await;
+    found.extend(computer_found);
+    unavailable_mcps.extend(computer_unavailable);
     let mut catalog = McpCatalog::build(found);
     if manages_space {
         catalog = catalog.with_neha_group();
@@ -1296,6 +1306,125 @@ pub(crate) async fn discover_tools(
         mcp,
         unavailable_mcps,
     }
+}
+
+/// Lists the Computer-local MCP tools a Run's Home Computer, its owner, and
+/// the live channel offer.
+///
+/// A Computer MCP server belongs to one Computer and its owner: only the
+/// owner acting in an attended Run sees the tools, and only while the
+/// Computer's channel speaks [`neha::computer::COMPUTER_MCP_VERSION`]. A
+/// server that fails or times out becomes one unavailable line and never
+/// blocks the Run or the other servers' tools.
+pub(crate) async fn discover_computer_mcp(
+    state: crate::state::StateRef<'_>,
+    links: Option<&dyn crate::bot::ports::BotLinksPort>,
+    bot: Id,
+    acting: Id,
+    run: Option<Id>,
+) -> (Vec<ExposedMcpTool>, Vec<UnavailableMcp>) {
+    let Some(links) = links else {
+        return (Vec::new(), Vec::new());
+    };
+    let computer = {
+        let Ok(state) = state.read() else {
+            return (Vec::new(), Vec::new());
+        };
+        let Some(bot_view) = state.bots.get(&bot) else {
+            return (Vec::new(), Vec::new());
+        };
+        let run_view = run.and_then(|id| state.runs.get(&id));
+        let home = match run_view {
+            Some(run_view) => crate::bot::computer_access::home_computer(run_view, bot_view),
+            None => bot_view.computer,
+        };
+        if run_view.is_some_and(|run_view| !state.attended_for_management(run_view)) {
+            return (Vec::new(), Vec::new());
+        }
+        let Some(view) = state.computers.get(&home) else {
+            return (Vec::new(), Vec::new());
+        };
+        if !links.offers_computer_mcp(view, acting) {
+            return (Vec::new(), Vec::new());
+        }
+        home
+    };
+    let timeout = if cfg!(any(test, feature = "test-support")) {
+        std::time::Duration::from_millis(500)
+    } else {
+        std::time::Duration::from_secs(10)
+    };
+    let mut servers = links.mcp_servers(computer);
+    servers.sort_by(|left, right| left.name.cmp(&right.name));
+    // Ask every configured server at once: one slow or broken server costs
+    // one discovery timeout, never a wait per server, and the remaining
+    // tools still reach the Run.
+    let listed = futures_util::future::join_all(servers.iter().map(|server| {
+        let server_name = server.name.clone();
+        async move {
+            match tokio::time::timeout(timeout, links.mcp_list(computer, &server_name)).await {
+                Ok(Ok(tools)) => Ok(tools),
+                Ok(Err(error)) => Err((false, error)),
+                Err(_) => Err((true, String::new())),
+            }
+        }
+    }))
+    .await;
+    let mut found = Vec::new();
+    let mut unavailable = Vec::new();
+    for (server, listed) in servers.iter().zip(listed) {
+        let server_name = format!("computer:{}", server.name);
+        let tools = match listed {
+            Ok(tools) => tools,
+            Err((timed_out, error)) => {
+                if timed_out {
+                    tracing::warn!(
+                        target: "neha::mcp",
+                        event = "computer.mcp.discovery",
+                        computer_id = %computer,
+                        server = %server.name,
+                        "a Computer MCP server did not list its tools in time"
+                    );
+                } else {
+                    tracing::warn!(
+                        target: "neha::mcp",
+                        event = "computer.mcp.discovery",
+                        computer_id = %computer,
+                        server = %server.name,
+                        %error,
+                        "a Computer MCP server could not list its tools"
+                    );
+                }
+                unavailable.push(UnavailableMcp {
+                    server_name,
+                    reason: "computer_unreachable",
+                });
+                continue;
+            }
+        };
+        let server_id = neha::computer::computer_mcp_server_id(computer, &server.name);
+        for tool in tools {
+            if tool.name.is_empty() || tool.name.len() > 256 || tool.name.contains('\0') {
+                continue;
+            }
+            found.push(ExposedMcpTool {
+                model_name: String::new(),
+                server: server_id,
+                server_name: server_name.clone(),
+                tool: tool.name,
+                description: tool.description,
+                input_schema: tool.input_schema,
+                ui_resource: None,
+                read_only_hint: tool.read_only_hint,
+                destructive_hint: tool.destructive_hint,
+                computer: Some(ComputerMcpSource {
+                    computer,
+                    server: server.name.clone(),
+                }),
+            });
+        }
+    }
+    (found, unavailable)
 }
 
 /// Whether one Run may load the built-in `neha` Space-management group.

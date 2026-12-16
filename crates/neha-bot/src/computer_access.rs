@@ -339,8 +339,12 @@ pub fn tainted_outside_computer(state: &State, run: &RunView, target: Id) -> boo
         }
     }
     let action_tainted = view.actions.iter().any(|action| {
-        if action.server.is_some() {
-            return true;
+        if let Some(server) = action.server {
+            // A Computer-local MCP server belongs to this machine and is not
+            // an outside source; only a Space MCP server's answer crosses
+            // from the Space side. A server-provided tool name is never a
+            // built-in action name, so the server identity decides.
+            return !neha::computer::is_computer_mcp_server(server);
         }
         // A Library Page read is external text even though it reaches no
         // Computer. It taints a later pivot to a granted Local or SSH Computer

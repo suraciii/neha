@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::channel::PlatformOs;
+use crate::local::mcp::McpHost;
 use crate::resident::{Runtimes, bot_runtime, deliver_file, open_delivery, read_for_run};
 use crate::screen_backend::LocalApps;
 use crate::{
@@ -570,6 +571,9 @@ pub(super) async fn connect_and_serve(
     };
 
     let connection = connection_token();
+    // A Computer's MCP servers are its owner's local configuration in
+    // `<computer_home>/mcp.json`; the greeting reports only names and state.
+    let mcp = Arc::new(McpHost::open(mcp_directory(config)));
     let hello_frame = DeviceFrame::Hello {
         version: CHANNEL_VERSION,
         computer: config.computer.clone(),
@@ -609,6 +613,7 @@ pub(super) async fn connect_and_serve(
         // Computer reports the origin it actually serves.
         origin: (!worker).then(|| config.space_url.clone()),
         connection: Some(connection.clone()),
+        mcp_servers: mcp.servers(),
     };
     let hello = send(&mut socket, &hello_frame);
     if channel_step(&mut stopped, hello).await?.is_none() {
@@ -643,6 +648,7 @@ pub(super) async fn connect_and_serve(
         machine,
         None,
         None,
+        mcp,
     )
     .await;
     if !worker {
@@ -651,6 +657,15 @@ pub(super) async fn connect_and_serve(
             computer_id = %config.computer, "Local Computer disconnected");
     }
     result
+}
+
+/// Returns the directory holding this Computer's `mcp.json`.
+///
+/// `NEHA_COMPUTER_HOME` / the platform's configuration directory is the
+/// owner's Computer home; when the process has none, the Workspace directory
+/// is the only local root this daemon knows.
+fn mcp_directory(config: &Config) -> PathBuf {
+    super::config::config_directory().unwrap_or_else(|_| config.workspace.clone())
 }
 
 /// Cancels one in-flight connection step when the daemon stops. The caller
@@ -721,6 +736,7 @@ pub(super) async fn serve_channel(
     machine: Option<MachineControls>,
     screen_input: Option<Arc<dyn ScreenInput>>,
     desktops_override: Option<Arc<Desktops>>,
+    mcp: Arc<McpHost>,
 ) -> Result<()> {
     let (sink, stream) = socket.split();
     let outbound_bytes = Arc::new(AtomicUsize::new(0));
@@ -894,6 +910,7 @@ pub(super) async fn serve_channel(
         Arc::new(super::process::ProcessTasks::default());
     let reader_process_tasks = Arc::clone(&process_tasks);
     let (frames, mut incoming) = mpsc::channel::<(HostFrame, usize)>(CHANNEL_QUEUE);
+    let mcp_reaper = mcp.spawn_reaper();
     let inbound_bytes = Arc::new(AtomicUsize::new(0));
     // The runtime of the action the worker is running, so the worker can stop
     // it without waiting for `execute` to return. The worker is the one task
@@ -929,6 +946,7 @@ pub(super) async fn serve_channel(
         let mut fatal = fatal;
         let mut stopped = stop.subscribe();
         let writer_failed = Arc::clone(&writer_failed);
+        let reader_mcp = Arc::clone(&mcp);
         async move {
             let mut stream = stream;
             let mut probe = None;
@@ -1010,6 +1028,55 @@ pub(super) async fn serve_channel(
                                             "releasing held native inputs after cancellation failed"
                                         );
                                     }
+                                });
+                                reader_mcp.cancel(id);
+                            }
+                            Ok(HostFrame::McpList { id, server }) => {
+                                // Computer MCP requests run beside the action
+                                // queue: a cold server start must not hold up a
+                                // Pong, a Cancel, or a screen frame.
+                                let mcp = Arc::clone(&reader_mcp);
+                                let answers = answers.clone();
+                                let outbound_bytes = Arc::clone(&outbound_bytes);
+                                tokio::spawn(async move {
+                                    let answer = match mcp.list_tools(&server).await {
+                                        Ok(tools) => DeviceFrame::McpTools {
+                                            id,
+                                            server,
+                                            tools: Some(tools),
+                                            error: None,
+                                        },
+                                        Err(error) => DeviceFrame::McpTools {
+                                            id,
+                                            server,
+                                            tools: None,
+                                            error: Some(error),
+                                        },
+                                    };
+                                    let _ = queue_answer(&answers, &outbound_bytes, answer).await;
+                                });
+                            }
+                            Ok(HostFrame::McpCall {
+                                id,
+                                bot: _,
+                                server,
+                                tool,
+                                arguments,
+                            }) => {
+                                let mcp = Arc::clone(&reader_mcp);
+                                let answers = answers.clone();
+                                let outbound_bytes = Arc::clone(&outbound_bytes);
+                                tokio::spawn(async move {
+                                    let answer = match mcp.call(id, &server, &tool, arguments).await
+                                    {
+                                        Ok(result) => DeviceFrame::McpResult {
+                                            id,
+                                            content: result.content,
+                                            is_error: result.is_error,
+                                        },
+                                        Err(message) => DeviceFrame::Failed { id, message },
+                                    };
+                                    let _ = queue_answer(&answers, &outbound_bytes, answer).await;
                                 });
                             }
                             Ok(HostFrame::QueryPermissions) if worker => {
@@ -1462,6 +1529,8 @@ pub(super) async fn serve_channel(
     // that does not confirm cleanup is logged here and trips the channel's
     // input circuit breaker.
     local_apps.shutdown().await;
+    mcp_reaper.abort();
+    mcp.shutdown().await;
     // Every Run-bound session this channel started ends with it: a Space that
     // left must not leave that Run's command running. The background sessions
     // keep running, because their whole point is to outlive the connection.
@@ -1829,6 +1898,12 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
         // A scope stop is a notice the reader serves before this path, like a
         // Run's end: there is nothing to answer.
         HostFrame::ProcessStopScope { .. } => DeviceFrame::Pong,
+        // Computer MCP frames are served beside the action queue, so one that
+        // reaches the serial worker has no session to run in.
+        HostFrame::McpList { id, .. } | HostFrame::McpCall { id, .. } => DeviceFrame::Failed {
+            id,
+            message: "Computer MCP requests are served beside the action queue".to_owned(),
+        },
         HostFrame::Action {
             id,
             bot,
@@ -2433,6 +2508,7 @@ mod background_channel_tests {
     //! must announce the survivor before replaying what happened offline.
 
     use std::collections::HashMap;
+    use std::path::PathBuf;
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
@@ -2443,6 +2519,7 @@ mod background_channel_tests {
     use crate::HeldInput;
     use crate::channel::AccessFrame;
     use crate::channel::ControlEvent;
+    use crate::local::mcp::McpHost;
     use crate::resident::Runtimes;
     use crate::screen_backend::{InjectCancel, InjectError, InjectOutcome};
     use crate::{
@@ -2498,6 +2575,10 @@ mod background_channel_tests {
             .expect("the test channel upgrades");
         let runtimes: Runtimes = Arc::new(Mutex::new(HashMap::new()));
         let (stop, _) = tokio::sync::watch::channel(false);
+        let mcp = Arc::new(McpHost::from_config(
+            PathBuf::new(),
+            crate::local::mcp::McpConfig::default(),
+        ));
         super::serve_channel(
             config,
             &[],
@@ -2512,6 +2593,7 @@ mod background_channel_tests {
             None,
             input,
             desktops,
+            mcp,
         )
         .await
     }

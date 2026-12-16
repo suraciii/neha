@@ -2074,6 +2074,7 @@ mod tests {
                     ui_resource: None,
                     read_only_hint: Some(true),
                     destructive_hint: false,
+                    computer: None,
                 })
                 .collect(),
         )

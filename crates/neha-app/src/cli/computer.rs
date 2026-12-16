@@ -21,6 +21,7 @@ use crate::client;
 use crate::client::Credential;
 use crate::computer as computer_runtime;
 
+mod mcp;
 mod service;
 mod ssh;
 
@@ -236,6 +237,15 @@ pub(super) enum ComputerCommand {
     Process {
         #[command(subcommand)]
         command: ProcessCommand,
+    },
+    /// Configure the MCP servers this machine's own Bots may use.
+    ///
+    /// These servers run on this machine as its owner's local software and
+    /// never receive a Space Vault credential. Only this machine can change
+    /// them; the Space can only list and call them over the Computer channel.
+    Mcp {
+        #[command(subcommand)]
+        command: mcp::McpCommand,
     },
     /// List the Computers you own.
     List,
@@ -662,6 +672,7 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
                 }
             }
         }
+        ComputerCommand::Mcp { command } => mcp::run(command).await?,
         ComputerCommand::List => {
             let credential = Credential::load()?;
             let result: Vec<ComputerView> =
@@ -1085,6 +1096,7 @@ mod tests {
             screen_viewers: None,
             app_control: false,
             permissions: Vec::new(),
+            mcp_servers: Vec::new(),
             asleep: false,
             starting: false,
             start_failed: None,

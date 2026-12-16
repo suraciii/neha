@@ -199,7 +199,11 @@ pub fn trusted_mcp_servers(run: &RunView) -> std::collections::HashSet<Id> {
         .iter()
         .filter(|action| action.finished)
         .filter(|action| action.status == neha::record::ActionStatus::Succeeded)
-        .filter_map(|action| action.server)
+        .filter_map(|action| {
+            action
+                .server
+                .filter(|server| !neha::computer::is_computer_mcp_server(*server))
+        })
         .collect()
 }
 
@@ -764,6 +768,26 @@ mod tests {
         assert!(action_taints("run_skill_script", None));
         assert!(action_taints("screenshot", None));
         assert!(action_taints("search", Some(neha::id::Id::new())));
+        assert!(
+            !action_taints(
+                "echo",
+                Some(neha::computer::computer_mcp_server_id(
+                    neha::id::Id::new(),
+                    "fake"
+                ))
+            ),
+            "a Computer MCP answer is the machine's own tool, not external text"
+        );
+        assert!(
+            !action_taints(
+                "shell",
+                Some(neha::computer::computer_mcp_server_id(
+                    neha::id::Id::new(),
+                    "fake"
+                ))
+            ),
+            "a server-provided tool named like a built-in stays the server's tool"
+        );
         assert!(!action_taints("plan", None));
         assert!(!action_taints("remember", None));
         assert!(!action_taints("space_list_bots", None));

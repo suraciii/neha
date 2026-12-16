@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use ts_rs::TS;
 
 pub use crate::record::ShellOutput;
 
@@ -1259,8 +1260,18 @@ pub struct ProcessInfo {
 /// `app_observe` and `app_act` screen commands, `AppWindows`'s optional query,
 /// and the greeting's [`AppControlDriver`]. A Space refuses the new commands
 /// and queries on an older Computer and falls back to the legacy inventory.
-pub const CHANNEL_VERSION: u32 = 22;
-
+///
+/// Version 23 adds Computer-local MCP: `HostFrame::McpList` and
+/// `HostFrame::McpCall` list and call the MCP servers the machine's owner
+/// configured in `<computer_home>/mcp.json`, answered by
+/// `DeviceFrame::McpTools` and `DeviceFrame::McpResult`, and
+/// `DeviceFrame::Hello` reports the configured server names with a bounded
+/// status. A Space sends no MCP frame to a version 22 or older Computer: that
+/// daemon would close the channel on the unknown frame, so the request is
+/// refused with an upgrade message instead. Version 23 is also
+/// [`COMPUTER_MCP_VERSION`], and a Space accepts versions 18 through 23 during
+/// a rolling upgrade.
+pub const CHANNEL_VERSION: u32 = 23;
 /// The oldest Computer channel version this Space still accepts.
 ///
 /// A version 17 daemon is refused before it can claim the Computer, so it never
@@ -1365,6 +1376,16 @@ pub const APP_OBSERVE_VERSION: u32 = 22;
 /// refuses the request before sending it to a daemon below this version.
 pub const PERMISSION_REQUEST_VERSION: u32 = 22;
 
+/// The channel version that first carries Computer-local MCP frames.
+///
+/// A Computer's owner configures MCP servers on that machine and the Space
+/// lists their tools and calls them over the outbound channel. A Space sends
+/// no `HostFrame::Mcp*` frame to a Computer that speaks an older version: that
+/// daemon would reject the unknown frame and close the channel, so requests
+/// fail with an upgrade message instead. A Computer MCP server never receives
+/// a Space Vault credential; the frames therefore carry no credential, env, or
+/// secret field at all.
+pub const COMPUTER_MCP_VERSION: u32 = 23;
 /// The channel version that first carries a Local Computer's native execution.
 ///
 /// A version 19 Local daemon reports `sandbox: false` and `read_isolation:
@@ -1533,6 +1554,167 @@ pub fn write_working_dir_version_refusal(version: u32) -> Option<String> {
     Some(format!(
         "this Computer speaks channel version {version}, which cannot write a relative File path inside the Run's working folder; update the Local Computer daemon to channel version {WRITE_WORKING_DIR_VERSION} and reconnect it, then try again"
     ))
+}
+
+/// Returns why a Computer of one channel version cannot serve Computer MCP.
+///
+/// A daemon that predates the Computer MCP frames would reject the unknown
+/// frame and close its whole channel, so the Space fails the request with an
+/// upgrade message instead of sending it.
+#[must_use]
+pub fn computer_mcp_version_refusal(version: u32) -> Option<String> {
+    if version >= COMPUTER_MCP_VERSION {
+        return None;
+    }
+    Some(format!(
+        "this Computer speaks channel version {version}, which cannot serve Computer MCP tools; update the Computer to channel version {COMPUTER_MCP_VERSION} and reconnect it, then try again"
+    ))
+}
+
+/// The timestamp prefix of the identifier the Space mints for one Computer MCP
+/// server.
+///
+/// A Computer MCP server has no Space record, so its synthetic identifier
+/// keeps the fixed timestamp `1`: no [`Id::new`](crate::id::Id::new) can ever
+/// carry it, which lets a record reader tell a Computer MCP server from a
+/// Space MCP server without changing the record schema. The remaining bits
+/// hash the Computer and the server's configured name, so every Run of one
+/// machine resolves the same server to the same identifier.
+const COMPUTER_MCP_ID_EPOCH_MS: u64 = 1;
+
+/// Returns the stable synthetic identifier for one Computer MCP server.
+///
+/// The catalog records a Computer MCP tool's calls under this identifier and
+/// the tool's original name, so a replay pins the Computer and server the
+/// answer was made for. The wire's user-facing name stays `computer:<server>`.
+#[must_use]
+pub fn computer_mcp_server_id(computer: crate::id::Id, server: &str) -> crate::id::Id {
+    crate::id::Id::from_deterministic(
+        COMPUTER_MCP_ID_EPOCH_MS,
+        &[
+            b"computer-mcp",
+            computer.as_uuid().as_bytes(),
+            server.as_bytes(),
+        ],
+    )
+}
+
+/// Whether an identifier names a synthetic Computer MCP server.
+///
+/// [`computer_mcp_server_id`] keeps the fixed epoch timestamp, which an
+/// ordinary identifier minted from the current clock never has.
+#[must_use]
+pub fn is_computer_mcp_server(id: crate::id::Id) -> bool {
+    id.timestamp_ms() == COMPUTER_MCP_ID_EPOCH_MS
+}
+
+/// What a Computer reports about one configured MCP server.
+///
+/// A greeting carries only names, state, and the tool count when a server has
+/// run; it never carries the server's command, arguments, working directory,
+/// or environment, which stay on the owner's machine.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "state.ts")]
+pub struct McpServerInfo {
+    /// The server's configured name.
+    pub name: String,
+    /// Whether its process is idle, running, or failed.
+    #[serde(default)]
+    pub state: McpServerState,
+    /// How many tools it last listed, when it has listed any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub tool_count: Option<u32>,
+}
+
+/// Whether a configured Computer MCP server's process is up.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "state.ts")]
+#[serde(rename_all = "snake_case")]
+pub enum McpServerState {
+    /// Configured on the machine, not started yet.
+    #[default]
+    Idle,
+    /// Running and ready to serve calls.
+    Running,
+    /// Its last start or call failed; the next request retries it.
+    Failed,
+}
+
+/// One picture a screenshot or Computer MCP image result carries.
+///
+/// The bytes are base64 in the URL-safe alphabet without padding, and the
+/// picture stays within the shared JPEG bounds.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WirePicture {
+    /// The media type, such as `image/jpeg`.
+    pub media_type: String,
+    /// The bytes, as URL-safe base64 without padding.
+    pub bytes: String,
+    /// The picture's width.
+    pub width: u32,
+    /// The picture's height.
+    pub height: u32,
+    /// The display width this picture was scaled from.
+    pub display_width: u32,
+    /// The display height this picture was scaled from.
+    pub display_height: u32,
+}
+
+/// One tool a Computer-local MCP server offers.
+///
+/// Only the tool's declaration crosses the channel; its command, arguments,
+/// and environment never do.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpToolInfo {
+    /// The tool's original name in its server.
+    pub name: String,
+    /// What the tool does.
+    #[serde(default)]
+    pub description: String,
+    /// The JSON schema of the tool's arguments.
+    #[serde(default = "empty_json_object")]
+    pub input_schema: serde_json::Value,
+    /// Whether the server declared the tool changes nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_only_hint: Option<bool>,
+    /// Whether the server declared the tool changes data.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub destructive_hint: bool,
+}
+
+fn empty_json_object() -> serde_json::Value {
+    serde_json::json!({"type": "object", "properties": {}})
+}
+
+/// One content block of a Computer-local MCP tool result.
+///
+/// An image is converted to the bounded JPEG [`WirePicture`] the channel
+/// already carries, so a large or malformed image can never enlarge a frame
+/// past the channel's byte budget. Any other content block becomes text the
+/// Space side reports with its kind named.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum McpContentBlock {
+    /// One text block.
+    Text {
+        /// The text.
+        text: String,
+    },
+    /// One inline picture, compressed to the shared picture bounds.
+    Image {
+        /// The bounded JPEG.
+        picture: WirePicture,
+    },
+}
+
+/// The content one Computer-local MCP tool call returned.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct McpToolResult {
+    /// The bounded content blocks the server returned.
+    pub content: Vec<McpContentBlock>,
+    /// Whether the server reported a tool-level error.
+    pub is_error: bool,
 }
 
 /// How many bytes of the beginning an output keeps.

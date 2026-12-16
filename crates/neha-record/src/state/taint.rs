@@ -34,8 +34,12 @@ fn command_for_check(check: Id) -> Id {
 /// never taint it. A `space_read_context` Page read is external text too, but
 /// it is decided by its arguments and outcome through [`reads_library_page`].
 pub fn action_taints(tool: &str, server: Option<Id>) -> bool {
-    if server.is_some() {
-        return true;
+    // A Computer MCP server is the machine's own tool, like its shell or
+    // screen: its answer is not external content, whatever its tool is named.
+    // A Space MCP server's answer is external and still taints the Run. PR4
+    // will split the two levels.
+    if let Some(server) = server {
+        return !neha::computer::is_computer_mcp_server(server);
     }
     tool == neha::tool::SHELL
         || tool == neha::tool::PROCESS_START

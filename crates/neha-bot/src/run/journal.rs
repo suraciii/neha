@@ -13,9 +13,9 @@ use neha::computer::{ActionStatus, Picture, ToolOutput};
 use neha::id::Id;
 use neha::memory::MemoryKind;
 use neha::record::{
-    ActionStatus as RecordedActionStatus, ApprovalReason, Author, CardData, Caution, Compacted,
-    Event, EventDraft, EventKind, MemoryAnswered, QUESTION_CARD_KIND, QuestionRequested,
-    RuleEffect, RunFinished, RunPlanned,
+    ActionStatus as RecordedActionStatus, ApprovalReason, ApprovalScope, Author, CardData, Caution,
+    Compacted, Event, EventDraft, EventKind, LocalExecutionPolicy, MemoryAnswered,
+    QUESTION_CARD_KIND, QuestionRequested, RuleEffect, RunFinished, RunPlanned,
 };
 use neha::seq::Seq;
 use neha::surface::ThinkingLevel;
@@ -83,7 +83,9 @@ pub use compaction::snapshot_bot_replied_since;
 pub use compaction::{
     Compactor, FlushedNote, KEPT_TEXT_PERCENT, mid_run_cut, summary_message, summary_up_to_at,
 };
-pub use mcp::{ExposedMcpTool, McpCatalog, ToolCatalog, mcp_call_identity_matches};
+pub use mcp::{
+    ComputerMcpSource, ExposedMcpTool, McpCatalog, ToolCatalog, mcp_call_identity_matches,
+};
 
 /// The longest name a Model's tool may take.
 pub const MAX_TOOL_NAME_BYTES: usize = 64;
@@ -1638,6 +1640,190 @@ async fn approve_mcp(
     }))
 }
 
+/// Decides one call of a Computer-local MCP server's tool.
+///
+/// A Computer MCP server is the machine owner's own configuration, so its
+/// call follows the Local Computer consent and execution policy instead of
+/// Space MCP first-call cards or Space Vault rules. Only the Computer's owner
+/// acting in an attended Run may call it, and only while the machine's channel
+/// speaks the Computer MCP version. A Local Computer's first use still asks
+/// the owner's existing `FirstUseLocal` question once; `AskEvery` asks per
+/// call; the paused policy refuses. Hosted Computers are the owner's container
+/// and need no first-use card.
+async fn approve_computer_mcp(
+    recorder: &mut RunRecorder<'_>,
+    step: u32,
+    call: &LoopCall,
+    action: Id,
+    tool: &ExposedMcpTool,
+    skipped: &[neha::record::SkippedCall],
+    handoff: bool,
+) -> Result<neha_loop::Authorization, LoopError> {
+    let Some(source) = &tool.computer else {
+        return Ok(neha_loop::Authorization::Refuse(
+            "this tool names no Computer MCP server".to_owned(),
+        ));
+    };
+    let identity = neha_loop::McpIdentity {
+        server: tool.server,
+        tool: tool.tool.clone(),
+    };
+    let dispatched = neha_loop::Dispatched {
+        script: None,
+        mcp: Some(identity),
+        computer: None,
+    };
+    let (computer, chat, policy, first_use, solo, attended, approval_mode, may_skip) = {
+        let state = recorder
+            .log
+            .state()
+            .read()
+            .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+        let run = state
+            .runs
+            .get(&recorder.log.run)
+            .cloned()
+            .ok_or_else(|| LoopError::Record("the run is gone".to_owned()))?;
+        let bot = state
+            .bots
+            .get(&run.bot)
+            .ok_or_else(|| LoopError::Record("the Bot is gone".to_owned()))?;
+        let home = crate::computer_access::home_computer(&run, bot);
+        if source.computer != home {
+            return Ok(neha_loop::Authorization::Refuse(
+                "the Computer's local MCP server is no longer offered to this Run".to_owned(),
+            ));
+        }
+        if run.subagent.is_some() {
+            return Ok(neha_loop::Authorization::Refuse(
+                "a Subagent cannot use its Computer's local MCP tools".to_owned(),
+            ));
+        }
+        let Some(view) = state.computers.get(&home) else {
+            return Ok(neha_loop::Authorization::Refuse(
+                "the Computer is gone".to_owned(),
+            ));
+        };
+        if view.kind == "ssh" {
+            return Ok(neha_loop::Authorization::Refuse(
+                "an SSH Computer does not run Computer MCP servers".to_owned(),
+            ));
+        }
+        if view.owner != recorder.log.acting {
+            return Ok(neha_loop::Authorization::Refuse(
+                "only the Computer's owner may use its local MCP tools".to_owned(),
+            ));
+        }
+        let policy = state.effective_local_execution_policy(view);
+        if view.kind == "local" && policy == LocalExecutionPolicy::Disabled {
+            return Ok(neha_loop::Authorization::Refuse(format!(
+                "execution on {} is paused, so nothing runs there now. Ask its owner to change Settings -> Computers.",
+                view.name
+            )));
+        }
+        if !state.attended_for_management(&run) {
+            return Ok(neha_loop::Authorization::Refuse(
+                "a Computer's local MCP tools require its owner watching this Run".to_owned(),
+            ));
+        }
+        let first_use = view.kind == "local"
+            && !state.first_use_allowed(run.bot, recorder.log.acting, home)
+            && !state.local_run_allowed(recorder.log.run);
+        let solo = neha_record::state::StateAccess::is_solo_owner_container(
+            &*state,
+            run.chat,
+            recorder.log.acting,
+        );
+        let attended = state.attended_for_management(&run);
+        let approval_mode = state.approval_mode(recorder.log.acting);
+        let may_skip = approval::minimal_prompts_may_skip(&state, &run);
+        (
+            view.clone(),
+            run.chat,
+            policy,
+            first_use,
+            solo,
+            attended,
+            approval_mode,
+            may_skip,
+        )
+    };
+    if !recorder.log.links().online(source.computer) {
+        return Ok(neha_loop::Authorization::Refuse(format!(
+            "{} is offline, so nothing can run there now",
+            computer.name
+        )));
+    }
+    match recorder.log.links().channel_version(source.computer) {
+        Some(version) => {
+            if let Some(reason) = neha::computer::computer_mcp_version_refusal(version) {
+                return Ok(neha_loop::Authorization::Refuse(reason));
+            }
+        }
+        None => {
+            return Ok(neha_loop::Authorization::Refuse(
+                "the Computer's channel is not ready for local MCP tools".to_owned(),
+            ));
+        }
+    }
+    let never_ask = approval_mode == neha::record::ApprovalMode::NeverAsk;
+    let mode_skips = never_ask && may_skip;
+    let reason = if computer.kind == "local" {
+        if first_use && (!solo || !attended || policy == LocalExecutionPolicy::AskFirst) {
+            Some(ApprovalReason::FirstUseLocal)
+        } else if policy == LocalExecutionPolicy::AskEvery && !mode_skips {
+            Some(ApprovalReason::Rule)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let Some(reason) = reason else {
+        return Ok(neha_loop::Authorization::Allow(dispatched));
+    };
+    let index = recorder.call_index(step, call)?;
+    let approval = Id::new();
+    let lasting_scope =
+        (reason == ApprovalReason::FirstUseLocal).then_some(ApprovalScope::LocalComputer {
+            computer: computer.id,
+        });
+    let mut data = json!({
+        "approval": approval,
+        "run": recorder.log.run,
+        "bot": recorder.log.bot,
+        "computer": computer.id,
+        "chat": chat,
+        "acting": recorder.log.acting,
+        "action": action,
+        "index": index,
+        "step": step,
+        "call": call.call,
+        "tool": tool.tool,
+        "arguments": call.arguments,
+        "summary": format!("computer:{}: {}", source.server, tool.tool),
+        "reason": reason,
+        "ambiguous": false,
+        "server": null,
+        "skill": null,
+        "script": null,
+        "script_sha256": null,
+        "rule": null,
+        "lasting_scope": lasting_scope,
+        "lasting_scope_display": lasting_scope,
+        "grant_folder": null,
+        "cwd": null,
+        "path_style": neha::folder::PathStyle::Posix,
+        "cautions": Vec::<Caution>::new(),
+        "decision": recorder.log.decision(),
+        "expires_at": recorder.log.expires_at().await?,
+    });
+    add_approval_skips(&mut data, skipped, handoff);
+    let drafts = vec![recorder.log.bot_draft(EventKind::ApprovalRequested, data)];
+    recorder.log.append(drafts).await?;
+    Ok(neha_loop::Authorization::Wait(dispatched))
+}
+
 /// Returns the budget that stops this Run at its next safe step boundary.
 pub fn exceeded_budget(
     origin: neha::record::RunOrigin,
@@ -2198,6 +2384,10 @@ impl Recorder for RunRecorder<'_> {
                     call.tool_name.as_deref().unwrap_or(&call.tool)
                 )));
             }
+            if tool.computer.is_some() {
+                return approve_computer_mcp(self, step, call, action, &tool, skipped, handoff)
+                    .await;
+            }
             return approve_mcp(self, step, call, action, &tool, skipped, handoff).await;
         }
         // One Local Computer shows one first-use card. The other Lanes claim
@@ -2611,9 +2801,21 @@ impl Recorder for RunRecorder<'_> {
         let Some(skill) = approval.skill else {
             // A card for a Computer action carries no identity: the recorded
             // action runs the call the record already names.
+            //
+            // A Computer-local MCP card names no Space server, so the catalog
+            // restores its identity here: the action keeps the Computer MCP
+            // server and tool the record's reply was made for.
+            let mcp = self
+                .mcp
+                .mcp_tool(&call.tool)
+                .filter(|tool| tool.computer.is_some())
+                .map(|tool| neha_loop::McpIdentity {
+                    server: tool.server,
+                    tool: tool.tool.clone(),
+                });
             return Ok(neha_loop::Authorization::Allow(neha_loop::Dispatched {
                 script: None,
-                mcp: None,
+                mcp,
                 computer: dispatched_computer,
             }));
         };
@@ -2748,7 +2950,9 @@ impl Recorder for RunRecorder<'_> {
         // The Server answered this Run once; its read-only tools need no
         // second Auto review. Only that path loads the recorded set, so a
         // failure never marks it loaded before the Run is projected.
-        if self.trusted_mcp.observe(server, status) {
+        if !server.is_some_and(neha::computer::is_computer_mcp_server)
+            && self.trusted_mcp.observe(server, status)
+        {
             self.ensure_trusted_mcp_servers();
         }
         // A picture is stored under its own digest before the result that

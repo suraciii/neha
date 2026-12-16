@@ -636,6 +636,53 @@ describe("ComputersSection confirmations", () => {
     expect(openDetail(view, "Work").textContent).not.toContain("App control");
   });
 
+  it("shows a Computer's local MCP servers read-only with state and tool count", () => {
+    const view = renderSection({
+      computers: [
+        makeComputer({
+          name: "Studio",
+          mcp_servers: [
+            { name: "chrome-devtools", state: "running", tool_count: 3 },
+            { name: "notes", state: "idle" },
+            { name: "broken", state: "failed", tool_count: 0 },
+          ],
+        }),
+      ],
+    });
+    const detail = openDetail(view, "Studio");
+    const section = detail.querySelector<HTMLElement>(".computer-mcp");
+    expect(section?.textContent).toContain("Computer MCP servers");
+    expect(section?.textContent).toContain("Read-only");
+    expect(section?.textContent).toContain("never receive a Space Vault credential");
+    const rows = [...detail.querySelectorAll<HTMLElement>(".computer-mcp__row")];
+    expect(rows.map((row) => row.textContent)).toEqual([
+      expect.stringContaining("chrome-devtools"),
+      expect.stringContaining("notes"),
+      expect.stringContaining("broken"),
+    ]);
+    expect(rows[0]?.textContent).toContain("Running");
+    expect(rows[0]?.textContent).toContain("3 tools");
+    expect(rows[1]?.textContent).toContain("Idle");
+    expect(rows[1]?.textContent).toContain("Tool count unavailable");
+    expect(rows[2]?.textContent).toContain("Failed");
+    expect(rows[2]?.textContent).toContain("0 tools");
+    // The section is read-only: it adds no control to edit a server.
+    expect(section?.querySelector("button, input, select, textarea")).toBeNull();
+  });
+
+  it("shows an empty state for a Computer with no local MCP servers", () => {
+    const view = renderSection({ computers: [makeComputer()] });
+    const detail = openDetail(view, "Work");
+    expect(detail.querySelector(".computer-mcp__empty")?.textContent).toContain(
+      "No Computer MCP servers are configured on this Computer.",
+    );
+    expect(detail.querySelector(".computer-mcp__row")).toBeNull();
+    // An SSH Computer runs no local daemon, so it shows no MCP section.
+    cleanup();
+    const ssh = renderSection({ computers: [sshComputer()] });
+    expect(openDetail(ssh, "Build").querySelector(".computer-mcp")).toBeNull();
+  });
+
   it("lists a Bot's read & write and read-only paths on a Local Computer", () => {
     const view = renderSection({
       computers: [makeComputer({ id: "local", name: "Local", kind: "local", screen: false })],

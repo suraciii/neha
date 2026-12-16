@@ -2231,6 +2231,7 @@ async fn a_left_members_existing_computer_channel_stops_on_its_next_frame() {
         path_style: Some(neha_space::computer_link::AccessCapabilities::SUPPORTED.path_style),
         origin: None,
         connection: None,
+        mcp_servers: vec![],
     };
     device
         .send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
@@ -2389,6 +2390,7 @@ async fn a_queued_run_ends_instead_of_spinning_after_its_member_leaves() {
             path_style: Some(neha_space::computer_link::AccessCapabilities::SUPPORTED.path_style),
             origin: None,
             connection: None,
+            mcp_servers: vec![],
         };
         device
             .send(Message::Text(serde_json::to_string(&hello).unwrap().into()))

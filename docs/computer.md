@@ -591,6 +591,142 @@ No real-machine acceptance is recorded yet for the Local application drivers. Be
 4. Confirm refs fail as stale after a new observation or window close, `USER_ACTIVE` appears when a person touches the window, and held input is released when control moves or the channel ends.
 5. Repeat on the fallback `agent-desktop` driver (Linux, Windows arm64) and confirm unsupported options return a readable refusal.
 
+## Computer-local MCP servers
+
+A Computer's owner may configure MCP servers on the machine itself. Those servers are the owner's local software: on a Local Computer they run natively with the machine user's rights and the machine's own trust boundary (Neha wraps neither them nor a Local shell in a Seatbelt or `bubblewrap` process sandbox), and on a Hosted Computer they run inside the Worker's container. A Bot reaches them over the Computer's outbound channel, and they appear to the Model as `computer:<server>` tool groups that `load_tools` loads on demand.
+
+Computer MCP is separate from Space MCP. A Space MCP server runs on the Space host or remotely and uses Space Vault credentials; a Computer MCP server never receives a Space Vault credential or a Space token. It uses the machine's own state plus the safe local system variables (`PATH`, `HOME`, locale, and similar) and the environment the owner wrote into the machine's `mcp.json`. Its result text is scrubbed of its configured environment values before it reaches the record or the Model, and inline images are shrunk to the shared picture bounds. Only the owner of the Computer can see or call its Computer MCP tools, in a Run the owner is attending; the owner's Local Computer pause and first-use consent apply, and `Ask every` keeps asking.
+
+The Space can list and call these servers, never change them. Only this machine can write its configuration; there is no remote write command or frame. The Computer's Settings detail page shows the configured servers read-only, with each server's state and last known tool count.
+
+### Configuration
+
+The daemon reads `<computer_home>/mcp.json` from the same configuration directory it uses for pairing: `NEHA_COMPUTER_HOME` when set, otherwise `$XDG_CONFIG_HOME/neha` or `~/.config/neha` on Unix, and `%LOCALAPPDATA%\Neha\computer` on Windows. On a Hosted Worker container, set `NEHA_COMPUTER_HOME` to a mounted directory to provide a file. The file must be a regular file owned and readable only by the machine user (mode `0600` on Unix; Neha refuses a symbolic link, a loose mode, unknown fields, a command without arguments' validity limits, and more than 32 servers).
+
+```json
+{
+  "servers": {
+    "chrome-devtools": {
+      "command": "/opt/homebrew/bin/npx",
+      "args": ["-y", "chrome-devtools-mcp@latest"],
+      "env": {},
+      "idle_timeout_secs": 900
+    }
+  }
+}
+```
+
+Each server accepts:
+
+- `command` (required): the executable. Use an absolute path when the daemon's `PATH` does not include the program; an entry may also name an executable on `PATH`. A relative path resolves against the server's working directory.
+- `args` (optional): arguments passed to `command`.
+- `env` (optional): environment entries for that server only. This is the owner's local configuration, not a Space Vault entry. Edit the file directly to add environment entries; no CLI flag accepts them, so a credential never enters shell history or a process list.
+- `cwd` (optional): working directory for the server. A relative path resolves against `<computer_home>`; absent uses `<computer_home>` itself.
+- `idle_timeout_secs` (optional): seconds an idle server process stays alive before its process group is stopped (1–86400; default 900, i.e. 15 minutes). The next request starts it again.
+
+Servers start lazily on the first `tools/list` or `tools/call`, are reused while running, and are stopped as a process group (Unix) or Job Object (Windows) on idle timeout, channel loss, or daemon exit. A single call may take up to 60 seconds and is cancelled when the Run or its request is cancelled; a cancelled or timed-out server is killed so no orphan remains. The MCP protocol revision is `2025-06-18`, over newline-delimited JSON-RPC on stdio. Tool results carry text and, when the server returns images, at most four inline images converted to bounded JPEG (1280 px longest edge, 256 KiB); the Model receives the first image beside the tool result, and a non-visual Model receives the text only.
+
+### CLI
+
+```bash
+# List this machine's configured servers: name, command, state, env count.
+neha computer mcp list
+
+# Add a server. Repeat --args for each argument.
+neha computer mcp add chrome-devtools \
+  --command "/opt/homebrew/bin/npx" \
+  --args -y chrome-devtools-mcp@latest \
+  --idle-timeout-secs 900
+
+# Remove a server.
+neha computer mcp remove chrome-devtools
+
+# Start it, complete the MCP handshake, and list its tools.
+neha computer mcp test chrome-devtools
+```
+
+`add` writes `mcp.json` atomically with mode `0600`; `list` never prints environment values. Reconnect the daemon (restart `neha computer run` or the Worker) after editing the file so the new list is announced in the next greeting.
+
+### Templates
+
+The examples below are starting points; check the server's own documentation and use the absolute path to the executable where the daemon's `PATH` might not include it.
+
+**DeepSeek Harness `cua-mcp`** (macOS and Windows machines with DSH installed; `cua_run_code` gives a TypeScript REPL over computer use, with `cua_get_api_reference` and `cua_reset`):
+
+```json
+{
+  "servers": {
+    "dsh-cua": {
+      "command": "/absolute/path/to/dsh",
+      "args": ["--profile", "cua-mcp"],
+      "env": {
+        "DSH_CUA_CONSENT": "allow"
+      }
+    }
+  }
+}
+```
+
+`dsh --profile cua-mcp` serves one MCP client over stdio. `DSH_CUA_CONSENT=allow` grants application access without a human prompt; `DSH_HOME` selects another Harness home and `DSH_CUA_WORKSPACE` starts programs in a chosen workspace. Find the executable with `command -v dsh` (on Windows, `where dsh`), or use `dsh cua-mcp --help` to check the installed version. DSH's native computer use targets macOS and Windows; verify the installed DSH build supports your platform.
+
+**Chrome DevTools MCP** (Node.js and Chrome installed; drives a browser DevTools session):
+
+```json
+{
+  "servers": {
+    "chrome-devtools": {
+      "command": "/opt/homebrew/bin/npx",
+      "args": ["-y", "chrome-devtools-mcp@latest"]
+    }
+  }
+}
+```
+
+**Playwright MCP** (Node.js and Playwright browsers installed; add `--headless` or other flags your setup needs):
+
+```json
+{
+  "servers": {
+    "playwright": {
+      "command": "/opt/homebrew/bin/npx",
+      "args": ["-y", "@playwright/mcp@latest", "--headless"]
+    }
+  }
+}
+```
+
+**Local files** (the official reference Filesystem server; exposes only the folders you list):
+
+```json
+{
+  "servers": {
+    "files": {
+      "command": "/opt/homebrew/bin/npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-filesystem",
+        "/Users/ada/Projects"
+      ]
+    }
+  }
+}
+```
+
+**Xcode** (macOS with a recent Xcode that provides the MCP bridge):
+
+```json
+{
+  "servers": {
+    "xcode": {
+      "command": "/usr/bin/xcrun",
+      "args": ["mcpbridge"]
+    }
+  }
+}
+```
+
+Check that the installed Xcode ships the bridge with `xcrun --find mcpbridge`; on an Xcode without it, configure another local software server instead. A server's own sign-in or API keys belong in its local environment or configuration as its documentation describes; keep them out of chats and out of files the Bot can read.
+
 ## Let a Bot use a second Computer
 
 A Bot lives on one Home Computer. You can also let one of your own Bots use another Computer you own, without moving it: the Bot keeps its Home, its Watchers, and its memory, and reaches the second machine only when you ask it to.
@@ -701,10 +837,9 @@ An SSH Computer is Ready before its first connection and after an idle connectio
 
 A worker-backed Hosted Computer wakes when a Computer tool, Hosted Watcher check, Watch, or Wake needs it, and stops after an idle period with no such demand. A check no user drove leaves a shorter idle window than interactive work; the operator chooses both windows and whether a Computer stays awake, and [Run a Space in containers](container.md#hosted-computers) covers the settings. A Computer Action already in flight when the worker stops is recorded as failed or unknown; a purely textual Run continues, and its next Computer tool wakes the worker again.
 
-On a worker-backed deployment, open a Hosted Computer in **Settings → Personal Computers** to rename, wake, stop, or set its screen size; `neha computer update <computer-id> --screen-geometry standard|hd` sets the same size from the CLI. The screen size is **Standard** (1280×800) or **HD** (1920×1080) and applies to every Bot desktop on that Computer, including the worker-backed Default Computer; a process-local Hosted Computer has no Screen and offers no size control. A change resizes the running desktops, and each Bot takes a fresh screenshot before its next screen action. The Computer must be awake and speak channel version 21: the Space records the new size only after the Computer confirms it applied it, and a refused or unanswered change keeps the previous size and reconnects the Computer so it restates that size before actions resume. Wake an offline Computer before changing its size. Choose a Bot there to open its Chat and Screen. You can delete a Hosted Computer only after its Bots move off, and the Default Computer is never deleted. The Operator sets `NEHA_DESKTOPS_PER_USER` and `NEHA_DESKTOPS_PER_SPACE` as defaults; an Admin may override both quotas in Settings → Space → Space Computers. An Admin also reads every Hosted Computer and can force-stop its Worker from that section. A force stop ends the Runs working on that Computer (they are recorded cancelled) and releases its screens before the Worker stops, so the stop is not undone by their demand; it changes nothing else. [Run a Space in containers](container.md#hosted-computers) covers the settings.
+On a worker-backed deployment, open a Hosted Computer in **Settings → Personal Computers** to rename, wake, stop, or set its screen size; `neha computer update <computer-id> --screen-geometry standard|hd` sets the same size from the CLI. The screen size is **Standard** (1280×800) or **HD** (1920×1080) and applies to every Bot desktop on that Computer, including the worker-backed Default Computer; a process-local Hosted Computer has no Screen and offers no size control. A change resizes the running desktops, and each Bot takes a fresh screenshot before its next screen action. The Computer must be awake and speak channel version 21 or newer: the Space records the new size only after the Computer confirms it applied it, and a refused or unanswered change keeps the previous size and reconnects the Computer so it restates that size before actions resume. Wake an offline Computer before changing its size. Choose a Bot there to open its Chat and Screen. You can delete a Hosted Computer only after its Bots move off, and the Default Computer is never deleted. The Operator sets `NEHA_DESKTOPS_PER_USER` and `NEHA_DESKTOPS_PER_SPACE` as defaults; an Admin may override both quotas in Settings → Space → Space Computers. An Admin also reads every Hosted Computer and can force-stop its Worker from that section. A force stop ends the Runs working on that Computer (they are recorded cancelled) and releases its screens before the Worker stops, so the stop is not undone by their demand; it changes nothing else. [Run a Space in containers](container.md#hosted-computers) covers the settings.
 
-The channel speaks version 22, and a Space accepts versions 18 through 22 during an upgrade. Version 22 adds the three fluent Local application tools (`app_windows`, `app_observe`, `app_act`), the Local permission-guide command, and the DSH Computer Use helper client. A version 21 or older daemon still serves existing actions, the seven earlier application tools (`app_windows`, `app_snapshot`, `app_click`, `app_type`, `app_type_secret`, `app_set_value`, `app_scroll`), Run-bound processes, Screen viewing, unified control input where its version has it, and relative file deliveries into the Bot's own folder; the Space offers that daemon the legacy application tools and never sends it the new application commands or permission frames. A version 20 or older daemon also lacks working folders: a relative `transfer_file` destination inside a configured working folder is refused until the daemon is updated to channel version 21 and reconnects (an absolute destination still works). A Hosted Computer's screen-size change is refused and names the update until the Computer is updated, and a version 20 Worker whose Computer has a recorded HD size is refused when it reconnects, because it would keep a standard desktop while the Space expects HD, while the standard or no recorded size connects normally. Older versions also lack controls added after them: a version 19 daemon, for example, cannot receive composed text, pasted text, or horizontal wheel input, and those controls stay unavailable until the Computer is updated while physical keys and vertical scrolling keep working. If the Space refuses a daemon, update both to the same release and restart `neha computer run`.
-
+The channel speaks version 23, and a Space accepts versions 18 through 23 during an upgrade. Version 22 adds the three fluent Local application tools (`app_windows`, `app_observe`, `app_act`), the Local permission-guide command, and the DSH Computer Use helper client. Version 23 adds Computer-local MCP servers: the greeting reports configured server names and state, and the Space lists their tools and calls them without sending any Space credential. A version 22 or older daemon still serves existing actions, the seven earlier application tools (`app_windows`, `app_snapshot`, `app_click`, `app_type`, `app_type_secret`, `app_set_value`, `app_scroll`), Run-bound processes, Screen viewing, unified control input where its version has it, and relative file deliveries into the Bot's own folder; the Space offers that daemon the legacy application tools and never sends it the new application commands or permission frames, and a Run cannot use Computer MCP servers until the daemon is updated to channel version 23 and reconnects (it announces no servers and its requests are refused with an upgrade message). A version 20 or older daemon also lacks working folders: a relative `transfer_file` destination inside a configured working folder is refused until the daemon is updated to channel version 21 and reconnects (an absolute destination still works). A Hosted Computer's screen-size change is refused and names the update until the Computer is updated, and a version 20 Worker whose Computer has a recorded HD size is refused when it reconnects, because it would keep a standard desktop while the Space expects HD, while the standard or no recorded size connects normally. Older versions also lack controls added after them: a version 19 daemon, for example, cannot receive composed text, pasted text, or horizontal wheel input, and those controls stay unavailable until the Computer is updated while physical keys and vertical scrolling keep working. If the Space refuses a daemon, update both to the same release and restart `neha computer run`.
 A background process survives the Run that started it and the channel it started on. While the daemon holds no channel, the process keeps running and its exit or silence wake waits in the daemon's bounded event buffer. On reconnect the Computer sends a synchronization frame first: metadata and read cursors for every background session it still holds, never their output. The Space then catches up the buffered notices, and a Session the Computer no longer lists is treated as ended. A Restart of the daemon itself ends its background sessions: a new daemon process gets a new identity, so stale session ids can never collide with the old ones.
 
 `neha chat send` waits up to 180 seconds for the run to end. If the run is still queued, the command stops with `the run did not end within 180s`, and the Message and its run stay in the record.

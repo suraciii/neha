@@ -819,6 +819,7 @@ async fn connect_worker_channel(
                 read_isolation: None,
                 origin: None,
                 connection: Some(neha::id::Id::new().to_string()),
+                mcp_servers: vec![],
             })
             .unwrap()
             .into(),
@@ -2670,6 +2671,7 @@ async fn admin_inventory_lists_every_managed_computer() {
         screen_viewers: None,
         app_control: false,
         permissions: vec![],
+        mcp_servers: Vec::new(),
         asleep: false,
         starting: false,
         start_failed: None,
@@ -3159,6 +3161,7 @@ async fn desktops_can_be_renamed() {
         screen_viewers: None,
         app_control: false,
         permissions: vec![],
+        mcp_servers: Vec::new(),
         asleep: false,
         starting: false,
         start_failed: None,
@@ -3697,6 +3700,7 @@ fn hosted_view(computer: Id, owner: Id, name: &str) -> neha_space::ComputerView 
         screen_viewers: None,
         app_control: false,
         permissions: vec![],
+        mcp_servers: Vec::new(),
         asleep: true,
         starting: false,
         start_failed: None,
@@ -5713,6 +5717,7 @@ async fn connect_local_channel(
                 read_isolation: None,
                 origin: None,
                 connection: Some(neha::id::Id::new().to_string()),
+                mcp_servers: vec![],
             })
             .unwrap()
             .into(),

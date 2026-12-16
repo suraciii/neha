@@ -232,6 +232,7 @@ pub(crate) async fn computer_add(
         screen_viewers: None,
         app_control: false,
         permissions: vec![],
+        mcp_servers: Vec::new(),
         asleep: false,
         starting: false,
         start_failed: None,
@@ -581,6 +582,7 @@ fn new_hosted(
         screen_viewers: None,
         app_control: false,
         permissions: vec![],
+        mcp_servers: Vec::new(),
         // The projection does not know a worker's phase; the view overlays it.
         asleep: false,
         starting: false,
@@ -864,6 +866,7 @@ fn default_local_computer(context: &CommandContext<'_>, account: &Account) -> Op
         screen_viewers: None,
         app_control: false,
         permissions: vec![],
+        mcp_servers: Vec::new(),
         asleep: false,
         starting: false,
         start_failed: None,
@@ -4386,6 +4389,8 @@ pub(crate) fn viewed_computer_for(
     let mut view = viewed_computer(computer, runtime, links, ssh, worker, meter);
     if viewer != owner {
         view.workspace = String::new();
+        // The owner's local MCP server names describe the owner's own machine.
+        view.mcp_servers = Vec::new();
         // A configured default working folder names a path on the owner's
         // machine, like the Workspace it sits in.
         view.default_working_dir = None;
@@ -4449,6 +4454,9 @@ pub(crate) fn viewed_computer(
     // worker-backed one is online only while its channel is up.
     let remote = computer.kind == "local" || (computer.kind == "hosted" && links.hosted_workers());
     computer.online = !remote || links.online(computer.id);
+    // Only the machine's owner configured these servers; another viewer is
+    // cleared in `viewed_computer_for`.
+    computer.mcp_servers = links.mcp_servers(computer.id);
     // The meter's session is the billing truth for a worker-backed Computer:
     // while one is open the Desktop is awake even if a replaced channel's
     // close event already reached the client.

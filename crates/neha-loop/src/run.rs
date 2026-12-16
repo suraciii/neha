@@ -1376,14 +1376,18 @@ where
                     }
                     (None, false, Ok(tools::Call::Space(space_call))) => {
                         // A screen_act batch takes its trailing picture through
-                        // the same runtime slot a plain screenshot uses; the
-                        // Model reads it beside the batch's result.
-                        let is_screen_act = matches!(&space_call, tools::SpaceCall::ScreenAct(_));
+                        // the same runtime slot a plain screenshot uses; a
+                        // Computer MCP result may return an inline picture the
+                        // same way. The Model reads it beside the result.
+                        let takes_picture = matches!(
+                            &space_call,
+                            tools::SpaceCall::ScreenAct(_) | tools::SpaceCall::Mcp { .. }
+                        );
                         let result = runtime
                             .serve_on(dispatched.computer, action, space_call)
                             .await?;
                         aside = runtime.standing_aside();
-                        if is_screen_act {
+                        if takes_picture {
                             picture = runtime.take_picture();
                         }
                         result

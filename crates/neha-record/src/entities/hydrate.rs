@@ -83,6 +83,7 @@ pub fn recorded_computer(
         screen_viewers: None,
         app_control: false,
         permissions: Vec::new(),
+        mcp_servers: Vec::new(),
         // The record does not know a worker's runtime phase either.
         asleep: false,
         starting: false,

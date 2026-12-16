@@ -1,0 +1,2080 @@
+//! Computer-local MCP servers the machine's owner configured.
+//!
+//! A Computer MCP server runs as a child process of this Computer (or of the
+//! Hosted Worker container that hosts the Computer), with the machine's own
+//! trust boundary: a Local Computer runs it natively without the Space's
+//! Seatbelt or bubblewrap process sandbox, and a Hosted Worker runs it inside
+//! its container. It never receives a Space Vault credential: the only
+//! environment a server gets is a small safe allowlist of the machine's own
+//! system variables plus the environment the machine's owner wrote into
+//! `<computer_home>/mcp.json`.
+//!
+//! The configuration file is the owner's local authority. Nothing in the
+//! Space or on a remote channel can write it; the channel exposes only
+//! listing tools and calling them. Its schema is deliberately closed
+//! (`deny_unknown_fields`) and its Unix mode must stay private to the owner
+//! (`0600`), so a loose file or a Space-shaped credential field is refused
+//! before any process starts.
+
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::io::Cursor;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use base64::Engine as _;
+use base64::engine::general_purpose::{STANDARD as BASE64_STANDARD, URL_SAFE_NO_PAD};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+use tokio::sync::Mutex as AsyncMutex;
+use tokio::sync::watch;
+
+use crate::channel::{
+    McpContentBlock, McpServerInfo, McpServerState, McpToolInfo, McpToolResult, WirePicture,
+};
+
+/// The file inside the Computer's configuration directory that holds its MCP
+/// servers.
+pub const CONFIG_FILE_NAME: &str = "mcp.json";
+/// The largest configuration file this Computer reads.
+pub const MAX_CONFIG_BYTES: usize = 256 * 1024;
+/// The most MCP servers one machine may configure.
+pub const MAX_SERVERS: usize = 32;
+/// The longest configured server name a machine can store.
+pub const MAX_NAME_CHARS: usize = 64;
+/// The most arguments one server entry may name.
+pub const MAX_ARGS: usize = 64;
+/// The most environment entries one server entry may carry.
+pub const MAX_ENV: usize = 64;
+/// The default idle window before a running server is stopped, in seconds.
+pub const DEFAULT_IDLE_TIMEOUT_SECS: u64 = 15 * 60;
+/// The shortest idle window a configuration may ask for, in seconds.
+pub const MIN_IDLE_TIMEOUT_SECS: u64 = 1;
+/// The longest idle window a configuration may ask for, in seconds.
+pub const MAX_IDLE_TIMEOUT_SECS: u64 = 24 * 60 * 60;
+/// The most tools one server may expose to the Model.
+pub const MAX_TOOLS: usize = 128;
+/// The longest tool description kept from a server.
+pub const MAX_TOOL_DESCRIPTION_BYTES: usize = 4 * 1024;
+/// The largest tool input schema kept from a server.
+pub const MAX_INPUT_SCHEMA_BYTES: usize = 64 * 1024;
+/// The most text one tool result carries back to the Space.
+pub const MAX_RESULT_TEXT_BYTES: usize = 256 * 1024;
+/// The most inline images one tool result carries back to the Space.
+pub const MAX_RESULT_IMAGES: usize = 4;
+/// The largest single JSON-RPC line this client accepts from a server.
+pub const MAX_RPC_LINE_BYTES: usize = 8 * 1024 * 1024;
+/// The largest encoded image data this client accepts from a server.
+const MAX_IMAGE_DATA_BYTES: usize = 8 * 1024 * 1024;
+/// The largest pixel edge this client will decode from a server image before
+/// shrinking it to the shared JPEG picture bounds.
+const MAX_SOURCE_IMAGE_EDGE: u32 = 8_192;
+/// How long a server may take to start and finish its handshake.
+pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long one Computer MCP tool call may take.
+pub const MCP_CALL_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long the idle reaper waits between checks.
+const REAP_INTERVAL: Duration = Duration::from_secs(10);
+/// The MCP protocol revision this client speaks.
+pub const MCP_PROTOCOL_VERSION: &str = "2025-06-18";
+
+/// The environment variable names a server inherits from this machine.
+///
+/// Everything else in the daemon's own environment — including Space tokens,
+/// Vault values, and the Space's injected shell environment — is withheld.
+const SAFE_ENV_KEYS: &[&str] = &[
+    "PATH",
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "TMPDIR",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "PATHEXT",
+    "SystemRoot",
+    "SystemDrive",
+    "COMSPEC",
+    "TEMP",
+    "TMP",
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "USERNAME",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "PROGRAMFILES",
+    "PROGRAMFILES(X86)",
+    "WINDIR",
+    "NUMBER_OF_PROCESSORS",
+    "OS",
+];
+
+/// The `<computer_home>/mcp.json` content.
+///
+/// The file has one object field, `servers`, mapping each configured server
+/// name to its launch description. Unknown fields are refused so a field
+/// copied from a Space MCP entry (for example a URL, header, or credential)
+/// never becomes a silent no-op.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct McpConfig {
+    /// The configured servers, by name.
+    #[serde(default)]
+    pub servers: BTreeMap<String, ServerConfig>,
+}
+
+/// One Computer-local MCP server's launch description.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServerConfig {
+    /// The executable to start. Resolved like a shell command: an absolute
+    /// path, a name on `PATH`, or a path relative to the server's `cwd`.
+    pub command: String,
+    /// The arguments passed to `command`.
+    #[serde(default)]
+    pub args: Vec<String>,
+    /// Environment entries for this server only. These are the owner's local
+    /// configuration, never a Space Vault credential.
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    /// The working directory to start the server in. A relative path resolves
+    /// against `<computer_home>`; absent uses `<computer_home>` itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    /// How long the server may sit idle before its process group is stopped.
+    /// Absent uses [`DEFAULT_IDLE_TIMEOUT_SECS`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_timeout_secs: Option<u64>,
+}
+
+/// Returns the path of the Computer's MCP configuration file.
+#[must_use]
+pub fn config_path(directory: &Path) -> PathBuf {
+    directory.join(CONFIG_FILE_NAME)
+}
+
+/// Validates one configured server name.
+///
+/// Names stay readable inside the catalog group `computer:<server>` and the
+/// model-facing tool name, so only ASCII letters, digits, `-`, `_`, and `.`
+/// are accepted, and the first character must be alphanumeric.
+pub fn validate_server_name(name: &str) -> Result<(), String> {
+    if name.is_empty() || name.chars().count() > MAX_NAME_CHARS {
+        return Err(format!(
+            "a Computer MCP server name must be 1 to {MAX_NAME_CHARS} characters"
+        ));
+    }
+    let mut chars = name.chars();
+    let first = chars.next().expect("name is not empty");
+    if !first.is_ascii_alphanumeric() {
+        return Err(format!(
+            "the Computer MCP server name {name:?} must start with a letter or digit"
+        ));
+    }
+    if !chars
+        .all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.'))
+    {
+        return Err(format!(
+            "the Computer MCP server name {name:?} may contain only letters, digits, '-', '_', and '.'"
+        ));
+    }
+    Ok(())
+}
+
+/// Validates one server entry, naming the server but never echoing its env
+/// values.
+pub fn validate_server(name: &str, config: &ServerConfig) -> Result<(), String> {
+    validate_server_name(name)?;
+    if config.command.trim().is_empty() {
+        return Err(format!("the Computer MCP server {name:?} needs a command"));
+    }
+    if config.command.contains('\0') || config.command.len() > 4096 {
+        return Err(format!(
+            "the Computer MCP server {name:?} has an unusable command"
+        ));
+    }
+    if config.args.len() > MAX_ARGS {
+        return Err(format!(
+            "the Computer MCP server {name:?} lists more than {MAX_ARGS} arguments"
+        ));
+    }
+    let mut args_bytes = 0_usize;
+    for arg in &config.args {
+        if arg.contains('\0') {
+            return Err(format!(
+                "the Computer MCP server {name:?} has an argument that is not usable"
+            ));
+        }
+        args_bytes = args_bytes.saturating_add(arg.len()).saturating_add(1);
+        if args_bytes > 64 * 1024 {
+            return Err(format!(
+                "the Computer MCP server {name:?} has more than 64 KiB of arguments"
+            ));
+        }
+    }
+    if config.env.len() > MAX_ENV {
+        return Err(format!(
+            "the Computer MCP server {name:?} lists more than {MAX_ENV} environment entries"
+        ));
+    }
+    let mut env_bytes = 0_usize;
+    for (key, value) in &config.env {
+        if !valid_env_name(key) {
+            return Err(format!(
+                "the Computer MCP server {name:?} has an invalid environment variable name {key:?}"
+            ));
+        }
+        if value.contains('\0') {
+            return Err(format!(
+                "the Computer MCP server {name:?} has an environment value that is not usable for {key:?}"
+            ));
+        }
+        env_bytes = env_bytes
+            .saturating_add(key.len())
+            .saturating_add(value.len())
+            .saturating_add(2);
+        if env_bytes > 64 * 1024 {
+            return Err(format!(
+                "the Computer MCP server {name:?} has more than 64 KiB of environment entries"
+            ));
+        }
+    }
+    if let Some(cwd) = &config.cwd
+        && (cwd.trim().is_empty() || cwd.contains('\0'))
+    {
+        return Err(format!(
+            "the Computer MCP server {name:?} has an unusable working directory"
+        ));
+    }
+    if let Some(seconds) = config.idle_timeout_secs
+        && !(MIN_IDLE_TIMEOUT_SECS..=MAX_IDLE_TIMEOUT_SECS).contains(&seconds)
+    {
+        return Err(format!(
+            "the Computer MCP server {name:?} must set idle_timeout_secs between {MIN_IDLE_TIMEOUT_SECS} and {MAX_IDLE_TIMEOUT_SECS}"
+        ));
+    }
+    Ok(())
+}
+
+fn valid_env_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == '_')
+        && chars.all(|character| character.is_ascii_alphanumeric() || character == '_')
+        && name.len() <= 128
+}
+
+/// Validates a whole configuration.
+pub fn validate_config(config: &McpConfig) -> Result<(), String> {
+    if config.servers.len() > MAX_SERVERS {
+        return Err(format!(
+            "mcp.json configures more than {MAX_SERVERS} MCP servers"
+        ));
+    }
+    for (name, server) in &config.servers {
+        validate_server(name, server)?;
+    }
+    Ok(())
+}
+
+/// Reads and validates `<directory>/mcp.json`.
+///
+/// A missing file is an empty configuration. A symbolic link, a file larger
+/// than [`MAX_CONFIG_BYTES`], a file readable or writable by another user on
+/// Unix, or any schema violation fails closed with a readable reason.
+pub fn load_config(directory: &Path) -> Result<McpConfig, String> {
+    let path = config_path(directory);
+    let metadata = match std::fs::symlink_metadata(&path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(McpConfig::default());
+        }
+        Err(error) => {
+            return Err(format!("cannot read {}: {error}", path.display()));
+        }
+    };
+    if metadata.file_type().is_symlink() {
+        return Err(format!(
+            "{} must be a regular file, not a symbolic link",
+            path.display()
+        ));
+    }
+    if !metadata.is_file() {
+        return Err(format!("{} is not a regular file", path.display()));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = metadata.permissions().mode();
+        if mode & 0o077 != 0 {
+            return Err(format!(
+                "{} must be private to its owner (run `chmod 600 {}`)",
+                path.display(),
+                path.display()
+            ));
+        }
+    }
+    if metadata.len() > MAX_CONFIG_BYTES as u64 {
+        return Err(format!(
+            "{} is larger than {MAX_CONFIG_BYTES} bytes",
+            path.display()
+        ));
+    }
+    let bytes =
+        std::fs::read(&path).map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+    let config: McpConfig = serde_json::from_slice(&bytes).map_err(|error| {
+        format!(
+            "{} is not valid Computer MCP configuration: {error}",
+            path.display()
+        )
+    })?;
+    validate_config(&config)?;
+    Ok(config)
+}
+
+/// Atomically writes a validated `<directory>/mcp.json` with private Unix
+/// permissions.
+pub fn save_config(directory: &Path, config: &McpConfig) -> Result<(), String> {
+    validate_config(config)?;
+    std::fs::create_dir_all(directory)
+        .map_err(|error| format!("cannot create {}: {error}", directory.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let _ = std::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o700));
+    }
+    let path = config_path(directory);
+    if let Ok(metadata) = std::fs::symlink_metadata(&path)
+        && metadata.file_type().is_symlink()
+    {
+        return Err(format!(
+            "{} must be a regular file, not a symbolic link",
+            path.display()
+        ));
+    }
+    let bytes = serde_json::to_vec_pretty(config)
+        .map_err(|error| format!("cannot encode mcp.json: {error}"))?;
+    let mut temp = tempfile::NamedTempFile::new_in(directory)
+        .map_err(|error| format!("cannot write {}: {error}", path.display()))?;
+    use std::io::Write as _;
+    temp.write_all(&bytes)
+        .and_then(|()| temp.write_all(b"\n"))
+        .and_then(|()| temp.as_file().sync_all())
+        .map_err(|error| format!("cannot write {}: {error}", path.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(temp.path(), std::fs::Permissions::from_mode(0o600))
+            .map_err(|error| format!("cannot protect {}: {error}", path.display()))?;
+    }
+    temp.persist(&path)
+        .map_err(|error| format!("cannot save {}: {}", path.display(), error.error))?;
+    Ok(())
+}
+
+/// Adds one server entry to `<directory>/mcp.json`.
+pub fn add_server(directory: &Path, name: &str, server: ServerConfig) -> Result<(), String> {
+    validate_server(name, &server)?;
+    let mut config = load_config(directory)?;
+    if config.servers.contains_key(name) {
+        return Err(format!(
+            "the Computer MCP server {name:?} is already configured; remove it first"
+        ));
+    }
+    if config.servers.len() >= MAX_SERVERS {
+        return Err(format!(
+            "mcp.json already configures {MAX_SERVERS} MCP servers"
+        ));
+    }
+    config.servers.insert(name.to_owned(), server);
+    save_config(directory, &config)
+}
+
+/// Removes one server entry from `<directory>/mcp.json`.
+pub fn remove_server(directory: &Path, name: &str) -> Result<(), String> {
+    let mut config = load_config(directory)?;
+    if config.servers.remove(name).is_none() {
+        return Err(format!(
+            "no Computer MCP server named {name:?} is configured"
+        ));
+    }
+    save_config(directory, &config)
+}
+
+/// One configured Computer MCP server's runtime state.
+enum RuntimeState {
+    /// Not started yet, or stopped after idle timeout.
+    Idle,
+    /// A live child process and its JSON-RPC streams.
+    Running(Box<RunningServer>),
+}
+
+struct RunningServer {
+    child: Child,
+    stdin: ChildStdin,
+    stdout: BufReader<ChildStdout>,
+    next_id: u64,
+    last_used: Instant,
+    idle_timeout: Duration,
+}
+
+/// Kills one server's process group from synchronous code (a dropped request
+/// or host).
+struct ProcessControl {
+    pid: AtomicU32,
+    dirty: AtomicBool,
+    #[cfg(windows)]
+    job: Mutex<Option<neha_sandbox::win32::JobObject>>,
+}
+
+impl ProcessControl {
+    fn new(pid: u32) -> Self {
+        Self {
+            pid: AtomicU32::new(pid),
+            dirty: AtomicBool::new(false),
+            #[cfg(windows)]
+            job: Mutex::new(None),
+        }
+    }
+
+    #[cfg(unix)]
+    fn kill_sync(&self) {
+        let pid = self.pid.swap(0, Ordering::SeqCst);
+        if pid != 0 {
+            // SAFETY: `pid` is the process group id of the child this client
+            // spawned with `process_group(0)` and has not yet reaped; the
+            // group id is still owned by that unreaped leader, so signalling
+            // the negative id reaches the child and every descendant in it.
+            unsafe {
+                libc::kill(-(pid as i32), libc::SIGKILL);
+            }
+        }
+        self.dirty.store(true, Ordering::SeqCst);
+    }
+
+    #[cfg(windows)]
+    fn kill_sync(&self) {
+        let job = self
+            .job
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take();
+        if let Some(job) = job {
+            job.terminate();
+            job.close();
+        }
+        self.pid.store(0, Ordering::SeqCst);
+        self.dirty.store(true, Ordering::SeqCst);
+    }
+}
+
+/// One configured server's slot.
+struct ServerSlot {
+    config: ServerConfig,
+    runtime: AsyncMutex<RuntimeState>,
+    control: Mutex<Option<Arc<ProcessControl>>>,
+    running: AtomicBool,
+    failed: AtomicBool,
+    /// `u32::MAX` means the tool count is not known yet.
+    tool_count: AtomicU32,
+}
+
+/// A cancellation token for one in-flight request.
+struct CancelToken {
+    sender: watch::Sender<bool>,
+}
+
+impl CancelToken {
+    fn new() -> Self {
+        let (sender, _) = watch::channel(false);
+        Self { sender }
+    }
+
+    fn cancel(&self) {
+        let _ = self.sender.send(true);
+    }
+
+    async fn cancelled(&self) {
+        let mut receiver = self.sender.subscribe();
+        if *receiver.borrow() {
+            return;
+        }
+        while receiver.changed().await.is_ok() {
+            if *receiver.borrow() {
+                return;
+            }
+        }
+    }
+}
+
+struct HostInner {
+    directory: PathBuf,
+    config_error: Option<String>,
+    slots: BTreeMap<String, Arc<ServerSlot>>,
+    active: Mutex<HashMap<u64, Arc<CancelToken>>>,
+    early_cancels: Mutex<VecDeque<u64>>,
+    controls: Mutex<HashMap<String, Arc<ProcessControl>>>,
+    shutdown: AtomicBool,
+}
+
+impl Drop for HostInner {
+    fn drop(&mut self) {
+        let controls: Vec<Arc<ProcessControl>> = self
+            .controls
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .values()
+            .cloned()
+            .collect();
+        for control in controls {
+            control.kill_sync();
+        }
+    }
+}
+
+/// The Computer-local MCP host of one daemon connection or CLI test.
+#[derive(Clone)]
+pub struct McpHost {
+    inner: Arc<HostInner>,
+}
+
+/// Failure of one JSON-RPC exchange.
+enum RpcFailure {
+    Cancelled,
+    Timeout,
+    Server(String),
+    Protocol(String),
+    Transport(String),
+}
+
+impl RpcFailure {
+    fn into_message(self) -> String {
+        match self {
+            Self::Cancelled => "the MCP call was cancelled".to_owned(),
+            Self::Timeout => "the MCP server did not answer in time".to_owned(),
+            Self::Server(message) | Self::Protocol(message) | Self::Transport(message) => message,
+        }
+    }
+
+    /// Whether the server's line framing can no longer be trusted, so its
+    /// process must be stopped before another request runs.
+    fn kills_server(&self) -> bool {
+        !matches!(self, Self::Server(_))
+    }
+}
+
+impl McpHost {
+    /// Opens the host for one Computer configuration directory.
+    ///
+    /// An invalid `mcp.json` does not stop the daemon: the host keeps the
+    /// readable reason and refuses Computer MCP requests until the file is
+    /// fixed, while every other Computer tool keeps working.
+    #[must_use]
+    pub fn open(directory: impl Into<PathBuf>) -> Self {
+        let directory = directory.into();
+        match load_config(&directory) {
+            Ok(config) => Self::from_config(directory, config),
+            Err(error) => Self::unusable(directory, error),
+        }
+    }
+
+    /// Opens the host from an already validated configuration.
+    #[must_use]
+    pub fn from_config(directory: impl Into<PathBuf>, config: McpConfig) -> Self {
+        let directory = directory.into();
+        let slots = config
+            .servers
+            .into_iter()
+            .map(|(name, server)| {
+                (
+                    name,
+                    Arc::new(ServerSlot {
+                        config: server,
+                        runtime: AsyncMutex::new(RuntimeState::Idle),
+                        control: Mutex::new(None),
+                        running: AtomicBool::new(false),
+                        failed: AtomicBool::new(false),
+                        tool_count: AtomicU32::new(u32::MAX),
+                    }),
+                )
+            })
+            .collect();
+        Self {
+            inner: Arc::new(HostInner {
+                directory,
+                config_error: None,
+                slots,
+                active: Mutex::new(HashMap::new()),
+                early_cancels: Mutex::new(VecDeque::new()),
+                controls: Mutex::new(HashMap::new()),
+                shutdown: AtomicBool::new(false),
+            }),
+        }
+    }
+
+    fn unusable(directory: PathBuf, error: String) -> Self {
+        Self {
+            inner: Arc::new(HostInner {
+                directory,
+                config_error: Some(error),
+                slots: BTreeMap::new(),
+                active: Mutex::new(HashMap::new()),
+                early_cancels: Mutex::new(VecDeque::new()),
+                controls: Mutex::new(HashMap::new()),
+                shutdown: AtomicBool::new(false),
+            }),
+        }
+    }
+
+    /// The directory whose `mcp.json` this host reads.
+    #[must_use]
+    pub fn directory(&self) -> &Path {
+        &self.inner.directory
+    }
+
+    /// Why `mcp.json` was refused, when it was.
+    #[must_use]
+    pub fn config_error(&self) -> Option<&str> {
+        self.inner.config_error.as_deref()
+    }
+
+    /// The configured servers and their current state.
+    ///
+    /// Carries only names, state, and known tool counts: never a command,
+    /// argument, working directory, or environment value.
+    #[must_use]
+    pub fn servers(&self) -> Vec<McpServerInfo> {
+        self.inner
+            .slots
+            .iter()
+            .map(|(name, slot)| {
+                let state = if slot.running.load(Ordering::SeqCst) {
+                    McpServerState::Running
+                } else if slot.failed.load(Ordering::SeqCst) {
+                    McpServerState::Failed
+                } else {
+                    McpServerState::Idle
+                };
+                let count = slot.tool_count.load(Ordering::SeqCst);
+                McpServerInfo {
+                    name: name.clone(),
+                    state,
+                    tool_count: (count != u32::MAX).then_some(count),
+                }
+            })
+            .collect()
+    }
+
+    /// Requests cancellation of one in-flight tool call or list request.
+    pub fn cancel(&self, request_id: u64) {
+        let token = self
+            .inner
+            .active
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(&request_id)
+            .cloned();
+        if let Some(token) = token {
+            token.cancel();
+            return;
+        }
+        let mut early = self
+            .inner
+            .early_cancels
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if !early.contains(&request_id) {
+            if early.len() >= 64 {
+                early.pop_front();
+            }
+            early.push_back(request_id);
+        }
+    }
+
+    /// Lists the tools of one configured server, starting it lazily.
+    ///
+    /// # Errors
+    ///
+    /// Returns a readable failure when the configuration is unusable, the
+    /// server is unknown, cannot start, or does not answer.
+    pub async fn list_tools(&self, server: &str) -> Result<Vec<McpToolInfo>, String> {
+        self.ready()?;
+        let slot = self.slot(server)?;
+        let mut state = slot.runtime.lock().await;
+        self.ensure_running(&slot, &mut state, None).await?;
+        let listed = match &mut *state {
+            RuntimeState::Running(running) => list_pages(running).await,
+            RuntimeState::Idle => Err(RpcFailure::Transport(
+                "the MCP server did not start".to_owned(),
+            )),
+        };
+        match listed {
+            Ok(tools) => {
+                if let RuntimeState::Running(running) = &mut *state {
+                    running.last_used = Instant::now();
+                }
+                slot.failed.store(false, Ordering::SeqCst);
+                slot.tool_count.store(
+                    u32::try_from(tools.len()).unwrap_or(u32::MAX),
+                    Ordering::SeqCst,
+                );
+                Ok(tools)
+            }
+            Err(failure) => {
+                let kills = failure.kills_server();
+                let message = redact_failure(&slot.config, failure.into_message());
+                if kills {
+                    stop_running(&self.inner, server, &slot, state).await;
+                }
+                Err(message)
+            }
+        }
+    }
+
+    /// Calls one tool of a configured server, starting it lazily.
+    ///
+    /// # Errors
+    ///
+    /// Returns a readable failure when the configuration is unusable, the
+    /// server is unknown, cannot start, is cancelled, or does not answer.
+    pub async fn call(
+        &self,
+        request_id: u64,
+        server: &str,
+        tool: &str,
+        arguments: Value,
+    ) -> Result<McpToolResult, String> {
+        self.ready()?;
+        if tool.is_empty() || tool.len() > 256 || tool.contains('\0') {
+            return Err("the Computer MCP tool name is not usable".to_owned());
+        }
+        if !arguments.is_object() {
+            return Err("Computer MCP tool arguments must be a JSON object".to_owned());
+        }
+        let encoded = serde_json::to_vec(&arguments)
+            .map_err(|_| "the Computer MCP tool arguments cannot be encoded".to_owned())?;
+        if encoded.len() > 1024 * 1024 {
+            return Err("the Computer MCP tool arguments are larger than 1 MiB".to_owned());
+        }
+        let slot = self.slot(server)?;
+        let token = self.begin_request(request_id)?;
+        let mut guard = CallGuard {
+            host: self,
+            request_id,
+            slot: Arc::clone(&slot),
+            armed: true,
+        };
+        let result = {
+            let mut state = slot.runtime.lock().await;
+            if let Err(error) = self.ensure_running(&slot, &mut state, Some(&token)).await {
+                drop(state);
+                guard.armed = false;
+                return Err(error);
+            }
+            let outcome = match &mut *state {
+                RuntimeState::Running(running) => {
+                    let params = json!({"name": tool, "arguments": arguments});
+                    let outcome = rpc(
+                        running,
+                        "tools/call",
+                        Some(params),
+                        MCP_CALL_TIMEOUT,
+                        Some(&token),
+                    )
+                    .await;
+                    if outcome.is_ok() {
+                        running.last_used = Instant::now();
+                    }
+                    outcome
+                }
+                RuntimeState::Idle => Err(RpcFailure::Transport(
+                    "the MCP server did not start".to_owned(),
+                )),
+            };
+            match outcome {
+                Ok(result) => parse_call_result(&slot.config, &result),
+                Err(failure) => {
+                    let kills = failure.kills_server();
+                    let message = redact_failure(&slot.config, failure.into_message());
+                    if kills {
+                        stop_running(&self.inner, server, &slot, state).await;
+                    }
+                    Err(message)
+                }
+            }
+        };
+        guard.armed = false;
+        drop(guard);
+        result
+    }
+
+    /// Stops servers whose idle window has elapsed.
+    pub async fn reap_idle(&self, now: Instant) {
+        for (name, slot) in &self.inner.slots {
+            let Ok(state) = slot.runtime.try_lock() else {
+                continue;
+            };
+            let idle = match &*state {
+                RuntimeState::Running(running) if running.last_used > now => false,
+                RuntimeState::Running(running) => {
+                    now.saturating_duration_since(running.last_used) >= running.idle_timeout
+                }
+                RuntimeState::Idle => false,
+            };
+            if idle {
+                stop_running(&self.inner, name, slot, state).await;
+            }
+        }
+    }
+
+    /// Spawns the background idle reaper.
+    #[must_use]
+    pub fn spawn_reaper(&self) -> tokio::task::JoinHandle<()> {
+        let host = self.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(REAP_INTERVAL);
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            tick.tick().await;
+            loop {
+                tick.tick().await;
+                if host.inner.shutdown.load(Ordering::SeqCst) {
+                    break;
+                }
+                host.reap_idle(Instant::now()).await;
+            }
+        })
+    }
+
+    /// Stops every running server and refuses new requests.
+    pub async fn shutdown(&self) {
+        self.inner.shutdown.store(true, Ordering::SeqCst);
+        let tokens: Vec<Arc<CancelToken>> = self
+            .inner
+            .active
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .values()
+            .cloned()
+            .collect();
+        for token in tokens {
+            token.cancel();
+        }
+        for (name, slot) in &self.inner.slots {
+            let state = slot.runtime.lock().await;
+            if matches!(&*state, RuntimeState::Running(_)) {
+                stop_running(&self.inner, name, slot, state).await;
+            }
+        }
+        let controls: Vec<Arc<ProcessControl>> = self
+            .inner
+            .controls
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .drain()
+            .map(|(_, control)| control)
+            .collect();
+        for control in controls {
+            control.kill_sync();
+        }
+    }
+
+    fn ready(&self) -> Result<(), String> {
+        if let Some(error) = &self.inner.config_error {
+            return Err(format!("this Computer's mcp.json is not usable: {error}"));
+        }
+        if self.inner.shutdown.load(Ordering::SeqCst) {
+            return Err("this Computer is shutting down".to_owned());
+        }
+        Ok(())
+    }
+
+    fn slot(&self, server: &str) -> Result<Arc<ServerSlot>, String> {
+        self.inner
+            .slots
+            .get(server)
+            .cloned()
+            .ok_or_else(|| format!("this Computer has no MCP server named {server:?}"))
+    }
+
+    fn begin_request(&self, request_id: u64) -> Result<Arc<CancelToken>, String> {
+        let early = {
+            let mut early = self
+                .inner
+                .early_cancels
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            early
+                .iter()
+                .position(|id| *id == request_id)
+                .map(|index| early.remove(index))
+                .is_some()
+        };
+        let token = Arc::new(CancelToken::new());
+        if early {
+            token.cancel();
+        }
+        self.inner
+            .active
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(request_id, Arc::clone(&token));
+        Ok(token)
+    }
+
+    async fn ensure_running(
+        &self,
+        slot: &Arc<ServerSlot>,
+        state: &mut RuntimeState,
+        cancel: Option<&CancelToken>,
+    ) -> Result<(), String> {
+        if let RuntimeState::Running(_) = state {
+            let dirty = slot
+                .control
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .as_ref()
+                .is_none_or(|control| control.dirty.load(Ordering::SeqCst));
+            if !dirty {
+                return Ok(());
+            }
+        }
+        if matches!(state, RuntimeState::Running(_)) {
+            let stale = std::mem::replace(state, RuntimeState::Idle);
+            if let RuntimeState::Running(running) = stale {
+                stop_server(&self.inner, &slot_name(&self.inner, slot), *running).await;
+            }
+        }
+        let (mut running, control) = match spawn_process(&slot.config, &self.inner.directory).await
+        {
+            Ok(spawned) => spawned,
+            Err(error) => {
+                slot.running.store(false, Ordering::SeqCst);
+                slot.failed.store(true, Ordering::SeqCst);
+                return Err(redact_failure(&slot.config, error));
+            }
+        };
+        let name = slot_name(&self.inner, slot);
+        self.inner
+            .controls
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(name.clone(), Arc::clone(&control));
+        *slot
+            .control
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some(control.clone());
+        if let Err(error) = handshake(&mut running, cancel).await {
+            control.kill_sync();
+            let _ = running.child.start_kill();
+            let _ = tokio::time::timeout(Duration::from_secs(2), running.child.wait()).await;
+            self.inner
+                .controls
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .remove(&name);
+            *slot
+                .control
+                .lock()
+                .unwrap_or_else(|error| error.into_inner()) = None;
+            slot.running.store(false, Ordering::SeqCst);
+            if !matches!(&error, RpcFailure::Cancelled) {
+                slot.failed.store(true, Ordering::SeqCst);
+            }
+            let message = redact_failure(&slot.config, error.into_message());
+            return Err(message);
+        }
+        *state = RuntimeState::Running(Box::new(running));
+        slot.running.store(true, Ordering::SeqCst);
+        slot.failed.store(false, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+/// Kills a server whose request future was dropped before it finished.
+struct CallGuard<'a> {
+    host: &'a McpHost,
+    request_id: u64,
+    slot: Arc<ServerSlot>,
+    armed: bool,
+}
+
+impl Drop for CallGuard<'_> {
+    fn drop(&mut self) {
+        self.host
+            .inner
+            .active
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(&self.request_id);
+        if self.armed {
+            let control = self
+                .slot
+                .control
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .clone();
+            if let Some(control) = control {
+                control.kill_sync();
+            }
+        }
+    }
+}
+
+async fn list_pages(running: &mut RunningServer) -> Result<Vec<McpToolInfo>, RpcFailure> {
+    let mut tools = Vec::new();
+    let mut cursor: Option<String> = None;
+    for _ in 0..16 {
+        let params = cursor
+            .as_ref()
+            .map_or_else(|| json!({}), |cursor| json!({ "cursor": cursor }));
+        let result = rpc(running, "tools/list", Some(params), HANDSHAKE_TIMEOUT, None).await?;
+        running.last_used = Instant::now();
+        let page = result
+            .get("tools")
+            .and_then(Value::as_array)
+            .ok_or_else(|| {
+                RpcFailure::Protocol("the MCP server's tool list is not an array".to_owned())
+            })?;
+        for tool in page {
+            if tools.len() >= MAX_TOOLS {
+                break;
+            }
+            if let Some(parsed) = parse_tool(tool) {
+                tools.push(parsed);
+            }
+        }
+        cursor = result
+            .get("nextCursor")
+            .and_then(Value::as_str)
+            .filter(|cursor| !cursor.is_empty())
+            .map(ToOwned::to_owned);
+        if cursor.is_none() || tools.len() >= MAX_TOOLS {
+            break;
+        }
+    }
+    Ok(tools)
+}
+
+fn slot_name(inner: &HostInner, slot: &Arc<ServerSlot>) -> String {
+    inner
+        .slots
+        .iter()
+        .find(|(_, candidate)| Arc::ptr_eq(candidate, slot))
+        .map(|(name, _)| name.clone())
+        .unwrap_or_default()
+}
+
+/// Stops one running server while its runtime lock is held.
+async fn stop_running(
+    inner: &HostInner,
+    name: &str,
+    slot: &Arc<ServerSlot>,
+    mut state: tokio::sync::MutexGuard<'_, RuntimeState>,
+) {
+    let previous = std::mem::replace(&mut *state, RuntimeState::Idle);
+    if let RuntimeState::Running(running) = previous {
+        stop_server(inner, name, *running).await;
+    }
+    slot.running.store(false, Ordering::SeqCst);
+}
+
+async fn stop_server(inner: &HostInner, name: &str, mut running: RunningServer) {
+    let control = inner
+        .controls
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .remove(name);
+    if let Some(control) = control {
+        control.kill_sync();
+    }
+    let _ = running.child.start_kill();
+    let _ = tokio::time::timeout(Duration::from_secs(2), running.child.wait()).await;
+}
+
+/// Starts one server process with its stdin/stdout pipes and process-group
+/// lifetime handle.
+async fn spawn_process(
+    config: &ServerConfig,
+    directory: &Path,
+) -> Result<(RunningServer, Arc<ProcessControl>), String> {
+    let mut command = Command::new(&config.command);
+    command.args(&config.args);
+    command.stdin(std::process::Stdio::piped());
+    command.stdout(std::process::Stdio::piped());
+    command.stderr(std::process::Stdio::null());
+    command.kill_on_drop(true);
+    command.env_clear();
+    for (key, value) in safe_environment() {
+        command.env(key, value);
+    }
+    for (key, value) in &config.env {
+        command.env(key, value);
+    }
+    let cwd = match &config.cwd {
+        Some(cwd) => {
+            let path = Path::new(cwd);
+            if path.is_absolute() {
+                path.to_path_buf()
+            } else {
+                directory.join(path)
+            }
+        }
+        None => directory.to_path_buf(),
+    };
+    command.current_dir(&cwd);
+    #[cfg(unix)]
+    command.process_group(0);
+    #[cfg(windows)]
+    command.creation_flags(CREATE_SUSPENDED | CREATE_NEW_PROCESS_GROUP);
+    #[cfg(windows)]
+    let job = neha_sandbox::win32::JobObject::create()
+        .ok_or_else(|| "Windows could not create the MCP server's process job".to_owned())?;
+    let mut child = command.spawn().map_err(|error| {
+        format!(
+            "cannot start the MCP server {:?} in {}: {error}",
+            config.command,
+            cwd.display()
+        )
+    })?;
+    let pid = child
+        .id()
+        .ok_or_else(|| "the MCP server did not report a process id".to_owned())?;
+    #[cfg(windows)]
+    {
+        let assigned = child.raw_handle().is_some_and(|handle| {
+            // SAFETY: `raw_handle` is the live child process handle and
+            // the child is suspended and not yet reaped.
+            unsafe { job.assign(handle) }
+        });
+        if !assigned {
+            let _ = child.start_kill();
+            let _ = child.wait().await;
+            return Err("Windows could not put the MCP server under its process job".to_owned());
+        }
+        if !neha_sandbox::win32::JobObject::resume_suspended_child(pid) {
+            let _ = child.start_kill();
+            let _ = child.wait().await;
+            return Err("Windows could not resume the MCP server's process job child".to_owned());
+        }
+    }
+    let control = Arc::new(ProcessControl::new(pid));
+    #[cfg(windows)]
+    {
+        *control
+            .job
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some(job);
+    }
+    let stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| "the MCP server has no input pipe".to_owned())?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "the MCP server has no output pipe".to_owned())?;
+    let running = RunningServer {
+        child,
+        stdin,
+        stdout: BufReader::new(stdout),
+        next_id: 1,
+        last_used: Instant::now(),
+        idle_timeout: Duration::from_secs(
+            config
+                .idle_timeout_secs
+                .unwrap_or(DEFAULT_IDLE_TIMEOUT_SECS),
+        ),
+    };
+    Ok((running, control))
+}
+
+/// Performs the MCP `initialize` handshake and sends `notifications/initialized`.
+async fn handshake(
+    running: &mut RunningServer,
+    cancel: Option<&CancelToken>,
+) -> Result<(), RpcFailure> {
+    let params = json!({
+        "protocolVersion": MCP_PROTOCOL_VERSION,
+        "capabilities": {},
+        "clientInfo": { "name": "neha-computer", "version": env!("CARGO_PKG_VERSION") },
+    });
+    let result = rpc(
+        running,
+        "initialize",
+        Some(params),
+        HANDSHAKE_TIMEOUT,
+        cancel,
+    )
+    .await?;
+    let negotiated = result
+        .get("protocolVersion")
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            RpcFailure::Protocol("the MCP server's handshake named no protocol version".to_owned())
+        })?;
+    if negotiated != MCP_PROTOCOL_VERSION {
+        return Err(RpcFailure::Protocol(format!(
+            "the MCP server speaks MCP protocol {negotiated:?}, which this Computer does not"
+        )));
+    }
+    write_message(
+        &mut running.stdin,
+        &json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+    )
+    .await?;
+    running.last_used = Instant::now();
+    Ok(())
+}
+
+/// The safe system variables a server inherits from the machine.
+fn safe_environment() -> Vec<(String, String)> {
+    let mut inherited = Vec::new();
+    for (key, value) in std::env::vars_os() {
+        let Some(key_text) = key.to_str() else {
+            continue;
+        };
+        let allowed = SAFE_ENV_KEYS.iter().any(|allowed| {
+            #[cfg(windows)]
+            {
+                key_text.eq_ignore_ascii_case(allowed)
+            }
+            #[cfg(not(windows))]
+            {
+                key_text == *allowed
+            }
+        });
+        if allowed && let Some(value_text) = value.to_str() {
+            inherited.push((key_text.to_owned(), value_text.to_owned()));
+        }
+    }
+    inherited
+}
+
+/// Sends one JSON-RPC request and reads the answer that names its id.
+async fn rpc(
+    server: &mut RunningServer,
+    method: &str,
+    params: Option<Value>,
+    timeout: Duration,
+    cancel: Option<&CancelToken>,
+) -> Result<Value, RpcFailure> {
+    let id = server.next_id;
+    server.next_id = server.next_id.saturating_add(1);
+    let mut message = json!({"jsonrpc": "2.0", "id": id, "method": method});
+    if let Some(params) = params {
+        message["params"] = params;
+    }
+    let exchange = exchange(server, &message, id, cancel);
+    match tokio::time::timeout(timeout, exchange).await {
+        Ok(result) => result,
+        Err(_) => Err(RpcFailure::Timeout),
+    }
+}
+
+async fn exchange(
+    server: &mut RunningServer,
+    message: &Value,
+    id: u64,
+    cancel: Option<&CancelToken>,
+) -> Result<Value, RpcFailure> {
+    write_message(&mut server.stdin, message).await?;
+    loop {
+        let line = read_line_or_cancel(server, cancel).await?;
+        if line.is_empty() {
+            continue;
+        }
+        let value: Value = serde_json::from_slice(&line)
+            .map_err(|_| RpcFailure::Protocol("the MCP server's answer is not JSON".to_owned()))?;
+        let Some(object) = value.as_object() else {
+            return Err(RpcFailure::Protocol(
+                "the MCP server's answer is not a JSON-RPC message".to_owned(),
+            ));
+        };
+        if object.contains_key("method") {
+            // A server-initiated request (such as `ping`) needs an answer of
+            // its own; a notification answers nothing.
+            if let Some(request_id) = object.get("id") {
+                let reply = if object.get("method").and_then(Value::as_str) == Some("ping") {
+                    json!({"jsonrpc": "2.0", "id": request_id, "result": {}})
+                } else {
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": request_id,
+                        "error": {"code": -32601_i64, "message": "method not found"},
+                    })
+                };
+                write_message(&mut server.stdin, &reply).await?;
+            }
+            continue;
+        }
+        if object.get("jsonrpc") != Some(&Value::from("2.0")) {
+            return Err(RpcFailure::Protocol(
+                "the MCP server's answer names another JSON-RPC version".to_owned(),
+            ));
+        }
+        if object.get("id") != Some(&Value::from(id)) {
+            return Err(RpcFailure::Protocol(
+                "the MCP server's answer did not match the request".to_owned(),
+            ));
+        }
+        if let Some(error) = object.get("error") {
+            let message = error
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("the server reported an error");
+            return Err(RpcFailure::Server(format!(
+                "the MCP server reported an error: {message}"
+            )));
+        }
+        if let Some(result) = object.get("result") {
+            return Ok(result.clone());
+        }
+        return Err(RpcFailure::Protocol(
+            "the MCP server's answer is neither a result nor an error".to_owned(),
+        ));
+    }
+}
+
+async fn read_line_or_cancel(
+    server: &mut RunningServer,
+    cancel: Option<&CancelToken>,
+) -> Result<Vec<u8>, RpcFailure> {
+    match cancel {
+        Some(token) => {
+            tokio::select! {
+                biased;
+                _ = token.cancelled() => Err(RpcFailure::Cancelled),
+                line = read_line(&mut server.stdout) => line,
+            }
+        }
+        None => read_line(&mut server.stdout).await,
+    }
+}
+
+async fn write_message(stdin: &mut ChildStdin, message: &Value) -> Result<(), RpcFailure> {
+    let mut bytes = serde_json::to_vec(message)
+        .map_err(|_| RpcFailure::Protocol("the MCP request could not be encoded".to_owned()))?;
+    bytes.push(b'\n');
+    stdin
+        .write_all(&bytes)
+        .await
+        .map_err(|_| RpcFailure::Transport("the MCP server closed its input".to_owned()))?;
+    stdin
+        .flush()
+        .await
+        .map_err(|_| RpcFailure::Transport("the MCP server closed its input".to_owned()))
+}
+
+/// Reads one newline-terminated JSON-RPC message with a hard byte bound.
+async fn read_line(reader: &mut BufReader<ChildStdout>) -> Result<Vec<u8>, RpcFailure> {
+    let mut line = Vec::new();
+    loop {
+        let available = reader.fill_buf().await.map_err(|error| {
+            RpcFailure::Transport(format!("cannot read the MCP server's answer: {error}"))
+        })?;
+        if available.is_empty() {
+            return Err(RpcFailure::Transport(
+                "the MCP server closed its output".to_owned(),
+            ));
+        }
+        let newline = available.iter().position(|byte| *byte == b'\n');
+        let taken = newline.map_or(available.len(), |index| index + 1);
+        if line.len().saturating_add(taken) > MAX_RPC_LINE_BYTES {
+            return Err(RpcFailure::Protocol(
+                "the MCP server's answer is larger than this Computer accepts".to_owned(),
+            ));
+        }
+        line.extend_from_slice(&available[..taken]);
+        reader.consume(taken);
+        if newline.is_some() {
+            break;
+        }
+    }
+    while matches!(line.last(), Some(b'\n' | b'\r')) {
+        line.pop();
+    }
+    Ok(line)
+}
+
+/// Parses one `tools/list` entry into the bounded declaration the channel
+/// sends.
+fn parse_tool(value: &Value) -> Option<McpToolInfo> {
+    let name = value.get("name").and_then(Value::as_str)?;
+    if name.is_empty() || name.len() > 256 || name.contains('\0') {
+        return None;
+    }
+    let description = truncate_utf8(
+        value
+            .get("description")
+            .and_then(Value::as_str)
+            .unwrap_or_default(),
+        MAX_TOOL_DESCRIPTION_BYTES,
+    );
+    let schema = value
+        .get("inputSchema")
+        .filter(|schema| schema.is_object())
+        .cloned()
+        .unwrap_or_else(|| json!({"type": "object", "properties": {}}));
+    let input_schema = if serde_json::to_vec(&schema)
+        .map(|bytes| bytes.len() > MAX_INPUT_SCHEMA_BYTES)
+        .unwrap_or(true)
+    {
+        json!({"type": "object", "properties": {}})
+    } else {
+        schema
+    };
+    let annotations = value.get("annotations");
+    Some(McpToolInfo {
+        name: name.to_owned(),
+        description,
+        input_schema,
+        read_only_hint: annotations
+            .and_then(|annotations| annotations.get("readOnlyHint"))
+            .and_then(Value::as_bool),
+        destructive_hint: annotations
+            .and_then(|annotations| annotations.get("destructiveHint"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+    })
+}
+
+/// Parses one `tools/call` result into bounded text and inline pictures.
+fn parse_call_result(config: &ServerConfig, result: &Value) -> Result<McpToolResult, String> {
+    let is_error = result
+        .get("isError")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let blocks = result
+        .get("content")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut content = Vec::new();
+    let mut text_budget = MAX_RESULT_TEXT_BYTES;
+    let mut images = 0_usize;
+    let push_text = |content: &mut Vec<McpContentBlock>, text_budget: &mut usize, text: String| {
+        if *text_budget == 0 {
+            return;
+        }
+        let clean = redact_text(config, &text);
+        let (bounded, used) = bound_text(&clean, *text_budget);
+        *text_budget = text_budget.saturating_sub(used);
+        if !bounded.is_empty() {
+            content.push(McpContentBlock::Text { text: bounded });
+        }
+    };
+    if blocks.is_empty() && !result.is_null() {
+        let rendered = serde_json::to_string(result).unwrap_or_default();
+        push_text(&mut content, &mut text_budget, rendered);
+    }
+    for block in &blocks {
+        match block.get("type").and_then(Value::as_str) {
+            Some("text") => {
+                let text = block.get("text").and_then(Value::as_str).unwrap_or("");
+                push_text(&mut content, &mut text_budget, text.to_owned());
+            }
+            Some("image") => {
+                if images >= MAX_RESULT_IMAGES {
+                    push_text(
+                        &mut content,
+                        &mut text_budget,
+                        "[an image was omitted: too many images in one result]".to_owned(),
+                    );
+                    continue;
+                }
+                let data = block.get("data").and_then(Value::as_str).unwrap_or("");
+                match image_block(data) {
+                    Ok(picture) => {
+                        images += 1;
+                        content.push(McpContentBlock::Image { picture });
+                    }
+                    Err(reason) => push_text(
+                        &mut content,
+                        &mut text_budget,
+                        format!("[an image from the MCP server could not be used: {reason}]"),
+                    ),
+                }
+            }
+            Some(kind) => {
+                let rendered = serde_json::to_string(block).unwrap_or_default();
+                push_text(
+                    &mut content,
+                    &mut text_budget,
+                    format!("[{kind} content] {rendered}"),
+                );
+            }
+            None => {
+                let rendered = serde_json::to_string(block).unwrap_or_default();
+                push_text(&mut content, &mut text_budget, rendered);
+            }
+        }
+    }
+    Ok(McpToolResult { content, is_error })
+}
+
+/// Converts one base64 image block into a bounded JPEG [`WirePicture`].
+fn image_block(data: &str) -> Result<WirePicture, String> {
+    if data.len() > MAX_IMAGE_DATA_BYTES {
+        return Err("the image is too large".to_owned());
+    }
+    let compact: String = data
+        .chars()
+        .filter(|character| !character.is_whitespace())
+        .collect();
+    let bytes = BASE64_STANDARD
+        .decode(compact.as_bytes())
+        .or_else(|_| base64::engine::general_purpose::STANDARD_NO_PAD.decode(compact.as_bytes()))
+        .map_err(|_| "the image data is not base64".to_owned())?;
+    if bytes.len() > MAX_IMAGE_DATA_BYTES {
+        return Err("the image is too large".to_owned());
+    }
+    let mut reader = image::ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|_| "the image format is not recognised".to_owned())?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_SOURCE_IMAGE_EDGE);
+    limits.max_image_height = Some(MAX_SOURCE_IMAGE_EDGE);
+    limits.max_alloc = Some(128 * 1024 * 1024);
+    reader.limits(limits);
+    let decoded = reader
+        .decode()
+        .map_err(|_| "the image could not be decoded".to_owned())?;
+    let rgb = decoded.to_rgb8();
+    let (width, height) = (rgb.width(), rgb.height());
+    let picture = crate::picture::encode_picture(rgb.as_raw(), width, height)
+        .map_err(|_| "the image could not be encoded within the picture bounds".to_owned())?;
+    Ok(WirePicture {
+        media_type: crate::picture::MEDIA_TYPE.to_owned(),
+        bytes: URL_SAFE_NO_PAD.encode(&picture.bytes),
+        width: picture.width,
+        height: picture.height,
+        display_width: picture.display_width,
+        display_height: picture.display_height,
+    })
+}
+
+/// Truncates to at most `limit` UTF-8 bytes on a character boundary.
+fn truncate_utf8(text: &str, limit: usize) -> String {
+    if text.len() <= limit {
+        return text.to_owned();
+    }
+    let mut end = limit;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].to_owned()
+}
+
+/// Bounds one text block and returns how many bytes of the budget it used.
+fn bound_text(text: &str, budget: usize) -> (String, usize) {
+    if text.len() <= budget {
+        return (text.to_owned(), text.len());
+    }
+    let marker = "\n[truncated]";
+    if budget <= marker.len() {
+        return (truncate_utf8(text, budget), budget);
+    }
+    let mut bounded = truncate_utf8(text, budget - marker.len());
+    bounded.push_str(marker);
+    let used = bounded.len().min(budget);
+    (truncate_utf8(&bounded, budget), used)
+}
+
+/// Removes the server's configured environment values from text a server
+/// returned.
+///
+/// This is a minimal local hygiene check, not a general secret scanner: a
+/// value the owner put in this server's own environment never travels to the
+/// Model or the record through its answer. Short values are left alone unless
+/// their key names a secret, so a one-character setting does not rewrite
+/// every occurrence of that character.
+fn redact_text(config: &ServerConfig, text: &str) -> String {
+    let mut clean = text.to_owned();
+    for (key, value) in &config.env {
+        if value.is_empty() {
+            continue;
+        }
+        let sensitive = key.to_ascii_uppercase().contains("SECRET")
+            || key.to_ascii_uppercase().contains("TOKEN")
+            || key.to_ascii_uppercase().contains("PASSWORD")
+            || key.to_ascii_uppercase().contains("KEY");
+        if value.len() >= 4 || sensitive {
+            clean = clean.replace(value, "[redacted]");
+        }
+    }
+    clean
+}
+
+fn redact_failure(config: &ServerConfig, message: String) -> String {
+    redact_text(config, &message)
+}
+
+#[cfg(windows)]
+const CREATE_SUSPENDED: u32 = 0x0000_0004;
+#[cfg(windows)]
+const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config_with(command: &str, args: &[&str]) -> ServerConfig {
+        ServerConfig {
+            command: command.to_owned(),
+            args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+            env: BTreeMap::new(),
+            cwd: None,
+            idle_timeout_secs: None,
+        }
+    }
+
+    #[test]
+    fn server_names_stay_readable_and_safe_in_a_tool_name() {
+        assert!(validate_server_name("chrome-devtools").is_ok());
+        assert!(validate_server_name("obsidian_vault.1").is_ok());
+        assert!(validate_server_name("").is_err());
+        assert!(validate_server_name("-bad").is_err());
+        assert!(validate_server_name("has space").is_err());
+        assert!(validate_server_name("has/slash").is_err());
+        assert!(validate_server_name("has:colon").is_err());
+        assert!(validate_server_name(&"a".repeat(MAX_NAME_CHARS + 1)).is_err());
+    }
+
+    #[test]
+    fn configuration_rejects_unknown_fields_and_dangerous_values() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = config_path(directory.path());
+        std::fs::write(
+            &path,
+            r#"{"servers":{"x":{"command":"node","url":"https://example.com","env":{"A":"1"}}}}"#,
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let error = load_config(directory.path()).unwrap_err();
+        assert!(error.contains("url"), "{error}");
+
+        let mut config: McpConfig =
+            serde_json::from_str(r#"{"servers":{"x":{"command":""}}}"#).unwrap();
+        let error = validate_config(&config).unwrap_err();
+        assert!(error.contains("needs a command"), "{error}");
+
+        config.servers.get_mut("x").unwrap().command = "node".to_owned();
+        config
+            .servers
+            .get_mut("x")
+            .unwrap()
+            .env
+            .insert("1BAD".to_owned(), "secret".to_owned());
+        let error = validate_config(&config).unwrap_err();
+        assert!(error.contains("1BAD"), "{error}");
+        assert!(
+            !error.contains("secret"),
+            "an env value never appears in an error: {error}"
+        );
+
+        config.servers.get_mut("x").unwrap().env.clear();
+        config.servers.get_mut("x").unwrap().idle_timeout_secs = Some(0);
+        assert!(validate_config(&config).is_err());
+    }
+
+    #[test]
+    fn a_loose_or_symlinked_config_is_refused() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = config_path(directory.path());
+        std::fs::write(&path, r#"{"servers":{}}"#).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+            let error = load_config(directory.path()).unwrap_err();
+            assert!(error.contains("private to its owner"), "{error}");
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+            assert!(load_config(directory.path()).is_ok());
+            let link = directory.path().join("link.json");
+            std::os::unix::fs::symlink(&path, &link).unwrap();
+            let linked_dir = tempfile::tempdir().unwrap();
+            std::os::unix::fs::symlink(&path, config_path(linked_dir.path())).unwrap();
+            let error = load_config(linked_dir.path()).unwrap_err();
+            assert!(error.contains("symbolic link"), "{error}");
+            let _ = link;
+        }
+        let missing = load_config(tempfile::tempdir().unwrap().path()).unwrap();
+        assert!(missing.servers.is_empty());
+    }
+
+    #[test]
+    fn saving_and_adding_servers_keeps_the_configuration_private() {
+        let directory = tempfile::tempdir().unwrap();
+        add_server(directory.path(), "echo", config_with("true", &[])).unwrap();
+        let loaded = load_config(directory.path()).unwrap();
+        assert_eq!(loaded.servers.len(), 1);
+        assert!(loaded.servers.contains_key("echo"));
+        assert!(add_server(directory.path(), "echo", config_with("true", &[])).is_err());
+        remove_server(directory.path(), "echo").unwrap();
+        assert!(load_config(directory.path()).unwrap().servers.is_empty());
+        assert!(remove_server(directory.path(), "echo").is_err());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(config_path(directory.path()))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+    }
+
+    #[test]
+    fn the_synthetic_server_identifier_is_stable_and_distinct_from_real_ids() {
+        let computer = neha::id::Id::new();
+        let first = neha::computer::computer_mcp_server_id(computer, "chrome");
+        let second = neha::computer::computer_mcp_server_id(computer, "chrome");
+        let other = neha::computer::computer_mcp_server_id(computer, "playwright");
+        assert_eq!(first, second);
+        assert_ne!(first, other);
+        assert!(neha::computer::is_computer_mcp_server(first));
+        assert!(!neha::computer::is_computer_mcp_server(neha::id::Id::new()));
+        let text = first.to_string();
+        assert_eq!(text.parse::<neha::id::Id>().unwrap(), first);
+    }
+
+    #[cfg(unix)]
+    mod unix {
+        use super::super::*;
+        use std::io::Write as _;
+
+        const FAKE_SERVER: &str = r#"
+import base64, json, os, struct, sys, time, zlib
+
+def png(w, h):
+    raw = b"".join(b"\x00" + b"\xff\x00\x00" * w for _ in range(h))
+    def chunk(kind, data):
+        body = kind + data
+        return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body) & 0xffffffff)
+    return (b"\x89PNG\r\n\x1a\n"
+            + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(raw))
+            + chunk(b"IEND", b""))
+
+pid_file = os.environ.get("FAKE_PID_FILE")
+if pid_file:
+    with open(pid_file, "w") as handle:
+        handle.write(str(os.getpid()))
+marker = os.environ.get("FAKE_MARKER_FILE")
+
+def send(message):
+    sys.stdout.write(json.dumps(message) + "\n")
+    sys.stdout.flush()
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    message = json.loads(line)
+    method = message.get("method")
+    mid = message.get("id")
+    if method == "initialize":
+        send({"jsonrpc": "2.0", "id": mid, "result": {
+            "protocolVersion": "2025-06-18",
+            "capabilities": {"tools": {}},
+            "serverInfo": {"name": "fake", "version": "0.1"},
+        }})
+    elif method == "notifications/initialized":
+        pass
+    elif method == "tools/list":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"tools": [
+            {"name": "echo", "description": "Echo text.", "inputSchema": {"type": "object"}, "annotations": {"readOnlyHint": True}},
+            {"name": "shot", "description": "Return an image.", "inputSchema": {"type": "object"}},
+            {"name": "env", "description": "Echo the environment.", "inputSchema": {"type": "object"}},
+            {"name": "slow", "description": "Wait forever.", "inputSchema": {"type": "object"}},
+        ]}})
+    elif method == "tools/call":
+        params = message.get("params") or {}
+        name = params.get("name")
+        arguments = params.get("arguments") or {}
+        if mid is None:
+            continue
+        if name == "echo":
+            send({"jsonrpc": "2.0", "id": mid, "result": {
+                "content": [{"type": "text", "text": "echo:" + str(arguments.get("text", ""))}],
+                "isError": False,
+            }})
+        elif name == "shot":
+            data = base64.b64encode(png(4, 4)).decode()
+            send({"jsonrpc": "2.0", "id": mid, "result": {
+                "content": [
+                    {"type": "text", "text": "captured"},
+                    {"type": "image", "data": data, "mimeType": "image/png"},
+                ],
+                "isError": False,
+            }})
+        elif name == "env":
+            send({"jsonrpc": "2.0", "id": mid, "result": {
+                "content": [{"type": "text", "text": "env=" + json.dumps(dict(os.environ), sort_keys=True)}],
+                "isError": False,
+            }})
+        elif name == "slow":
+            if marker:
+                with open(marker, "w") as handle:
+                    handle.write(str(os.getpid()))
+            time.sleep(30)
+            send({"jsonrpc": "2.0", "id": mid, "result": {"content": [{"type": "text", "text": "late"}], "isError": False}})
+        else:
+            send({"jsonrpc": "2.0", "id": mid, "result": {"content": [{"type": "text", "text": "unknown tool"}], "isError": True}})
+"#;
+
+        fn fake_config(directory: &Path, script: &Path) -> McpConfig {
+            let mut env = BTreeMap::new();
+            env.insert(
+                "FAKE_PID_FILE".to_owned(),
+                directory.join("pid").to_string_lossy().into_owned(),
+            );
+            env.insert(
+                "FAKE_MARKER_FILE".to_owned(),
+                directory.join("marker").to_string_lossy().into_owned(),
+            );
+            env.insert("API_TOKEN".to_owned(), "owner-local-secret-123".to_owned());
+            let mut servers = BTreeMap::new();
+            servers.insert(
+                "fake".to_owned(),
+                ServerConfig {
+                    command: "python3".to_owned(),
+                    args: vec![script.to_string_lossy().into_owned()],
+                    env,
+                    cwd: None,
+                    idle_timeout_secs: Some(60),
+                },
+            );
+            McpConfig { servers }
+        }
+
+        fn write_script(directory: &Path) -> PathBuf {
+            let script = directory.join("fake_mcp.py");
+            let mut file = std::fs::File::create(&script).unwrap();
+            file.write_all(FAKE_SERVER.as_bytes()).unwrap();
+            script
+        }
+
+        fn load_host(directory: &Path) -> McpHost {
+            let script = write_script(directory);
+            McpHost::from_config(directory, fake_config(directory, &script))
+        }
+
+        fn process_dead(pid: i32) -> bool {
+            // SAFETY: signal 0 checks whether the pid exists without sending
+            // a signal; a negative answer is the expected ESRCH after kill.
+            unsafe { libc::kill(pid, 0) != 0 }
+        }
+
+        #[tokio::test]
+        async fn a_server_starts_lazily_lists_tools_and_calls_text_and_images() {
+            let directory = tempfile::tempdir().unwrap();
+            let host = load_host(directory.path());
+            let servers = host.servers();
+            assert_eq!(servers.len(), 1);
+            assert_eq!(servers[0].name, "fake");
+            assert_eq!(servers[0].state, McpServerState::Idle);
+            let rendered = format!("{servers:?}");
+            assert!(!rendered.contains("python3"), "{rendered}");
+            assert!(!rendered.contains("owner-local-secret"), "{rendered}");
+            assert!(
+                !directory.path().join("pid").exists(),
+                "opening the host starts no server"
+            );
+
+            let tools = host.list_tools("fake").await.unwrap();
+            assert_eq!(
+                tools
+                    .iter()
+                    .map(|tool| tool.name.as_str())
+                    .collect::<Vec<_>>(),
+                vec!["echo", "shot", "env", "slow"]
+            );
+            assert_eq!(tools[0].read_only_hint, Some(true));
+            assert!(
+                directory.path().join("pid").exists(),
+                "listing stars the server"
+            );
+            let servers = host.servers();
+            assert_eq!(servers[0].state, McpServerState::Running);
+            assert_eq!(servers[0].tool_count, Some(4));
+
+            let echo = host
+                .call(1, "fake", "echo", json!({"text": "hello"}))
+                .await
+                .unwrap();
+            assert!(!echo.is_error);
+            assert_eq!(
+                echo.content,
+                vec![McpContentBlock::Text {
+                    text: "echo:hello".to_owned()
+                }]
+            );
+            let shot = host.call(2, "fake", "shot", json!({})).await.unwrap();
+            assert_eq!(shot.content.len(), 2);
+            let McpContentBlock::Image { picture } = &shot.content[1] else {
+                panic!("the second block is an image: {shot:?}");
+            };
+            assert_eq!(picture.media_type, "image/jpeg");
+            let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .decode(&picture.bytes)
+                .unwrap();
+            assert!(
+                crate::picture::from_encoded(
+                    &picture.media_type,
+                    bytes,
+                    picture.width,
+                    picture.height,
+                    picture.display_width,
+                    picture.display_height,
+                )
+                .is_some(),
+                "the image decodes within the shared picture bounds"
+            );
+            host.shutdown().await;
+            assert_eq!(host.servers()[0].state, McpServerState::Idle);
+        }
+
+        #[tokio::test]
+        async fn the_server_environment_is_only_the_safe_allowlist_and_its_config() {
+            let directory = tempfile::tempdir().unwrap();
+            let host = load_host(directory.path());
+            let result = host.call(3, "fake", "env", json!({})).await.unwrap();
+            let McpContentBlock::Text { text } = &result.content[0] else {
+                panic!("expected text");
+            };
+            let encoded = text.strip_prefix("env=").unwrap();
+            let env: BTreeMap<String, String> = serde_json::from_str(encoded).unwrap();
+            for key in env.keys() {
+                assert!(
+                    matches!(
+                        key.as_str(),
+                        "API_TOKEN" | "FAKE_PID_FILE" | "FAKE_MARKER_FILE"
+                    ) || SAFE_ENV_KEYS.contains(&key.as_str()),
+                    "unexpected inherited env key {key}"
+                );
+            }
+            assert!(
+                !text.contains("owner-local-secret-123"),
+                "a configured env value is redacted from the answer: {text}"
+            );
+            assert!(env.contains_key("API_TOKEN"));
+            host.shutdown().await;
+        }
+
+        #[tokio::test]
+        async fn an_idle_server_is_reaped_as_a_group_and_restarts_on_demand() {
+            let directory = tempfile::tempdir().unwrap();
+            let host = load_host(directory.path());
+            host.call(4, "fake", "echo", json!({"text": "hi"}))
+                .await
+                .unwrap();
+            let pid: i32 = std::fs::read_to_string(directory.path().join("pid"))
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap();
+            assert!(!process_dead(pid));
+            host.reap_idle(Instant::now() + Duration::from_secs(3_600))
+                .await;
+            assert_eq!(host.servers()[0].state, McpServerState::Idle);
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while !process_dead(pid) && Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert!(
+                process_dead(pid),
+                "the idle server's whole process group stopped"
+            );
+            // A later call starts a fresh server.
+            let echo = host
+                .call(5, "fake", "echo", json!({"text": "again"}))
+                .await
+                .unwrap();
+            assert_eq!(
+                echo.content,
+                vec![McpContentBlock::Text {
+                    text: "echo:again".to_owned()
+                }]
+            );
+            host.shutdown().await;
+        }
+
+        #[tokio::test]
+        async fn cancelling_an_in_flight_call_stops_its_server() {
+            let directory = tempfile::tempdir().unwrap();
+            let host = load_host(directory.path());
+            let worker = {
+                let host = host.clone();
+                tokio::spawn(async move { host.call(7, "fake", "slow", json!({})).await })
+            };
+            let marker = directory.path().join("marker");
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !marker.exists() && Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert!(marker.exists(), "the slow call reached the server");
+            let pid: i32 = std::fs::read_to_string(&marker)
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap();
+            host.cancel(7);
+            let result = tokio::time::timeout(Duration::from_secs(5), worker)
+                .await
+                .expect("the cancelled call returns")
+                .unwrap();
+            let error = result.unwrap_err();
+            assert!(error.contains("cancelled"), "{error}");
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while !process_dead(pid) && Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert!(process_dead(pid), "a cancelled server is killed as a group");
+            let echo = host
+                .call(8, "fake", "echo", json!({"text": "fresh"}))
+                .await
+                .unwrap();
+            assert_eq!(
+                echo.content,
+                vec![McpContentBlock::Text {
+                    text: "echo:fresh".to_owned()
+                }]
+            );
+            host.shutdown().await;
+        }
+
+        #[tokio::test]
+        async fn unknown_servers_and_unusable_configurations_fail_readably() {
+            let directory = tempfile::tempdir().unwrap();
+            let host = load_host(directory.path());
+            let error = host.list_tools("missing").await.unwrap_err();
+            assert!(error.contains("no MCP server named"), "{error}");
+            host.shutdown().await;
+
+            let broken = tempfile::tempdir().unwrap();
+            let path = config_path(broken.path());
+            std::fs::write(&path, "{not json").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+            }
+            let host = McpHost::open(broken.path());
+            assert!(host.config_error().is_some());
+            let error = host.list_tools("any").await.unwrap_err();
+            assert!(error.contains("mcp.json is not usable"), "{error}");
+            assert!(host.servers().is_empty());
+        }
+    }
+}

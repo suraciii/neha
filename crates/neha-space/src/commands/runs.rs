@@ -22,6 +22,8 @@ pub(crate) use self::execution::{CommandMcp, finish_quiet_run, finish_run};
 #[cfg(test)]
 pub(crate) use self::mcp::McpCallClient;
 #[cfg(test)]
+pub(crate) use self::mcp::discover_computer_mcp;
+#[cfg(test)]
 pub(crate) use self::mcp::{
     MAX_MCP_DESCRIPTION_BYTES, MAX_MCP_SCHEMA_BYTES, append_recorded_space_management,
     declaration_carries, mcp_declaration_fits, run_may_manage_space,
@@ -44,6 +46,8 @@ pub(crate) use self::recovery::{
 pub(crate) use self::runtime::pause_process_dispatch_for_test;
 #[cfg(test)]
 pub(crate) use self::runtime::{RedactingRuntime, VaultReasoningRedactor};
+#[cfg(test)]
+pub(crate) use self::runtime::{computer_mcp_action_result, computer_mcp_denial};
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use neha_bot::run::redaction::Scrubbed;
 #[cfg(test)]

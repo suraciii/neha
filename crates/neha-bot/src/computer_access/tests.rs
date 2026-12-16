@@ -122,6 +122,7 @@ fn computer(state: &mut State, owner: Id, name: &str) -> Id {
             screen_viewers: None,
             app_control: false,
             permissions: Vec::new(),
+            mcp_servers: Vec::new(),
             asleep: false,
             starting: false,
             start_failed: None,
@@ -394,6 +395,18 @@ fn taint_tracks_mcp_and_other_computers() {
     view.actions.push(action(None, Some(Id::new())));
     run = view.clone();
     assert!(tainted_outside_computer(&state, &run, laptop));
+
+    let view = state.runs.get_mut(&run.id).unwrap();
+    view.actions.clear();
+    view.actions.push(action(
+        Some(home),
+        Some(neha::computer::computer_mcp_server_id(home, "fake")),
+    ));
+    run = view.clone();
+    assert!(
+        !tainted_outside_computer(&state, &run, laptop),
+        "a Computer MCP answer is the machine's own tool, not external text"
+    );
 
     // A Record call reaches no Computer and never taints one.
     let view = state.runs.get_mut(&run.id).unwrap();

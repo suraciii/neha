@@ -8,6 +8,8 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+
+use base64::Engine as _;
 use std::time::{Duration, Instant};
 
 use neha::id::Id;
@@ -55,6 +57,118 @@ use neha_bot::run::redaction::{
 /// longer decides it the same way.
 const DIRECT_SSH_DECISION_CHANGED: &str =
     "the SSH Computer changed before the action ran; ask again";
+
+/// Returns why this Run may not call one Computer's local MCP servers.
+///
+/// Re-checked at approval and dispatch: only the acting User who owns the
+/// Computer may, only on the Run's Home Computer, only while that Computer is
+/// not paused, and only while its channel is live and speaks the Computer MCP
+/// version.
+pub(crate) fn computer_mcp_denial(
+    state: crate::state::StateRef<'_>,
+    acting: Id,
+    run: Id,
+    target: Id,
+    links: &dyn crate::bot::ports::BotLinksPort,
+) -> Option<String> {
+    let name = {
+        let state = match state.read() {
+            Ok(state) => state,
+            Err(_) => return Some("the Space state is locked".to_owned()),
+        };
+        let Some(run) = state.runs.get(&run) else {
+            return Some("the run is gone".to_owned());
+        };
+        let Some(bot) = state.bots.get(&run.bot) else {
+            return Some("the Bot is gone".to_owned());
+        };
+        let home = crate::bot::computer_access::home_computer(run, bot);
+        if target != home {
+            return Some(
+                "the Computer's local MCP server is no longer offered to this Run".to_owned(),
+            );
+        }
+        let Some(view) = state.computers.get(&target) else {
+            return Some("the Computer is gone".to_owned());
+        };
+        if view.kind == "ssh" {
+            return Some("an SSH Computer does not run Computer MCP servers".to_owned());
+        }
+        if view.owner != acting {
+            return Some("only the Computer's owner may use its local MCP tools".to_owned());
+        }
+        if view.kind == "local"
+            && state.effective_local_execution_policy(view)
+                == neha::record::LocalExecutionPolicy::Disabled
+        {
+            return Some(format!(
+                "execution on {} is paused, so nothing runs there now. Ask its owner to change Settings -> Computers.",
+                view.name
+            ));
+        }
+        view.name.clone()
+    };
+    if !links.online(target) {
+        return Some(format!("{name} is offline, so nothing can run there now"));
+    }
+    match links.channel_version(target) {
+        Some(version) => neha::computer::computer_mcp_version_refusal(version),
+        None => Some("the Computer's channel is not ready for local MCP tools".to_owned()),
+    }
+}
+
+/// Converts one Computer MCP result into the action result and one inline
+/// picture, scrubbing the Run's secrets from its text.
+pub(crate) fn computer_mcp_action_result(
+    outcome: neha::computer::McpToolResult,
+    scrubber: &Scrubbed,
+) -> (ActionResult, Option<neha_computer::Picture>) {
+    let mut parts: Vec<String> = Vec::new();
+    let mut picture: Option<neha_computer::Picture> = None;
+    for block in outcome.content {
+        match block {
+            neha::computer::McpContentBlock::Text { text } => parts.push(text),
+            neha::computer::McpContentBlock::Image { picture: wire } => {
+                let decoded = base64::engine::general_purpose::URL_SAFE_NO_PAD
+                    .decode(&wire.bytes)
+                    .ok()
+                    .and_then(|bytes| {
+                        neha_computer::picture::from_encoded(
+                            &wire.media_type,
+                            bytes,
+                            wire.width,
+                            wire.height,
+                            wire.display_width,
+                            wire.display_height,
+                        )
+                    });
+                match decoded {
+                    Some(decoded) if picture.is_none() => {
+                        picture = Some(decoded);
+                        parts.push("[image attached]".to_owned());
+                    }
+                    Some(_) => parts.push(
+                        "[an additional image was omitted: one picture per tool result]".to_owned(),
+                    ),
+                    None => {
+                        parts.push("[an image from the MCP server could not be decoded]".to_owned())
+                    }
+                }
+            }
+        }
+    }
+    let mut text = parts.join("\n");
+    if text.trim().is_empty() {
+        text = "(no output)".to_owned();
+    }
+    let text = scrubber.text(&text);
+    let result = if outcome.is_error {
+        ActionResult::failed(text)
+    } else {
+        ActionResult::succeeded(ToolOutput::full(text))
+    };
+    (result, picture)
+}
 
 /// A pause between a process frame's last awaited preparation and its send.
 ///
@@ -315,6 +429,9 @@ pub(crate) struct RedactingRuntime<'a> {
     /// The Computer the last action ran on, so its picture is taken from the
     /// runtime that made it.
     pub(crate) last: Mutex<Option<Id>>,
+    /// The picture a Computer-local MCP result returned inline, waiting for
+    /// the loop to attach it beside the tool result.
+    pub(crate) mcp_picture: Mutex<Option<neha_computer::Picture>>,
 }
 
 impl RedactingRuntime<'_> {
@@ -342,6 +459,66 @@ impl RedactingRuntime<'_> {
     /// Returns this run's compiled redaction rule for one action's Vault values.
     pub(crate) fn scrubbed(&self, values: &[String]) -> Scrubbed {
         Scrubbed::new(self.secret.as_deref(), values)
+    }
+
+    /// Returns why this Run may not call one Computer's local MCP server.
+    ///
+    /// Re-checked at dispatch time, beside the app-control denial: the owner
+    /// must be the acting User, the Computer must be the Run's Home Computer,
+    /// the machine must not be paused, and its channel must be live and speak
+    /// the Computer MCP version.
+    fn computer_mcp_denial(&self, target: Id) -> Option<String> {
+        let Some(log) = self.log.as_ref() else {
+            return Some("this Run has no Computer channel".to_owned());
+        };
+        computer_mcp_denial(self.state, self.acting, self.run, target, log.links())
+    }
+
+    /// Calls one Computer-local MCP tool through its Computer's channel.
+    ///
+    /// The result's text is scrubbed of the Run token and Vault values before
+    /// the record or Model sees it, and the first inline picture is kept for
+    /// the loop to attach beside the tool result.
+    pub(crate) async fn computer_mcp_call(
+        &self,
+        _action: Id,
+        tool: &crate::bot::run::ExposedMcpTool,
+        arguments: &serde_json::Value,
+    ) -> ActionResult {
+        let Some(source) = &tool.computer else {
+            return ActionResult::failed("this tool names no Computer MCP server");
+        };
+        if let Some(reason) = self.computer_mcp_denial(source.computer) {
+            return ActionResult::failed(reason);
+        }
+        let Some(log) = self.log.as_ref() else {
+            return ActionResult::failed("this Run has no Computer channel");
+        };
+        let outcome = log
+            .links()
+            .mcp_call(
+                source.computer,
+                self.bot,
+                &source.server,
+                &tool.tool,
+                arguments,
+            )
+            .await;
+        let outcome = match outcome {
+            Ok(outcome) => outcome,
+            Err(reason) => return ActionResult::failed(reason),
+        };
+        let scrubber = match self.vault_selection().await {
+            Ok(selection) if selection.unreadable.is_empty() => self.scrubbed(&selection.values),
+            _ => self.scrubbed(&[]),
+        };
+        let (result, picture) = computer_mcp_action_result(outcome, &scrubber);
+        if let Some(picture) = picture
+            && let Ok(mut slot) = self.mcp_picture.lock()
+        {
+            *slot = Some(picture);
+        }
+        result
     }
 
     /// Resolves the Vault entries one action receives now.
@@ -3513,6 +3690,14 @@ impl neha_computer::ComputerRuntime for RedactingRuntime<'_> {
     }
 
     fn take_picture(&self) -> Option<neha_computer::Picture> {
+        if let Some(picture) = self
+            .mcp_picture
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take())
+        {
+            return Some(picture);
+        }
         let target = self.last.lock().ok().and_then(|last| *last);
         match target {
             Some(computer) if computer != self.computer => self
@@ -3599,7 +3784,16 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                     })
                 }
                 SpaceCall::Mcp { name, arguments } => {
-                    Ok(self.mcp_call(action, &name, &arguments).await)
+                    if let Some(tool) = self
+                        .mcp
+                        .mcp_tool(&name)
+                        .filter(|tool| tool.computer.is_some())
+                        .cloned()
+                    {
+                        Ok(self.computer_mcp_call(action, &tool, &arguments).await)
+                    } else {
+                        Ok(self.mcp_call(action, &name, &arguments).await)
+                    }
                 }
                 SpaceCall::ScreenAct(batch) => self.screen_act(batch).await,
                 SpaceCall::AppAct(batch) => self.app_act(batch).await,
@@ -4169,6 +4363,7 @@ mod tests {
             screen_viewers: Some(0),
             app_control: false,
             permissions: Vec::new(),
+            mcp_servers: Vec::new(),
             asleep: false,
             starting: false,
             start_failed: None,
@@ -4585,6 +4780,7 @@ mod tests {
             standing_aside: Mutex::new(None),
             granted: Mutex::new(HashMap::new()),
             last: Mutex::new(None),
+            mcp_picture: Mutex::new(None),
             plane: Some(&panel.space.plane),
         }
     }
@@ -4960,6 +5156,7 @@ mod tests {
             standing_aside: Mutex::new(None),
             granted: Mutex::new(HashMap::new()),
             last: Mutex::new(None),
+            mcp_picture: Mutex::new(None),
             plane: None,
         }
     }

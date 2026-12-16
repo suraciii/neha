@@ -1,6 +1,6 @@
 //! Computer control channels, screen attachment, and handshake policy.
 //!
-//! A Space accepts Worker channel versions 18 through 21. Every accepted
+//! A Space accepts Worker channel versions 18 through 22. Every accepted
 //! version supports screen capabilities, platform
 //! permissions, `HostFrame::Cancel`, `secret_files`, managed process sessions,
 //! and blind secret screen typing; version 17 adds optional `cwd` on
@@ -14,7 +14,12 @@
 //! refusal; version 21 adds the Run's working directory to `HostFrame::Write`
 //! so relative File deliveries resolve inside it, and the Hosted Computer screen
 //! size: the acknowledged `SetScreenGeometry` request and the reconnect
-//! `ScreenGeometry` restatement.
+//! `ScreenGeometry` restatement. Version 22 adds Computer-local MCP:
+//! `HostFrame::McpList` and `HostFrame::McpCall`, answered by
+//! `DeviceFrame::McpTools` and `DeviceFrame::McpResult`, and the configured
+//! server names in `DeviceFrame::Hello`. A Space sends no MCP frame to a
+//! version 21 or older Computer: that daemon would close the channel on the
+//! unknown frame, so the request is refused with an upgrade message instead.
 //! When an older Computer is connected during a rolling upgrade, the Space
 //! refuses newer fields before approval or dispatch and caps plain
 //! `process_read` waits to 30 seconds at the wire boundary. A relative File
@@ -39,9 +44,9 @@ use neha::record::ScreenGeometry;
 
 use crate::computer_link::{self as computer_link, AccessCapabilities};
 use neha_computer::channel::{
-    CANCEL_VERSION, CHANNEL_VERSION, CONTROL_INPUT_VERSION, DeviceFrame, HostFrame,
-    LOCAL_NATIVE_VERSION, MAX_CHANNEL_FRAME_BYTES, MAX_SCREEN_FRAME_BYTES, MIN_CHANNEL_VERSION,
-    PROCESS_BACKGROUND_VERSION, PROCESS_PEEK_VERSION, SCREEN_GEOMETRY_VERSION,
+    CANCEL_VERSION, CHANNEL_VERSION, COMPUTER_MCP_VERSION, CONTROL_INPUT_VERSION, DeviceFrame,
+    HostFrame, LOCAL_NATIVE_VERSION, MAX_CHANNEL_FRAME_BYTES, MAX_SCREEN_FRAME_BYTES,
+    MIN_CHANNEL_VERSION, PROCESS_BACKGROUND_VERSION, PROCESS_PEEK_VERSION, SCREEN_GEOMETRY_VERSION,
     SECRET_FILES_VERSION, WRITE_WORKING_DIR_VERSION,
 };
 use serde::Deserialize;
@@ -307,6 +312,16 @@ fn cancel_reaches(version: u32) -> bool {
     version >= CANCEL_VERSION
 }
 
+/// Whether one Computer-local MCP frame may reach a Computer of `version`.
+///
+/// A daemon older than [`COMPUTER_MCP_VERSION`] would close its whole channel
+/// on the unknown frame, so the writer answers the request with an upgrade
+/// refusal instead of serializing it. Never send a new frame to an old daemon.
+fn mcp_frame_reaches(version: u32, frame: &HostFrame) -> bool {
+    !matches!(frame, HostFrame::McpList { .. } | HostFrame::McpCall { .. })
+        || version >= COMPUTER_MCP_VERSION
+}
+
 /// What stamping current grants decided for one outgoing frame.
 enum FrameStamp {
     /// The frame may be sent as stamped.
@@ -363,6 +378,9 @@ fn stamp_current_grants(
         | HostFrame::ProcessStart { .. } => (true, true),
         HostFrame::Action { .. } => (false, true),
         HostFrame::Read { .. } | HostFrame::Write { .. } => (false, false),
+        // A Computer MCP call runs work on the machine and stops with a pause.
+        HostFrame::McpCall { .. } => (true, true),
+        HostFrame::McpList { .. } => (false, false),
         // A terminal write, signal, stop, or session read is an action on
         // the machine and stops with it.
         HostFrame::ProcessWrite { .. }
@@ -382,6 +400,7 @@ fn stamp_current_grants(
         | HostFrame::ProcessPeek { id, bot, .. }
         | HostFrame::ProcessStop { id, bot, .. }
         | HostFrame::ProcessList { id, bot, .. } => (*id, bot.clone()),
+        HostFrame::McpCall { id, bot, .. } => (*id, bot.clone()),
         _ => return FrameStamp::Send,
     };
     let Ok(state) = server.state.read() else {
@@ -870,6 +889,7 @@ async fn handle_computer_socket(
                             origin,
                             connection,
                             app_control_driver: _,
+                            mcp_servers,
                         }) => Some((
                             version,
                             named,
@@ -895,6 +915,7 @@ async fn handle_computer_socket(
                                 permissions,
                             ),
                             connection,
+                            mcp_servers,
                         )),
                         _ => None,
                     }
@@ -906,7 +927,17 @@ async fn handle_computer_socket(
     // A connection that names another Computer would act as that Computer, so
     // it is refused; a Hosted daemon that cannot fence its machine is refused
     // below, while a Local one states its native conduct by design.
-    let Some((version, named, sandbox, access, origin, read_isolation, screen, connection)) = hello
+    let Some((
+        version,
+        named,
+        sandbox,
+        access,
+        origin,
+        read_isolation,
+        screen,
+        connection,
+        mcp_servers,
+    )) = hello
     else {
         return;
     };
@@ -1079,6 +1110,7 @@ async fn handle_computer_socket(
         version,
         Some(generation.clone()),
     );
+    link.set_mcp_servers(mcp_servers);
     // The connection generation switches with the published link and under
     // the gate the final authentication passed: everything the previous
     // connection left counted is dropped exactly when a new one takes its
@@ -1270,6 +1302,22 @@ async fn handle_computer_socket(
                             // The permission command already refuses an older
                             // Computer; never let the new frame close a v21
                             // channel if a caller bypassed that check.
+                            continue;
+                        }
+                        if !mcp_frame_reaches(version, &frame) {
+                            // An old daemon closes the whole channel on an
+                            // unknown frame; fail the request in place with
+                            // the upgrade message instead of sending it.
+                            if let Some(id) = frame.request_id() {
+                                let reason = neha::computer::computer_mcp_version_refusal(version)
+                                    .unwrap_or_else(|| {
+                                        "this Computer cannot serve Computer MCP tools".to_owned()
+                                    });
+                                link.deliver(
+                                    id,
+                                    crate::computer_link::Answer::Failed(reason),
+                                );
+                            }
                             continue;
                         }
                         // A version N - 1 Computer would silently ignore the
@@ -2313,15 +2361,14 @@ mod version_tests {
     use super::{
         ControlGate, PROCESS_BACKGROUND_VERSION, SECRET_FILES_VERSION, cancel_reaches,
         guard_control_frame_for_version, guard_process_frame_for_version,
-        guard_write_frame_for_version, permission_request_reaches, process_frame_reaches,
-        screen_declaration, screen_geometry_reaches, serialize_host_frame,
+        guard_write_frame_for_version, mcp_frame_reaches, permission_request_reaches,
+        process_frame_reaches, screen_declaration, screen_geometry_reaches, serialize_host_frame,
         strip_unsupported_secret_files, supported_channel_version,
-        version_accepts_recorded_geometry,
-    };
+        version_accepts_recorded_geometry,    };
     use neha::record::ScreenGeometry;
     use neha_computer::channel::{
-        CANCEL_VERSION, CHANNEL_VERSION, CONTROL_INPUT_VERSION, ControlEvent, HostFrame,
-        MIN_CHANNEL_VERSION, PROCESS_CWD_WAIT_VERSION, PROCESS_PEEK_VERSION,
+        CANCEL_VERSION, CHANNEL_VERSION, COMPUTER_MCP_VERSION, CONTROL_INPUT_VERSION, ControlEvent,
+        HostFrame, MIN_CHANNEL_VERSION, PROCESS_CWD_WAIT_VERSION, PROCESS_PEEK_VERSION,
         SCREEN_GEOMETRY_VERSION, WRITE_WORKING_DIR_VERSION, WireAction,
     };
 
@@ -2532,6 +2579,35 @@ mod version_tests {
             SCREEN_GEOMETRY_VERSION,
             Some(ScreenGeometry::Hd)
         ));
+    }
+
+    #[test]
+    fn a_version_twenty_one_computer_never_receives_a_mcp_frame() {
+        let list = HostFrame::McpList {
+            id: 1,
+            server: "chrome-devtools".to_owned(),
+        };
+        let call = HostFrame::McpCall {
+            id: 2,
+            bot: "bot-1".to_owned(),
+            server: "chrome-devtools".to_owned(),
+            tool: "take_screenshot".to_owned(),
+            arguments: serde_json::json!({}),
+        };
+        assert_eq!(COMPUTER_MCP_VERSION, 22);
+        assert_eq!(CHANNEL_VERSION, 22);
+        assert!(mcp_frame_reaches(COMPUTER_MCP_VERSION, &list));
+        assert!(mcp_frame_reaches(COMPUTER_MCP_VERSION, &call));
+        assert!(!mcp_frame_reaches(COMPUTER_MCP_VERSION - 1, &list));
+        assert!(!mcp_frame_reaches(COMPUTER_MCP_VERSION - 1, &call));
+        // Every existing frame keeps reaching an older Computer.
+        assert!(mcp_frame_reaches(MIN_CHANNEL_VERSION, &HostFrame::Ping));
+        assert!(mcp_frame_reaches(
+            MIN_CHANNEL_VERSION,
+            &HostFrame::Cancel { id: 3 }
+        ));
+        assert!(supported_channel_version(COMPUTER_MCP_VERSION));
+        assert!(!supported_channel_version(CHANNEL_VERSION + 1));
     }
 
     #[test]

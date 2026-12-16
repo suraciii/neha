@@ -657,6 +657,7 @@ async fn group_fixture_with_presence(
                 path_style: Some(Default::default()),
                 origin: None,
                 connection: Some(neha::id::Id::new().to_string()),
+                mcp_servers: vec![],
             })
             .unwrap()
             .into(),
