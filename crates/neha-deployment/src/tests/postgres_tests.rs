@@ -305,10 +305,7 @@ async fn postgres_login_rechecks_the_password_under_the_account_lock() {
     let init_pool = build_pool(&url, Some(plain_options)).await.unwrap();
     let mut blocked_store = HostStore::open_postgres(init_pool.clone()).await.unwrap();
     let blocked_pool = build_pool(&url, Some(options)).await.unwrap();
-    match &mut blocked_store.pool {
-        neha_host::store::StorePool::Postgres { pool, .. } => *pool = blocked_pool.clone(),
-        _ => unreachable!("the PostgreSQL login test requires PostgreSQL"),
-    }
+    blocked_store.set_pool_for_test(blocked_pool.clone());
     let account = store
         .create_account("race@example.com", "Race", "old-hash", false, 1)
         .await

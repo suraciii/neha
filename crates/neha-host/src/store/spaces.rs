@@ -3564,7 +3564,7 @@ impl HostStore {
 /// Reads a Membership inside the caller's transaction. The Owner fallback
 /// keeps Spaces made before the Membership table usable without inventing
 /// Member rows for them.
-pub async fn space_membership_in(
+pub(crate) async fn space_membership_in(
     exec: &mut DbExec<'_>,
     space_id: Id,
     account_id: Id,
@@ -3591,7 +3591,10 @@ pub async fn space_membership_in(
 }
 
 /// Reads the permanent address reservation inside the caller's transaction.
-pub async fn sealed_address_in(exec: &mut DbExec<'_>, address: &str) -> Result<bool, HostError> {
+pub(crate) async fn sealed_address_in(
+    exec: &mut DbExec<'_>,
+    address: &str,
+) -> Result<bool, HostError> {
     let mut q = exec.sql();
     q.push("SELECT 1 FROM sealed_addresses WHERE address = ")
         .bind(address);

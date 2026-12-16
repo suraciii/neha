@@ -12,7 +12,7 @@ use super::{
 };
 
 /// Returns the cutoffs a live host session is newer than.
-pub fn liveness_cutoffs(now: i64) -> (i64, i64) {
+pub(crate) fn liveness_cutoffs(now: i64) -> (i64, i64) {
     (
         now.saturating_sub(SESSION_IDLE_TTL_SECS.saturating_mul(1_000_000)),
         now.saturating_sub(SESSION_AGE_TTL_SECS.saturating_mul(1_000_000)),
@@ -20,7 +20,7 @@ pub fn liveness_cutoffs(now: i64) -> (i64, i64) {
 }
 
 /// Extracts raw session ID strings and parsed [`Id`]s from a `RETURNING id` result set.
-pub fn extract_session_ids(rows: Vec<DbRow>) -> Result<(Vec<String>, Vec<Id>), HostError> {
+pub(crate) fn extract_session_ids(rows: Vec<DbRow>) -> Result<(Vec<String>, Vec<Id>), HostError> {
     let mut raw_ids = Vec::with_capacity(rows.len());
     let mut ids = Vec::with_capacity(rows.len());
     for row in rows {
@@ -35,7 +35,7 @@ pub fn extract_session_ids(rows: Vec<DbRow>) -> Result<(Vec<String>, Vec<Id>), H
 }
 
 /// Locks and rechecks one live root Session inside an issuance transaction.
-pub async fn lock_live_host_session_in(
+pub(crate) async fn lock_live_host_session_in(
     exec: &mut DbExec<'_>,
     account: Id,
     host_session: Id,
@@ -59,7 +59,7 @@ pub async fn lock_live_host_session_in(
 
 /// Deletes every Space Session derived from the named root Host Sessions,
 /// returning the exact `(space_id, host_session_id)` credentials removed.
-pub async fn delete_space_sessions_for_hosts<T: std::fmt::Display>(
+pub(crate) async fn delete_space_sessions_for_hosts<T: std::fmt::Display>(
     exec: &mut DbExec<'_>,
     host_session_ids: &[T],
 ) -> Result<Vec<(Id, Id)>, HostError> {
@@ -82,7 +82,7 @@ pub async fn delete_space_sessions_for_hosts<T: std::fmt::Display>(
 /// Deletes every credential row one Account holds inside an offline recovery
 /// transaction. On SQLite, optional tables absent from an older physical schema
 /// are skipped without creating or migrating anything.
-pub async fn clear_offline_credentials_in(
+pub(crate) async fn clear_offline_credentials_in(
     exec: &mut DbExec<'_>,
     account: Id,
     remove_authenticator: bool,
@@ -513,7 +513,7 @@ impl HostStore {
     }
 
     /// End all other clients without revoking this client's Space credentials.
-    pub async fn revoke_others_for_caller(
+    pub(crate) async fn revoke_others_for_caller(
         &self,
         account: Id,
         caller: Id,

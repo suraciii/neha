@@ -82,9 +82,9 @@ pub const HANDOFF_TTL: Duration = Duration::from_secs(120);
 /// How long the first Operator's initialization token lives.
 pub const OPERATOR_TOKEN_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 /// How long one Account invitation lives.
-pub const INVITATION_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+pub(crate) const INVITATION_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// How long one Space invitation lives.
-pub const SPACE_INVITATION_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+pub(crate) const SPACE_INVITATION_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// How often a long-running deployment checks for expired deleted Spaces.
 pub const SPACE_PURGE_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 /// Minimum interval between Cluster directory drift sweeps on the wakeup loop.
@@ -95,13 +95,13 @@ pub const DIRECTORY_DRIFT_SCAN_LIMIT: usize = 128;
 /// Maximum drifted Spaces reconciled per directory drift recovery round.
 pub const DIRECTORY_DRIFT_SYNC_LIMIT: usize = 16;
 /// How long one email verification or password-reset code lives.
-pub const EMAIL_CODE_TTL: Duration = Duration::from_secs(5 * 60);
+pub(crate) const EMAIL_CODE_TTL: Duration = Duration::from_secs(5 * 60);
 /// The shared `email_codes` purpose for passwordless sign-in and open sign-up codes.
-pub const EMAIL_OTP_PURPOSE: &str = "email_otp";
+pub(crate) const EMAIL_OTP_PURPOSE: &str = "email_otp";
 /// The self-test mode's answer to a password-reset request.
-pub const EMAIL_UNCONFIGURED: &str = "email delivery is not configured";
+pub(crate) const EMAIL_UNCONFIGURED: &str = "email delivery is not configured";
 /// The fixed refusal for email-only invitation registration on a Local deployment.
-pub const EMAIL_INVITATIONS_UNAVAILABLE: &str =
+pub(crate) const EMAIL_INVITATIONS_UNAVAILABLE: &str =
     "email invitation registration is unavailable for this deployment";
 /// The file the first Operator's token waits in.
 pub const OPERATOR_TOKEN_FILE: &str = "operator-token";
@@ -154,7 +154,7 @@ impl ComputePoolConfig {
     }
 
     /// Parses the compute-pool variables through a caller-supplied lookup.
-    pub fn from_lookup(
+    pub(crate) fn from_lookup(
         mut lookup: impl FnMut(&str) -> Option<std::ffi::OsString>,
     ) -> Result<Self, String> {
         let compute_pool = match lookup("NEHA_COMPUTE_POOL") {
@@ -728,7 +728,7 @@ pub enum HostingError {
 
 /// A hash an unknown email is checked against, so the answer takes the same
 /// work as a wrong password.
-pub fn dummy_hash() -> &'static str {
+pub(crate) fn dummy_hash() -> &'static str {
     static HASH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     HASH.get_or_init(|| {
         crate::auth::password::hash_password("neha deployment dummy password")
@@ -758,7 +758,7 @@ pub fn cookie_token<'a>(headers: &'a axum::http::HeaderMap, name: &str) -> Optio
 }
 
 /// Picks a clean display name from an explicit value or falls back to the email local part.
-pub fn derive_display_name(explicit: Option<&str>, email: &str) -> String {
+pub(crate) fn derive_display_name(explicit: Option<&str>, email: &str) -> String {
     if let Some(name) = explicit.map(str::trim).filter(|name| !name.is_empty()) {
         return name.chars().take(MAX_DISPLAY_NAME_CHARS).collect();
     }

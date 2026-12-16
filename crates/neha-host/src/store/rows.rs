@@ -18,7 +18,7 @@ use crate::store::{
     HostSpaceInvitation, HostSpaceMember, SpaceInvitationKind,
 };
 
-pub fn account_from_row(row: &DbRow) -> Result<HostAccount, sqlx::Error> {
+pub(crate) fn account_from_row(row: &DbRow) -> Result<HostAccount, sqlx::Error> {
     Ok(HostAccount {
         id: row.get_id("id")?,
         email: row.get_opt_str("email")?,
@@ -32,7 +32,7 @@ pub fn account_from_row(row: &DbRow) -> Result<HostAccount, sqlx::Error> {
     })
 }
 
-pub fn identity_from_row(row: &DbRow) -> Result<HostIdentity, sqlx::Error> {
+pub(crate) fn identity_from_row(row: &DbRow) -> Result<HostIdentity, sqlx::Error> {
     Ok(HostIdentity {
         id: row.get_id("id")?,
         account_id: row.get_id("account_id")?,
@@ -43,7 +43,7 @@ pub fn identity_from_row(row: &DbRow) -> Result<HostIdentity, sqlx::Error> {
     })
 }
 
-pub fn invitation_from_row(row: &DbRow, now: i64) -> Result<HostInvitation, sqlx::Error> {
+pub(crate) fn invitation_from_row(row: &DbRow, now: i64) -> Result<HostInvitation, sqlx::Error> {
     let expires_at = row.get_i64("expires_at")?;
     Ok(HostInvitation {
         id: row.get_id("id")?,
@@ -57,7 +57,7 @@ pub fn invitation_from_row(row: &DbRow, now: i64) -> Result<HostInvitation, sqlx
     })
 }
 
-pub fn space_member_from_row(row: &DbRow) -> Result<HostSpaceMember, sqlx::Error> {
+pub(crate) fn space_member_from_row(row: &DbRow) -> Result<HostSpaceMember, sqlx::Error> {
     Ok(HostSpaceMember {
         account_id: row.get_id("account_id")?,
         email: row.get_opt_str("email")?,
@@ -71,7 +71,7 @@ pub fn space_member_from_row(row: &DbRow) -> Result<HostSpaceMember, sqlx::Error
     })
 }
 
-pub fn space_invitation_from_row(row: &DbRow) -> Result<HostSpaceInvitation, sqlx::Error> {
+pub(crate) fn space_invitation_from_row(row: &DbRow) -> Result<HostSpaceInvitation, sqlx::Error> {
     // A direct invitation carries no bearer token, so its absent digest is the
     // one column that tells the two kinds apart after a read.
     let kind = if row.get_opt_bytes("token_hash")?.is_some() {
@@ -110,7 +110,7 @@ pub struct ReceivedSpaceInvitationRow {
 }
 
 /// Decodes one joined received-invitation row.
-pub fn received_space_invitation_from_row(
+pub(crate) fn received_space_invitation_from_row(
     row: &DbRow,
 ) -> Result<ReceivedSpaceInvitationRow, sqlx::Error> {
     let invitation = space_invitation_from_row(row)?;
@@ -133,7 +133,7 @@ pub fn received_space_invitation_from_row(
     })
 }
 
-pub fn space_from_row(row: &DbRow) -> Result<HostSpace, sqlx::Error> {
+pub(crate) fn space_from_row(row: &DbRow) -> Result<HostSpace, sqlx::Error> {
     Ok(HostSpace {
         id: row.get_id("id")?,
         address: row.get_str("address")?,
@@ -150,7 +150,7 @@ pub fn space_from_row(row: &DbRow) -> Result<HostSpace, sqlx::Error> {
     })
 }
 
-pub fn provider_from_row(row: &DbRow) -> Result<HostProviderRecord, sqlx::Error> {
+pub(crate) fn provider_from_row(row: &DbRow) -> Result<HostProviderRecord, sqlx::Error> {
     Ok(HostProviderRecord {
         id: row.get_id("id")?,
         name: row.get_str("name")?,
@@ -164,7 +164,7 @@ pub fn provider_from_row(row: &DbRow) -> Result<HostProviderRecord, sqlx::Error>
     })
 }
 
-pub fn model_from_row(row: &DbRow) -> Result<HostModelRecord, sqlx::Error> {
+pub(crate) fn model_from_row(row: &DbRow) -> Result<HostModelRecord, sqlx::Error> {
     let thinking_json = row.get_opt_str("thinking_json")?;
     let pricing_json = row.get_opt_str("pricing_json")?;
     Ok(HostModelRecord {
@@ -184,7 +184,7 @@ pub fn model_from_row(row: &DbRow) -> Result<HostModelRecord, sqlx::Error> {
     })
 }
 
-pub fn credit_from_row(row: &DbRow) -> Result<HostSpaceCreditRecord, sqlx::Error> {
+pub(crate) fn credit_from_row(row: &DbRow) -> Result<HostSpaceCreditRecord, sqlx::Error> {
     Ok(HostSpaceCreditRecord {
         space_id: row.get_id("space_id")?,
         granted_micro_usd: u64::try_from(row.get_i64("granted_micro_usd")?).unwrap_or(0),
@@ -196,7 +196,7 @@ pub fn credit_from_row(row: &DbRow) -> Result<HostSpaceCreditRecord, sqlx::Error
     })
 }
 
-pub fn grant_from_row(row: &DbRow) -> Result<HostSpaceCreditGrant, sqlx::Error> {
+pub(crate) fn grant_from_row(row: &DbRow) -> Result<HostSpaceCreditGrant, sqlx::Error> {
     Ok(HostSpaceCreditGrant {
         id: row.get_id("id")?,
         space_id: row.get_id("space_id")?,
@@ -208,7 +208,7 @@ pub fn grant_from_row(row: &DbRow) -> Result<HostSpaceCreditGrant, sqlx::Error> 
     })
 }
 
-pub fn usage_from_row(row: &DbRow) -> Result<HostDeploymentUsageRow, sqlx::Error> {
+pub(crate) fn usage_from_row(row: &DbRow) -> Result<HostDeploymentUsageRow, sqlx::Error> {
     Ok(HostDeploymentUsageRow {
         id: row.get_id("id")?,
         idempotency_key: row.get_str("idempotency_key")?,
@@ -232,7 +232,7 @@ pub fn usage_from_row(row: &DbRow) -> Result<HostDeploymentUsageRow, sqlx::Error
     })
 }
 
-pub fn compute_usage_from_row(row: &DbRow) -> Result<HostComputeUsageRow, sqlx::Error> {
+pub(crate) fn compute_usage_from_row(row: &DbRow) -> Result<HostComputeUsageRow, sqlx::Error> {
     Ok(HostComputeUsageRow {
         id: row.get_id("id")?,
         idempotency_key: row.get_str("idempotency_key")?,
@@ -250,7 +250,7 @@ pub fn compute_usage_from_row(row: &DbRow) -> Result<HostComputeUsageRow, sqlx::
     })
 }
 
-pub fn deployment_config_from_row(row: &DbRow) -> Result<HostDeploymentConfig, HostError> {
+pub(crate) fn deployment_config_from_row(row: &DbRow) -> Result<HostDeploymentConfig, HostError> {
     let registration_mode = row
         .get_opt_str("registration_mode")?
         .as_deref()
@@ -279,7 +279,7 @@ pub fn deployment_config_from_row(row: &DbRow) -> Result<HostDeploymentConfig, H
     })
 }
 
-pub fn passkey_from_row(row: &DbRow) -> Result<HostPasskey, sqlx::Error> {
+pub(crate) fn passkey_from_row(row: &DbRow) -> Result<HostPasskey, sqlx::Error> {
     Ok(HostPasskey {
         credential_id: row.get_bytes("credential_id")?,
         account_id: row.get_id("account_id")?,
@@ -289,7 +289,9 @@ pub fn passkey_from_row(row: &DbRow) -> Result<HostPasskey, sqlx::Error> {
     })
 }
 
-pub fn passkey_view_from_row(row: &DbRow) -> Result<crate::passkey::PasskeyView, sqlx::Error> {
+pub(crate) fn passkey_view_from_row(
+    row: &DbRow,
+) -> Result<crate::passkey::PasskeyView, sqlx::Error> {
     let credential_id = row.get_bytes("credential_id")?;
     let count = row.get_i64("session_count")?;
     Ok(crate::passkey::PasskeyView {
@@ -301,7 +303,7 @@ pub fn passkey_view_from_row(row: &DbRow) -> Result<crate::passkey::PasskeyView,
     })
 }
 
-pub fn authenticator_from_row(row: &DbRow) -> Result<HostAuthenticator, sqlx::Error> {
+pub(crate) fn authenticator_from_row(row: &DbRow) -> Result<HostAuthenticator, sqlx::Error> {
     Ok(HostAuthenticator {
         account_id: row.get_id("account_id")?,
         sealed_seed: row.get_bytes("sealed_seed")?,
@@ -312,7 +314,7 @@ pub fn authenticator_from_row(row: &DbRow) -> Result<HostAuthenticator, sqlx::Er
 }
 
 /// Validates one credit grant/revoke amount and returns it in database range.
-pub fn positive_micro_usd(amount: u64, noun: &str) -> Result<i64, HostError> {
+pub(crate) fn positive_micro_usd(amount: u64, noun: &str) -> Result<i64, HostError> {
     if amount == 0 {
         return Err(HostError::Invalid(format!(
             "{noun} amount must be positive"
@@ -322,7 +324,10 @@ pub fn positive_micro_usd(amount: u64, noun: &str) -> Result<i64, HostError> {
 }
 
 /// Refuses a grant that would overflow the stored `i64` credit balance.
-pub fn ensure_grant_capacity(current_granted: Option<i64>, amount: i64) -> Result<(), HostError> {
+pub(crate) fn ensure_grant_capacity(
+    current_granted: Option<i64>,
+    amount: i64,
+) -> Result<(), HostError> {
     if let Some(existing) = current_granted
         && existing.checked_add(amount).is_none()
     {
@@ -334,12 +339,12 @@ pub fn ensure_grant_capacity(current_granted: Option<i64>, amount: i64) -> Resul
 }
 
 /// The passkey limit in the database's integer range.
-pub fn passkey_limit() -> i64 {
+pub(crate) fn passkey_limit() -> i64 {
     i64::try_from(crate::passkey::MAX_PASSKEYS).unwrap_or(i64::MAX)
 }
 
 /// Maps the insert-and-count observation onto the caller's error contract.
-pub fn passkey_insert_error(live: i64, count: i64) -> HostError {
+pub(crate) fn passkey_insert_error(live: i64, count: i64) -> HostError {
     if live == 0 {
         HostError::SessionEnded
     } else if count >= passkey_limit() {
@@ -351,7 +356,7 @@ pub fn passkey_insert_error(live: i64, count: i64) -> HostError {
 
 /// Builds the ordinary Session a verified passkey or Authenticator issues.
 #[allow(clippy::too_many_arguments)]
-pub fn inserted_session(
+pub(crate) fn inserted_session(
     inserted: u64,
     id: Id,
     account: Id,
@@ -374,7 +379,7 @@ pub fn inserted_session(
     })
 }
 
-pub fn parse_revocation_credentials(rows: Vec<DbRow>) -> Result<Vec<(Id, Id)>, HostError> {
+pub(crate) fn parse_revocation_credentials(rows: Vec<DbRow>) -> Result<Vec<(Id, Id)>, HostError> {
     rows.into_iter()
         .map(|row| {
             let space = row

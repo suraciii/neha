@@ -56,7 +56,7 @@ pub fn space_invitation_code_purpose(invitation: Id) -> String {
 }
 
 /// Returns whether a string has the exact shape of an invitation token.
-pub fn canonical_invitation_token(token: &str) -> bool {
+pub(crate) fn canonical_invitation_token(token: &str) -> bool {
     token.len() == 43
         && token
             .bytes()
@@ -64,19 +64,19 @@ pub fn canonical_invitation_token(token: &str) -> bool {
 }
 
 /// Makes a 16-byte URL-safe device identifier.
-pub fn random_device_id() -> String {
+pub(crate) fn random_device_id() -> String {
     neha::identity::random_base64(16)
 }
 
 /// Returns the digest that binds a device code without retaining it.
-pub fn device_code_hash(code: &str) -> [u8; 32] {
+pub(crate) fn device_code_hash(code: &str) -> [u8; 32] {
     hash_token(&normalize_device_code(code))
 }
 
 /// Derives the bearer token for one invitation from its immutable id and the
 /// Deployment key. Retrying the same live label and creator can therefore
 /// return the same link without storing plaintext or making tokens guessable.
-pub fn space_invitation_token(key: &[u8; 32], invitation: Id) -> Result<String, HostError> {
+pub(crate) fn space_invitation_token(key: &[u8; 32], invitation: Id) -> Result<String, HostError> {
     let mut mac = Hmac::<Sha256>::new_from_slice(key)
         .map_err(|_| HostError::Invalid("the invitation key is unavailable".to_owned()))?;
     mac.update(b"neha-space-invitation-v1\0");
@@ -111,7 +111,7 @@ pub fn reset_code_purpose(account: Id) -> String {
 }
 
 /// Binds one existing-Account sign-in code to the Account it was issued for.
-pub fn email_otp_code_purpose(account: Id) -> String {
+pub(crate) fn email_otp_code_purpose(account: Id) -> String {
     format!("email_otp:{account}")
 }
 
@@ -194,9 +194,9 @@ pub async fn invalidate_restored_host_credentials(root: &Path) -> Result<(), Hos
 }
 
 /// A Host Session expires after thirty days without activity.
-pub const SESSION_IDLE_TTL_SECS: i64 = 30 * 24 * 60 * 60;
+pub(crate) const SESSION_IDLE_TTL_SECS: i64 = 30 * 24 * 60 * 60;
 /// A Host Session expires after one hundred eighty days regardless of activity.
-pub const SESSION_AGE_TTL_SECS: i64 = 180 * 24 * 60 * 60;
+pub(crate) const SESSION_AGE_TTL_SECS: i64 = 180 * 24 * 60 * 60;
 
 /// How long a logically deleted Space remains restorable on disk.
 pub const DELETED_SPACE_RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
@@ -566,7 +566,7 @@ pub struct HostPasskey {
 }
 
 /// The atomic state transition a verified passkey assertion performs.
-pub type HostPasskeyUpdate<'a> =
+pub(crate) type HostPasskeyUpdate<'a> =
     Box<dyn FnOnce(&str) -> Result<Option<String>, HostError> + Send + 'a>;
 
 /// One sealed Authenticator seed and its replay-protection state.
@@ -819,7 +819,7 @@ pub enum HostSpaceDirectoryLock {
     },
 }
 
-pub enum StorePool {
+pub(crate) enum StorePool {
     Sqlite(SqlitePool),
     #[cfg(feature = "postgres")]
     Postgres {
@@ -831,7 +831,7 @@ pub enum StorePool {
 
 /// The deployment's accounts, sessions, and Space directory.
 pub struct HostStore {
-    pub pool: StorePool,
+    pub(crate) pool: StorePool,
     subject_key: RwLock<Option<[u8; 32]>>,
     schema_version: i64,
 }
@@ -879,7 +879,7 @@ async fn verify_host_schema_version(control_pool: &sqlx::PgPool) -> Result<i64, 
 impl HostStore {
     /// Returns the name of the active database backend (`sqlite` or `postgres`).
     #[must_use]
-    pub fn backend_name(&self) -> &'static str {
+    pub(crate) fn backend_name(&self) -> &'static str {
         match &self.pool {
             StorePool::Sqlite(_) => "sqlite",
             #[cfg(feature = "postgres")]
@@ -895,7 +895,7 @@ impl HostStore {
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(key);
     }
 
-    pub fn subject_for(&self, space_id: Id, account_id: Id) -> Option<String> {
+    pub(super) fn subject_for(&self, space_id: Id, account_id: Id) -> Option<String> {
         (*self
             .subject_key
             .read()
@@ -911,7 +911,7 @@ impl HostStore {
         }
     }
 
-    pub async fn begin_write(&self) -> Result<DbTx, HostError> {
+    pub(super) async fn begin_write(&self) -> Result<DbTx, HostError> {
         match &self.pool {
             StorePool::Sqlite(pool) => Ok(DbTx::begin_sqlite_immediate(pool).await?),
             #[cfg(feature = "postgres")]
@@ -976,6 +976,15 @@ impl HostStore {
         })
     }
 
+    /// Replaces the active PostgreSQL pool for a connection-failure test.
+    #[cfg(all(feature = "postgres", any(test, feature = "test-support")))]
+    pub fn set_pool_for_test(&mut self, pool: sqlx::PgPool) {
+        match &mut self.pool {
+            StorePool::Postgres { pool: current, .. } => *current = pool,
+            StorePool::Sqlite(_) => unreachable!("the PostgreSQL login test requires PostgreSQL"),
+        }
+    }
+
     /// Opens a PostgreSQL deployment by URL for an offline recovery command.
     #[cfg(feature = "postgres")]
     pub async fn open_postgres_url(url: &str) -> Result<Self, HostError> {
@@ -989,7 +998,7 @@ impl HostStore {
     }
 
     /// Returns the Account one email or username names.
-    pub async fn account_by_identifier(
+    pub(crate) async fn account_by_identifier(
         &self,
         identifier: &str,
     ) -> Result<Option<HostAccount>, HostError> {
@@ -1036,7 +1045,7 @@ impl HostStore {
 }
 
 /// Normalizes a username and rejects values that cannot identify an Account.
-pub fn normalize_username(username: &str) -> Result<String, HostError> {
+pub(crate) fn normalize_username(username: &str) -> Result<String, HostError> {
     if username != username.trim() {
         return Err(HostError::InvalidUsername(
             "a username has no leading or trailing whitespace",
@@ -1054,7 +1063,7 @@ pub fn normalize_username(username: &str) -> Result<String, HostError> {
 }
 
 /// Normalizes and checks an email address.
-pub fn normalize_email(email: &str) -> Result<String, HostError> {
+pub(crate) fn normalize_email(email: &str) -> Result<String, HostError> {
     let email = email.trim().to_ascii_lowercase();
     if email.len() > 254
         || email
@@ -1107,7 +1116,7 @@ fn is_email_label(label: &str) -> bool {
 }
 
 /// Validates an optional Space invitation label before trimming spaces.
-pub fn normalize_invitation_label(label: Option<&str>) -> Result<Option<String>, HostError> {
+pub(crate) fn normalize_invitation_label(label: Option<&str>) -> Result<Option<String>, HostError> {
     let Some(label) = label else {
         return Ok(None);
     };

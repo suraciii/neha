@@ -209,7 +209,7 @@ pub async fn open_sqlite(root: &Path) -> Result<SqlitePool, HostError> {
 }
 
 /// Opens an existing SQLite Control Plane database without creating or migrating it.
-pub async fn open_sqlite_offline(root: &Path) -> Result<(SqlitePool, i64), HostError> {
+pub(crate) async fn open_sqlite_offline(root: &Path) -> Result<(SqlitePool, i64), HostError> {
     let path = root.join("host").join(DATABASE_FILE);
     let metadata = std::fs::symlink_metadata(&path).map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
@@ -377,11 +377,11 @@ async fn unified_layout_present(tx: &mut sqlx::SqliteConnection) -> Result<bool,
 
 /// One column from a SQLite table snapshot: `(name, type, not_null, pk_order)`.
 #[cfg(all(any(test, feature = "test-support"), feature = "postgres"))]
-pub type HostColumnSnapshot = (String, String, bool, i64);
+pub(crate) type HostColumnSnapshot = (String, String, bool, i64);
 
 /// One explicit index from a SQLite snapshot: `(name, table, columns, predicate, sql, unique)`.
 #[cfg(all(any(test, feature = "test-support"), feature = "postgres"))]
-pub type HostIndexSnapshot = (
+pub(crate) type HostIndexSnapshot = (
     String,
     String,
     Vec<Option<String>>,

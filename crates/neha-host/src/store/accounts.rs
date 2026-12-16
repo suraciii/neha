@@ -22,11 +22,11 @@ use super::{
 };
 
 /// The explicit column list every `HostAccount` read expects.
-pub const SELECT_ACCOUNTS: &str = "SELECT id, email, username, display_name, password_hash, \
+pub(crate) const SELECT_ACCOUNTS: &str = "SELECT id, email, username, display_name, password_hash, \
      is_operator, space_quota, status, email_verified, created_at FROM host_accounts ";
 
 /// Serializes per-Account mutations on PostgreSQL (no-op on SQLite under `BEGIN IMMEDIATE`).
-pub async fn lock_account(exec: &mut DbExec<'_>, account: Id) -> Result<(), HostError> {
+pub(crate) async fn lock_account(exec: &mut DbExec<'_>, account: Id) -> Result<(), HostError> {
     if exec.dialect().is_postgres() {
         let mut q = exec.sql();
         q.push("SELECT id FROM host_accounts WHERE id = ")
@@ -43,7 +43,7 @@ pub async fn lock_account(exec: &mut DbExec<'_>, account: Id) -> Result<(), Host
 /// successful verification must roll back the `used_at` update with the rest
 /// of its writes, while returning `Ok(false)` on a wrong guess expects the
 /// caller to commit so the attempt counter advances.
-pub async fn verify_code_tx(
+pub(crate) async fn verify_code_tx(
     exec: &mut DbExec<'_>,
     purpose: &str,
     email: &str,
@@ -97,7 +97,7 @@ pub async fn verify_code_tx(
 /// The insert runs inside the transaction that creates the Account, so a
 /// registration through an identity provider either links the identity or
 /// creates nothing.
-pub async fn link_registered_identity(
+pub(crate) async fn link_registered_identity(
     exec: &mut DbExec<'_>,
     account: Id,
     identity: Option<(&str, &str)>,
