@@ -97,6 +97,9 @@ pub struct DeploymentRuntime {
     /// Per-Space wake activations the cluster task spawned instead of blocking
     /// fencing and maintenance behind a slow cold open.
     pub(crate) background_wakes: tokio::sync::Mutex<HashMap<Id, (String, JoinHandle<()>)>>,
+    /// The last due Space a wake scan spawned, so a full concurrency budget
+    /// rotates through pending Spaces instead of retrying only the oldest.
+    pub(crate) wake_cursor: std::sync::Mutex<Option<Id>>,
     pub(crate) opening: tokio::sync::Mutex<Opening>,
     pub(crate) shutdowns: tokio::sync::Mutex<HashMap<Id, Arc<tokio::sync::Mutex<()>>>>,
     pub(crate) member_cleanups: MemberCleanupLocks,
@@ -1525,6 +1528,7 @@ impl DeploymentRuntime {
             internal_fatal: std::sync::atomic::AtomicBool::new(false),
             spaces: tokio::sync::Mutex::new(HashMap::new()),
             background_wakes: tokio::sync::Mutex::new(HashMap::new()),
+            wake_cursor: std::sync::Mutex::new(None),
             opening: tokio::sync::Mutex::new(HashMap::new()),
             shutdowns: tokio::sync::Mutex::new(HashMap::new()),
             member_cleanups: tokio::sync::Mutex::new(HashMap::new()),
@@ -1992,6 +1996,7 @@ impl DeploymentRuntime {
             internal_fatal: std::sync::atomic::AtomicBool::new(false),
             spaces: tokio::sync::Mutex::new(HashMap::new()),
             background_wakes: tokio::sync::Mutex::new(HashMap::new()),
+            wake_cursor: std::sync::Mutex::new(None),
             opening: tokio::sync::Mutex::new(HashMap::new()),
             shutdowns: tokio::sync::Mutex::new(HashMap::new()),
             member_cleanups: tokio::sync::Mutex::new(HashMap::new()),
@@ -2343,6 +2348,7 @@ impl DeploymentRuntime {
             internal_fatal: std::sync::atomic::AtomicBool::new(false),
             spaces: tokio::sync::Mutex::new(HashMap::new()),
             background_wakes: tokio::sync::Mutex::new(HashMap::new()),
+            wake_cursor: std::sync::Mutex::new(None),
             opening: tokio::sync::Mutex::new(HashMap::new()),
             shutdowns: tokio::sync::Mutex::new(HashMap::new()),
             member_cleanups: tokio::sync::Mutex::new(HashMap::new()),

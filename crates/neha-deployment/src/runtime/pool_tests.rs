@@ -2068,6 +2068,90 @@ async fn wake_activations_are_bounded_and_remaining_due_spaces_retry() {
 
 #[cfg(feature = "postgres")]
 #[tokio::test]
+async fn wake_budget_rotates_past_cancelled_due_spaces() {
+    let Some(fixture) = PgFixture::open().await else {
+        return;
+    };
+    let max = crate::runtime::lifecycle::MAX_CONCURRENT_WAKES;
+    let total = max + 2;
+    let mut pauses = Vec::new();
+    for index in 0..total {
+        let space = Id::new();
+        fixture
+            .seed_space(space, &format!("rotating-wake-{index}"), "pool-a", "active")
+            .await;
+        sqlx::query("UPDATE host_spaces SET created_at = $2 WHERE id = $1")
+            .bind(space.to_string())
+            .bind(100 + i64::try_from(index).unwrap())
+            .execute(&fixture.admin)
+            .await
+            .unwrap();
+        seed_due_wakeup(&fixture.pool, space).await;
+        let (reached, release) = crate::runtime::test_support::pause_open_for_test(space);
+        pauses.push((space, reached, release));
+    }
+    let node = neha_space::postgres::cluster::ClusterNode::start(
+        fixture.control.clone(),
+        "127.0.0.1:1".to_owned(),
+        "pool-a",
+    )
+    .await
+    .unwrap();
+    let mut hosting = fixture.hosting;
+    crate::runtime::with_runtime_mut(&mut hosting, |runtime| {
+        runtime.placement = SpacePlacement::cluster_with_node_for_test(Role::Space, node);
+        runtime.directory_drift.lock().unwrap().last_cluster_run = Some(std::time::Instant::now());
+    });
+    let mut rejoin = crate::runtime::ClusterRejoin::default();
+    hosting.cluster_round(true, &mut rejoin).await.unwrap();
+    let wakes_after = hosting.background_wakes.lock().await.len();
+    let mut started = Vec::new();
+    for (space, reached, _) in &pauses {
+        if tokio::time::timeout(Duration::from_secs(1), reached.notified())
+            .await
+            .is_ok()
+        {
+            started.push(*space);
+        }
+    }
+    assert_eq!(
+        started.len(),
+        max,
+        "only the capped activations start (wakes={wakes_after})"
+    );
+    // Cancel the first four activations as failed/wedged; their due rows stay.
+    hosting.abort_all_background_wakes().await;
+    assert!(hosting.background_wakes.lock().await.is_empty());
+    let remaining: Vec<Id> = pauses
+        .iter()
+        .map(|(space, _, _)| *space)
+        .filter(|space| !started.contains(space))
+        .collect();
+    assert_eq!(remaining.len(), total - max);
+    hosting.cluster_round(true, &mut rejoin).await.unwrap();
+    for space in &remaining {
+        let (_, reached, _) = pauses.iter().find(|(id, _, _)| id == space).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), reached.notified())
+            .await
+            .expect("the rotation reaches a later due Space after failures");
+    }
+    for (space, _, release) in &pauses {
+        if remaining.contains(space) {
+            release.notify_one();
+        }
+    }
+    hosting.wait_for_background_wakes_for_test().await;
+    let open = hosting.spaces.lock().await;
+    for space in &remaining {
+        assert!(
+            open.contains_key(space),
+            "a later due Space activates after earlier slots fail"
+        );
+    }
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
 async fn channel_cluster_pods_returns_only_nodes_in_this_pods_compute_pool() {
     let Some(fixture) = PgFixture::open().await else {
         return;

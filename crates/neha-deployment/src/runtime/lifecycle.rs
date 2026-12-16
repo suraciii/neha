@@ -1440,7 +1440,7 @@ impl DeploymentRuntime {
         else {
             return Ok(());
         };
-        let due = tokio::time::timeout(
+        let mut due = tokio::time::timeout(
             BACKGROUND_STEP_TIMEOUT,
             neha_space::postgres::cluster::due_wakeups_in(&mut scanner, &candidates),
         )
@@ -1451,6 +1451,18 @@ impl DeploymentRuntime {
             .await
             .map_err(|_| HostingError::Message("the wakeup scan commit timed out".to_owned()))?
             .map_err(|error| HostingError::Message(format!("the wakeup scan failed: {error}")))?;
+        {
+            let cursor = *self
+                .wake_cursor
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(after) = cursor {
+                let len = due.len();
+                if let Some(position) = due.iter().position(|id| *id == after) {
+                    due.rotate_left((position + 1) % len);
+                }
+            }
+        }
         let current_pod_id = self
             .placement
             .cluster_node()
@@ -1472,6 +1484,7 @@ impl DeploymentRuntime {
                 wakes.insert(key, (pod_id, task));
             }
         }
+        let mut last_spawned = None;
         for id in due {
             if wakes.len() >= MAX_CONCURRENT_WAKES {
                 break;
@@ -1500,8 +1513,15 @@ impl DeploymentRuntime {
                 }
             });
             wakes.insert(id, (current_pod_id.clone(), task));
+            last_spawned = Some(id);
         }
         drop(wakes);
+        if let Some(last) = last_spawned {
+            *self
+                .wake_cursor
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(last);
+        }
         for handle in aborted {
             let _ = handle.await;
         }

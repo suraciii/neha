@@ -966,10 +966,13 @@ impl Hosting {
             }
         }
         drop(queue);
-        tokio::time::timeout(neha_host::types::BACKGROUND_STEP_TIMEOUT, transaction.commit())
-            .await
-            .map_err(|_| HostingError::Message("the control retry commit timed out".to_owned()))?
-            .map_err(|error| HostingError::Message(error.to_string()))?;
+        tokio::time::timeout(
+            neha_host::types::BACKGROUND_STEP_TIMEOUT,
+            transaction.commit(),
+        )
+        .await
+        .map_err(|_| HostingError::Message("the control retry commit timed out".to_owned()))?
+        .map_err(|error| HostingError::Message(error.to_string()))?;
         Ok(())
     }
 

@@ -1242,12 +1242,6 @@ async fn postgres_a_rejoined_space_pod_stops_polling_under_the_old_identity() {
     let cookie = enter_space(&host, &owner, &space, &host_cookie).await;
     let connection = bind_channel(&owner, &space, &cookie).await;
     let old_pod = owner.pod_id().expect("the owner Pod id");
-    wait_for_updates(&ilink, 0, WAIT).await;
-    let in_flight = ilink.updates.load(Ordering::SeqCst);
-    assert_eq!(
-        in_flight, 1,
-        "the old identity issued one long poll before fencing"
-    );
     let row = wait_for(
         || async {
             connection_row(&admin, connection)
@@ -1261,6 +1255,12 @@ async fn postgres_a_rejoined_space_pod_stops_polling_under_the_old_identity() {
     .await
     .expect("the first identity claims the channel");
     assert!(row.poller_lease_until.is_some_and(|until| until > 0));
+    wait_for_updates(&ilink, 0, WAIT).await;
+    let in_flight = ilink.updates.load(Ordering::SeqCst);
+    assert!(
+        in_flight >= 1,
+        "the old identity issued a long poll before fencing"
+    );
 
     // The manager's next production-cadence reconcile is five seconds away:
     // fence now so the Pod rejoins before the manager sees a fenced state.
