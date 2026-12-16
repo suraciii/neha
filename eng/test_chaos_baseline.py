@@ -208,6 +208,34 @@ class MovedSchemaPathTest(unittest.TestCase):
         self.assertEqual(self.module.validate(), (38, self.baseline, 39))
 
 
+class DomainSchemaFallbackTest(unittest.TestCase):
+    """An existing domain schema file without the constant still falls back."""
+
+    def test_domain_file_without_constant_falls_back_to_record_sql(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            root.mkdir()
+            subprocess.run(["git", "init", "-q", "-b", "main"], cwd=root, check=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=root, check=True)
+            subprocess.run(["git", "config", "user.name", "test"], cwd=root, check=True)
+            (root / "crates/neha/src").mkdir(parents=True)
+            (root / "crates/neha-record-sql/src").mkdir(parents=True)
+            (root / "eng").mkdir()
+            shutil.copy(SCRIPT, root / "eng" / "chaos_baseline.py")
+            (root / "crates/neha/src/schema.rs").write_text(
+                "// moved constant is a re-export here\npub use crate::other::*;\n",
+                encoding="utf-8",
+            )
+            (root / "crates/neha-record-sql/src/schema.rs").write_text(
+                "pub const SCHEMA_VERSION: i64 = 46;\n", encoding="utf-8"
+            )
+            subprocess.run(["git", "add", "."], cwd=root, check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "schema"], cwd=root, check=True)
+            module = load_module(root)
+            self.assertEqual(module.current_schema(), 46)
+            self.assertEqual(module.schema_at("HEAD"), 46)
+
+
 if __name__ == "__main__":
     unittest.main()
 
