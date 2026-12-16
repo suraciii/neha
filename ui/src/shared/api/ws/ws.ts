@@ -822,6 +822,7 @@ export class Commands {
             "thinking",
             "bot_picture",
             "bot_picture_update",
+            "bot_picture_gummy",
             "bot_response",
             "bot_management",
             "bot_instructions",

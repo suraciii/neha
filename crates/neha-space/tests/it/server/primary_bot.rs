@@ -42,6 +42,22 @@ async fn a_new_space_offers_the_owner_neha_as_primary_before_any_provider() {
     assert_eq!(known.len(), 1);
     assert_eq!(known[0]["name"], "Neha");
     assert_eq!(known[0]["primary"], true);
+    assert_eq!(
+        known[0]["picture"],
+        json!({"engine": "dice", "colour": "red", "value": 1}),
+        "a baseline client reads Neha's raspberry gummy as a compatible dice picture"
+    );
+    let mut gummy_reader = open_socket_with(
+        &running,
+        &token,
+        &[neha::surface::BOT_PICTURE_GUMMY_CAPABILITY],
+    )
+    .await;
+    assert_eq!(
+        bots(&mut gummy_reader).await[0]["picture"],
+        json!({"engine": "gummy", "material": "raspberry"})
+    );
+    gummy_reader.close(None).await.unwrap();
     assert!(known[0]["model"].is_null());
     let bot: Id = serde_json::from_value(known[0]["id"].clone()).unwrap();
     assert!(

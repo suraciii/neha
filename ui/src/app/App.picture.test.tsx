@@ -15,8 +15,15 @@ vi.mock("@/shared/api", async (importOriginal) => ({
 
 useView();
 
-function pictureOf(node: Element): { engine: string; colour: string; value: string | null } {
+function pictureOf(
+  node: Element,
+): { engine: "gummy"; material: string } | { engine: string; colour: string; value: string } {
   const engine = node.getAttribute("data-avatar-engine");
+  if (engine === "gummy") {
+    const material = node.querySelector(".bav__art--gummy")?.getAttribute("data-gummy-material");
+    if (!material) throw new Error("the node is not a Bot picture");
+    return { engine: "gummy", material };
+  }
   const colour = Array.from(node.classList).find((name) => name.startsWith("bav-c--"));
   const value = node.querySelector("svg[data-die-value]")?.getAttribute("data-die-value") ?? null;
   if (!engine || !colour || value === null) throw new Error("the node is not a Bot picture");
@@ -332,5 +339,52 @@ describe("Bot pictures", () => {
       "pixel_guild",
     );
     expect(element(view, "[data-bot-picture-status]").textContent).toBe("Snowy Owl");
+  });
+
+  it("lets the owner switch an existing Bot to a Gummy Dice material", async () => {
+    space.bot.picture = { engine: "dice", colour: "violet", value: 4 };
+    const view = await openChat();
+    await openBotPanel(view);
+
+    const changeButton = element<HTMLButtonElement>(view, "[data-bot-picture]");
+    flush(() => fireEvent.click(changeButton));
+
+    const dialog = () => document.querySelector<HTMLElement>(".bpe-dialog");
+    await waitFor(() => expect(dialog()).toBeTruthy());
+
+    const gummySeries = dialog()?.querySelector<HTMLButtonElement>('[data-avatar-series="gummy"]');
+    if (!gummySeries) throw new Error("missing gummy series option");
+    flush(() => fireEvent.click(gummySeries));
+
+    const amber = dialog()?.querySelector<HTMLButtonElement>(
+      '[data-gummy-material-option="amber"]',
+    );
+    if (!amber) throw new Error("missing amber gummy option");
+    flush(() => fireEvent.click(amber));
+
+    const save = Array.from(dialog()?.querySelectorAll<HTMLButtonElement>("button") ?? []).find(
+      (known) => known.textContent?.trim() === "Save",
+    );
+    if (!save) throw new Error("missing Save button");
+    flush(() => fireEvent.click(save));
+
+    await waitFor(() =>
+      expect(space.frames.filter((frame) => frame.name === "bot_update")).toEqual([
+        {
+          name: "bot_update",
+          args: { bot: "b1", picture: { engine: "gummy", material: "amber" } },
+        },
+      ]),
+    );
+    await waitFor(() => expect(dialog()).toBeNull());
+    await waitFor(() =>
+      expect(element(view, ".roster__row.is-active .bav").getAttribute("data-avatar-engine")).toBe(
+        "gummy",
+      ),
+    );
+    expect(element(view, ".bot-settings__photo .bav").getAttribute("data-avatar-engine")).toBe(
+      "gummy",
+    );
+    expect(element(view, "[data-bot-picture-status]").textContent).toBe("Amber");
   });
 });

@@ -147,6 +147,17 @@
     right: 6%;
   }
 
+  /* The gummy d20 engine: six translucent studio-rendered materials. */
+
+  .bav__gummy {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    user-select: none;
+    pointer-events: none;
+  }
+
   /* The dice engine. The SVG draws the rounded d20 inside its 256×256 viewBox;
    * the XL preview allows the subtle roll hop to breathe past the box edge. */
 
@@ -229,7 +240,7 @@
 
   .bpe__series-list {
     display: grid;
-    grid-template-columns: repeat(5, minmax(0, 1fr));
+    grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: var(--sp-2);
   }
 
@@ -283,6 +294,72 @@
   .bpe__roll {
     display: flex;
     justify-content: center;
+  }
+
+  .bpe__gummy-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: var(--sp-2);
+  }
+
+  .bpe__gummy-option {
+    position: relative;
+    display: grid;
+    justify-items: center;
+    align-content: center;
+    gap: var(--sp-1);
+    min-width: 0;
+    min-height: var(--h-ctl-lg);
+    padding: var(--sp-2) var(--sp-1);
+    border: 1px solid var(--line);
+    border-radius: var(--r-md);
+    background: var(--raised);
+    color: var(--ink);
+    font-size: var(--text-sm);
+    line-height: 1.2;
+    text-align: center;
+    cursor: pointer;
+    transition:
+      border-color 140ms var(--ease-soft),
+      background-color 140ms var(--ease-soft);
+  }
+
+  .bpe__gummy-option.is-selected {
+    border-color: var(--ink);
+    background: var(--accent-soft);
+  }
+
+  .bpe__gummy-option:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+
+  .bpe__gummy-option:not(.is-selected):not(:disabled):hover {
+    border-color: var(--line-strong);
+  }
+
+  .bpe__gummy-thumb {
+    display: block;
+    width: 38px;
+    height: 38px;
+    object-fit: contain;
+    user-select: none;
+    pointer-events: none;
+  }
+
+  .bpe__gummy-label {
+    font-weight: 500;
+    max-width: 100%;
+    overflow-wrap: break-word;
+  }
+
+  .bpe__gummy-check {
+    position: absolute;
+    top: var(--sp-1);
+    right: var(--sp-1);
+    display: inline-grid;
+    place-items: center;
+    color: var(--ink);
   }
 
   .bpe__shapes {
@@ -466,7 +543,8 @@
   }
 
   @media (max-width: 900px) {
-    .bpe__series-list {
+    .bpe__series-list,
+    .bpe__gummy-grid {
       gap: var(--sp-1);
     }
 
@@ -496,14 +574,6 @@
       content: "";
       position: absolute;
       inset: -6px;
-    }
-  }
-
-  @media (max-width: 560px) {
-    /* On phones (<= 560px), five series wrap into a clean 3-column grid so
-     * every tile stays wide enough for its icon and label. */
-    .bpe__series-list {
-      grid-template-columns: repeat(3, minmax(0, 1fr));
     }
   }
 }

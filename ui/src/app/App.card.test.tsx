@@ -270,7 +270,7 @@ describe("App with an app Card", () => {
     expect(mount).toEqual({ neha: "mount", html: appHtml, csp: DEFAULT_CARD_CSP });
     // The client never builds the document: the policy is a separate field.
     expect(mount?.html).not.toContain("Content-Security-Policy");
-    expect(view.container.querySelector("img")).toBeNull();
+    expect(element(view, ".chat__stream").querySelector("img")).toBeNull();
 
     // The Message's own text still reads.
     expect(view.container.querySelector(".chat__text")?.textContent).toBe("Here is the result.");
@@ -1147,7 +1147,7 @@ describe("App with an app Card", () => {
 
     const row = await waitFor(() => element<HTMLElement>(view, ".card-placeholder"));
     expect(row.textContent).toBe(t("chat.card.placeholder"));
-    expect(view.container.querySelector("img")).toBeNull();
+    expect(element(view, ".chat__stream").querySelector("img")).toBeNull();
     expect(view.container.querySelector("script")).toBeNull();
   });
 

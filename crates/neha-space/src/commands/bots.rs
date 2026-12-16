@@ -10,10 +10,7 @@ use neha::record::{
     Author, BotAccess, ComputerSharing, EventDraft, EventKind, FULL_ACCESS_CONSENT_VERSION,
     PageArchived,
 };
-use neha::surface::{
-    BotComputer, BotCreate, BotPicture, BotPictureColour, BotSharing, BotUpdate, DICE_MAX_VALUE,
-    DICE_MIN_VALUE,
-};
+use neha::surface::{BotComputer, BotCreate, BotPicture, BotSharing, BotUpdate, GummyMaterial};
 use rand::RngExt as _;
 use serde_json::{Value, json};
 
@@ -322,15 +319,12 @@ fn checked_bot_access(state: &State, owner: Id, access: BotAccess) -> Result<Bot
 
 fn random_bot_picture() -> BotPicture {
     let mut rng = rand::rng();
-    let colour = BotPictureColour::ALL[rng.random_range(0..BotPictureColour::ALL.len())];
-    BotPicture::Dice {
-        colour,
-        value: rng.random_range(DICE_MIN_VALUE..=DICE_MAX_VALUE),
-    }
+    let material = GummyMaterial::ALL[rng.random_range(0..GummyMaterial::ALL.len())];
+    BotPicture::Gummy { material }
 }
 
 // A create that names no picture still gets a persisted identity from the
-// server's default engine (dice), so the face does not change when the Bot is
+// server's default engine (gummy), so the face does not change when the Bot is
 // renamed.
 fn bot_picture_for_create(picture: Option<BotPicture>) -> BotPicture {
     picture.unwrap_or_else(random_bot_picture)
@@ -713,7 +707,9 @@ pub async fn ensure_primary_bot(
     let bot = Id::new();
     let chat = Id::new();
     let name = "Neha".to_owned();
-    let picture = random_bot_picture();
+    let picture = BotPicture::Gummy {
+        material: GummyMaterial::Raspberry,
+    };
     let (computer, created_computer) = offer_computer(context, account)?;
     let assigned_hosted = computer.kind == "hosted";
     let assigned_non_default_hosted = assigned_hosted && !computer.space;

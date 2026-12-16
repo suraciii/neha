@@ -20,10 +20,14 @@ import BotAvatar, {
   dieValue,
   GROKBOT_GAZES,
   GROKBOT_SHAPES,
+  GUMMY_ASSETS,
+  GUMMY_MATERIALS,
   grokbotArt,
   grokbotGazeForName,
   grokbotShapeForName,
+  gummyMaterialForName,
   nextGrokbotLook,
+  nextGummyMaterial,
   nextPixelGuildLook,
   PIXEL_GUILD_COMPANIONS,
   PIXEL_GUILD_VARIANTS,
@@ -202,19 +206,21 @@ describe("BotAvatar", () => {
 
   it("falls back safely to the default engine when given an unknown engine or invalid data", () => {
     const unknown = { engine: "future_series", colour: "cyan", seed: 42 } as unknown as BotPicture;
+    const expectedMaterial = gummyMaterialForName("Ada");
     const resolved = resolvePicture(unknown, "Ada");
-    expect(resolved.engine.id).toBe("dice");
+    expect(resolved.engine.id).toBe("gummy");
     expect(resolved.picture).toEqual({
-      engine: "dice",
-      colour: "cyan",
-      value: botValue("Ada"),
+      engine: "gummy",
+      material: expectedMaterial,
     });
 
     const view = render(() => <BotAvatar name="Ada" picture={unknown} />);
     const root = view.container.querySelector(".bav");
-    expect(root?.getAttribute("data-avatar-engine")).toBe("dice");
-    expect(root?.classList.contains("bav-c--cyan")).toBe(true);
-    expect(describePicture(unknown, "Ada")).toBe("Cyan");
+    expect(root?.getAttribute("data-avatar-engine")).toBe("gummy");
+    expect(root?.querySelector(".bav__art--gummy")?.getAttribute("data-gummy-material")).toBe(
+      expectedMaterial,
+    );
+    expect(describePicture(unknown, "Ada").length).toBeGreaterThan(0);
   });
 
   it("dispatches custom registered engines without changing the shell", () => {
@@ -886,5 +892,36 @@ describe("BotAvatar", () => {
     expect(callbacks.size).toBe(0);
     liveView.unmount();
     stillView.unmount();
+  });
+
+  it("renders all six gummy materials cleanly, keeps Neha on raspberry, and shuffles without repeating", () => {
+    expect(gummyMaterialForName("Neha")).toBe("raspberry");
+    expect(gummyMaterialForName("  neha  ")).toBe("raspberry");
+
+    const derived = new Set<string>();
+    for (const name of CORPUS.slice(0, 120)) {
+      derived.add(gummyMaterialForName(name));
+    }
+    expect(derived.size).toBe(6);
+
+    for (const material of GUMMY_MATERIALS) {
+      expect(nextGummyMaterial(material)).not.toBe(material);
+
+      const compact = render(() => (
+        <BotAvatar name="Scout" size="md" picture={{ engine: "gummy", material }} />
+      ));
+      const compactImg = compact.container.querySelector<HTMLImageElement>("img.bav__gummy");
+      expect(compactImg?.getAttribute("src")).toBe(GUMMY_ASSETS[material].s96);
+      expect(compactImg?.getAttribute("srcset")).toContain(GUMMY_ASSETS[material].s192);
+      compact.unmount();
+
+      const xl = render(() => (
+        <BotAvatar name="Scout" size="xl" picture={{ engine: "gummy", material }} />
+      ));
+      const xlImg = xl.container.querySelector<HTMLImageElement>("img.bav__gummy");
+      expect(xlImg?.getAttribute("src")).toBe(GUMMY_ASSETS[material].s192);
+      expect(xlImg?.getAttribute("srcset")).toBeNull();
+      xl.unmount();
+    }
   });
 });

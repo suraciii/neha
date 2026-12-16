@@ -46,9 +46,15 @@ async fn a_created_bot_keeps_the_chosen_picture() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_bot_created_without_a_picture_gets_a_persisted_d20() {
+async fn a_bot_created_without_a_picture_gets_a_persisted_gummy_die() {
     let (_dir, running, invite) = running().await;
-    let mut socket = admin_socket(&running, &invite).await;
+    let (mut legacy_socket, token) = admin(&running, &invite).await;
+    let mut socket = open_socket_with(
+        &running,
+        &token,
+        &[neha::surface::BOT_PICTURE_GUMMY_CAPABILITY],
+    )
+    .await;
     let created = command(
         &mut socket,
         Id::new(),
@@ -68,14 +74,18 @@ async fn a_bot_created_without_a_picture_gets_a_persisted_d20() {
     let picture = &created["bot"]["picture"];
     assert_eq!(
         picture["engine"],
-        serde_json::json!("dice"),
-        "the Space defaults to the dice engine: {picture}"
+        serde_json::json!("gummy"),
+        "the Space defaults to the gummy engine: {picture}"
     );
-    let value = picture["value"].as_u64().expect("a stored d20 result");
-    assert!((1..=20).contains(&value), "the Space rolls a face: {value}");
+    let material = picture["material"]
+        .as_str()
+        .expect("the Space stores a gummy material");
     assert!(
-        picture["colour"].is_string(),
-        "the Space stores a colour: {picture}"
+        matches!(
+            material,
+            "raspberry" | "sea_salt" | "galaxy" | "lime" | "amber" | "peach"
+        ),
+        "unexpected gummy material: {material}"
     );
 
     let listed = command(&mut socket, Id::new(), CommandCall::BotList).await;
@@ -86,6 +96,20 @@ async fn a_bot_created_without_a_picture_gets_a_persisted_d20() {
         .find(|bot| bot["id"] == created["bot"]["id"])
         .expect("Scout is listed");
     assert_eq!(scout["picture"], *picture, "the result survives the list");
+
+    // An older client without `bot_picture_gummy` reads the same Bot as a
+    // compatible dice picture instead of the closed `gummy` variant.
+    let legacy_listed = command(&mut legacy_socket, Id::new(), CommandCall::BotList).await;
+    let legacy_scout = legacy_listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|bot| bot["id"] == created["bot"]["id"])
+        .expect("Scout is listed for legacy client");
+    assert_eq!(legacy_scout["picture"]["engine"], serde_json::json!("dice"));
+    assert_eq!(legacy_scout["picture"]["value"], serde_json::json!(1));
+
+    legacy_socket.close(None).await.unwrap();
     socket.close(None).await.unwrap();
     running.shutdown().await;
 }
@@ -158,8 +182,9 @@ async fn a_bot_can_create_and_switch_to_a_grokbot_picture() {
         })
     );
 
-    // Create a default-dice Bot and switch it to Grok Bot via bot_update.
-    let dice_bot = command(
+    // Create a default Bot on a baseline socket (without `bot_picture_gummy`,
+    // so it reads back as compatible dice) and switch it to Grok Bot via bot_update.
+    let default_bot = command(
         &mut socket,
         Id::new(),
         CommandCall::BotCreate(BotCreate {
@@ -175,10 +200,10 @@ async fn a_bot_can_create_and_switch_to_a_grokbot_picture() {
     )
     .await;
     assert_eq!(
-        dice_bot["bot"]["picture"]["engine"],
+        default_bot["bot"]["picture"]["engine"],
         serde_json::json!("dice")
     );
-    let bot_id: Id = serde_json::from_value(dice_bot["bot"]["id"].clone()).unwrap();
+    let bot_id: Id = serde_json::from_value(default_bot["bot"]["id"].clone()).unwrap();
 
     let updated = command(
         &mut socket,
@@ -229,7 +254,7 @@ async fn a_bot_can_create_and_switch_to_a_grokbot_picture() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|entry| entry["id"] == dice_bot["bot"]["id"])
+        .find(|entry| entry["id"] == default_bot["bot"]["id"])
         .expect("Switch is listed");
     assert_eq!(switched["picture"], expected);
 
@@ -398,6 +423,105 @@ async fn a_bot_can_create_and_update_a_pixel_guild_picture() {
         .expect("Guild is listed");
     assert_eq!(guild["picture"], expected);
 
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_can_create_and_update_a_gummy_picture() {
+    let (_dir, running, invite) = running().await;
+    let (mut legacy_socket, token) = admin(&running, &invite).await;
+    let mut socket = open_socket_with(
+        &running,
+        &token,
+        &[neha::surface::BOT_PICTURE_GUMMY_CAPABILITY],
+    )
+    .await;
+
+    let created = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotCreate(BotCreate {
+            working_dir: None,
+            description: None,
+            name: "Amber".to_owned(),
+            computer: None,
+            thinking: None,
+            model: None,
+            picture: Some(neha::surface::BotPicture::Gummy {
+                material: neha::surface::GummyMaterial::SeaSalt,
+            }),
+            instructions: None,
+        }),
+    )
+    .await;
+    assert_eq!(
+        created["bot"]["picture"],
+        serde_json::json!({ "engine": "gummy", "material": "sea_salt" })
+    );
+    let bot_id: Id = serde_json::from_value(created["bot"]["id"].clone()).unwrap();
+
+    let updated = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotUpdate(neha::surface::BotUpdate {
+            working_dir: None,
+            clear_working_dir: false,
+            description: None,
+            clear_description: false,
+            bot: bot_id,
+            name: None,
+            full_access: None,
+            full_access_consent: None,
+            grants: None,
+            grant_add: None,
+            read_grants: None,
+            read_grant_add: None,
+            read_grant_remove: None,
+            grant_remove: None,
+            model: None,
+            thinking: None,
+            reset_model: false,
+            reset_thinking: false,
+            picture: Some(neha::surface::BotPicture::Gummy {
+                material: neha::surface::GummyMaterial::Amber,
+            }),
+            response_mode: None,
+            manage_bots: None,
+            instructions: None,
+            clear_instructions: false,
+            computer: None,
+        }),
+    )
+    .await;
+    let expected = serde_json::json!({
+        "engine": "gummy",
+        "material": "amber"
+    });
+    assert_eq!(updated["picture"], expected);
+
+    let listed = command(&mut socket, Id::new(), CommandCall::BotList).await;
+    let bot = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["id"] == created["bot"]["id"])
+        .expect("Amber is listed");
+    assert_eq!(bot["picture"], expected);
+
+    let legacy_listed = command(&mut legacy_socket, Id::new(), CommandCall::BotList).await;
+    let legacy_bot = legacy_listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["id"] == created["bot"]["id"])
+        .expect("Amber is listed for legacy client");
+    assert_eq!(
+        legacy_bot["picture"],
+        serde_json::json!({"engine": "dice", "colour": "orange", "value": 1})
+    );
+
+    legacy_socket.close(None).await.unwrap();
     socket.close(None).await.unwrap();
     running.shutdown().await;
 }

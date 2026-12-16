@@ -589,7 +589,7 @@ describe("the New menu", () => {
     expect(sheet?.querySelector(".roster-create__foot .btn--primary")?.textContent).toBe(
       "Create Bot",
     );
-    expect(sheet?.querySelectorAll("[data-colour-swatch]")).toHaveLength(11);
+    expect(sheet?.querySelectorAll("[data-gummy-material-option]")).toHaveLength(6);
     // The roster's own list holds no form while the sheet covers it.
     expect(view.container.querySelector(".roster-create")).toBeNull();
     expect(view.container.querySelector(".roster__list")).not.toBeNull();

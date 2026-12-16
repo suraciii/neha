@@ -28,11 +28,11 @@ use neha::record::{
 };
 use neha::surface::{
     BOT_INSTRUCTIONS_CAPABILITY, BOT_MANAGEMENT_CAPABILITY, BOT_PICTURE_CAPABILITY,
-    BOT_PICTURE_UPDATE_CAPABILITY, BOT_RESPONSE_CAPABILITY, BOT_WORKING_DIR_CAPABILITY,
-    COMPUTER_DEFAULT_WORKING_DIR_CAPABILITY, ENTITY_DESCRIPTION_CAPABILITY,
-    MODEL_METADATA_CAPABILITY, MODEL_METADATA_FIELDS_CAPABILITY, PROCESS_EVENTS_CAPABILITY,
-    RUN_WORKING_DIR_CAPABILITY, THINKING_CAPABILITY, VAULT_SECURE_FORMS_CAPABILITY,
-    VAULT_STRUCTURED_CAPABILITY, VAULT_UPDATE_CAPABILITY,
+    BOT_PICTURE_GUMMY_CAPABILITY, BOT_PICTURE_UPDATE_CAPABILITY, BOT_RESPONSE_CAPABILITY,
+    BOT_WORKING_DIR_CAPABILITY, COMPUTER_DEFAULT_WORKING_DIR_CAPABILITY,
+    ENTITY_DESCRIPTION_CAPABILITY, MODEL_METADATA_CAPABILITY, MODEL_METADATA_FIELDS_CAPABILITY,
+    PROCESS_EVENTS_CAPABILITY, RUN_WORKING_DIR_CAPABILITY, THINKING_CAPABILITY,
+    VAULT_SECURE_FORMS_CAPABILITY, VAULT_STRUCTURED_CAPABILITY, VAULT_UPDATE_CAPABILITY,
 };
 use neha::vault::VaultTemplate;
 use serde_json::Value;
@@ -1975,6 +1975,12 @@ pub fn project_event(mut event: Event, capabilities: &HashSet<String>) -> Event 
         data.remove("picture");
     }
     if matches!(kind, EventKind::BotCreated | EventKind::BotUpdated)
+        && !capabilities.contains(BOT_PICTURE_GUMMY_CAPABILITY)
+        && let Some(picture) = data.get_mut("picture")
+    {
+        degrade_gummy_bot_picture_value(picture);
+    }
+    if matches!(kind, EventKind::BotCreated | EventKind::BotUpdated)
         && !capabilities.contains(BOT_RESPONSE_CAPABILITY)
     {
         data.remove("response_mode");
@@ -2465,6 +2471,55 @@ pub fn degrade_vault_secure_forms_schema(schema: &mut Value) {
         if object.get("format").and_then(Value::as_str) == Some("one_time_code") {
             object.remove("format");
         }
+    }
+}
+
+/// Rewrites a serialized `BotPicture::Gummy` value to a compatible `dice`
+/// picture so a client without [`BOT_PICTURE_GUMMY_CAPABILITY`] still decodes
+/// the closed `BotPicture` enum. The record keeps the true gummy material.
+pub fn degrade_gummy_bot_picture_value(picture: &mut Value) {
+    let Some(object) = picture.as_object_mut() else {
+        return;
+    };
+    if object.get("engine").and_then(Value::as_str) != Some("gummy") {
+        return;
+    }
+    let colour = match object.get("material").and_then(Value::as_str) {
+        Some("sea_salt") => "blue",
+        Some("galaxy") => "violet",
+        Some("lime") => "green",
+        Some("amber") => "orange",
+        Some("peach") => "magenta",
+        _ => "red",
+    };
+    object.clear();
+    object.insert("engine".to_owned(), Value::String("dice".to_owned()));
+    object.insert("colour".to_owned(), Value::String(colour.to_owned()));
+    object.insert("value".to_owned(), Value::from(1u8));
+}
+
+/// Recursively degrades any `"picture"` or `"bot_picture"` fields carrying the
+/// `gummy` engine in a command response for a client without
+/// [`BOT_PICTURE_GUMMY_CAPABILITY`].
+pub fn degrade_gummy_bot_pictures(value: &mut Value) {
+    match value {
+        Value::Object(object) => {
+            if let Some(picture) = object.get_mut("picture") {
+                degrade_gummy_bot_picture_value(picture);
+            }
+            if let Some(picture) = object.get_mut("bot_picture") {
+                degrade_gummy_bot_picture_value(picture);
+            }
+            for child in object.values_mut() {
+                degrade_gummy_bot_pictures(child);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                degrade_gummy_bot_pictures(item);
+            }
+        }
+        _ => {}
     }
 }
 

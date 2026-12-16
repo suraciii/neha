@@ -10,6 +10,7 @@ import { type BotColour, pictureColour } from "../palette";
 import { catCoatsEngine, catEarsEngine } from "./cats";
 import { diceEngine } from "./dice";
 import { grokbotEngine } from "./grokbot";
+import { gummyEngine } from "./gummy";
 import { pixelGuildEngine } from "./pixelGuild";
 
 export type {
@@ -50,6 +51,15 @@ export {
   grokbotShapeForName,
   nextGrokbotLook,
 } from "./grokbot";
+export type { GummyAssetSet, GummyPicture } from "./gummy";
+export {
+  GUMMY_ASSETS,
+  GUMMY_MATERIALS,
+  gummyEngine,
+  gummyMaterialForColour,
+  gummyMaterialForName,
+  nextGummyMaterial,
+} from "./gummy";
 export type { PixelGuildArt, PixelGuildArtOptions, PixelGuildPicture } from "./pixelGuild";
 export {
   nextPixelGuildLook,
@@ -66,6 +76,7 @@ export {
 // its engine entry here while keeping each engine strictly typed against its
 // own variant.
 export const ENGINE_REGISTRY = {
+  gummy: gummyEngine,
   dice: diceEngine,
   grokbot: grokbotEngine,
   cat_ears: catEarsEngine,
@@ -75,10 +86,11 @@ export const ENGINE_REGISTRY = {
   [K in BotPictureEngine]: AvatarEngine<Extract<BotPicture, { engine: K }>>;
 };
 
-const DEFAULT_ERASED_ENGINE: AnyAvatarEngine = eraseAvatarEngine(ENGINE_REGISTRY.dice);
+const DEFAULT_ERASED_ENGINE: AnyAvatarEngine = eraseAvatarEngine(ENGINE_REGISTRY.gummy);
 
 export const AVATAR_ENGINES: readonly AnyAvatarEngine[] = [
   DEFAULT_ERASED_ENGINE,
+  eraseAvatarEngine(ENGINE_REGISTRY.dice),
   eraseAvatarEngine(ENGINE_REGISTRY.grokbot),
   eraseAvatarEngine(ENGINE_REGISTRY.cat_ears),
   eraseAvatarEngine(ENGINE_REGISTRY.cat_coats),
