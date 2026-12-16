@@ -116,6 +116,8 @@ pub(crate) fn enable_manager_for_test() {
 struct PollTask {
     /// The token generation this task polls; a re-scan replaces the task.
     generation: i64,
+    /// The Pod identity this task polls under; a rejoin replaces the task.
+    pod_id: String,
     /// Makes the task return at its next select point.
     cancel: watch::Sender<bool>,
     /// The task itself, aborted when the connection leaves the desired set.
@@ -125,10 +127,18 @@ struct PollTask {
 /// What one reconciliation pass wants one connection to do.
 struct DesiredPoll {
     generation: i64,
+    pod_id: String,
     base_url: String,
     token: String,
     cursor: String,
     offline: Arc<OfflineSpace>,
+}
+
+/// Whether a running poll task still matches the desired generation and Pod
+/// identity. A rejoined Pod has a new identity even when its reconnect keeps
+/// the same token generation.
+fn poll_task_matches(task: &PollTask, generation: i64, pod_id: &str) -> bool {
+    task.generation == generation && task.pod_id == pod_id
 }
 
 /// The deployment-wide reconciliation state.
@@ -155,18 +165,19 @@ impl Manager {
             self.offline.clear();
             return Ok(());
         }
-        let spaces = hosting
-            .cp
-            .store
-            .all_spaces()
-            .await?
-            .into_iter()
-            .filter(|space| {
-                space.status == STATUS_ACTIVE
-                    && space.deleted_at.is_none()
-                    && space.compute_pool == hosting.compute_pool
-            })
-            .collect::<Vec<_>>();
+        let spaces = tokio::time::timeout(
+            neha_host::types::BACKGROUND_STEP_TIMEOUT,
+            hosting.cp.store.all_spaces(),
+        )
+        .await
+        .map_err(|_| HostingError::Message("the channel Space scan timed out".to_owned()))??
+        .into_iter()
+        .filter(|space| {
+            space.status == STATUS_ACTIVE
+                && space.deleted_at.is_none()
+                && space.compute_pool == hosting.compute_pool
+        })
+        .collect::<Vec<_>>();
         let live = spaces.iter().map(|space| space.id).collect::<HashSet<_>>();
         self.offline.retain(|space, _| live.contains(space));
         // A task that lost its lease or finished its work must not keep the
@@ -176,18 +187,47 @@ impl Manager {
         let (pods, db_now) = cluster_pods(hosting).await;
         let mut desired: HashMap<(Id, Id), DesiredPoll> = HashMap::new();
         for space in &spaces {
-            let Some(offline) = self.offline_space(hosting, space.id).await else {
-                continue;
+            let offline = match tokio::time::timeout(
+                neha_host::types::BACKGROUND_STEP_TIMEOUT,
+                self.offline_space(hosting, space.id),
+            )
+            .await
+            {
+                Ok(Some(offline)) => offline,
+                Ok(None) => continue,
+                Err(_) => {
+                    tracing::warn!(
+                        target: "neha::channel",
+                        event = "channel.manager.space_open_failed",
+                        space = %space.id,
+                        "opening a Space's channel state timed out"
+                    );
+                    continue;
+                }
             };
-            let rows = match offline.connections().await {
-                Ok(rows) => rows,
-                Err(error) => {
+            let rows = match tokio::time::timeout(
+                neha_host::types::BACKGROUND_STEP_TIMEOUT,
+                offline.connections(),
+            )
+            .await
+            {
+                Ok(Ok(rows)) => rows,
+                Ok(Err(error)) => {
                     tracing::warn!(
                         target: "neha::channel",
                         event = "channel.manager.connections_unreadable",
                         space = %space.id,
                         error = %error,
                         "a Space's channel connections could not be read"
+                    );
+                    continue;
+                }
+                Err(_) => {
+                    tracing::warn!(
+                        target: "neha::channel",
+                        event = "channel.manager.connections_unreadable",
+                        space = %space.id,
+                        "reading a Space's channel connections timed out"
                     );
                     continue;
                 }
@@ -198,13 +238,14 @@ impl Manager {
                 {
                     // Resume in the store before claiming: the claim only
                     // accepts an active row.
-                    match offline
-                        .resume_inbound(row.id, row.token_generation, now)
-                        .await
+                    match tokio::time::timeout(
+                        neha_host::types::BACKGROUND_STEP_TIMEOUT,
+                        offline.resume_inbound(row.id, row.token_generation, now),
+                    )
+                    .await
                     {
-                        Ok(true) => row.status = STATUS_ACTIVE.to_owned(),
-                        Ok(false) => continue,
-                        Err(_) => continue,
+                        Ok(Ok(true)) => row.status = STATUS_ACTIVE.to_owned(),
+                        _ => continue,
                     }
                 }
                 if !pollable(&row.status, row.paused_until, now) {
@@ -213,12 +254,18 @@ impl Manager {
                 if !this_pod_polls(&pod_id, &pods, row.id, &row, db_now) {
                     continue;
                 }
-                match offline.secret(&secret_name(row.id)).await {
-                    Ok(Some(token)) if !token.trim().is_empty() => {
+                match tokio::time::timeout(
+                    neha_host::types::BACKGROUND_STEP_TIMEOUT,
+                    offline.secret(&secret_name(row.id)),
+                )
+                .await
+                {
+                    Ok(Ok(Some(token))) if !token.trim().is_empty() => {
                         desired.insert(
                             (space.id, row.id),
                             DesiredPoll {
                                 generation: row.token_generation,
+                                pod_id: pod_id.clone(),
                                 base_url: row.base_url,
                                 token,
                                 cursor: row.sync_cursor,
@@ -226,8 +273,8 @@ impl Manager {
                             },
                         );
                     }
-                    Ok(_) => {}
-                    Err(error) => {
+                    Ok(Ok(_)) => {}
+                    Ok(Err(error)) => {
                         tracing::warn!(
                             target: "neha::channel",
                             event = "channel.manager.token_unreadable",
@@ -235,6 +282,15 @@ impl Manager {
                             connection = %row.id,
                             error_kind = neha_space::channel::service::secret_error_kind(&error),
                             "a channel token could not be opened; the connection waits for a re-scan"
+                        );
+                    }
+                    Err(_) => {
+                        tracing::warn!(
+                            target: "neha::channel",
+                            event = "channel.manager.token_unreadable",
+                            space = %space.id,
+                            connection = %row.id,
+                            "reading a channel token timed out; the connection waits for a re-scan"
                         );
                     }
                 }
@@ -246,7 +302,7 @@ impl Manager {
             .filter(|(key, task)| {
                 desired
                     .get(key)
-                    .is_none_or(|next| next.generation != task.generation)
+                    .is_none_or(|next| !poll_task_matches(task, next.generation, &next.pod_id))
             })
             .map(|(key, _)| *key)
             .collect::<Vec<_>>();
@@ -262,13 +318,13 @@ impl Manager {
                 space: key.0,
                 connection: key.1,
                 generation: next.generation,
+                pod_id: next.pod_id.clone(),
                 base_url: next.base_url,
                 token: next.token,
                 cursor: next.cursor,
                 offline: next.offline,
                 security: hosting.cp.policy.security.clone(),
                 hosting: Weak::clone(&self.hosting),
-                pod_id: pod_id.clone(),
             };
             tracing::info!(
                 target: "neha::channel",
@@ -283,6 +339,7 @@ impl Manager {
                 key,
                 PollTask {
                     generation: next.generation,
+                    pod_id: next.pod_id,
                     cancel,
                     task,
                 },
@@ -357,9 +414,14 @@ impl Manager {
     /// lease TTL to run out.
     async fn release_poller_leases(&self, pod_id: &str) {
         for (space, offline) in &self.offline {
-            let rows = match offline.connections().await {
-                Ok(rows) => rows,
-                Err(error) => {
+            let rows = match tokio::time::timeout(
+                neha_host::types::BACKGROUND_STEP_TIMEOUT,
+                offline.connections(),
+            )
+            .await
+            {
+                Ok(Ok(rows)) => rows,
+                Ok(Err(error)) => {
                     tracing::warn!(
                         target: "neha::channel",
                         event = "channel.manager.lease_release_failed",
@@ -369,23 +431,46 @@ impl Manager {
                     );
                     continue;
                 }
+                Err(_) => {
+                    tracing::warn!(
+                        target: "neha::channel",
+                        event = "channel.manager.lease_release_failed",
+                        space = %space,
+                        "reading a draining Pod's channel leases timed out"
+                    );
+                    continue;
+                }
             };
             for row in rows
                 .iter()
                 .filter(|row| row.poller_pod_id.as_deref() == Some(pod_id))
             {
-                if let Err(error) = offline
-                    .release_poll(row.id, pod_id, row.token_generation)
-                    .await
+                match tokio::time::timeout(
+                    neha_host::types::BACKGROUND_STEP_TIMEOUT,
+                    offline.release_poll(row.id, pod_id, row.token_generation),
+                )
+                .await
                 {
-                    tracing::warn!(
-                        target: "neha::channel",
-                        event = "channel.manager.lease_release_failed",
-                        space = %space,
-                        connection = %row.id,
-                        error = %error,
-                        "a draining Pod could not release a channel lease"
-                    );
+                    Ok(Ok(_)) => {}
+                    Ok(Err(error)) => {
+                        tracing::warn!(
+                            target: "neha::channel",
+                            event = "channel.manager.lease_release_failed",
+                            space = %space,
+                            connection = %row.id,
+                            error = %error,
+                            "a draining Pod could not release a channel lease"
+                        );
+                    }
+                    Err(_) => {
+                        tracing::warn!(
+                            target: "neha::channel",
+                            event = "channel.manager.lease_release_failed",
+                            space = %space,
+                            connection = %row.id,
+                            "releasing a draining Pod's channel lease timed out"
+                        );
+                    }
                 }
             }
         }
@@ -649,7 +734,9 @@ async fn run_poll(mut spec: PollSpec, mut cancel: watch::Receiver<bool>) {
                                 break None;
                             }
                             _ = renew.tick() => {
-                                if hosting.cluster_fenced_or_draining() {
+                                if hosting.cluster_fenced_or_draining()
+                                    || pod_id(&hosting) != spec.pod_id
+                                {
                                     stop_after = true;
                                     release_on_stop = pod_is_draining(&hosting);
                                     break None;
@@ -891,6 +978,9 @@ async fn poll_allowed(spec: &PollSpec) -> bool {
     let Some(hosting) = spec.hosting.upgrade() else {
         return false;
     };
+    if pod_id(&hosting) != spec.pod_id {
+        return false;
+    }
     let fenced_or_draining = hosting.cluster_fenced_or_draining();
     let draining = pod_is_draining(&hosting);
     drop(hosting);
@@ -1167,21 +1257,30 @@ pub(crate) async fn cluster_pods(hosting: &Arc<DeploymentRuntime>) -> (Vec<Strin
     let Some(pool) = hosting.cp.store.control_pool() else {
         return (Vec::new(), None);
     };
-    let pods = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "SELECT pod_id::text FROM cluster_nodes \
-          WHERE compute_pool = $1 \
-            AND last_heartbeat >= now() - interval '{CLUSTER_LEASE_TTL_SECS} seconds' \
-            AND NOT draining AND pod_addr <> '' \
-          ORDER BY pod_id"
-    )))
-    .bind(hosting.compute_pool.as_str())
-    .fetch_all(&pool)
+    let pods = tokio::time::timeout(
+        neha_host::types::BACKGROUND_STEP_TIMEOUT,
+        sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT pod_id::text FROM cluster_nodes \
+              WHERE compute_pool = $1 \
+                AND last_heartbeat >= now() - interval '{CLUSTER_LEASE_TTL_SECS} seconds' \
+                AND NOT draining AND pod_addr <> '' \
+              ORDER BY pod_id"
+        )))
+        .bind(hosting.compute_pool.as_str())
+        .fetch_all(&pool),
+    )
     .await
+    .ok()
+    .and_then(Result::ok)
     .unwrap_or_default();
-    let now = sqlx::query_scalar::<_, i64>("SELECT (EXTRACT(EPOCH FROM now()) * 1000000)::BIGINT")
-        .fetch_one(&pool)
-        .await
-        .ok();
+    let now = tokio::time::timeout(
+        neha_host::types::BACKGROUND_STEP_TIMEOUT,
+        sqlx::query_scalar::<_, i64>("SELECT (EXTRACT(EPOCH FROM now()) * 1000000)::BIGINT")
+            .fetch_one(&pool),
+    )
+    .await
+    .ok()
+    .and_then(Result::ok);
     (pods, now)
 }
 
@@ -1601,7 +1700,7 @@ mod tests {
     use tokio::sync::watch;
     use tokio::task::JoinHandle;
 
-    use super::{Manager, PollTask};
+    use super::{Manager, PollSpec, PollTask};
     use crate::runtime::Hosting;
     use neha_host::store::HostStore;
     use neha_host::types::Config;
@@ -1657,6 +1756,7 @@ mod tests {
             (Id::new(), Id::new()),
             PollTask {
                 generation: 1,
+                pod_id: "local".to_owned(),
                 cancel,
                 task,
             },
@@ -1753,6 +1853,106 @@ mod tests {
             tracked,
             HashSet::from([space_a.id]),
             "only pool-a Spaces are polled from this Host"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_poll_task_is_stale_when_either_generation_or_pod_identity_changes() {
+        let (cancel, task) = cancellable_task(Arc::new(AtomicBool::new(false)), Duration::ZERO);
+        let poll = PollTask {
+            generation: 7,
+            pod_id: "old-pod".to_owned(),
+            cancel,
+            task,
+        };
+        assert!(super::poll_task_matches(&poll, 7, "old-pod"));
+        assert!(!super::poll_task_matches(&poll, 8, "old-pod"));
+        assert!(
+            !super::poll_task_matches(&poll, 7, "new-pod"),
+            "the same generation under a rejoined Pod identity is stale"
+        );
+    }
+
+    #[cfg(feature = "postgres")]
+    #[tokio::test]
+    async fn a_rejoined_pod_identity_invalidates_the_old_generation_poller() {
+        let Some(url) = neha_space::postgres::test_database_url() else {
+            eprintln!(
+                "skipping PostgreSQL channel identity test: NEHA_TEST_DATABASE_URL is not set"
+            );
+            return;
+        };
+        let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let old = neha_space::postgres::cluster::ClusterNode::start(
+            neha_space::postgres::heartbeat_pool_from(&pool)
+                .await
+                .unwrap(),
+            "127.0.0.1:7337".to_owned(),
+            "default",
+        )
+        .await
+        .unwrap();
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let store = HostStore::open(directory.path())
+            .await
+            .expect("the Host store");
+        let mut hosting = Hosting::for_test(
+            Config {
+                root: directory.path().to_path_buf(),
+                storage: Storage::Local,
+                domain: "localhost".to_owned(),
+                origin: "http://localhost".to_owned(),
+                external_origin: None,
+                ui: None,
+                multi_space: false,
+                worker_config: None,
+                mailer: None,
+            },
+            store,
+        );
+        crate::runtime::with_runtime_mut(&mut hosting, |runtime| {
+            runtime.install_cluster_node_for_test(Arc::clone(&old));
+        });
+        let offline = hosting.offline_space(Id::new()).await.unwrap();
+        let mut spec = PollSpec {
+            space: Id::new(),
+            connection: Id::new(),
+            generation: 1,
+            base_url: String::new(),
+            token: String::new(),
+            cursor: String::new(),
+            offline,
+            security: hosting.cp.policy.security.clone(),
+            hosting: Arc::downgrade(&hosting),
+            pod_id: old.pod_id().to_string(),
+        };
+        assert!(
+            super::poll_allowed(&spec).await,
+            "the current Pod identity may poll"
+        );
+        old.expire_watchdog_for_test();
+        assert!(
+            !super::poll_allowed(&spec).await,
+            "a fenced identity may not poll"
+        );
+        let next = neha_space::postgres::cluster::ClusterNode::start(
+            neha_space::postgres::heartbeat_pool_from(&pool)
+                .await
+                .unwrap(),
+            "127.0.0.1:7338".to_owned(),
+            "default",
+        )
+        .await
+        .unwrap();
+        assert!(hosting.placement.replace_cluster_node(Arc::clone(&next)));
+        assert!(
+            !super::poll_allowed(&spec).await,
+            "the previous generation stays invalid after a new identity is published"
+        );
+        spec.pod_id = next.pod_id().to_string();
+        assert!(
+            super::poll_allowed(&spec).await,
+            "the newly published identity may poll"
         );
     }
 }

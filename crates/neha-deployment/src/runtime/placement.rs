@@ -3,12 +3,63 @@
 //! checks with cohesive capability predicates.
 
 #[cfg(feature = "postgres")]
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 #[cfg(feature = "postgres")]
 use neha_space::postgres::cluster::ClusterNode;
+#[cfg(feature = "postgres")]
+use sqlx::postgres::PgPool;
 
 use neha_host::types::Role;
+
+/// One deployment's replaceable ClusterNode generation.
+///
+/// A fenced generation can never un-fence itself. Recovery registers a new
+/// node under a fresh `pod_id` and swaps it in atomically while every reader
+/// takes a cheap snapshot of whichever generation is current.
+#[cfg(feature = "postgres")]
+pub(crate) struct ClusterNodeSlot {
+    node: RwLock<Arc<ClusterNode>>,
+    heartbeat_pool: PgPool,
+    pod_addr: String,
+}
+
+#[cfg(feature = "postgres")]
+impl ClusterNodeSlot {
+    fn from_node(node: Arc<ClusterNode>) -> Self {
+        let heartbeat_pool = node.heartbeat_pool();
+        let pod_addr = node.pod_addr().to_owned();
+        Self {
+            node: RwLock::new(node),
+            heartbeat_pool,
+            pod_addr,
+        }
+    }
+
+    fn current(&self) -> Arc<ClusterNode> {
+        self.node
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    fn replace(&self, next: Arc<ClusterNode>) {
+        *self
+            .node
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = next;
+    }
+
+    /// The dedicated heartbeat pool a replacement generation registers with.
+    fn heartbeat_pool(&self) -> PgPool {
+        self.heartbeat_pool.clone()
+    }
+
+    /// The fallback address a replacement generation advertises.
+    fn pod_addr(&self) -> &str {
+        &self.pod_addr
+    }
+}
 
 /// Where Spaces execute and which request planes this process serves.
 pub(crate) enum SpacePlacement {
@@ -20,14 +71,14 @@ pub(crate) enum SpacePlacement {
     /// task instead of spawning one per Space.
     InProcess {
         #[cfg(feature = "postgres")]
-        node: Option<Arc<ClusterNode>>,
+        node: Option<ClusterNodeSlot>,
     },
     /// Multi-Pod Cluster: PostgreSQL lease ownership + signed `/internal/spaces/*`.
     #[cfg_attr(not(feature = "postgres"), allow(dead_code))]
     Cluster {
         role: Role,
         #[cfg(feature = "postgres")]
-        node: Option<Arc<ClusterNode>>,
+        node: Option<ClusterNodeSlot>,
     },
 }
 
@@ -44,7 +95,9 @@ impl SpacePlacement {
     /// sharing one Pod registration and heartbeat task across Spaces.
     #[cfg(feature = "postgres")]
     pub(crate) fn in_process_with_node(node: Arc<ClusterNode>) -> Self {
-        Self::InProcess { node: Some(node) }
+        Self::InProcess {
+            node: Some(ClusterNodeSlot::from_node(node)),
+        }
     }
 
     /// Multi-Pod Cluster placement for one request-plane role.
@@ -54,7 +107,11 @@ impl SpacePlacement {
     pub(crate) fn cluster(role: Role, node: Option<Arc<ClusterNode>>) -> Self {
         Self::Cluster {
             role,
-            node: if role == Role::Host { None } else { node },
+            node: if role == Role::Host {
+                None
+            } else {
+                node.map(ClusterNodeSlot::from_node)
+            },
         }
     }
 
@@ -73,7 +130,11 @@ impl SpacePlacement {
     pub(crate) fn cluster_with_node_for_test(role: Role, node: Arc<ClusterNode>) -> Self {
         Self::Cluster {
             role,
-            node: if role == Role::Host { None } else { Some(node) },
+            node: if role == Role::Host {
+                None
+            } else {
+                Some(ClusterNodeSlot::from_node(node))
+            },
         }
     }
 
@@ -148,11 +209,43 @@ impl SpacePlacement {
     }
 
     /// Returns the shared PostgreSQL Pod membership handle, when present.
+    ///
+    /// The snapshot pins one generation for the duration of the caller's
+    /// check; a later replacement never mutates a node a caller already holds.
     #[cfg(feature = "postgres")]
-    pub(crate) fn cluster_node(&self) -> Option<&Arc<ClusterNode>> {
+    pub(crate) fn cluster_node(&self) -> Option<Arc<ClusterNode>> {
+        self.node_slot().map(ClusterNodeSlot::current)
+    }
+
+    #[cfg(feature = "postgres")]
+    fn node_slot(&self) -> Option<&ClusterNodeSlot> {
         match self {
             Self::InProcess { node } | Self::Cluster { node, .. } => node.as_ref(),
         }
+    }
+
+    /// Swaps in a freshly registered node generation.
+    ///
+    /// Returns whether this placement owns a replaceable node at all.
+    #[cfg(feature = "postgres")]
+    pub(crate) fn replace_cluster_node(&self, next: Arc<ClusterNode>) -> bool {
+        let Some(slot) = self.node_slot() else {
+            return false;
+        };
+        slot.replace(next);
+        true
+    }
+
+    /// The dedicated heartbeat pool a replacement generation registers with.
+    #[cfg(feature = "postgres")]
+    pub(crate) fn heartbeat_pool(&self) -> Option<PgPool> {
+        self.node_slot().map(ClusterNodeSlot::heartbeat_pool)
+    }
+
+    /// The fallback address a replacement generation advertises.
+    #[cfg(feature = "postgres")]
+    pub(crate) fn pod_addr(&self) -> Option<&str> {
+        self.node_slot().map(ClusterNodeSlot::pod_addr)
     }
 
     /// Whether startup must spawn the periodic Cluster/fencing background loop.

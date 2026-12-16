@@ -129,23 +129,45 @@ impl DeploymentRuntime {
             return Ok(false);
         }
         let mut ran = false;
-        if let Some(_lease) = self
-            .cp
-            .store
-            .try_pool_maintenance_lock(&self.compute_pool)
-            .await?
-        {
-            self.retry_pending_worker_cleanups().await?;
-            self.retry_pending_member_cleanups().await?;
-            self.purge_expired_spaces().await?;
+        let pool_lock = background_step("maintenance pool lock", async {
+            self.cp
+                .store
+                .try_pool_maintenance_lock(&self.compute_pool)
+                .await
+                .map_err(HostingError::from)
+        })
+        .await?;
+        if let Some(_lease) = pool_lock {
+            background_step(
+                "pending worker cleanup retry",
+                self.retry_pending_worker_cleanups(),
+            )
+            .await?;
+            background_step(
+                "pending member cleanup retry",
+                self.retry_pending_member_cleanups(),
+            )
+            .await?;
+            background_step("expired Space purge", self.purge_expired_spaces()).await?;
             ran = true;
         }
-        if let Some(_lease) = self.cp.store.try_maintenance_lock().await? {
+        let deployment_lock = background_step("maintenance lock", async {
             self.cp
-                .auth_state
-                .sweep()
+                .store
+                .try_maintenance_lock()
                 .await
-                .map_err(|error| HostingError::Message(error.to_string()))?;
+                .map_err(HostingError::from)
+        })
+        .await?;
+        if let Some(_lease) = deployment_lock {
+            background_step("auth state sweep", async {
+                self.cp
+                    .auth_state
+                    .sweep()
+                    .await
+                    .map_err(|error| HostingError::Message(error.to_string()))
+            })
+            .await?;
             self.reconcile_drifted_space_directories().await;
             ran = true;
         }

@@ -497,11 +497,13 @@ impl DeploymentRuntime {
     /// Answers Pod liveness (`/healthz`) and readiness (`/readyz`) uniformly
     /// across all roles (`All`, `Host`, and `Space`).
     ///
-    /// Readiness flips to `503` as soon as shutdown starts or a Cluster Space
-    /// Pod drains or self-fences, while liveness keeps answering `200` so
-    /// in-flight drain can finish cleanly.
+    /// Readiness flips to `503` as soon as shutdown starts, a Cluster Space
+    /// Pod drains or self-fences, or a background task failed. Liveness keeps
+    /// answering `200` through graceful drain and an external PostgreSQL
+    /// outage so Kubernetes does not crash-loop a rejoining Pod; it answers
+    /// `503` only when an internal task died or a fenced unload wedged.
     fn pod_health_response(&self, readiness: bool, head: bool) -> Response {
-        if readiness && self.cluster_fenced_or_draining() {
+        if self.is_internally_fatal() || (readiness && self.cluster_fenced_or_draining()) {
             StatusCode::SERVICE_UNAVAILABLE.into_response()
         } else if head {
             StatusCode::OK.into_response()

@@ -18,12 +18,16 @@ use neha::seq::Seq;
 use neha::time::Timestamp;
 use sqlx::Row;
 use sqlx::postgres::{PgConnection, PgPool};
-use tokio::sync::{Mutex, Semaphore};
+use tokio::sync::Mutex;
+#[cfg(test)]
+use tokio::sync::Semaphore;
 
 use crate::db::{DbExec, ScopedPgTx, begin_fenced, set_space_config};
 use crate::postgres::cluster::{self, ClusterNode};
 use crate::postgres::lease::SpaceLease;
-use crate::postgres::{SPACE_TABLES, space_semaphore, verify_runtime_role, verify_schema_versions};
+#[cfg(test)]
+use crate::postgres::space_semaphore;
+use crate::postgres::{SPACE_TABLES, verify_runtime_role, verify_schema_versions};
 use crate::projection::ProjectionMetadata;
 use crate::schema::{BACKGROUND_PROCESSES_SCHEMA_VERSION, WORKSPACE_ARCHIVES_SCHEMA_VERSION};
 use neha_record::commit::CommitPlan;
@@ -132,6 +136,7 @@ pub struct PostgresStore {
     space_scope: String,
     /// Queues writers before they compete with readers for Space permits.
     write_lock: Mutex<()>,
+    #[cfg(test)]
     semaphore: Arc<Semaphore>,
     lease: SpaceLease,
     closed: AtomicBool,
@@ -321,6 +326,7 @@ impl PostgresStore {
                 space_id,
                 space_scope,
                 write_lock: Mutex::new(()),
+                #[cfg(test)]
                 semaphore: space_semaphore(space_id),
                 lease: lease.clone(),
                 closed: AtomicBool::new(false),
@@ -395,7 +401,6 @@ impl PostgresStore {
             return Ok(());
         }
         let _write = self.write_lock.lock().await;
-        let _permit = self.semaphore.clone().acquire_owned().await.unwrap();
         if self.closed.load(Ordering::SeqCst) {
             return Ok(());
         }
@@ -4261,6 +4266,37 @@ mod tests {
             .unwrap()
             .unwrap();
         store.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn close_releases_the_lease_while_business_permits_are_saturated() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            eprintln!("skipping PostgreSQL close fairness test: NEHA_TEST_DATABASE_URL is not set");
+            return;
+        };
+        let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
+        let space = Id::new();
+        let store = PostgresStore::open((*pool).clone(), space).await.unwrap();
+        let semaphore = space_semaphore(space);
+        let held = semaphore
+            .clone()
+            .acquire_many_owned(semaphore.available_permits() as u32)
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(2), store.close())
+            .await
+            .expect("close must not wait for a business permit")
+            .unwrap();
+        drop(held);
+        let mut tx = ScopedPgTx::begin_read(&pool, space).await.unwrap();
+        let owner: Option<Uuid> =
+            sqlx::query_scalar("SELECT owner_pod_id FROM space_leases WHERE space_id = $1")
+                .bind(*space.as_uuid())
+                .fetch_one(tx.conn_mut())
+                .await
+                .unwrap();
+        tx.commit().await.unwrap();
+        assert!(owner.is_none(), "close released the Space lease");
     }
 
     #[tokio::test]

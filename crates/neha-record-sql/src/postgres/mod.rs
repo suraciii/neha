@@ -267,6 +267,12 @@ pub async fn control_pool_from(pool: &PgPool) -> Result<PgPool, PostgresError> {
     Ok(neha_sql::postgres::control_pool_from(pool).await?)
 }
 
+/// Builds the dedicated Pod-heartbeat pool with the same endpoint and session
+/// options.
+pub async fn heartbeat_pool_from(pool: &PgPool) -> Result<PgPool, PostgresError> {
+    Ok(neha_sql::postgres::heartbeat_pool_from(pool).await?)
+}
+
 /// Builds a PostgreSQL pool from the process environment settings.
 #[doc(hidden)]
 pub async fn build_pool(

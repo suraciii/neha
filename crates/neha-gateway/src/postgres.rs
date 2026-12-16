@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
+use std::time::Duration;
 
 use futures_util::future::BoxFuture;
 use neha::cluster::CLUSTER_LEASE_TTL_SECS;
@@ -15,6 +16,21 @@ use uuid::Uuid;
 
 use crate::config::GatewayDatabaseConfig;
 use crate::directory::{ClusterDirectory, ClusterNode, DirectoryError, SpacePlacement};
+
+/// How long a Gateway routing query may run before the client abandons it.
+///
+/// A half-open TCP connection to PostgreSQL never produces a server-side
+/// `statement_timeout` error, so every routing query is also bounded on the
+/// client side and can never hold the refresh lock indefinitely.
+const GATEWAY_QUERY_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long the pool waits for a connection before failing a query.
+const GATEWAY_ACQUIRE_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long an idle Gateway connection remains pooled.
+const GATEWAY_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long a pooled Gateway connection may live.
+const GATEWAY_MAX_LIFETIME: Duration = Duration::from_secs(600);
+/// Server-side `statement_timeout` for Gateway sessions, in milliseconds.
+const GATEWAY_STATEMENT_TIMEOUT_MS: &str = "5000";
 
 /// Public traffic may only reach active, non-deleted Spaces. The `address`
 /// UNIQUE index keeps this a single-row read.
@@ -88,7 +104,14 @@ impl PostgresDirectory {
             .map_err(|error| DirectoryError(format!("NEHA_DATABASE_URL: {error}")))?;
         let pool = PgPoolOptions::new()
             .max_connections(config.effective_max_connections())
-            .connect_with(options.statement_cache_capacity(0))
+            .acquire_timeout(GATEWAY_ACQUIRE_TIMEOUT)
+            .idle_timeout(GATEWAY_IDLE_TIMEOUT)
+            .max_lifetime(GATEWAY_MAX_LIFETIME)
+            .connect_with(
+                options
+                    .statement_cache_capacity(0)
+                    .options([("statement_timeout", GATEWAY_STATEMENT_TIMEOUT_MS)]),
+            )
             .await
             .map_err(|error| DirectoryError(format!("Gateway PostgreSQL connect: {error}")))?;
         let (role, superuser, bypass): (String, bool, bool) = sqlx::query_as(
@@ -189,22 +212,30 @@ impl PostgresDirectory {
     /// Detects the optional `compute_pool` columns so a Gateway rolling out
     /// before the schema expand keeps routing legacy rows as `default`.
     async fn detect_compute_pool_columns(&self) -> Result<(), DirectoryError> {
-        for (table, column) in [
-            ("cluster_nodes", &self.cluster_nodes_compute_pool),
-            ("host_spaces", &self.host_spaces_compute_pool),
-        ] {
-            let present: bool = sqlx::query_scalar(
-                "SELECT EXISTS( \
-                 SELECT 1 FROM information_schema.columns \
-                 WHERE table_schema = current_schema() \
-                 AND table_name = $1 AND column_name = 'compute_pool')",
-            )
-            .bind(table)
-            .fetch_one(&self.pool)
-            .await
-            .map_err(|error| DirectoryError(format!("Gateway schema probe: {error}")))?;
-            column.store(present, Ordering::SeqCst);
-        }
+        let present = tokio::time::timeout(GATEWAY_QUERY_TIMEOUT, async {
+            let mut present = [false; 2];
+            for (index, table) in ["cluster_nodes", "host_spaces"].into_iter().enumerate() {
+                present[index] = sqlx::query_scalar(
+                    "SELECT EXISTS( \
+                     SELECT 1 FROM information_schema.columns \
+                     WHERE table_schema = current_schema() \
+                     AND table_name = $1 AND column_name = 'compute_pool')",
+                )
+                .bind(table)
+                .fetch_one(&self.pool)
+                .await
+                .map_err(|error| DirectoryError(format!("Gateway schema probe: {error}")))?;
+            }
+            Ok::<_, DirectoryError>(present)
+        })
+        .await
+        .map_err(|_| DirectoryError("Gateway schema probe timed out".to_owned()))??;
+        // Publish both probes together so a failed or cancelled probe leaves
+        // the previous detection state intact.
+        self.cluster_nodes_compute_pool
+            .store(present[0], Ordering::SeqCst);
+        self.host_spaces_compute_pool
+            .store(present[1], Ordering::SeqCst);
         Ok(())
     }
 
@@ -240,80 +271,92 @@ impl PostgresDirectory {
     }
 
     async fn read_nodes(&self) -> Result<Vec<ClusterNode>, DirectoryError> {
-        let (sql, has_compute_pool) = self.cluster_nodes_search_path().await?;
-        let query = sqlx::query(sqlx::AssertSqlSafe(sql));
-        let node_rows = if has_compute_pool {
-            query
-                .bind(&self.local_compute_pools)
-                .fetch_all(&self.pool)
-                .await
-        } else {
-            query.fetch_all(&self.pool).await
-        }
-        .map_err(|error| DirectoryError(format!("Gateway cluster_nodes: {error}")))?;
-        let mut nodes = Vec::with_capacity(node_rows.len());
-        let mut by_pod = HashMap::with_capacity(node_rows.len());
-        for row in node_rows {
-            let pod_id: Uuid = row
-                .try_get("pod_id")
-                .map_err(|error| DirectoryError(error.to_string()))?;
-            let addr = row
-                .try_get::<String, _>("pod_addr")
-                .ok()
-                .and_then(|value| value.parse::<SocketAddr>().ok());
-            let Some(addr) = addr.filter(|addr| routable_node_addr(*addr)) else {
-                continue;
-            };
-            let compute_pool: String = row
-                .try_get("compute_pool")
-                .map_err(|error| DirectoryError(error.to_string()))?;
-            if !self.local_compute_pools.contains(&compute_pool) {
-                continue;
+        tokio::time::timeout(GATEWAY_QUERY_TIMEOUT, async {
+            let (sql, has_compute_pool) = self.cluster_nodes_search_path().await?;
+            let query = sqlx::query(sqlx::AssertSqlSafe(sql));
+            let node_rows = if has_compute_pool {
+                query
+                    .bind(&self.local_compute_pools)
+                    .fetch_all(&self.pool)
+                    .await
+            } else {
+                query.fetch_all(&self.pool).await
             }
-            let node = ClusterNode {
-                pod_id,
-                addr,
-                draining: row
-                    .try_get("draining")
-                    .map_err(|error| DirectoryError(error.to_string()))?,
-                compute_pool,
-            };
-            by_pod.insert(pod_id, node.clone());
-            nodes.push(node);
-        }
-        *self.nodes.write().expect("Gateway directory nodes lock") = by_pod;
-        Ok(nodes)
+            .map_err(|error| DirectoryError(format!("Gateway cluster_nodes: {error}")))?;
+            let mut nodes = Vec::with_capacity(node_rows.len());
+            let mut by_pod = HashMap::with_capacity(node_rows.len());
+            for row in node_rows {
+                let pod_id: Uuid = row
+                    .try_get("pod_id")
+                    .map_err(|error| DirectoryError(error.to_string()))?;
+                let addr = row
+                    .try_get::<String, _>("pod_addr")
+                    .ok()
+                    .and_then(|value| value.parse::<SocketAddr>().ok());
+                let Some(addr) = addr.filter(|addr| routable_node_addr(*addr)) else {
+                    continue;
+                };
+                let compute_pool: String = row
+                    .try_get("compute_pool")
+                    .map_err(|error| DirectoryError(error.to_string()))?;
+                if !self.local_compute_pools.contains(&compute_pool) {
+                    continue;
+                }
+                let node = ClusterNode {
+                    pod_id,
+                    addr,
+                    draining: row
+                        .try_get("draining")
+                        .map_err(|error| DirectoryError(error.to_string()))?,
+                    compute_pool,
+                };
+                by_pod.insert(pod_id, node.clone());
+                nodes.push(node);
+            }
+            *self.nodes.write().expect("Gateway directory nodes lock") = by_pod;
+            Ok::<_, DirectoryError>(nodes)
+        })
+        .await
+        .map_err(|_| DirectoryError("Gateway cluster_nodes timed out".to_owned()))?
     }
 
     async fn read_space_by_address(
         &self,
         address: &str,
     ) -> Result<Option<SpacePlacement>, DirectoryError> {
-        let sql = if self.host_spaces_compute_pool.load(Ordering::SeqCst) {
-            SPACE_ROUTING_BY_ADDRESS
-        } else {
-            SPACE_ROUTING_BY_ADDRESS_LEGACY
-        };
-        let row = sqlx::query(sql)
-            .bind(address)
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(|error| DirectoryError(format!("Gateway host_spaces.address: {error}")))?;
-        self.placement(row)
+        tokio::time::timeout(GATEWAY_QUERY_TIMEOUT, async {
+            let sql = if self.host_spaces_compute_pool.load(Ordering::SeqCst) {
+                SPACE_ROUTING_BY_ADDRESS
+            } else {
+                SPACE_ROUTING_BY_ADDRESS_LEGACY
+            };
+            let row = sqlx::query(sql)
+                .bind(address)
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(|error| DirectoryError(format!("Gateway host_spaces.address: {error}")))?;
+            self.placement(row)
+        })
+        .await
+        .map_err(|_| DirectoryError("Gateway host_spaces.address timed out".to_owned()))?
     }
 
     async fn read_space_by_id(&self, id: Id) -> Result<Option<SpacePlacement>, DirectoryError> {
-        let sql = if self.host_spaces_compute_pool.load(Ordering::SeqCst) {
-            SPACE_ROUTING_BY_ID
-        } else {
-            SPACE_ROUTING_BY_ID_LEGACY
-        };
-        let row = sqlx::query(sql)
-            .bind(id.to_string())
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(|error| DirectoryError(format!("Gateway host_spaces.id: {error}")))?;
-        self.placement(row)
+        tokio::time::timeout(GATEWAY_QUERY_TIMEOUT, async {
+            let sql = if self.host_spaces_compute_pool.load(Ordering::SeqCst) {
+                SPACE_ROUTING_BY_ID
+            } else {
+                SPACE_ROUTING_BY_ID_LEGACY
+            };
+            let row = sqlx::query(sql)
+                .bind(id.to_string())
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(|error| DirectoryError(format!("Gateway host_spaces.id: {error}")))?;
+            self.placement(row)
+        })
+        .await
+        .map_err(|_| DirectoryError("Gateway host_spaces.id timed out".to_owned()))?
     }
 
     fn placement(&self, row: Option<PgRow>) -> Result<Option<SpacePlacement>, DirectoryError> {
@@ -362,7 +405,97 @@ fn routable_node_addr(addr: SocketAddr) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::routable_node_addr;
+    use super::{
+        ClusterNode, HashMap, PgConnectOptions, PgPoolOptions, PostgresDirectory,
+        routable_node_addr,
+    };
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, RwLock};
+    use std::time::Duration;
+    use tokio::time::Instant;
+    use uuid::Uuid;
+
+    /// Builds a directory whose pool points at a listener that never answers
+    /// the PostgreSQL handshake, simulating a black-holed database connection.
+    async fn stalled_directory(
+        nodes: HashMap<Uuid, ClusterNode>,
+        cluster_nodes_compute_pool: bool,
+        host_spaces_compute_pool: bool,
+    ) -> (PostgresDirectory, tokio::net::TcpListener) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let options: PgConnectOptions = format!("postgres://gateway@127.0.0.1:{port}/neha")
+            .parse()
+            .unwrap();
+        let pool = PgPoolOptions::new()
+            .max_connections(1)
+            .acquire_timeout(Duration::from_secs(5))
+            .connect_lazy_with(options.statement_cache_capacity(0));
+        (
+            PostgresDirectory {
+                pool,
+                local_compute_pools: vec!["default".to_owned()],
+                nodes: Arc::new(RwLock::new(nodes)),
+                cluster_nodes_compute_pool: Arc::new(AtomicBool::new(cluster_nodes_compute_pool)),
+                host_spaces_compute_pool: Arc::new(AtomicBool::new(host_spaces_compute_pool)),
+            },
+            listener,
+        )
+    }
+
+    #[tokio::test]
+    async fn a_stalled_routing_query_times_out_and_keeps_the_previous_nodes_snapshot() {
+        let pod_id = Uuid::new_v4();
+        let previous = ClusterNode {
+            pod_id,
+            addr: "10.42.0.8:7337".parse().unwrap(),
+            draining: false,
+            compute_pool: "default".to_owned(),
+        };
+        let (directory, _listener) =
+            stalled_directory(HashMap::from([(pod_id, previous.clone())]), true, true).await;
+        let started = Instant::now();
+        tokio::time::pause();
+        let error = directory.read_nodes().await.unwrap_err();
+        let elapsed = started.elapsed();
+        tokio::time::resume();
+        assert!(
+            error.to_string().contains("timed out"),
+            "unexpected error: {error}"
+        );
+        // Paused-clock wakeups can fire a few milliseconds before the nominal
+        // deadline when measured from an Instant taken before `pause()`.
+        assert!(
+            elapsed >= Duration::from_millis(4_900),
+            "the read failed before the 5s bound: {elapsed:?}"
+        );
+        let nodes = directory.nodes.read().unwrap();
+        assert_eq!(nodes.get(&pod_id), Some(&previous));
+        assert!(directory.cluster_nodes_compute_pool.load(Ordering::SeqCst));
+        assert!(directory.host_spaces_compute_pool.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn a_timed_out_column_probe_keeps_the_previous_detection_state() {
+        let (directory, _listener) = stalled_directory(HashMap::new(), true, false).await;
+        let started = Instant::now();
+        tokio::time::pause();
+        let error = directory.detect_compute_pool_columns().await.unwrap_err();
+        let elapsed = started.elapsed();
+        tokio::time::resume();
+        assert!(
+            error.to_string().contains("timed out"),
+            "unexpected error: {error}"
+        );
+        // Paused-clock wakeups can fire a few milliseconds before the nominal
+        // deadline when measured from an Instant taken before `pause()`.
+        assert!(
+            elapsed >= Duration::from_millis(4_900),
+            "the probe failed before the 5s bound: {elapsed:?}"
+        );
+        assert!(directory.cluster_nodes_compute_pool.load(Ordering::SeqCst));
+        assert!(!directory.host_spaces_compute_pool.load(Ordering::SeqCst));
+    }
 
     #[test]
     fn unspecified_pod_addresses_never_enter_the_routing_set() {

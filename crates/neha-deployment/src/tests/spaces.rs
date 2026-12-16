@@ -1378,10 +1378,12 @@ async fn deleting_a_space_while_it_opens_shuts_down_the_late_runtime() {
     .expect("the deletion commits and starts stopping the runtime");
     drop(spaces);
 
-    assert!(matches!(
-        opening.await.expect("the open task"),
-        Err(StatusCode::NOT_FOUND)
-    ));
+    let late_open = opening.await.expect("the open task");
+    assert!(
+        matches!(late_open, Err(StatusCode::NOT_FOUND)),
+        "the late open returned {:?}",
+        late_open.as_ref().map(|_| ()).map_err(|status| *status)
+    );
     let deleted = deleting.await.expect("the delete task");
     assert_eq!(deleted.status, "deleted");
     assert!(neha_space::server::test_support::is_closed_for_test(

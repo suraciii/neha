@@ -13,6 +13,7 @@ use std::collections::HashMap;
 #[cfg(any(test, feature = "test-support"))]
 use std::collections::HashSet;
 use std::sync::{Arc, LazyLock, Mutex};
+use std::time::Duration;
 
 use neha::id::Id;
 #[cfg(any(test, feature = "test-support"))]
@@ -38,8 +39,25 @@ static POOLS: LazyLock<Mutex<HashMap<String, Arc<PgPool>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 static CONTROL_POOLS: LazyLock<Mutex<HashMap<String, Arc<PgPool>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
+static HEARTBEAT_POOLS: LazyLock<Mutex<HashMap<String, Arc<PgPool>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 static SPACE_SEMAPHORES: LazyLock<Mutex<HashMap<Id, Arc<tokio::sync::Semaphore>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// How long a runtime business query waits for a connection.
+const RUNTIME_ACQUIRE_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a control query waits for a connection.
+const CONTROL_ACQUIRE_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a heartbeat query waits for its dedicated connection.
+const HEARTBEAT_ACQUIRE_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long an idle runtime connection stays pooled before the pool retires it.
+const RUNTIME_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long a runtime connection may live before the pool replaces it.
+const RUNTIME_MAX_LIFETIME: Duration = Duration::from_secs(600);
+/// Server-side statement timeout for runtime business and control queries.
+const RUNTIME_STATEMENT_TIMEOUT_MS: u32 = 30_000;
+/// Server-side statement timeout for Pod heartbeats.
+const HEARTBEAT_STATEMENT_TIMEOUT_MS: u32 = 2_000;
 
 /// Returns the process-wide fairness permit for one Space id.
 pub fn space_semaphore(space_id: Id) -> Arc<tokio::sync::Semaphore> {
@@ -83,6 +101,8 @@ pub struct PgPools {
     pub business: Arc<PgPool>,
     /// The two-connection pool used by background heartbeats and maintenance locks.
     pub control: Arc<PgPool>,
+    /// The dedicated pool the Pod heartbeat uses so maintenance cannot starve it.
+    pub heartbeat: Arc<PgPool>,
 }
 
 /// Refuses roles that can bypass the row-level-security isolation boundary.
@@ -124,7 +144,20 @@ pub async fn shared_pool(url: &str) -> Result<Arc<PgPool>, PgError> {
     if let Some(pool) = POOLS.lock().expect("PostgreSQL pool registry").get(url) {
         return Ok(Arc::clone(pool));
     }
-    let pool = Arc::new(build_pool(url, None).await?);
+    let max_connections = max_connections_from_env()?;
+    let statement_cache_capacity = statement_cache_from_env()?;
+    let options = url
+        .parse::<PgConnectOptions>()?
+        .statement_cache_capacity(statement_cache_capacity);
+    let pool = Arc::new(
+        build_runtime_pool(
+            options,
+            max_connections,
+            RUNTIME_ACQUIRE_TIMEOUT,
+            RUNTIME_STATEMENT_TIMEOUT_MS,
+        )
+        .await?,
+    );
     let mut pools = POOLS.lock().expect("PostgreSQL pool registry");
     Ok(Arc::clone(pools.entry(url.to_owned()).or_insert(pool)))
 }
@@ -137,7 +170,18 @@ async fn shared_pool_with(
     if let Some(pool) = POOLS.lock().expect("PostgreSQL pool registry").get(url) {
         return Ok(Arc::clone(pool));
     }
-    let pool = Arc::new(build_pool_with(url, None, max_connections, statement_cache).await?);
+    let options = url
+        .parse::<PgConnectOptions>()?
+        .statement_cache_capacity(statement_cache);
+    let pool = Arc::new(
+        build_runtime_pool(
+            options,
+            max_connections,
+            RUNTIME_ACQUIRE_TIMEOUT,
+            RUNTIME_STATEMENT_TIMEOUT_MS,
+        )
+        .await?,
+    );
     let mut pools = POOLS.lock().expect("PostgreSQL pool registry");
     Ok(Arc::clone(pools.entry(url.to_owned()).or_insert(pool)))
 }
@@ -173,14 +217,73 @@ async fn shared_pools_for_business(
             .insert(url.to_owned(), Arc::clone(&pool));
         pool
     };
-    Ok(Arc::new(PgPools { business, control }))
+    let heartbeat = {
+        let pools = HEARTBEAT_POOLS
+            .lock()
+            .expect("PostgreSQL heartbeat pool registry");
+        pools.get(url).cloned()
+    };
+    let heartbeat = if let Some(pool) = heartbeat {
+        pool
+    } else {
+        let pool = Arc::new(heartbeat_pool_from(&business).await?);
+        HEARTBEAT_POOLS
+            .lock()
+            .expect("PostgreSQL heartbeat pool registry")
+            .entry(url.to_owned())
+            .or_insert(pool)
+            .clone()
+    };
+    Ok(Arc::new(PgPools {
+        business,
+        control,
+        heartbeat,
+    }))
 }
 
 /// Builds a two-connection pool with the same endpoint and session options.
 pub async fn control_pool_from(pool: &PgPool) -> Result<PgPool, PgError> {
+    build_runtime_pool(
+        pool.connect_options().as_ref().clone(),
+        2,
+        CONTROL_ACQUIRE_TIMEOUT,
+        RUNTIME_STATEMENT_TIMEOUT_MS,
+    )
+    .await
+}
+
+/// Builds the dedicated Pod-heartbeat pool with the same endpoint and session
+/// options.
+///
+/// The heartbeat owns this pool alone, so a saturated control pool (for
+/// example while `maintenance_round` holds its locks) can never starve the Pod
+/// heartbeat and trigger a false self-fence.
+pub async fn heartbeat_pool_from(pool: &PgPool) -> Result<PgPool, PgError> {
+    build_runtime_pool(
+        pool.connect_options().as_ref().clone(),
+        2,
+        HEARTBEAT_ACQUIRE_TIMEOUT,
+        HEARTBEAT_STATEMENT_TIMEOUT_MS,
+    )
+    .await
+}
+
+/// Builds a runtime pool with bounded acquisition and server-side statement
+/// timeouts plus a bounded connection lifetime.
+async fn build_runtime_pool(
+    options: PgConnectOptions,
+    max_connections: u32,
+    acquire_timeout: Duration,
+    statement_timeout_ms: u32,
+) -> Result<PgPool, PgError> {
+    validate_max_connections(max_connections)?;
+    let options = options.options([("statement_timeout", statement_timeout_ms.to_string())]);
     Ok(PgPoolOptions::new()
-        .max_connections(2)
-        .connect_with(pool.connect_options().as_ref().clone())
+        .max_connections(max_connections)
+        .acquire_timeout(acquire_timeout)
+        .idle_timeout(RUNTIME_IDLE_TIMEOUT)
+        .max_lifetime(RUNTIME_MAX_LIFETIME)
+        .connect_with(options)
         .await?)
 }
 
@@ -188,19 +291,29 @@ pub async fn control_pool_from(pool: &PgPool) -> Result<PgPool, PgError> {
 /// `NEHA_PG_STATEMENT_CACHE`.
 #[doc(hidden)]
 pub async fn build_pool(url: &str, options: Option<PgConnectOptions>) -> Result<PgPool, PgError> {
-    let max_connections = match std::env::var("NEHA_PG_MAX_CONNECTIONS") {
+    let max_connections = max_connections_from_env()?;
+    let statement_cache_capacity = statement_cache_from_env()?;
+    build_pool_with(url, options, max_connections, statement_cache_capacity).await
+}
+
+/// Reads `NEHA_PG_MAX_CONNECTIONS`, defaulting to the shared pool size.
+fn max_connections_from_env() -> Result<u32, PgError> {
+    Ok(match std::env::var("NEHA_PG_MAX_CONNECTIONS") {
         Ok(value) => value.trim().parse::<u32>().map_err(|_| {
             PgError::Config("NEHA_PG_MAX_CONNECTIONS must be a positive integer".to_owned())
         })?,
         Err(_) => pool_max_connections(),
-    };
-    let statement_cache_capacity = match std::env::var("NEHA_PG_STATEMENT_CACHE") {
+    })
+}
+
+/// Reads `NEHA_PG_STATEMENT_CACHE`, defaulting to no statement cache.
+fn statement_cache_from_env() -> Result<usize, PgError> {
+    Ok(match std::env::var("NEHA_PG_STATEMENT_CACHE") {
         Ok(value) => value.trim().parse::<usize>().map_err(|_| {
             PgError::Config("NEHA_PG_STATEMENT_CACHE must be a non-negative integer".to_owned())
         })?,
         Err(_) => 0,
-    };
-    build_pool_with(url, options, max_connections, statement_cache_capacity).await
+    })
 }
 
 /// Builds a PostgreSQL pool with explicit size and statement-cache settings.
@@ -211,11 +324,7 @@ pub async fn build_pool_with(
     max_connections: u32,
     statement_cache_capacity: usize,
 ) -> Result<PgPool, PgError> {
-    if max_connections < 2 {
-        return Err(PgError::Config(
-            "NEHA_PG_MAX_CONNECTIONS must be at least 2".to_owned(),
-        ));
-    }
+    validate_max_connections(max_connections)?;
     let parsed = url.parse::<PgConnectOptions>()?;
     let mut options = options.unwrap_or(parsed);
     options = options.statement_cache_capacity(statement_cache_capacity);
@@ -223,6 +332,16 @@ pub async fn build_pool_with(
         .max_connections(max_connections)
         .connect_with(options)
         .await?)
+}
+
+/// Refuses pool sizes that cannot serve both a query and its bookkeeping.
+fn validate_max_connections(max_connections: u32) -> Result<(), PgError> {
+    if max_connections < 2 {
+        return Err(PgError::Config(
+            "NEHA_PG_MAX_CONNECTIONS must be at least 2".to_owned(),
+        ));
+    }
+    Ok(())
 }
 
 /// Returns the PostgreSQL test database URL, or `None` when none is configured.
@@ -487,6 +606,27 @@ mod tests {
         assert_eq!(
             first.available_permits(),
             super::pool_max_connections().saturating_sub(2).max(1) as usize
+        );
+    }
+
+    #[tokio::test]
+    async fn runtime_pool_construction_refuses_less_than_two_connections() {
+        let err = super::shared_pool_with("postgres://127.0.0.1:1/unused", 1, 0)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err, super::PgError::Config(message) if message.contains("at least 2")),
+            "{err}"
+        );
+        let options = "postgres://127.0.0.1:1/unused"
+            .parse::<PgConnectOptions>()
+            .unwrap();
+        let err = super::build_runtime_pool(options, 0, std::time::Duration::from_secs(1), 30_000)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err, super::PgError::Config(message) if message.contains("at least 2")),
+            "{err}"
         );
     }
 

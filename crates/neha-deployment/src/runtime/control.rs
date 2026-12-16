@@ -522,11 +522,6 @@ impl Hosting {
         let Some(pool) = &self.cp.cluster_pool else {
             return Ok((Owner::Unavailable, None));
         };
-        let mut tx = neha_space::db::ScopedPgTx::begin_read(pool, space_id)
-            .await
-            .map_err(|error| {
-                HostingError::Message(format!("the Space Owner lookup failed: {error}"))
-            })?;
         let sql = format!(
             "SELECT sl.owner_pod_id, sl.fencing_token, cn.pod_addr, \
              cn.compute_pool AS pod_pool, \
@@ -535,16 +530,26 @@ impl Hosting {
              WHERE sl.space_id = $1",
             neha::cluster::CLUSTER_LEASE_TTL_SECS,
         );
-        let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-            .bind(*space_id.as_uuid())
-            .fetch_optional(tx.conn_mut())
-            .await
-            .map_err(|error| {
+        let row = tokio::time::timeout(neha_host::types::BACKGROUND_STEP_TIMEOUT, async {
+            let mut tx = neha_space::db::ScopedPgTx::begin_read(pool, space_id)
+                .await
+                .map_err(|error| {
+                    HostingError::Message(format!("the Space Owner lookup failed: {error}"))
+                })?;
+            let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(*space_id.as_uuid())
+                .fetch_optional(tx.conn_mut())
+                .await
+                .map_err(|error| {
+                    HostingError::Message(format!("the Space Owner lookup failed: {error}"))
+                })?;
+            tx.commit().await.map_err(|error| {
                 HostingError::Message(format!("the Space Owner lookup failed: {error}"))
             })?;
-        tx.commit().await.map_err(|error| {
-            HostingError::Message(format!("the Space Owner lookup failed: {error}"))
-        })?;
+            Ok::<_, HostingError>(row)
+        })
+        .await
+        .map_err(|_| HostingError::Message("the Space Owner lookup timed out".to_owned()))??;
         let Some(row) = row else {
             return Ok((Owner::Cold { epoch: 0 }, None));
         };
@@ -858,55 +863,75 @@ impl Hosting {
         let Some(pool) = &self.cp.cluster_pool else {
             return Ok(());
         };
-        let mut transaction = pool
-            .begin()
-            .await
-            .map_err(|error| HostingError::Message(error.to_string()))?;
-        let elected: bool = sqlx::query_scalar(
-            "SELECT pg_try_advisory_xact_lock(734_220_101, hashtext(COALESCE(current_schema(), '')))",
+        let mut transaction =
+            tokio::time::timeout(neha_host::types::BACKGROUND_STEP_TIMEOUT, pool.begin())
+                .await
+                .map_err(|_| HostingError::Message("the control retry lock timed out".to_owned()))?
+                .map_err(|error| HostingError::Message(error.to_string()))?;
+        let elected: bool = tokio::time::timeout(
+            neha_host::types::BACKGROUND_STEP_TIMEOUT,
+            sqlx::query_scalar(
+                "SELECT pg_try_advisory_xact_lock(734_220_101, \
+                 hashtext(COALESCE(current_schema(), '')))",
+            )
+            .fetch_one(&mut *transaction),
         )
-        .fetch_one(&mut *transaction)
         .await
+        .map_err(|_| HostingError::Message("the control retry election timed out".to_owned()))?
         .map_err(|error| HostingError::Message(error.to_string()))?;
         if !elected {
             return Ok(());
         }
         let pending = std::mem::take(&mut *self.control_retries.lock().await);
         let mut failed = VecDeque::new();
+        let deadline = tokio::time::Instant::now() + neha_host::types::BACKGROUND_STEP_TIMEOUT;
         for mut pending in pending {
-            let result = if pending.request.fenced_epoch().is_some() {
-                match pending.target.clone() {
-                    Some(Owner::Remote { pod_id, address }) => {
-                        self.deliver_control_to(
-                            pending.request.clone(),
-                            Owner::Remote { pod_id, address },
-                            false,
-                        )
-                        .await
-                    }
-                    Some(Owner::Local { .. })
-                    | Some(Owner::Cold { .. })
-                    | Some(Owner::Unavailable)
-                    | None => match self.owner(pending.request.space_id()).await {
-                        Ok(owner) => {
-                            self.deliver_control_to(pending.request.clone(), owner, false)
-                                .await
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                failed.push_back(pending);
+                continue;
+            }
+            let request = pending.request.clone();
+            let target = pending.target.clone();
+            let result = match tokio::time::timeout(remaining, async {
+                if request.fenced_epoch().is_some() {
+                    match target {
+                        Some(Owner::Remote { pod_id, address }) => {
+                            self.deliver_control_to(
+                                request,
+                                Owner::Remote { pod_id, address },
+                                false,
+                            )
+                            .await
                         }
-                        Err(error) => Err(error),
-                    },
+                        Some(Owner::Local { .. })
+                        | Some(Owner::Cold { .. })
+                        | Some(Owner::Unavailable)
+                        | None => match self.owner(request.space_id()).await {
+                            Ok(owner) => self.deliver_control_to(request, owner, false).await,
+                            Err(error) => Err(error),
+                        },
+                    }
+                } else {
+                    // Account and Session controls always rediscover the
+                    // current Owner; a captured address is only a
+                    // first-attempt hint.
+                    self.deliver_control_inner(request, false).await
                 }
-            } else {
-                // Account and Session controls always rediscover the current
-                // Owner; a captured address is only a first-attempt hint.
-                self.deliver_control_inner(pending.request.clone(), false)
-                    .await
+            })
+            .await
+            {
+                Ok(result) => result,
+                Err(_) => Err(HostingError::Message(
+                    "the control retry item timed out".to_owned(),
+                )),
             };
             match result {
                 Ok(ControlDelivery::Completed) => {}
                 Ok(ControlDelivery::Cold) => {
                     if pending.request.retry_when_cold() {
                         pending.attempts = pending.attempts.saturating_add(1);
-                        if self.retry_remains_pending(&pending).await {
+                        if self.retry_remains_pending(&pending, deadline).await {
                             failed.push_back(pending);
                         }
                     }
@@ -925,7 +950,7 @@ impl Hosting {
                     {
                         pending.target = None;
                     }
-                    if self.retry_remains_pending(&pending).await {
+                    if self.retry_remains_pending(&pending, deadline).await {
                         failed.push_back(pending);
                     }
                 }
@@ -941,15 +966,22 @@ impl Hosting {
             }
         }
         drop(queue);
-        transaction
-            .commit()
-            .await
-            .map_err(|error| HostingError::Message(error.to_string()))?;
+        tokio::time::timeout(
+            neha_host::types::BACKGROUND_STEP_TIMEOUT,
+            transaction.commit(),
+        )
+        .await
+        .map_err(|_| HostingError::Message("the control retry commit timed out".to_owned()))?
+        .map_err(|error| HostingError::Message(error.to_string()))?;
         Ok(())
     }
 
     #[cfg_attr(not(feature = "postgres"), allow(dead_code))]
-    async fn retry_remains_pending(&self, pending: &PendingControl) -> bool {
+    async fn retry_remains_pending(
+        &self,
+        pending: &PendingControl,
+        deadline: tokio::time::Instant,
+    ) -> bool {
         if pending.attempts < CONTROL_RETRY_MAX_ATTEMPTS
             && pending.expires_at > neha_space::auth_state::unix_micros_now()
         {
@@ -962,7 +994,7 @@ impl Hosting {
         };
         #[cfg(not(feature = "postgres"))]
         {
-            let _ = (space_id, epoch);
+            let _ = (space_id, epoch, deadline);
             false
         }
         #[cfg(feature = "postgres")]
@@ -970,10 +1002,19 @@ impl Hosting {
             let Some(pool) = &self.cp.cluster_pool else {
                 return false;
             };
-            match neha_space::postgres::cluster::pending_worker_cleanup(pool, space_id).await {
-                Ok(Some((current, _))) => current == epoch,
-                Ok(None) => false,
-                Err(_) => true,
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                return true;
+            }
+            match tokio::time::timeout(
+                remaining,
+                neha_space::postgres::cluster::pending_worker_cleanup(pool, space_id),
+            )
+            .await
+            {
+                Ok(Ok(Some((current, _)))) => current == epoch,
+                Ok(Ok(None)) => false,
+                Ok(Err(_)) | Err(_) => true,
             }
         }
     }

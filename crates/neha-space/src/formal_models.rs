@@ -4,9 +4,10 @@
 //! 1. **Cluster Lease, Fencing Token, Watchdog & Kubernetes Supervisor Epoch /
 //!    Purge Tombstone** — mirrors `postgres/lease.rs`, `postgres/cluster.rs`,
 //!    and `crates/neha-supervisor-k8s/src/supervisor.rs` across arbitrary Pod
-//!    partitions, delayed writes, watchdog firing, lease takeovers, epoch
-//!    bumps, and Space purges. The Workspace Archive/Restore model extends the
-//!    same epoch and purge fencing to the S3 archive ledger, PVC release,
+//!    partitions, delayed writes, watchdog firing, new-identity rejoin after
+//!    fencing, lease takeovers, epoch bumps, and Space purges. The Workspace
+//!    Archive/Restore model extends the same epoch and purge fencing to the
+//!    S3 archive ledger, PVC release,
 //!    restore generations, and the N-1 restore endpoint 404 path.
 //! 2. **Board Task Claim Chain & Subagent Settlement** — invokes the REAL
 //!    production [`crate::board::continuation::steps`] and
@@ -35,20 +36,30 @@ use crate::state::{State, TaskView};
 // ---------------------------------------------------------------------------
 
 const MAX_CLUSTER_EPOCH: u8 = 3;
+/// Historical Pod identities 0 and 1, plus the single new identity slot 2
+/// populated when a fenced node rejoins at most once.
+const POD_SLOTS: usize = 3;
+const HISTORICAL_PODS: u8 = 2;
+const REJOIN_POD: u8 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct ClusterState {
     /// Whether `cluster_nodes.last_heartbeat` is within `CLUSTER_LEASE_TTL_SECS`.
-    pod_hb_fresh: [bool; 2],
+    /// Slots 0..2 are the historical identities; `REJOIN_POD` exists only once
+    /// `pod_rejoined` is set.
+    pod_hb_fresh: [bool; POD_SLOTS],
     /// Whether each Pod's local monotonic 8s watchdog has self-fenced.
-    pod_watchdog_fenced: [bool; 2],
+    pod_watchdog_fenced: [bool; POD_SLOTS],
     /// In-memory `SpaceLease::fencing_token` held by each Pod (`0` = none).
-    pod_held_token: [u8; 2],
+    pod_held_token: [u8; POD_SLOTS],
     /// In-memory `SpaceLease::{lost || released}` atomic flags.
-    pod_local_stopped: [bool; 2],
+    pod_local_stopped: [bool; POD_SLOTS],
     /// Delayed write transaction that already passed `assert_live()` and is
     /// waiting to execute `assert_owner(... FOR SHARE)` against PostgreSQL.
-    pod_inflight_tx_token: [u8; 2],
+    pod_inflight_tx_token: [u8; POD_SLOTS],
+    /// Whether a node whose historical identity self-fenced rejoined with the
+    /// brand-new identity in `REJOIN_POD` (only one rejoin is modeled).
+    pod_rejoined: bool,
     /// `space_leases.owner_pod_id` in PostgreSQL.
     pg_owner: Option<u8>,
     /// Monotonic `space_leases.fencing_token` in PostgreSQL.
@@ -74,6 +85,7 @@ enum ClusterAction {
     PodBeginWrite(u8),
     PodCommitWrite(u8),
     PodReleaseLease(u8),
+    PodRejoinNewIdentity,
     ControlPlaneBumpEpoch,
     SupervisorCreateOrStartWorker { epoch: u8 },
     SupervisorStopOrResetWorker { epoch: u8, delete_pvc: bool },
@@ -88,16 +100,23 @@ struct ClusterCoverage {
     post_purge_resurrections_rejected: usize,
     writes_committed: usize,
     purges_completed: usize,
+    pod_rejoins: usize,
+    rejoin_token_acquisitions: usize,
+    rejoin_writes_committed: usize,
+    rejoin_stale_writes_rejected: usize,
+    rejoin_stale_writes_rejected_after_new_commit: usize,
+    rejoin_acquire_blocked_by_fresh_owner: usize,
 }
 
 impl ClusterState {
     fn initial() -> Self {
         Self {
-            pod_hb_fresh: [true, true],
-            pod_watchdog_fenced: [false, false],
-            pod_held_token: [0, 0],
-            pod_local_stopped: [false, false],
-            pod_inflight_tx_token: [0, 0],
+            pod_hb_fresh: [true, true, false],
+            pod_watchdog_fenced: [false; POD_SLOTS],
+            pod_held_token: [0; POD_SLOTS],
+            pod_local_stopped: [false; POD_SLOTS],
+            pod_inflight_tx_token: [0; POD_SLOTS],
+            pod_rejoined: false,
             pg_owner: None,
             pg_token: 0,
             last_committed_token: 0,
@@ -140,6 +159,68 @@ impl ClusterState {
                 self.sup_worker_epoch
             ));
         }
+        let rejoin = usize::from(REJOIN_POD);
+        if self.pod_rejoined && !(self.pod_watchdog_fenced[0] && self.pod_watchdog_fenced[1]) {
+            return Err(
+                "new identity rejoined while a historical Pod could recover from fencing".into(),
+            );
+        }
+        if self.pod_rejoined
+            && self.pod_held_token[rejoin] > 0
+            && (self.pod_held_token[rejoin] <= self.pod_held_token[0]
+                || self.pod_held_token[rejoin] <= self.pod_held_token[1])
+        {
+            return Err(format!(
+                "new identity token {} is not newer than historical tokens ({}, {})",
+                self.pod_held_token[rejoin], self.pod_held_token[0], self.pod_held_token[1]
+            ));
+        }
+        if !self.pod_rejoined
+            && (self.pod_hb_fresh[rejoin]
+                || self.pod_watchdog_fenced[rejoin]
+                || self.pod_held_token[rejoin] != 0
+                || self.pod_local_stopped[rejoin]
+                || self.pod_inflight_tx_token[rejoin] != 0)
+        {
+            return Err("inactive new-identity slot mutated before rejoin".into());
+        }
+        let active_pods = if self.pod_rejoined {
+            POD_SLOTS
+        } else {
+            usize::from(HISTORICAL_PODS)
+        };
+        for pod in 0..active_pods {
+            if self.pg_owner.map(usize::from) == Some(pod)
+                && self.pod_held_token[pod] != self.pg_token
+            {
+                return Err(format!(
+                    "pg_owner {pod} held token {} != pg_token {}",
+                    self.pod_held_token[pod], self.pg_token
+                ));
+            }
+            if self.pod_held_token[pod] > self.pg_token {
+                return Err(format!(
+                    "pod {pod} holds token {} beyond pg_token {}",
+                    self.pod_held_token[pod], self.pg_token
+                ));
+            }
+            if self.pod_inflight_tx_token[pod] > self.pod_held_token[pod] {
+                return Err(format!(
+                    "pod {pod} inflight token {} exceeds held token {}",
+                    self.pod_inflight_tx_token[pod], self.pod_held_token[pod]
+                ));
+            }
+            for other in pod + 1..active_pods {
+                if self.pod_held_token[pod] != 0
+                    && self.pod_held_token[pod] == self.pod_held_token[other]
+                {
+                    return Err(format!(
+                        "pod {pod} and pod {other} share fencing token {}",
+                        self.pod_held_token[pod]
+                    ));
+                }
+            }
+        }
         Ok(())
     }
 
@@ -150,7 +231,12 @@ impl ClusterState {
     ) -> Result<Vec<(ClusterAction, Self)>, String> {
         let mut nexts = Vec::new();
 
-        for pod in 0..2_u8 {
+        let pod_count = if self.pod_rejoined {
+            REJOIN_POD + 1
+        } else {
+            HISTORICAL_PODS
+        };
+        for pod in 0..pod_count {
             let p = usize::from(pod);
 
             // 1. SpaceLease::acquire (`postgres/lease.rs:36-74`)
@@ -160,12 +246,23 @@ impl ClusterState {
                     None => true,
                     Some(owner) => !self.pod_hb_fresh[usize::from(owner)],
                 };
+                if !can_claim
+                    && pod == REJOIN_POD
+                    && self.pg_owner.is_some_and(|owner| {
+                        owner < HISTORICAL_PODS && self.pod_hb_fresh[usize::from(owner)]
+                    })
+                {
+                    coverage.rejoin_acquire_blocked_by_fresh_owner += 1;
+                }
                 if can_claim {
                     let mut next = *self;
                     if let Some(prev) = self.pg_owner
                         && prev != pod
                     {
                         coverage.takeovers += 1;
+                    }
+                    if pod == REJOIN_POD {
+                        coverage.rejoin_token_acquisitions += 1;
                     }
                     next.pg_token += 1;
                     next.pg_owner = Some(pod);
@@ -230,10 +327,25 @@ impl ClusterState {
                     }
                     next.last_committed_token = inflight;
                     coverage.writes_committed += 1;
+                    if self.pod_rejoined && pod == REJOIN_POD {
+                        coverage.rejoin_writes_committed += 1;
+                    }
                 } else {
                     // `lease.rs:141`: mark local lease lost and fail closed.
                     next.pod_local_stopped[p] = true;
                     coverage.stale_writes_rejected += 1;
+                    if self.pod_rejoined
+                        && pod < HISTORICAL_PODS
+                        && self.pg_owner == Some(REJOIN_POD)
+                    {
+                        coverage.rejoin_stale_writes_rejected += 1;
+                        // The new identity owns the current token and already
+                        // committed it; a stale historical write must fail closed
+                        // and never move `last_committed_token` backwards.
+                        if self.last_committed_token == self.pg_token {
+                            coverage.rejoin_stale_writes_rejected_after_new_commit += 1;
+                        }
+                    }
                 }
                 nexts.push((ClusterAction::PodCommitWrite(pod), next));
             }
@@ -247,6 +359,33 @@ impl ClusterState {
                 next.pod_local_stopped[p] = true;
                 nexts.push((ClusterAction::PodReleaseLease(pod), next));
             }
+        }
+
+        // 7b. A node whose historical Pod identity self-fenced rejoins with a
+        //     brand-new identity in `REJOIN_POD`: no old lease, not fenced, fresh
+        //     heartbeat. Historical identities 0/1 keep their state — in particular
+        //     `pod_watchdog_fenced = true` forever — and are never reused.
+        //     To keep the exhaustive space bounded, rejoin is explored only while
+        //     both historical identities are fenced and the old generation issued
+        //     at most one fencing token (`pg_token <= 1`). The un-rejoined space
+        //     already covers multi-takeover histories; after rejoin the new identity
+        //     can still acquire up to `MAX_CLUSTER_EPOCH` and interleave with every
+        //     supervisor and control-plane transition.
+        if !self.pod_rejoined
+            && self.pod_watchdog_fenced[0]
+            && self.pod_watchdog_fenced[1]
+            && self.pg_token <= 1
+        {
+            let p = usize::from(REJOIN_POD);
+            let mut next = *self;
+            next.pod_rejoined = true;
+            next.pod_hb_fresh[p] = true;
+            next.pod_watchdog_fenced[p] = false;
+            next.pod_held_token[p] = 0;
+            next.pod_local_stopped[p] = false;
+            next.pod_inflight_tx_token[p] = 0;
+            coverage.pod_rejoins += 1;
+            nexts.push((ClusterAction::PodRejoinNewIdentity, next));
         }
 
         // 8. Delayed or live Supervisor `create_worker` / `start_worker` from ANY issued epoch
@@ -409,7 +548,9 @@ fn cluster_lease_fencing_epoch_and_purge_tombstone_exhaustive_bfs() {
     // every adversarial interleaving class.
     println!(
         "cluster_bfs: visited={} takeovers={} writes={} stale_writes_rejected={} \
-         stale_sup_rejected={} purges={} post_purge_rejected={}",
+         stale_sup_rejected={} purges={} post_purge_rejected={} rejoins={} \
+         rejoin_acquires={} rejoin_writes={} rejoin_stale_writes_rejected={} \
+         rejoin_stale_after_new_commit={} rejoin_blocked_fresh_owner={}",
         visited.len(),
         coverage.takeovers,
         coverage.writes_committed,
@@ -417,6 +558,12 @@ fn cluster_lease_fencing_epoch_and_purge_tombstone_exhaustive_bfs() {
         coverage.stale_supervisor_ops_rejected,
         coverage.purges_completed,
         coverage.post_purge_resurrections_rejected,
+        coverage.pod_rejoins,
+        coverage.rejoin_token_acquisitions,
+        coverage.rejoin_writes_committed,
+        coverage.rejoin_stale_writes_rejected,
+        coverage.rejoin_stale_writes_rejected_after_new_commit,
+        coverage.rejoin_acquire_blocked_by_fresh_owner,
     );
     assert!(
         visited.len() > 2_000,
@@ -442,6 +589,30 @@ fn cluster_lease_fencing_epoch_and_purge_tombstone_exhaustive_bfs() {
     assert!(
         coverage.purges_completed > 0 && coverage.post_purge_resurrections_rejected > 0,
         "model must exercise purge tombstones rejecting delayed Worker creates"
+    );
+    assert!(
+        coverage.pod_rejoins > 0,
+        "model must exercise a watchdog-fenced node rejoining with a new identity"
+    );
+    assert!(
+        coverage.rejoin_token_acquisitions > 0,
+        "rejoined identity must acquire a fresh fencing token via SpaceLease::acquire"
+    );
+    assert!(
+        coverage.rejoin_writes_committed > 0,
+        "rejoined identity must commit writes with its fresh fencing token"
+    );
+    assert!(
+        coverage.rejoin_stale_writes_rejected > 0,
+        "delayed writes from the historically fenced identity must be rejected after rejoin takeover"
+    );
+    assert!(
+        coverage.rejoin_stale_writes_rejected_after_new_commit > 0,
+        "stale historical writes must be rejected after the new identity committed a newer token"
+    );
+    assert!(
+        coverage.rejoin_acquire_blocked_by_fresh_owner > 0,
+        "new identity must be blocked from stealing an old lease while the old heartbeat is fresh"
     );
 }
 
