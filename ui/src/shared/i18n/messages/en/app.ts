@@ -921,7 +921,7 @@ const app = {
   "computer.permissions.settingsOpened":
     "Permission settings opened. Grant access, then reconnect this Computer.",
   "computer.permissions.windowsHint":
-    "On Windows, sign in and keep the desktop active, then reconnect.",
+    "If permissions stay denied, sign in, keep the desktop active, then reconnect.",
   "computer.panel.retryWakeAction": "Retry wake",
   "computer.panel.screen": "Opens the Screen",
   "computer.panel.screenNote":
