@@ -152,12 +152,20 @@ pub const AUTOMATION_DELETE: &str = "automation_delete";
 pub const AUTOMATION_RUN: &str = "automation_run";
 
 mod apps;
+pub use apps::LEGACY_NAMES as LEGACY_APP_NAMES;
 pub use apps::NAMES as APP_NAMES;
 
 /// The semantic tools for an owner acting on their Local Computer.
 #[must_use]
 pub fn app_specs() -> Vec<ToolSpec> {
     apps::specs()
+}
+
+/// The pre-version-22 application tools offered when the Local Computer's
+/// daemon speaks a channel older than `APP_OBSERVE_VERSION`.
+#[must_use]
+pub fn legacy_app_specs() -> Vec<ToolSpec> {
+    apps::legacy_specs()
 }
 
 /// Every built-in tool, by its wire name.
@@ -3142,7 +3150,7 @@ pub fn action(name: &str, arguments: &str) -> Result<Action, String> {
         std::borrow::Cow::Borrowed(arguments)
     };
     let arguments = arguments.as_ref();
-    if APP_NAMES.contains(&name) {
+    if APP_NAMES.contains(&name) || LEGACY_APP_NAMES.contains(&name) {
         return apps::action(name, arguments);
     }
     match name {

@@ -62,20 +62,32 @@ impl<S: AsyncRead + AsyncWrite + Unpin> JsonConnection<S> {
                 "the native hello exceeded its handshake byte limit",
             ));
         }
-        connection.write_all(&encoded).await.map_err(|error| {
-            NativeError::fatal(
-                "NATIVE_IO",
-                format!("writing the native handshake failed: {error}"),
-            )
-        })?;
-        let frame = connection
-            .read_frame(MAX_HANDSHAKE_BYTES, "NATIVE_PROTOCOL")
-            .await?;
-        if let Some(refusal) = handshake_refusal(&frame) {
-            return Err(refusal);
+        let timeout_ms = config.timeout_ms;
+        let handshake = async {
+            connection.write_all(&encoded).await.map_err(|error| {
+                NativeError::fatal(
+                    "NATIVE_IO",
+                    format!("writing the native handshake failed: {error}"),
+                )
+            })?;
+            let frame = connection
+                .read_frame(MAX_HANDSHAKE_BYTES, "NATIVE_PROTOCOL")
+                .await?;
+            if let Some(refusal) = handshake_refusal(&frame) {
+                return Err(refusal);
+            }
+            let ready = parse_ready(&frame, runtime_key, expected_instance)?;
+            Ok((connection, ready))
+        };
+        match tokio::time::timeout(Duration::from_millis(timeout_ms), handshake).await {
+            Ok(result) => result,
+            Err(_) => Err(NativeError::fatal(
+                "NATIVE_TIMEOUT",
+                format!(
+                    "the native helper handshake exceeded {timeout_ms}ms; restart the helper and try again"
+                ),
+            )),
         }
-        let ready = parse_ready(&frame, runtime_key, expected_instance)?;
-        Ok((connection, ready))
     }
 
     async fn write_all(&mut self, bytes: &[u8]) -> std::io::Result<()> {
@@ -525,6 +537,28 @@ mod tests {
         assert!(!shared.is_open().await);
         let closed = shared.request("listApps", json!({}), 20).await.unwrap_err();
         assert_eq!(closed.code, "NATIVE_CLOSED");
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_helper_that_never_answers_the_handshake_times_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("silent.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let server = tokio::spawn(async move {
+            let (_stream, _) = listener.accept().await.unwrap();
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        });
+        let stream = UnixStream::connect(&path).await.unwrap();
+        let mut config = ClientConfig::platform();
+        config.timeout_ms = 30;
+        let error = match JsonConnection::handshake(stream, "key", &config, None).await {
+            Err(error) => error,
+            Ok(_) => panic!("a silent helper cannot complete the handshake"),
+        };
+        assert_eq!(error.code, "NATIVE_TIMEOUT");
+        assert!(error.fatal);
+        assert!(error.message.contains("handshake"), "{}", error.message);
         server.abort();
     }
 }

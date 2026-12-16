@@ -5854,6 +5854,7 @@ export class FakeCommands {
           | "space_info"
           | "computer_grant_add"
           | "computer_grant_remove"
+          | "computer_permission_request"
           | "conversation_list"
           | "mcp_sign_in_finish"
           | "model_reset"

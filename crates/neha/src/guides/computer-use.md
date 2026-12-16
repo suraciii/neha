@@ -69,6 +69,13 @@ after all steps succeed. `wait` sleeps 1–25000 ms.
 - `INPUT_CLEANUP_UNCONFIRMED`: stop input and ask the User to check the
   desktop for stuck keys or buttons.
 
+## Old drivers
+
+A Local Computer on an older channel keeps the earlier tools: `app_windows`,
+`app_snapshot`, `app_click`, `app_type`, `app_type_secret`, `app_set_value`,
+and `app_scroll`. They follow the same safety rules; update that Computer to
+use `app_observe` and `app_act`.
+
 ## Secrets and reporting
 
 Blind Vault fills use `app_act` `type_secret` with `target`, `entry`, and

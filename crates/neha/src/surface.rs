@@ -24,7 +24,7 @@ use std::collections::BTreeMap;
 use crate::vault::{VaultBots, VaultKind, VaultSchema, VaultTemplate};
 
 /// The protocol version this build speaks.
-pub const PROTOCOL_VERSION: u16 = 37;
+pub const PROTOCOL_VERSION: u16 = 38;
 
 /// The oldest protocol version this build still accepts.
 ///
@@ -38,7 +38,8 @@ pub const PROTOCOL_VERSION: u16 = 37;
 /// the background-process commands and {@link BACKGROUND_PROCESSES_CAPABILITY}
 /// change notification; version 36 adds the per-Computer execution policy
 /// command; version 37 adds the Space review Model command and
-/// `neha.space.review_model`. This build serves `33..=37`.
+/// `neha.space.review_model`; version 38 adds the Local Computer
+/// permission-guide command. This build serves `33..=38`.
 /// The window widens in a later release once the previous reader is proven to
 /// read the current payloads. An additive server-to-client field does not move
 /// it.
@@ -545,6 +546,19 @@ pub enum CommandCall {
         computer: Id,
         /// The policy the owner chose.
         policy: LocalExecutionPolicy,
+    },
+    /// Asks one of the caller's Local Computers to show its permission guide
+    /// or open the operating system's permission settings for a permission
+    /// the Computer reported as missing.
+    ComputerPermissionRequest {
+        /// The Local Computer.
+        computer: Id,
+        /// The permission kind the Computer reported, such as `accessibility`
+        /// or `screen_recording`.
+        permission: String,
+        /// Whether to open the operating system's settings directly instead
+        /// of showing the guided prompt.
+        open_settings: bool,
     },
     /// Renames a Desktop.
     ComputerRename {

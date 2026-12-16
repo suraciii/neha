@@ -911,6 +911,15 @@ const app = {
   "chat.sidebar.scheduleDraft": "Set up a schedule to ",
   "computer.panel.openAction": "Open screen",
   "computer.panel.permissions": "Permissions",
+  "computer.permissions.failed":
+    "Could not open permission guidance. Update this Computer, keep it online, then try again.",
+  "computer.permissions.guideOpened":
+    "Permission guide opened. Grant access in System Settings, then reconnect this Computer.",
+  "computer.permissions.openSettings": "Open settings",
+  "computer.permissions.opening": "Opening…",
+  "computer.permissions.request": "Request permission",
+  "computer.permissions.settingsOpened":
+    "Permission settings opened. Grant access, then reconnect this Computer.",
   "computer.panel.retryWakeAction": "Retry wake",
   "computer.panel.screen": "Opens the Screen",
   "computer.panel.screenNote":

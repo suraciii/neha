@@ -654,3 +654,171 @@ async fn the_agent_desktop_fallback_maps_the_new_tools_to_its_supported_subset()
         STALE
     );
 }
+
+#[tokio::test]
+async fn a_dsh_permission_denial_falls_back_only_to_a_ready_agent_desktop() {
+    use super::super::dsh_cua::test_support::FakeHelper;
+    use super::super::dsh_cua::{ClientConfig, DshCua, Install};
+
+    let fixture = Fixture::new();
+    fixture.window("notes", 1, "first", "snap1");
+    let helper = FakeHelper::start(|method, _params| match method {
+        "getCapabilities" => Ok(serde_json::json!({
+            "permissions": {"accessibility": false, "screenRecording": false},
+        })),
+        _ => Err(("UNSUPPORTED".to_owned(), method.to_owned())),
+    })
+    .await;
+    let dsh = std::sync::Arc::new(DshCua::new(
+        Install::new(PathBuf::from("/nonexistent-dsh-install")),
+        ClientConfig::platform(),
+    ));
+    dsh.inject_test_connection(helper.connect().await).await;
+    let mut screen = fixture.screen();
+    screen.dsh_cua = Some(dsh);
+    let (ready, permissions, driver) = screen.app_ready().await;
+    assert!(ready, "the ready agent-desktop fallback keeps app control");
+    assert_eq!(driver, real_driver_agent_desktop());
+    assert!(
+        permissions.iter().any(|permission| {
+            matches!(permission.kind.as_str(), "accessibility" | "atspi")
+                && permission.state == "granted"
+        }),
+        "{permissions:?}"
+    );
+    // Application actions use the ready fallback rather than the denied helper.
+    let crate::screen_backend::ScreenOutput::Text(windows) = screen
+        .perform("bot", &ScreenCommand::AppWindows { query: None })
+        .await
+        .unwrap()
+    else {
+        panic!("app_windows is text");
+    };
+    assert!(windows.contains("\"id\":\"notes\""), "{windows}");
+
+    // Without a ready fallback the DSH driver stays reported with its denied
+    // permission list, so the panel can offer the permission guide.
+    fixture.status("1.4.0", "denied");
+    let helper = FakeHelper::start(|method, _params| match method {
+        "getCapabilities" => Ok(serde_json::json!({
+            "permissions": {"accessibility": false, "screenRecording": false},
+        })),
+        _ => Err(("UNSUPPORTED".to_owned(), method.to_owned())),
+    })
+    .await;
+    let dsh = std::sync::Arc::new(DshCua::new(
+        Install::new(PathBuf::from("/nonexistent-dsh-install")),
+        ClientConfig::platform(),
+    ));
+    dsh.inject_test_connection(helper.connect().await).await;
+    let mut screen = fixture.screen();
+    screen.dsh_cua = Some(dsh);
+    let (ready, permissions, driver) = screen.app_ready().await;
+    assert!(!ready);
+    assert_eq!(driver, neha::computer::AppControlDriver::DshCua);
+    assert!(
+        permissions
+            .iter()
+            .any(|permission| permission.kind == "accessibility" && permission.state == "denied"),
+        "{permissions:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_local_permission_guide_maps_kinds_and_requires_the_dsh_helper() {
+    use super::super::dsh_cua::test_support::FakeHelper;
+    use super::super::dsh_cua::{ClientConfig, DshCua, Install, Platform};
+
+    let helper = FakeHelper::start(|method, _params| match method {
+        "getCapabilities" => Ok(serde_json::json!({
+            "permissions": {"accessibility": true, "screenRecording": true},
+        })),
+        "requestPermission" | "openPermissionSettings" => {
+            Ok(serde_json::json!({"permissions": {"accessibility": true, "screenRecording": true}}))
+        }
+        _ => Err(("UNSUPPORTED".to_owned(), method.to_owned())),
+    })
+    .await;
+    let dsh = std::sync::Arc::new(DshCua::new(
+        Install::new(PathBuf::from("/nonexistent-dsh-install")),
+        ClientConfig::platform(),
+    ));
+    dsh.inject_test_connection(helper.connect().await).await;
+    let mut screen = Fixture::new().screen();
+    screen.dsh_cua = Some(dsh);
+
+    let guide = screen
+        .request_permission("accessibility", false)
+        .await
+        .unwrap();
+    assert!(guide.contains("permission guide"), "{guide}");
+    let settings = screen
+        .request_permission("screen_recording", true)
+        .await
+        .unwrap();
+    assert!(settings.contains("permission settings"), "{settings}");
+    let unsupported = screen.request_permission("atspi", false).await.unwrap_err();
+    assert!(
+        unsupported.contains("unsupported permission"),
+        "{unsupported}"
+    );
+
+    let requests = helper.requests();
+    let request = requests
+        .iter()
+        .find(|(method, _)| method == "requestPermission")
+        .expect("requestPermission sent");
+    assert_eq!(request.1["permission"], "accessibility");
+    for key in [
+        "settingsMessage",
+        "instruction",
+        "backLabel",
+        "finderLabel",
+        "unavailableMessage",
+    ] {
+        assert!(
+            request
+                .1
+                .get(key)
+                .and_then(serde_json::Value::as_str)
+                .is_some(),
+            "the guide carries {key}: {}",
+            request.1
+        );
+    }
+    assert_eq!(request.1["pollIntervalMs"], 1000);
+    let open = requests
+        .iter()
+        .find(|(method, _)| method == "openPermissionSettings")
+        .expect("openPermissionSettings sent");
+    assert_eq!(open.1["permission"], "screenRecording");
+    assert!(
+        open.1
+            .get("settingsMessage")
+            .and_then(serde_json::Value::as_str)
+            .is_some()
+    );
+
+    // The agent-desktop-only Computer explains that it has no guide.
+    let error = Fixture::new()
+        .screen()
+        .request_permission("accessibility", false)
+        .await
+        .unwrap_err();
+    assert!(error.contains("no DSH CUA helper"), "{error}");
+
+    // Windows has no macOS permission switches; it points at the session.
+    let mut windows = ClientConfig::platform();
+    windows.platform = Platform::Windows;
+    let dsh = std::sync::Arc::new(DshCua::new(
+        Install::new(PathBuf::from("/nonexistent-dsh-install")),
+        windows,
+    ));
+    let mut screen = Fixture::new().screen();
+    screen.dsh_cua = Some(dsh);
+    let error = screen
+        .request_permission("accessibility", false)
+        .await
+        .unwrap_err();
+    assert!(error.contains("Windows desktop access"), "{error}");
+}

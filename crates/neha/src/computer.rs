@@ -1359,6 +1359,12 @@ pub const SCREEN_GEOMETRY_VERSION: u32 = 21;
 /// approval and again after the channel binds.
 pub const APP_OBSERVE_VERSION: u32 = 22;
 
+/// The channel version that added Local permission guidance frames.
+///
+/// Older daemons close the channel on an unknown `HostFrame`, so the Space
+/// refuses the request before sending it to a daemon below this version.
+pub const PERMISSION_REQUEST_VERSION: u32 = 22;
+
 /// The channel version that first carries a Local Computer's native execution.
 ///
 /// A version 19 Local daemon reports `sandbox: false` and `read_isolation:

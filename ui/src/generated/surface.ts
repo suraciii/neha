@@ -466,7 +466,21 @@ computer: string,
 /**
  * The policy the owner chose.
  */
-policy: LocalExecutionPolicy, } } | { "name": "computer_rename", "args": {
+policy: LocalExecutionPolicy, } } | { "name": "computer_permission_request", "args": {
+/**
+ * The Local Computer.
+ */
+computer: string,
+/**
+ * The permission kind the Computer reported, such as `accessibility`
+ * or `screen_recording`.
+ */
+permission: string,
+/**
+ * Whether to open the operating system's settings directly instead
+ * of showing the guided prompt.
+ */
+open_settings: boolean, } } | { "name": "computer_rename", "args": {
 /**
  * The Desktop.
  */
@@ -4080,4 +4094,4 @@ values?: Record<string, unknown> | null,
 expected_bots?: VaultBots | null, };
 
 /** The protocol version this client states in its hello frame. */
-export const PROTOCOL_VERSION = 37;
+export const PROTOCOL_VERSION = 38;

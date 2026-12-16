@@ -883,6 +883,13 @@ const app: Record<AppKey, string> = {
   "chat.sidebar.scheduleDraft": "请帮我创建一个定时任务：",
   "computer.panel.openAction": "打开屏幕",
   "computer.panel.permissions": "权限",
+  "computer.permissions.failed": "打不开权限引导。请更新这台计算机并保持在线后重试。",
+  "computer.permissions.guideOpened":
+    "已打开权限引导。请在系统设置中授予权限，然后重新连接这台计算机。",
+  "computer.permissions.openSettings": "打开设置",
+  "computer.permissions.opening": "正在打开…",
+  "computer.permissions.request": "请求权限",
+  "computer.permissions.settingsOpened": "已打开权限设置。请授予权限，然后重新连接这台计算机。",
   "computer.panel.retryWakeAction": "重试唤醒",
   "computer.panel.screen": "打开屏幕",
   "computer.panel.screenNote": "观看不会打断 Bot；接管后 Bot 会暂停，直到你选择“我用完了”。",

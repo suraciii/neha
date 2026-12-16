@@ -2199,6 +2199,117 @@ pub(crate) async fn computer_execution_policy_set(
     })
 }
 
+/// Asks one Local Computer's daemon to show the native permission guide or
+/// open the operating system's permission settings for one denied permission.
+///
+/// The command is owner-only and takes effect on the connected daemon only;
+/// it appends no record event. An offline Computer, an older daemon that
+/// cannot decode the frame, or a driver without a permission guide answers a
+/// clear refusal instead of silently doing nothing.
+pub(crate) async fn computer_permission_request(
+    context: &CommandContext<'_>,
+    account: &Account,
+    computer: Id,
+    permission: String,
+    open_settings: bool,
+) -> Result<Outcome, ApiError> {
+    if !matches!(permission.as_str(), "accessibility" | "screen_recording") {
+        return Err(ApiError::invalid_argument(
+            "a permission guide covers accessibility or screen_recording",
+        ));
+    }
+    {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let view = state
+            .computers
+            .get(&computer)
+            .ok_or_else(|| ApiError::not_found("no such Computer"))?;
+        if view.owner != account.id {
+            return Err(ApiError::not_found("no such Computer"));
+        }
+        if view.kind != "local" {
+            return Err(ApiError::invalid_argument(
+                "only a Local Computer has a native permission guide",
+            ));
+        }
+    }
+    let link = context.links.link(computer).ok_or_else(|| {
+        ApiError::unavailable(
+            "this Local Computer is offline; open it on the machine, keep it connected, then try again",
+        )
+    })?;
+    if link.channel_version() < neha_computer::channel::PERMISSION_REQUEST_VERSION {
+        return Err(ApiError::invalid_argument(format!(
+            "this Local Computer speaks channel version {}; update it to channel version {} and reconnect it to use the permission guide",
+            link.channel_version(),
+            neha_computer::channel::PERMISSION_REQUEST_VERSION
+        )));
+    }
+    let id = context.links.next_id();
+    let answer = match tokio::time::timeout(
+        std::time::Duration::from_secs(35),
+        link.request(
+            id,
+            neha_computer::HostFrame::PermissionRequest {
+                id,
+                permission,
+                open_settings,
+            },
+        ),
+    )
+    .await
+    {
+        Ok(answer) => answer,
+        Err(_) => {
+            return Err(ApiError::unavailable(
+                "the Local Computer did not answer the permission request in time; check that it is still connected, then try again",
+            ));
+        }
+    };
+    let message = match answer {
+        Answer::ActionResult { result, .. }
+            if result.status == neha::computer::ActionStatus::Succeeded =>
+        {
+            let message = result.output.text.trim().to_owned();
+            if message.is_empty() {
+                "the Local Computer opened its permission guidance".to_owned()
+            } else {
+                message
+            }
+        }
+        Answer::ActionResult { result, .. } => {
+            let reason = result
+                .error
+                .or_else(|| {
+                    let text = result.output.text.trim().to_owned();
+                    (!text.is_empty()).then_some(text)
+                })
+                .unwrap_or_else(|| "the Local Computer refused the permission request".to_owned());
+            return Err(ApiError::invalid_argument(reason));
+        }
+        Answer::Failed(reason) => return Err(ApiError::invalid_argument(reason)),
+        Answer::Gone(reason) => {
+            return Err(ApiError::unavailable(format!(
+                "the Local Computer went offline before answering the permission request: {reason}"
+            )));
+        }
+        _ => {
+            return Err(ApiError::internal(
+                "the Local Computer answered the permission request unexpectedly",
+            ));
+        }
+    };
+    Ok(Outcome {
+        committed: None,
+        result: json!({ "message": message }),
+        queued: Vec::new(),
+        events: Vec::new(),
+    })
+}
+
 /// Clears a Hosted Computer's Workspace.
 ///
 /// The reset changes the Workspace through its owning runtime; it writes no

@@ -1761,6 +1761,41 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
                 context.local_apps.permissions().await
             },
         },
+        HostFrame::PermissionRequest {
+            id,
+            permission,
+            open_settings,
+        } => {
+            if worker {
+                DeviceFrame::Result {
+                    id,
+                    status: ActionStatus::Failed,
+                    output: ToolOutput::full(
+                        "a Hosted Worker has no Local permission guide; the Worker's permissions are managed with the worker deployment",
+                    ),
+                    picture: None,
+                }
+            } else {
+                match context
+                    .local_apps
+                    .request_permission(&permission, open_settings)
+                    .await
+                {
+                    Ok(message) => DeviceFrame::Result {
+                        id,
+                        status: ActionStatus::Succeeded,
+                        output: ToolOutput::full(message),
+                        picture: None,
+                    },
+                    Err(reason) => DeviceFrame::Result {
+                        id,
+                        status: ActionStatus::Failed,
+                        output: ToolOutput::full(reason),
+                        picture: None,
+                    },
+                }
+            }
+        }
         // A screen frame is answered on the screen's own connection, so the
         // worker loop handles it before any frame reaches this call.
         HostFrame::ScreenOpen { session, .. } | HostFrame::ScreenClose { session } => {
@@ -4069,5 +4104,54 @@ mod working_dir_tests {
             "hello"
         );
         assert!(!workspace.join(&bot).join("written.txt").exists());
+    }
+}
+
+#[cfg(test)]
+mod permission_tests {
+    use std::sync::Mutex;
+
+    use crate::daemon::test_support::{
+        config, empty_runtimes, execute_frame as execute_test_frame,
+    };
+    use crate::{ActionStatus, DeviceFrame, HostFrame};
+
+    #[tokio::test]
+    async fn a_permission_request_without_a_driver_answers_a_readable_failure() {
+        let temp = tempfile::tempdir().unwrap();
+        let config = config(temp.path().join("workspace"));
+        let runtimes = empty_runtimes();
+        let current = Mutex::new(None);
+        let answer = execute_test_frame(
+            &config,
+            &[],
+            &[],
+            &runtimes,
+            &current,
+            HostFrame::PermissionRequest {
+                id: 7,
+                permission: "accessibility".to_owned(),
+                open_settings: false,
+            },
+        )
+        .await;
+        let DeviceFrame::Result {
+            id,
+            status,
+            output,
+            picture,
+        } = answer
+        else {
+            panic!("permission request answers a Result");
+        };
+        assert_eq!(id, 7);
+        assert_eq!(status, ActionStatus::Failed);
+        assert!(picture.is_none());
+        assert!(
+            output.text.contains("no DSH CUA helper")
+                && output.text.contains("grant the permission"),
+            "{}",
+            output.text
+        );
     }
 }

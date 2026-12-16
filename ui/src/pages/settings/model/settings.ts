@@ -1287,6 +1287,22 @@ export function createSettings(deps: SettingsDeps) {
     );
   }
 
+  // Requests the native permission guide or settings pane on the owner's
+  // online Local Computer. The Computer's readable answer travels back to the
+  // permission section; a refusal throws so the section can show its reason.
+  async function requestComputerPermission(
+    computer: Computer,
+    permission: string,
+    openSettings: boolean,
+  ): Promise<string> {
+    const answer = await commands.command("computer_permission_request", {
+      computer: computer.id,
+      permission,
+      open_settings: openSettings,
+    });
+    return typeof answer.message === "string" ? answer.message : "";
+  }
+
   // A Local Computer's default working folder applies to its Bots that have
   // none of their own. An empty folder clears it, so each Bot uses its own.
   // The refusal travels back so the folder field can name what the Space said.
@@ -1646,6 +1662,7 @@ export function createSettings(deps: SettingsDeps) {
     resetComputer,
     setComputerExecutionPolicy,
     setComputerDefaultWorkingDir,
+    requestComputerPermission,
     setComputerScreenGeometry,
     addComputer,
     revokeComputer,

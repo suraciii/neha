@@ -22,7 +22,7 @@ use tokio::sync::Mutex;
 use super::connection::{JsonConnection, SharedConnection};
 use super::coordinates::Coordinates;
 use super::install::{Install, Verified};
-use super::protocol::{ClientConfig, NativeError, handshake_refusal};
+use super::protocol::{ClientConfig, NativeError, Platform, handshake_refusal};
 #[cfg(windows)]
 use super::protocol::{MAX_HANDSHAKE_BYTES, parse_ready};
 
@@ -169,7 +169,7 @@ impl DshCua {
             kind: "accessibility".to_owned(),
             state: if accessibility { "granted" } else { "denied" }.to_owned(),
         }];
-        if cfg!(target_os = "macos") {
+        if self.config.platform == Platform::MacOs {
             permissions.push(crate::channel::PlatformPermission {
                 kind: "screen_recording".to_owned(),
                 state: if screen_recording {
@@ -183,12 +183,18 @@ impl DshCua {
         Ok((accessibility, permissions))
     }
 
-    /// Requests the helper's built-in permission guide (macOS) for one
-    /// permission. The daemon exposes no settings entry yet; the capability
-    /// remains available for a future UI.
-    #[allow(dead_code)]
+    /// The platform semantics this client was built with.
+    pub(crate) fn platform(&self) -> Platform {
+        self.config.platform
+    }
+
+    /// Requests the helper's built-in permission guide for one native
+    /// permission (`accessibility` or `screenRecording`). macOS opens the
+    /// guide window and the matching System Settings pane; the pinned Windows
+    /// helper answers UNSUPPORTED instead, which the daemon turns into a
+    /// readable session-status message.
     pub(crate) async fn request_permission(&self, permission: &str) -> Result<String, String> {
-        let guide = if cfg!(target_os = "macos") {
+        let guide = if self.config.platform == Platform::MacOs {
             json!({
                 "permission": permission,
                 "settingsMessage": "Enable the permission for DSH Computer Use",
@@ -207,13 +213,20 @@ impl DshCua {
             .map_err(|error| error.to_message())
     }
 
-    /// Opens the platform's permission settings (macOS).
-    #[allow(dead_code)]
+    /// Opens the platform's permission settings for one native permission.
     pub(crate) async fn open_permission_settings(
         &self,
         permission: &str,
     ) -> Result<String, String> {
-        self.system_request("openPermissionSettings", json!({"permission": permission}))
+        let params = if self.config.platform == Platform::MacOs {
+            json!({
+                "permission": permission,
+                "settingsMessage": "Open System Settings > Privacy & Security and grant DSH Computer Use this permission",
+            })
+        } else {
+            json!({"permission": permission})
+        };
+        self.system_request("openPermissionSettings", params)
             .await
             .map(|value| value.to_string())
             .map_err(|error| error.to_message())

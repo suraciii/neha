@@ -159,6 +159,7 @@ const ARGUMENT_COMMAND_NAMES = [
   "computer_ssh_update",
   "computer_update",
   "computer_execution_policy_set",
+  "computer_permission_request",
   "computer_grant_add",
   "computer_grant_remove",
   "bot_create",

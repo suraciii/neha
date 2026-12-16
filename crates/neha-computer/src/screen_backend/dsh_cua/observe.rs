@@ -1,6 +1,6 @@
 //! Application observation and action execution over one helper connection.
 //!
-//! This module owns the Neha-side element reference map (`@obs-N:eM`), fuzzy
+//! This module owns the Neha-side element reference map (`@obs-N:e<id>`), fuzzy
 //! query filtering, bounded tree qualification and screenshot decoding, and
 //! the translation from the normalized [`AppAction`] wire type into the DSH
 //! helper's native operations.
@@ -17,7 +17,7 @@ use super::agent::{
 };
 use super::connection::SharedConnection;
 use super::protocol::{
-    ClientConfig, MAX_OBSERVE_TEXT_BYTES, MAX_SCREENSHOT_PNG_BYTES, NativeError,
+    ClientConfig, MAX_OBSERVE_TEXT_BYTES, MAX_SCREENSHOT_PNG_BYTES, NativeError, Platform,
 };
 
 /// The parameters of one `app_observe` call.
@@ -304,6 +304,59 @@ fn app_name(state: &BotAppState, app_ref: &str) -> String {
     state.app_names.get(app_ref).cloned().unwrap_or_default()
 }
 
+/// The largest native element id accepted from the helper. macOS uses dense
+/// decimal ids; Windows uses opaque slash-separated UIA RuntimeIds such as
+/// `42/-7/9`, so this is a bounded opaque token and never parsed as a number.
+const MAX_ELEMENT_ID_BYTES: usize = 128;
+
+/// Whether a helper element id is a safe, bounded opaque reference token.
+///
+/// The id is embedded in `@obs-N:e<id>` targets and inside square brackets in
+/// the rendered tree, so whitespace, `:`, `[`, `]`, and `@` stay outside the
+/// alphabet while Windows' `/`, `-`, `.` and `_` remain valid.
+fn valid_element_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= MAX_ELEMENT_ID_BYTES
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'-' | b'.' | b'_'))
+}
+
+/// Chooses the first targetable owned window for a Windows operation that
+/// needs a window scope: an on-screen window on this Space first, then another
+/// on this Space, then any non-cache-only owned window. macOS keeps its
+/// application-wide scope and does not call this.
+fn preferred_window(windows: &[WindowInfo]) -> Option<String> {
+    windows
+        .iter()
+        .find(|window| {
+            !window.cache_only && window.on_current_space != Some(false) && window.on_screen
+        })
+        .or_else(|| {
+            windows
+                .iter()
+                .find(|window| !window.cache_only && window.on_current_space != Some(false))
+        })
+        .or_else(|| windows.iter().find(|window| !window.cache_only))
+        .map(|window| window.id.clone())
+}
+
+/// The window of the newest observation for one application, when it had one.
+fn latest_observed_window(state: &BotAppState, app_ref: &str) -> Option<String> {
+    state
+        .observations
+        .iter()
+        .filter_map(|(reference, observation)| {
+            let number = reference.strip_prefix("obs-")?.parse::<u64>().ok()?;
+            if observation.app_ref != app_ref {
+                return None;
+            }
+            observation.window_id.clone().map(|window| (number, window))
+        })
+        .max_by_key(|(number, _)| *number)
+        .map(|(_, window)| window)
+}
+
 /// Validates one qualified element reference against the current observations.
 struct TargetRef {
     app_handle: String,
@@ -321,20 +374,17 @@ fn resolve_target(
 ) -> Result<TargetRef, NativeError> {
     let Some(rest) = target.strip_prefix('@') else {
         return Err(invalid(
-            "an element target must be an @obs-N:eM reference returned by app_observe",
+            "an element target must be an @obs-N:e<id> reference returned by app_observe",
         ));
     };
     let Some((observation, element)) = rest.split_once(':') else {
         return Err(invalid(
-            "an element target must be an @obs-N:eM reference returned by app_observe",
+            "an element target must be an @obs-N:e<id> reference returned by app_observe",
         ));
     };
-    let Some(element_id) = element
-        .strip_prefix('e')
-        .filter(|digits| !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()))
-    else {
+    let Some(element_id) = element.strip_prefix('e').filter(|id| valid_element_id(id)) else {
         return Err(invalid(
-            "an element target must be an @obs-N:eM reference returned by app_observe",
+            "an element target must be an @obs-N:e<id> reference returned by app_observe",
         ));
     };
     let Some(found) = state.observations.get(observation) else {
@@ -417,20 +467,14 @@ where
     Ok(windows)
 }
 
-/// Resolves the application scope for app-level actions (typing, keys,
-/// paste, show, activate).
-async fn resolve_app_scope<S>(
-    connection: &SharedConnection<S>,
-    state: &mut BotAppState,
-    config: &ClientConfig,
+/// Resolves the application reference and handle for one action.
+fn resolve_app_identity(
+    state: &BotAppState,
     app_context: Option<&str>,
     window_context: Option<&str>,
-) -> Result<(String, String, Option<String>), NativeError>
-where
-    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
-{
-    let (app_ref, app_handle) = match (app_context, window_context) {
-        (Some(app), _) => resolve_app_ref(state, app)?,
+) -> Result<(String, String), NativeError> {
+    match (app_context, window_context) {
+        (Some(app), _) => resolve_app_ref(state, app),
         (None, Some(window)) => {
             let app_ref = state.windows.get(window).cloned().ok_or_else(|| {
                 NativeError::refused(
@@ -441,15 +485,35 @@ where
             let handle = state.app_refs.get(&app_ref).cloned().ok_or_else(|| {
                 stale_app("the application handle expired; call app_windows again")
             })?;
-            (app_ref, handle)
+            Ok((app_ref, handle))
         }
         (None, None) => {
             let app_ref = state.latest_app.clone().ok_or_else(|| {
                 invalid("app_act needs app or window from app_windows before this action")
             })?;
-            resolve_app_ref(state, &app_ref)?
+            resolve_app_ref(state, &app_ref)
         }
-    };
+    }
+}
+
+/// Resolves the application scope for app-level actions (typing, keys,
+/// paste, show, activate).
+///
+/// Windows requires a window id for typing, key presses, and other window
+/// operations, so a call that names only an application uses the window of
+/// its newest observation or the first targetable owned window; macOS keeps
+/// the application-wide scope.
+async fn resolve_app_scope<S>(
+    connection: &SharedConnection<S>,
+    state: &mut BotAppState,
+    config: &ClientConfig,
+    app_context: Option<&str>,
+    window_context: Option<&str>,
+) -> Result<(String, String, Option<String>), NativeError>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let (app_ref, app_handle) = resolve_app_identity(state, app_context, window_context)?;
     let window = match window_context {
         Some(window) => {
             if let Some(owner) = state.windows.get(window)
@@ -470,6 +534,24 @@ where
                 }
             }
             Some(window.to_owned())
+        }
+        None if config.platform == Platform::Windows => {
+            if let Some(window) = latest_observed_window(state, &app_ref)
+                && state.windows.get(&window) == Some(&app_ref)
+            {
+                Some(window)
+            } else {
+                let windows =
+                    refresh_windows(connection, state, config, &app_ref, &app_handle).await?;
+                Some(preferred_window(&windows).ok_or_else(|| {
+                    NativeError::refused(
+                        "WINDOW_UNAVAILABLE",
+                        format!(
+                            "Windows application actions need a window, and application {app_ref:?} has no targetable window; open one and call app_windows again"
+                        ),
+                    )
+                })?)
+            }
         }
         None => None,
     };
@@ -1070,7 +1152,7 @@ where
                     (handle, window)
                 }
             };
-            if cfg!(windows) {
+            if config.platform == Platform::Windows {
                 // Windows paste would overwrite the User's clipboard; type the
                 // text instead through the same bounded keyboard route.
                 type_text(connection, config, &app_handle, window.as_deref(), text).await?;
@@ -1194,8 +1276,9 @@ where
             }
         }
         AppAction::Activate => {
-            let (_, app_handle, _) =
-                resolve_app_scope(connection, state, config, app_context, window_context).await?;
+            // Windows' activate chooses its own foreground target, so it needs
+            // only the application identity and no window scope.
+            let (_, app_handle) = resolve_app_identity(state, app_context, window_context)?;
             let result = call(
                 connection,
                 config,
@@ -1346,8 +1429,8 @@ where
             ));
         }
     };
-    let selected_window = request.window.map(ToOwned::to_owned);
-    if let Some(window) = &selected_window
+    let requested_window = request.window.map(ToOwned::to_owned);
+    if let Some(window) = &requested_window
         && let Some(owner) = state.windows.get(window)
         && owner != &app_ref
     {
@@ -1369,22 +1452,40 @@ where
         .as_array()
         .map(|rows| rows.iter().filter_map(parse_window).collect())
         .unwrap_or_default();
+    let mut auto_scoped = false;
+    let selected_window = match requested_window {
+        Some(window) => {
+            if !listed_windows
+                .iter()
+                .any(|candidate| candidate.id == window)
+            {
+                return Err(NativeError::refused(
+                    "WINDOW_UNAVAILABLE",
+                    format!(
+                        "window {window:?} is not open in application {app_ref:?}; call app_windows again"
+                    ),
+                ));
+            }
+            Some(window)
+        }
+        None if config.platform == Platform::Windows => {
+            let window = preferred_window(&listed_windows).ok_or_else(|| {
+                NativeError::refused(
+                    "WINDOW_UNAVAILABLE",
+                    format!(
+                        "Windows application observation needs a window, and application {app_ref:?} has no targetable window; open one and call app_windows again"
+                    ),
+                )
+            })?;
+            auto_scoped = true;
+            Some(window)
+        }
+        None => None,
+    };
     update_window_maps(state, &app_ref, &listed_windows, selected_window.as_deref());
     state
         .coordinates
         .observe(&app_handle, &geometry(&listed_windows), None);
-    if let Some(window) = &selected_window
-        && !listed_windows
-            .iter()
-            .any(|candidate| &candidate.id == window)
-    {
-        return Err(NativeError::refused(
-            "WINDOW_UNAVAILABLE",
-            format!(
-                "window {window:?} is not open in application {app_ref:?}; call app_windows again"
-            ),
-        ));
-    }
 
     // A new read (or a failed one) invalidates the previous snapshot for this
     // exact app/window scope.
@@ -1458,7 +1559,7 @@ where
             let Some(element_id) = row.get("elementId").and_then(Value::as_str) else {
                 continue;
             };
-            if element_id.is_empty() || !element_id.bytes().all(|byte| byte.is_ascii_digit()) {
+            if !valid_element_id(element_id) {
                 continue;
             }
             elements.insert(
@@ -1492,6 +1593,11 @@ where
     let qualified = qualify_tree(&tree, &observation);
     let mut body = String::new();
     let mut note = String::new();
+    if auto_scoped {
+        note.push_str(
+            "Windows needs a window scope: observed the first targetable window. Pass this window to app_act for the same scope.\n",
+        );
+    }
     if let Some(query) = &query {
         let (filtered, matches, kept) = filter_tree(&qualified, query);
         note.push_str(&format!(
@@ -1541,18 +1647,7 @@ where
                         .iter()
                         .any(|candidate| &candidate.id == window)
                 })
-                .or_else(|| {
-                    state_windows
-                        .iter()
-                        .find(|window| {
-                            !window.cache_only
-                                && window.on_screen
-                                && window.on_current_space != Some(false)
-                        })
-                        .or_else(|| state_windows.iter().find(|window| !window.cache_only))
-                        .or_else(|| state_windows.first())
-                        .map(|window| window.id.clone())
-                }),
+                .or_else(|| preferred_window(&state_windows)),
         };
         match chosen_window {
             None => {
@@ -1729,8 +1824,14 @@ fn decode_screenshot(
     })
 }
 
-/// Replaces the helper's decimal element ids with this observation's
-/// qualified `@obs-N:eM` references.
+/// Replaces the helper's element ids with this observation's qualified
+/// `@obs-N:e<id>` references.
+///
+/// macOS renders dense decimal ids in `- [id]` rows, tab-indented diff rows,
+/// and `>id` anchors; Windows renders opaque UIA RuntimeIds (such as
+/// `42/-7/9`) inside `- [id]` rows and UIA notification lines, and names a
+/// removed element's previous id in parentheses. The token is bounded and
+/// opaque on both platforms.
 fn qualify_tree(tree: &str, observation: &str) -> String {
     let mut out = String::with_capacity(tree.len());
     for (index, line) in tree.split('\n').enumerate() {
@@ -1742,63 +1843,102 @@ fn qualify_tree(tree: &str, observation: &str) -> String {
     out
 }
 
-fn qualify_line(line: &str, observation: &str) -> String {
-    let indent_len = line.len() - line.trim_start_matches(' ').len();
-    let trimmed = &line[indent_len..];
-    if let Some(rest) = trimmed.strip_prefix("- [")
-        && let Some(close) = rest.find("] ")
-    {
-        let id = &rest[..close];
-        if !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()) {
-            return format!(
-                "{}- @{observation}:e{id} {}",
-                &line[..indent_len],
-                &rest[close + 2..]
-            );
+/// The leading bounded element-id token of a macOS diff line, followed by the
+/// remainder (usually a space, `>anchor`, or `^anchor`).
+fn leading_element_id(text: &str) -> Option<(&str, &str)> {
+    let length = text
+        .bytes()
+        .take_while(|byte| !byte.is_ascii_whitespace() && !matches!(byte, b'>' | b'^'))
+        .count();
+    if length == 0 || !valid_element_id(&text[..length]) {
+        return None;
+    }
+    Some((&text[..length], &text[length..]))
+}
+
+/// Replaces every `- [<opaque id>]` row marker with `- @obs-N:e<id>`.
+///
+/// Windows UIA notifications prefix such rows with an event name (for example
+/// `PropertyChanged - [42/-7/9] Button`), so this scans anywhere in the line.
+fn qualify_bracket_refs(line: &str, observation: &str) -> Option<String> {
+    let mut out = String::with_capacity(line.len() + observation.len());
+    let mut rest = line;
+    let mut changed = false;
+    while let Some(start) = rest.find("- [") {
+        out.push_str(&rest[..start]);
+        let after_open = &rest[start + 3..];
+        if let Some(close) = after_open.find(']') {
+            let id = &after_open[..close];
+            if valid_element_id(id) {
+                out.push_str("- @");
+                out.push_str(observation);
+                out.push_str(":e");
+                out.push_str(id);
+                rest = &after_open[close + 1..];
+                changed = true;
+                continue;
+            }
         }
+        out.push_str("- [");
+        rest = after_open;
+    }
+    out.push_str(rest);
+    changed.then_some(out)
+}
+
+/// Qualifies a Windows `ChildRemoved (previous ID <id>)` notification.
+fn qualify_previous_id(line: &str, observation: &str) -> Option<String> {
+    const MARKER: &str = "(previous ID ";
+    let start = line.find(MARKER)?;
+    let after = &line[start + MARKER.len()..];
+    let close = after.find(')')?;
+    let id = &after[..close];
+    if !valid_element_id(id) {
+        return None;
+    }
+    Some(format!(
+        "{}@{observation}:e{id}{}",
+        &line[..start + MARKER.len()],
+        &after[close..]
+    ))
+}
+
+fn qualify_line(line: &str, observation: &str) -> String {
+    if let Some(qualified) = qualify_bracket_refs(line, observation) {
+        return qualified;
+    }
+    if let Some(qualified) = qualify_previous_id(line, observation) {
+        return qualified;
+    }
+    if let Some(rest) = line.strip_prefix('>') {
+        if let Some((id, tail)) = leading_element_id(rest) {
+            return format!(">@{observation}:e{id}{tail}");
+        }
+        return line.to_owned();
     }
     let (marker, rest) = if let Some(rest) = line.strip_prefix('+') {
         ("+", rest)
     } else if let Some(rest) = line.strip_prefix('~') {
         ("~", rest)
-    } else if let Some(rest) = line.strip_prefix('>') {
-        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
-        if digits > 0 {
-            return format!(">@{observation}:e{}{}", &rest[..digits], &rest[digits..]);
-        }
-        return line.to_owned();
     } else {
         ("", line)
     };
     let tabs = rest.len() - rest.trim_start_matches('\t').len();
     if tabs > 0 {
         let after_tabs = &rest[tabs..];
-        let digits = after_tabs.bytes().take_while(u8::is_ascii_digit).count();
-        if digits > 0 {
-            let tail = &after_tabs[digits..];
-            if tail.is_empty()
+        if let Some((id, tail)) = leading_element_id(after_tabs)
+            && (tail.is_empty()
                 || tail.starts_with(' ')
                 || tail.starts_with('>')
-                || tail.starts_with('^')
-            {
-                return format!(
-                    "{marker}{}@{observation}:e{}{}",
-                    &rest[..tabs],
-                    &after_tabs[..digits],
-                    tail
-                );
-            }
+                || tail.starts_with('^'))
+        {
+            return format!("{marker}{}@{observation}:e{id}{tail}", &rest[..tabs]);
         }
     }
-    if let Some(rest) = line.strip_prefix("The focused UI element is ") {
-        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
-        if digits > 0 {
-            return format!(
-                "The focused UI element is @{observation}:e{}{}",
-                &rest[..digits],
-                &rest[digits..]
-            );
-        }
+    if let Some(rest) = line.strip_prefix("The focused UI element is ")
+        && let Some((id, tail)) = leading_element_id(rest)
+    {
+        return format!("The focused UI element is @{observation}:e{id}{tail}");
     }
     line.to_owned()
 }
@@ -2396,5 +2536,328 @@ mod helper_tests {
             None,
             None
         ));
+    }
+
+    #[test]
+    fn windows_opaque_runtime_ids_are_qualified_as_bounded_tokens() {
+        let tree = "AX scope=window\n  - [42/-7/9] Pane \"Doc\"\n    - [42/-7/8] Button \"Save\"\n  - [One child could not be read.]";
+        assert_eq!(
+            qualify_tree(tree, "obs-3"),
+            "AX scope=window\n  - @obs-3:e42/-7/9 Pane \"Doc\"\n    - @obs-3:e42/-7/8 Button \"Save\"\n  - [One child could not be read.]"
+        );
+        let diff = "PropertyChanged - [42/-7/9] Button \"Save\"\nChildRemoved (previous ID 42/-7/10)\nNo UIA notifications received.\nDiff too large. Showing the current tree instead.\n- [42/-7/9] Pane";
+        assert_eq!(
+            qualify_tree(diff, "obs-1"),
+            "PropertyChanged - @obs-1:e42/-7/9 Button \"Save\"\nChildRemoved (previous ID @obs-1:e42/-7/10)\nNo UIA notifications received.\nDiff too large. Showing the current tree instead.\n- @obs-1:e42/-7/9 Pane"
+        );
+        // A malformed or oversized id stays untouched and is refused later.
+        assert_eq!(
+            qualify_tree("- [42/-7/9 stray] Button", "obs-1"),
+            "- [42/-7/9 stray] Button"
+        );
+        assert!(!valid_element_id(&"a".repeat(MAX_ELEMENT_ID_BYTES + 1)));
+        assert!(!valid_element_id("42:7"));
+        assert!(!valid_element_id(""));
+        assert!(valid_element_id("42/-7/9"));
+    }
+
+    #[tokio::test]
+    async fn windows_observe_and_act_keep_their_window_scope_and_opaque_element_ids() {
+        use super::super::test_support::FakeHelper;
+
+        let windows = json!([
+            {
+                "windowId": "w-cache",
+                "title": "Hidden",
+                "bounds": {"x": 0.0, "y": 0.0, "width": 10.0, "height": 10.0},
+                "isOnScreen": true,
+                "onCurrentSpace": null,
+                "cacheOnly": true,
+            },
+            {
+                "windowId": "w1",
+                "title": "Doc",
+                "bounds": {"x": 0.0, "y": 0.0, "width": 800.0, "height": 600.0},
+                "isOnScreen": true,
+                "onCurrentSpace": null,
+            },
+            {
+                "windowId": "w2",
+                "title": "Other",
+                "bounds": {"x": 0.0, "y": 0.0, "width": 800.0, "height": 600.0},
+                "isOnScreen": false,
+                "onCurrentSpace": null,
+            }
+        ]);
+        let listed = windows.clone();
+        let helper = FakeHelper::start(move |method, params| match method {
+            "listApps" => Ok(json!([{
+                "id": "app-id-1",
+                "name": "Notes",
+                "identity": "C:\\Program Files\\Notes\\Notes.exe",
+                "isRunning": true,
+            }])),
+            "getApp" => Ok(json!({
+                "appHandle": "h1",
+                "name": "Notes",
+                "bundleId": "notes.exe",
+                "running": true,
+            })),
+            "listWindows" => Ok(listed.clone()),
+            "getState" => {
+                if params.get("windowId").and_then(Value::as_str) != Some("w1") {
+                    return Err((
+                        "UNSUPPORTED".to_owned(),
+                        "Windows getState requires the selected windowId".to_owned(),
+                    ));
+                }
+                Ok(json!({
+                    "appHandle": "h1",
+                    "windowId": "w1",
+                    "focusedWindowId": "w1",
+                    "snapshotId": "snap-win",
+                    "tree": "AX scope=window\n  - [42/-7/9] Pane \"Doc\"\n    - [42/-7/8] Button \"Save\"",
+                    "windows": [listed[1], listed[2]],
+                    "truncated": false,
+                    "hasUnreadableElements": false,
+                }))
+            }
+            "takeWindowActivity" => Ok(json!([])),
+            "click" => {
+                if params.get("windowId").and_then(Value::as_str) != Some("w1")
+                    || !matches!(
+                        params.get("elementId").and_then(Value::as_str),
+                        Some("42/-7/9" | "42/-7/8")
+                    )
+                {
+                    return Err((
+                        "UNSUPPORTED".to_owned(),
+                        "Windows element click needs the window and opaque RuntimeId".to_owned(),
+                    ));
+                }
+                Ok(json!({"dispatched": true}))
+            }
+            "typeText" | "pressKey" => {
+                if params.get("windowId").and_then(Value::as_str) != Some("w1") {
+                    return Err((
+                        "UNSUPPORTED".to_owned(),
+                        "Windows input requires the selected windowId".to_owned(),
+                    ));
+                }
+                Ok(json!({"dispatched": true}))
+            }
+            _ => Err(("UNSUPPORTED".to_owned(), method.to_owned())),
+        })
+        .await;
+        let connection = helper.connect().await;
+        let mut config = ClientConfig::platform();
+        config.platform = Platform::Windows;
+        let mut state = BotAppState::default();
+        let records = list_windows(&connection, &mut state, &config)
+            .await
+            .unwrap();
+        let listed_ids: Vec<&str> = records
+            .iter()
+            .filter_map(|record| record["window_id"].as_str())
+            .collect();
+        assert_eq!(listed_ids, ["w1", "w2"], "cache-only windows stay private");
+        assert_eq!(state.windows.get("w-cache"), None);
+
+        let (text, picture) = observe(
+            &connection,
+            &mut state,
+            &config,
+            ObserveRequest {
+                app: Some("app-1"),
+                window: None,
+                query: None,
+                show_diff: false,
+                include_menus: false,
+                screenshot: false,
+                max_elements: Some(100),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(picture.is_none());
+        assert!(text.contains("window: w1"), "{text}");
+        assert!(text.contains("Windows needs a window scope"), "{text}");
+        assert!(text.contains("@obs-1:e42/-7/9"), "{text}");
+        assert!(!text.contains("w-cache"), "{text}");
+        assert!(!text.contains("w2"), "{text}");
+
+        perform_action(
+            &connection,
+            &mut state,
+            &config,
+            Some("app-1"),
+            None,
+            &click_target("@obs-1:e42/-7/9"),
+        )
+        .await
+        .unwrap();
+        perform_action(
+            &connection,
+            &mut state,
+            &config,
+            Some("app-1"),
+            None,
+            &AppAction::Type {
+                target: None,
+                text: "hello".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+        perform_action(
+            &connection,
+            &mut state,
+            &config,
+            Some("app-1"),
+            None,
+            &AppAction::Key {
+                key: "s".to_owned(),
+                modifiers: vec![AppModifier::Control],
+            },
+        )
+        .await
+        .unwrap();
+        let secret = "Vault-Window-Secret!";
+        type_secret(&connection, &mut state, &config, "@obs-1:e42/-7/8", secret)
+            .await
+            .unwrap();
+        // An opaque malformed reference is refused before reaching the helper.
+        let invalid = perform_action(
+            &connection,
+            &mut state,
+            &config,
+            Some("app-1"),
+            None,
+            &click_target("@obs-1:e42/-7/9]"),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(invalid.code, "INVALID_ARGUMENT", "{}", invalid.message);
+        assert!(
+            invalid.message.contains("@obs-N:e<id>"),
+            "{}",
+            invalid.message
+        );
+
+        let requests = helper.requests();
+        for (method, params) in &requests {
+            if matches!(
+                method.as_str(),
+                "getState" | "typeText" | "pressKey" | "click"
+            ) {
+                assert_eq!(
+                    params["windowId"], "w1",
+                    "{method} must carry the Windows window scope: {params}"
+                );
+            }
+        }
+        let clicks: Vec<&Value> = requests
+            .iter()
+            .filter(|(method, _)| method == "click")
+            .map(|(_, params)| params)
+            .collect();
+        assert_eq!(
+            clicks.len(),
+            2,
+            "one explicit click and one from type_secret"
+        );
+        assert_eq!(clicks[0]["elementId"], "42/-7/9");
+        assert_eq!(clicks[0]["snapshotId"], "snap-win");
+        assert_eq!(clicks[1]["elementId"], "42/-7/8");
+        assert!(
+            requests.iter().any(|(method, params)| method == "typeText"
+                && params["text"] == "hello"
+                && params["windowId"] == "w1"),
+            "{requests:?}"
+        );
+        assert!(
+            requests.iter().any(|(method, params)| method == "typeText"
+                && params["text"] == secret
+                && params["windowId"] == "w1"),
+            "{requests:?}"
+        );
+        assert!(requests.iter().any(|(method, params)| method == "pressKey"
+            && params["key"] == "s"
+            && params["windowId"] == "w1"));
+    }
+
+    #[tokio::test]
+    async fn windows_observe_and_act_without_a_targetable_window_explain_the_window_requirement() {
+        use super::super::test_support::FakeHelper;
+
+        let helper = FakeHelper::start(|method, _params| match method {
+            "listApps" => Ok(json!([{
+                "id": "app-id-1",
+                "name": "Notes",
+                "identity": "C:\\Program Files\\Notes\\Notes.exe",
+                "isRunning": true,
+            }])),
+            "getApp" => Ok(json!({
+                "appHandle": "h1",
+                "name": "Notes",
+                "bundleId": "notes.exe",
+                "running": true,
+            })),
+            "listWindows" => Ok(json!([])),
+            "takeWindowActivity" => Ok(json!([])),
+            _ => Err(("UNSUPPORTED".to_owned(), method.to_owned())),
+        })
+        .await;
+        let connection = helper.connect().await;
+        let mut config = ClientConfig::platform();
+        config.platform = Platform::Windows;
+        let mut state = BotAppState::default();
+        list_windows(&connection, &mut state, &config)
+            .await
+            .unwrap();
+        let error = observe(
+            &connection,
+            &mut state,
+            &config,
+            ObserveRequest {
+                app: Some("app-1"),
+                window: None,
+                query: None,
+                show_diff: false,
+                include_menus: false,
+                screenshot: false,
+                max_elements: Some(100),
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "WINDOW_UNAVAILABLE");
+        assert!(
+            error.message.contains("needs a window"),
+            "{}",
+            error.message
+        );
+        let error = perform_action(
+            &connection,
+            &mut state,
+            &config,
+            Some("app-1"),
+            None,
+            &AppAction::Type {
+                target: None,
+                text: "hello".to_owned(),
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "WINDOW_UNAVAILABLE");
+        assert!(error.message.contains("need a window"), "{}", error.message);
+        assert!(
+            !helper
+                .requests()
+                .iter()
+                .any(|(method, _)| method == "getState"),
+            "no windowless getState reaches the Windows helper"
+        );
     }
 }

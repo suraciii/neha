@@ -164,9 +164,20 @@ impl InputGap {
     }
 }
 
+/// Which native helper semantics this connection uses.
+///
+/// The real platform picks this in [`ClientConfig::platform`]; a test may set
+/// it explicitly to exercise Windows' window-scoped protocol on any host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Platform {
+    MacOs,
+    Windows,
+}
+
 /// Bounds and defaults carried in the helper handshake.
 #[derive(Clone, Debug)]
 pub(crate) struct ClientConfig {
+    pub platform: Platform,
     pub max_request_bytes: usize,
     pub max_response_bytes: usize,
     pub ax_timeout_ms: u64,
@@ -192,6 +203,7 @@ impl ClientConfig {
         #[cfg(windows)]
         {
             Self {
+                platform: Platform::Windows,
                 max_request_bytes: MAX_REQUEST_BYTES,
                 max_response_bytes: MAX_RESPONSE_BYTES,
                 ax_timeout_ms: 60_000,
@@ -210,6 +222,7 @@ impl ClientConfig {
         #[cfg(not(windows))]
         {
             Self {
+                platform: Platform::MacOs,
                 max_request_bytes: MAX_REQUEST_BYTES,
                 max_response_bytes: MAX_RESPONSE_BYTES,
                 ax_timeout_ms: 3_000,
@@ -252,7 +265,7 @@ impl ClientConfig {
             "recentActivityWindowMs": self.recent_activity_window_ms,
             "inputGap": self.input_gap.json(),
         });
-        if cfg!(windows)
+        if self.platform == Platform::Windows
             && let Some(object) = config.as_object_mut()
         {
             object.insert("pollIntervalMs".to_owned(), json!(self.poll_interval_ms));

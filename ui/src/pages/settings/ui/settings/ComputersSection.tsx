@@ -199,6 +199,12 @@ export default function ComputersSection(
     onSetDefaultWorkingDir: (computer: Computer, folder: string | null) => Promise<WriteOutcome>;
     /** Writes the resolution every Bot desktop on a Hosted Computer runs at. */
     onSetScreenGeometry: (computer: Computer, geometry: ScreenGeometry) => Promise<boolean>;
+    /** Requests the native permission guide or settings pane on a Local Computer. */
+    onRequestPermission?: (
+      computer: Computer,
+      permission: string,
+      openSettings: boolean,
+    ) => Promise<string>;
     /** How many background processes one Computer is running right now. */
     onRunningProcesses: (computer: string) => Promise<number | null>;
     /** Follows the live process wakes while a stop or reset confirmation waits. */
@@ -265,11 +271,15 @@ export default function ComputersSection(
   );
   const [workingError, setWorkingError] = createSignal<string | null>(null);
   const [workingSaving, setWorkingSaving] = createSignal(false);
+  const [permissionBusy, setPermissionBusy] = createSignal<string | null>(null);
+  const [permissionFeedback, setPermissionFeedback] = createSignal<string | null>(null);
   createEffect(
     () => selectedComputer(),
     () => {
       setWorkingDraft(null);
       setWorkingError(null);
+      setPermissionBusy(null);
+      setPermissionFeedback(null);
     },
   );
   const runningOn = (computer: string): number | null => runningProcesses()[computer] ?? null;
@@ -1978,6 +1988,40 @@ export default function ComputersSection(
     );
   }
 
+  const canGuidePermission = (computer: Computer, permission: { kind: string; state: string }) =>
+    props.onRequestPermission !== undefined &&
+    computer.kind === "local" &&
+    computer.online === true &&
+    permission.state !== "granted" &&
+    (permission.kind === "accessibility" || permission.kind === "screen_recording");
+
+  async function requestPermission(computer: Computer, permission: string, openSettings: boolean) {
+    if (props.onRequestPermission === undefined || permissionBusy() !== null) return;
+    const key = `${computer.id}:${permission}:${openSettings ? "settings" : "guide"}`;
+    setPermissionBusy(key);
+    setPermissionFeedback(null);
+    try {
+      const message = await props.onRequestPermission(computer, permission, openSettings);
+      if (selectedComputer() === computer.id) {
+        setPermissionFeedback(
+          message !== ""
+            ? message
+            : t(
+                openSettings
+                  ? "computer.permissions.settingsOpened"
+                  : "computer.permissions.guideOpened",
+              ),
+        );
+      }
+    } catch (reason) {
+      if (selectedComputer() === computer.id) {
+        setPermissionFeedback(invalidArgumentReason(reason) ?? t("computer.permissions.failed"));
+      }
+    } finally {
+      if (selectedComputer() === computer.id) setPermissionBusy(null);
+    }
+  }
+
   function renderPermission(computer: Computer) {
     return (
       <Show when={computer.kind === "local"}>
@@ -2005,13 +2049,54 @@ export default function ComputersSection(
               <Show when={(computer.permissions?.length ?? 0) > 1 || computer.sandboxed !== true}>
                 <ul class="computer-device__permissions">
                   <For each={computer.permissions ?? []}>
-                    {(permission) => (
-                      <li>
-                        {permissionKind(permission.kind)} · {permissionState(permission.state)}
-                      </li>
-                    )}
+                    {(permission) => {
+                      const guideKey = () => `${computer.id}:${permission.kind}:guide`;
+                      const settingsKey = () => `${computer.id}:${permission.kind}:settings`;
+                      return (
+                        <li class="computer-device__permission-row">
+                          <span>
+                            {permissionKind(permission.kind)} · {permissionState(permission.state)}
+                          </span>
+                          <Show when={canGuidePermission(computer, permission)}>
+                            <span class="computer-device__permission-actions">
+                              <button
+                                type="button"
+                                class="computer-device__permission-action"
+                                disabled={permissionBusy() !== null}
+                                onClick={() =>
+                                  void requestPermission(computer, permission.kind, false)
+                                }
+                              >
+                                {permissionBusy() === guideKey()
+                                  ? t("computer.permissions.opening")
+                                  : t("computer.permissions.request")}
+                              </button>
+                              <button
+                                type="button"
+                                class="computer-device__permission-action"
+                                disabled={permissionBusy() !== null}
+                                onClick={() =>
+                                  void requestPermission(computer, permission.kind, true)
+                                }
+                              >
+                                {permissionBusy() === settingsKey()
+                                  ? t("computer.permissions.opening")
+                                  : t("computer.permissions.openSettings")}
+                              </button>
+                            </span>
+                          </Show>
+                        </li>
+                      );
+                    }}
                   </For>
                 </ul>
+                <Show when={permissionFeedback()}>
+                  {(feedback) => (
+                    <p class="computer-device__permission-feedback" role="status">
+                      {feedback()}
+                    </p>
+                  )}
+                </Show>
               </Show>
               <p>
                 {t("computer.appControl.title")} ·{" "}

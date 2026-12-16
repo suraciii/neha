@@ -35,7 +35,7 @@ mod recovery;
 pub mod redaction;
 pub mod ssh_plan;
 
-pub use execute::{OfferedTools, ScreenOffer, UnavailableMcp};
+pub use execute::{AppToolsOffer, OfferedTools, ScreenOffer, UnavailableMcp};
 
 pub use model::{check_thinking_capability, provider_protocol, selected_default_thinking};
 

@@ -145,9 +145,34 @@ impl LocalApps {
     pub async fn app_ready(&self) -> (bool, Vec<PlatformPermission>, AppControlDriver) {
         if let Some(dsh) = &self.dsh_cua {
             match dsh.probe().await {
-                Ok((ready, permissions)) => {
+                Ok((true, permissions)) => {
                     *self.dsh_state.lock().await = Some(Ok(()));
-                    return (ready, permissions, AppControlDriver::DshCua);
+                    return (true, permissions, AppControlDriver::DshCua);
+                }
+                Ok((false, dsh_permissions)) => {
+                    // The helper is reachable but one of its required
+                    // permissions is denied. The pinned agent-desktop CLI
+                    // needs an independent OS grant, so if it is installed
+                    // and ready keep application control working through the
+                    // fallback. Otherwise keep the DSH driver and its denied
+                    // permission list so the Computer panel can offer the
+                    // permission guide; a later refresh or reconnect returns
+                    // to DSH once the permission is granted.
+                    let agent_ready = if self.installation.is_some() {
+                        let status = self.status().await.unwrap_or_default();
+                        ready(&status).then(|| permissions(&status["permissions"]))
+                    } else {
+                        None
+                    };
+                    if let Some(agent_permissions) = agent_ready {
+                        *self.dsh_state.lock().await = Some(Err(
+                            "the DSH CUA helper is waiting for a missing permission; using the ready agent-desktop fallback"
+                                .to_owned(),
+                        ));
+                        return (true, agent_permissions, AppControlDriver::AgentDesktop);
+                    }
+                    *self.dsh_state.lock().await = Some(Ok(()));
+                    return (false, dsh_permissions, AppControlDriver::DshCua);
                 }
                 Err(error) => {
                     let mut state = self.dsh_state.lock().await;
@@ -192,17 +217,40 @@ impl LocalApps {
             Some(Ok(())) => Some(dsh.as_ref()),
             Some(Err(_)) => None,
             None => {
-                let result = dsh.probe().await.map(|_| ());
-                let ok = result.is_ok();
-                if let Err(error) = &result {
-                    tracing::warn!(
-                        target: "neha::computer::dsh_cua",
-                        error = %error,
-                        "the DSH CUA helper probe failed; using agent-desktop fallback when available"
-                    );
+                let probe = dsh.probe().await;
+                match probe {
+                    Ok((true, _)) => {
+                        *self.dsh_state.lock().await = Some(Ok(()));
+                        Some(dsh.as_ref())
+                    }
+                    Ok((false, _)) => {
+                        let agent_ready = if self.installation.is_some() {
+                            let status = self.status().await.unwrap_or_default();
+                            ready(&status)
+                        } else {
+                            false
+                        };
+                        if agent_ready {
+                            *self.dsh_state.lock().await = Some(Err(
+                                "the DSH CUA helper is waiting for a missing permission; using the ready agent-desktop fallback"
+                                    .to_owned(),
+                            ));
+                            None
+                        } else {
+                            *self.dsh_state.lock().await = Some(Ok(()));
+                            Some(dsh.as_ref())
+                        }
+                    }
+                    Err(error) => {
+                        tracing::warn!(
+                            target: "neha::computer::dsh_cua",
+                            error = %error,
+                            "the DSH CUA helper probe failed; using agent-desktop fallback when available"
+                        );
+                        *self.dsh_state.lock().await = Some(Err(error.clone()));
+                        None
+                    }
                 }
-                *self.dsh_state.lock().await = Some(result);
-                ok.then_some(dsh.as_ref())
             }
         }
     }
@@ -821,6 +869,52 @@ impl LocalApps {
     #[allow(dead_code)]
     pub async fn driver(&self) -> AppControlDriver {
         self.app_ready().await.2
+    }
+
+    /// Shows the DSH helper's permission guide or opens the operating
+    /// system's permission settings for one reported permission kind.
+    ///
+    /// The Space sends the permission name it shows (`accessibility` or
+    /// `screen_recording`); this maps it to the helper's native spelling.
+    pub async fn request_permission(
+        &self,
+        permission: &str,
+        open_settings: bool,
+    ) -> Result<String, String> {
+        let Some(dsh) = &self.dsh_cua else {
+            return Err(
+                "this Local Computer has no DSH CUA helper to show a permission guide; grant the permission in the operating system settings and reconnect"
+                    .to_owned(),
+            );
+        };
+        if dsh.platform() == super::dsh_cua::Platform::Windows {
+            return Err(
+                "Windows desktop access follows the active interactive session; unlock and sign in to this computer, then reconnect"
+                    .to_owned(),
+            );
+        }
+        let native = match permission {
+            "accessibility" => "accessibility",
+            "screen_recording" | "screenRecording" => "screenRecording",
+            other => {
+                return Err(format!(
+                    "unsupported permission {other:?}; expected accessibility or screen_recording"
+                ));
+            }
+        };
+        if open_settings {
+            dsh.open_permission_settings(native).await?;
+            Ok(
+                "Opened the permission settings. Grant the permission to DSH Computer Use, then reconnect this Local Computer."
+                    .to_owned(),
+            )
+        } else {
+            dsh.request_permission(native).await?;
+            Ok(
+                "Opened the permission guide. Follow it for DSH Computer Use, then reconnect this Local Computer."
+                    .to_owned(),
+            )
+        }
     }
 
     /// Performs one Bot action against the active driver's snapshots.

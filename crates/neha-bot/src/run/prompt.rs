@@ -1784,7 +1784,10 @@ pub fn run_tools_and_skills(
         .unwrap_or_default();
     let screen_tools = match screens {
         super::ScreenOffer::Hosted { .. } => true,
-        super::ScreenOffer::Local { apps, takeover } => apps || takeover,
+        super::ScreenOffer::Local {
+            app_tools,
+            takeover,
+        } => app_tools != super::AppToolsOffer::None || takeover,
         super::ScreenOffer::None => false,
     };
     let guides = state
@@ -1805,9 +1808,18 @@ pub fn run_tools_and_skills(
                 tools.push(neha_loop::tools::takeover_spec());
             }
         }
-        super::ScreenOffer::Local { apps, takeover } => {
-            if apps {
-                tools.extend(neha_loop::tools::app_specs());
+        super::ScreenOffer::Local {
+            app_tools,
+            takeover,
+        } => {
+            match app_tools {
+                super::AppToolsOffer::Legacy => {
+                    tools.extend(neha_loop::tools::legacy_app_specs());
+                }
+                super::AppToolsOffer::Current => {
+                    tools.extend(neha_loop::tools::app_specs());
+                }
+                super::AppToolsOffer::None => {}
             }
             if takeover {
                 tools.push(neha_loop::tools::takeover_spec());
@@ -2363,7 +2375,9 @@ mod tests {
                     continue;
                 };
                 assert!(
-                    neha_loop::tools::NAMES.contains(&tool) || NON_TOOL_TERMS.contains(&tool),
+                    neha_loop::tools::NAMES.contains(&tool)
+                        || neha::tool::is_app_tool(tool)
+                        || NON_TOOL_TERMS.contains(&tool),
                     "{name} names {tool:?}, which is neither a built-in tool nor an allowed term"
                 );
             }
@@ -3899,5 +3913,91 @@ mod tests {
                 && text.contains("(local, PowerShell on Windows)"),
             "multi-computer prompt labels each Computer's shell: {text}"
         );
+    }
+
+    #[test]
+    fn local_application_tool_offers_follow_the_channel_version() {
+        let fixture = fixture(false, false);
+        let state = neha_record::state::SharedState::from_state(fixture.state.clone());
+        let offered = |app_tools: crate::run::AppToolsOffer| {
+            run_tools_and_skills(
+                &state,
+                fixture.bot,
+                fixture.owner,
+                false,
+                crate::run::ScreenOffer::Local {
+                    app_tools,
+                    takeover: false,
+                },
+                Some(fixture.run),
+                Some(fixture.chat),
+                None,
+            )
+            .0
+            .into_iter()
+            .map(|tool| tool.name)
+            .collect::<Vec<_>>()
+        };
+        let legacy = offered(crate::run::AppToolsOffer::Legacy);
+        for name in [
+            "app_windows",
+            "app_snapshot",
+            "app_click",
+            "app_type",
+            "app_type_secret",
+            "app_set_value",
+            "app_scroll",
+        ] {
+            assert!(
+                legacy.contains(&name.to_owned()),
+                "legacy offer lacks {name}: {legacy:?}"
+            );
+        }
+        for name in ["app_observe", "app_act"] {
+            assert!(
+                !legacy.contains(&name.to_owned()),
+                "legacy offer leaks {name}"
+            );
+        }
+        let current = offered(crate::run::AppToolsOffer::Current);
+        for name in ["app_windows", "app_observe", "app_act"] {
+            assert!(
+                current.contains(&name.to_owned()),
+                "current offer lacks {name}: {current:?}"
+            );
+        }
+        for name in [
+            "app_snapshot",
+            "app_click",
+            "app_type",
+            "app_type_secret",
+            "app_set_value",
+            "app_scroll",
+        ] {
+            assert!(
+                !current.contains(&name.to_owned()),
+                "current offer leaks {name}"
+            );
+        }
+        let none = offered(crate::run::AppToolsOffer::None);
+        assert!(
+            !none.iter().any(|name| neha::tool::is_app_tool(name)),
+            "no application tools are offered without a ready driver: {none:?}"
+        );
+        // Both offers keep the same desktop guidance.
+        let (_, text) = run_tools_and_skills(
+            &state,
+            fixture.bot,
+            fixture.owner,
+            false,
+            crate::run::ScreenOffer::Local {
+                app_tools: crate::run::AppToolsOffer::Legacy,
+                takeover: false,
+            },
+            Some(fixture.run),
+            Some(fixture.chat),
+            None,
+        );
+        assert!(text.contains("- neha:doc:"), "{text}");
     }
 }

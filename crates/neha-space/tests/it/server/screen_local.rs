@@ -1799,6 +1799,19 @@ async fn never_ask_keeps_the_first_use_local_card() {
     running.shutdown().await;
 }
 
+fn offered_tool_names(recorded: &std::sync::Arc<std::sync::Mutex<Vec<Value>>>) -> Vec<String> {
+    let requests = recorded.lock().unwrap();
+    requests
+        .first()
+        .expect("the Model request carries tools")
+        .get("tools")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|tool| tool["function"]["name"].as_str().map(ToOwned::to_owned))
+        .collect()
+}
+
 async fn next_screen_command(
     device: &mut Socket,
 ) -> (u64, neha_computer::screen_driver::ScreenCommand) {
@@ -1821,7 +1834,7 @@ async fn next_screen_command(
 async fn a_consented_local_owner_uses_app_observe_and_app_act_without_an_app_control_wall() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _owner) = admin(&running, &invite).await;
-    let (base, provider_task) = scripted_provider(vec![
+    let (base, provider_task, recorded) = scripted_provider_recording(vec![
         tool("app_observe", json!({"app": "app-1", "window": "w1"})),
         tool(
             "app_act",
@@ -1852,6 +1865,26 @@ async fn a_consented_local_owner_uses_app_observe_and_app_act_without_an_app_con
 
     let run = run_of(&submit(&mut socket, chat, "click Save in Notes", None).await);
     let approval = approval_for_run(&mut socket, run).await;
+    let offered = offered_tool_names(&recorded);
+    for name in ["app_windows", "app_observe", "app_act"] {
+        assert!(
+            offered.iter().any(|tool| tool == name),
+            "v22 offers {name}: {offered:?}"
+        );
+    }
+    for name in [
+        "app_snapshot",
+        "app_click",
+        "app_type",
+        "app_type_secret",
+        "app_set_value",
+        "app_scroll",
+    ] {
+        assert!(
+            !offered.iter().any(|tool| tool == name),
+            "v22 hides {name}: {offered:?}"
+        );
+    }
     assert_eq!(
         approval["reason"], "first_use_local",
         "the unified first-use card covers application control"
@@ -2060,5 +2093,283 @@ async fn a_failed_app_act_step_stops_the_batch_and_reports_progress() {
     device.close(None).await.ok();
     socket.close(None).await.unwrap();
     provider_task.abort();
+    running.shutdown().await;
+}
+
+// An upgraded Space keeps an un-upgraded version 21 daemon's application
+// control alive by offering the seven older tools and sending the old
+// ScreenCommand frames. The owner's Ask rule still applies to those tools.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_version_21_daemon_keeps_the_legacy_application_tools_and_rules() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _owner) = admin(&running, &invite).await;
+    let (base, provider_task, recorded) = scripted_provider_recording(vec![
+        tool("app_snapshot", json!({"window": "w1"})),
+        tool("app_click", json!({"target": "@snap-1:e1"})),
+        text("done"),
+    ])
+    .await;
+    command(&mut socket, Id::new(), provider_add(base)).await;
+    let (computer, machine) = paired_computer(&mut socket, &running).await;
+    let (bot, chat) = local_bot(&mut socket, computer, "Scout").await;
+    command(
+        &mut socket,
+        Id::new(),
+        add_rule(bot, neha::record::RuleEffect::Ask, "app_click", None, None),
+    )
+    .await;
+    let mut device = raw_computer(&running, &machine).await;
+    device
+        .send(Message::Text(
+            json!({
+                "type": "hello",
+                "version": 21,
+                "computer": computer,
+                "workspace": MACHINE_WORKSPACE,
+                "sandbox": true,
+                "supports_screen": true,
+                "supports_local_viewing": true,
+                "supports_local_control": true,
+                "supports_app_control": true,
+                "permissions": [{"kind": "accessibility", "state": "granted"}],
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    wait_online(&mut socket, computer).await;
+
+    let run = run_of(&submit(&mut socket, chat, "click Save", None).await);
+    let approval = approval_for_run(&mut socket, run).await;
+    assert_eq!(approval["reason"], "first_use_local", "{approval}");
+    let offered = offered_tool_names(&recorded);
+    for name in [
+        "app_windows",
+        "app_snapshot",
+        "app_click",
+        "app_type",
+        "app_type_secret",
+        "app_set_value",
+        "app_scroll",
+    ] {
+        assert!(
+            offered.iter().any(|tool| tool == name),
+            "v21 offers {name}: {offered:?}"
+        );
+    }
+    for name in ["app_observe", "app_act"] {
+        assert!(
+            !offered.iter().any(|tool| tool == name),
+            "v21 hides {name}: {offered:?}"
+        );
+    }
+    decide_approval(&mut socket, id_of(&approval["approval"]), true, true).await;
+
+    let (id, command) = next_screen_command(&mut device).await;
+    assert!(
+        matches!(command, ScreenCommand::AppSnapshot { ref window } if window == "w1"),
+        "the legacy snapshot frame reaches the daemon: {command:?}"
+    );
+    reply_action(
+        &mut device,
+        id,
+        ActionStatus::Succeeded,
+        "snapshot: snap-1\n- @snap-1:e1 AXButton \"Save\"",
+    )
+    .await;
+
+    // The explicit Ask rule on the legacy app_click tool still asks.
+    let approval = approval_for_run(&mut socket, run).await;
+    assert_eq!(approval["reason"], "rule", "{approval}");
+    assert_eq!(approval["tool"], "app_click", "{approval}");
+    decide_approval(&mut socket, id_of(&approval["approval"]), true, false).await;
+
+    let (id, command) = next_screen_command(&mut device).await;
+    assert!(
+        matches!(command, ScreenCommand::AppClick { ref target } if target == "@snap-1:e1"),
+        "the legacy click frame reaches the daemon: {command:?}"
+    );
+    reply_action(&mut device, id, ActionStatus::Succeeded, "done").await;
+    assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
+
+    device.close(None).await.ok();
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}
+
+async fn next_permission_request(device: &mut Socket) -> (u64, String, bool) {
+    loop {
+        match next_host_frame(device).await {
+            HostFrame::PermissionRequest {
+                id,
+                permission,
+                open_settings,
+            } => return (id, permission, open_settings),
+            HostFrame::Ping => continue,
+            other => panic!("expected a permission request, got {other:?}"),
+        }
+    }
+}
+
+// The Computer panel's permission-guide command reaches a current daemon and
+// returns its readable answer; the old daemon is refused before the new
+// permission frame reaches its wire.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_local_permission_request_reaches_a_current_daemon_and_never_an_old_one() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _owner) = admin(&running, &invite).await;
+    let (computer, machine) = paired_computer(&mut socket, &running).await;
+    let mut device = raw_computer(&running, &machine).await;
+    device
+        .send(Message::Text(
+            json!({
+                "type": "hello",
+                "version": 22,
+                "computer": computer,
+                "workspace": MACHINE_WORKSPACE,
+                "sandbox": false,
+                "supports_screen": false,
+                "supports_local_viewing": false,
+                "supports_local_control": false,
+                "supports_app_control": false,
+                "permissions": [
+                    {"kind": "accessibility", "state": "denied"},
+                    {"kind": "screen_recording", "state": "denied"}
+                ],
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    wait_online(&mut socket, computer).await;
+
+    let worker = async {
+        let (id, permission, open_settings) = next_permission_request(&mut device).await;
+        assert_eq!(permission, "accessibility");
+        assert!(!open_settings);
+        reply_action(
+            &mut device,
+            id,
+            ActionStatus::Succeeded,
+            "opened the permission guide",
+        )
+        .await;
+        let (id, permission, open_settings) = next_permission_request(&mut device).await;
+        assert_eq!(permission, "screen_recording");
+        assert!(open_settings);
+        reply_action(
+            &mut device,
+            id,
+            ActionStatus::Succeeded,
+            "opened the permission settings",
+        )
+        .await;
+    };
+    let commands = async {
+        let first = try_command(
+            &mut socket,
+            Id::new(),
+            CommandCall::ComputerPermissionRequest {
+                computer,
+                permission: "accessibility".to_owned(),
+                open_settings: false,
+            },
+        )
+        .await
+        .expect("the guide request succeeds");
+        assert_eq!(first.1["message"], "opened the permission guide");
+        let second = try_command(
+            &mut socket,
+            Id::new(),
+            CommandCall::ComputerPermissionRequest {
+                computer,
+                permission: "screen_recording".to_owned(),
+                open_settings: true,
+            },
+        )
+        .await
+        .expect("the settings request succeeds");
+        assert_eq!(second.1["message"], "opened the permission settings");
+        // A permission the Space cannot guide is refused before any frame.
+        let refused = try_command(
+            &mut socket,
+            Id::new(),
+            CommandCall::ComputerPermissionRequest {
+                computer,
+                permission: "atspi".to_owned(),
+                open_settings: false,
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(refused.0, ErrorCode::InvalidArgument);
+        assert!(
+            refused.1.contains("accessibility or screen_recording"),
+            "{}",
+            refused.1
+        );
+    };
+    tokio::join!(commands, worker);
+    device.close(None).await.ok();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+// A version 21 daemon is refused before the permission frame reaches its
+// wire, so its channel never closes on an unknown HostFrame.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_version_21_daemon_is_refused_the_permission_guide_without_a_frame() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _owner) = admin(&running, &invite).await;
+    let (computer, machine) = paired_computer(&mut socket, &running).await;
+    let mut device = raw_computer(&running, &machine).await;
+    device
+        .send(Message::Text(
+            json!({
+                "type": "hello",
+                "version": 21,
+                "computer": computer,
+                "workspace": MACHINE_WORKSPACE,
+                "sandbox": false,
+                "supports_screen": false,
+                "supports_local_viewing": false,
+                "supports_local_control": false,
+                "supports_app_control": false,
+                "permissions": [{"kind": "accessibility", "state": "denied"}],
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    wait_online(&mut socket, computer).await;
+    let refused = try_command(
+        &mut socket,
+        Id::new(),
+        CommandCall::ComputerPermissionRequest {
+            computer,
+            permission: "accessibility".to_owned(),
+            open_settings: false,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(refused.0, ErrorCode::InvalidArgument);
+    assert!(
+        refused.1.contains("channel version 21") && refused.1.contains("22"),
+        "{}",
+        refused.1
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), next_host_frame(&mut device))
+            .await
+            .is_err(),
+        "no permission frame reaches an older daemon"
+    );
+    device.close(None).await.ok();
+    socket.close(None).await.unwrap();
     running.shutdown().await;
 }

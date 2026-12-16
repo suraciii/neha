@@ -12,4 +12,4 @@ pub(crate) mod test_support;
 pub(crate) use agent::DshCua;
 pub(crate) use install::{Install, install_root, supported_platform};
 #[allow(unused_imports)]
-pub(crate) use protocol::ClientConfig;
+pub(crate) use protocol::{ClientConfig, Platform};

@@ -920,11 +920,7 @@ fn plan_approval_bound_with_taint(
                 | neha_loop::tools::PROCESS_START
                 | neha_loop::tools::TRANSFER_FILE
                 | neha_loop::tools::SHELL
-        ) || (app_tool
-            && !matches!(
-                call.tool.as_str(),
-                neha_loop::tools::APP_WINDOWS | neha_loop::tools::APP_OBSERVE
-            ));
+        ) || (app_tool && !neha::tool::is_app_read(&call.tool));
         let tainted_mutation =
             changes_machine && (call.tool != neha_loop::tools::SHELL || !read_only_shell);
         let local_dispatched = || Dispatched {

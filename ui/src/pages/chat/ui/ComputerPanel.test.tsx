@@ -181,7 +181,7 @@ function view(
 function permissionRows(container: HTMLElement): string[][] {
   return [...container.querySelectorAll(".computer__permissions .computer__fact")].map((row) => [
     row.querySelector("dt")?.textContent ?? "",
-    row.querySelector("dd")?.textContent ?? "",
+    row.querySelector(".computer__permission-state")?.textContent ?? "",
   ]);
 }
 
@@ -395,6 +395,79 @@ describe("ComputerPanel screen capability", () => {
       ["桌面录制", "未知"],
       ["屏幕访问", "未知"],
     ]);
+  });
+
+  it("offers permission guidance only on denied permissions of the owner's online Local Computer", async () => {
+    const command = vi.fn(async () => ({ message: "opened" }));
+    const screen = view(
+      {
+        kind: "local",
+        online: true,
+        permissions: [
+          { kind: "accessibility", state: "denied" },
+          { kind: "screen_recording", state: "denied" },
+          { kind: "atspi", state: "denied" },
+        ],
+      },
+      null,
+      bot,
+      { commands: { command } as unknown as Commands },
+    );
+    const rows = [...screen.container.querySelectorAll(".computer__permissions .computer__fact")];
+    expect(rows).toHaveLength(3);
+    expect(rows[0]?.querySelectorAll("button")).toHaveLength(2);
+    expect(rows[1]?.querySelectorAll("button")).toHaveLength(2);
+    expect(rows[2]?.querySelectorAll("button")).toHaveLength(0);
+    const request = rows[0]?.querySelector<HTMLButtonElement>(
+      ".computer__permission-action:not(:last-child)",
+    );
+    if (!request) throw new Error("no request permission button");
+    fireEvent.click(request);
+    await waitFor(() =>
+      expect(command).toHaveBeenCalledWith("computer_permission_request", {
+        computer: "p1",
+        permission: "accessibility",
+        open_settings: false,
+      }),
+    );
+    await waitFor(() =>
+      expect(
+        screen.container.querySelector(".computer__permissions [role='status']")?.textContent,
+      ).toContain("Permission guide opened"),
+    );
+    const settings = rows[1]?.querySelector<HTMLButtonElement>(
+      ".computer__permission-action:last-child",
+    );
+    if (!settings) throw new Error("no open settings button");
+    fireEvent.click(settings);
+    await waitFor(() =>
+      expect(command).toHaveBeenCalledWith("computer_permission_request", {
+        computer: "p1",
+        permission: "screen_recording",
+        open_settings: true,
+      }),
+    );
+
+    // Another account, an offline Computer, or an SSH/Hosted kind gets no guide.
+    for (const denied of [
+      view(
+        { kind: "local", online: true, permissions: [{ kind: "accessibility", state: "denied" }] },
+        null,
+        bot,
+        { accountId: "u2" },
+      ),
+      view({
+        kind: "local",
+        online: false,
+        permissions: [{ kind: "accessibility", state: "denied" }],
+      }),
+      view({
+        kind: "ssh",
+        permissions: [{ kind: "accessibility", state: "denied" }],
+      }),
+    ]) {
+      expect(denied.container.querySelector(".computer__permission-action")).toBeNull();
+    }
   });
 });
 

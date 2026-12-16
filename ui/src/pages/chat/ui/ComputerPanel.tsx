@@ -139,6 +139,10 @@ export default function ComputerPanel(props: ComputerPanelProps) {
   const [stopFailed, setStopFailed] = createSignal(false);
   const [waking, setWaking] = createSignal(false);
   const [wakeFailed, setWakeFailed] = createSignal(false);
+  // The permission guide request is one in-flight operation per panel; its
+  // answer names the next step for the reader.
+  const [permissionBusy, setPermissionBusy] = createSignal<string | null>(null);
+  const [permissionFeedback, setPermissionFeedback] = createSignal<string | null>(null);
   // The Stop control confirms the sleep when background processes would end
   // with it, so the count is read when the control arms and again when it
   // confirms.
@@ -211,6 +215,8 @@ export default function ComputerPanel(props: ComputerPanelProps) {
       setStopFailed(false);
       setWaking(false);
       setWakeFailed(false);
+      setPermissionBusy(null);
+      setPermissionFeedback(null);
       // A confirmation and its count belong to the Computer that was on screen
       // when the reader armed them; another machine starts unarmed and unknown.
       setArmedStop(false);
@@ -495,6 +501,50 @@ export default function ComputerPanel(props: ComputerPanelProps) {
       { count },
     );
   };
+  const canGuidePermission = (permission: { kind: string; state: string }) =>
+    props.computer?.kind === "local" &&
+    props.computer.owner === props.accountId &&
+    props.computer.online === true &&
+    permission.state !== "granted" &&
+    (permission.kind === "accessibility" || permission.kind === "screen_recording");
+
+  async function requestPermission(kind: string, openSettings: boolean) {
+    const computer = props.computer;
+    if (
+      computer === null ||
+      permissionBusy() !== null ||
+      !canGuidePermission({ kind, state: "denied" })
+    ) {
+      return;
+    }
+    const key = `${kind}:${openSettings ? "settings" : "guide"}`;
+    setPermissionBusy(key);
+    setPermissionFeedback(null);
+    try {
+      await props.commands.command("computer_permission_request", {
+        computer: computer.id,
+        permission: kind,
+        open_settings: openSettings,
+      });
+      if (props.computer?.id === computer.id) {
+        setPermissionFeedback(
+          t(
+            openSettings
+              ? "computer.permissions.settingsOpened"
+              : "computer.permissions.guideOpened",
+          ),
+        );
+      }
+    } catch (error) {
+      if (props.computer?.id === computer.id) {
+        const message = error instanceof Error ? error.message.trim() : "";
+        setPermissionFeedback(message === "" ? t("computer.permissions.failed") : message);
+      }
+    } finally {
+      if (props.computer?.id === computer.id) setPermissionBusy(null);
+    }
+  }
+
   async function wakeComputer() {
     const computer = props.computer;
     if (computer === null || waking()) return;
@@ -1028,14 +1078,59 @@ export default function ComputerPanel(props: ComputerPanelProps) {
                     </h3>
                     <dl class="computer__facts">
                       <For each={target().computer.permissions ?? []}>
-                        {(permission) => (
-                          <div class="computer__fact">
-                            <dt>{permissionKind(permission.kind)}</dt>
-                            <dd>{permissionState(permission.state)}</dd>
-                          </div>
-                        )}
+                        {(permission) => {
+                          const guideKey = () => `${permission.kind}:guide`;
+                          const settingsKey = () => `${permission.kind}:settings`;
+                          return (
+                            <div class="computer__fact">
+                              <dt>{permissionKind(permission.kind)}</dt>
+                              <dd>
+                                <span class="computer__permission-line">
+                                  <span class="computer__permission-state">
+                                    {permissionState(permission.state)}
+                                  </span>
+                                  <Show when={canGuidePermission(permission)}>
+                                    <span class="computer__permission-actions">
+                                      <button
+                                        type="button"
+                                        class="computer__permission-action"
+                                        disabled={permissionBusy() !== null}
+                                        onClick={() =>
+                                          void requestPermission(permission.kind, false)
+                                        }
+                                      >
+                                        {permissionBusy() === guideKey()
+                                          ? t("computer.permissions.opening")
+                                          : t("computer.permissions.request")}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        class="computer__permission-action"
+                                        disabled={permissionBusy() !== null}
+                                        onClick={() =>
+                                          void requestPermission(permission.kind, true)
+                                        }
+                                      >
+                                        {permissionBusy() === settingsKey()
+                                          ? t("computer.permissions.opening")
+                                          : t("computer.permissions.openSettings")}
+                                      </button>
+                                    </span>
+                                  </Show>
+                                </span>
+                              </dd>
+                            </div>
+                          );
+                        }}
                       </For>
                     </dl>
+                    <Show when={permissionFeedback()}>
+                      {(feedback) => (
+                        <p class="computer__note" role="status">
+                          {feedback()}
+                        </p>
+                      )}
+                    </Show>
                   </section>
                 </Show>
 

@@ -580,6 +580,54 @@ describe("ComputersSection confirmations", () => {
     expect(onOpenDesktop).not.toHaveBeenCalled();
   });
 
+  it("requests permission guidance for a denied Local Computer permission", async () => {
+    const onRequestPermission = vi.fn(async () => "opened the permission guide");
+    const view = renderSection({
+      computers: [
+        makeComputer({
+          id: "local",
+          name: "Local",
+          kind: "local",
+          screen: false,
+          online: true,
+          permissions: [
+            { kind: "accessibility", state: "denied" },
+            { kind: "screen_recording", state: "denied" },
+            { kind: "atspi", state: "denied" },
+          ],
+        }),
+      ],
+      onRequestPermission,
+    });
+    const row = openDetail(view, "Local");
+    press(within(row as HTMLElement).getByRole("button", { name: /Device permissions/ }));
+    const requestButtons = within(row as HTMLElement).getAllByRole("button", {
+      name: "Request permission",
+    });
+    expect(requestButtons).toHaveLength(2);
+    fireEvent.click(requestButtons[0] as HTMLButtonElement);
+    await waitFor(() =>
+      expect(onRequestPermission).toHaveBeenCalledWith(
+        expect.objectContaining({ id: "local" }),
+        "accessibility",
+        false,
+      ),
+    );
+    await waitFor(() => expect(row.textContent).toContain("opened the permission guide"));
+    const settingsButtons = within(row as HTMLElement).getAllByRole("button", {
+      name: "Open settings",
+    });
+    expect(settingsButtons).toHaveLength(2);
+    fireEvent.click(settingsButtons[1] as HTMLButtonElement);
+    await waitFor(() =>
+      expect(onRequestPermission).toHaveBeenCalledWith(
+        expect.objectContaining({ id: "local" }),
+        "screen_recording",
+        true,
+      ),
+    );
+  });
+
   it("does not show app control for a Hosted Computer", () => {
     const view = renderSection({ computers: [makeComputer({ app_control: true })] });
     expect(openDetail(view, "Work").textContent).not.toContain("App control");

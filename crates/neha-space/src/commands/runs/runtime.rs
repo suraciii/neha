@@ -2246,7 +2246,10 @@ impl RedactingRuntime<'_> {
         let mut details: Vec<String> = Vec::new();
         for (index, step) in batch.steps.iter().enumerate() {
             if let Some(refusal) = self.batch_step_refusal(Some(step.is_input())).await {
-                return Ok(refusal);
+                return Ok(app_act_failure(
+                    refusal,
+                    format!("Completed {index}/{total} actions; the next action was refused"),
+                ));
             }
             let (result, kind) = match step {
                 AppStep::Command(action) => (
@@ -2286,7 +2289,10 @@ impl RedactingRuntime<'_> {
         }
         if batch.observe {
             if let Some(refusal) = self.batch_step_refusal(Some(false)).await {
-                return Ok(refusal);
+                return Ok(app_act_failure(
+                    refusal,
+                    format!("Completed {total}/{total} actions; the final observation was refused"),
+                ));
             }
             let result = self
                 .execute(Action::Screen {
