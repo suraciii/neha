@@ -463,8 +463,10 @@ mod tests {
             error.to_string().contains("timed out"),
             "unexpected error: {error}"
         );
+        // Paused-clock wakeups can fire a few milliseconds before the nominal
+        // deadline when measured from an Instant taken before `pause()`.
         assert!(
-            elapsed >= Duration::from_secs(5),
+            elapsed >= Duration::from_millis(4_900),
             "the read failed before the 5s bound: {elapsed:?}"
         );
         let nodes = directory.nodes.read().unwrap();
@@ -485,8 +487,10 @@ mod tests {
             error.to_string().contains("timed out"),
             "unexpected error: {error}"
         );
+        // Paused-clock wakeups can fire a few milliseconds before the nominal
+        // deadline when measured from an Instant taken before `pause()`.
         assert!(
-            elapsed >= Duration::from_secs(5),
+            elapsed >= Duration::from_millis(4_900),
             "the probe failed before the 5s bound: {elapsed:?}"
         );
         assert!(directory.cluster_nodes_compute_pool.load(Ordering::SeqCst));
