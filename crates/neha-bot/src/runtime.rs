@@ -275,7 +275,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::store::Projection as _;
+    use neha_record::store::Projection as _;
 
     fn event(
         kind: EventKind,
@@ -497,8 +497,8 @@ mod tests {
     fn resumed_event_replaces_resume_note() {
         let run = Id::new();
         let bot = Id::new();
-        let mut state = crate::state::State::default();
-        crate::state::push_resume_note_for_test(&mut state, run, "old".to_owned());
+        let mut state = neha_record::state::State::default();
+        state.resume_notes.insert(run, "old".to_owned());
         let event = Event {
             seq: neha::seq::Seq::from_i64(1).unwrap(),
             kind: EventKind::RunResumed,
@@ -519,7 +519,7 @@ mod tests {
             Some("old".to_owned())
         );
         runtime.observe_events(&[event]);
-        crate::state::push_resume_note_for_test(&mut state, run, "new sentence".to_owned());
+        state.resume_notes.insert(run, "new sentence".to_owned());
         assert_eq!(
             runtime.take_resume_note(&state, run),
             Some("new sentence".to_owned())

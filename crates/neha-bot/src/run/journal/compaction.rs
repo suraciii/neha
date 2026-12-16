@@ -11,10 +11,10 @@ use serde_json::Value;
 
 use crate::ports::{BotModelPort, PrivateModelCall};
 use crate::run::PendingRun;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use neha::record::Author;
 use neha_record::state::MessageView;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use neha_record::store::read::HistorySnapshot;
 
 /// The instruction the silent turn before a compaction reads.
@@ -387,7 +387,7 @@ pub fn summary_up_to_at<'a>(
 }
 
 /// Returns whether the snapshot holds a Bot reply after the prior summary.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn snapshot_bot_replied_since(
     snapshot: &HistorySnapshot,
     chat: Id,
@@ -405,7 +405,7 @@ pub fn snapshot_bot_replied_since(
     )
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn bot_replied_since_messages<'a>(
     messages: impl Iterator<Item = &'a MessageView>,
     group: bool,
@@ -426,7 +426,6 @@ fn bot_replied_since_messages<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::ModelClient;
 
     fn message(chat: Id, thread: Option<Id>, seq: i64, at: Timestamp) -> MessageView {
         MessageView {
@@ -583,73 +582,6 @@ mod tests {
         );
         assert!(parse_notes("no array here").is_empty());
     }
-    /// A private-call test server that records every request body.
-    async fn recording_server(
-        reply: impl Fn(usize) -> axum::response::Response + Send + Sync + 'static,
-    ) -> (
-        String,
-        std::sync::Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
-        tokio::task::JoinHandle<()>,
-    ) {
-        use std::sync::{Arc, Mutex};
-
-        use axum::Router;
-        use axum::body::Bytes;
-        use axum::routing::post;
-
-        let recorded = Arc::new(Mutex::new(Vec::new()));
-        let seen = Arc::clone(&recorded);
-        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let attempts = Arc::clone(&calls);
-        let reply = Arc::new(reply);
-        let app = Router::new().route(
-            "/v1/responses",
-            post(move |body: Bytes| {
-                let seen = Arc::clone(&seen);
-                let attempts = Arc::clone(&attempts);
-                let reply = Arc::clone(&reply);
-                async move {
-                    seen.lock()
-                        .unwrap()
-                        .push(serde_json::from_slice(&body).unwrap());
-                    let attempt = attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    (*reply)(attempt)
-                }
-            }),
-        );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let task = tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
-        });
-
-        (format!("http://{address}/v1"), recorded, task)
-    }
-
-    /// One Responses stream whose text is the given content.
-    fn responses_stream(text: &str) -> axum::response::Response {
-        use axum::body::Body;
-        use axum::http::header::CONTENT_TYPE;
-        use axum::response::Response;
-
-        let body = format!(
-            "data: {}\n\ndata: {}\n\n",
-            serde_json::json!({"type": "response.output_text.delta", "delta": text}),
-            serde_json::json!({
-                "type": "response.completed",
-                "response": {
-                    "status": "completed",
-                    "output": [],
-                    "usage": {"input_tokens": 1, "output_tokens": 1},
-                },
-            })
-        );
-        Response::builder()
-            .header(CONTENT_TYPE, "text/event-stream")
-            .body(Body::from(body))
-            .unwrap()
-    }
-
     fn flush_tools() -> Vec<ToolSpec> {
         vec![ToolSpec {
             name: "read_file".to_owned(),
@@ -658,10 +590,126 @@ mod tests {
         }]
     }
 
-    fn flush_compactor<'a>(client: &'a ModelClient, base_url: String) -> Compactor<'a> {
+    /// What one fake private Model call received.
+    struct CapturedCall {
+        base_url: String,
+        api_key: String,
+        model: String,
+        provider: String,
+        provider_scope: neha::usage::ProviderScope,
+        protocol: ProviderProtocol,
+        thinking: Option<Thinking>,
+        reads_images: bool,
+        cache_key: Option<String>,
+        budget: Option<Result<(), String>>,
+        meter_scope: Option<neha::usage::ProviderScope>,
+        request: neha_loop::ModelRequest,
+    }
+
+    /// A pure in-memory Model port that records every call and answers with
+    /// one fixed text reply (or a fixed failure).
+    struct FakeModel {
+        calls: std::sync::Mutex<Vec<CapturedCall>>,
+        reply: Result<Option<String>, ()>,
+    }
+
+    impl FakeModel {
+        fn replying(content: Option<&str>) -> Self {
+            Self {
+                calls: std::sync::Mutex::new(Vec::new()),
+                reply: Ok(content.map(ToOwned::to_owned)),
+            }
+        }
+
+        fn failing() -> Self {
+            Self {
+                calls: std::sync::Mutex::new(Vec::new()),
+                reply: Err(()),
+            }
+        }
+    }
+
+    impl BotModelPort for FakeModel {
+        fn complete<'a>(
+            &'a self,
+            call: &'a PrivateModelCall<'a>,
+            request: neha_loop::ModelRequest,
+        ) -> futures_util::future::BoxFuture<
+            'a,
+            Result<neha_loop::ModelReply, neha_loop::ModelFailure>,
+        > {
+            self.calls.lock().unwrap().push(CapturedCall {
+                base_url: call.base_url.to_owned(),
+                api_key: call.api_key.to_owned(),
+                model: call.model.to_owned(),
+                provider: call.provider.to_owned(),
+                provider_scope: call.provider_scope,
+                protocol: call.protocol,
+                thinking: call.thinking.clone(),
+                reads_images: call.reads_images,
+                cache_key: call.cache_key.clone(),
+                budget: call.budget.map(|budget| budget()),
+                meter_scope: call.meter.as_ref().map(|meter| meter.scope()),
+                request,
+            });
+            let reply = match &self.reply {
+                Ok(content) => Ok(neha_loop::ModelReply {
+                    content: content.clone(),
+                    reasoning: None,
+                    tool_calls: Vec::new(),
+                    usage: neha::usage::Usage::default(),
+                    continuation: None,
+                }),
+                Err(()) => Err(neha_loop::ModelFailure {
+                    code: neha::error::ErrorCode::Unavailable,
+                    detail: "upstream unavailable".to_owned(),
+                    usage: neha::usage::Usage::default(),
+                    context_too_large: false,
+                    budget_exceeded: false,
+                }),
+            };
+            Box::pin(async move { reply })
+        }
+
+        fn resolve_review<'a>(
+            &'a self,
+            _acting: Id,
+        ) -> futures_util::future::BoxFuture<'a, crate::run::auto_review::ReviewResolution>
+        {
+            Box::pin(async { unimplemented!("a compaction Model resolves no review") })
+        }
+
+        fn review_chat<'a>(
+            &'a self,
+            _target: &'a crate::run::auto_review::ReviewTarget,
+            _system: &'a str,
+            _user: &'a str,
+            _max_output: u32,
+            _draining: &'a (dyn Fn() -> Result<(), String> + Send + Sync),
+            _meter: Option<&'a dyn neha::billing::UsageMeter>,
+        ) -> futures_util::future::BoxFuture<'a, Result<String, ()>> {
+            Box::pin(async { unimplemented!("a compaction Model runs no review chat") })
+        }
+
+        fn resolve_run_model<'a>(
+            &'a self,
+            _store: Option<&'a dyn neha_record::store::RecordBackend>,
+            _state: neha_record::state::StateRef<'a>,
+            _bot: &'a neha_record::state::BotView,
+            _acting: Id,
+            _default_thinking: Option<neha::surface::ThinkingLevel>,
+        ) -> futures_util::future::BoxFuture<
+            'a,
+            Result<crate::ports::ResolvedRunModel, crate::error::BotError>,
+        > {
+            Box::pin(async { unimplemented!("a compaction Model resolves no run Model") })
+        }
+    }
+
+    fn flush_compactor<'a>(model: &'a dyn BotModelPort, base_url: &str) -> Compactor<'a> {
         Compactor {
-            model_port: client,
-            base_url,
+            model_port: model,
+            base_url: base_url.to_owned(),
             api_key: "sk-test".to_owned(),
             model: "test-model".to_owned(),
             provider: "test-provider".to_owned(),
@@ -677,118 +725,162 @@ mod tests {
         }
     }
 
-    /// A Deployment-scoped meter, so `SpaceModel` would sanitize an upstream
-    /// 400 instead of exposing its field names.
-    struct DeploymentMeter;
-
-    impl neha_record::billing::UsageMeter for DeploymentMeter {
-        fn scope(&self) -> neha::usage::ProviderScope {
-            neha::usage::ProviderScope::Deployment
-        }
-
-        fn begin_attempt(
-            &self,
-            _estimate: crate::billing::CallEstimate,
-        ) -> crate::billing::BoxMeterFuture<
-            '_,
-            Result<Option<crate::billing::ReservationGuard>, String>,
-        > {
-            Box::pin(async { Ok(None) })
-        }
-
-        fn record_attempt(
-            &self,
-            _attempt: u32,
-            _usage: neha::usage::Usage,
-            _reported_cost_micro_usd: Option<u64>,
-        ) -> crate::billing::BoxMeterFuture<'_, ()> {
-            Box::pin(async {})
-        }
-    }
-
     #[tokio::test]
     async fn a_flush_reuses_the_runs_tools_cache_key_and_disabled_tool_choice() {
-        let (base, recorded, task) = recording_server(|_| responses_stream("[]")).await;
-        let client = ModelClient::new(crate::config::SecurityPolicy::default()).unwrap();
-        let compactor = flush_compactor(&client, base);
+        let model = FakeModel::replying(Some("[]"));
+        let compactor = flush_compactor(&model, "http://provider.invalid/v1");
 
         let notes = compactor
             .flush(&[LoopMessage::user("hello")], &flush_tools())
             .await;
         assert!(notes.is_empty());
 
-        let bodies = recorded.lock().unwrap();
-        assert_eq!(bodies.len(), 1);
-        let body = &bodies[0];
-        assert_eq!(body["prompt_cache_key"], "neha:cache");
-        assert_eq!(body["tool_choice"], "none");
+        let calls = model.calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        let call = &calls[0];
+        assert_eq!(call.base_url, "http://provider.invalid/v1");
+        assert_eq!(call.api_key, "sk-test");
+        assert_eq!(call.model, "test-model");
+        assert_eq!(call.provider, "test-provider");
+        assert_eq!(call.provider_scope, neha::usage::ProviderScope::Space);
+        assert_eq!(call.protocol, ProviderProtocol::OpenAiResponses);
+        assert!(call.thinking.is_none());
+        assert!(call.reads_images);
+        assert_eq!(call.cache_key.as_deref(), Some("neha:cache"));
+        assert!(
+            call.budget.is_none() && call.meter_scope.is_none(),
+            "a flush without a Run budget or meter sends neither"
+        );
+        assert_eq!(call.request.max_output, 4_096, "the flush turn's cap");
+        assert!(
+            call.request.disable_tools,
+            "the flush turn disables the tools while keeping their table"
+        );
         assert_eq!(
-            body["tools"][0]["name"], "read_file",
+            call.request.tools[0].name, "read_file",
             "the tool table stays in the request for the cached prefix"
         );
-        let input = body["input"].as_array().unwrap();
-        let last = input.last().unwrap();
-        assert_eq!(last["role"], "user");
+        let last = call.request.messages.last().unwrap();
+        assert_eq!(last.role, LoopRole::User);
         assert!(
-            last["content"][0]["text"]
-                .as_str()
+            last.content
+                .as_deref()
                 .is_some_and(|text| text.contains("Write down the important facts")),
-            "the flush sentence is the projection's last turn: {last}"
+            "the flush sentence is the projection's last turn: {last:?}"
         );
-        task.abort();
     }
 
     #[tokio::test]
-    async fn a_deployment_flush_degrades_tool_choice_inside_the_protocol() {
-        use axum::http::StatusCode;
-        use axum::response::IntoResponse;
-
-        let (base, recorded, task) = recording_server(|attempt| {
-            if attempt == 0 {
-                (
-                    StatusCode::BAD_REQUEST,
-                    axum::Json(serde_json::json!({"error": {
-                        "message": "Unsupported parameter: tool_choice",
-                        "param": "tool_choice",
-                        "code": "unknown_parameter",
-                    }})),
-                )
-                    .into_response()
-            } else {
-                responses_stream(r#"[{"text": "the retry writes a lasting fact"}]"#)
-            }
-        })
-        .await;
-        let client = ModelClient::new(crate::config::SecurityPolicy::default()).unwrap();
-        let mut compactor = flush_compactor(&client, base);
-        compactor.meter = Some(std::sync::Arc::new(DeploymentMeter));
-
-        let notes = compactor
-            .flush(&[LoopMessage::user("hello")], &flush_tools())
-            .await;
+    async fn flush_and_summary_cap_output_and_degrade_on_failure_or_empty_text() {
+        let model = FakeModel::replying(Some("  "));
+        let mut compactor = flush_compactor(&model, "http://provider.invalid/v1");
+        compactor.model_max_output = 50;
         assert_eq!(
-            notes,
-            [FlushedNote {
-                text: "the retry writes a lasting fact".to_owned(),
-                replaces: Vec::new(),
-            }],
-            "the flush reads the notes from the retried request"
+            compactor
+                .summarize(&[LoopMessage::user("the release ships Friday")])
+                .await,
+            None,
+            "a blank summary is no summary"
         );
+        {
+            let calls = model.calls.lock().unwrap();
+            assert_eq!(calls.len(), 1);
+            assert_eq!(
+                calls[0].request.max_output, 50,
+                "a private request asks for no more than the Model can give"
+            );
+            assert!(calls[0].request.tools.is_empty());
+            assert!(!calls[0].request.disable_tools);
+            assert!(
+                calls[0].request.messages[0]
+                    .content
+                    .as_deref()
+                    .is_some_and(|text| text.contains("You summarize")),
+                "the summary request carries its handoff prompt"
+            );
+            assert!(
+                calls[0].request.messages[1]
+                    .content
+                    .as_deref()
+                    .is_some_and(|text| text.contains("the release ships Friday")),
+                "the summary reads the projected span as data"
+            );
+        }
 
-        let bodies = recorded.lock().unwrap();
+        let failed = FakeModel::failing();
+        let compactor = flush_compactor(&failed, "http://provider.invalid/v1");
         assert_eq!(
-            bodies.len(),
-            2,
-            "the protocol adapter retries once; compaction adds no attempt"
+            compactor.summarize(&[LoopMessage::user("old fact")]).await,
+            None,
+            "a failed summary leaves the span unsummarized"
         );
-        assert_eq!(bodies[0]["tool_choice"], "none");
-        assert_eq!(bodies[1]["prompt_cache_key"], "neha:cache");
         assert!(
-            bodies[1].get("tool_choice").is_none() && bodies[1].get("tools").is_none(),
-            "the fallback sends no tools it cannot forbid: {}",
-            bodies[1]
+            compactor
+                .flush(&[LoopMessage::user("hello")], &flush_tools())
+                .await
+                .is_empty(),
+            "a failed flush records no notes"
         );
-        task.abort();
+    }
+
+    #[tokio::test]
+    async fn a_private_call_forwards_the_runs_budget_and_usage_meter() {
+        struct SpaceMeter;
+
+        impl neha::billing::UsageMeter for SpaceMeter {
+            fn scope(&self) -> neha::usage::ProviderScope {
+                neha::usage::ProviderScope::Space
+            }
+
+            fn begin_attempt(
+                &self,
+                _estimate: neha::billing::CallEstimate,
+            ) -> neha::billing::BoxMeterFuture<
+                '_,
+                Result<Option<neha::billing::ReservationGuard>, String>,
+            > {
+                Box::pin(async { Ok(None) })
+            }
+
+            fn record_attempt(
+                &self,
+                _attempt: u32,
+                _usage: neha::usage::Usage,
+                _reported_cost_micro_usd: Option<u64>,
+            ) -> neha::billing::BoxMeterFuture<'_, ()> {
+                Box::pin(async {})
+            }
+        }
+
+        let model = FakeModel::replying(Some("[]"));
+        let checks = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = std::sync::Arc::clone(&checks);
+        let budget = move || {
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        };
+        let compactor = flush_compactor(&model, "http://provider.invalid/v1")
+            .with_budget_guard(&budget)
+            .with_usage_meter(std::sync::Arc::new(SpaceMeter));
+
+        assert!(
+            compactor
+                .flush(&[LoopMessage::user("hello")], &flush_tools())
+                .await
+                .is_empty()
+        );
+        assert_eq!(
+            checks.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "the Run budget guards every private call"
+        );
+        let calls = model.calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].budget, Some(Ok(())));
+        assert_eq!(
+            calls[0].meter_scope,
+            Some(neha::usage::ProviderScope::Space)
+        );
     }
 
     #[test]

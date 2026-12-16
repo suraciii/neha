@@ -1,91 +1,3 @@
-#[tokio::test]
-async fn a_drain_while_the_bot_gate_is_held_refuses_the_action_start() {
-    use std::sync::atomic::AtomicBool;
-    use std::sync::{Arc, Mutex};
-    use std::time::Duration;
-
-    use neha::record::{Author, EventDraft, EventKind};
-
-    use super::{PromptParts, RunLog};
-    use crate::commands::fixtures::TestSpace;
-    use neha_record::state::AccessView;
-
-    let space = TestSpace::open().await;
-    let run = crate::commands::fixtures::run_view(None);
-    let (bot, chat, acting, run_id) = (run.bot, run.chat, run.acting, run.id);
-    space
-        .state
-        .write()
-        .expect("the Space state")
-        .runs
-        .insert(run_id, run);
-    let log = RunLog {
-        plane: space.deps().plane.as_ref(),
-        deps: space.deps(),
-        bot,
-        acting,
-        run: run_id,
-        chat,
-        cwd: None,
-        access: AccessView {
-            full_access: false,
-            grants: Vec::new(),
-            read_grants: Vec::new(),
-            cwd_writable: false,
-            computers: Vec::new(),
-        },
-        cards: Arc::new(Mutex::new(std::collections::HashMap::new())),
-        attempted: Arc::new(AtomicBool::new(false)),
-        parts: PromptParts {
-            bot_name: "Test Bot".to_owned(),
-            bot,
-            chat,
-            run: run_id,
-            acting,
-            skills: String::new(),
-            unavailable_mcps: Vec::new(),
-            prerequisite_evidence: std::collections::HashMap::new(),
-            runtime: space.plane.runtime.clone(),
-        },
-        history_cursors: Vec::new(),
-    };
-
-    // Hold the Bot's gate while the Action start waits for it, begin the
-    // drain, then release the gate: the start must be refused under it.
-    let gate = space.plane.runs.gate(bot).await;
-    let draft = EventDraft::new(
-        EventKind::ActionStarted,
-        Author::Bot(bot),
-        serde_json::json!({"run": run_id}),
-    )
-    .acting(acting);
-    let mut append = Box::pin(log.append_action_started(vec![draft]));
-    assert!(
-        tokio::time::timeout(Duration::from_millis(20), &mut append)
-            .await
-            .is_err(),
-        "the Action start waits for the Bot gate"
-    );
-
-    space.plane.runs.begin_drain();
-    drop(gate);
-
-    let error = append
-        .await
-        .expect_err("a drain while the gate is held refuses the Action start");
-    assert!(matches!(error, super::LoopError::Draining), "{error:?}");
-    assert!(
-        space
-            .state
-            .read()
-            .expect("the Space state")
-            .runs
-            .get(&run_id)
-            .is_some_and(|run| run.actions.is_empty()),
-        "no ActionStarted reached the record"
-    );
-}
-
 #[test]
 fn finish_run_builds_one_decodable_terminal_event() {
     use neha::record::Author;
@@ -129,39 +41,61 @@ use neha::config::LimitsConfig;
 
 #[test]
 fn a_draining_computer_names_the_reason_its_run_must_stop() {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    use neha::id::Id;
     use neha_record::state::{HotControlState, RunStatus, SharedState};
 
-    let worker = crate::workers::WorkerRuntime::new(crate::workers::WorkerConfig::for_test(
-        "http://127.0.0.1:1",
-        "secret",
-        false,
-        Duration::from_secs(60),
-    ))
+    let computer = Id::new();
+    let mut run: neha_record::state::RunView = serde_json::from_value(serde_json::json!({
+        "id": Id::new(),
+        "chat": Id::new(),
+        "bot": Id::new(),
+        "acting": Id::new(),
+        "command": Id::new(),
+        "message": Id::new(),
+        "seq": "1",
+        "status": "running",
+        "reply": null,
+        "usage": null,
+        "error": null,
+        "approval": null,
+        "vault_request": null,
+        "question": null,
+        "cwd": null,
+        "once_grant": null,
+        "steps": [],
+        "actions": [],
+        "plan": [],
+    }))
     .unwrap();
-    let computer = neha::id::Id::new();
-    let mut run = crate::commands::fixtures::run_view(None);
     run.computer = Some(computer);
     run.status = RunStatus::Running;
-    let state = SharedState::from_state(HotControlState::default());
+    let state = SharedState::new(
+        HotControlState::default(),
+        std::sync::Arc::new(neha_record::state::FatalHandlers::default()),
+    );
     state.write().unwrap().runs.insert(run.id, run.clone());
+    let draining = Mutex::new(HashMap::<Id, String>::new());
+    let reason = |computer: Id| draining.lock().unwrap().get(&computer).cloned();
 
     assert_eq!(
-        super::draining_refusal(|computer| worker.draining_reason(computer), &state, run.id),
+        super::draining_refusal(reason, &state, run.id),
         None,
         "a Computer that is not draining admits its Run"
     );
-    worker.mark_draining(computer, "Hosted Computers are paused");
+    draining
+        .lock()
+        .unwrap()
+        .insert(computer, "Hosted Computers are paused".to_owned());
     assert_eq!(
-        super::draining_refusal(|computer| worker.draining_reason(computer), &state, run.id)
-            .as_deref(),
+        super::draining_refusal(reason, &state, run.id).as_deref(),
         Some("Hosted Computers are paused"),
         "the refusal the Computer entered drains every Run bound to it"
     );
-    worker.clear_draining(computer);
-    assert_eq!(
-        super::draining_refusal(|computer| worker.draining_reason(computer), &state, run.id),
-        None
-    );
+    draining.lock().unwrap().remove(&computer);
+    assert_eq!(super::draining_refusal(reason, &state, run.id), None);
 }
 
 #[test]
@@ -428,189 +362,5 @@ fn a_handoff_name_shared_with_the_source_resolves_the_other_bot() {
     assert!(
         !unknown.contains(&source.to_string()),
         "the source is never offered: {unknown}"
-    );
-}
-
-/// A successful `space_read_context` Page read taints the live Run, while a
-/// Thread read and a refused Page read leave it clean.
-///
-/// The tool names either a Task Thread or a Library Page. Only the Page body
-/// is text the Run did not write, so only a successful Page read can taint.
-#[tokio::test]
-async fn a_successful_library_page_read_taints_the_live_run() {
-    use std::collections::HashMap;
-    use std::sync::atomic::AtomicBool;
-    use std::sync::{Arc, Mutex};
-
-    use neha_loop::Recorder as _;
-
-    use super::{Compactor, PromptParts, RunLog, RunRecorder};
-    use crate::commands::fixtures::TestSpace;
-    use neha_record::state::AccessView;
-
-    let space = TestSpace::open().await;
-    let run = crate::commands::fixtures::run_view(None);
-    let (bot, chat, acting, run_id) = (run.bot, run.chat, run.acting, run.id);
-    space
-        .state
-        .write()
-        .expect("the Space state")
-        .runs
-        .insert(run_id, run);
-    let log = RunLog {
-        plane: space.deps().plane.as_ref(),
-        deps: space.deps(),
-        bot,
-        acting,
-        run: run_id,
-        chat,
-        cwd: None,
-        access: AccessView {
-            full_access: false,
-            grants: Vec::new(),
-            read_grants: Vec::new(),
-            cwd_writable: false,
-            computers: Vec::new(),
-        },
-        cards: Arc::new(Mutex::new(HashMap::new())),
-        attempted: Arc::new(AtomicBool::new(false)),
-        parts: PromptParts {
-            bot_name: "Test Bot".to_owned(),
-            bot,
-            chat,
-            run: run_id,
-            acting,
-            skills: String::new(),
-            unavailable_mcps: Vec::new(),
-            prerequisite_evidence: HashMap::new(),
-            runtime: space.plane.runtime.clone(),
-        },
-        history_cursors: Vec::new(),
-    };
-    let model = crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap();
-    let mut recorder = RunRecorder {
-        log,
-        model_name: "test-model".to_owned(),
-        thinking_level: None,
-        reasoning_redactor: None,
-        call_index: crate::run::CallIndex::default(),
-        mcp: super::McpCatalog::default(),
-        identities: HashMap::new(),
-        pending_takeover: None,
-        recorded_takeover_wait: false,
-        meter: None,
-        compactor: Compactor {
-            model_port: &model,
-            base_url: "http://127.0.0.1:1/v1".to_owned(),
-            api_key: String::new(),
-            model: "test-model".to_owned(),
-            provider: "test-provider".to_owned(),
-            provider_scope: neha::usage::ProviderScope::Space,
-            protocol: neha::surface::ProviderProtocol::ChatCompletions,
-            thinking: None,
-            reads_images: true,
-            context_window: 0,
-            model_max_output: 100,
-            budget: None,
-            meter: None,
-            cache_key: None,
-        },
-        trusted_mcp: crate::run::TrustedMcp::default(),
-        tainted: false,
-        instruction: crate::run::InstructionState::default(),
-    };
-
-    let board = neha::id::Id::new();
-    let tool = neha_loop::tools::SPACE_READ_CONTEXT.to_owned();
-    let dispatched = neha_loop::Dispatched::default();
-
-    let thread = neha::id::Id::new();
-    recorder
-        .action_started(
-            1,
-            thread,
-            tool.clone(),
-            serde_json::json!({"board": board, "thread": neha::id::Id::new()}),
-            &dispatched,
-            &[],
-        )
-        .await
-        .unwrap();
-    recorder
-        .action_finished(
-            1,
-            thread,
-            tool.clone(),
-            neha::computer::ActionStatus::Succeeded,
-            neha::computer::ToolOutput::full("{\"messages\":[]}"),
-            None,
-            None,
-            &[],
-        )
-        .await
-        .unwrap();
-    assert!(
-        !recorder.tainted,
-        "a Task Thread read stays inside the Space's trusted circle"
-    );
-
-    let missing = neha::id::Id::new();
-    recorder
-        .action_started(
-            1,
-            missing,
-            tool.clone(),
-            serde_json::json!({"board": board, "page": neha::id::Id::new()}),
-            &dispatched,
-            &[],
-        )
-        .await
-        .unwrap();
-    recorder
-        .action_finished(
-            1,
-            missing,
-            tool.clone(),
-            neha::computer::ActionStatus::Failed,
-            neha::computer::ToolOutput::full("no such Page"),
-            Some("no such Page".to_owned()),
-            None,
-            &[],
-        )
-        .await
-        .unwrap();
-    assert!(
-        !recorder.tainted,
-        "a refused or missing Page carries no external body"
-    );
-
-    let page = neha::id::Id::new();
-    recorder
-        .action_started(
-            1,
-            page,
-            tool.clone(),
-            serde_json::json!({"board": board, "page": neha::id::Id::new()}),
-            &dispatched,
-            &[],
-        )
-        .await
-        .unwrap();
-    recorder
-        .action_finished(
-            1,
-            page,
-            tool,
-            neha::computer::ActionStatus::Succeeded,
-            neha::computer::ToolOutput::full("{\"content\":\"external HTML\"}"),
-            None,
-            None,
-            &[],
-        )
-        .await
-        .unwrap();
-    assert!(
-        recorder.tainted,
-        "a Library Page body the Run did not write marks the live Run tainted"
     );
 }

@@ -74,8 +74,12 @@ pub use answers::{
     plan_credential_request, snapshot_subagent_latest_run, snapshot_subagent_list_answer,
     subagent_latest_run,
 };
-use approval::ApprovalPlan;
-#[cfg(test)]
+#[doc(hidden)]
+pub use approval::{
+    ApprovalCard, ApprovalPlan, LOCAL_OWNER_ONLY_REFUSAL, explicit_ask_rule_matches,
+    minimal_prompts_may_skip, plan_approval_async, plan_approval_bound,
+};
+#[cfg(any(test, feature = "test-support"))]
 pub use compaction::snapshot_bot_replied_since;
 pub use compaction::{
     Compactor, FlushedNote, KEPT_TEXT_PERCENT, mid_run_cut, summary_message, summary_up_to_at,
@@ -745,7 +749,7 @@ impl<'a> RunLog<'a> {
     /// the append waits for the gate must not record an Action that the Pod
     /// will not run. Returning [`LoopError::Draining`] leaves the Run Running
     /// for its new owner, which replays this call.
-    async fn append_action_started(&self, drafts: Vec<EventDraft>) -> Result<(), LoopError> {
+    pub async fn append_action_started(&self, drafts: Vec<EventDraft>) -> Result<(), LoopError> {
         let command = Id::new();
         let request = AppendRequest::new(command, format!("run.record:{command}"), drafts);
         let _gate = self.runs().gate(self.bot).await;

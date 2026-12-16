@@ -2280,11 +2280,6 @@ fn log_run_finish(
     });
 }
 
-#[cfg(test)]
-use crate::metrics::observe_recorded_events;
-#[cfg(test)]
-use crate::metrics::terminal_run_status as terminal_status;
-
 /// The work one turn of a pump does.
 enum Work {
     /// Continue a run ready to resume after a settled wait or interruption.
@@ -2968,56 +2963,138 @@ async fn resume_if_free(deps: &RunDeps, run: Id) {
 
 #[cfg(test)]
 mod tests {
-    use super::{computer_ready, observe_recorded_events, resumable_can_start, terminal_status};
-    use crate::state::RunStatus;
+    use super::{computer_ready, resumable_can_start};
+    use neha_record::state::RunStatus;
 
-    fn event(
-        kind: neha::record::EventKind,
-        run: neha::id::Id,
-        status: Option<RunStatus>,
-    ) -> neha::record::Event {
-        neha::record::Event {
-            seq: neha::seq::Seq::ZERO,
-            kind,
-            version: 1,
-            at: neha::time::Timestamp::now(),
-            author: neha::record::Author::Bot(neha::id::Id::new()),
-            acting: None,
-            command: None,
-            data: match status {
-                Some(status) => serde_json::json!({"run": run, "status": status}),
-                None => serde_json::json!({"run": run}),
-            },
+    /// A Bot boundary whose live Computers a test connects explicitly.
+    struct FakeLinks {
+        online: std::sync::Mutex<std::collections::HashSet<neha::id::Id>>,
+    }
+
+    impl FakeLinks {
+        fn new() -> Self {
+            Self {
+                online: std::sync::Mutex::new(std::collections::HashSet::new()),
+            }
+        }
+
+        fn connect(&self, computer: neha::id::Id) {
+            self.online.lock().unwrap().insert(computer);
         }
     }
 
-    fn finished_total() -> u64 {
-        crate::metrics::install()
-            .render()
-            .unwrap()
-            .split(|byte| *byte == b'\n')
-            .filter_map(|line| std::str::from_utf8(line).ok())
-            .filter(|line| line.starts_with("neha_runs_finished_total{"))
-            .filter_map(|line| line.rsplit(' ').next()?.parse::<f64>().ok())
-            .sum::<f64>() as u64
+    impl crate::ports::BotLinksPort for FakeLinks {
+        fn online(&self, computer: neha::id::Id) -> bool {
+            self.online.lock().unwrap().contains(&computer)
+        }
+
+        fn path_style(&self, _computer: neha::id::Id) -> neha::folder::PathStyle {
+            neha::folder::PathStyle::Posix
+        }
+
+        fn hosted_workers(&self) -> bool {
+            false
+        }
+
+        fn channel_version(&self, _computer: neha::id::Id) -> Option<u32> {
+            None
+        }
+
+        fn access_capabilities(&self, _computer: neha::id::Id) -> crate::ports::BotComputerAccess {
+            Default::default()
+        }
+
+        fn read_isolation(
+            &self,
+            _computer: neha::id::Id,
+        ) -> Option<neha::computer::ReadIsolationReport> {
+            None
+        }
+
+        fn lock_revocations(
+            &self,
+        ) -> futures_util::future::BoxFuture<'_, neha_record::locks::LockGuard<'_>> {
+            Box::pin(async { std::future::pending().await })
+        }
+
+        fn notify_background_changed(
+            &self,
+            _computer: neha::id::Id,
+            _acting: Option<neha::id::Id>,
+        ) {
+        }
+
+        fn stop_background_scope(
+            &self,
+            _computer: neha::id::Id,
+            _bot: &str,
+            _owner_key: Option<&str>,
+            _session: Option<&str>,
+        ) {
+        }
+
+        fn origin(&self, _computer: neha::id::Id) -> Option<String> {
+            None
+        }
+
+        fn public_host(&self) -> Option<String> {
+            None
+        }
+
+        fn offers_screen(&self, _computer: neha::id::Id, _kind: &str) -> bool {
+            false
+        }
+
+        fn offers_apps(
+            &self,
+            _computer: &neha_record::state::ComputerView,
+            _acting: neha::id::Id,
+        ) -> bool {
+            false
+        }
+
+        fn supports_local_control(&self, _computer: neha::id::Id) -> bool {
+            false
+        }
     }
 
-    #[test]
-    fn a_run_counts_once_at_its_terminal_event() {
-        let run = neha::id::Id::new();
-        observe_recorded_events(&[event(neha::record::EventKind::RunStarted, run, None)]);
-        observe_recorded_events(&[event(
-            neha::record::EventKind::RunFinished,
-            run,
-            Some(RunStatus::Waiting),
-        )]);
-        let waiting = finished_total();
-        observe_recorded_events(&[event(
-            neha::record::EventKind::RunFinished,
-            run,
-            Some(RunStatus::Succeeded),
-        )]);
-        assert_eq!(finished_total(), waiting + 1);
+    fn private_chat(bot: &neha_record::state::BotView) -> neha_record::state::ChatView {
+        serde_json::from_value(serde_json::json!({
+            "id": bot.chat,
+            "owner": bot.owner,
+            "bot": bot.id,
+        }))
+        .unwrap()
+    }
+
+    fn run_view() -> neha_record::state::RunView {
+        let mut run: neha_record::state::RunView = serde_json::from_value(serde_json::json!({
+            "id": neha::id::Id::new(),
+            "chat": neha::id::Id::new(),
+            "bot": neha::id::Id::new(),
+            "acting": neha::id::Id::new(),
+            "command": neha::id::Id::new(),
+            "message": neha::id::Id::new(),
+            "seq": "1",
+            "status": "running",
+            "reply": null,
+            "usage": null,
+            "error": null,
+            "approval": null,
+            "vault_request": null,
+            "question": null,
+            "cwd": null,
+            "cwd_writable": false,
+            "once_grant": null,
+            "steps": [],
+            "actions": [],
+            "plan": [],
+        }))
+        .unwrap();
+        run.settles_command = true;
+        run.started = Some(neha::seq::Seq::from_i64(2).unwrap());
+        run.started_at = Some(neha::time::Timestamp::UNIX_EPOCH);
+        run
     }
 
     fn delivery_child(
@@ -3026,7 +3103,7 @@ mod tests {
         acting: neha::id::Id,
         status: RunStatus,
         seq: &str,
-    ) -> crate::state::RunView {
+    ) -> neha_record::state::RunView {
         serde_json::from_value(serde_json::json!({
             "id": neha::id::Id::new(),
             "chat": chat,
@@ -3087,23 +3164,10 @@ mod tests {
     }
 
     #[test]
-    fn only_a_persisted_terminal_status_counts() {
-        assert_eq!(terminal_status(RunStatus::Succeeded), Some("succeeded"));
-        assert_eq!(terminal_status(RunStatus::Failed), Some("failed"));
-        assert_eq!(terminal_status(RunStatus::Queued), None);
-        assert_eq!(terminal_status(RunStatus::Running), None);
-        assert_eq!(
-            terminal_status(RunStatus::Waiting),
-            None,
-            "a waiting run is not finished"
-        );
-    }
-
-    #[test]
     fn a_tracked_reset_keeps_queued_work_off_the_computer() {
         let computer = neha::id::Id::new();
         let bot = neha::id::Id::new();
-        let mut state = crate::state::State::default();
+        let mut state = neha_record::state::State::default();
         state.computers.insert(
             computer,
             serde_json::from_value(serde_json::json!({
@@ -3129,8 +3193,8 @@ mod tests {
             }))
             .unwrap(),
         );
-        let links = crate::computer_link::ComputerLinks::default();
-        let runtime = crate::state::SharedRuntime::default();
+        let links = FakeLinks::new();
+        let runtime = crate::runtime::SharedRuntime::default();
         let mut process = runtime.lock().unwrap();
 
         process.begin_reset(computer);
@@ -3146,7 +3210,7 @@ mod tests {
         let granted = neha::id::Id::new();
         let owner = neha::id::Id::new();
         let bot_id = neha::id::Id::new();
-        let mut state = crate::state::State::default();
+        let mut state = neha_record::state::State::default();
         state.computers.insert(
             home,
             serde_json::from_value(serde_json::json!({
@@ -3173,10 +3237,10 @@ mod tests {
             }))
             .unwrap(),
         );
-        let mut run = crate::commands::fixtures::run_view(None);
+        let mut run = run_view();
         run.bot = bot_id;
         run.acting = owner;
-        let chat = crate::commands::fixtures::private_chat(&state.bots[&bot_id]);
+        let chat = private_chat(&state.bots[&bot_id]);
         run.chat = chat.id;
         state.chats.insert(chat.id, chat);
         run.computer = Some(home);
@@ -3184,7 +3248,7 @@ mod tests {
         let approval = neha::id::Id::new();
         run.approval = Some(approval);
         state.runs.insert(run.id, run.clone());
-        let approval_view = crate::state::ApprovalView {
+        let approval_view = neha_record::state::ApprovalView {
             approval,
             run: run.id,
             bot: bot_id,
@@ -3226,27 +3290,27 @@ mod tests {
             seq: neha::seq::Seq::from_i64(2).unwrap(),
         };
         state.approvals.push(approval_view.clone());
-        let links = crate::computer_link::ComputerLinks::default();
-        let runtime = crate::state::SharedRuntime::default();
+        let links = FakeLinks::new();
+        let runtime = crate::runtime::SharedRuntime::default();
         let runtime = runtime.lock().unwrap();
         assert!(
             !resumable_can_start(&state, &links, &runtime, &run),
             "a granted Local target is offline even though Home is online"
         );
         for skip in [
-            crate::state::ApprovalView {
+            neha_record::state::ApprovalView {
                 decided: Some(false),
                 ..approval_view.clone()
             },
-            crate::state::ApprovalView {
+            neha_record::state::ApprovalView {
                 expired: true,
                 ..approval_view.clone()
             },
-            crate::state::ApprovalView {
+            neha_record::state::ApprovalView {
                 handoff: true,
                 ..approval_view.clone()
             },
-            crate::state::ApprovalView {
+            neha_record::state::ApprovalView {
                 server: Some(neha::id::Id::new()),
                 ..approval_view.clone()
             },
@@ -3264,7 +3328,7 @@ mod tests {
         let computer = neha::id::Id::new();
         let owner = neha::id::Id::new();
         let bot_id = neha::id::Id::new();
-        let mut state = crate::state::State::default();
+        let mut state = neha_record::state::State::default();
         state.computers.insert(
             computer,
             serde_json::from_value(serde_json::json!({
@@ -3282,7 +3346,7 @@ mod tests {
             }))
             .unwrap(),
         );
-        let mut run = crate::commands::fixtures::run_view(None);
+        let mut run = run_view();
         run.bot = bot_id;
         run.acting = owner;
         run.computer = Some(computer);
@@ -3292,7 +3356,7 @@ mod tests {
         let question = neha::id::Id::new();
         state.questions.insert(
             question,
-            crate::state::QuestionView {
+            neha_record::state::QuestionView {
                 question,
                 message: neha::id::Id::new(),
                 run: run.id,
@@ -3318,7 +3382,7 @@ mod tests {
                 seq: neha::seq::Seq::from_i64(2).unwrap(),
             },
         );
-        state.approvals.push(crate::state::ApprovalView {
+        state.approvals.push(neha_record::state::ApprovalView {
             approval: neha::id::Id::new(),
             run: run.id,
             bot: bot_id,
@@ -3360,20 +3424,15 @@ mod tests {
             seq: neha::seq::Seq::from_i64(3).unwrap(),
         });
 
-        let links = crate::computer_link::ComputerLinks::default();
-        let runtime = crate::state::SharedRuntime::default();
+        let links = FakeLinks::new();
+        let runtime = crate::runtime::SharedRuntime::default();
         let runtime = runtime.lock().unwrap();
         assert!(
             !resumable_can_start(&state, &links, &runtime, &run),
             "an approved shell call after an answered Question still waits for its offline Local Computer"
         );
 
-        let (frames, _rx) = tokio::sync::mpsc::channel(1);
-        let _link = links.connect(
-            computer,
-            frames,
-            crate::computer_link::AccessCapabilities::UNSUPPORTED,
-        );
+        links.connect(computer);
         assert!(
             resumable_can_start(&state, &links, &runtime, &run),
             "once the Local Computer is online the mixed step may resume"
@@ -3387,14 +3446,14 @@ mod tests {
         home: neha::id::Id,
         grants: &[neha::id::Id],
     ) -> (
-        crate::state::State,
-        crate::RunView,
+        neha_record::state::State,
+        neha_record::state::RunView,
         neha::id::Id,
         neha::id::Id,
     ) {
         let owner = neha::id::Id::new();
         let bot_id = neha::id::Id::new();
-        let mut state = crate::state::State::default();
+        let mut state = neha_record::state::State::default();
         for (id, kind, name, online) in computers {
             state.computers.insert(
                 *id,
@@ -3418,10 +3477,10 @@ mod tests {
         for computer in grants {
             state.computer_grants.insert((*computer, bot_id));
         }
-        let mut run = crate::commands::fixtures::run_view(None);
+        let mut run = run_view();
         run.bot = bot_id;
         run.acting = owner;
-        let chat = crate::commands::fixtures::private_chat(&state.bots[&bot_id]);
+        let chat = private_chat(&state.bots[&bot_id]);
         run.chat = chat.id;
         state.chats.insert(chat.id, chat);
         run.computer = Some(home);
@@ -3435,13 +3494,13 @@ mod tests {
     /// The transfer card one resumable Run waits on.
     fn transfer_card(
         approval: neha::id::Id,
-        run: &crate::RunView,
+        run: &neha_record::state::RunView,
         bot: neha::id::Id,
         destination: neha::id::Id,
         source: Option<neha::id::Id>,
         named_source: &str,
-    ) -> crate::state::ApprovalView {
-        crate::state::ApprovalView {
+    ) -> neha_record::state::ApprovalView {
+        neha_record::state::ApprovalView {
             approval,
             run: run.id,
             bot,
@@ -3515,8 +3574,8 @@ mod tests {
             Some(remote),
             "Remote (old name)",
         ));
-        let links = crate::computer_link::ComputerLinks::default();
-        let runtime = crate::state::SharedRuntime::default();
+        let links = FakeLinks::new();
+        let runtime = crate::runtime::SharedRuntime::default();
         let runtime = runtime.lock().unwrap();
         assert!(
             !resumable_can_start(&state, &links, &runtime, &run),
@@ -3563,7 +3622,7 @@ mod tests {
             &[beta, laptop],
         );
         // The name really does resolve to the offline Local now.
-        let named = crate::bot::computer_access::resolve_named_computer(
+        let named = crate::computer_access::resolve_named_computer(
             &state,
             &run,
             state.bots.get(&bot).unwrap(),
@@ -3583,8 +3642,8 @@ mod tests {
             Some(remote),
             "Alpha",
         ));
-        let links = crate::computer_link::ComputerLinks::default();
-        let runtime = crate::state::SharedRuntime::default();
+        let links = FakeLinks::new();
+        let runtime = crate::runtime::SharedRuntime::default();
         let runtime = runtime.lock().unwrap();
         assert!(
             resumable_can_start(&state, &links, &runtime, &run),
@@ -3614,8 +3673,8 @@ mod tests {
             Some(laptop),
             "Laptop",
         ));
-        let links = crate::computer_link::ComputerLinks::default();
-        let runtime = crate::state::SharedRuntime::default();
+        let links = FakeLinks::new();
+        let runtime = crate::runtime::SharedRuntime::default();
         let runtime = runtime.lock().unwrap();
         assert!(
             !resumable_can_start(&state, &links, &runtime, &run),
@@ -3778,7 +3837,7 @@ mod tests {
         run: neha::id::Id,
         subagent: Option<neha::id::Id>,
         status: RunStatus,
-    ) -> crate::state::RunView {
+    ) -> neha_record::state::RunView {
         serde_json::from_value(serde_json::json!({
             "id": run,
             "chat": neha::id::Id::new(),
@@ -3817,7 +3876,7 @@ mod tests {
         user.bot = bot;
         user.chat = child.chat;
         user.acting = child.acting;
-        let mut state = crate::state::State::default();
+        let mut state = neha_record::state::State::default();
         state.runs.insert(child.id, child.clone());
         state.runs.insert(user.id, user.clone());
         assert!(
@@ -3872,7 +3931,10 @@ mod tests {
     #[tokio::test]
     async fn a_stale_owner_claim_is_replaced() {
         let queue = super::RunQueue::new();
-        let state = crate::state::SharedState::from_state(crate::state::HotControlState::default());
+        let state = neha_record::state::SharedState::new(
+            neha_record::state::HotControlState::default(),
+            std::sync::Arc::new(neha_record::state::FatalHandlers::default()),
+        );
         let key = (
             neha::id::Id::new(),
             neha::id::Id::new(),
@@ -3892,7 +3954,10 @@ mod tests {
         use std::sync::Arc;
 
         let queue = Arc::new(super::RunQueue::new());
-        let state = crate::state::SharedState::from_state(crate::state::HotControlState::default());
+        let state = neha_record::state::SharedState::new(
+            neha_record::state::HotControlState::default(),
+            std::sync::Arc::new(neha_record::state::FatalHandlers::default()),
+        );
         let owner_a = neha::id::Id::new();
         let owner_b = neha::id::Id::new();
         let key = (
@@ -3973,7 +4038,7 @@ mod delivery_guard_tests {
         working.bot = bot;
         working.chat = child.chat;
         working.acting = child.acting;
-        let mut state = crate::state::State::default();
+        let mut state = neha_record::state::State::default();
         state.runs.insert(child.id, child.clone());
         state.runs.insert(working.id, working.clone());
         assert!(

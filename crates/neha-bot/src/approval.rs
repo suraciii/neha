@@ -122,7 +122,7 @@ pub fn rule_covers_for_target(
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn rule_covers(derived: &DerivedRule, ask: &RuleView) -> bool {
     rule_covers_for_target(derived, ask, PathStyle::Posix, false)
 }
@@ -409,7 +409,7 @@ pub fn ambiguous_ssh_shell(call: &LoopCall) -> bool {
 }
 
 /// Returns whether a path is ambiguous for the rules that exist.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn ambiguous_path(path: &str, rules: &[RuleView]) -> bool {
     let asks: Vec<&RuleView> = rules
         .iter()
@@ -458,7 +458,7 @@ fn has_ambiguous_component(path: &str, style: PathStyle) -> bool {
             .any(|component| !component.is_empty() && component.trim().is_empty())
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn ambiguous_path_at(path: &str, rules: &[RuleView], cwd: Option<&str>) -> bool {
     let asks: Vec<&RuleView> = rules
         .iter()
@@ -468,7 +468,7 @@ pub fn ambiguous_path_at(path: &str, rules: &[RuleView], cwd: Option<&str>) -> b
 }
 
 /// What an "Always allow" would cover, as the tests read it.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn lasting_scope(call: &LoopCall) -> Option<ApprovalScope> {
     lasting_scope_at(call, None, PathStyle::Posix)
 }
@@ -1285,7 +1285,7 @@ pub fn script_call(state: &State, bot: Id, call: &LoopCall) -> Result<Option<Scr
 }
 
 /// Returns whether a lasting rule covers one action.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn rule_matches(rule: &RuleView, call: &LoopCall) -> bool {
     rule_matches_at_for(rule, call, None, None, PathStyle::Posix)
 }
@@ -1374,7 +1374,7 @@ fn command_prefix_matches(command: &str, prefix: &str) -> bool {
         || prefix.ends_with('\t')
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn rule_matches_at(
     rule: &RuleView,
     call: &LoopCall,
@@ -1394,7 +1394,7 @@ pub fn rule_matches_at(
 /// Windows path is not trimmed, because trailing whitespace is an invalid
 /// component. A path that is only whitespace has no comparable lexical form
 /// (`None`).
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn action_path(path: &str) -> Option<String> {
     action_path_for(path, PathStyle::Posix)
 }
@@ -1408,7 +1408,7 @@ pub fn action_path(path: &str) -> Option<String> {
 /// uses. Only the action argument is a raw path; the recorded directory is read
 /// as it was recorded. POSIX trims the action argument once, while Windows
 /// keeps it exact.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn resolve_action_path(path: &str, cwd: Option<&str>) -> Option<String> {
     resolve_action_path_for(path, cwd, PathStyle::Posix)
 }
@@ -1420,12 +1420,12 @@ pub fn resolve_action_path(path: &str, cwd: Option<&str>) -> Option<String> {
 /// Space writes cannot drift. `None` means the path cannot become a lasting
 /// scope: it is missing or empty, it is all whitespace, or it is a path with
 /// `..` or all-space components.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn lasting_rule_path(arguments: &serde_json::Value) -> Option<String> {
     lasting_rule_path_at_for(arguments, None, PathStyle::Posix)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn lasting_rule_path_at(arguments: &serde_json::Value, cwd: Option<&str>) -> Option<String> {
     lasting_rule_path_at_for(arguments, cwd, PathStyle::Posix)
 }
@@ -1453,7 +1453,7 @@ pub fn lasting_rule_path_at_for(
 /// normalized (RuleAdd normalizes it once, and a derived prefix is built from
 /// normalized components) and is compared as-is. A prefix is never trimmed
 /// again, so `logs ` cannot become `logs`.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn path_matches(path: &str, prefix: &str) -> bool {
     path_matches_at_for(path, prefix, None, PathStyle::Posix)
 }
@@ -1465,7 +1465,7 @@ pub fn path_matches_at_for(path: &str, prefix: &str, cwd: Option<&str>, style: P
     path_is_within(&path, prefix, style)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn path_matches_at(path: &str, prefix: &str, cwd: Option<&str>) -> bool {
     path_matches_at_for(path, prefix, cwd, PathStyle::Posix)
 }
@@ -1554,13 +1554,13 @@ pub fn path_covers_for(derived: &str, ask: &str, style: PathStyle) -> bool {
     path_is_within(ask, derived, style)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn path_covers(derived: &str, ask: &str) -> bool {
     path_covers_for(derived, ask, PathStyle::Posix)
 }
 
 /// Returns the parent directory of a path, as a rule stores it.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn path_parent(path: &str) -> String {
     match action_path(path) {
         Some(path) => parent_for(&path, PathStyle::Posix),
@@ -1579,7 +1579,7 @@ pub fn persistable_grant_for(folder: &str, style: PathStyle) -> bool {
     neha::folder::normalize_recorded_for(folder, style).is_ok_and(|normalized| normalized == folder)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn persistable_grant(folder: &str) -> bool {
     persistable_grant_for(folder, PathStyle::Posix)
 }
@@ -1872,7 +1872,7 @@ pub fn read_grant_for(target: ReadTarget<'_>) -> ReadDecision {
     ReadDecision::Ask { folder, lasting }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn grant_folder(
     access: &neha_record::state::AccessView,
     cwd: Option<&str>,
@@ -1889,7 +1889,7 @@ pub fn under_root_for(path: &str, root: &str, style: PathStyle) -> bool {
     path_is_within(path, root, style)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn under_root(path: &str, root: &str) -> bool {
     under_root_for(path, root, PathStyle::Posix)
 }
@@ -1939,7 +1939,7 @@ mod tests {
     use neha_loop::RecordedCall as LoopCall;
     use serde_json::json;
 
-    use crate::state::RuleView;
+    use neha_record::state::RuleView;
 
     use super::{
         DerivedRule, ambiguous_rule_at, ambiguous_ssh_shell, mcp_tool_is_read_only, rule_covers,
@@ -2521,7 +2521,7 @@ mod tests {
 
     #[test]
     fn an_always_allow_on_process_start_writes_a_shell_rule() {
-        let view = crate::state::ApprovalView {
+        let view = neha_record::state::ApprovalView {
             approval: Id::new(),
             run: Id::new(),
             bot: Id::new(),
@@ -2579,7 +2579,7 @@ mod read_tests {
     use neha_loop::RecordedCall as LoopCall;
     use serde_json::json;
 
-    use crate::state::AccessView;
+    use neha_record::state::AccessView;
 
     use super::{ReadDecision, ReadTarget, read_grant_for};
 
@@ -2593,8 +2593,8 @@ mod read_tests {
         }
     }
 
-    fn report() -> neha_computer::channel::ReadIsolationReport {
-        neha_computer::channel::ReadIsolationReport {
+    fn report() -> neha::computer::ReadIsolationReport {
+        neha::computer::ReadIsolationReport {
             workspace: Some("/home/ada/Neha".to_owned()),
             home: Some("/home/ada".to_owned()),
             toolchain: vec!["/home/ada/.rustup/toolchains".to_owned()],
@@ -2619,7 +2619,7 @@ mod read_tests {
         access: &'a AccessView,
         cwd: Option<&'a str>,
         call: &'a LoopCall,
-        report: &'a neha_computer::channel::ReadIsolationReport,
+        report: &'a neha::computer::ReadIsolationReport,
     ) -> ReadDecision {
         read_grant_for(ReadTarget {
             access,
@@ -2808,7 +2808,7 @@ mod read_tests {
         // macOS APFS names `~/.SSH` and `~/.ssh` one directory, and
         // `~/LIBRARY/Keychains` and `~/Library/Keychains` likewise. The Space
         // must refuse both before writing a card the machine would only deny.
-        let mac = neha_computer::channel::ReadIsolationReport {
+        let mac = neha::computer::ReadIsolationReport {
             workspace: Some("/Users/ada/Neha".to_owned()),
             home: Some("/Users/ada".to_owned()),
             toolchain: vec!["/Users/ada/.rustup/toolchains".to_owned()],
@@ -2832,7 +2832,7 @@ mod read_tests {
         }
         // A case-sensitive machine keeps the spellings apart: the same read
         // asks for the folder instead of being refused outright.
-        let linux = neha_computer::channel::ReadIsolationReport {
+        let linux = neha::computer::ReadIsolationReport {
             case_insensitive: false,
             ..mac.clone()
         };

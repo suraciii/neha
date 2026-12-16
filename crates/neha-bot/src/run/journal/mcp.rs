@@ -261,7 +261,7 @@ impl McpCatalog {
 
     /// The number of tools the catalog offers.
     #[cfg(test)]
-    pub fn len(&self) -> usize {
+    fn len(&self) -> usize {
         self.by_name.len() + self.builtin.len()
     }
 

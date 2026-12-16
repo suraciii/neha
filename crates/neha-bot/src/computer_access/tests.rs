@@ -5,10 +5,100 @@ use neha::record::{ApprovalReason, ComputerSharing, RunOrigin};
 use neha::seq::Seq;
 use serde_json::json;
 
-use crate::commands::fixtures::{bot_view, run_view};
-use neha_record::state::{BotView, ComputerView, GroupView, RunView, State};
+use neha_record::state::{AccessView, BotView, ChatView, ComputerView, GroupView, RunView, State};
 
 use super::*;
+
+fn private_chat(bot: &BotView) -> ChatView {
+    serde_json::from_value(json!({
+        "id": bot.chat, "owner": bot.owner, "bot": bot.id,
+    }))
+    .unwrap()
+}
+
+fn bot_view() -> BotView {
+    BotView {
+        working_dir: None,
+        id: Id::new(),
+        owner: Id::new(),
+        access: neha::record::BotAccess::OwnerOnly,
+        manage_bots: false,
+        name: "Scout".to_owned(),
+        description: None,
+        instructions: None,
+        computer: Id::new(),
+        chat: Id::new(),
+        created: neha::time::Timestamp::UNIX_EPOCH,
+        full_access: false,
+        grants: Vec::new(),
+        read_grants: Vec::new(),
+        thinking: None,
+        model: None,
+        model_name: None,
+        skills: Vec::new(),
+        mcps: Vec::new(),
+        picture: None,
+        response_mode: neha::surface::BotResponseMode::Mentions,
+        usage: Default::default(),
+        computer_access: Default::default(),
+        granted_computers: Vec::new(),
+    }
+}
+
+fn run_view(access: Option<AccessView>) -> RunView {
+    RunView {
+        cwd_configured: false,
+        result: None,
+        delivered: false,
+        tainted: None,
+        subagent: None,
+        subagent_title: None,
+        subagent_parent: None,
+        input: None,
+        id: Id::new(),
+        chat: Id::new(),
+        bot: Id::new(),
+        acting: Id::new(),
+        command: Id::new(),
+        settles_command: true,
+        origin: RunOrigin::User,
+        standing_work: None,
+        quiet: false,
+        standing_command: None,
+        standing_interval: None,
+        standing_generation: None,
+        standing_scheduled_at: None,
+        standing_manual: false,
+        standing_instruction: None,
+        session_time_zone: None,
+        budget_deadline: None,
+        message: Id::new(),
+        thread_id: None,
+        seq: Seq::from_i64(1).unwrap(),
+        started: Some(Seq::from_i64(2).unwrap()),
+        started_at: Some(neha::time::Timestamp::UNIX_EPOCH),
+        finished_at: None,
+        status: neha_record::state::RunStatus::Running,
+        reply: None,
+        usage: None,
+        usage_seq: Seq::ZERO,
+        error: None,
+        approval: None,
+        vault_request: None,
+        question: None,
+        cwd: None,
+        cwd_writable: false,
+        once_grant: None,
+        once_read_grant: None,
+        computer: None,
+        access,
+        steps: Vec::new(),
+        actions: Vec::new(),
+        plan: Vec::new(),
+        waiting: None,
+        allow_silent: false,
+    }
+}
 
 fn computer(state: &mut State, owner: Id, name: &str) -> Id {
     let id = Id::new();
@@ -60,9 +150,7 @@ fn bot(state: &mut State, owner: Id, home: Id) -> BotView {
     view.owner = owner;
     view.computer = home;
     view.chat = Id::new();
-    state
-        .chats
-        .insert(view.chat, crate::commands::fixtures::private_chat(&view));
+    state.chats.insert(view.chat, private_chat(&view));
     state.bots.insert(view.id, view.clone());
     view
 }

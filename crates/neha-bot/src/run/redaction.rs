@@ -519,7 +519,7 @@ pub fn withheld_vault_result(result: neha::computer::ActionResult) -> neha::comp
 
 /// Serializes one JSON value with every decoded string, key, and scalar
 /// redacted through `secrets`.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn serialized_redacted(value: &Value, secrets: &SecretSet) -> String {
     serde_json::to_string(&secrets.scrub_json(value.clone())).unwrap_or_default()
 }
@@ -554,21 +554,15 @@ pub fn scrubbed_app_card(
     }
 }
 
-/// Whether one MCP content block hides a Vault value or the run token.
-#[cfg(test)]
-pub fn content_carries_vault(content: &crate::mcp::McpContent, secrets: &SecretSet) -> bool {
-    content.carries_credential(secrets)
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
         MAX_REASONING_BYTES, REASONING_HEAD_BYTES, REASONING_TAIL_BYTES, Scrubbed,
         reasoning_preview, reasoning_row, reasoning_row_with, truncate_reasoning,
     };
-    use crate::bot::process_sessions::{MAX_WITHHELD_BYTES, ProcessSessions};
+    use crate::process_sessions::{MAX_WITHHELD_BYTES, ProcessSessions};
+    use neha::computer::{Chunk as ProcessChunk, ProcessReply};
     use neha::id::Id;
-    use neha_computer::{ProcessChunk, ProcessReply};
     use neha_loop::model::ReasoningCapture;
 
     #[test]
@@ -797,7 +791,7 @@ mod tests {
     fn a_split_secret_across_two_reads_is_scrubbed() {
         let secret = "supersecretvalue";
         let scrubber = Scrubbed::new(None, &[secret.to_owned()]);
-        let sessions = crate::bot::process_sessions::ProcessSessions::default();
+        let sessions = crate::process_sessions::ProcessSessions::default();
         let computer = Id::new();
         // The first read ends inside the secret: only the suffix that could
         // still become the secret is withheld, and the rest is answered now.
@@ -847,7 +841,7 @@ mod tests {
     fn a_model_cursor_inside_a_redacted_secret_is_refused() {
         let secret = "supersecretvalue";
         let scrubber = Scrubbed::new(None, &[secret.to_owned()]);
-        let sessions = crate::bot::process_sessions::ProcessSessions::default();
+        let sessions = crate::process_sessions::ProcessSessions::default();
         let computer = Id::new();
         let first = sessions
             .windowed(
@@ -871,7 +865,7 @@ mod tests {
         // wait for more output: only a tail that could still become a secret
         // is withheld.
         let scrubber = Scrubbed::new(Some("token-value"), &[]);
-        let sessions = crate::bot::process_sessions::ProcessSessions::default();
+        let sessions = crate::process_sessions::ProcessSessions::default();
         let computer = Id::new();
         let first = sessions
             .windowed(
@@ -897,7 +891,7 @@ mod tests {
     #[test]
     fn a_tail_that_could_start_a_secret_is_withheld_until_it_resolves() {
         let scrubber = Scrubbed::new(None, &["supersecretvalue".to_owned()]);
-        let sessions = crate::bot::process_sessions::ProcessSessions::default();
+        let sessions = crate::process_sessions::ProcessSessions::default();
         let computer = Id::new();
         // The tail `super` could still grow into the secret: only the part
         // before it is answered.
@@ -923,7 +917,7 @@ mod tests {
 
         // The other resolution: the tail completed the secret, so the whole
         // match is answered scrubbed.
-        let sessions = crate::bot::process_sessions::ProcessSessions::default();
+        let sessions = crate::process_sessions::ProcessSessions::default();
         let computer = Id::new();
         let first = sessions
             .windowed(
@@ -954,7 +948,7 @@ mod tests {
         let raw = "hello supersecretvalue";
         // The limit is the safe end: the withheld tail could still complete
         // the match, so no byte of it is answered now.
-        let (text, covered) = crate::bot::process_sessions::PrefixScrubber::scrub_prefix(
+        let (text, covered) = crate::process_sessions::PrefixScrubber::scrub_prefix(
             &scrubber,
             raw,
             "hello super".len(),
@@ -963,16 +957,12 @@ mod tests {
         assert_eq!(text, "hello ");
         assert_eq!(covered, 6, "the answer stops before the match's first byte");
         // A whole match whose marker the budget cannot hold waits too.
-        let (text, covered) = crate::bot::process_sessions::PrefixScrubber::scrub_prefix(
-            &scrubber,
-            raw,
-            raw.len(),
-            8,
-        );
+        let (text, covered) =
+            crate::process_sessions::PrefixScrubber::scrub_prefix(&scrubber, raw, raw.len(), 8);
         assert_eq!(text, "hello ");
         assert_eq!(covered, 6, "the match waits for a read with room");
         // Inside the safe end and the budget, the match is its marker.
-        let (text, covered) = crate::bot::process_sessions::PrefixScrubber::scrub_prefix(
+        let (text, covered) = crate::process_sessions::PrefixScrubber::scrub_prefix(
             &scrubber,
             raw,
             raw.len(),
@@ -990,7 +980,7 @@ mod tests {
     fn a_complete_match_over_the_withheld_tail_waits_for_the_tail() {
         let secret = "abcdefa";
         let scrubber = Scrubbed::new(None, &[secret.to_owned()]);
-        let sessions = crate::bot::process_sessions::ProcessSessions::default();
+        let sessions = crate::process_sessions::ProcessSessions::default();
         let computer = Id::new();
         // The session lives, and the first read delivered exactly the secret.
         let first = sessions
@@ -1039,7 +1029,7 @@ mod tests {
     #[test]
     fn a_match_that_ends_in_another_secrets_prefix_waits_whole() {
         let scrubber = Scrubbed::new(None, &["abcd".to_owned(), "defg".to_owned()]);
-        let sessions = crate::bot::process_sessions::ProcessSessions::default();
+        let sessions = crate::process_sessions::ProcessSessions::default();
         let computer = Id::new();
         let first = sessions
             .windowed(
@@ -1074,7 +1064,7 @@ mod tests {
     fn a_secret_across_three_ended_pages_never_answers_half_of_it() {
         let secret = "supersecretvalue";
         let scrubber = Scrubbed::new(None, &[secret.to_owned()]);
-        let sessions = crate::bot::process_sessions::ProcessSessions::default();
+        let sessions = crate::process_sessions::ProcessSessions::default();
         let computer = Id::new();
         let filler = "a".repeat(16 * 1024 - 8);
         let first = sessions
@@ -1145,7 +1135,7 @@ mod tests {
     #[test]
     fn a_secret_at_the_stream_end_waits_while_the_session_lives() {
         let scrubber = Scrubbed::new(None, &["supersecretvalue".to_owned()]);
-        let sessions = crate::bot::process_sessions::ProcessSessions::default();
+        let sessions = crate::process_sessions::ProcessSessions::default();
         let computer = Id::new();
         // The page ends inside the secret while the process still lives, so
         // the half-completed match is withheld rather than answered.
@@ -1192,7 +1182,7 @@ mod tests {
     #[test]
     fn a_lost_byte_range_resets_the_withheld_window() {
         let scrubber = Scrubbed::new(None, &["supersecretvalue".to_owned()]);
-        let sessions = crate::bot::process_sessions::ProcessSessions::default();
+        let sessions = crate::process_sessions::ProcessSessions::default();
         let computer = Id::new();
         let first = sessions
             .windowed(
@@ -1235,7 +1225,7 @@ mod tests {
     #[test]
     fn a_rejected_answer_leaves_both_windows_unchanged() {
         let scrubber = Scrubbed::new(None, &[]);
-        let sessions = crate::bot::process_sessions::ProcessSessions::default();
+        let sessions = crate::process_sessions::ProcessSessions::default();
         let computer = Id::new();
         let mut first = reply_at(0, 3, "abc", false, false, 0);
         first.stderr = ProcessChunk {
@@ -1287,7 +1277,7 @@ mod tests {
     #[test]
     fn one_read_answers_no_more_than_its_increment() {
         let scrubber = Scrubbed::new(None, &[]);
-        let sessions = crate::bot::process_sessions::ProcessSessions::default();
+        let sessions = crate::process_sessions::ProcessSessions::default();
         let computer = Id::new();
         let text = "a".repeat(20_000);
         let first = sessions
@@ -1300,7 +1290,7 @@ mod tests {
             .expect("the window answers");
         assert_eq!(
             first.stdout.text.len(),
-            neha_computer::local::MAX_PROCESS_READ_BYTES,
+            neha::computer::MAX_PROCESS_READ_BYTES,
             "the answer is bounded by one increment"
         );
         assert!(
@@ -1317,7 +1307,7 @@ mod tests {
             .expect("the window answers the rest");
         assert_eq!(
             second.stdout.text.len(),
-            20_000 - neha_computer::local::MAX_PROCESS_READ_BYTES,
+            20_000 - neha::computer::MAX_PROCESS_READ_BYTES,
             "the rest waits for the next read"
         );
         assert_eq!(second.stdout.next_cursor, 20_000);
@@ -1342,7 +1332,7 @@ mod tests {
         let scrubber = Scrubbed {
             secrets: builder.build(),
         };
-        let sessions = crate::bot::process_sessions::ProcessSessions::default();
+        let sessions = crate::process_sessions::ProcessSessions::default();
         let computer = Id::new();
         let first = sessions
             .windowed(
@@ -1376,7 +1366,7 @@ mod tests {
     #[test]
     fn short_secret_replacements_never_exceed_the_budget() {
         let scrubber = Scrubbed::new(None, &["secret".to_owned()]);
-        let sessions = crate::bot::process_sessions::ProcessSessions::default();
+        let sessions = crate::process_sessions::ProcessSessions::default();
         let computer = Id::new();
         // A separator keeps the matches distinct so each one gets its marker.
         let raw = format!("{}secret", "secrety".repeat(3_999));
@@ -1392,7 +1382,7 @@ mod tests {
                 .windowed(computer, Some((expected, 0)), reply, &scrubber)
                 .expect("the window answers");
             assert!(
-                window.stdout.text.len() <= neha_computer::local::MAX_PROCESS_READ_BYTES,
+                window.stdout.text.len() <= neha::computer::MAX_PROCESS_READ_BYTES,
                 "one answer stays within the budget: {}",
                 window.stdout.text.len()
             );
@@ -1438,7 +1428,7 @@ mod tests {
         );
         assert!(
             window.stdout.text.len() + window.stderr.text.len()
-                <= neha_computer::local::MAX_PROCESS_READ_BYTES,
+                <= neha::computer::MAX_PROCESS_READ_BYTES,
             "the whole answer stays within the shared budget"
         );
         // The next read has the budget to itself and answers the match whole.
@@ -1556,7 +1546,7 @@ mod tests {
     #[test]
     fn the_two_streams_withhold_and_answer_independently() {
         let scrubber = Scrubbed::new(None, &["supersecretvalue".to_owned()]);
-        let sessions = crate::bot::process_sessions::ProcessSessions::default();
+        let sessions = crate::process_sessions::ProcessSessions::default();
         let computer = Id::new();
         let mut first = reply_at(0, 14, "value is super", false, false, 0);
         first.stderr = ProcessChunk {

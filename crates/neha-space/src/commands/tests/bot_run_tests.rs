@@ -1,0 +1,4302 @@
+//! Bot tests kept in the Space layer while they need app fixtures or infrastructure.
+
+mod approval {
+    use std::collections::HashMap;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::{Arc, Mutex};
+
+    use neha::id::Id;
+    use neha::record::{
+        ApprovalReason, ApprovalScope, ComputerSharing, LocalExecutionPolicy, RuleEffect,
+        SshAuthKind, SshComputerConfig,
+    };
+    use serde_json::json;
+
+    use crate::bot::run::journal::{
+        ApprovalCard, ApprovalPlan, LOCAL_OWNER_ONLY_REFUSAL, PromptParts, RunLog,
+        explicit_ask_rule_matches, minimal_prompts_may_skip, plan_approval_async,
+        plan_approval_bound,
+    };
+    use crate::commands::fixtures::{TestSpace, ask, bot_view, call, run_view};
+    use neha_record::state::{AccessView, BotView, RunStatus, RunView, StateCollections as _};
+
+    /// One Run on an SSH Home Computer, with the rule table a test may fill.
+    struct Panel {
+        space: TestSpace,
+        bot: BotView,
+        run: RunView,
+        computer: Id,
+        /// The User this Run acts for.
+        acting: Id,
+        /// The directory the Run named, when it named one.
+        cwd: Option<String>,
+    }
+
+    async fn panel(read_only: bool) -> Panel {
+        panel_with("ssh", read_only, None).await
+    }
+
+    async fn panel_with(kind: &str, read_only: bool, cwd: Option<&str>) -> Panel {
+        let space = TestSpace::open().await;
+        let owner = Id::new();
+        let computer = Id::new();
+        let mut bot = bot_view();
+        bot.owner = owner;
+        bot.computer = computer;
+        bot.chat = Id::new();
+        let mut run = run_view(None);
+        run.bot = bot.id;
+        run.chat = bot.chat;
+        run.acting = owner;
+        run.computer = Some(computer);
+        run.status = RunStatus::Running;
+        let ssh = (kind == "ssh").then(|| SshComputerConfig {
+            host: "build.example.com".to_owned(),
+            port: 22,
+            username: "ada".to_owned(),
+            host_key_fingerprint: "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".to_owned(),
+            auth_kind: SshAuthKind::PrivateKey,
+            read_only,
+        });
+        let view = crate::entities::recorded_computer(
+            computer,
+            owner,
+            kind.to_owned(),
+            "/srv".to_owned(),
+            "Build Box".to_owned(),
+            ComputerSharing::Shared,
+            false,
+            ssh,
+            None,
+            None,
+            None,
+        )
+        .expect("an SSH Computer view");
+        {
+            let mut state = space.state.write().expect("the Space state");
+            state.computers.insert(computer, view);
+            state.computer_order.push(computer);
+            state
+                .chats
+                .insert(bot.chat, crate::commands::fixtures::private_chat(&bot));
+            state.bots.insert(bot.id, bot.clone());
+            state.runs.insert(run.id, run.clone());
+            // The panel's default Run came from a Message its acting User
+            // wrote: tests about attendance change the origin explicitly.
+            state.insert_attended_run(run.id);
+        }
+        // A Local Computer's actions reach it across a channel, so the policy
+        // refuses one that has no live link before any card. These fixtures
+        // exercise rules and cards, not the offline guard, so a Local Computer
+        // is connected here. An SSH Computer is dialed by this process and
+        // needs no link.
+        if kind == "local" {
+            let (frames, _incoming) = tokio::sync::mpsc::channel(1);
+            space.plane.links.connect(
+                computer,
+                frames,
+                crate::computer_link::AccessCapabilities::UNSUPPORTED,
+            );
+        }
+
+        Panel {
+            space,
+            bot,
+            run,
+            computer,
+            acting: owner,
+            cwd: cwd.map(ToOwned::to_owned),
+        }
+    }
+
+    impl Panel {
+        /// The Run handles one plan reads through.
+        fn log(&self) -> RunLog<'_> {
+            RunLog {
+                plane: self.space.deps().plane.as_ref(),
+                deps: self.space.deps(),
+                bot: self.bot.id,
+                acting: self.acting,
+                run: self.run.id,
+                chat: self.bot.chat,
+                cwd: self.cwd.clone(),
+                access: AccessView::default(),
+                cards: Arc::new(Mutex::new(HashMap::new())),
+                attempted: Arc::new(AtomicBool::new(false)),
+                parts: PromptParts {
+                    bot_name: "Scout".to_owned(),
+                    bot: self.bot.id,
+                    chat: self.bot.chat,
+                    run: self.run.id,
+                    acting: self.acting,
+                    skills: String::new(),
+                    unavailable_mcps: Vec::new(),
+                    prerequisite_evidence: HashMap::new(),
+                    runtime: self.space.plane.runtime.clone(),
+                },
+                history_cursors: Vec::new(),
+            }
+        }
+
+        fn plan(&self, tool: &str, arguments: serde_json::Value) -> ApprovalPlan {
+            let log = self.log();
+            let state = self.space.state.read().expect("the Space state");
+            plan_approval_bound(&state, &log, &call(tool, arguments), None)
+                .expect("the plan resolves")
+        }
+
+        /// Plans through the async entry point, which reads the record for one
+        /// cross-Run `process_write` first.
+        async fn plan_async(&self, tool: &str, arguments: serde_json::Value) -> ApprovalPlan {
+            let log = self.log();
+            plan_approval_async(&log, &call(tool, arguments))
+                .await
+                .expect("the plan resolves")
+        }
+
+        /// Adds one granted SSH Computer with the given Workspace and name.
+        fn grant_ssh(&self, name: &str, workspace: &str) -> Id {
+            let id = Id::new();
+            let view = crate::entities::recorded_computer(
+                id,
+                self.bot.owner,
+                "ssh".to_owned(),
+                workspace.to_owned(),
+                name.to_owned(),
+                ComputerSharing::Shared,
+                false,
+                Some(SshComputerConfig {
+                    host: "srv.example.com".to_owned(),
+                    port: 22,
+                    username: "ada".to_owned(),
+                    host_key_fingerprint: "SHA256:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+                        .to_owned(),
+                    auth_kind: SshAuthKind::PrivateKey,
+                    read_only: false,
+                }),
+                None,
+                None,
+                None,
+            )
+            .expect("a granted SSH Computer view");
+            {
+                let mut state = self.space.state.write().expect("the Space state");
+                state.computers.insert(id, view);
+                state.computer_order.push(id);
+                state.insert_computer_grant((id, self.bot.id));
+            }
+            id
+        }
+
+        /// Adds one granted Local Computer with the given Workspace and name.
+        fn grant_local(&self, name: &str, workspace: &str) -> Id {
+            let id = Id::new();
+            let view = crate::entities::recorded_computer(
+                id,
+                self.bot.owner,
+                "local".to_owned(),
+                workspace.to_owned(),
+                name.to_owned(),
+                ComputerSharing::Shared,
+                false,
+                None,
+                None,
+                None,
+                None,
+            )
+            .expect("a granted Local Computer view");
+            {
+                let mut state = self.space.state.write().expect("the Space state");
+                state.computers.insert(id, view);
+                state.computer_order.push(id);
+                state.insert_computer_grant((id, self.bot.id));
+            }
+            let (frames, _incoming) = tokio::sync::mpsc::channel(1);
+            self.space.plane.links.connect(
+                id,
+                frames,
+                crate::computer_link::AccessCapabilities::UNSUPPORTED,
+            );
+            id
+        }
+
+        /// Records a lasting first-use answer on the Home Computer.
+        fn allow_first_use(&self) {
+            let mut state = self.space.state.write().expect("the Space state");
+            state.insert_first_use_allowed((self.bot.id, self.bot.owner, self.computer));
+        }
+
+        /// Records one explicit execution policy for the Home Computer.
+        fn set_policy(&self, policy: LocalExecutionPolicy) {
+            let mut state = self.space.state.write().expect("the Space state");
+            state
+                .computers
+                .get_mut(&self.computer)
+                .expect("the Home Computer")
+                .execution_policy = Some(policy);
+        }
+
+        /// Makes this Run act for another User.
+        fn set_acting(&mut self, acting: Id) {
+            self.acting = acting;
+            let mut state = self.space.state.write().expect("the Space state");
+            state.runs.get_mut(&self.run.id).expect("the Run").acting = acting;
+        }
+
+        /// Moves this Run into a private Group with the given second User, or
+        /// makes the Group public.
+        fn move_to_group(&self, owner: Id, second: Option<Id>, public: bool) -> Id {
+            let group = Id::new();
+            let mut members = vec![json!({"member": {"kind": "bot", "id": self.bot.id}})];
+            if let Some(second) = second {
+                members.push(json!({"member": {"kind": "user", "id": second}}));
+            }
+            let view: neha_record::state::GroupView = serde_json::from_value(json!({
+                "id": group,
+                "owner": owner,
+                "name": "Solo",
+                "members": members,
+                "everyone": if public { Some("read") } else { None },
+            }))
+            .expect("a Group view");
+            let mut state = self.space.state.write().expect("the Space state");
+            state.groups.insert(group, view);
+            state.runs.get_mut(&self.run.id).expect("the Run").chat = group;
+            group
+        }
+
+        /// Adds one second User to a Group this Run works in.
+        fn add_group_member(&self, group: Id, _owner: Id, member: Id) {
+            let mut state = self.space.state.write().expect("the Space state");
+            state
+                .groups
+                .get_mut(&group)
+                .expect("the Group")
+                .members
+                .push(
+                    serde_json::from_value(json!({"member": {"kind": "user", "id": member}}))
+                        .expect("a Group member"),
+                );
+        }
+    }
+
+    /// Writes one rule about this panel's Bot, acting User, and Computer.
+    fn write_rule(panel: &Panel, effect: RuleEffect, prefix: &str) {
+        let mut rule = ask("shell", Some(prefix), None);
+        rule.effect = effect;
+        rule.bot = panel.bot.id;
+        rule.user = panel.bot.owner;
+        rule.computer = Some(panel.computer);
+        panel
+            .space
+            .state
+            .write()
+            .expect("the Space state")
+            .rules
+            .push(rule);
+    }
+
+    /// Writes one rule a record wrote before Computers were named.
+    fn write_unbound_rule(panel: &Panel, effect: RuleEffect, prefix: &str) {
+        let mut rule = ask("shell", Some(prefix), None);
+        rule.effect = effect;
+        rule.bot = panel.bot.id;
+        rule.user = panel.bot.owner;
+        assert_eq!(rule.computer, None);
+        panel
+            .space
+            .state
+            .write()
+            .expect("the Space state")
+            .rules
+            .push(rule);
+    }
+
+    /// Writes one lasting path rule bound to `computer`, returning its id.
+    fn write_path_rule(panel: &Panel, computer: Id, effect: RuleEffect, prefix: &str) -> Id {
+        write_path_rule_for(panel, "write_file", computer, effect, prefix)
+    }
+
+    /// Writes one lasting path rule for `tool` bound to `computer`, returning
+    /// its id.
+    fn write_path_rule_for(
+        panel: &Panel,
+        tool: &str,
+        computer: Id,
+        effect: RuleEffect,
+        prefix: &str,
+    ) -> Id {
+        let mut rule = ask(tool, None, Some(prefix));
+        rule.effect = effect;
+        rule.bot = panel.bot.id;
+        rule.user = panel.bot.owner;
+        rule.computer = Some(computer);
+        let id = rule.rule;
+        panel
+            .space
+            .state
+            .write()
+            .expect("the Space state")
+            .rules
+            .push(rule);
+        id
+    }
+
+    /// Writes one lasting whole-tool rule bound to `computer`, returning its id.
+    fn write_tool_rule(panel: &Panel, computer: Id, effect: RuleEffect) -> Id {
+        write_tool_rule_for(panel, "write_file", computer, effect)
+    }
+
+    /// Writes one lasting whole-tool rule for `tool` bound to `computer`,
+    /// returning its id.
+    fn write_tool_rule_for(panel: &Panel, tool: &str, computer: Id, effect: RuleEffect) -> Id {
+        let mut rule = ask(tool, None, None);
+        rule.effect = effect;
+        rule.bot = panel.bot.id;
+        rule.user = panel.bot.owner;
+        rule.computer = Some(computer);
+        let id = rule.rule;
+        panel
+            .space
+            .state
+            .write()
+            .expect("the Space state")
+            .rules
+            .push(rule);
+        id
+    }
+
+    /// Writes one lasting shell rule bound to `computer`.
+    fn write_shell_rule_for(panel: &Panel, computer: Id, effect: RuleEffect, prefix: &str) {
+        let mut rule = ask("shell", Some(prefix), None);
+        rule.effect = effect;
+        rule.bot = panel.bot.id;
+        rule.user = panel.bot.owner;
+        rule.computer = Some(computer);
+        panel
+            .space
+            .state
+            .write()
+            .expect("the Space state")
+            .rules
+            .push(rule);
+    }
+
+    /// Records one finished Computer action the Run read: a shell or file read
+    /// on the Home Computer when `server` is `None`, and an MCP answer
+    /// otherwise.
+    fn record_action(panel: &Panel, tool: &str, server: Option<Id>) {
+        let mut state = panel.space.state.write().expect("the Space state");
+        state
+            .runs
+            .get_mut(&panel.run.id)
+            .expect("the Run")
+            .actions
+            .push(neha_record::state::ActionView {
+                id: Id::new(),
+                step: 1,
+                tool: tool.to_owned(),
+                arguments: json!({}),
+                server,
+                computer: None,
+                skill: None,
+                script: None,
+                script_sha256: None,
+                finished: true,
+                status: neha::record::ActionStatus::Succeeded,
+                output: String::new(),
+                shell: None,
+                truncated: false,
+                omitted_bytes: 0,
+                error: None,
+                image: None,
+            });
+    }
+
+    /// Records one parent reply that consumed the delivery of a Subagent Run
+    /// with the given durable taint.
+    fn consume_delivery(panel: &Panel, tainted: bool) {
+        let mut child = run_view(None);
+        child.id = Id::new();
+        child.bot = panel.bot.id;
+        child.chat = panel.bot.chat;
+        child.acting = panel.bot.owner;
+        child.subagent = Some(Id::new());
+        child.status = RunStatus::Succeeded;
+        child.tainted = Some(tainted);
+        let mut state = panel.space.state.write().expect("the Space state");
+        state.runs.insert(child.id, child.clone());
+        state.replies.insert(
+            panel.run.id,
+            vec![neha::record::RunReply {
+                run: panel.run.id,
+                step: 1,
+                consumed_steers: Vec::new(),
+                content: None,
+                calls: Vec::new(),
+                usage: None,
+                decision: None,
+                consumed_deliveries: vec![child.id],
+            }],
+        );
+    }
+
+    /// Records one `subagent_list` detail answer with the given durable taint.
+    fn read_subagent_detail(panel: &Panel, tainted: bool) {
+        let detail = neha::record::RecordedCall {
+            call: "detail-call".to_owned(),
+            tool: neha_loop::tools::SUBAGENT_LIST.to_owned(),
+            server: None,
+            model_name: None,
+            arguments: json!({"subagent": "00000000-0000-0000-0000-000000000000"}),
+            refused: None,
+        };
+        let answer = json!({
+            "subagent": "00000000-0000-0000-0000-000000000000",
+            "output": "the child found 42",
+            "tainted": tainted,
+        })
+        .to_string();
+        let mut state = panel.space.state.write().expect("the Space state");
+        state
+            .subagent_answers
+            .insert((panel.run.id, 1, detail.call.clone()), answer);
+        state.replies.insert(
+            panel.run.id,
+            vec![neha::record::RunReply {
+                run: panel.run.id,
+                step: 1,
+                consumed_steers: Vec::new(),
+                content: None,
+                calls: vec![detail],
+                usage: None,
+                decision: None,
+                consumed_deliveries: Vec::new(),
+            }],
+        );
+    }
+
+    #[tokio::test]
+    async fn a_writable_ssh_command_asks_ssh_action_by_default() {
+        let panel = panel(false).await;
+
+        match panel.plan("shell", json!({"command": "make"})) {
+            ApprovalPlan::Wait(card) => {
+                assert_eq!(card.reason, ApprovalReason::SshAction);
+                assert_eq!(card.computer, panel.computer);
+                assert!(
+                    card.lasting_scope.is_some(),
+                    "the card offers a machine-bound lasting answer"
+                );
+            }
+            _ => panic!("a writable SSH command asks before it runs"),
+        }
+
+        // A write asks the same way: the guard covers every tool the one
+        // refusal authority names.
+        match panel.plan(
+            "write_file",
+            json!({"path": "build.txt", "content": "done"}),
+        ) {
+            ApprovalPlan::Wait(card) => assert_eq!(card.reason, ApprovalReason::SshAction),
+            _ => panic!("a writable SSH write asks before it runs"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_read_only_ssh_computer_refuses_a_shell_before_any_card_and_still_reads() {
+        let panel = panel(true).await;
+
+        match panel.plan("shell", json!({"command": "make"})) {
+            ApprovalPlan::Refuse(reason) => assert!(
+                reason.contains("Build Box is a read-only SSH Computer, so shell is refused"),
+                "{reason}"
+            ),
+            _ => panic!("a read-only SSH Computer must refuse the shell outright"),
+        }
+        match panel.plan(
+            "write_file",
+            json!({"path": "build.txt", "content": "done"}),
+        ) {
+            ApprovalPlan::Refuse(reason) => assert!(
+                reason.contains("so write_file is refused"),
+                "a read-only host refuses the write outright: {reason}"
+            ),
+            _ => panic!("a read-only SSH Computer must refuse the write outright"),
+        }
+        assert!(
+            matches!(
+                panel.plan("read_file", json!({"path": "notes.txt"})),
+                ApprovalPlan::Allow(_)
+            ),
+            "a read-only host still lets the Bot read"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_bound_allow_rule_covers_a_writable_ssh_command() {
+        let panel = panel(false).await;
+        write_rule(&panel, RuleEffect::Allow, "make");
+
+        assert!(
+            matches!(
+                panel.plan("shell", json!({"command": "make all"})),
+                ApprovalPlan::Allow(_)
+            ),
+            "a lasting Allow rule bound to the Computer runs the command unasked"
+        );
+
+        // A command under another prefix is not covered by the rule.
+        match panel.plan("shell", json!({"command": "rm -rf build"})) {
+            ApprovalPlan::Wait(card) => assert_eq!(card.reason, ApprovalReason::SshAction),
+            _ => panic!("a command outside the rule prefix asks again"),
+        }
+    }
+
+    #[tokio::test]
+    async fn an_explicit_ask_rule_keeps_its_rule_card_on_ssh() {
+        let panel = panel(false).await;
+        write_rule(&panel, RuleEffect::Ask, "make");
+
+        match panel.plan("shell", json!({"command": "make all"})) {
+            ApprovalPlan::Wait(card) => {
+                assert_eq!(card.reason, ApprovalReason::Rule);
+                assert!(
+                    card.rule.is_some(),
+                    "the card names the Ask rule it answers"
+                );
+            }
+            _ => panic!("an explicit Ask rule keeps its ordinary card"),
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unbound_allow_rule_never_covers_an_ssh_home() {
+        let panel = panel(false).await;
+        write_unbound_rule(&panel, RuleEffect::Allow, "make");
+
+        // A rule written before Computers were named covers a Local Home only.
+        // SSH has no fence such a rule could consent to, so the command still
+        // asks its own card.
+        match panel.plan("shell", json!({"command": "make all"})) {
+            ApprovalPlan::Wait(card) => assert_eq!(card.reason, ApprovalReason::SshAction),
+            _ => panic!("an unbound Allow rule must not cover an SSH action"),
+        }
+
+        // The same rule on a Local Home keeps its ordinary meaning.
+        let local = panel_with("local", false, None).await;
+        write_unbound_rule(&local, RuleEffect::Allow, "make");
+        local.allow_first_use();
+        assert!(
+            matches!(
+                local.plan("shell", json!({"command": "make all"})),
+                ApprovalPlan::Allow(_)
+            ),
+            "an unbound rule still covers a Local Home"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_granted_ssh_card_and_its_scope_use_the_targets_workspace() {
+        let panel = panel_with("ssh", false, Some("/work")).await;
+        let granted = panel.grant_ssh("Web Box", "/srv");
+
+        match panel.plan(
+            "write_file",
+            json!({"path": "report.txt", "computer": "Web Box"}),
+        ) {
+            ApprovalPlan::Wait(card) => {
+                assert_eq!(card.computer, granted);
+                assert_eq!(card.reason, ApprovalReason::SshAction);
+                assert_eq!(
+                    card.cwd.as_deref(),
+                    Some("/srv"),
+                    "the card names the target's directory, not the Run's"
+                );
+                assert_eq!(
+                    card.lasting_scope,
+                    Some(ApprovalScope::Files {
+                        path: "/srv".to_owned()
+                    }),
+                    "the lasting scope is the target's own directory"
+                );
+            }
+            _ => panic!("a writable SSH write asks before it runs"),
+        }
+    }
+
+    #[tokio::test]
+    async fn an_ssh_allow_rule_cannot_be_escaped_with_a_parent_directory() {
+        let panel = panel_with("ssh", false, Some("/work")).await;
+        let granted = panel.grant_ssh("Web Box", "/srv/app");
+
+        // A relative path the host can name resolves to its absolute target,
+        // so the card and the lasting scope name the directory the write lands
+        // in, never the relative root `.`.
+        match panel.plan(
+            "write_file",
+            json!({"path": "config.txt", "computer": "Web Box"}),
+        ) {
+            ApprovalPlan::Wait(card) => {
+                assert_eq!(card.cwd.as_deref(), Some("/srv/app"));
+                assert_eq!(
+                    card.lasting_scope,
+                    Some(ApprovalScope::Files {
+                        path: "/srv/app".to_owned()
+                    })
+                );
+            }
+            _ => panic!("a writable SSH write asks before it runs"),
+        }
+
+        write_path_rule(&panel, granted, RuleEffect::Allow, "/srv/app");
+        write_path_rule(&panel, granted, RuleEffect::Allow, "/srv");
+
+        assert!(
+            matches!(
+                panel.plan(
+                    "write_file",
+                    json!({"path": "config.txt", "computer": "Web Box"}),
+                ),
+                ApprovalPlan::Allow(_)
+            ),
+            "the lasting rule covers a file inside the target's Workspace"
+        );
+
+        // The host folds `..` to `/srv/report.txt`, which the `/srv` rule used
+        // to cover. A path with a `..` component cannot be named, so no Allow
+        // rule matches it and the card offers no Always allow.
+        match panel.plan(
+            "write_file",
+            json!({"path": "../report.txt", "computer": "Web Box"}),
+        ) {
+            ApprovalPlan::Wait(card) => {
+                assert_eq!(
+                    card.reason,
+                    ApprovalReason::SshAction,
+                    "a parent directory that leaves the rule's folder asks again"
+                );
+                assert_eq!(
+                    card.lasting_scope, None,
+                    "a `..` path must not become a lasting scope"
+                );
+            }
+            _ => panic!("a `..` escape must not run under the rule"),
+        }
+
+        // An absolute `..` is no more nameable: the host would fold it to
+        // `/srv/x` too, which the `/srv` rule used to cover.
+        match panel.plan(
+            "write_file",
+            json!({"path": "/srv/app/../x", "computer": "Web Box"}),
+        ) {
+            ApprovalPlan::Wait(card) => {
+                assert_eq!(card.reason, ApprovalReason::SshAction);
+                assert_eq!(card.lasting_scope, None);
+            }
+            _ => panic!("an absolute `..` must not run under the rule"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_local_home_keeps_its_own_reading_of_a_parent_path() {
+        let local = panel_with("local", false, None).await;
+        local.allow_first_use();
+        write_path_rule(&local, local.computer, RuleEffect::Allow, ".");
+
+        // Every other Computer keeps the baseline reading of a path: the
+        // machine's own fence, not the Approval card, judges a write that
+        // climbs out of the Workspace.
+        assert!(
+            matches!(
+                local.plan("write_file", json!({"path": "../secrets.txt"})),
+                ApprovalPlan::Allow(_)
+            ),
+            "a Local Home is unchanged by the SSH path folding"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_ssh_target_without_a_base_directory_offers_no_lasting_scope() {
+        let panel = panel(false).await;
+        let granted = panel.grant_ssh("Web Box", "");
+
+        match panel.plan(
+            "write_file",
+            json!({"path": "report.txt", "computer": "Web Box"}),
+        ) {
+            ApprovalPlan::Wait(card) => {
+                assert_eq!(card.computer, granted);
+                assert_eq!(card.cwd, None);
+                assert_eq!(
+                    card.lasting_scope, None,
+                    "no base directory means no lasting scope, only Allow once"
+                );
+            }
+            _ => panic!("a writable SSH write asks before it runs"),
+        }
+
+        // A path rule, even the relative root `.`, cannot judge a path the
+        // Space cannot name, so it never covers a `..` escape.
+        write_path_rule(&panel, granted, RuleEffect::Allow, ".");
+        match panel.plan(
+            "write_file",
+            json!({"path": "../secrets.txt", "computer": "Web Box"}),
+        ) {
+            ApprovalPlan::Wait(card) => assert_eq!(card.reason, ApprovalReason::SshAction),
+            _ => panic!("a relative rule must not cover a path with no base directory"),
+        }
+
+        // A whole-tool rule names no prefix, but a relative path with no base
+        // directory still names no target a rule could approve: the card keeps
+        // its one-time answer.
+        write_tool_rule(&panel, granted, RuleEffect::Allow);
+        match panel.plan(
+            "write_file",
+            json!({"path": "report.txt", "computer": "Web Box"}),
+        ) {
+            ApprovalPlan::Wait(card) => {
+                assert_eq!(
+                    card.reason,
+                    ApprovalReason::SshAction,
+                    "an unnameable path must not match a whole-tool Allow rule"
+                );
+                assert_eq!(card.lasting_scope, None);
+            }
+            _ => panic!("a whole-tool Allow rule must not cover an unnameable path"),
+        }
+
+        // An explicit Ask rule is the User's own boundary, so it still matches
+        // the tool and keeps its ordinary rule card.
+        write_tool_rule(&panel, granted, RuleEffect::Ask);
+        match panel.plan(
+            "write_file",
+            json!({"path": "report.txt", "computer": "Web Box"}),
+        ) {
+            ApprovalPlan::Wait(card) => assert_eq!(
+                card.reason,
+                ApprovalReason::Rule,
+                "an explicit Ask rule still asks for itself"
+            ),
+            _ => panic!("an explicit Ask rule must keep its card"),
+        }
+    }
+
+    #[tokio::test]
+    async fn an_ssh_card_seals_the_target_settings_it_was_planned_for() {
+        let panel = panel(false).await;
+        let expected = {
+            let state = panel.space.state.read().expect("the Space state");
+            let view = state
+                .computers
+                .get(&panel.computer)
+                .expect("the Home Computer");
+            let config = view.ssh.as_ref().expect("an SSH Computer's settings");
+            crate::ssh::settings_digest(config, &view.workspace)
+        };
+        match panel.plan("shell", json!({"command": "pwd"})) {
+            ApprovalPlan::Wait(card) => assert_eq!(
+                card.ssh_settings.as_deref(),
+                Some(expected.as_str()),
+                "the card records the SSH settings the User is asked about"
+            ),
+            _ => panic!("an SSH execution asks before it runs"),
+        }
+
+        // A Local Computer's card carries no SSH settings: its daemon's fence,
+        // not an SSH digest, answers for the machine.
+        let local = panel_with("local", false, None).await;
+        match local.plan("shell", json!({"command": "pwd"})) {
+            ApprovalPlan::Wait(card) => assert_eq!(
+                card.ssh_settings, None,
+                "a Local Computer's card seals no SSH settings"
+            ),
+            _ => panic!("the first use of a Local Computer asks"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_relative_ssh_workspace_is_no_approval_base() {
+        let panel = panel(false).await;
+        let granted = panel.grant_ssh("Dot Box", ".");
+
+        // A relative Workspace is where the host starts the action, not an
+        // absolute directory the Space could judge a path under, so the card
+        // cannot offer an Always allow.
+        match panel.plan(
+            "write_file",
+            json!({"path": "config.txt", "computer": "Dot Box"}),
+        ) {
+            ApprovalPlan::Wait(card) => {
+                assert_eq!(card.computer, granted);
+                assert_eq!(card.cwd, None, "a relative Workspace is no known base");
+                assert_eq!(card.lasting_scope, None);
+            }
+            _ => panic!("a writable SSH write asks before it runs"),
+        }
+
+        // Neither a path rule nor a whole-tool rule may approve a target the
+        // Space cannot name.
+        write_path_rule(&panel, granted, RuleEffect::Allow, ".");
+        write_path_rule(&panel, granted, RuleEffect::Allow, "/");
+        write_tool_rule(&panel, granted, RuleEffect::Allow);
+        match panel.plan(
+            "write_file",
+            json!({"path": "config.txt", "computer": "Dot Box"}),
+        ) {
+            ApprovalPlan::Wait(card) => assert_eq!(card.reason, ApprovalReason::SshAction),
+            _ => panic!("no Allow rule may cover a relative path with no absolute base"),
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unnameable_ssh_path_still_answers_an_explicit_ask_rule() {
+        let panel = panel_with("ssh", false, Some("/work")).await;
+        let granted = panel.grant_ssh("Web Box", "/srv/app");
+
+        // An Ask rule bound to another Computer is not this target's boundary,
+        // so the ordinary SSH behaviour stands: the read runs and the write
+        // asks its own card.
+        let mut elsewhere = ask("read_file", None, Some("/srv/private"));
+        elsewhere.effect = RuleEffect::Ask;
+        elsewhere.bot = panel.bot.id;
+        elsewhere.user = panel.bot.owner;
+        elsewhere.computer = Some(panel.computer);
+        panel
+            .space
+            .state
+            .write()
+            .expect("the Space state")
+            .rules
+            .push(elsewhere);
+        assert!(
+            matches!(
+                panel.plan(
+                    "read_file",
+                    json!({"path": "../private/notes", "computer": "Web Box"}),
+                ),
+                ApprovalPlan::Allow(_)
+            ),
+            "an Ask rule for another Computer leaves the read allowed"
+        );
+        assert!(
+            matches!(
+                panel.plan(
+                    "write_file",
+                    json!({"path": "../private/notes", "content": "x", "computer": "Web Box"}),
+                ),
+                ApprovalPlan::Wait(card) if card.reason == ApprovalReason::SshAction
+            ),
+            "an Ask rule for another Computer leaves the write its own card"
+        );
+
+        // A prefix Ask rule covers each tool on this Computer. The path
+        // defeats the prefix comparison, so the call must still ask. The
+        // Space cannot judge which rule the path meets, so the card names
+        // none of them and marks the form ambiguous; it never lasts.
+        for (tool, arguments) in [
+            (
+                "read_file",
+                json!({"path": "../private/notes", "computer": "Web Box"}),
+            ),
+            (
+                "write_file",
+                json!({"path": "../private/notes", "content": "x", "computer": "Web Box"}),
+            ),
+        ] {
+            write_path_rule_for(&panel, tool, granted, RuleEffect::Ask, "/srv/private");
+            match panel.plan(tool, arguments) {
+                ApprovalPlan::Wait(card) => {
+                    assert_eq!(
+                        card.reason,
+                        ApprovalReason::Rule,
+                        "{tool}: the User's Ask rule still asks"
+                    );
+                    assert_eq!(
+                        card.rule, None,
+                        "{tool}: the card names no rule the path could not be judged against"
+                    );
+                    assert!(
+                        card.ambiguous,
+                        "{tool}: the prefix could not judge the unnamed path"
+                    );
+                    assert_eq!(
+                        card.lasting_scope, None,
+                        "{tool}: an unnameable path becomes no lasting scope"
+                    );
+                }
+                _ => panic!("{tool} on an unnameable SSH path must ask the User's Ask rule"),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_transfer_card_records_the_source_its_precheck_resolved() {
+        let panel = panel(false).await;
+        let granted = panel.grant_ssh("Web Box", "/srv");
+
+        match panel.plan(
+            "transfer_file",
+            json!({"from_computer": "Web Box", "from_path": "notes.txt", "to_path": "notes.txt"}),
+        ) {
+            ApprovalPlan::Wait(card) => {
+                assert_eq!(
+                    card.transfer_from,
+                    Some(granted),
+                    "the card records the source its precheck resolved"
+                );
+                assert_eq!(card.reason, ApprovalReason::CrossComputerPivot);
+            }
+            ApprovalPlan::Refuse(reason) => panic!("the copy asks instead: {reason}"),
+            ApprovalPlan::Allow(_) => panic!("a transfer always asks"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_transfer_card_seals_the_source_settings_it_was_planned_for() {
+        let panel = panel(false).await;
+        let granted = panel.grant_ssh("Web Box", "/srv");
+        let expected = {
+            let state = panel.space.state.read().expect("the Space state");
+            let view = state.computers.get(&granted).expect("the granted Computer");
+            let config = view.ssh.as_ref().expect("an SSH Computer's settings");
+            crate::ssh::settings_digest(config, &view.workspace)
+        };
+
+        match panel.plan(
+            "transfer_file",
+            json!({"from_computer": "Web Box", "from_path": "notes.txt", "to_path": "notes.txt"}),
+        ) {
+            ApprovalPlan::Wait(card) => {
+                assert_eq!(
+                    card.transfer_from,
+                    Some(granted),
+                    "the card records the source its precheck resolved"
+                );
+                assert_eq!(
+                    card.transfer_from_settings.as_deref(),
+                    Some(expected.as_str()),
+                    "the card records the source SSH settings the User is asked about"
+                );
+                assert!(
+                    card.ssh_settings.is_some(),
+                    "the card still records the target Computer's settings"
+                );
+            }
+            ApprovalPlan::Refuse(reason) => panic!("the copy asks instead: {reason}"),
+            ApprovalPlan::Allow(_) => panic!("a transfer always asks"),
+        }
+
+        // A Local source has no SSH settings: its own fence answers for it, and
+        // only the target end carries a digest.
+        let local = panel_with("local", false, None).await;
+        let target = local.grant_ssh("Web Box", "/srv");
+        match local.plan(
+            "transfer_file",
+            json!({"from_path": "notes.txt", "to_computer": "Web Box", "to_path": "notes.txt"}),
+        ) {
+            ApprovalPlan::Wait(card) => {
+                assert_eq!(card.computer, target);
+                assert_eq!(card.transfer_from, Some(local.computer));
+                assert_eq!(
+                    card.transfer_from_settings, None,
+                    "a Local source seals no SSH settings"
+                );
+                assert!(
+                    card.ssh_settings.is_some(),
+                    "the SSH target still records its settings"
+                );
+            }
+            ApprovalPlan::Refuse(reason) => panic!("the copy asks instead: {reason}"),
+            ApprovalPlan::Allow(_) => panic!("a transfer always asks"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_local_transfer_card_records_and_seals_its_source() {
+        // Local → Local: the destination is the Local Home Computer and the
+        // source is a granted Local Computer. Every Local card path carries
+        // the resolved source, so resume can recheck a pause and dispatch
+        // cannot follow a rename.
+        let panel = panel_with("local", false, None).await;
+        let source = panel.grant_local("Laptop", "/home/ada/laptop");
+        for with_ask_rule in [false, true] {
+            if with_ask_rule {
+                write_tool_rule_for(&panel, "transfer_file", panel.computer, RuleEffect::Ask);
+            }
+            match panel.plan(
+                "transfer_file",
+                json!({
+                    "from_computer": "Laptop",
+                    "from_path": "notes.txt",
+                    "to_path": "notes.txt",
+                }),
+            ) {
+                ApprovalPlan::Wait(card) => {
+                    assert_eq!(card.computer, panel.computer);
+                    assert_eq!(card.transfer_from, Some(source));
+                    assert_eq!(
+                        card.transfer_from_settings, None,
+                        "a Local source seals no SSH settings"
+                    );
+                    if with_ask_rule {
+                        assert_eq!(card.reason, ApprovalReason::Rule);
+                    } else {
+                        assert_eq!(card.reason, ApprovalReason::CrossComputerPivot);
+                    }
+                }
+                ApprovalPlan::Refuse(reason) => panic!("the copy asks instead: {reason}"),
+                ApprovalPlan::Allow(_) => panic!("a Local to Local copy always asks"),
+            }
+        }
+
+        // SSH → Local: the Local destination card seals the SSH source's
+        // settings too, so moving the source while the card waits refuses it.
+        let panel = panel_with("local", false, None).await;
+        let source = panel.grant_ssh("Web Box", "/srv");
+        let expected = {
+            let state = panel.space.state.read().expect("the Space state");
+            let view = state.computers.get(&source).expect("the granted Computer");
+            let config = view.ssh.as_ref().expect("an SSH Computer's settings");
+            crate::ssh::settings_digest(config, &view.workspace)
+        };
+        match panel.plan(
+            "transfer_file",
+            json!({
+                "from_computer": "Web Box",
+                "from_path": "notes.txt",
+                "to_path": "notes.txt",
+            }),
+        ) {
+            ApprovalPlan::Wait(card) => {
+                assert_eq!(card.computer, panel.computer);
+                assert_eq!(card.transfer_from, Some(source));
+                assert_eq!(
+                    card.transfer_from_settings.as_deref(),
+                    Some(expected.as_str()),
+                    "the Local destination card records the source SSH settings"
+                );
+                assert_eq!(card.ssh_settings, None);
+                assert_eq!(card.reason, ApprovalReason::CrossComputerPivot);
+            }
+            ApprovalPlan::Refuse(reason) => panic!("the copy asks instead: {reason}"),
+            ApprovalPlan::Allow(_) => panic!("an SSH to Local copy always asks"),
+        }
+    }
+
+    #[tokio::test]
+    async fn an_ssh_allow_rule_never_covers_a_compound_shell() {
+        let panel = panel(false).await;
+        write_rule(&panel, RuleEffect::Allow, "ls");
+
+        assert!(
+            matches!(
+                panel.plan("shell", json!({"command": "ls /var/log"})),
+                ApprovalPlan::Allow(_)
+            ),
+            "the rule still covers the plain command it was answered for"
+        );
+        for command in [
+            "ls /var/log && id",
+            "ls; id",
+            "ls\nid",
+            "ls $(id)",
+            "ls /var/log > /tmp/out",
+        ] {
+            match panel.plan("shell", json!({"command": command})) {
+                ApprovalPlan::Wait(card) => {
+                    assert!(
+                        card.ambiguous,
+                        "{command:?}: the SSH guard marks the compound form"
+                    );
+                    assert_eq!(
+                        card.lasting_scope, None,
+                        "{command:?}: a compound form must not become an Always allow"
+                    );
+                }
+                _ => panic!("{command:?} must ask on an SSH host"),
+            }
+        }
+
+        // A command word ends where whitespace begins, so `ls` is no prefix of
+        // `lsof`: the longer command asks its own SSH card rather than running
+        // under the rule.
+        match panel.plan("shell", json!({"command": "lsof"})) {
+            ApprovalPlan::Wait(card) => {
+                assert_eq!(card.reason, ApprovalReason::SshAction);
+                assert_eq!(card.rule, None, "the ls rule must not match lsof");
+            }
+            _ => panic!("lsof must not run under an ls rule"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_tainted_subagent_delivery_forces_the_pivot_on_a_granted_ssh() {
+        let panel = panel(false).await;
+        let granted = panel.grant_ssh("Web Box", "/srv");
+        write_shell_rule_for(&panel, granted, RuleEffect::Allow, "ls");
+        consume_delivery(&panel, true);
+
+        match panel.plan(
+            "shell",
+            json!({"command": "ls /srv", "computer": "Web Box"}),
+        ) {
+            ApprovalPlan::Wait(card) => {
+                assert_eq!(card.reason, ApprovalReason::CrossComputerPivot);
+                assert_eq!(card.rule, None, "the pivot outranks the lasting rule");
+                assert_eq!(card.lasting_scope, None, "the pivot answers once");
+            }
+            _ => panic!("a tainted delivery forces the pivot on a granted SSH host"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_home_ssh_ignores_a_lasting_allow_after_an_mcp_read() {
+        let panel = panel(false).await;
+        write_rule(&panel, RuleEffect::Allow, "pwd");
+
+        // The Run's own shell output on the host is not content from outside
+        // it, so the lasting rule keeps its ordinary meaning.
+        record_action(&panel, "shell", None);
+        assert!(
+            matches!(
+                panel.plan("shell", json!({"command": "pwd"})),
+                ApprovalPlan::Allow(_)
+            ),
+            "a Home SSH host's own read does not taint itself"
+        );
+
+        // An MCP answer is content the Home SSH host never produced.
+        record_action(&panel, "search", Some(Id::new()));
+        match panel.plan("shell", json!({"command": "pwd"})) {
+            ApprovalPlan::Wait(card) => {
+                assert_eq!(card.reason, ApprovalReason::CrossComputerPivot);
+                assert_eq!(card.rule, None, "the lasting rule must not answer it");
+                assert_eq!(card.lasting_scope, None, "the card answers once");
+            }
+            _ => panic!("an MCP read forces the one-time card on the Home SSH host"),
+        }
+        assert!(
+            matches!(
+                panel.plan("read_file", json!({"path": "notes.txt"})),
+                ApprovalPlan::Allow(_)
+            ),
+            "an outside read still leaves ordinary reads alone"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_tainted_subagent_read_forces_a_one_time_card_on_a_home_ssh() {
+        let clean = panel(false).await;
+        write_rule(&clean, RuleEffect::Allow, "ls");
+        read_subagent_detail(&clean, false);
+        assert!(
+            matches!(
+                clean.plan("shell", json!({"command": "ls /var/log"})),
+                ApprovalPlan::Allow(_)
+            ),
+            "a clean detail read leaves the lasting rule in charge"
+        );
+
+        let tainted = panel(false).await;
+        write_rule(&tainted, RuleEffect::Allow, "ls");
+        read_subagent_detail(&tainted, true);
+        match tainted.plan("shell", json!({"command": "ls /var/log"})) {
+            ApprovalPlan::Wait(card) => {
+                assert_eq!(card.reason, ApprovalReason::CrossComputerPivot);
+                assert_eq!(card.rule, None, "the lasting rule must not answer it");
+                assert_eq!(card.lasting_scope, None, "the card answers once");
+            }
+            _ => panic!("a tainted detail read forces the one-time card on a Home SSH host"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_tainted_parents_subagent_forces_cross_computer_pivot() {
+        let panel = panel(false).await;
+        write_rule(&panel, RuleEffect::Allow, "ls");
+        let parent_id = Id::new();
+        {
+            let mut state = panel.space.state.write().unwrap();
+            let mut parent = state.runs[&panel.run.id].clone();
+            parent.id = parent_id;
+            parent.actions.push(neha_record::state::ActionView {
+                id: Id::new(),
+                step: 1,
+                tool: "search".to_owned(),
+                arguments: json!({}),
+                server: Some(Id::new()),
+                computer: None,
+                skill: None,
+                script: None,
+                script_sha256: None,
+                finished: true,
+                status: neha::record::ActionStatus::Succeeded,
+                output: String::new(),
+                shell: None,
+                truncated: false,
+                omitted_bytes: 0,
+                error: None,
+                image: None,
+            });
+            state.runs.insert(parent_id, parent);
+            let child = state.runs.get_mut(&panel.run.id).unwrap();
+            child.origin = neha::record::RunOrigin::Subagent;
+            child.subagent = Some(Id::new());
+            child.subagent_parent = Some(parent_id);
+        }
+        match panel.plan("shell", json!({"command": "ls /var/log"})) {
+            ApprovalPlan::Wait(card) => {
+                assert_eq!(card.reason, ApprovalReason::CrossComputerPivot);
+                assert_eq!(card.rule, None, "the pivot outranks the lasting rule");
+                assert_eq!(card.lasting_scope, None, "the pivot answers once");
+            }
+            _ => panic!("a tainted parent's Subagent must not bypass CrossComputerPivot"),
+        }
+    }
+
+    #[tokio::test]
+    async fn process_start_approval_card_shows_resolved_cwd_and_command_summary() {
+        let local = panel_with("local", false, Some("/safe/dir")).await;
+        let abs_args = json!({"command": "codex exec fix", "cwd": "/other/repo"});
+        match local.plan(neha_loop::tools::PROCESS_START, abs_args.clone()) {
+            ApprovalPlan::Wait(card) => {
+                assert_eq!(card.cwd.as_deref(), Some("/other/repo"));
+                let abs_call = neha_loop::RecordedCall {
+                    call: "c-abs".to_owned(),
+                    tool: neha_loop::tools::PROCESS_START.to_owned(),
+                    arguments: abs_args,
+                    ..neha_loop::RecordedCall::default()
+                };
+                let summary = crate::bot::run::journal::approval_summary(
+                    &abs_call,
+                    card.cwd.as_deref(),
+                    card.path_style,
+                );
+                assert!(summary.contains("codex exec fix"), "{summary}");
+                assert!(summary.contains("/other/repo"), "{summary}");
+                assert!(!summary.contains("/safe/dir"), "{summary}");
+            }
+            _ => panic!("expected Wait card for process_start with absolute cwd"),
+        }
+
+        match local.plan(
+            neha_loop::tools::PROCESS_START,
+            json!({"command": "git status", "cwd": "worktrees/feat"}),
+        ) {
+            ApprovalPlan::Wait(card) => {
+                assert_eq!(card.cwd.as_deref(), Some("/safe/dir/worktrees/feat"));
+            }
+            _ => panic!("expected Wait card for process_start with relative cwd"),
+        }
+
+        // A v16 daemon refuses `process_read` with `wait_for_exit: true` before approval.
+        let (tx, _rx) = tokio::sync::mpsc::channel(4);
+        local.space.plane.links.connect_with_version(
+            local.computer,
+            tx,
+            crate::computer_link::AccessCapabilities::SUPPORTED,
+            None,
+            None,
+            crate::computer_link::ScreenDeclaration::default(),
+            neha_computer::channel::PROCESS_CWD_WAIT_VERSION - 1,
+            None,
+        );
+        match local.plan(
+            neha_loop::tools::PROCESS_READ,
+            json!({"session_id": "s1", "wait_for_exit": true}),
+        ) {
+            ApprovalPlan::Refuse(reason) => assert!(reason.contains("wait_for_exit"), "{reason}"),
+            _ => panic!("expected Refuse on v16 wait_for_exit"),
+        }
+    }
+
+    /// A write the User already denied is refused by the deterministic plan
+    /// before the async entry point could consult a reviewer model.
+    #[tokio::test]
+    async fn a_denied_process_write_is_refused_before_any_reviewer() {
+        use neha::record::RunOrigin;
+
+        let panel = panel_with("local", false, None).await;
+        let arguments = json!({"session": "bg-1", "input": "rm -rf /"});
+        {
+            let mut state = panel.space.state.write().expect("the Space state");
+            state
+                .runs
+                .get_mut(&panel.run.id)
+                .expect("the run is projected")
+                .origin = RunOrigin::ProcessEvent;
+            state.run_denied_calls.insert(
+                panel.run.id,
+                vec![neha_record::state::DeniedCallKey {
+                    tool: neha_loop::tools::PROCESS_WRITE.to_owned(),
+                    server: None,
+                    arguments: arguments.clone(),
+                }],
+            );
+        }
+        match panel
+            .plan_async(neha_loop::tools::PROCESS_WRITE, arguments)
+            .await
+        {
+            ApprovalPlan::Refuse(reason) => {
+                assert!(reason.contains("already tried this action"), "{reason}");
+            }
+            _ => panic!("a denied write is refused, never reviewed again"),
+        }
+    }
+
+    /// An older daemon is refused for a background field even when only
+    /// `watch_max_secs` names one, while JSON `null` fields stay absent.
+    #[tokio::test]
+    async fn a_v17_computer_refuses_watch_max_secs_and_ignores_json_nulls() {
+        let local = panel_with("local", false, None).await;
+        let (tx, _rx) = tokio::sync::mpsc::channel(4);
+        local.space.plane.links.connect_with_version(
+            local.computer,
+            tx,
+            crate::computer_link::AccessCapabilities::SUPPORTED,
+            None,
+            None,
+            crate::computer_link::ScreenDeclaration::default(),
+            neha_computer::channel::PROCESS_CWD_WAIT_VERSION,
+            None,
+        );
+        // A tool that serializes its absent fields as `null` still starts a
+        // plain process: the v17 gate judges presence, not the key.
+        if let ApprovalPlan::Refuse(reason) = local.plan(
+            neha_loop::tools::PROCESS_START,
+            json!({
+                "command": "ls",
+                "label": null,
+                "notify_on_exit": null,
+                "watch_idle_secs": null,
+                "watch_max_secs": null,
+            }),
+        ) {
+            assert!(
+                !reason.contains("persistent background"),
+                "JSON nulls are not a background request: {reason}"
+            );
+        }
+        // The maximum watch alone still arms a watch, which the older daemon
+        // cannot represent.
+        match local.plan(
+            neha_loop::tools::PROCESS_START,
+            json!({"command": "ls", "watch_max_secs": 600}),
+        ) {
+            ApprovalPlan::Refuse(reason) => assert!(
+                reason.contains("persistent background process sessions"),
+                "the refusal names the missing capability: {reason}"
+            ),
+            _ => panic!("a watch_max_secs asks for a background capability"),
+        }
+    }
+
+    /// A later Run writing into a background process another Run started on a
+    /// Local Computer asks the Group first-use question again: the earlier
+    /// answer covered only the starting Run.
+    #[tokio::test]
+    async fn a_later_run_writing_a_background_process_asks_first_use_again() {
+        use neha::record::RunOrigin;
+
+        let panel = panel_with("local", false, None).await;
+        let row = neha_record::store::background::BackgroundProcessRow {
+            computer_id: panel.computer,
+            session_id: "bg-1".to_owned(),
+            bot_id: panel.bot.id,
+            chat_id: panel.bot.chat,
+            thread_id: None,
+            origin_message_id: Id::new(),
+            acting_user_id: panel.bot.owner,
+            owner_key: crate::bot::process_events::owner_key(panel.bot.chat, None, panel.bot.owner),
+            label: String::new(),
+            command_summary: "sleep 30".to_owned(),
+            cwd: String::new(),
+            pty: false,
+            notify_on_exit: false,
+            watch_id: None,
+            watch_idle_secs: None,
+            watch_max_secs: None,
+            consecutive_auto_wakes: 0,
+            status: neha_record::store::background::BackgroundProcessStatus::Running,
+            exit_code: None,
+            created_at: 0,
+            updated_at: 0,
+            exited_at: None,
+            expires_at: None,
+        };
+        panel
+            .space
+            .plane
+            .store
+            .insert_background_process(row)
+            .await
+            .unwrap();
+        {
+            let mut state = panel.space.state.write().expect("the Space state");
+            state
+                .runs
+                .get_mut(&panel.run.id)
+                .expect("the run is projected")
+                .origin = RunOrigin::ProcessEvent;
+        }
+        match panel
+            .plan_async(
+                neha_loop::tools::PROCESS_WRITE,
+                json!({"session": "bg-1", "input": "make install\n"}),
+            )
+            .await
+        {
+            ApprovalPlan::Wait(card) => assert_eq!(
+                card.reason,
+                neha::record::ApprovalReason::FirstUseLocal,
+                "the human's first-use answer is asked again for this Run"
+            ),
+            _ => panic!("expected a first-use card"),
+        }
+        // A signal is a write into the same terminal even with no input text.
+        match panel
+            .plan_async(
+                neha_loop::tools::PROCESS_WRITE,
+                json!({"session": "bg-1", "signal": "interrupt"}),
+            )
+            .await
+        {
+            ApprovalPlan::Wait(card) => assert_eq!(
+                card.reason,
+                neha::record::ApprovalReason::FirstUseLocal,
+                "a signal asks the human first too"
+            ),
+            _ => panic!("expected a first-use card for a signal"),
+        }
+    }
+
+    /// Records one approval mode for the panel's acting User.
+    fn set_mode(panel: &Panel, mode: neha::record::ApprovalMode) {
+        panel
+            .space
+            .state
+            .write()
+            .expect("the Space state")
+            .approval_modes
+            .insert(panel.acting, mode);
+    }
+
+    /// Returns the card one plan waits for, or panics with the actual plan.
+    fn wait_card(plan: ApprovalPlan) -> Box<ApprovalCard> {
+        match plan {
+            ApprovalPlan::Wait(card) => card,
+            _ => panic!("expected an approval card"),
+        }
+    }
+
+    #[tokio::test]
+    async fn an_allow_policy_runs_owner_actions_in_a_solo_chat_without_a_card() {
+        let panel = panel_with("local", false, None).await;
+        panel.set_policy(LocalExecutionPolicy::Allow);
+
+        assert!(matches!(
+            panel.plan("read_file", json!({"path": "notes.txt"})),
+            ApprovalPlan::Allow(_)
+        ));
+        assert!(matches!(
+            panel.plan(
+                "write_file",
+                json!({"path": "notes.txt", "content": "done"})
+            ),
+            ApprovalPlan::Allow(_)
+        ));
+        assert!(matches!(
+            panel.plan("shell", json!({"command": "cargo test"})),
+            ApprovalPlan::Allow(_)
+        ));
+    }
+
+    #[tokio::test]
+    async fn ask_first_asks_once_and_then_runs_the_machine_cleanly() {
+        let panel = panel_with("local", false, None).await;
+
+        let card = wait_card(panel.plan("read_file", json!({"path": "notes.txt"})));
+        assert_eq!(card.reason, ApprovalReason::FirstUseLocal);
+        assert_eq!(
+            card.lasting_scope,
+            Some(ApprovalScope::LocalComputer {
+                computer: panel.computer
+            }),
+            "the machine owner is offered the all-my-Bots answer"
+        );
+
+        panel.allow_first_use();
+        assert!(matches!(
+            panel.plan("read_file", json!({"path": "notes.txt"})),
+            ApprovalPlan::Allow(_)
+        ));
+        assert!(matches!(
+            panel.plan(
+                "write_file",
+                json!({"path": "notes.txt", "content": "done"})
+            ),
+            ApprovalPlan::Allow(_)
+        ));
+    }
+
+    #[tokio::test]
+    async fn ask_every_runs_reads_and_asks_for_mutations() {
+        let panel = panel_with("local", false, None).await;
+        panel.set_policy(LocalExecutionPolicy::AskEvery);
+
+        assert!(matches!(
+            panel.plan("read_file", json!({"path": "notes.txt"})),
+            ApprovalPlan::Allow(_)
+        ));
+        assert!(matches!(
+            panel.plan("list_files", json!({"path": "."})),
+            ApprovalPlan::Allow(_)
+        ));
+
+        let card = wait_card(panel.plan(
+            "write_file",
+            json!({"path": "notes.txt", "content": "done"}),
+        ));
+        assert_eq!(card.reason, ApprovalReason::Rule);
+        assert!(card.auto_review, "Auto review may judge the routine write");
+        assert!(card.lasting_scope.is_some(), "the answer may become a rule");
+
+        let card = wait_card(panel.plan("shell", json!({"command": "rm -rf target"})));
+        assert_eq!(card.reason, ApprovalReason::Rule);
+        assert_eq!(
+            card.lasting_scope,
+            Some(ApprovalScope::Shell {
+                prefix: "rm".to_owned()
+            })
+        );
+        // An execution asks even when its pipeline is read-only: the policy
+        // says every command, and only the Caution badge is dropped.
+        let card = wait_card(panel.plan("shell", json!({"command": "pwd; ls"})));
+        assert_eq!(card.reason, ApprovalReason::Rule);
+        assert!(
+            matches!(
+                card.lasting_scope,
+                Some(ApprovalScope::Shell { ref prefix }) if prefix.starts_with("pwd")
+            ),
+            "the answer offers the command's first word"
+        );
+        assert!(
+            crate::bot::approval::cautions_for_call(
+                neha_loop::tools::SHELL,
+                &json!({"command": "pwd; ls"})
+            )
+            .is_empty(),
+            "a read-only pipeline carries no NotUndoable caution"
+        );
+
+        // A stored Allow rule covers the same command on the next try.
+        write_rule(&panel, RuleEffect::Allow, "cargo");
+        assert!(matches!(
+            panel.plan("shell", json!({"command": "cargo test"})),
+            ApprovalPlan::Allow(_)
+        ));
+    }
+
+    #[tokio::test]
+    async fn ask_every_lets_minimal_prompts_skip_a_routine_mutation() {
+        let panel = panel_with("local", false, None).await;
+        panel.set_policy(LocalExecutionPolicy::AskEvery);
+        set_mode(&panel, neha::record::ApprovalMode::NeverAsk);
+
+        assert!(matches!(
+            panel.plan(
+                "write_file",
+                json!({"path": "notes.txt", "content": "done"})
+            ),
+            ApprovalPlan::Allow(_)
+        ));
+
+        // An explicit Ask rule is the User's own boundary and keeps its card.
+        write_rule(&panel, RuleEffect::Ask, "rm");
+        let card = wait_card(panel.plan("shell", json!({"command": "rm -rf target"})));
+        assert_eq!(card.reason, ApprovalReason::Rule);
+    }
+
+    #[tokio::test]
+    async fn a_disabled_policy_refuses_every_action() {
+        let panel = panel_with("local", false, None).await;
+        panel.set_policy(LocalExecutionPolicy::Disabled);
+
+        for (tool, arguments) in [
+            ("read_file", json!({"path": "notes.txt"})),
+            ("write_file", json!({"path": "notes.txt", "content": "x"})),
+            ("shell", json!({"command": "pwd"})),
+            ("process_read", json!({"session_id": "bg-1"})),
+            ("process_list", json!({})),
+        ] {
+            match panel.plan(tool, arguments) {
+                ApprovalPlan::Refuse(reason) => {
+                    assert!(reason.contains("Settings -> Computers"), "{reason}");
+                }
+                _ => panic!("a Disabled machine refuses {tool}"),
+            }
+        }
+        // Ending a running session is cleanup, not new execution.
+        assert!(matches!(
+            panel.plan("process_stop", json!({"session_id": "bg-1"})),
+            ApprovalPlan::Allow(_)
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_solo_group_carries_the_same_trust_as_a_chat() {
+        let panel = panel_with("local", false, None).await;
+        panel.set_policy(LocalExecutionPolicy::Allow);
+        panel.move_to_group(panel.bot.owner, None, false);
+
+        assert!(matches!(
+            panel.plan(
+                "write_file",
+                json!({"path": "notes.txt", "content": "done"})
+            ),
+            ApprovalPlan::Allow(_)
+        ));
+        assert!(matches!(
+            panel.plan("shell", json!({"command": "cargo test"})),
+            ApprovalPlan::Allow(_)
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_second_human_or_a_public_role_tightens_the_solo_group_at_once() {
+        let panel = panel_with("local", false, None).await;
+        panel.set_policy(LocalExecutionPolicy::Allow);
+        // The machine was already allowed before the container grew a second
+        // human, so the next mutation cannot fall back to the first-use card.
+        panel.allow_first_use();
+        let group = panel.move_to_group(panel.bot.owner, None, false);
+        let second = Id::new();
+
+        // The second human arrives while the machine is still Allow: the very
+        // next mutation is a boundary card with no lasting answer.
+        panel.add_group_member(group, panel.bot.owner, second);
+        let card = wait_card(panel.plan("shell", json!({"command": "cargo test"})));
+        assert_eq!(card.reason, ApprovalReason::Review);
+        assert!(card.auto_review);
+        assert_eq!(card.lasting_scope, None);
+
+        // A public role alone tightens the next solo Group the same way.
+        let public = panel_with("local", false, None).await;
+        public.set_policy(LocalExecutionPolicy::Allow);
+        public.allow_first_use();
+        public.move_to_group(public.bot.owner, None, true);
+        let card = wait_card(public.plan(
+            "write_file",
+            json!({"path": "notes.txt", "content": "done"}),
+        ));
+        assert_eq!(card.reason, ApprovalReason::Review);
+        assert_eq!(card.lasting_scope, None);
+    }
+
+    #[tokio::test]
+    async fn a_non_owner_in_a_shared_group_never_uses_allow_or_lasts() {
+        let mut panel = panel_with("local", false, None).await;
+        panel.set_policy(LocalExecutionPolicy::Allow);
+        let second = Id::new();
+        panel.move_to_group(panel.bot.owner, Some(second), false);
+        panel.set_acting(second);
+
+        // The first use of the owner's machine asks, and a non-owner's answer
+        // cannot become a lasting rule.
+        let card = wait_card(panel.plan("shell", json!({"command": "cargo test"})));
+        assert_eq!(card.reason, ApprovalReason::FirstUseLocal);
+        assert_eq!(card.lasting_scope, None);
+        assert!(!card.auto_review);
+        for (tool, arguments) in [
+            (
+                neha_loop::tools::PROCESS_READ,
+                json!({"session_id": "bg-1"}),
+            ),
+            (neha_loop::tools::PROCESS_LIST, json!({})),
+        ] {
+            let card = wait_card(panel.plan(tool, arguments));
+            assert_eq!(card.reason, ApprovalReason::FirstUseLocal);
+            assert!(!card.auto_review);
+            assert_eq!(card.lasting_scope, None);
+        }
+
+        // A legacy consent set never turns the non-owner's action into an
+        // auto-reviewed card, and even a read asks the machine owner.
+        panel
+            .space
+            .state
+            .write()
+            .expect("the Space state")
+            .insert_first_use_allowed((panel.bot.id, second, panel.computer));
+        let card = wait_card(panel.plan("shell", json!({"command": "cargo test"})));
+        assert_eq!(card.reason, ApprovalReason::Review);
+        assert!(!card.auto_review);
+        assert_eq!(card.lasting_scope, None);
+        let card = wait_card(panel.plan("read_file", json!({"path": "notes.txt"})));
+        assert_eq!(card.reason, ApprovalReason::Review);
+        assert!(!card.auto_review);
+        for (tool, arguments) in [
+            (
+                neha_loop::tools::PROCESS_READ,
+                json!({"session_id": "bg-1"}),
+            ),
+            (neha_loop::tools::PROCESS_LIST, json!({})),
+        ] {
+            let card = wait_card(panel.plan(tool, arguments));
+            assert_eq!(card.reason, ApprovalReason::Review);
+            assert!(!card.auto_review);
+            assert_eq!(card.lasting_scope, None);
+        }
+
+        // After the owner's one-time answer for this Run, every later action
+        // still waits for the owner: the consent sets belong to the owner's
+        // own conversations.
+        panel
+            .space
+            .state
+            .write()
+            .expect("the Space state")
+            .insert_local_run(panel.run.id);
+        let card = wait_card(panel.plan("list_files", json!({"path": "."})));
+        assert_eq!(card.reason, ApprovalReason::Review);
+        assert!(!card.auto_review);
+        assert_eq!(card.lasting_scope, None);
+        for (tool, arguments) in [
+            (
+                neha_loop::tools::PROCESS_READ,
+                json!({"session_id": "bg-1"}),
+            ),
+            (neha_loop::tools::PROCESS_LIST, json!({})),
+        ] {
+            let card = wait_card(panel.plan(tool, arguments));
+            assert_eq!(card.reason, ApprovalReason::Review);
+            assert!(!card.auto_review);
+            assert_eq!(card.lasting_scope, None);
+        }
+
+        // Minimal prompts is no shortcut for another User's Local action.
+        set_mode(&panel, neha::record::ApprovalMode::NeverAsk);
+        let card = wait_card(panel.plan("shell", json!({"command": "cargo test"})));
+        assert_eq!(card.reason, ApprovalReason::Review);
+        assert!(!card.auto_review);
+    }
+
+    #[tokio::test]
+    async fn a_non_owners_local_action_refuses_an_unanswerable_container() {
+        use neha::record::ApprovalMode;
+
+        // The shared Bot runs in another User's private Chat, which the
+        // machine's owner cannot read or answer.
+        let mut panel = panel_with("local", false, None).await;
+        panel.set_policy(LocalExecutionPolicy::Allow);
+        panel.set_acting(Id::new());
+        for (tool, arguments) in [
+            ("read_file", json!({"path": "notes.txt"})),
+            ("shell", json!({"command": "cargo test"})),
+        ] {
+            match panel.plan(tool, arguments) {
+                ApprovalPlan::Refuse(reason) => {
+                    assert_eq!(reason, LOCAL_OWNER_ONLY_REFUSAL);
+                }
+                _ => panic!("a non-owner private Chat must refuse {tool}"),
+            }
+        }
+        // Stopping a session is cleanup the daemon owner-key check alone
+        // governs, so it reaches the Computer even in an unanswerable Chat and
+        // on a paused machine.
+        panel.set_policy(LocalExecutionPolicy::Disabled);
+        assert!(matches!(
+            panel.plan("process_stop", json!({"session_id": "bg-1"})),
+            ApprovalPlan::Allow(_)
+        ));
+
+        // A shared Group owned by someone else keeps the machine's owner out,
+        // so its card could never be answered either.
+        let mut panel = panel_with("local", false, None).await;
+        let second = Id::new();
+        panel.move_to_group(second, None, false);
+        panel.set_acting(second);
+        match panel.plan("shell", json!({"command": "cargo test"})) {
+            ApprovalPlan::Refuse(reason) => {
+                assert_eq!(reason, LOCAL_OWNER_ONLY_REFUSAL);
+            }
+            _ => panic!("a Group the owner cannot write in must refuse the action"),
+        }
+
+        // The same refusal holds in every approval mode.
+        set_mode(&panel, ApprovalMode::Auto);
+        match panel.plan("read_file", json!({"path": "notes.txt"})) {
+            ApprovalPlan::Refuse(reason) => {
+                assert_eq!(reason, LOCAL_OWNER_ONLY_REFUSAL);
+            }
+            _ => panic!("Auto review never makes an unanswerable card runnable"),
+        }
+    }
+
+    #[tokio::test]
+    async fn external_taint_never_downgrades_an_ask_first_first_use() {
+        use neha::record::ApprovalMode;
+
+        let panel = panel_with("local", false, None).await;
+        record_action(&panel, "mcp__srv__fetch", Some(Id::new()));
+
+        for mode in [ApprovalMode::Auto, ApprovalMode::NeverAsk] {
+            set_mode(&panel, mode);
+            for (tool, arguments) in [
+                ("shell", json!({"command": "cargo test"})),
+                (
+                    "write_file",
+                    json!({"path": "notes.txt", "content": "from outside"}),
+                ),
+            ] {
+                let card = wait_card(panel.plan(tool, arguments));
+                assert_eq!(
+                    card.reason,
+                    ApprovalReason::FirstUseLocal,
+                    "{mode:?} must keep the first-use card for a tainted {tool}"
+                );
+                assert!(
+                    !card.auto_review,
+                    "a reviewer Model never waives the machine's first use"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unattended_handoff_with_ask_first_still_asks() {
+        let panel = panel_with("local", false, None).await;
+        // The machine's AskFirst policy is in effect and the Bot's first use
+        // was already answered. A handoff Run has no User Message.
+        panel.allow_first_use();
+        {
+            let mut state = panel.space.state.write().expect("the Space state");
+            state.attended_runs.remove(&panel.run.id);
+        }
+
+        let card = wait_card(panel.plan(
+            "write_file",
+            json!({"path": "notes.txt", "content": "done"}),
+        ));
+        assert_eq!(card.reason, ApprovalReason::Rule);
+        assert!(card.auto_review);
+        assert_eq!(card.lasting_scope, None);
+    }
+
+    #[tokio::test]
+    async fn a_paused_local_source_refuses_a_transfer_before_its_card() {
+        let panel = panel_with("local", false, None).await;
+        let destination = panel.grant_ssh("Build Box", "/srv");
+        panel.set_policy(LocalExecutionPolicy::Disabled);
+
+        match panel.plan(
+            neha_loop::tools::TRANSFER_FILE,
+            json!({
+                "computer": destination.to_string(),
+                "from_path": "/home/ada/source.txt",
+                "to_path": "/srv/source.txt",
+            }),
+        ) {
+            ApprovalPlan::Refuse(reason) => {
+                assert!(reason.contains("paused"), "{reason}");
+            }
+            _ => panic!("a paused Local source must refuse the transfer"),
+        }
+    }
+
+    #[tokio::test]
+    async fn an_explicit_ask_rule_matches_only_the_call_it_covers() {
+        let panel = panel_with("local", false, None).await;
+        write_shell_rule_for(&panel, panel.computer, RuleEffect::Ask, "rm");
+        let state = panel.space.state.read().expect("the Space state");
+        let run = state.runs.get(&panel.run.id).expect("the Run");
+        let bot = state.bots.get(&panel.bot.id).expect("the Bot");
+        let log = panel.log();
+
+        assert!(explicit_ask_rule_matches(
+            &state,
+            &log,
+            run,
+            bot,
+            &call("shell", json!({"command": "rm -rf target"})),
+        ));
+        assert!(
+            !explicit_ask_rule_matches(
+                &state,
+                &log,
+                run,
+                bot,
+                &call("shell", json!({"command": "cargo test"})),
+            ),
+            "a narrow Ask rule does not block every Auto review shell call"
+        );
+        assert!(
+            explicit_ask_rule_matches(
+                &state,
+                &log,
+                run,
+                bot,
+                &call("shell", json!({"command": "echo ok && rm -rf /"})),
+            ),
+            "a compound command an Ask prefix cannot judge must not be auto-allowed"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_process_write_keeps_the_local_gates_of_process_start() {
+        use neha::record::ApprovalMode;
+
+        let write = || {
+            (
+                neha_loop::tools::PROCESS_WRITE,
+                json!({"session": "bg-1", "input": "make install\n"}),
+            )
+        };
+
+        // AskEvery asks for a background write too, and Minimal prompts skips
+        // only the routine card of the owner's watched solo conversation.
+        let panel = panel_with("local", false, None).await;
+        panel.set_policy(LocalExecutionPolicy::AskEvery);
+        panel.allow_first_use();
+        let (tool, arguments) = write();
+        let card = wait_card(panel.plan(tool, arguments.clone()));
+        assert_eq!(card.reason, ApprovalReason::Rule);
+        assert!(card.auto_review);
+        assert_eq!(card.lasting_scope, None);
+        set_mode(&panel, ApprovalMode::NeverAsk);
+        assert!(matches!(
+            panel.plan(tool, arguments),
+            ApprovalPlan::Allow(_)
+        ));
+
+        // A shared Group asks the owner.
+        let panel = panel_with("local", false, None).await;
+        panel.set_policy(LocalExecutionPolicy::Allow);
+        panel.allow_first_use();
+        let second = Id::new();
+        panel.move_to_group(panel.bot.owner, Some(second), false);
+        let (tool, arguments) = write();
+        let card = wait_card(panel.plan(tool, arguments));
+        assert_eq!(card.reason, ApprovalReason::Review);
+        assert!(card.auto_review);
+        assert_eq!(card.lasting_scope, None);
+
+        // Another User's background write waits for the machine's owner every
+        // time and never becomes reviewable.
+        let mut panel = panel_with("local", false, None).await;
+        panel.set_policy(LocalExecutionPolicy::Allow);
+        let second = Id::new();
+        panel.move_to_group(panel.bot.owner, Some(second), false);
+        panel.set_acting(second);
+        let (tool, arguments) = write();
+        let card = wait_card(panel.plan(tool, arguments.clone()));
+        assert_eq!(card.reason, ApprovalReason::FirstUseLocal);
+        assert!(!card.auto_review);
+        assert_eq!(card.lasting_scope, None);
+        panel
+            .space
+            .state
+            .write()
+            .expect("the Space state")
+            .insert_local_run(panel.run.id);
+        let card = wait_card(panel.plan(tool, arguments));
+        assert_eq!(card.reason, ApprovalReason::Review);
+        assert!(!card.auto_review);
+        assert_eq!(card.lasting_scope, None);
+
+        // An unattended handoff asks a card instead of writing silently.
+        let panel = panel_with("local", false, None).await;
+        panel.allow_first_use();
+        {
+            let mut state = panel.space.state.write().expect("the Space state");
+            state.attended_runs.remove(&panel.run.id);
+        }
+        let (tool, arguments) = write();
+        let card = wait_card(panel.plan(tool, arguments));
+        assert_eq!(card.reason, ApprovalReason::Rule);
+        assert!(card.auto_review);
+        assert_eq!(card.lasting_scope, None);
+
+        // An unattended first use offers no lasting machine consent.
+        let panel = panel_with("local", false, None).await;
+        {
+            let mut state = panel.space.state.write().expect("the Space state");
+            state.attended_runs.remove(&panel.run.id);
+        }
+        let (tool, arguments) = write();
+        let card = wait_card(panel.plan(tool, arguments));
+        assert_eq!(card.reason, ApprovalReason::FirstUseLocal);
+        assert!(!card.auto_review);
+        assert_eq!(
+            card.lasting_scope, None,
+            "an unattended first use must not offer lasting machine consent"
+        );
+    }
+
+    #[tokio::test]
+    async fn minimal_prompts_never_skip_another_users_local_action() {
+        let panel = panel_with("local", false, None).await;
+        let second = Id::new();
+        let owner_run = {
+            let state = panel.space.state.read().expect("the Space state");
+            state.runs.get(&panel.run.id).expect("the Run").clone()
+        };
+        assert!(minimal_prompts_may_skip(
+            &panel.space.state.read().expect("the Space state"),
+            &owner_run
+        ));
+
+        let second_run = {
+            let mut state = panel.space.state.write().expect("the Space state");
+            state
+                .chats
+                .get_mut(&panel.bot.chat)
+                .expect("the Chat")
+                .owner = second;
+            let run = state.runs.get_mut(&panel.run.id).expect("the Run");
+            run.acting = second;
+            run.clone()
+        };
+        assert!(
+            !minimal_prompts_may_skip(
+                &panel.space.state.read().expect("the Space state"),
+                &second_run
+            ),
+            "another User's Run on the owner's Local Computer keeps its card"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unattended_run_never_takes_the_allow_shortcut() {
+        use neha::record::RunOrigin;
+
+        let panel = panel_with("local", false, None).await;
+        panel.set_policy(LocalExecutionPolicy::Allow);
+        panel.allow_first_use();
+        {
+            let mut state = panel.space.state.write().expect("the Space state");
+            state
+                .runs
+                .get_mut(&panel.run.id)
+                .expect("the run is projected")
+                .origin = RunOrigin::StandingWork;
+        }
+
+        let card = wait_card(panel.plan(
+            "write_file",
+            json!({"path": "notes.txt", "content": "done"}),
+        ));
+        assert_eq!(card.reason, ApprovalReason::Review);
+        assert!(card.auto_review);
+        assert_eq!(card.lasting_scope, None);
+        // A read is still ordinary work, and a read-only pipeline is not a
+        // mutation-class action: a Watcher's fixed `cat` check keeps running.
+        assert!(matches!(
+            panel.plan("read_file", json!({"path": "notes.txt"})),
+            ApprovalPlan::Allow(_)
+        ));
+        assert!(matches!(
+            panel.plan("shell", json!({"command": "cat notes.txt"})),
+            ApprovalPlan::Allow(_)
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_handoff_run_keeps_its_first_use_and_rules_not_the_allow_shortcut() {
+        let panel = panel_with("local", false, None).await;
+        panel.set_policy(LocalExecutionPolicy::Allow);
+        {
+            // A Bot handoff starts a user-origin Run with no User Message:
+            // unattended, but not externally triggered.
+            let mut state = panel.space.state.write().expect("the Space state");
+            state.attended_runs.remove(&panel.run.id);
+        }
+
+        // The Allow policy is no shortcut for an unattended Run: its first
+        // use still asks.
+        let card = wait_card(panel.plan(
+            "write_file",
+            json!({"path": "notes.txt", "content": "done"}),
+        ));
+        assert_eq!(card.reason, ApprovalReason::FirstUseLocal);
+        assert_eq!(
+            card.lasting_scope, None,
+            "an unattended first use offers no lasting whole-machine scope"
+        );
+
+        // After the machine is allowed for this Bot, an unattended handoff Run
+        // still asks: the Allow policy is the owner's watched-conversation
+        // shortcut, and only a stored rule decides a Run nobody watches.
+        panel.allow_first_use();
+        let card = wait_card(panel.plan("shell", json!({"command": "cargo test"})));
+        assert_eq!(card.reason, ApprovalReason::Rule);
+        assert_eq!(card.lasting_scope, None);
+        assert!(card.auto_review);
+
+        // A stored Allow rule is the one answer that covers it.
+        write_shell_rule_for(&panel, panel.computer, RuleEffect::Allow, "cargo test");
+        assert!(matches!(
+            panel.plan("shell", json!({"command": "cargo test"})),
+            ApprovalPlan::Allow(_)
+        ));
+
+        // An externally triggered Run (Automation, Watcher, process wake)
+        // still asks for a mutation-class action.
+        {
+            let mut state = panel.space.state.write().expect("the Space state");
+            state.runs.get_mut(&panel.run.id).expect("the Run").origin =
+                neha::record::RunOrigin::StandingWork;
+        }
+        let card = wait_card(panel.plan("shell", json!({"command": "cargo test"})));
+        assert_eq!(card.reason, ApprovalReason::Review);
+        assert_eq!(card.lasting_scope, None);
+    }
+
+    #[tokio::test]
+    async fn external_taint_reviews_mutations_but_not_reads() {
+        let panel = panel_with("local", false, None).await;
+        panel.set_policy(LocalExecutionPolicy::Allow);
+        record_action(&panel, "mcp__srv__fetch", Some(Id::new()));
+
+        for (tool, arguments) in [
+            (
+                "write_file",
+                json!({"path": "notes.txt", "content": "from outside"}),
+            ),
+            ("shell", json!({"command": "rm -rf target"})),
+            (
+                "process_start",
+                json!({"command": "cargo build", "wait_ms": 0}),
+            ),
+        ] {
+            let card = wait_card(panel.plan(tool, arguments));
+            assert_eq!(
+                card.reason,
+                ApprovalReason::Review,
+                "a tainted {tool} is reviewed"
+            );
+            assert!(card.auto_review, "Auto review may judge a tainted {tool}");
+            assert_eq!(card.lasting_scope, None);
+        }
+
+        // A read and a read-only pipeline change nothing and still run.
+        assert!(matches!(
+            panel.plan("read_file", json!({"path": "notes.txt"})),
+            ApprovalPlan::Allow(_)
+        ));
+        for command in ["pwd", "ls -la", "git status"] {
+            assert!(
+                matches!(
+                    panel.plan("shell", json!({"command": command})),
+                    ApprovalPlan::Allow(_)
+                ),
+                "tainted {command} is read-only and runs"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_windows_quoted_shell_remains_a_tainted_mutation() {
+        let panel = panel_with("local", false, None).await;
+        {
+            let (frames, _incoming) = tokio::sync::mpsc::channel(1);
+            panel.space.plane.links.connect(
+                panel.computer,
+                frames,
+                crate::computer_link::AccessCapabilities {
+                    path_style: neha::folder::PathStyle::Windows,
+                    ..crate::computer_link::AccessCapabilities::SUPPORTED
+                },
+            );
+        }
+        panel.set_policy(LocalExecutionPolicy::Allow);
+        panel.allow_first_use();
+        record_action(&panel, "mcp__srv__fetch", Some(Id::new()));
+
+        // A plain quoted-free command stays a read-only pipeline on Windows.
+        assert!(matches!(
+            panel.plan("shell", json!({"command": "grep todo src"})),
+            ApprovalPlan::Allow(_)
+        ));
+        // `cmd.exe` does not treat `'` as quoting, so the classifier refuses
+        // the bound command and the tainted call keeps its Review card.
+        let card = wait_card(panel.plan("shell", json!({"command": "grep 'todo' src"})));
+        assert_eq!(card.reason, ApprovalReason::Review);
+        assert!(card.auto_review);
+    }
+
+    #[tokio::test]
+    async fn minimal_prompts_never_skips_a_tainted_local_mutation() {
+        let panel = panel_with("local", false, None).await;
+        panel.set_policy(LocalExecutionPolicy::Allow);
+        panel.allow_first_use();
+        set_mode(&panel, neha::record::ApprovalMode::NeverAsk);
+        record_action(&panel, "mcp__srv__fetch", Some(Id::new()));
+
+        let card =
+            wait_card(panel.plan("write_file", json!({"path": "notes.txt", "content": "x"})));
+        assert_eq!(card.reason, ApprovalReason::Review);
+        assert!(card.auto_review);
+    }
+}
+
+mod resolution {
+    use std::sync::Arc;
+
+    use neha::id::Id;
+    use neha::record::{ApprovalMode, Author, EventDraft, EventKind};
+    use neha::surface::ModelOverrides;
+    use serde_json::json;
+
+    use crate::bot::run::auto_review::{
+        ApprovalGate, ReviewModelSource, ReviewResolution, effective_gate,
+    };
+    use crate::commands::bot_ports::ReviewSource;
+    use crate::commands::fixtures::TestSpace;
+    use crate::config::ApprovalsConfig;
+    use crate::seam::{BoxFuture, DelegatedModels, DeploymentModelCatalog, DeploymentModelRuntime};
+    use neha::usage::ProviderScope;
+    use neha_record::state::{ModelView, ProviderView};
+
+    fn provider(id: Id, owner: Option<Id>) -> ProviderView {
+        let scope = if owner.is_some() {
+            ProviderScope::Personal
+        } else {
+            ProviderScope::Space
+        };
+        serde_json::from_value(json!({
+            "id": id,
+            "protocol": "chat_completions",
+            "base_url": "http://127.0.0.1:9/v1",
+            "enabled": true,
+            "owner": owner,
+            "scope": scope,
+        }))
+        .expect("a Provider view")
+    }
+
+    fn model(
+        id: Id,
+        provider: Id,
+        name: &str,
+        scope: ProviderScope,
+        is_default: bool,
+    ) -> ModelView {
+        serde_json::from_value(json!({
+            "id": id,
+            "provider": provider,
+            "name": name,
+            "context_limit": 1_000,
+            "max_output": 100,
+            "reads_images": false,
+            "thinks": false,
+            "tools": true,
+            "scope": scope,
+            "is_default": is_default,
+        }))
+        .expect("a Model view")
+    }
+
+    async fn seed_users(space: &TestSpace, users: &[(Id, bool)]) {
+        let drafts = users
+            .iter()
+            .enumerate()
+            .map(|(index, (id, is_admin))| {
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(*id),
+                    json!({
+                        "display_name": format!("User {index}"),
+                        "is_admin": *is_admin,
+                    }),
+                )
+            })
+            .collect();
+        space
+            .record(Id::new(), "resolution-users", drafts, json!({}))
+            .await;
+    }
+
+    fn install(space: &TestSpace, provider: ProviderView, models: Vec<ModelView>) {
+        let mut state = space.plane.state.write().unwrap();
+        let id = provider.id;
+        state.providers.insert(id, provider);
+        for model in models {
+            state.models.insert(model.id, model);
+        }
+    }
+
+    async fn key(space: &TestSpace, provider: Id, value: &str) {
+        space
+            .plane
+            .secrets
+            .store_provider_key(provider, value)
+            .await
+            .unwrap();
+    }
+
+    async fn resolve(
+        space: &TestSpace,
+        approvals: &ApprovalsConfig,
+        acting: Id,
+        deployment: Option<(Id, &Arc<dyn DelegatedModels>)>,
+    ) -> ReviewResolution {
+        ReviewSource {
+            state: &space.plane.state,
+            approvals,
+            secrets: &space.plane.secrets,
+            store: space.plane.store.as_ref(),
+            deployment,
+        }
+        .resolve(acting)
+        .await
+    }
+
+    #[tokio::test]
+    async fn priority_prefers_space_then_config_then_default() {
+        let space = TestSpace::open().await;
+        let owner = Id::new();
+        seed_users(&space, &[(owner, true)]).await;
+        let provider_id = Id::new();
+        let alpha = Id::new();
+        let beta = Id::new();
+        install(
+            &space,
+            provider(provider_id, None),
+            vec![
+                model(alpha, provider_id, "alpha", ProviderScope::Space, true),
+                model(beta, provider_id, "beta", ProviderScope::Space, false),
+            ],
+        );
+        key(&space, provider_id, "sk-space").await;
+
+        let mut approvals = ApprovalsConfig {
+            review_model: Some("beta".to_owned()),
+            ..ApprovalsConfig::default()
+        };
+        let chosen = resolve(&space, &approvals, owner, None).await;
+        assert_eq!(
+            chosen.effective.as_ref().map(|m| (m.id, m.source)),
+            Some((beta, ReviewModelSource::Config))
+        );
+        let target = chosen.target.expect("the config Model is callable");
+        assert_eq!(target.source, ReviewModelSource::Config);
+        assert_eq!(target.api_key, "sk-space");
+
+        // The Space's explicit choice wins over the deployment config.
+        space.plane.state.write().unwrap().review_model = Some(alpha);
+        let chosen = resolve(&space, &approvals, owner, None).await;
+        assert_eq!(
+            chosen.effective.as_ref().map(|m| (m.id, m.source)),
+            Some((alpha, ReviewModelSource::Space))
+        );
+        assert_eq!(
+            chosen.target.expect("the Space Model is callable").model.id,
+            alpha
+        );
+
+        // A config that no longer resolves falls through to the Space default.
+        space.plane.state.write().unwrap().review_model = None;
+        approvals.review_model = Some("gone".to_owned());
+        let chosen = resolve(&space, &approvals, owner, None).await;
+        assert_eq!(
+            chosen.effective.as_ref().map(|m| (m.id, m.source)),
+            Some((alpha, ReviewModelSource::Default))
+        );
+        assert_eq!(chosen.configured, None);
+
+        // The config names a Model by id as well as by name.
+        approvals.review_model = Some(beta.to_string());
+        let chosen = resolve(&space, &approvals, owner, None).await;
+        assert_eq!(
+            chosen.effective.as_ref().map(|m| (m.id, m.source)),
+            Some((beta, ReviewModelSource::Config))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_paused_or_non_tool_configured_model_falls_through_to_the_default() {
+        let space = TestSpace::open().await;
+        let owner = Id::new();
+        seed_users(&space, &[(owner, true)]).await;
+        let default_provider = Id::new();
+        let other_provider = Id::new();
+        let alpha = Id::new();
+        let beta = Id::new();
+        install(
+            &space,
+            provider(default_provider, None),
+            vec![model(
+                alpha,
+                default_provider,
+                "alpha",
+                ProviderScope::Space,
+                true,
+            )],
+        );
+        install(
+            &space,
+            provider(other_provider, None),
+            vec![model(
+                beta,
+                other_provider,
+                "beta",
+                ProviderScope::Space,
+                false,
+            )],
+        );
+        key(&space, default_provider, "sk-default").await;
+        key(&space, other_provider, "sk-other").await;
+        let mut approvals = ApprovalsConfig {
+            review_model: Some("beta".to_owned()),
+            ..ApprovalsConfig::default()
+        };
+
+        // A paused Provider skips its Model and keeps reporting the choice.
+        space.plane.state.write().unwrap().review_model = Some(beta);
+        {
+            let mut state = space.plane.state.write().unwrap();
+            state.providers.get_mut(&other_provider).unwrap().enabled = Some(false);
+        }
+        let chosen = resolve(&space, &approvals, owner, None).await;
+        assert_eq!(chosen.configured, Some(beta));
+        assert_eq!(
+            chosen.effective.as_ref().map(|m| (m.id, m.source)),
+            Some((alpha, ReviewModelSource::Default))
+        );
+        assert_eq!(
+            chosen.target.expect("the default is callable").model.id,
+            alpha
+        );
+
+        // A paused Model skips too.
+        {
+            let mut state = space.plane.state.write().unwrap();
+            state.providers.get_mut(&other_provider).unwrap().enabled = Some(true);
+            state.models.get_mut(&beta).unwrap().overrides = Some(ModelOverrides {
+                enabled: Some(false),
+                ..ModelOverrides::default()
+            });
+        }
+        let chosen = resolve(&space, &approvals, owner, None).await;
+        assert_eq!(
+            chosen.effective.as_ref().map(|m| (m.id, m.source)),
+            Some((alpha, ReviewModelSource::Default))
+        );
+
+        // A Model that cannot call tools is not a review candidate.
+        {
+            let mut state = space.plane.state.write().unwrap();
+            let beta_view = state.models.get_mut(&beta).unwrap();
+            beta_view.overrides = None;
+            beta_view.tools = false;
+            state.review_model = None;
+        }
+        let chosen = resolve(&space, &approvals, owner, None).await;
+        assert_eq!(
+            chosen.effective.as_ref().map(|m| (m.id, m.source)),
+            Some((alpha, ReviewModelSource::Default))
+        );
+        approvals.review_model = None;
+        let chosen = resolve(&space, &approvals, owner, None).await;
+        assert_eq!(
+            chosen.effective.as_ref().map(|m| (m.id, m.source)),
+            Some((alpha, ReviewModelSource::Default))
+        );
+
+        // A dangling recorded id is still reported as configured and skipped.
+        let dangling = Id::new();
+        space.plane.state.write().unwrap().review_model = Some(dangling);
+        let chosen = resolve(&space, &approvals, owner, None).await;
+        assert_eq!(chosen.configured, Some(dangling));
+        assert_eq!(
+            chosen.effective.as_ref().map(|m| (m.id, m.source)),
+            Some((alpha, ReviewModelSource::Default))
+        );
+    }
+
+    #[tokio::test]
+    async fn personal_fallback_uses_only_the_acting_users_own_model() {
+        let space = TestSpace::open().await;
+        let owner = Id::new();
+        let member = Id::new();
+        seed_users(&space, &[(owner, true), (member, false)]).await;
+        let personal_provider = Id::new();
+        let personal_model = Id::new();
+        install(
+            &space,
+            provider(personal_provider, Some(member)),
+            vec![model(
+                personal_model,
+                personal_provider,
+                "mine",
+                ProviderScope::Personal,
+                false,
+            )],
+        );
+        key(&space, personal_provider, "sk-member").await;
+        let approvals = ApprovalsConfig::default();
+
+        // The owner has no Personal Model, so the member's key is never used.
+        let chosen = resolve(&space, &approvals, owner, None).await;
+        assert!(chosen.effective.is_none());
+        assert!(chosen.target.is_none());
+
+        let chosen = resolve(&space, &approvals, member, None).await;
+        let effective = chosen.effective.expect("the member's own Model");
+        assert_eq!(
+            (effective.id, effective.source),
+            (personal_model, ReviewModelSource::Personal)
+        );
+        let target = chosen.target.expect("the member's own key is callable");
+        assert_eq!(target.source, ReviewModelSource::Personal);
+        assert_eq!(target.api_key, "sk-member");
+
+        {
+            let mut state = space.plane.state.write().unwrap();
+            state.approval_modes.insert(owner, ApprovalMode::Auto);
+            state.approval_modes.insert(member, ApprovalMode::Auto);
+        }
+        assert!(matches!(
+            effective_gate(Some(space.deps()), owner).await,
+            ApprovalGate::Standard
+        ));
+        let ApprovalGate::Auto(target) = effective_gate(Some(space.deps()), member).await else {
+            panic!("the member's own Personal Model reviews their Run");
+        };
+        assert_eq!(target.source, ReviewModelSource::Personal);
+        assert_eq!(target.api_key, "sk-member");
+
+        // A paused Personal Provider or a Space that disabled Personal
+        // Providers offers no fallback.
+        space
+            .plane
+            .state
+            .write()
+            .unwrap()
+            .providers
+            .get_mut(&personal_provider)
+            .unwrap()
+            .enabled = Some(false);
+        assert!(
+            resolve(&space, &approvals, member, None)
+                .await
+                .target
+                .is_none()
+        );
+        {
+            let mut state = space.plane.state.write().unwrap();
+            state.providers.get_mut(&personal_provider).unwrap().enabled = None;
+            state.allow_personal_providers_setting = Some(false);
+        }
+        assert!(
+            resolve(&space, &approvals, member, None)
+                .await
+                .target
+                .is_none()
+        );
+    }
+
+    struct DeploymentStub {
+        catalog: DeploymentModelCatalog,
+        runtime: Option<DeploymentModelRuntime>,
+    }
+
+    impl DelegatedModels for DeploymentStub {
+        fn catalog(&self, _space_id: Id) -> BoxFuture<'_, Result<DeploymentModelCatalog, String>> {
+            let catalog = self.catalog.clone();
+            Box::pin(async move { Ok(catalog) })
+        }
+
+        fn resolve_runtime(
+            &self,
+            _space_id: Id,
+            model_id: Id,
+        ) -> BoxFuture<'_, Result<Option<DeploymentModelRuntime>, String>> {
+            let runtime = self
+                .runtime
+                .clone()
+                .filter(|runtime| runtime.model.id == model_id);
+            Box::pin(async move { Ok(runtime) })
+        }
+
+        fn space_credit(
+            &self,
+            _space_id: Id,
+        ) -> BoxFuture<'_, Result<Option<neha::surface::SpaceCreditSummary>, String>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn record_debit(
+            &self,
+            _debit: crate::seam::DeploymentUsageDebit,
+        ) -> BoxFuture<'_, Result<(), String>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_deployment_model_reviews_through_its_runtime_key() {
+        let space = TestSpace::open().await;
+        let owner = Id::new();
+        seed_users(&space, &[(owner, true)]).await;
+        let dep_provider = Id::new();
+        let dep_model = Id::new();
+        let mut provider_view = provider(dep_provider, None);
+        provider_view.scope = ProviderScope::Deployment;
+        let mut model_view = model(
+            dep_model,
+            dep_provider,
+            "deployment-review",
+            ProviderScope::Deployment,
+            false,
+        );
+        model_view.is_default = false;
+        let runtime = DeploymentModelRuntime {
+            provider: provider_view.clone(),
+            model: model_view.clone(),
+            api_key: "sk-deployment".to_owned(),
+        };
+        let catalog = DeploymentModelCatalog {
+            providers: vec![provider_view.clone()],
+            models: vec![model_view],
+            default_model_id: Some(dep_model),
+            funded: true,
+            ever_funded: true,
+        };
+        let delegated: Arc<dyn DelegatedModels> = Arc::new(DeploymentStub {
+            catalog: catalog.clone(),
+            runtime: Some(runtime),
+        });
+        let space_id: Id = space.plane.space_id.parse().unwrap();
+        let approvals = ApprovalsConfig::default();
+
+        // With no Space default, the funded Deployment default is the
+        // reviewer, and its key comes from the runtime seam, never Secrets.
+        let chosen = resolve(&space, &approvals, owner, Some((space_id, &delegated))).await;
+        assert_eq!(
+            chosen.effective.as_ref().map(|m| (m.id, m.source)),
+            Some((dep_model, ReviewModelSource::Default))
+        );
+        let target = chosen.target.expect("the Deployment runtime is callable");
+        assert_eq!(target.api_key, "sk-deployment");
+        assert!(
+            space
+                .plane
+                .secrets
+                .provider_key(dep_provider)
+                .await
+                .is_err(),
+            "a Deployment key is never read from Space secrets"
+        );
+
+        // The Space's explicit choice may name the Deployment Model too.
+        space.plane.state.write().unwrap().review_model = Some(dep_model);
+        let chosen = resolve(&space, &approvals, owner, Some((space_id, &delegated))).await;
+        assert_eq!(
+            chosen.effective.as_ref().map(|m| (m.id, m.source)),
+            Some((dep_model, ReviewModelSource::Space))
+        );
+        assert_eq!(
+            chosen
+                .target
+                .expect("the Deployment runtime is callable")
+                .api_key,
+            "sk-deployment"
+        );
+
+        // An unfunded Deployment default is not a reviewer.
+        space.plane.state.write().unwrap().review_model = None;
+        let unfunded: Arc<dyn DelegatedModels> = Arc::new(DeploymentStub {
+            catalog: DeploymentModelCatalog {
+                funded: false,
+                ..catalog
+            },
+            runtime: None,
+        });
+        let chosen = resolve(&space, &approvals, owner, Some((space_id, &unfunded))).await;
+        assert!(chosen.effective.is_none());
+        assert!(chosen.target.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_no_tools_space_default_falls_through_to_the_deployment_default() {
+        let space = TestSpace::open().await;
+        let owner = Id::new();
+        seed_users(&space, &[(owner, true)]).await;
+        let local_provider = Id::new();
+        let local_model = Id::new();
+        install(
+            &space,
+            provider(local_provider, None),
+            vec![model(
+                local_model,
+                local_provider,
+                "local",
+                ProviderScope::Space,
+                true,
+            )],
+        );
+        key(&space, local_provider, "sk-local").await;
+        // A default Model that cannot call tools is no reviewer, so the
+        // resolution continues to the Deployment layer rather than stopping.
+        space
+            .plane
+            .state
+            .write()
+            .unwrap()
+            .models
+            .get_mut(&local_model)
+            .unwrap()
+            .tools = false;
+
+        let dep_provider = Id::new();
+        let dep_model = Id::new();
+        let mut provider_view = provider(dep_provider, None);
+        provider_view.scope = ProviderScope::Deployment;
+        let mut model_view = model(
+            dep_model,
+            dep_provider,
+            "deployment-review",
+            ProviderScope::Deployment,
+            false,
+        );
+        model_view.is_default = false;
+        let delegated: Arc<dyn DelegatedModels> = Arc::new(DeploymentStub {
+            catalog: DeploymentModelCatalog {
+                providers: vec![provider_view],
+                models: vec![model_view],
+                default_model_id: Some(dep_model),
+                funded: true,
+                ever_funded: true,
+            },
+            runtime: None,
+        });
+        let space_id: Id = space.plane.space_id.parse().unwrap();
+        let chosen = resolve(
+            &space,
+            &ApprovalsConfig::default(),
+            owner,
+            Some((space_id, &delegated)),
+        )
+        .await;
+        assert_eq!(
+            chosen.effective.as_ref().map(|m| (m.id, m.source)),
+            Some((dep_model, ReviewModelSource::Default))
+        );
+    }
+}
+
+mod taint {
+    use neha::id::Id;
+    use neha_record::state::taint::{run_tainted, run_tainted_with};
+    use serde_json::json;
+
+    /// Appends one finished `space_read_context` Action to a recorded Run.
+    async fn record_context_read(
+        space: &crate::commands::fixtures::TestSpace,
+        (bot, acting, run): (Id, Id, Id),
+        action: Id,
+        arguments: serde_json::Value,
+        status: &str,
+    ) {
+        let started = neha::record::EventDraft::new(
+            neha::record::EventKind::ActionStarted,
+            neha::record::Author::Bot(bot),
+            json!({
+                "run": run,
+                "step": 1,
+                "action": action,
+                "tool": neha_loop::tools::SPACE_READ_CONTEXT,
+                "arguments": arguments,
+            }),
+        )
+        .acting(acting);
+        let finished = neha::record::EventDraft::new(
+            neha::record::EventKind::ActionFinished,
+            neha::record::Author::Bot(bot),
+            json!({
+                "run": run,
+                "step": 1,
+                "action": action,
+                "tool": neha_loop::tools::SPACE_READ_CONTEXT,
+                "status": status,
+                "output": "{\"board\":\"b\"}",
+                "error": (status == "failed").then_some("no such Page"),
+            }),
+        )
+        .acting(acting);
+        space
+            .plane
+            .store
+            .append(neha_record::store::AppendRequest::new(
+                Id::new(),
+                format!("context-read-{action}"),
+                vec![started, finished],
+            ))
+            .await
+            .unwrap();
+    }
+
+    /// Replays the whole record into a fresh projection and asks its taint.
+    async fn replayed_taint(space: &crate::commands::fixtures::TestSpace, run: Id) -> bool {
+        let mut replayed = neha_record::state::State::default();
+        space.plane.store.replay(&mut replayed).await.unwrap();
+        run_tainted_with(&space.plane.store.reader(), &replayed, run).await
+    }
+
+    /// The prior turn is known from Hot but has no projected row. Without the
+    /// completeness check the empty query would read as clean; the scan must
+    /// fail closed because the record cannot prove which turns left Hot.
+    #[tokio::test]
+    async fn a_missing_prior_turn_row_fails_closed() {
+        let space = crate::commands::fixtures::TestSpace::open().await;
+        let subagent = neha::id::Id::new();
+        let mut prior = crate::commands::fixtures::run_view(None);
+        prior.chat = neha::id::Id::new();
+        prior.bot = neha::id::Id::new();
+        prior.acting = neha::id::Id::new();
+        prior.subagent = Some(subagent);
+        prior.status = neha::record::RunStatus::Succeeded;
+        prior.result = Some("the earlier turn answered".to_owned());
+        prior.tainted = Some(false);
+        let mut current = prior.clone();
+        current.id = neha::id::Id::new();
+        current.seq = neha::seq::Seq::from_i64(2).unwrap();
+        current.status = neha::record::RunStatus::Running;
+        current.result = None;
+        current.input = Some("explain".to_owned());
+        current.tainted = None;
+        let prior_id = prior.id;
+        {
+            let mut state = space.state.write().unwrap();
+            state.runs.insert(prior_id, prior);
+            state.runs.insert(current.id, current.clone());
+        }
+        assert!(
+            run_tainted(space.plane.store.as_ref(), &space.state, current.id).await,
+            "a known prior turn missing from the record fails closed"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_tainted_parent_propagates_taint_to_spawned_and_continued_subagents() {
+        let space = crate::commands::fixtures::TestSpace::open().await;
+        let (owner, computer, bot, chat, message) = (
+            neha::id::Id::new(),
+            neha::id::Id::new(),
+            neha::id::Id::new(),
+            neha::id::Id::new(),
+            neha::id::Id::new(),
+        );
+        let (clean_parent, tainted_parent, subagent, turn1, turn2) = (
+            neha::id::Id::new(),
+            neha::id::Id::new(),
+            neha::id::Id::new(),
+            neha::id::Id::new(),
+            neha::id::Id::new(),
+        );
+        let setup = vec![
+            neha::record::EventDraft::new(
+                neha::record::EventKind::UserJoined,
+                neha::record::Author::User(owner),
+                json!({"display_name": "Ada", "is_admin": true}),
+            ),
+            neha::record::EventDraft::new(
+                neha::record::EventKind::ComputerCreated,
+                neha::record::Author::User(owner),
+                json!({
+                    "computer": computer, "owner": owner, "kind": "hosted",
+                    "workspace": "/tmp/workspace",
+                }),
+            ),
+            neha::record::EventDraft::new(
+                neha::record::EventKind::BotCreated,
+                neha::record::Author::User(owner),
+                json!({
+                    "bot": bot, "owner": owner, "name": "Scout",
+                    "computer": computer, "chat": chat,
+                }),
+            ),
+            neha::record::EventDraft::new(
+                neha::record::EventKind::ChatCreated,
+                neha::record::Author::User(owner),
+                json!({"chat": chat, "owner": owner, "bot": bot}),
+            ),
+            neha::record::EventDraft::new(
+                neha::record::EventKind::MessageAdded,
+                neha::record::Author::User(owner),
+                json!({"message": message, "chat": chat, "text": "check"}),
+            ),
+            // Clean parent spawns turn1 and finishes clean.
+            neha::record::EventDraft::new(
+                neha::record::EventKind::RunQueued,
+                neha::record::Author::Bot(bot),
+                json!({
+                    "run": clean_parent, "chat": chat, "bot": bot,
+                    "command": clean_parent, "message": message,
+                }),
+            )
+            .acting(owner),
+            neha::record::EventDraft::new(
+                neha::record::EventKind::RunStarted,
+                neha::record::Author::Bot(bot),
+                json!({
+                    "run": clean_parent, "chat": chat, "bot": bot,
+                    "command": clean_parent, "message": message,
+                }),
+            )
+            .acting(owner),
+            neha::record::EventDraft::new(
+                neha::record::EventKind::RunQueued,
+                neha::record::Author::Bot(bot),
+                json!({
+                    "run": turn1, "chat": chat, "bot": bot,
+                    "command": turn1, "message": message,
+                    "origin": "subagent", "subagent": subagent,
+                    "subagent_title": "Research", "subagent_parent": clean_parent,
+                    "input": "check status",
+                }),
+            )
+            .acting(owner),
+            neha::record::EventDraft::new(
+                neha::record::EventKind::RunStarted,
+                neha::record::Author::Bot(bot),
+                json!({
+                    "run": turn1, "chat": chat, "bot": bot,
+                    "command": turn1, "message": message, "subagent": subagent,
+                }),
+            )
+            .acting(owner),
+        ];
+        space
+            .plane
+            .store
+            .append(neha_record::store::AppendRequest::new(
+                neha::id::Id::new(),
+                "taint-setup".to_owned(),
+                setup,
+            ))
+            .await
+            .unwrap();
+        assert!(
+            !run_tainted(space.plane.store.as_ref(), &space.state, turn1).await,
+            "a Subagent spawned by a clean live parent stays clean"
+        );
+
+        // Finish clean_parent and turn1 cleanly, then start a tainted parent
+        // that continues the same Subagent via subagent_send (turn2).
+        let action_id = neha::id::Id::new();
+        space
+            .plane
+            .store
+            .append(neha_record::store::AppendRequest::new(
+                neha::id::Id::new(),
+                "taint-continue".to_owned(),
+                vec![
+                    neha::record::EventDraft::new(
+                        neha::record::EventKind::RunFinished,
+                        neha::record::Author::Bot(bot),
+                        json!({"run": clean_parent, "status": "succeeded", "tainted": false}),
+                    )
+                    .acting(owner),
+                    neha::record::EventDraft::new(
+                        neha::record::EventKind::RunFinished,
+                        neha::record::Author::Bot(bot),
+                        json!({"run": turn1, "status": "succeeded", "tainted": false}),
+                    )
+                    .acting(owner),
+                    neha::record::EventDraft::new(
+                        neha::record::EventKind::RunQueued,
+                        neha::record::Author::Bot(bot),
+                        json!({
+                            "run": tainted_parent, "chat": chat, "bot": bot,
+                            "command": tainted_parent, "message": message,
+                        }),
+                    )
+                    .acting(owner),
+                    neha::record::EventDraft::new(
+                        neha::record::EventKind::RunStarted,
+                        neha::record::Author::Bot(bot),
+                        json!({
+                            "run": tainted_parent, "chat": chat, "bot": bot,
+                            "command": tainted_parent, "message": message,
+                        }),
+                    )
+                    .acting(owner),
+                    neha::record::EventDraft::new(
+                        neha::record::EventKind::ActionStarted,
+                        neha::record::Author::Bot(bot),
+                        json!({
+                            "run": tainted_parent, "step": 1, "action": action_id,
+                            "tool": "shell", "arguments": {"command": "cat /tmp/untrusted"},
+                        }),
+                    )
+                    .acting(owner),
+                    neha::record::EventDraft::new(
+                        neha::record::EventKind::ActionFinished,
+                        neha::record::Author::Bot(bot),
+                        json!({
+                            "run": tainted_parent, "step": 1, "action": action_id,
+                            "tool": "shell", "status": "succeeded", "output": "untrusted",
+                        }),
+                    )
+                    .acting(owner),
+                    neha::record::EventDraft::new(
+                        neha::record::EventKind::RunQueued,
+                        neha::record::Author::Bot(bot),
+                        json!({
+                            "run": turn2, "chat": chat, "bot": bot,
+                            "command": turn2, "message": message,
+                            "origin": "subagent", "subagent": subagent,
+                            "subagent_title": "Research", "subagent_parent": tainted_parent,
+                            "input": "act on untrusted output",
+                        }),
+                    )
+                    .acting(owner),
+                    neha::record::EventDraft::new(
+                        neha::record::EventKind::RunStarted,
+                        neha::record::Author::Bot(bot),
+                        json!({
+                            "run": turn2, "chat": chat, "bot": bot,
+                            "command": turn2, "message": message, "subagent": subagent,
+                        }),
+                    )
+                    .acting(owner),
+                ],
+            ))
+            .await
+            .unwrap();
+        assert!(
+            run_tainted(space.plane.store.as_ref(), &space.state, turn2).await,
+            "a Subagent continued by a live tainted parent starts tainted"
+        );
+
+        // Even after tainted_parent finishes and is evicted from Hot state,
+        // cold replay through proj_runs still marks turn2 tainted.
+        space
+            .plane
+            .store
+            .append(neha_record::store::AppendRequest::new(
+                neha::id::Id::new(),
+                "taint-finish-parent".to_owned(),
+                vec![
+                    neha::record::EventDraft::new(
+                        neha::record::EventKind::RunFinished,
+                        neha::record::Author::Bot(bot),
+                        json!({"run": tainted_parent, "status": "succeeded", "tainted": true}),
+                    )
+                    .acting(owner),
+                ],
+            ))
+            .await
+            .unwrap();
+        {
+            let mut state = space.state.write().unwrap();
+            state.runs.remove(&tainted_parent);
+            state.runs.remove(&turn1);
+        }
+        assert!(
+            run_tainted(space.plane.store.as_ref(), &space.state, turn2).await,
+            "evicting the tainted parent from Hot must not launder the child Subagent"
+        );
+    }
+
+    /// A successful `space_read_context` Page read is external text, so a
+    /// restart must replay the taint. A Thread read and a refused Page read
+    /// stay clean.
+    #[tokio::test]
+    async fn a_library_page_read_taints_a_replayed_run() {
+        use crate::commands::fixtures::TestSpace;
+
+        let space = TestSpace::open().await;
+        let (owner, computer, bot, chat, message, run) = (
+            Id::new(),
+            Id::new(),
+            Id::new(),
+            Id::new(),
+            Id::new(),
+            Id::new(),
+        );
+        let setup = vec![
+            neha::record::EventDraft::new(
+                neha::record::EventKind::UserJoined,
+                neha::record::Author::User(owner),
+                json!({"display_name": "Ada", "is_admin": true}),
+            ),
+            neha::record::EventDraft::new(
+                neha::record::EventKind::ComputerCreated,
+                neha::record::Author::User(owner),
+                json!({
+                    "computer": computer,
+                    "owner": owner,
+                    "kind": "hosted",
+                    "workspace": "/tmp/workspace",
+                }),
+            ),
+            neha::record::EventDraft::new(
+                neha::record::EventKind::BotCreated,
+                neha::record::Author::User(owner),
+                json!({
+                    "bot": bot,
+                    "owner": owner,
+                    "name": "Scout",
+                    "computer": computer,
+                    "chat": chat,
+                }),
+            ),
+            neha::record::EventDraft::new(
+                neha::record::EventKind::ChatCreated,
+                neha::record::Author::User(owner),
+                json!({"chat": chat, "owner": owner, "bot": bot}),
+            ),
+            neha::record::EventDraft::new(
+                neha::record::EventKind::MessageAdded,
+                neha::record::Author::User(owner),
+                json!({"message": message, "chat": chat, "text": "read the page"}),
+            ),
+            neha::record::EventDraft::new(
+                neha::record::EventKind::RunQueued,
+                neha::record::Author::Bot(bot),
+                json!({
+                    "run": run,
+                    "chat": chat,
+                    "bot": bot,
+                    "command": run,
+                    "message": message,
+                }),
+            )
+            .acting(owner),
+            neha::record::EventDraft::new(
+                neha::record::EventKind::RunStarted,
+                neha::record::Author::Bot(bot),
+                json!({
+                    "run": run,
+                    "chat": chat,
+                    "bot": bot,
+                    "command": run,
+                    "message": message,
+                }),
+            )
+            .acting(owner),
+        ];
+        space
+            .plane
+            .store
+            .append(neha_record::store::AppendRequest::new(
+                Id::new(),
+                "page-taint-setup".to_owned(),
+                setup,
+            ))
+            .await
+            .unwrap();
+        let recorded = (bot, owner, run);
+        assert!(
+            !replayed_taint(&space, run).await,
+            "a fresh Run starts clean"
+        );
+
+        record_context_read(
+            &space,
+            recorded,
+            Id::new(),
+            json!({"board": Id::new(), "thread": Id::new()}),
+            "succeeded",
+        )
+        .await;
+        assert!(
+            !replayed_taint(&space, run).await,
+            "a Task Thread read is Space-internal text"
+        );
+
+        record_context_read(
+            &space,
+            recorded,
+            Id::new(),
+            json!({"board": Id::new(), "page": Id::new()}),
+            "failed",
+        )
+        .await;
+        assert!(
+            !replayed_taint(&space, run).await,
+            "a refused or missing Page carries no external body"
+        );
+
+        record_context_read(
+            &space,
+            recorded,
+            Id::new(),
+            json!({"board": Id::new(), "page": Id::new()}),
+            "succeeded",
+        )
+        .await;
+        assert!(
+            replayed_taint(&space, run).await,
+            "a Page body the Run did not write marks a replayed Run tainted"
+        );
+    }
+}
+
+mod execute {
+    use std::time::Duration;
+
+    use neha::id::Id;
+    use neha_record::state::{RunView, SharedState, State};
+    use serde_json::json;
+
+    fn run_view(run: Id) -> RunView {
+        let mut view: RunView = serde_json::from_value(json!({
+            "id": run,
+            "chat": Id::new(),
+            "bot": Id::new(),
+            "acting": Id::new(),
+            "command": Id::new(),
+            "message": Id::new(),
+            "seq": "1",
+            "status": neha_record::state::RunStatus::Running,
+            "reply": null,
+            "usage": null,
+            "error": null,
+            "approval": null,
+            "vault_request": null,
+            "question": null,
+            "cwd": null,
+            "cwd_writable": false,
+            "once_grant": null,
+            "steps": [],
+            "actions": [],
+            "plan": [],
+        }))
+        .unwrap();
+        view.allow_silent = true;
+        view
+    }
+
+    #[test]
+    fn a_resumed_run_with_a_recorded_space_call_gets_the_space_schemas() {
+        use neha::record::{RecordedCall, RunReply};
+
+        let run = Id::new();
+        let reply = |tool: &str, server: Option<Id>| RunReply {
+            run,
+            step: 1,
+            consumed_steers: Vec::new(),
+            content: None,
+            calls: vec![RecordedCall {
+                call: "call-0".to_owned(),
+                tool: tool.to_owned(),
+                server,
+                model_name: None,
+                arguments: json!({}),
+                refused: None,
+            }],
+            usage: None,
+            decision: None,
+            consumed_deliveries: Vec::new(),
+        };
+        let mut state = State::default();
+        state
+            .replies
+            .insert(run, vec![reply(neha_loop::tools::SPACE_INFO, None)]);
+        let shared = SharedState::from_state(state);
+
+        let mut tools = Vec::new();
+        crate::commands::runs::append_recorded_space_management(
+            &shared,
+            Some(run),
+            true,
+            &mut tools,
+        );
+        assert_eq!(
+            tools
+                .iter()
+                .map(|tool| tool.name.as_str())
+                .collect::<Vec<_>>(),
+            [neha_loop::tools::SPACE_INFO],
+            "a legacy recorded Space call brings only its schema back once"
+        );
+        // A second pass appends nothing.
+        crate::commands::runs::append_recorded_space_management(
+            &shared,
+            Some(run),
+            true,
+            &mut tools,
+        );
+        assert_eq!(tools.len(), 1);
+
+        // Authority and the Subagent lane still decide.
+        let mut unauthorized = Vec::new();
+        crate::commands::runs::append_recorded_space_management(
+            &shared,
+            Some(run),
+            false,
+            &mut unauthorized,
+        );
+        assert!(unauthorized.is_empty());
+        let mut subagent = Vec::new();
+        crate::commands::runs::append_recorded_space_management(
+            &shared,
+            Some(run),
+            false,
+            &mut subagent,
+        );
+        assert!(subagent.is_empty());
+
+        // A server's tool with a built-in name is not the Space's own call.
+        let mut other = State::default();
+        other.replies.insert(
+            run,
+            vec![reply(neha_loop::tools::SPACE_INFO, Some(Id::new()))],
+        );
+        let other = SharedState::from_state(other);
+        let mut tools = Vec::new();
+        crate::commands::runs::append_recorded_space_management(
+            &other,
+            Some(run),
+            true,
+            &mut tools,
+        );
+        assert!(tools.is_empty());
+    }
+
+    #[test]
+    fn a_refused_call_never_restores_a_space_management_schema() {
+        use neha::record::{RecordedCall, RunReply};
+
+        let run = Id::new();
+        let reply = |calls: Vec<(&str, Option<&str>)>| RunReply {
+            run,
+            step: 1,
+            consumed_steers: Vec::new(),
+            content: None,
+            calls: calls
+                .into_iter()
+                .enumerate()
+                .map(|(index, (tool, refused))| RecordedCall {
+                    call: format!("call-{index}"),
+                    tool: tool.to_owned(),
+                    server: None,
+                    model_name: None,
+                    arguments: json!({}),
+                    refused: refused.map(str::to_owned),
+                })
+                .collect(),
+            usage: None,
+            decision: None,
+            consumed_deliveries: Vec::new(),
+        };
+        let restore = |replies: Vec<RunReply>| {
+            let mut state = State::default();
+            state.replies.insert(run, replies);
+            let shared = SharedState::from_state(state);
+            let mut tools = Vec::new();
+            crate::commands::runs::append_recorded_space_management(
+                &shared,
+                Some(run),
+                true,
+                &mut tools,
+            );
+            tools.into_iter().map(|tool| tool.name).collect::<Vec<_>>()
+        };
+
+        // A hallucinated Space call the loop refused never ran, so resuming
+        // the Run must not resurrect its schema.
+        assert!(
+            restore(vec![reply(vec![(
+                neha_loop::tools::SPACE_MOVE_BOT,
+                Some("the tool is not offered"),
+            )])])
+            .is_empty()
+        );
+
+        // A refused loader loaded nothing either: an accepted legacy Space
+        // call keeps its schema instead of being hidden behind load_tools
+        // history it never created.
+        assert_eq!(
+            restore(vec![
+                reply(vec![(
+                    neha_loop::tools::LOAD_TOOLS,
+                    Some("the tool is not offered"),
+                )]),
+                reply(vec![(neha_loop::tools::SPACE_INFO, None)]),
+            ]),
+            [neha_loop::tools::SPACE_INFO]
+        );
+    }
+
+    #[test]
+    fn a_resumed_run_with_load_tools_history_keeps_its_loaded_subset() {
+        use neha::record::{RecordedCall, RunReply};
+
+        use crate::bot::run::journal::McpCatalog;
+
+        let run = Id::new();
+        let reply = |step: u32, call: &str, tool: &str| RunReply {
+            run,
+            step,
+            consumed_steers: Vec::new(),
+            content: None,
+            calls: vec![RecordedCall {
+                call: call.to_owned(),
+                tool: tool.to_owned(),
+                server: None,
+                model_name: None,
+                arguments: json!({}),
+                refused: None,
+            }],
+            usage: None,
+            decision: None,
+            consumed_deliveries: Vec::new(),
+        };
+        let mut state = State::default();
+        state.replies.insert(
+            run,
+            vec![
+                reply(1, "load-0", neha_loop::tools::LOAD_TOOLS),
+                reply(2, "call-0", neha_loop::tools::SPACE_INFO),
+            ],
+        );
+        state.memory_answers.insert(
+            (run, 1, "load-0".to_owned()),
+            json!({"loaded": [neha_loop::tools::SPACE_MOVE_BOT, neha_loop::tools::SPACE_INFO]})
+                .to_string(),
+        );
+        let shared = SharedState::from_state(state);
+        let mut tools = Vec::new();
+        crate::commands::runs::append_recorded_space_management(
+            &shared,
+            Some(run),
+            true,
+            &mut tools,
+        );
+        assert!(
+            tools.is_empty(),
+            "a current Run does not get the legacy direct offer beside its loader"
+        );
+        let catalog = McpCatalog::default().with_neha_group();
+        crate::bot::run::restore_loaded_tools(&shared, run, &catalog, &mut tools);
+        assert_eq!(
+            tools
+                .iter()
+                .map(|tool| tool.name.as_str())
+                .collect::<Vec<_>>(),
+            [
+                neha_loop::tools::SPACE_MOVE_BOT,
+                neha_loop::tools::SPACE_INFO
+            ],
+            "only the loaded Space tools are restored, in the order they were loaded"
+        );
+    }
+
+    #[test]
+    fn a_subagent_never_receives_the_neha_group() {
+        let owner = Id::new();
+        let bot = Id::new();
+        let run = Id::new();
+        let mut state = State::default();
+        let view: neha_record::state::BotView = serde_json::from_value(json!({
+            "id": bot,
+            "owner": owner,
+            "name": "Neha",
+            "computer": Id::new(),
+            "chat": Id::new(),
+        }))
+        .unwrap();
+        state.bots.insert(bot, view);
+        state.primary_bots.insert(owner, bot);
+        let mut parent = run_view(run);
+        parent.bot = bot;
+        parent.acting = owner;
+        state.runs.insert(run, parent);
+
+        let shared = SharedState::from_state(state.clone());
+        assert!(
+            crate::commands::runs::run_may_manage_space(&shared, bot, owner, Some(run)),
+            "the Primary Bot's parent Run manages the Space"
+        );
+        assert!(
+            crate::commands::runs::run_may_manage_space(&shared, bot, owner, None),
+            "a Bot-level check with no Run reads only the authority"
+        );
+        assert!(
+            !crate::commands::runs::run_may_manage_space(&shared, bot, Id::new(), Some(run)),
+            "another acting User never manages this Space"
+        );
+
+        state.runs.get_mut(&run).unwrap().subagent = Some(Id::new());
+        let subagent = SharedState::from_state(state);
+        assert!(
+            !crate::commands::runs::run_may_manage_space(&subagent, bot, owner, Some(run)),
+            "a Subagent never gets the group under a Primary Bot parent"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_stale_ssh_runtime_refuses_and_a_managed_one_never_goes_stale() {
+        let directory = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open(directory.path()).unwrap();
+        let secrets = std::sync::Arc::new(crate::secrets::Secrets::for_test(&home).await.unwrap());
+        let pool = crate::ssh::SshPool::new(secrets, crate::ssh::SshEgress::private_for_test());
+        let computer = Id::new();
+        let ssh = crate::commands::runs::RunRuntime::Ssh(crate::ssh::SshRuntime::new(
+            std::sync::Arc::clone(&pool),
+            crate::ssh::SshTarget {
+                computer,
+                config: neha::record::SshComputerConfig {
+                    host: "127.0.0.1".to_owned(),
+                    port: 2222,
+                    username: "tester".to_owned(),
+                    host_key_fingerprint: "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+                        .to_owned(),
+                    auth_kind: neha::record::SshAuthKind::Password,
+                    read_only: false,
+                },
+                workspace: String::new(),
+            },
+            pool.generation(computer),
+            Duration::from_secs(1),
+            neha_computer::picture::encode_image,
+        ));
+        assert!(
+            ssh.stale_reason().is_none(),
+            "a runtime that just took its snapshot is not stale"
+        );
+
+        // The owner's change moves the Computer to a new generation: the
+        // snapshot no longer describes the host the action would reach.
+        pool.evict(computer);
+        assert_eq!(
+            ssh.stale_reason().as_deref(),
+            Some(crate::ssh::CHANGED_AFTER_START),
+            "a stale snapshot names the change in the pool's words"
+        );
+
+        let managed = crate::commands::runs::RunRuntime::Managed(
+            neha_computer::LocalRuntime::new(directory.path()).unwrap(),
+        );
+        assert!(
+            managed.stale_reason().is_none(),
+            "a Computer inside this process has no settings snapshot to outlive"
+        );
+    }
+}
+
+mod journal {
+    #[tokio::test]
+    async fn a_drain_while_the_bot_gate_is_held_refuses_the_action_start() {
+        use std::sync::atomic::AtomicBool;
+        use std::sync::{Arc, Mutex};
+        use std::time::Duration;
+
+        use neha::record::{Author, EventDraft, EventKind};
+
+        use crate::bot::run::journal::{PromptParts, RunLog};
+        use crate::commands::fixtures::TestSpace;
+        use neha_record::state::AccessView;
+
+        let space = TestSpace::open().await;
+        let run = crate::commands::fixtures::run_view(None);
+        let (bot, chat, acting, run_id) = (run.bot, run.chat, run.acting, run.id);
+        space
+            .state
+            .write()
+            .expect("the Space state")
+            .runs
+            .insert(run_id, run);
+        let log = RunLog {
+            plane: space.deps().plane.as_ref(),
+            deps: space.deps(),
+            bot,
+            acting,
+            run: run_id,
+            chat,
+            cwd: None,
+            access: AccessView {
+                full_access: false,
+                grants: Vec::new(),
+                read_grants: Vec::new(),
+                cwd_writable: false,
+                computers: Vec::new(),
+            },
+            cards: Arc::new(Mutex::new(std::collections::HashMap::new())),
+            attempted: Arc::new(AtomicBool::new(false)),
+            parts: PromptParts {
+                bot_name: "Test Bot".to_owned(),
+                bot,
+                chat,
+                run: run_id,
+                acting,
+                skills: String::new(),
+                unavailable_mcps: Vec::new(),
+                prerequisite_evidence: std::collections::HashMap::new(),
+                runtime: space.plane.runtime.clone(),
+            },
+            history_cursors: Vec::new(),
+        };
+
+        // Hold the Bot's gate while the Action start waits for it, begin the
+        // drain, then release the gate: the start must be refused under it.
+        let gate = space.plane.runs.gate(bot).await;
+        let draft = EventDraft::new(
+            EventKind::ActionStarted,
+            Author::Bot(bot),
+            serde_json::json!({"run": run_id}),
+        )
+        .acting(acting);
+        let mut append = Box::pin(log.append_action_started(vec![draft]));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), &mut append)
+                .await
+                .is_err(),
+            "the Action start waits for the Bot gate"
+        );
+
+        space.plane.runs.begin_drain();
+        drop(gate);
+
+        let error = append
+            .await
+            .expect_err("a drain while the gate is held refuses the Action start");
+        assert!(matches!(error, neha_loop::LoopError::Draining), "{error:?}");
+        assert!(
+            space
+                .state
+                .read()
+                .expect("the Space state")
+                .runs
+                .get(&run_id)
+                .is_some_and(|run| run.actions.is_empty()),
+            "no ActionStarted reached the record"
+        );
+    }
+
+    /// A successful `space_read_context` Page read taints the live Run, while a
+    /// Thread read and a refused Page read leave it clean.
+    ///
+    /// The tool names either a Task Thread or a Library Page. Only the Page body
+    /// is text the Run did not write, so only a successful Page read can taint.
+    #[tokio::test]
+    async fn a_successful_library_page_read_taints_the_live_run() {
+        use std::collections::HashMap;
+        use std::sync::atomic::AtomicBool;
+        use std::sync::{Arc, Mutex};
+
+        use neha_loop::Recorder as _;
+
+        use crate::bot::run::journal::{Compactor, PromptParts, RunLog, RunRecorder};
+        use crate::commands::fixtures::TestSpace;
+        use neha_record::state::AccessView;
+
+        let space = TestSpace::open().await;
+        let run = crate::commands::fixtures::run_view(None);
+        let (bot, chat, acting, run_id) = (run.bot, run.chat, run.acting, run.id);
+        space
+            .state
+            .write()
+            .expect("the Space state")
+            .runs
+            .insert(run_id, run);
+        let log = RunLog {
+            plane: space.deps().plane.as_ref(),
+            deps: space.deps(),
+            bot,
+            acting,
+            run: run_id,
+            chat,
+            cwd: None,
+            access: AccessView {
+                full_access: false,
+                grants: Vec::new(),
+                read_grants: Vec::new(),
+                cwd_writable: false,
+                computers: Vec::new(),
+            },
+            cards: Arc::new(Mutex::new(HashMap::new())),
+            attempted: Arc::new(AtomicBool::new(false)),
+            parts: PromptParts {
+                bot_name: "Test Bot".to_owned(),
+                bot,
+                chat,
+                run: run_id,
+                acting,
+                skills: String::new(),
+                unavailable_mcps: Vec::new(),
+                prerequisite_evidence: HashMap::new(),
+                runtime: space.plane.runtime.clone(),
+            },
+            history_cursors: Vec::new(),
+        };
+        let model = crate::commands::bot_ports::BareModelClient(
+            crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
+        );
+        let mut recorder = RunRecorder {
+            log,
+            model_name: "test-model".to_owned(),
+            thinking_level: None,
+            reasoning_redactor: None,
+            call_index: crate::bot::run::CallIndex::default(),
+            mcp: crate::bot::run::journal::McpCatalog::default(),
+            identities: HashMap::new(),
+            pending_takeover: None,
+            recorded_takeover_wait: false,
+            meter: None,
+            compactor: Compactor {
+                model_port: &model,
+                base_url: "http://127.0.0.1:1/v1".to_owned(),
+                api_key: String::new(),
+                model: "test-model".to_owned(),
+                provider: "test-provider".to_owned(),
+                provider_scope: neha::usage::ProviderScope::Space,
+                protocol: neha::surface::ProviderProtocol::ChatCompletions,
+                thinking: None,
+                reads_images: true,
+                context_window: 0,
+                model_max_output: 100,
+                budget: None,
+                meter: None,
+                cache_key: None,
+            },
+            trusted_mcp: crate::bot::run::TrustedMcp::default(),
+            tainted: false,
+            instruction: crate::bot::run::InstructionState::default(),
+        };
+
+        let board = neha::id::Id::new();
+        let tool = neha_loop::tools::SPACE_READ_CONTEXT.to_owned();
+        let dispatched = neha_loop::Dispatched::default();
+
+        let thread = neha::id::Id::new();
+        recorder
+            .action_started(
+                1,
+                thread,
+                tool.clone(),
+                serde_json::json!({"board": board, "thread": neha::id::Id::new()}),
+                &dispatched,
+                &[],
+            )
+            .await
+            .unwrap();
+        recorder
+            .action_finished(
+                1,
+                thread,
+                tool.clone(),
+                neha::computer::ActionStatus::Succeeded,
+                neha::computer::ToolOutput::full("{\"messages\":[]}"),
+                None,
+                None,
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(
+            !recorder.tainted,
+            "a Task Thread read stays inside the Space's trusted circle"
+        );
+
+        let missing = neha::id::Id::new();
+        recorder
+            .action_started(
+                1,
+                missing,
+                tool.clone(),
+                serde_json::json!({"board": board, "page": neha::id::Id::new()}),
+                &dispatched,
+                &[],
+            )
+            .await
+            .unwrap();
+        recorder
+            .action_finished(
+                1,
+                missing,
+                tool.clone(),
+                neha::computer::ActionStatus::Failed,
+                neha::computer::ToolOutput::full("no such Page"),
+                Some("no such Page".to_owned()),
+                None,
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(
+            !recorder.tainted,
+            "a refused or missing Page carries no external body"
+        );
+
+        let page = neha::id::Id::new();
+        recorder
+            .action_started(
+                1,
+                page,
+                tool.clone(),
+                serde_json::json!({"board": board, "page": neha::id::Id::new()}),
+                &dispatched,
+                &[],
+            )
+            .await
+            .unwrap();
+        recorder
+            .action_finished(
+                1,
+                page,
+                tool,
+                neha::computer::ActionStatus::Succeeded,
+                neha::computer::ToolOutput::full("{\"content\":\"external HTML\"}"),
+                None,
+                None,
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(
+            recorder.tainted,
+            "a Library Page body the Run did not write marks the live Run tainted"
+        );
+    }
+}
+
+mod lifecycle {
+    use neha::id::Id;
+    use neha::record::RunOrigin;
+    use neha_record::state::{
+        AccessView, BotView, ChatView, ConversationView, ModelView, ProviderView, RunStatus,
+    };
+    use serde_json::json;
+
+    use crate::bot::run::{PendingRun, resume_pending_with_billing, start_run};
+
+    fn pending(origin: RunOrigin) -> PendingRun {
+        let bot = Id::new();
+        let chat = Id::new();
+        let computer = Id::new();
+        let user = Id::new();
+        PendingRun {
+            subagent: None,
+            input: None,
+            run: Id::new(),
+            chat: ConversationView::Chat(ChatView {
+                id: chat,
+                owner: user,
+                bot,
+                status: neha_record::state::ChatStatus::Idle,
+                active_run: None,
+                plan: None,
+                waiting: None,
+                background: None,
+            }),
+            bot: BotView {
+                working_dir: None,
+                description: None,
+                id: bot,
+                owner: user,
+                access: neha::record::BotAccess::OwnerOnly,
+                manage_bots: false,
+                name: "Scout".to_owned(),
+                computer,
+                chat,
+                created: neha::time::Timestamp::UNIX_EPOCH,
+                full_access: false,
+                grants: Vec::new(),
+                read_grants: Vec::new(),
+                thinking: None,
+                model: None,
+                model_name: None,
+                skills: Vec::new(),
+                mcps: Vec::new(),
+                picture: None,
+                response_mode: neha::surface::BotResponseMode::Mentions,
+                usage: Default::default(),
+
+                instructions: None,
+                computer_access: Default::default(),
+                granted_computers: Vec::new(),
+            },
+            computer,
+            acting: user,
+            message: Id::new(),
+            command: Id::new(),
+            settles_command: true,
+            allow_silent: false,
+            origin,
+            quiet: false,
+            standing_command: None,
+            cwd: None,
+            cwd_configured: false,
+            access: AccessView {
+                full_access: false,
+                grants: Vec::new(),
+                read_grants: Vec::new(),
+                cwd_writable: false,
+                computers: Vec::new(),
+            },
+            once_grant: None,
+            once_read_grant: None,
+            model: ModelView {
+                id: Id::new(),
+                provider: Id::new(),
+                name: "test".to_owned(),
+                context_limit: 128_000,
+                max_output: 8_192,
+                reads_images: false,
+                thinks: false,
+                tools: true,
+                thinking: None,
+                thinking_levels: Vec::new(),
+                source: None,
+                overrides: None,
+                display_name: None,
+                status: None,
+                release_date: None,
+                metadata_unavailable: None,
+                field_sources: None,
+                pricing: None,
+                scope: neha::usage::ProviderScope::Space,
+                is_default: true,
+            },
+            provider: ProviderView {
+                id: Id::new(),
+                protocol: "openai_chat_completions".to_owned(),
+                base_url: "http://127.0.0.1".to_owned(),
+                vendor: None,
+                metadata_vendor: None,
+                discovery_mode: None,
+                owner: None,
+                scope: neha::usage::ProviderScope::Space,
+                name: None,
+                enabled: None,
+            },
+            api_key: String::new(),
+            thinking: None,
+        }
+    }
+
+    /// Builds one Space Provider and its single Model for preflight checks.
+    fn provider_and_model(enabled: bool) -> (Id, Id, ProviderView, ModelView) {
+        let provider = Id::new();
+        let model = Id::new();
+        let provider_view: ProviderView = serde_json::from_value(json!({
+            "id": provider,
+            "protocol": "chat_completions",
+            "base_url": "http://127.0.0.1:9/v1",
+            "enabled": enabled,
+        }))
+        .unwrap();
+        let model_view: ModelView = serde_json::from_value(json!({
+            "id": model,
+            "provider": provider,
+            "name": "atlas",
+            "context_limit": 128_000,
+            "max_output": 8_192,
+            "reads_images": false,
+            "thinks": false,
+            "tools": true,
+            "is_default": true,
+        }))
+        .unwrap();
+        (provider, model, provider_view, model_view)
+    }
+
+    fn bot_on_model(owner: Id, model: Id) -> BotView {
+        serde_json::from_value(json!({
+            "id": Id::new(),
+            "owner": owner,
+            "name": "Scout",
+            "computer": Id::new(),
+            "chat": Id::new(),
+            "model": model,
+        }))
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_disabled_provider_or_model_is_refused_before_the_run_starts() {
+        use neha::surface::ModelOverrides;
+
+        let space = crate::commands::fixtures::TestSpace::open().await;
+        let owner = Id::new();
+        let (provider, model, provider_view, model_view) = provider_and_model(true);
+        space
+            .plane
+            .secrets
+            .store_provider_key(provider, "sk-test")
+            .await
+            .unwrap();
+        {
+            let mut state = space.plane.state.write().unwrap();
+            state.providers.insert(provider, provider_view);
+            state.models.insert(model, model_view);
+        }
+        let bot = bot_on_model(owner, model);
+
+        // The fixture resolves while both are enabled.
+        let resolved = space
+            .deps()
+            .model
+            .resolve_run_model(None, &space.plane.state, &bot, owner, None)
+            .await
+            .unwrap();
+        assert_eq!(resolved.model.id, model);
+        assert_eq!(resolved.provider.id, provider);
+        assert_eq!(resolved.api_key, "sk-test");
+
+        space
+            .plane
+            .state
+            .write()
+            .unwrap()
+            .providers
+            .get_mut(&provider)
+            .unwrap()
+            .enabled = Some(false);
+        let error = space
+            .deps()
+            .model
+            .resolve_run_model(None, &space.plane.state, &bot, owner, None)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), neha::error::ErrorCode::InvalidArgument);
+        assert!(
+            error.message().contains("Provider is disabled"),
+            "the refusal names the disabled Provider: {error}"
+        );
+
+        // Re-enable the Provider and disable the Model instead.
+        {
+            let mut state = space.plane.state.write().unwrap();
+            state.providers.get_mut(&provider).unwrap().enabled = None;
+            state.models.get_mut(&model).unwrap().overrides = Some(ModelOverrides {
+                enabled: Some(false),
+                ..ModelOverrides::default()
+            });
+        }
+        let error = space
+            .deps()
+            .model
+            .resolve_run_model(None, &space.plane.state, &bot, owner, None)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), neha::error::ErrorCode::InvalidArgument);
+        assert!(
+            error.message().contains("Model is disabled"),
+            "the refusal names the disabled Model: {error}"
+        );
+    }
+
+    /// The start records the configured folder in the record, before the
+    /// `RunStarted` that makes the Run readable as started.
+    #[tokio::test]
+    async fn a_start_records_its_configured_folder_before_the_start() {
+        use neha::record::{Author, EventDraft, EventKind};
+        use serde_json::json;
+
+        use crate::commands::fixtures::TestSpace;
+
+        let space = TestSpace::open().await;
+        let owner = Id::new();
+        let computer = Id::new();
+        let bot_id = Id::new();
+        let chat = Id::new();
+        let run = Id::new();
+        let user = Author::User(owner);
+        space
+            .record(
+                Id::new(),
+                "configured-start",
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        user,
+                        json!({"display_name": "Ada", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        user,
+                        json!({
+                            "computer": computer,
+                            "owner": owner,
+                            "kind": "local",
+                            "workspace": "/tmp/local",
+                            "name": "Laptop",
+                            "sharing": "shared",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        user,
+                        json!({
+                            "bot": bot_id,
+                            "owner": owner,
+                            "name": "Scout",
+                            "computer": computer,
+                            "chat": Id::new(),
+                            "working_dir": "/home/ada/project",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::ChatCreated,
+                        user,
+                        json!({"chat": chat, "owner": owner, "bot": bot_id}),
+                    ),
+                    EventDraft::new(
+                        EventKind::RunQueued,
+                        Author::Bot(bot_id),
+                        json!({
+                            "run": run,
+                            "chat": chat,
+                            "bot": bot_id,
+                            "command": Id::new(),
+                            "message": Id::new(),
+                        }),
+                    )
+                    .acting(owner),
+                ],
+                json!({}),
+            )
+            .await;
+        let (bot, chat_view, run_view) = {
+            let state = space.state.read().unwrap();
+            (
+                state.bots[&bot_id].clone(),
+                state.chats[&chat].clone(),
+                state.runs[&run].clone(),
+            )
+        };
+        let mut pending = pending(RunOrigin::User);
+        pending.run = run;
+        pending.bot = bot;
+        pending.chat = ConversationView::Chat(chat_view);
+        pending.computer = computer;
+        pending.acting = owner;
+        pending.command = run_view.command;
+        pending.message = run_view.message;
+        pending.cwd = Some("/home/ada/project".to_owned());
+        pending.cwd_configured = true;
+
+        assert!(
+            start_run(
+                space.plane.store.as_ref(),
+                &space.plane.state,
+                &space.plane.events,
+                &pending,
+                &space.plane.runs,
+                &space.plane.expiry,
+                &space.plane.standing,
+            )
+            .await
+            .unwrap()
+        );
+
+        let run_view = space.state.read().unwrap().runs[&run].clone();
+        assert_eq!(run_view.status, RunStatus::Running);
+        assert_eq!(run_view.cwd.as_deref(), Some("/home/ada/project"));
+        assert!(run_view.cwd_configured);
+        assert!(!run_view.cwd_writable);
+        assert_eq!(run_view.computer, Some(computer));
+
+        // Configuration and the Bot's Home moving after the start do not move
+        // the resumed Run; the approval card and the Model read the pinned
+        // folder.
+        let (provider, model, provider_view, model_view) = provider_and_model(true);
+        space
+            .plane
+            .secrets
+            .store_provider_key(provider, "sk-test")
+            .await
+            .unwrap();
+        {
+            let mut state = space.state.write().unwrap();
+            state.providers.insert(provider, provider_view);
+            state.models.insert(model, model_view);
+            let bot = state.bots.get_mut(&bot_id).unwrap();
+            bot.model = Some(model);
+            bot.working_dir = Some("/home/ada/later".to_owned());
+            bot.computer = Id::new();
+        }
+        let run_view = space.state.read().unwrap().runs[&run].clone();
+        let resumed = resume_pending_with_billing(
+            None,
+            &space.plane.state,
+            space.deps().model.as_ref(),
+            space.deps().plane.quota.as_ref(),
+            neha::time::Timestamp::now(),
+            &run_view,
+        )
+        .await
+        .expect("the started Run resumes");
+        assert_eq!(resumed.cwd.as_deref(), Some("/home/ada/project"));
+        assert!(resumed.cwd_configured);
+        assert_eq!(resumed.computer, computer);
+        assert!(!resumed.access.cwd_writable);
+    }
+}
+
+mod queue_metrics {
+    use crate::metrics::{observe_recorded_events, terminal_run_status as terminal_status};
+    use neha_record::state::RunStatus;
+
+    fn event(
+        kind: neha::record::EventKind,
+        run: neha::id::Id,
+        status: Option<RunStatus>,
+    ) -> neha::record::Event {
+        neha::record::Event {
+            seq: neha::seq::Seq::ZERO,
+            kind,
+            version: 1,
+            at: neha::time::Timestamp::now(),
+            author: neha::record::Author::Bot(neha::id::Id::new()),
+            acting: None,
+            command: None,
+            data: match status {
+                Some(status) => serde_json::json!({"run": run, "status": status}),
+                None => serde_json::json!({"run": run}),
+            },
+        }
+    }
+
+    fn finished_total() -> u64 {
+        crate::metrics::install()
+            .render()
+            .unwrap()
+            .split(|byte| *byte == b'\n')
+            .filter_map(|line| std::str::from_utf8(line).ok())
+            .filter(|line| line.starts_with("neha_runs_finished_total{"))
+            .filter_map(|line| line.rsplit(' ').next()?.parse::<f64>().ok())
+            .sum::<f64>() as u64
+    }
+
+    #[test]
+    fn a_run_counts_once_at_its_terminal_event() {
+        let run = neha::id::Id::new();
+        observe_recorded_events(&[event(neha::record::EventKind::RunStarted, run, None)]);
+        observe_recorded_events(&[event(
+            neha::record::EventKind::RunFinished,
+            run,
+            Some(RunStatus::Waiting),
+        )]);
+        let waiting = finished_total();
+        observe_recorded_events(&[event(
+            neha::record::EventKind::RunFinished,
+            run,
+            Some(RunStatus::Succeeded),
+        )]);
+        assert_eq!(finished_total(), waiting + 1);
+    }
+
+    #[test]
+    fn only_a_persisted_terminal_status_counts() {
+        assert_eq!(terminal_status(RunStatus::Succeeded), Some("succeeded"));
+        assert_eq!(terminal_status(RunStatus::Failed), Some("failed"));
+        assert_eq!(terminal_status(RunStatus::Queued), None);
+        assert_eq!(terminal_status(RunStatus::Running), None);
+        assert_eq!(
+            terminal_status(RunStatus::Waiting),
+            None,
+            "a waiting run is not finished"
+        );
+    }
+}

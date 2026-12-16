@@ -368,7 +368,19 @@ mod tests {
     use neha::record::{Author, EventKind};
 
     use super::*;
-    use crate::clock::ManualClock;
+
+    /// A clock frozen at one instant, so expiry derives a stable deadline.
+    struct FixedClock(Timestamp);
+
+    impl Clock for FixedClock {
+        fn now(&self) -> Timestamp {
+            self.0
+        }
+
+        fn sleep_until(&self, _at: Timestamp) -> futures_util::future::BoxFuture<'static, ()> {
+            Box::pin(async {})
+        }
+    }
 
     #[test]
     fn scheduler_recomputes_only_for_requests_and_bounds_backoff() {
@@ -445,7 +457,7 @@ mod tests {
     #[test]
     fn a_run_without_a_user_source_has_a_deadline() {
         let state = State::default();
-        let clock = Arc::new(ManualClock::default());
+        let clock = Arc::new(FixedClock(Timestamp::UNIX_EPOCH));
         let expiry = Expiry::with_clock(clock.clone(), Duration::from_secs(60));
         let run = RunView {
             cwd_configured: false,

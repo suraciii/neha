@@ -742,7 +742,7 @@ impl<'a> StandingOps<'a> {
     }
 
     /// The shared admission decision for a due occurrence or a Watcher handoff.
-    async fn admission(
+    pub async fn admission(
         &self,
         work: &StandingWorkView,
         check_active: bool,
@@ -1498,7 +1498,7 @@ pub enum FireResult {
 
 /// The shared decision made before a Standing Work run is queued.
 #[derive(Debug)]
-enum Admission {
+pub enum Admission {
     /// The occurrence may proceed.
     Ready,
     /// The occurrence is skipped for the named reason and optional detail.

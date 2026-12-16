@@ -757,9 +757,62 @@ mod tests {
     use neha::record::RunOrigin;
 
     use super::*;
-    use crate::clock::{Clock, ManualClock};
-    use crate::config::LimitsConfig;
-    use crate::state::{AccessView, ChatView, ConversationView};
+    use neha::config::LimitsConfig;
+    use neha_record::clock::Clock;
+    use neha_record::state::{AccessView, ChatView, ConversationView};
+
+    /// A fixed test clock whose sleeps resolve at once.
+    struct FixedClock(neha::time::Timestamp);
+
+    impl Clock for FixedClock {
+        fn now(&self) -> neha::time::Timestamp {
+            self.0
+        }
+
+        fn sleep_until(
+            &self,
+            _at: neha::time::Timestamp,
+        ) -> futures_util::future::BoxFuture<'static, ()> {
+            Box::pin(async {})
+        }
+    }
+
+    fn bot_view() -> BotView {
+        serde_json::from_value(json!({
+            "id": Id::new(),
+            "owner": Id::new(),
+            "name": "Scout",
+            "computer": Id::new(),
+            "chat": Id::new(),
+        }))
+        .unwrap()
+    }
+
+    fn run_view() -> RunView {
+        serde_json::from_value(json!({
+            "id": Id::new(),
+            "chat": Id::new(),
+            "bot": Id::new(),
+            "acting": Id::new(),
+            "command": Id::new(),
+            "message": Id::new(),
+            "seq": "1",
+            "status": "running",
+            "reply": null,
+            "usage": null,
+            "error": null,
+            "approval": null,
+            "vault_request": null,
+            "question": null,
+            "cwd": null,
+            "cwd_writable": false,
+            "once_grant": null,
+            "steps": [],
+            "actions": [],
+            "plan": [],
+        }))
+        .unwrap()
+    }
 
     fn pending(origin: RunOrigin) -> PendingRun {
         let bot = Id::new();
@@ -774,7 +827,7 @@ mod tests {
                 id: chat,
                 owner: user,
                 bot,
-                status: crate::state::ChatStatus::Idle,
+                status: neha_record::state::ChatStatus::Idle,
                 active_run: None,
                 plan: None,
                 waiting: None,
@@ -868,9 +921,9 @@ mod tests {
 
     #[test]
     fn run_deadline_uses_the_limit_for_each_origin() {
-        let clock = Arc::new(ManualClock::default());
-        let expiry = Expiry::with_clock(clock.clone(), Duration::from_secs(30 * 60));
-        let started = clock.now();
+        let started = neha::time::Timestamp::from_microseconds(1_764_112_704_123_456).unwrap();
+        let clock: Arc<dyn Clock> = Arc::new(FixedClock(started));
+        let expiry = Expiry::with_clock(clock, Duration::from_secs(30 * 60));
         for (run_limit, standing_limit) in [(2 * 60 * 60, 60 * 60), (60 * 60, 2 * 60 * 60)] {
             let limits = LimitsConfig {
                 run_wall_clock: Duration::from_secs(run_limit),
@@ -890,139 +943,6 @@ mod tests {
                 i64::try_from(run_limit.min(standing_limit) * 1_000_000).unwrap()
             );
         }
-    }
-
-    /// Builds one Space Provider and its single Model for preflight checks.
-    fn provider_and_model(enabled: bool) -> (Id, Id, ProviderView, ModelView) {
-        let provider = Id::new();
-        let model = Id::new();
-        let provider_view: ProviderView = serde_json::from_value(json!({
-            "id": provider,
-            "protocol": "chat_completions",
-            "base_url": "http://127.0.0.1:9/v1",
-            "enabled": enabled,
-        }))
-        .unwrap();
-        let model_view: ModelView = serde_json::from_value(json!({
-            "id": model,
-            "provider": provider,
-            "name": "atlas",
-            "context_limit": 128_000,
-            "max_output": 8_192,
-            "reads_images": false,
-            "thinks": false,
-            "tools": true,
-            "is_default": true,
-        }))
-        .unwrap();
-        (provider, model, provider_view, model_view)
-    }
-
-    fn bot_on_model(owner: Id, model: Id) -> BotView {
-        serde_json::from_value(json!({
-            "id": Id::new(),
-            "owner": owner,
-            "name": "Scout",
-            "computer": Id::new(),
-            "chat": Id::new(),
-            "model": model,
-        }))
-        .unwrap()
-    }
-
-    #[tokio::test]
-    async fn a_disabled_provider_or_model_is_refused_before_the_run_starts() {
-        use neha::surface::ModelOverrides;
-
-        let space = crate::commands::fixtures::TestSpace::open().await;
-        let owner = Id::new();
-        let (provider, model, provider_view, model_view) = provider_and_model(true);
-        space
-            .plane
-            .secrets
-            .store_provider_key(provider, "sk-test")
-            .await
-            .unwrap();
-        {
-            let mut state = space.plane.state.write().unwrap();
-            state.providers.insert(provider, provider_view);
-            state.models.insert(model, model_view);
-        }
-        let bot = bot_on_model(owner, model);
-
-        // The fixture resolves while both are enabled.
-        let resolved = space
-            .deps()
-            .model
-            .resolve_run_model(
-                None,
-                &space.plane.state,
-                &space.plane.secrets,
-                &bot,
-                owner,
-                None,
-            )
-            .await
-            .unwrap();
-        assert_eq!(resolved.model.id, model);
-        assert_eq!(resolved.provider.id, provider);
-        assert_eq!(resolved.api_key, "sk-test");
-
-        space
-            .plane
-            .state
-            .write()
-            .unwrap()
-            .providers
-            .get_mut(&provider)
-            .unwrap()
-            .enabled = Some(false);
-        let error = space
-            .deps()
-            .model
-            .resolve_run_model(
-                None,
-                &space.plane.state,
-                &space.plane.secrets,
-                &bot,
-                owner,
-                None,
-            )
-            .await
-            .unwrap_err();
-        assert_eq!(error.code(), neha::error::ErrorCode::InvalidArgument);
-        assert!(
-            error.message().contains("Provider is disabled"),
-            "the refusal names the disabled Provider: {error}"
-        );
-
-        // Re-enable the Provider and disable the Model instead.
-        {
-            let mut state = space.plane.state.write().unwrap();
-            state.providers.get_mut(&provider).unwrap().enabled = None;
-            state.models.get_mut(&model).unwrap().overrides = Some(ModelOverrides {
-                enabled: Some(false),
-                ..ModelOverrides::default()
-            });
-        }
-        let error = space
-            .deps()
-            .model
-            .resolve_run_model(
-                None,
-                &space.plane.state,
-                &space.plane.secrets,
-                &bot,
-                owner,
-                None,
-            )
-            .await
-            .unwrap_err();
-        assert_eq!(error.code(), neha::error::ErrorCode::InvalidArgument);
-        assert!(
-            error.message().contains("Model is disabled"),
-            "the refusal names the disabled Model: {error}"
-        );
     }
 
     #[test]
@@ -1054,16 +974,16 @@ mod tests {
     fn a_run_cwd_comes_from_the_explicit_directory_then_configuration() {
         let bot_id = Id::new();
         let computer_id = Id::new();
-        let mut bot = crate::commands::fixtures::bot_view();
+        let mut bot = bot_view();
         bot.id = bot_id;
         bot.computer = computer_id;
-        let mut run = crate::commands::fixtures::run_view(None);
+        let mut run = run_view();
         run.cwd = None;
         run.computer = Some(computer_id);
         // Configuration is resolved when a queued Run starts.
         run.started = None;
-        run.status = crate::state::RunStatus::Queued;
-        let computer = crate::entities::recorded_computer(
+        run.status = neha_record::state::RunStatus::Queued;
+        let computer = neha_record::entities::recorded_computer(
             computer_id,
             bot.owner,
             "local".to_owned(),
@@ -1097,7 +1017,7 @@ mod tests {
         );
         // The Bot's folder names its Home Computer, not another machine.
         run.cwd = None;
-        let other = crate::entities::recorded_computer(
+        let other = neha_record::entities::recorded_computer(
             Id::new(),
             bot.owner,
             "local".to_owned(),
@@ -1114,7 +1034,7 @@ mod tests {
         assert_eq!(resolve_run_cwd(&run, &bot, Some(&other)), (None, false));
         // Without configuration the daemon uses the Bot's own folder.
         bot.working_dir = None;
-        let bare = crate::entities::recorded_computer(
+        let bare = neha_record::entities::recorded_computer(
             computer_id,
             bot.owner,
             "local".to_owned(),
@@ -1133,7 +1053,7 @@ mod tests {
         // A Run that already started without a recorded context stays on the
         // Bot's own folder; today's configuration never moves it.
         run.started = Some(neha::seq::Seq::from_i64(2).unwrap());
-        run.status = crate::state::RunStatus::Running;
+        run.status = neha_record::state::RunStatus::Running;
         bot.working_dir = Some("/home/ada/bot".to_owned());
         assert_eq!(resolve_run_cwd(&run, &bot, Some(&bare)), (None, false));
 
@@ -1157,8 +1077,8 @@ mod tests {
         use neha::time::Timestamp;
         use serde_json::json;
 
-        use crate::state::{RunStatus, State};
-        use crate::store::Projection as _;
+        use neha_record::state::{RunStatus, State};
+        use neha_record::store::Projection as _;
 
         fn event(
             kind: EventKind,
@@ -1456,153 +1376,5 @@ mod tests {
             resolve_run_cwd(&next_view, &bot_view, state.computers.get(&other)),
             (Some("/home/ada/next".to_owned()), true)
         );
-    }
-
-    /// The start records the configured folder in the record, before the
-    /// `RunStarted` that makes the Run readable as started.
-    #[tokio::test]
-    async fn a_start_records_its_configured_folder_before_the_start() {
-        use neha::record::{Author, EventDraft, EventKind};
-        use serde_json::json;
-
-        use crate::commands::fixtures::TestSpace;
-
-        let space = TestSpace::open().await;
-        let owner = Id::new();
-        let computer = Id::new();
-        let bot_id = Id::new();
-        let chat = Id::new();
-        let run = Id::new();
-        let user = Author::User(owner);
-        space
-            .record(
-                Id::new(),
-                "configured-start",
-                vec![
-                    EventDraft::new(
-                        EventKind::UserJoined,
-                        user,
-                        json!({"display_name": "Ada", "is_admin": true}),
-                    ),
-                    EventDraft::new(
-                        EventKind::ComputerCreated,
-                        user,
-                        json!({
-                            "computer": computer,
-                            "owner": owner,
-                            "kind": "local",
-                            "workspace": "/tmp/local",
-                            "name": "Laptop",
-                            "sharing": "shared",
-                        }),
-                    ),
-                    EventDraft::new(
-                        EventKind::BotCreated,
-                        user,
-                        json!({
-                            "bot": bot_id,
-                            "owner": owner,
-                            "name": "Scout",
-                            "computer": computer,
-                            "chat": Id::new(),
-                            "working_dir": "/home/ada/project",
-                        }),
-                    ),
-                    EventDraft::new(
-                        EventKind::ChatCreated,
-                        user,
-                        json!({"chat": chat, "owner": owner, "bot": bot_id}),
-                    ),
-                    EventDraft::new(
-                        EventKind::RunQueued,
-                        Author::Bot(bot_id),
-                        json!({
-                            "run": run,
-                            "chat": chat,
-                            "bot": bot_id,
-                            "command": Id::new(),
-                            "message": Id::new(),
-                        }),
-                    )
-                    .acting(owner),
-                ],
-                json!({}),
-            )
-            .await;
-        let (bot, chat_view, run_view) = {
-            let state = space.state.read().unwrap();
-            (
-                state.bots[&bot_id].clone(),
-                state.chats[&chat].clone(),
-                state.runs[&run].clone(),
-            )
-        };
-        let mut pending = pending(RunOrigin::User);
-        pending.run = run;
-        pending.bot = bot;
-        pending.chat = ConversationView::Chat(chat_view);
-        pending.computer = computer;
-        pending.acting = owner;
-        pending.command = run_view.command;
-        pending.message = run_view.message;
-        pending.cwd = Some("/home/ada/project".to_owned());
-        pending.cwd_configured = true;
-
-        assert!(
-            start_run(
-                space.plane.store.as_ref(),
-                &space.plane.state,
-                &space.plane.events,
-                &pending,
-                &space.plane.runs,
-                &space.plane.expiry,
-                &space.plane.standing,
-            )
-            .await
-            .unwrap()
-        );
-
-        let run_view = space.state.read().unwrap().runs[&run].clone();
-        assert_eq!(run_view.status, RunStatus::Running);
-        assert_eq!(run_view.cwd.as_deref(), Some("/home/ada/project"));
-        assert!(run_view.cwd_configured);
-        assert!(!run_view.cwd_writable);
-        assert_eq!(run_view.computer, Some(computer));
-
-        // Configuration and the Bot's Home moving after the start do not move
-        // the resumed Run; the approval card and the Model read the pinned
-        // folder.
-        let (provider, model, provider_view, model_view) = provider_and_model(true);
-        space
-            .plane
-            .secrets
-            .store_provider_key(provider, "sk-test")
-            .await
-            .unwrap();
-        {
-            let mut state = space.state.write().unwrap();
-            state.providers.insert(provider, provider_view);
-            state.models.insert(model, model_view);
-            let bot = state.bots.get_mut(&bot_id).unwrap();
-            bot.model = Some(model);
-            bot.working_dir = Some("/home/ada/later".to_owned());
-            bot.computer = Id::new();
-        }
-        let run_view = space.state.read().unwrap().runs[&run].clone();
-        let resumed = resume_pending_with_billing(
-            None,
-            &space.plane.state,
-            &space.plane.secrets,
-            space.deps().model.as_ref(),
-            space.deps().plane.quota.as_ref(),
-            neha::time::Timestamp::now(),
-            &run_view,
-        )
-        .await
-        .expect("the started Run resumes");
-        assert_eq!(resumed.cwd.as_deref(), Some("/home/ada/project"));
-        assert!(resumed.cwd_configured);
-        assert_eq!(resumed.computer, computer);
-        assert!(!resumed.access.cwd_writable);
     }
 }

@@ -11,7 +11,7 @@ layer = "domain"
 
 [features]
 # Exposes the deterministic test hooks the Space's integration tests drive.
-test-support = []
+test-support = ["neha-record/test-support"]
 
 [dependencies]
 base64.workspace = true
@@ -28,6 +28,7 @@ tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 tracing.workspace = true
 
 [dev-dependencies]
+neha-record = { path = "../neha-record", features = ["test-support"] }
 proptest.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }

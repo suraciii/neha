@@ -21,7 +21,7 @@ use neha_record::state::State;
 use neha_record::store::ProjectedStore;
 use neha_record::store::read::{HistoryRequest, HistorySnapshot, HistoryWindowRequest};
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use super::journal::snapshot_bot_replied_since;
 use super::journal::{KEPT_TEXT_PERCENT, summary_message, summary_up_to_at};
 use super::lifecycle::PendingRun;
@@ -136,7 +136,7 @@ impl MemoryPrompt {
 /// The entries are listed in the record's order: the rules first, then the
 /// notes under a label that marks them as data. The same record and request
 /// give the same sections; an empty result means no entry applies.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn memory_prompt(
     state: neha_record::state::StateRef<'_>,
     pending: &PendingRun,
@@ -703,7 +703,7 @@ fn shares_hosted_computer(state: &State, run: Id) -> bool {
 /// memory entries that change when the Bot writes one, and last the plan the
 /// Run started with. A Run sends one frozen instruction until a compaction
 /// rebuilds it.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn system_prompt_with_skills(
     state: neha_record::state::StateRef<'_>,
     pending: &PendingRun,
@@ -748,7 +748,7 @@ pub fn unavailable_mcp_prompt(unavailable: &[UnavailableMcp]) -> String {
 ///
 /// A mid-run compaction rebuilds the prompt this way: the silent turn may
 /// have written notes the next request must read.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[allow(clippy::too_many_arguments)]
 pub fn prompt_for(
     state: neha_record::state::StateRef<'_>,
@@ -930,7 +930,7 @@ pub fn prompt_for_with_previews(
 }
 
 /// The instruction one request's Model reads when the run offers no skill.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn system_prompt(state: neha_record::state::StateRef<'_>, pending: &PendingRun) -> String {
     system_prompt_with_skills(state, pending, "")
 }
@@ -978,7 +978,7 @@ fn handoff_prompt(state: neha_record::state::StateRef<'_>, chat: Id, source: Id)
 }
 
 /// Returns what the Model reads for one Chat Message.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn model_message(
     state: &State,
     message: &neha_record::state::MessageView,
@@ -1109,7 +1109,7 @@ pub struct HistoryCursor {
 
 /// The Chat-history entries the prompt holds, in prompt order.
 ///
-/// It applies the same filter as [`history_parts`], so the captured cursors
+/// It applies the same filter as `history_parts`, so the captured cursors
 /// line up one-to-one with the history Messages a request reads.
 pub fn history_cursors_from_snapshot(
     snapshot: &HistorySnapshot,
@@ -1154,7 +1154,7 @@ fn history_parts(
     (summary, messages)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn snapshot_for_test(
     state: &State,
     chat: Id,
@@ -1195,7 +1195,7 @@ fn snapshot_for_test(
 ///
 /// A Chat with a compaction boundary before the cursor sends the summary and
 /// the original text after the cut; every other Chat sends its Messages whole.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn history_messages(
     state: &State,
     chat: Id,
@@ -1206,7 +1206,7 @@ pub fn history_messages(
     history_messages_for_run(state, chat, bot, acting, cutoff, None)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn history_messages_for_run(
     state: &State,
     chat: Id,
@@ -1390,7 +1390,7 @@ pub fn compaction_span_from_snapshot(
     })
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn compaction_span(
     state: &State,
     chat: Id,
@@ -1521,7 +1521,7 @@ pub fn build_history_from_snapshot(
     )
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn build_history(
     state: neha_record::state::StateRef<'_>,
     pending: &PendingRun,
@@ -1783,10 +1783,10 @@ pub fn delivery_text(run: &neha_record::state::RunView) -> String {
 
 #[cfg(test)]
 mod tests {
-    use crate::state::TaskView;
     use neha::record::{Event, EventKind, Handoff};
     use neha::seq::Seq;
     use neha::time::Timestamp;
+    use neha_record::state::TaskView;
     use serde_json::json;
 
     use super::*;
@@ -1977,13 +1977,13 @@ mod tests {
             .state
             .primary_bots
             .insert(fixture.owner, fixture.bot);
-        let state = crate::state::SharedState::from_state(fixture.state.clone());
+        let state = neha_record::state::SharedState::from_state(fixture.state.clone());
         let (tools, text) = run_tools_and_skills(
             &state,
             fixture.bot,
             fixture.owner,
             false,
-            crate::bot::run::ScreenOffer::None,
+            crate::run::ScreenOffer::None,
             Some(fixture.run),
             Some(fixture.chat),
         );
@@ -2023,13 +2023,13 @@ mod tests {
             .state
             .primary_bots
             .insert(fixture.owner, fixture.bot);
-        let state = crate::state::SharedState::from_state(fixture.state.clone());
+        let state = neha_record::state::SharedState::from_state(fixture.state.clone());
         let (tools, _text) = run_tools_and_skills(
             &state,
             fixture.bot,
             fixture.owner,
             false,
-            crate::bot::run::ScreenOffer::None,
+            crate::run::ScreenOffer::None,
             Some(fixture.run),
             Some(fixture.chat),
         );
@@ -2055,8 +2055,8 @@ mod tests {
             .state
             .primary_bots
             .insert(fixture.owner, fixture.bot);
-        let state = crate::state::SharedState::from_state(fixture.state.clone());
-        let catalog = crate::bot::run::journal::McpCatalog::default().with_neha_group();
+        let state = neha_record::state::SharedState::from_state(fixture.state.clone());
+        let catalog = crate::run::journal::McpCatalog::default().with_neha_group();
         let prompt = prompt_for_with_previews(
             &state,
             "Neha",
@@ -2090,8 +2090,8 @@ mod tests {
         // A non-Primary Bot has no group and pays no catalog tokens.
         let mut plain = fixture;
         plain.state.primary_bots.clear();
-        let plain_state = crate::state::SharedState::from_state(plain.state.clone());
-        let plain_catalog = crate::bot::run::journal::McpCatalog::default();
+        let plain_state = neha_record::state::SharedState::from_state(plain.state.clone());
+        let plain_catalog = crate::run::journal::McpCatalog::default();
         assert_eq!(plain_catalog.prompt_catalog(), "");
         let plain_prompt = prompt_for_with_previews(
             &plain_state,
@@ -2116,13 +2116,13 @@ mod tests {
             .primary_bots
             .insert(fixture.owner, fixture.bot);
         fixture.state.runs.get_mut(&fixture.run).unwrap().subagent = Some(Id::new());
-        let state = crate::state::SharedState::from_state(fixture.state.clone());
+        let state = neha_record::state::SharedState::from_state(fixture.state.clone());
         let (tools, skills) = run_tools_and_skills(
             &state,
             fixture.bot,
             fixture.owner,
             false,
-            crate::bot::run::ScreenOffer::None,
+            crate::run::ScreenOffer::None,
             Some(fixture.run),
             Some(fixture.chat),
         );
@@ -2332,7 +2332,7 @@ mod tests {
             command: Some(Id::new()),
             data,
         };
-        crate::state::apply_event::<State>(state, &event).unwrap();
+        neha_record::state::apply_event::<State>(state, &event).unwrap();
     }
 
     /// A Space with one started Run in a Group or a Chat.
@@ -2490,7 +2490,7 @@ mod tests {
 
     fn prompt(fixture: &Fixture) -> String {
         prompt_for(
-            &crate::state::SharedState::from_state(fixture.state.clone()),
+            &neha_record::state::SharedState::from_state(fixture.state.clone()),
             "Scout",
             fixture.bot,
             fixture.chat,
@@ -2502,7 +2502,7 @@ mod tests {
 
     fn prompt_with_catalog(fixture: &Fixture, catalog: &str) -> String {
         prompt_for_with_previews(
-            &crate::state::SharedState::from_state(fixture.state.clone()),
+            &neha_record::state::SharedState::from_state(fixture.state.clone()),
             "Scout",
             fixture.bot,
             fixture.chat,
@@ -3298,7 +3298,7 @@ mod tests {
     }
     #[test]
     fn unavailable_servers_enter_the_prompt_as_names_and_fixed_reasons() {
-        use crate::bot::run::UnavailableMcp;
+        use crate::run::UnavailableMcp;
         assert!(super::unavailable_mcp_prompt(&[]).is_empty());
         let section = super::unavailable_mcp_prompt(&[
             UnavailableMcp {
@@ -3416,7 +3416,7 @@ mod tests {
         // its Computer, so even a Run that is not acting for the owner reads no
         // endpoint.
         let prompt = prompt_for(
-            &crate::state::SharedState::from_state(fixture.state.clone()),
+            &neha_record::state::SharedState::from_state(fixture.state.clone()),
             "Scout",
             fixture.bot,
             fixture.chat,
@@ -3450,7 +3450,7 @@ mod tests {
         fixture.state.computer_grants.insert((other, fixture.bot));
 
         let text = multi_computer_prompt(
-            &crate::state::SharedState::from_state(fixture.state.clone()),
+            &neha_record::state::SharedState::from_state(fixture.state.clone()),
             fixture.run,
             fixture.bot,
         )

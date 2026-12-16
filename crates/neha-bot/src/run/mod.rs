@@ -11,6 +11,11 @@
 //! and Computer runtime through narrow traits.
 
 mod action;
+#[cfg(any(test, feature = "test-support"))]
+pub use action::{
+    HistoryScope, THREAD_PREVIEW_BYTES_FOR_TEST, answer, chat_closed_refusal_for_test,
+    chat_group_refusal_for_test, group_refusal_for_test,
+};
 pub use action::{MAX_ANSWER_BYTES, page_reference};
 pub mod admission;
 pub mod auto_review;
@@ -46,37 +51,37 @@ pub use execute::{
     pause_recovered_final, pause_recovered_final_for_test, pause_wait_before_record_for_test,
     verify_recovered_action,
 };
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub use execute::{
     record_recovered_action, recorded_pictures, screens_offered_in, unrecoverable_action_reply,
 };
 pub use journal::ExposedMcpTool;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub use journal::FlushedNote;
 pub use journal::finish_run;
 #[cfg(feature = "test-support")]
 pub use journal::memory_pause;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub use journal::mid_run_cut;
 pub use journal::{
     CallIndex, Compactor, InstructionState, McpCatalog, PromptParts, ReasoningRedactor, RunLog,
     RunRecorder, TrustedMcp, exceeded_budget,
 };
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub use journal::{
     MAX_TOOL_NAME_BYTES, deliveries_in_thread, mcp_call_identity_matches, plan_credential_request,
 };
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub use lifecycle::fail_queued_run;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub use lifecycle::resumed_access;
 pub use lifecycle::{ContinuePlan, PendingRun, RecoveryPlan};
 pub use lifecycle::{
     fail_resume, fail_run, fail_run_locked, known_usage, quota_refusal_text,
-    resume_pending_with_billing, run_is_active,
+    resume_pending_with_billing, run_is_active, start_run,
 };
 pub use prompt::PrerequisiteEvidence;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub use prompt::delivery_text;
 pub use prompt::guide_visible;
 pub use prompt::load_prerequisite_evidence;
@@ -86,15 +91,15 @@ pub use prompt::{
     HistoryCursor, build_history_from_snapshot, history_cursors_from_snapshot,
     history_messages_from_snapshot, load_history_snapshot, subagent_history_from_snapshot,
 };
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub use prompt::{
     build_history, compaction_span, compaction_span_from_snapshot, history_messages,
     history_messages_for_run, memory_prompt, memory_prompt_for, model_message, prompt_for,
     system_prompt,
 };
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub use recovery::prepare_recovery as plan_recovery;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub use recovery::{
     REPLAYED_MEMORY_RESULT, a_write_can_be_verified, allows_silent, append_replay, is_memory_call,
     is_plan_call, recorded_model_name,

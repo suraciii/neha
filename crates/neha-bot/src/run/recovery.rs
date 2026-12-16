@@ -23,7 +23,7 @@ use neha_record::store::read::HistorySnapshot;
 ///
 /// The caller owns the catalog and supplies this query so recovery planning
 /// does not depend on the command surface. Recovery keeps the recorded-name
-/// precedence and deterministic fallback in [`recorded_model_name`].
+/// precedence and deterministic fallback in `recorded_model_name`.
 pub trait RecordedToolNames: Send + Sync {
     /// Returns the Model-facing name for one server tool, when the catalog
     /// still offers it.
@@ -1843,8 +1843,8 @@ mod tests {
     use neha::time::Timestamp;
 
     use super::*;
-    use crate::bot::run::journal::McpCatalog;
-    use crate::state::{ActionView, RunStatus, RunView, StepView};
+    use crate::run::journal::McpCatalog;
+    use neha_record::state::{ActionView, RunStatus, RunView, StepView};
 
     fn seq(value: i64) -> Seq {
         Seq::from_i64(value).expect("a non-negative cursor")
@@ -2160,7 +2160,7 @@ mod tests {
         );
         let mcp = McpCatalog::build(Vec::new());
         let snapshot = HistorySnapshot::from_state(
-            crate::store::read::HistoryRequest {
+            neha_record::store::read::HistoryRequest {
                 run: id,
                 chat: run.chat,
                 thread: None,

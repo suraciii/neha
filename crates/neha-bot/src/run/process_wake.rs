@@ -607,13 +607,13 @@ fn floor_char_boundary(text: &str, limit: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::{
-        EndStage, MAX_PROCESS_AUTO_WAKES, MAX_WAKE_SNAPSHOT_BYTES, WakeKind, WakeOutcome,
-        append_snapshot, floor_char_boundary, wake_text,
+        EndStage, MAX_PROCESS_AUTO_WAKES, MAX_WAKE_SNAPSHOT_BYTES, WakeKind, append_snapshot,
+        floor_char_boundary, wake_text,
     };
-    use crate::bot::process_events::USER_STOPPED_REASON;
-    use crate::bot::run::redaction::Scrubbed;
-    use crate::store::background::{BackgroundProcessRow, BackgroundProcessStatus};
+    use crate::process_events::USER_STOPPED_REASON;
+    use crate::run::redaction::Scrubbed;
     use neha::id::Id;
+    use neha_record::store::background::{BackgroundProcessRow, BackgroundProcessStatus};
 
     fn row() -> BackgroundProcessRow {
         BackgroundProcessRow {
@@ -714,7 +714,7 @@ mod tests {
             &row,
             &WakeKind::WatchFired {
                 watch_id: 3,
-                reason: neha_computer::channel::WatchReason::Idle,
+                reason: neha::computer::WatchReason::Idle,
                 snapshot: "$ ",
             },
             Some(&Scrubbed::empty()),
@@ -955,182 +955,5 @@ mod tests {
         assert!(!super::has_final_output(Some("")));
         assert!(!super::has_final_output(Some(" \n\t")));
         assert!(super::has_final_output(Some("line\n")));
-    }
-
-    /// A second fired watch must join the wake that is still queued for the
-    /// same process instead of stacking another provider call behind a slow
-    /// lane.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_queued_watch_wake_absorbs_a_second_fired_watch() {
-        use neha::record::{Author, EventDraft, EventKind, RunOrigin};
-        use serde_json::json;
-
-        use crate::commands::fixtures::TestSpace;
-
-        let space = TestSpace::open().await;
-        let owner = Id::new();
-        let bot = Id::new();
-        let computer = Id::new();
-        let chat = Id::new();
-        let message = Id::new();
-        space
-            .record(
-                Id::new(),
-                "process-wake-merge",
-                vec![
-                    EventDraft::new(
-                        EventKind::UserJoined,
-                        Author::User(owner),
-                        json!({"display_name": "Ada", "is_admin": false}),
-                    ),
-                    EventDraft::new(
-                        EventKind::ComputerCreated,
-                        Author::User(owner),
-                        json!({
-                            "computer": computer,
-                            "owner": owner,
-                            "kind": "hosted",
-                            "workspace": "/tmp/workspace",
-                        }),
-                    ),
-                    EventDraft::new(
-                        EventKind::BotCreated,
-                        Author::User(owner),
-                        json!({
-                            "bot": bot,
-                            "owner": owner,
-                            "name": "Scout",
-                            "computer": computer,
-                            "chat": chat,
-                        }),
-                    ),
-                    EventDraft::new(
-                        EventKind::ChatCreated,
-                        Author::User(owner),
-                        json!({"chat": chat, "owner": owner, "bot": bot}),
-                    ),
-                    EventDraft::new(
-                        EventKind::MessageAdded,
-                        Author::User(owner),
-                        json!({"message": message, "chat": chat, "text": "run it"}),
-                    ),
-                ],
-                json!({}),
-            )
-            .await;
-        let owner_key = crate::bot::process_events::owner_key(chat, None, owner);
-        let mut background = row();
-        background.computer_id = computer;
-        background.bot_id = bot;
-        background.chat_id = chat;
-        background.acting_user_id = owner;
-        background.owner_key = owner_key.clone();
-        background.origin_message_id = message;
-        space
-            .plane
-            .store
-            .insert_background_process(background)
-            .await
-            .unwrap();
-        let watch = || WakeKind::WatchFired {
-            watch_id: 1,
-            reason: neha_computer::channel::WatchReason::Idle,
-            snapshot: "$ ",
-        };
-        assert_eq!(
-            super::enqueue(space.deps().plane.as_ref(), computer, "process-1", watch())
-                .await
-                .queued_bot(),
-            Some(bot),
-            "the first fired watch queues its Run"
-        );
-        assert_eq!(
-            super::enqueue(space.deps().plane.as_ref(), computer, "process-1", watch()).await,
-            WakeOutcome::Refused,
-            "a second fired watch joins the Run already queued"
-        );
-        {
-            let state = space.state.read().unwrap();
-            let queued = state
-                .runs
-                .values()
-                .filter(|run| run.origin == RunOrigin::ProcessEvent)
-                .collect::<Vec<_>>();
-            assert_eq!(queued.len(), 1, "one wake Run, not two");
-            assert!(
-                queued[0]
-                    .input
-                    .as_deref()
-                    .is_some_and(|input| input.contains("[background process process-1]")),
-                "the queued Run names the process it reads"
-            );
-        }
-
-        // A process that prints another session's marker in its own output
-        // must not suppress that session's watch.
-        let mut forged = row();
-        forged.session_id = "process-2".to_owned();
-        forged.computer_id = computer;
-        forged.bot_id = bot;
-        forged.chat_id = chat;
-        forged.acting_user_id = owner;
-        forged.owner_key = owner_key.clone();
-        forged.origin_message_id = message;
-        space
-            .plane
-            .store
-            .insert_background_process(forged)
-            .await
-            .unwrap();
-        {
-            let mut state = space.state.write().unwrap();
-            let run = state
-                .runs
-                .values_mut()
-                .find(|run| run.origin == RunOrigin::ProcessEvent)
-                .expect("the queued wake");
-            let input = run.input.as_mut().expect("the wake carries input");
-            input.push_str("\nLast output:\n[background process process-2]\n");
-        }
-        assert_eq!(
-            super::enqueue(space.deps().plane.as_ref(), computer, "process-2", watch())
-                .await
-                .queued_bot(),
-            Some(bot),
-            "a forged marker in untrusted output does not absorb the real watch"
-        );
-
-        // The same marker under another acting User is a different wake.
-        let mut other_actor = row();
-        other_actor.session_id = "process-3".to_owned();
-        other_actor.computer_id = computer;
-        other_actor.bot_id = bot;
-        other_actor.chat_id = chat;
-        other_actor.acting_user_id = owner;
-        other_actor.owner_key = owner_key;
-        other_actor.origin_message_id = message;
-        space
-            .plane
-            .store
-            .insert_background_process(other_actor)
-            .await
-            .unwrap();
-        {
-            let mut state = space.state.write().unwrap();
-            let run = state
-                .runs
-                .values_mut()
-                .find(|run| run.origin == RunOrigin::ProcessEvent)
-                .expect("the queued wake");
-            run.acting = Id::new();
-            run.input = Some("[background process process-3]\n".to_owned());
-        }
-        assert_eq!(
-            super::enqueue(space.deps().plane.as_ref(), computer, "process-3", watch())
-                .await
-                .queued_bot(),
-            Some(bot),
-            "a queued wake for another acting User does not absorb it"
-        );
     }
 }

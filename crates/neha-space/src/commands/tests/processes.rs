@@ -923,7 +923,7 @@ async fn inspect_with_answer(
 /// finds them.
 async fn seal_launch(fixture: &Fixture, session: &str, launch: &LaunchSecrets) {
     store_launch_secrets(
-        &fixture.space.plane.secrets,
+        fixture.space.plane.secrets.as_ref(),
         fixture.computer,
         session,
         launch,
@@ -1152,7 +1152,12 @@ async fn a_terminal_inspect_scrubs_launch_secrets_and_withholds_when_they_are_lo
 
     // With the sealed rules gone, the Space cannot prove the output is clean:
     // it must refuse instead of answering the raw terminal.
-    delete_launch_secrets(&fixture.space.plane.secrets, fixture.computer, "a-1").await;
+    delete_launch_secrets(
+        fixture.space.plane.secrets.as_ref(),
+        fixture.computer,
+        "a-1",
+    )
+    .await;
     fixture
         .space
         .plane
@@ -1560,7 +1565,7 @@ async fn group_process(fixture: &GroupFixture, acting: Id, session: &str) -> Bac
         .await
         .unwrap();
     store_launch_secrets(
-        &fixture.space.plane.secrets,
+        fixture.space.plane.secrets.as_ref(),
         fixture.computer,
         session,
         &LaunchSecrets::default(),
@@ -1606,7 +1611,7 @@ async fn group_removal_and_deletion_end_the_members_background_processes() {
     );
     assert!(
         crate::bot::process_events::load_launch_secrets(
-            &fixture.space.plane.secrets,
+            fixture.space.plane.secrets.as_ref(),
             fixture.computer,
             &member_process.session_id,
         )
@@ -1627,7 +1632,7 @@ async fn group_removal_and_deletion_end_the_members_background_processes() {
     );
     assert!(
         crate::bot::process_events::load_launch_secrets(
-            &fixture.space.plane.secrets,
+            fixture.space.plane.secrets.as_ref(),
             fixture.computer,
             &owner_process.session_id,
         )
@@ -1660,7 +1665,7 @@ async fn group_removal_and_deletion_end_the_members_background_processes() {
     );
     assert!(
         crate::bot::process_events::load_launch_secrets(
-            &fixture.space.plane.secrets,
+            fixture.space.plane.secrets.as_ref(),
             fixture.computer,
             &owner_process.session_id,
         )
@@ -1813,7 +1818,7 @@ async fn revoking_an_explicit_board_grant_keeps_a_process_under_everyone_post() 
         .await
         .unwrap();
     store_launch_secrets(
-        &space.plane.secrets,
+        space.plane.secrets.as_ref(),
         computer,
         "b-bg",
         &LaunchSecrets::default(),
@@ -1905,7 +1910,7 @@ async fn lowering_a_group_member_to_read_ends_their_background_process() {
     );
     assert!(
         crate::bot::process_events::load_launch_secrets(
-            &fixture.space.plane.secrets,
+            fixture.space.plane.secrets.as_ref(),
             fixture.computer,
             &member_process.session_id,
         )
@@ -1966,7 +1971,7 @@ async fn lowering_everyone_to_read_ends_only_the_users_without_post() {
             .await
             .unwrap();
         store_launch_secrets(
-            &fixture.space.plane.secrets,
+            fixture.space.plane.secrets.as_ref(),
             fixture.computer,
             "x-bg-everyone-read",
             &LaunchSecrets::default(),
@@ -2041,7 +2046,7 @@ async fn lowering_everyone_to_read_ends_only_the_users_without_post() {
     );
     assert!(
         crate::bot::process_events::load_launch_secrets(
-            &fixture.space.plane.secrets,
+            fixture.space.plane.secrets.as_ref(),
             fixture.computer,
             &other_process.session_id,
         )

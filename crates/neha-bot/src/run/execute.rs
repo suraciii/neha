@@ -1762,14 +1762,86 @@ pub async fn execute_run<R: RunActionRuntime>(
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use neha::id::Id;
     use serde_json::json;
 
     use super::PendingRun;
     use super::settle_completion;
-    use crate::state::{RunView, SharedRuntime, SharedState, State};
+    use neha_record::state::{RunView, SharedState, State};
+
+    fn shared_state(state: State) -> SharedState {
+        SharedState::new(
+            state,
+            std::sync::Arc::new(neha_record::state::FatalHandlers::default()),
+        )
+    }
+
+    /// A Bot boundary with no live Computers, for environment rules that never
+    /// reach a channel.
+    struct NoLinks;
+
+    impl crate::ports::BotLinksPort for NoLinks {
+        fn online(&self, _computer: Id) -> bool {
+            false
+        }
+
+        fn path_style(&self, _computer: Id) -> neha::folder::PathStyle {
+            neha::folder::PathStyle::Posix
+        }
+
+        fn hosted_workers(&self) -> bool {
+            false
+        }
+
+        fn channel_version(&self, _computer: Id) -> Option<u32> {
+            None
+        }
+
+        fn access_capabilities(&self, _computer: Id) -> crate::ports::BotComputerAccess {
+            Default::default()
+        }
+
+        fn read_isolation(&self, _computer: Id) -> Option<neha::computer::ReadIsolationReport> {
+            None
+        }
+
+        fn lock_revocations(
+            &self,
+        ) -> futures_util::future::BoxFuture<'_, neha_record::locks::LockGuard<'_>> {
+            Box::pin(async { std::future::pending().await })
+        }
+
+        fn notify_background_changed(&self, _computer: Id, _acting: Option<Id>) {}
+
+        fn stop_background_scope(
+            &self,
+            _computer: Id,
+            _bot: &str,
+            _owner_key: Option<&str>,
+            _session: Option<&str>,
+        ) {
+        }
+
+        fn origin(&self, _computer: Id) -> Option<String> {
+            None
+        }
+
+        fn public_host(&self) -> Option<String> {
+            None
+        }
+
+        fn offers_screen(&self, _computer: Id, _kind: &str) -> bool {
+            false
+        }
+
+        fn offers_apps(&self, _computer: &neha_record::state::ComputerView, _acting: Id) -> bool {
+            false
+        }
+
+        fn supports_local_control(&self, _computer: Id) -> bool {
+            false
+        }
+    }
 
     fn run_view(run: Id) -> RunView {
         let mut view: RunView = serde_json::from_value(json!({
@@ -1780,7 +1852,7 @@ mod tests {
             "command": Id::new(),
             "message": Id::new(),
             "seq": "1",
-            "status": crate::state::RunStatus::Running,
+            "status": neha_record::state::RunStatus::Running,
             "reply": null,
             "usage": null,
             "error": null,
@@ -1840,7 +1912,7 @@ mod tests {
             view.subagent = Some(child);
             state.runs.insert(run, view);
         }
-        let shared = SharedState::from_state(state);
+        let shared = shared_state(state);
         let key = super::cache_key_for_run(&shared, first).expect("the Run holds a key");
 
         assert!(key.starts_with("neha:"), "{key}");
@@ -1904,7 +1976,7 @@ mod tests {
             .unwrap(),
         );
         state.runs.insert(run, view);
-        let shared = SharedState::from_state(state);
+        let shared = shared_state(state);
         let error = settle_completion(&shared, run, true, String::new(), true)
             .expect_err("a run that acted cannot end silently on nothing");
         assert!(
@@ -1918,7 +1990,7 @@ mod tests {
         let run = Id::new();
         let mut state = State::default();
         state.runs.insert(run, run_view(run));
-        let shared = SharedState::from_state(state);
+        let shared = shared_state(state);
         assert_eq!(
             settle_completion(&shared, run, true, String::new(), true).unwrap(),
             (String::new(), true)
@@ -1926,269 +1998,10 @@ mod tests {
     }
 
     #[test]
-    fn a_resumed_run_with_a_recorded_space_call_gets_the_space_schemas() {
-        use neha::record::{RecordedCall, RunReply};
-
-        let run = Id::new();
-        let reply = |tool: &str, server: Option<Id>| RunReply {
-            run,
-            step: 1,
-            consumed_steers: Vec::new(),
-            content: None,
-            calls: vec![RecordedCall {
-                call: "call-0".to_owned(),
-                tool: tool.to_owned(),
-                server,
-                model_name: None,
-                arguments: json!({}),
-                refused: None,
-            }],
-            usage: None,
-            decision: None,
-            consumed_deliveries: Vec::new(),
-        };
-        let mut state = State::default();
-        state
-            .replies
-            .insert(run, vec![reply(neha_loop::tools::SPACE_INFO, None)]);
-        let shared = SharedState::from_state(state);
-
-        let mut tools = Vec::new();
-        crate::commands::runs::append_recorded_space_management(
-            &shared,
-            Some(run),
-            true,
-            &mut tools,
-        );
-        assert_eq!(
-            tools
-                .iter()
-                .map(|tool| tool.name.as_str())
-                .collect::<Vec<_>>(),
-            [neha_loop::tools::SPACE_INFO],
-            "a legacy recorded Space call brings only its schema back once"
-        );
-        // A second pass appends nothing.
-        crate::commands::runs::append_recorded_space_management(
-            &shared,
-            Some(run),
-            true,
-            &mut tools,
-        );
-        assert_eq!(tools.len(), 1);
-
-        // Authority and the Subagent lane still decide.
-        let mut unauthorized = Vec::new();
-        crate::commands::runs::append_recorded_space_management(
-            &shared,
-            Some(run),
-            false,
-            &mut unauthorized,
-        );
-        assert!(unauthorized.is_empty());
-        let mut subagent = Vec::new();
-        crate::commands::runs::append_recorded_space_management(
-            &shared,
-            Some(run),
-            false,
-            &mut subagent,
-        );
-        assert!(subagent.is_empty());
-
-        // A server's tool with a built-in name is not the Space's own call.
-        let mut other = State::default();
-        other.replies.insert(
-            run,
-            vec![reply(neha_loop::tools::SPACE_INFO, Some(Id::new()))],
-        );
-        let other = SharedState::from_state(other);
-        let mut tools = Vec::new();
-        crate::commands::runs::append_recorded_space_management(
-            &other,
-            Some(run),
-            true,
-            &mut tools,
-        );
-        assert!(tools.is_empty());
-    }
-
-    #[test]
-    fn a_refused_call_never_restores_a_space_management_schema() {
-        use neha::record::{RecordedCall, RunReply};
-
-        let run = Id::new();
-        let reply = |calls: Vec<(&str, Option<&str>)>| RunReply {
-            run,
-            step: 1,
-            consumed_steers: Vec::new(),
-            content: None,
-            calls: calls
-                .into_iter()
-                .enumerate()
-                .map(|(index, (tool, refused))| RecordedCall {
-                    call: format!("call-{index}"),
-                    tool: tool.to_owned(),
-                    server: None,
-                    model_name: None,
-                    arguments: json!({}),
-                    refused: refused.map(str::to_owned),
-                })
-                .collect(),
-            usage: None,
-            decision: None,
-            consumed_deliveries: Vec::new(),
-        };
-        let restore = |replies: Vec<RunReply>| {
-            let mut state = State::default();
-            state.replies.insert(run, replies);
-            let shared = SharedState::from_state(state);
-            let mut tools = Vec::new();
-            crate::commands::runs::append_recorded_space_management(
-                &shared,
-                Some(run),
-                true,
-                &mut tools,
-            );
-            tools.into_iter().map(|tool| tool.name).collect::<Vec<_>>()
-        };
-
-        // A hallucinated Space call the loop refused never ran, so resuming
-        // the Run must not resurrect its schema.
-        assert!(
-            restore(vec![reply(vec![(
-                neha_loop::tools::SPACE_MOVE_BOT,
-                Some("the tool is not offered"),
-            )])])
-            .is_empty()
-        );
-
-        // A refused loader loaded nothing either: an accepted legacy Space
-        // call keeps its schema instead of being hidden behind load_tools
-        // history it never created.
-        assert_eq!(
-            restore(vec![
-                reply(vec![(
-                    neha_loop::tools::LOAD_TOOLS,
-                    Some("the tool is not offered"),
-                )]),
-                reply(vec![(neha_loop::tools::SPACE_INFO, None)]),
-            ]),
-            [neha_loop::tools::SPACE_INFO]
-        );
-    }
-
-    #[test]
-    fn a_resumed_run_with_load_tools_history_keeps_its_loaded_subset() {
-        use neha::record::{RecordedCall, RunReply};
-
-        use crate::bot::run::journal::McpCatalog;
-
-        let run = Id::new();
-        let reply = |step: u32, call: &str, tool: &str| RunReply {
-            run,
-            step,
-            consumed_steers: Vec::new(),
-            content: None,
-            calls: vec![RecordedCall {
-                call: call.to_owned(),
-                tool: tool.to_owned(),
-                server: None,
-                model_name: None,
-                arguments: json!({}),
-                refused: None,
-            }],
-            usage: None,
-            decision: None,
-            consumed_deliveries: Vec::new(),
-        };
-        let mut state = State::default();
-        state.replies.insert(
-            run,
-            vec![
-                reply(1, "load-0", neha_loop::tools::LOAD_TOOLS),
-                reply(2, "call-0", neha_loop::tools::SPACE_INFO),
-            ],
-        );
-        state.memory_answers.insert(
-            (run, 1, "load-0".to_owned()),
-            json!({"loaded": [neha_loop::tools::SPACE_MOVE_BOT, neha_loop::tools::SPACE_INFO]})
-                .to_string(),
-        );
-        let shared = SharedState::from_state(state);
-        let mut tools = Vec::new();
-        crate::commands::runs::append_recorded_space_management(
-            &shared,
-            Some(run),
-            true,
-            &mut tools,
-        );
-        assert!(
-            tools.is_empty(),
-            "a current Run does not get the legacy direct offer beside its loader"
-        );
-        let catalog = McpCatalog::default().with_neha_group();
-        super::restore_loaded_tools(&shared, run, &catalog, &mut tools);
-        assert_eq!(
-            tools
-                .iter()
-                .map(|tool| tool.name.as_str())
-                .collect::<Vec<_>>(),
-            [
-                neha_loop::tools::SPACE_MOVE_BOT,
-                neha_loop::tools::SPACE_INFO
-            ],
-            "only the loaded Space tools are restored, in the order they were loaded"
-        );
-    }
-
-    #[test]
-    fn a_subagent_never_receives_the_neha_group() {
-        let owner = Id::new();
-        let bot = Id::new();
-        let run = Id::new();
-        let mut state = State::default();
-        let view: crate::state::BotView = serde_json::from_value(json!({
-            "id": bot,
-            "owner": owner,
-            "name": "Neha",
-            "computer": Id::new(),
-            "chat": Id::new(),
-        }))
-        .unwrap();
-        state.bots.insert(bot, view);
-        state.primary_bots.insert(owner, bot);
-        let mut parent = run_view(run);
-        parent.bot = bot;
-        parent.acting = owner;
-        state.runs.insert(run, parent);
-
-        let shared = SharedState::from_state(state.clone());
-        assert!(
-            crate::commands::runs::run_may_manage_space(&shared, bot, owner, Some(run)),
-            "the Primary Bot's parent Run manages the Space"
-        );
-        assert!(
-            crate::commands::runs::run_may_manage_space(&shared, bot, owner, None),
-            "a Bot-level check with no Run reads only the authority"
-        );
-        assert!(
-            !crate::commands::runs::run_may_manage_space(&shared, bot, Id::new(), Some(run)),
-            "another acting User never manages this Space"
-        );
-
-        state.runs.get_mut(&run).unwrap().subagent = Some(Id::new());
-        let subagent = SharedState::from_state(state);
-        assert!(
-            !crate::commands::runs::run_may_manage_space(&subagent, bot, owner, Some(run)),
-            "a Subagent never gets the group under a Primary Bot parent"
-        );
-    }
-
-    #[test]
     fn restored_loaded_tools_read_only_the_runs_own_load_answers() {
         use neha::record::{RecordedCall, RunReply};
 
-        use crate::bot::run::journal::{ExposedMcpTool, McpCatalog};
+        use crate::run::journal::{ExposedMcpTool, McpCatalog};
 
         let parent = Id::new();
         let child = Id::new();
@@ -2263,7 +2076,7 @@ mod tests {
                 .collect(),
         )
         .with_neha_group();
-        let shared = SharedState::from_state(state);
+        let shared = shared_state(state);
 
         let mut parent_tools = Vec::new();
         super::restore_loaded_tools(&shared, parent, &catalog, &mut parent_tools);
@@ -2289,8 +2102,8 @@ mod tests {
     }
 
     /// The one Run request an environment test reads.
-    fn pending_run(bot: &crate::state::BotView, run: &RunView, computer: Id) -> PendingRun {
-        use crate::state::{ChatStatus, ChatView, ConversationView};
+    fn pending_run(bot: &neha_record::state::BotView, run: &RunView, computer: Id) -> PendingRun {
+        use neha_record::state::{ChatStatus, ChatView, ConversationView};
 
         let chat = ChatView {
             id: bot.chat,
@@ -2350,10 +2163,15 @@ mod tests {
     async fn an_ssh_home_run_receives_no_environment() {
         let owner = Id::new();
         let computer = Id::new();
-        let mut bot = crate::commands::fixtures::bot_view();
-        bot.owner = owner;
-        bot.computer = computer;
-        let mut run = crate::commands::fixtures::run_view(None);
+        let bot: neha_record::state::BotView = serde_json::from_value(json!({
+            "id": Id::new(),
+            "owner": owner,
+            "name": "Scout",
+            "computer": computer,
+            "chat": Id::new(),
+        }))
+        .unwrap();
+        let mut run = run_view(Id::new());
         run.bot = bot.id;
         run.chat = bot.chat;
         run.acting = owner;
@@ -2363,7 +2181,7 @@ mod tests {
         state.runs.insert(run.id, run.clone());
         state.computers.insert(
             computer,
-            crate::entities::recorded_computer(
+            neha_record::entities::recorded_computer(
                 computer,
                 owner,
                 "ssh".to_owned(),
@@ -2386,19 +2204,14 @@ mod tests {
             )
             .unwrap(),
         );
-        let shared = SharedState::from_state(state);
-        let runtime = SharedRuntime::default();
+        let shared = shared_state(state);
+        let runtime = crate::runtime::SharedRuntime::default();
         runtime.lock().expect("the runtime state").url = Some("http://127.0.0.1:1".to_owned());
         let pending = pending_run(&bot, &run, computer);
+        let links = NoLinks;
 
-        let environment = super::bot_environment(
-            &shared,
-            &runtime,
-            &pending,
-            false,
-            &crate::computer_link::ComputerLinks::default(),
-        )
-        .expect("the environment resolves");
+        let environment = super::bot_environment(&shared, &runtime, &pending, false, &links)
+            .expect("the environment resolves");
 
         assert!(
             environment.is_empty(),
@@ -2411,55 +2224,6 @@ mod tests {
                 .bot_tokens
                 .is_empty(),
             "no run token is minted for a host that cannot carry one"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_stale_ssh_runtime_refuses_and_a_managed_one_never_goes_stale() {
-        let directory = tempfile::tempdir().unwrap();
-        let home = crate::home::Home::open(directory.path()).unwrap();
-        let secrets = std::sync::Arc::new(crate::secrets::Secrets::for_test(&home).await.unwrap());
-        let pool = crate::ssh::SshPool::new(secrets, crate::ssh::SshEgress::private_for_test());
-        let computer = Id::new();
-        let ssh = crate::commands::runs::RunRuntime::Ssh(crate::ssh::SshRuntime::new(
-            std::sync::Arc::clone(&pool),
-            crate::ssh::SshTarget {
-                computer,
-                config: neha::record::SshComputerConfig {
-                    host: "127.0.0.1".to_owned(),
-                    port: 2222,
-                    username: "tester".to_owned(),
-                    host_key_fingerprint: "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
-                        .to_owned(),
-                    auth_kind: neha::record::SshAuthKind::Password,
-                    read_only: false,
-                },
-                workspace: String::new(),
-            },
-            pool.generation(computer),
-            Duration::from_secs(1),
-            neha_computer::picture::encode_image,
-        ));
-        assert!(
-            ssh.stale_reason().is_none(),
-            "a runtime that just took its snapshot is not stale"
-        );
-
-        // The owner's change moves the Computer to a new generation: the
-        // snapshot no longer describes the host the action would reach.
-        pool.evict(computer);
-        assert_eq!(
-            ssh.stale_reason().as_deref(),
-            Some(crate::ssh::CHANGED_AFTER_START),
-            "a stale snapshot names the change in the pool's words"
-        );
-
-        let managed = crate::commands::runs::RunRuntime::Managed(
-            neha_computer::LocalRuntime::new(directory.path()).unwrap(),
-        );
-        assert!(
-            managed.stale_reason().is_none(),
-            "a Computer inside this process has no settings snapshot to outlive"
         );
     }
 }

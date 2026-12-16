@@ -17,7 +17,7 @@
 //! `neha-space::commands::process_sessions_loop`.
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -289,18 +289,18 @@ pub struct ProcessSessions {
     reconcile_exit_grace: Mutex<Option<Duration>>,
     /// Test-only count of completed `finish_reconciled_end` calls and the
     /// notification that wakes a test waiting for the next one.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     reconcile_finished: AtomicUsize,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     reconcile_finished_notify: tokio::sync::Notify,
 }
 
 /// Counts one deferred end as finished when it leaves
 /// `finish_reconciled_end`, on every return path.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub struct ReconcileFinishGuard(Arc<ProcessSessions>);
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl Drop for ReconcileFinishGuard {
     fn drop(&mut self) {
         self.0.reconcile_finished.fetch_add(1, Ordering::SeqCst);
@@ -1204,7 +1204,7 @@ impl ProcessSessions {
     }
 
     /// Shortens or lengthens this Space's reconciling grace in tests.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn set_reconcile_exit_grace(&self, grace: Duration) {
         *self
             .reconcile_exit_grace
@@ -1213,19 +1213,19 @@ impl ProcessSessions {
     }
 
     /// Counts one deferred end as running once the guard drops.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn reconcile_finish_guard(self: &Arc<Self>) -> ReconcileFinishGuard {
         ReconcileFinishGuard(Arc::clone(self))
     }
 
     /// How many deferred end calls have finished in this Space.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn reconcile_finished_count(&self) -> usize {
         self.reconcile_finished.load(Ordering::SeqCst)
     }
 
     /// Waits until at least `count` deferred end calls have finished.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn wait_for_reconcile_finished(&self, count: usize) {
         loop {
             let notified = self.reconcile_finished_notify.notified();
@@ -1940,8 +1940,8 @@ mod tests {
     }
 
     /// One session as a Computer lists it.
-    fn listed(session: &str, exited: bool) -> neha_computer::local::ProcessInfo {
-        neha_computer::local::ProcessInfo {
+    fn listed(session: &str, exited: bool) -> neha::computer::ProcessInfo {
+        neha::computer::ProcessInfo {
             session: session.to_owned(),
             command: String::new(),
             label: None,
@@ -2123,10 +2123,10 @@ mod tests {
 
     #[test]
     fn ring_eviction_gap_strips_leading_secret_suffix_in_space_window() {
-        use neha_computer::{ProcessChunk, ProcessReply};
+        use neha::computer::{Chunk, ProcessReply};
 
         let secret = "vault-ring-wrap-secret-9876543210";
-        let scrubber = crate::bot::run::redaction::Scrubbed::new(None, &[secret.to_owned()]);
+        let scrubber = crate::run::redaction::Scrubbed::new(None, &[secret.to_owned()]);
         let sessions = ProcessSessions::default();
         let computer = Id::new();
 
@@ -2140,14 +2140,14 @@ mod tests {
         let reply = ProcessReply {
             watch_id: None,
             session: "session-evicted".to_owned(),
-            stdout: ProcessChunk {
+            stdout: Chunk {
                 cursor: 0,
                 next_cursor: 1 + delivered.len() as u64,
                 text: delivered,
                 lost_bytes: 1,
                 at_end: false,
             },
-            stderr: ProcessChunk::default(),
+            stderr: Chunk::default(),
             exited: false,
             exit_code: None,
             signal: None,
@@ -2185,14 +2185,14 @@ mod tests {
         let gap_empty = ProcessReply {
             watch_id: None,
             session: "session-evicted-2".to_owned(),
-            stdout: ProcessChunk {
+            stdout: Chunk {
                 cursor: 0,
                 next_cursor: 1,
                 text: String::new(),
                 lost_bytes: 1,
                 at_end: false,
             },
-            stderr: ProcessChunk::default(),
+            stderr: Chunk::default(),
             exited: false,
             exit_code: None,
             signal: None,
@@ -2208,14 +2208,14 @@ mod tests {
         let follow = ProcessReply {
             watch_id: None,
             session: "session-evicted-2".to_owned(),
-            stdout: ProcessChunk {
+            stdout: Chunk {
                 cursor: 1,
                 next_cursor: 1 + suffix.len() as u64 + 4,
                 text: format!("{suffix}xxxx"),
                 lost_bytes: 0,
                 at_end: true,
             },
-            stderr: ProcessChunk::default(),
+            stderr: Chunk::default(),
             exited: true,
             exit_code: Some(0),
             signal: None,
@@ -2246,14 +2246,14 @@ mod tests {
         let short_gap = ProcessReply {
             watch_id: None,
             session: "session-evicted-short".to_owned(),
-            stdout: ProcessChunk {
+            stdout: Chunk {
                 cursor: 0,
                 next_cursor: 1 + part1.len() as u64,
                 text: part1.to_owned(),
                 lost_bytes: 1,
                 at_end: false,
             },
-            stderr: ProcessChunk::default(),
+            stderr: Chunk::default(),
             exited: false,
             exit_code: None,
             signal: None,
@@ -2275,14 +2275,14 @@ mod tests {
         let rest_gap = ProcessReply {
             watch_id: None,
             session: "session-evicted-short".to_owned(),
-            stdout: ProcessChunk {
+            stdout: Chunk {
                 cursor: 1 + part1.len() as u64,
                 next_cursor: 1 + suffix.len() as u64 + 4,
                 text: format!("{part2}xxxx"),
                 lost_bytes: 0,
                 at_end: true,
             },
-            stderr: ProcessChunk::default(),
+            stderr: Chunk::default(),
             exited: true,
             exit_code: Some(0),
             signal: None,
@@ -2313,19 +2313,19 @@ mod tests {
         // must hold chunk 1 and strip the entire overlapping chain on chunk 2.
         let overlap_secret = "s1234567890s";
         let overlap_scrubber =
-            crate::bot::run::redaction::Scrubbed::new(None, &[overlap_secret.to_owned()]);
+            crate::run::redaction::Scrubbed::new(None, &[overlap_secret.to_owned()]);
         let fourth_computer = Id::new();
         let overlap_chunk_1 = ProcessReply {
             watch_id: None,
             session: "session-evicted-overlap".to_owned(),
-            stdout: ProcessChunk {
+            stdout: Chunk {
                 cursor: 0,
                 next_cursor: 1 + 22,
                 text: "1234567890s1234567890s".to_owned(),
                 lost_bytes: 1,
                 at_end: false,
             },
-            stderr: ProcessChunk::default(),
+            stderr: Chunk::default(),
             exited: false,
             exit_code: None,
             signal: None,
@@ -2350,14 +2350,14 @@ mod tests {
         let overlap_chunk_2 = ProcessReply {
             watch_id: None,
             session: "session-evicted-overlap".to_owned(),
-            stdout: ProcessChunk {
+            stdout: Chunk {
                 cursor: 23,
                 next_cursor: 23 + 11,
                 text: "1234567890s".to_owned(),
                 lost_bytes: 0,
                 at_end: true,
             },
-            stderr: ProcessChunk::default(),
+            stderr: Chunk::default(),
             exited: true,
             exit_code: Some(0),
             signal: None,
@@ -2434,7 +2434,7 @@ mod tests {
         sessions.opened_background(computer, bot, "owner-a", "bg-gone", None);
         let missing = sessions.sync_background(
             computer,
-            &[neha_computer::SyncedProcessSession {
+            &[neha::computer::SyncedProcessSession {
                 bot: bot.to_string(),
                 owner_key: "owner-a".to_owned(),
                 session: "bg-1".to_owned(),
@@ -2455,18 +2455,18 @@ mod tests {
 
         // A read from that boundary answers the next bytes; the gap flag only
         // holds a suffix that could complete a secret.
-        let scrubber = crate::bot::run::redaction::Scrubbed::empty();
-        let reply = neha_computer::ProcessReply {
+        let scrubber = crate::run::redaction::Scrubbed::empty();
+        let reply = neha::computer::ProcessReply {
             watch_id: None,
             session: "bg-1".to_owned(),
-            stdout: neha_computer::ProcessChunk {
+            stdout: neha::computer::Chunk {
                 cursor: 100,
                 next_cursor: 105,
                 text: "hello".to_owned(),
                 lost_bytes: 0,
                 at_end: false,
             },
-            stderr: neha_computer::ProcessChunk {
+            stderr: neha::computer::Chunk {
                 cursor: 7,
                 next_cursor: 7,
                 text: String::new(),
@@ -2490,16 +2490,16 @@ mod tests {
 
         // A screen read names no cursor and moves none: a fresh wake Run can
         // ask for the rendered terminal without knowing the restart boundary.
-        let screen = neha_computer::ProcessReply {
+        let screen = neha::computer::ProcessReply {
             watch_id: None,
             session: "bg-1".to_owned(),
-            stdout: neha_computer::ProcessChunk::default(),
-            stderr: neha_computer::ProcessChunk::default(),
+            stdout: neha::computer::Chunk::default(),
+            stderr: neha::computer::Chunk::default(),
             exited: false,
             exit_code: None,
             signal: None,
             pty: true,
-            screen: Some(neha_computer::ProcessScreen {
+            screen: Some(neha::computer::ProcessScreen {
                 columns: 120,
                 rows: 40,
                 cursor_row: 0,
@@ -2526,17 +2526,17 @@ mod tests {
 
         // A stop names the Computer cursors the Space stopped reading at, so
         // it answers after a sync without a Model cursor check.
-        let stopped = neha_computer::ProcessReply {
+        let stopped = neha::computer::ProcessReply {
             watch_id: None,
             session: "bg-1".to_owned(),
-            stdout: neha_computer::ProcessChunk {
+            stdout: neha::computer::Chunk {
                 cursor: 105,
                 next_cursor: 105,
                 text: String::new(),
                 lost_bytes: 0,
                 at_end: true,
             },
-            stderr: neha_computer::ProcessChunk {
+            stderr: neha::computer::Chunk {
                 cursor: 7,
                 next_cursor: 7,
                 text: String::new(),
@@ -2568,7 +2568,7 @@ mod tests {
         sessions.opened_background(computer, bot, "owner-a", "bg-killed", None);
         sessions.sync_background(
             computer,
-            &[neha_computer::SyncedProcessSession {
+            &[neha::computer::SyncedProcessSession {
                 bot: bot.to_string(),
                 owner_key: "owner-a".to_owned(),
                 session: "bg-killed".to_owned(),
@@ -2597,7 +2597,7 @@ mod tests {
         let bot = Id::new();
         sessions.opened_background(computer, bot, "owner-a", "bg-live", None);
         sessions.opened_background(computer, bot, "owner-a", "bg-gone", None);
-        let synced = |session: &str| neha_computer::SyncedProcessSession {
+        let synced = |session: &str| neha::computer::SyncedProcessSession {
             bot: bot.to_string(),
             owner_key: "owner-a".to_owned(),
             session: session.to_owned(),
@@ -2675,7 +2675,7 @@ mod tests {
         let computer = Id::new();
         let bot = Id::new();
         let chat = Id::new();
-        let row = crate::store::background::BackgroundProcessRow {
+        let row = neha_record::store::background::BackgroundProcessRow {
             computer_id: computer,
             session_id: "bg-1".to_owned(),
             bot_id: bot,
@@ -2693,7 +2693,7 @@ mod tests {
             watch_idle_secs: None,
             watch_max_secs: None,
             consecutive_auto_wakes: 0,
-            status: crate::store::background::BackgroundProcessStatus::Running,
+            status: neha_record::store::background::BackgroundProcessStatus::Running,
             exit_code: None,
             created_at: 0,
             updated_at: 0,
@@ -2714,7 +2714,7 @@ mod tests {
     /// never satisfy.
     #[test]
     fn a_read_before_the_synced_boundary_answers_the_lost_bytes() {
-        use neha_computer::{ProcessChunk, ProcessReply};
+        use neha::computer::{Chunk, ProcessReply};
 
         let sessions = ProcessSessions::default();
         let computer = Id::new();
@@ -2722,7 +2722,7 @@ mod tests {
         sessions.opened_background(computer, bot, "owner-a", "bg-1", None);
         sessions.sync_background(
             computer,
-            &[neha_computer::SyncedProcessSession {
+            &[neha::computer::SyncedProcessSession {
                 bot: bot.to_string(),
                 owner_key: "owner-a".to_owned(),
                 session: "bg-1".to_owned(),
@@ -2734,18 +2734,18 @@ mod tests {
                 stderr_cursor: 7,
             }],
         );
-        let scrubber = crate::bot::run::redaction::Scrubbed::empty();
+        let scrubber = crate::run::redaction::Scrubbed::empty();
         let reply = ProcessReply {
             watch_id: None,
             session: "bg-1".to_owned(),
-            stdout: ProcessChunk {
+            stdout: Chunk {
                 cursor: 100,
                 next_cursor: 105,
                 text: "hello".to_owned(),
                 lost_bytes: 0,
                 at_end: false,
             },
-            stderr: ProcessChunk {
+            stderr: Chunk {
                 cursor: 7,
                 next_cursor: 7,
                 text: String::new(),
@@ -2777,10 +2777,10 @@ mod tests {
     /// restart) starts over at the Computer's boundary.
     #[test]
     fn a_reconnect_sync_keeps_a_withheld_tail() {
-        use neha_computer::{ProcessChunk, ProcessReply};
+        use neha::computer::{Chunk, ProcessReply};
 
         let secret = "vault-reconnect-secret-1234567890";
-        let scrubber = crate::bot::run::redaction::Scrubbed::new(None, &[secret.to_owned()]);
+        let scrubber = crate::run::redaction::Scrubbed::new(None, &[secret.to_owned()]);
         let sessions = ProcessSessions::default();
         let computer = Id::new();
         let bot = Id::new();
@@ -2793,14 +2793,14 @@ mod tests {
                 ProcessReply {
                     watch_id: None,
                     session: "bg-1".to_owned(),
-                    stdout: ProcessChunk {
+                    stdout: Chunk {
                         cursor: 0,
                         next_cursor: half as u64,
                         text: secret[..half].to_owned(),
                         lost_bytes: 0,
                         at_end: false,
                     },
-                    stderr: ProcessChunk::default(),
+                    stderr: Chunk::default(),
                     exited: false,
                     exit_code: None,
                     signal: None,
@@ -2820,7 +2820,7 @@ mod tests {
 
         sessions.sync_background(
             computer,
-            &[neha_computer::SyncedProcessSession {
+            &[neha::computer::SyncedProcessSession {
                 bot: bot.to_string(),
                 owner_key: "owner-a".to_owned(),
                 session: "bg-1".to_owned(),
@@ -2845,14 +2845,14 @@ mod tests {
                 ProcessReply {
                     watch_id: None,
                     session: "bg-1".to_owned(),
-                    stdout: ProcessChunk {
+                    stdout: Chunk {
                         cursor: half as u64,
                         next_cursor: secret.len() as u64,
                         text: secret[half..].to_owned(),
                         lost_bytes: 0,
                         at_end: false,
                     },
-                    stderr: ProcessChunk::default(),
+                    stderr: Chunk::default(),
                     exited: false,
                     exit_code: None,
                     signal: None,
@@ -2883,14 +2883,14 @@ mod tests {
                 ProcessReply {
                     watch_id: None,
                     session: "bg-2".to_owned(),
-                    stdout: ProcessChunk {
+                    stdout: Chunk {
                         cursor: 0,
                         next_cursor: half as u64,
                         text: secret[..half].to_owned(),
                         lost_bytes: 0,
                         at_end: false,
                     },
-                    stderr: ProcessChunk::default(),
+                    stderr: Chunk::default(),
                     exited: false,
                     exit_code: None,
                     signal: None,
@@ -2904,7 +2904,7 @@ mod tests {
             .expect("the prefix is withheld");
         advanced.sync_background(
             computer,
-            &[neha_computer::SyncedProcessSession {
+            &[neha::computer::SyncedProcessSession {
                 bot: bot.to_string(),
                 owner_key: "owner-a".to_owned(),
                 session: "bg-2".to_owned(),
@@ -2928,14 +2928,14 @@ mod tests {
                 ProcessReply {
                     watch_id: None,
                     session: "bg-2".to_owned(),
-                    stdout: ProcessChunk {
+                    stdout: Chunk {
                         cursor: half as u64 + 5,
                         next_cursor: half as u64 + 8,
                         text: "xyz".to_owned(),
                         lost_bytes: 0,
                         at_end: false,
                     },
-                    stderr: ProcessChunk::default(),
+                    stderr: Chunk::default(),
                     exited: false,
                     exit_code: None,
                     signal: None,
