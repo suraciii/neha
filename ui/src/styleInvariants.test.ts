@@ -52,13 +52,21 @@ const RELATION_TOKENS = [
 const SPACING_PROPERTY =
   /^(?:gap|row-gap|column-gap|margin(?:-(?:top|right|bottom|left|block|block-start|block-end|inline|inline-start|inline-end))?|padding(?:-(?:top|right|bottom|left|block|block-start|block-end|inline|inline-start|inline-end))?)$/;
 
-const ZERO_OR_RELATION_VALUE = /^(?:0|0px|var\(\s*--gap-[a-z-]+\s*\))$/;
-const ZERO_OR_SPACING_VALUE = /^(?:0|0px|var\(\s*(?:--sp-\d+|--gap-[a-z-]+)\s*\))$/;
+const RELATION_NAMES = new Set<string>(RELATION_TOKENS.map((relation) => relation.name));
 
 function spacingValueIsTokenized(value: string, property: string): boolean {
-  const allowed = property.startsWith("padding") ? ZERO_OR_SPACING_VALUE : ZERO_OR_RELATION_VALUE;
   const parts = value.trim().split(/\s+/);
-  return parts.length > 0 && parts.every((part) => allowed.test(part));
+  return (
+    parts.length > 0 &&
+    parts.every((part) => {
+      if (part === "0" || part === "0px") return true;
+      const reference = part.match(/^var\(\s*(--[\w-]+)\s*\)$/);
+      if (!reference) return false;
+      const name = reference[1] ?? "";
+      if (RELATION_NAMES.has(name)) return true;
+      return property.startsWith("padding") && /^--sp-\d+$/.test(name);
+    })
+  );
 }
 
 type TokenResolution = { ok: true; value: string } | { ok: false; reason: string };
@@ -484,14 +492,18 @@ describe("the stylesheet invariants", () => {
         .board-lanes__lane { gap: 6px; }
         .board-lanes__card-copy { gap: 8px; }
         .board-lanes__card-meta { gap: var(--sp-2); margin-top: var(--gap-cluster); }
+        .board-lanes__why { margin-top: var(--gap-bogus); }
       }
     `;
     const matchesFixture = (selector: string) =>
-      /\.(?:board-lanes__lane|board-lanes__card-copy|board-lanes__card-meta)\b/.test(selector);
+      /\.(?:board-lanes__lane|board-lanes__card-copy|board-lanes__card-meta|board-lanes__why)\b/.test(
+        selector,
+      );
     expect(relationshipSpacingFindings(fixtureEntries(spacing), matchesFixture)).toEqual([
       "fixture.css: .board-lanes__lane gap: 6px",
       "fixture.css: .board-lanes__card-copy gap: 8px",
       "fixture.css: .board-lanes__card-meta gap: var(--sp-2)",
+      "fixture.css: .board-lanes__why margin-top: var(--gap-bogus)",
     ]);
   });
 
