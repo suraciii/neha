@@ -381,7 +381,8 @@
   }
 
   .computer-mcp__hint,
-  .computer-mcp__empty {
+  .computer-mcp__empty,
+  .computer-mcp__unknown {
     margin: 0;
     color: var(--ink-3);
     font-size: var(--text-sm);

@@ -191,6 +191,60 @@ pub fn home_computer(run: &RunView, bot: &BotView) -> Id {
     run.computer.unwrap_or(bot.computer)
 }
 
+/// Returns why the acting User may not use a Computer's local MCP server.
+///
+/// The same conditions hold before a card is written, when an answered card
+/// resumes, and at dispatch: the call is on the Run's Home Computer, the
+/// owner is acting in an attended Run, the machine is not SSH or paused, and
+/// its channel is live and speaks the Computer MCP version.
+#[must_use]
+pub fn computer_mcp_refusal(
+    state: &State,
+    run: &RunView,
+    bot: &BotView,
+    acting: Id,
+    source: Id,
+    links: &dyn BotLinksPort,
+) -> Option<String> {
+    if source != home_computer(run, bot) {
+        return Some("the Computer's local MCP server is no longer offered to this Run".to_owned());
+    }
+    if run.subagent.is_some() {
+        return Some("a Subagent cannot use its Computer's local MCP tools".to_owned());
+    }
+    let Some(view) = state.computers.get(&source) else {
+        return Some("the Computer is gone".to_owned());
+    };
+    if view.kind == "ssh" {
+        return Some("an SSH Computer does not run Computer MCP servers".to_owned());
+    }
+    if view.owner != acting {
+        return Some("only the Computer's owner may use its local MCP tools".to_owned());
+    }
+    if view.kind == "local"
+        && state.effective_local_execution_policy(view)
+            == neha::record::LocalExecutionPolicy::Disabled
+    {
+        return Some(format!(
+            "execution on {} is paused, so nothing runs there now. Ask its owner to change Settings -> Computers.",
+            view.name
+        ));
+    }
+    if !state.attended_for_management(run) {
+        return Some("a Computer's local MCP tools require its owner watching this Run".to_owned());
+    }
+    if !links.online(source) {
+        return Some(format!(
+            "{} is offline, so nothing can run there now",
+            view.name
+        ));
+    }
+    match links.channel_version(source) {
+        Some(version) => neha::computer::computer_mcp_version_refusal(version),
+        None => Some("the Computer's channel is not ready for local MCP tools".to_owned()),
+    }
+}
+
 /// The Computers a Run may name beside its Home Computer, in record order.
 ///
 /// An empty answer is the ordinary single-Computer Run: its prompt and tools
@@ -340,11 +394,18 @@ pub fn tainted_outside_computer(state: &State, run: &RunView, target: Id) -> boo
     }
     let action_tainted = view.actions.iter().any(|action| {
         if let Some(server) = action.server {
-            // A Computer-local MCP server belongs to this machine and is not
-            // an outside source; only a Space MCP server's answer crosses
-            // from the Space side. A server-provided tool name is never a
-            // built-in action name, so the server identity decides.
-            return !neha::computer::is_computer_mcp_server(server);
+            if !neha::computer::is_computer_mcp_server(server) {
+                // A Space MCP server's answer crosses from the Space side.
+                return true;
+            }
+            // A Computer MCP server belongs to the machine it runs on. Its
+            // answer is the target's own only when it ran on the target; a
+            // read on another Computer (or an unnamed source) is outside
+            // content for this target. PR4 will extend this to two levels.
+            return match action.computer {
+                Some(source) => source != target,
+                None => true,
+            };
         }
         // A Library Page read is external text even though it reaches no
         // Computer. It taints a later pivot to a granted Local or SSH Computer

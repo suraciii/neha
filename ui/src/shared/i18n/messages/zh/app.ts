@@ -1821,7 +1821,7 @@ const app: Record<AppKey, string> = {
   "settings.computers.device.unknown": "未知",
   "settings.computers.mcp.empty": "这台计算机尚未配置本机 MCP 服务器。",
   "settings.computers.mcp.hint":
-    "由机主在这台计算机上配置的 MCP 服务器。它们在本机运行，绝不接收 Space Vault 凭据；请在该计算机上修改。",
+    "由机主在这台计算机上配置的 MCP 服务器。它们在本机运行，绝不接收 Space Vault 凭据；请在该计算机上修改。列表由计算机上报，并在列出或调用工具时更新。",
   "settings.computers.mcp.readOnly": "只读",
   "settings.computers.mcp.state.failed": "失败",
   "settings.computers.mcp.state.idle": "待机",
@@ -1830,6 +1830,8 @@ const app: Record<AppKey, string> = {
   "settings.computers.mcp.tools.one": "{count} 个工具",
   "settings.computers.mcp.tools.other": "{count} 个工具",
   "settings.computers.mcp.toolsUnknown": "工具数未知",
+  "settings.computers.mcp.unknown":
+    "未上报。这台计算机离线、连接版本低于通道版本 22，或你不是它的所有者。",
   "settings.computers.device.unknownBoundary": "这台计算机尚未报告它如何隔离 Bot。",
   "settings.computers.empty.title": "还没有添加计算机",
   "settings.computers.empty.body": "添加一台计算机，让 Bot 可以在上面工作。",

@@ -1188,6 +1188,12 @@ pub struct ActionIdentity {
     tool: String,
     /// The MCP server the tool belongs to, when it has one.
     server: Option<Id>,
+    /// The Computer the action ran on, when the Space resolved one.
+    ///
+    /// A Computer MCP action records its source Computer even when that is the
+    /// Run's Home, so taint can tell an own-machine read from a read on
+    /// another granted Computer.
+    computer: Option<Id>,
     /// Whether the call read a Library Page, which taints the Run once it
     /// succeeds. A Thread read, and a failed or refused read, stays clean.
     reads_page: bool,
@@ -1643,13 +1649,15 @@ async fn approve_mcp(
 /// Decides one call of a Computer-local MCP server's tool.
 ///
 /// A Computer MCP server is the machine owner's own configuration, so its
-/// call follows the Local Computer consent and execution policy instead of
-/// Space MCP first-call cards or Space Vault rules. Only the Computer's owner
-/// acting in an attended Run may call it, and only while the machine's channel
-/// speaks the Computer MCP version. A Local Computer's first use still asks
-/// the owner's existing `FirstUseLocal` question once; `AskEvery` asks per
-/// call; the paused policy refuses. Hosted Computers are the owner's container
-/// and need no first-use card.
+/// call follows the Local Computer consent and execution policy plus the
+/// User's plain rules for that tool name. Only the Computer's owner acting in
+/// an attended Run may call it, and only while the machine's channel speaks
+/// the Computer MCP version. A Local Computer's first use still asks the
+/// owner's existing `FirstUseLocal` question once; an explicit Ask rule asks
+/// every time; `AskEvery` asks per call unless Minimal prompts skips it; a
+/// Run that already read external content asks before a non-read-only call no
+/// Allow rule covers; the paused policy refuses. Hosted Computers are the
+/// owner's container and need no first-use card.
 async fn approve_computer_mcp(
     recorder: &mut RunRecorder<'_>,
     step: u32,
@@ -1671,9 +1679,20 @@ async fn approve_computer_mcp(
     let dispatched = neha_loop::Dispatched {
         script: None,
         mcp: Some(identity),
-        computer: None,
+        computer: Some(source.computer),
     };
-    let (computer, chat, policy, first_use, solo, attended, approval_mode, may_skip) = {
+    let (
+        computer,
+        chat,
+        policy,
+        first_use,
+        solo,
+        approval_mode,
+        may_skip,
+        ask_rule,
+        trusted,
+        read_only,
+    ) = {
         let state = recorder
             .log
             .state()
@@ -1687,54 +1706,80 @@ async fn approve_computer_mcp(
         let bot = state
             .bots
             .get(&run.bot)
+            .cloned()
             .ok_or_else(|| LoopError::Record("the Bot is gone".to_owned()))?;
-        let home = crate::computer_access::home_computer(&run, bot);
-        if source.computer != home {
+        if let Some(reason) = crate::computer_access::computer_mcp_refusal(
+            &state,
+            &run,
+            &bot,
+            recorder.log.acting,
+            source.computer,
+            recorder.log.links(),
+        ) {
+            return Ok(neha_loop::Authorization::Refuse(reason));
+        }
+        // A denied call stays denied for the rest of the Run. The card names
+        // no Space server, so the denial was recorded under the tool alone;
+        // also check the synthetic server in case a named card recorded it.
+        if state.was_denied_in_run(recorder.log.run, &tool.tool, None, &call.arguments)
+            || state.was_denied_in_run(
+                recorder.log.run,
+                &tool.tool,
+                Some(tool.server),
+                &call.arguments,
+            )
+        {
             return Ok(neha_loop::Authorization::Refuse(
-                "the Computer's local MCP server is no longer offered to this Run".to_owned(),
+                "You already tried this action and the user denied it. Do not retry it.".to_owned(),
             ));
         }
-        if run.subagent.is_some() {
-            return Ok(neha_loop::Authorization::Refuse(
-                "a Subagent cannot use its Computer's local MCP tools".to_owned(),
-            ));
-        }
-        let Some(view) = state.computers.get(&home) else {
+        let Some(view) = state.computers.get(&source.computer) else {
             return Ok(neha_loop::Authorization::Refuse(
                 "the Computer is gone".to_owned(),
             ));
         };
-        if view.kind == "ssh" {
-            return Ok(neha_loop::Authorization::Refuse(
-                "an SSH Computer does not run Computer MCP servers".to_owned(),
-            ));
-        }
-        if view.owner != recorder.log.acting {
-            return Ok(neha_loop::Authorization::Refuse(
-                "only the Computer's owner may use its local MCP tools".to_owned(),
-            ));
-        }
+        // A serverless rule names only the tool; a rule written with the
+        // synthetic server id is honoured too. Plain rules only: a command,
+        // path, skill, or script restriction cannot describe an MCP tool.
+        let matching: Vec<RuleView> = state
+            .rules_of(run.bot)
+            .into_iter()
+            .filter(|rule| rule.user == recorder.log.acting && rule.tool == tool.tool)
+            .filter(|rule| rule.server.is_none() || rule.server == Some(tool.server))
+            .filter(|rule| match rule.computer.or(rule.app_computer) {
+                Some(covered) => covered == source.computer,
+                None => true,
+            })
+            .filter(|rule| {
+                rule.command_prefix.is_none()
+                    && rule.path_prefix.is_none()
+                    && rule.skill.is_none()
+                    && rule.script.is_none()
+            })
+            .cloned()
+            .collect();
+        // Conservative tie-break: `decisive_rule` keeps an Ask on a tie.
+        let rule_decision = decisive_rule(&matching);
+        let trusted = matches!(rule_decision, Some(Decision::Allow));
+        let ask_rule = match rule_decision {
+            Some(Decision::Wait) => matching
+                .iter()
+                .filter(|rule| rule.effect == RuleEffect::Ask)
+                .max_by_key(|rule| rule_specificity(rule))
+                .map(|rule| rule.rule),
+            Some(Decision::Allow) | None => None,
+        };
+        let read_only =
+            mcp_tool_is_read_only(&tool.tool, tool.read_only_hint, tool.destructive_hint);
         let policy = state.effective_local_execution_policy(view);
-        if view.kind == "local" && policy == LocalExecutionPolicy::Disabled {
-            return Ok(neha_loop::Authorization::Refuse(format!(
-                "execution on {} is paused, so nothing runs there now. Ask its owner to change Settings -> Computers.",
-                view.name
-            )));
-        }
-        if !state.attended_for_management(&run) {
-            return Ok(neha_loop::Authorization::Refuse(
-                "a Computer's local MCP tools require its owner watching this Run".to_owned(),
-            ));
-        }
         let first_use = view.kind == "local"
-            && !state.first_use_allowed(run.bot, recorder.log.acting, home)
+            && !state.first_use_allowed(run.bot, recorder.log.acting, source.computer)
             && !state.local_run_allowed(recorder.log.run);
         let solo = neha_record::state::StateAccess::is_solo_owner_container(
             &*state,
             run.chat,
             recorder.log.acting,
         );
-        let attended = state.attended_for_management(&run);
         let approval_mode = state.approval_mode(recorder.log.acting);
         let may_skip = approval::minimal_prompts_may_skip(&state, &run);
         (
@@ -1743,51 +1788,47 @@ async fn approve_computer_mcp(
             policy,
             first_use,
             solo,
-            attended,
             approval_mode,
             may_skip,
+            ask_rule,
+            trusted,
+            read_only,
         )
     };
-    if !recorder.log.links().online(source.computer) {
-        return Ok(neha_loop::Authorization::Refuse(format!(
-            "{} is offline, so nothing can run there now",
-            computer.name
-        )));
-    }
-    match recorder.log.links().channel_version(source.computer) {
-        Some(version) => {
-            if let Some(reason) = neha::computer::computer_mcp_version_refusal(version) {
-                return Ok(neha_loop::Authorization::Refuse(reason));
-            }
-        }
-        None => {
-            return Ok(neha_loop::Authorization::Refuse(
-                "the Computer's channel is not ready for local MCP tools".to_owned(),
-            ));
-        }
-    }
     let never_ask = approval_mode == neha::record::ApprovalMode::NeverAsk;
     let mode_skips = never_ask && may_skip;
-    let reason = if computer.kind == "local" {
-        if first_use && (!solo || !attended || policy == LocalExecutionPolicy::AskFirst) {
-            Some(ApprovalReason::FirstUseLocal)
-        } else if policy == LocalExecutionPolicy::AskEvery && !mode_skips {
-            Some(ApprovalReason::Rule)
-        } else {
-            None
-        }
+    // A tainted Run may keep reading, but a non-read-only MCP call asks a
+    // human first even under a lasting Allow rule or the owner's Allow policy,
+    // exactly as a tainted Local shell or file write does: injected text must
+    // not change the machine on the strength of a stored answer. The same
+    // holds for a Hosted Computer's container.
+    let tainted_block = recorder.tainted && !read_only && ask_rule.is_none();
+    let (reason, rule, lasting_scope) = if let Some(rule) = ask_rule {
+        (ApprovalReason::Rule, Some(rule), None)
+    } else if computer.kind == "local"
+        && first_use
+        && (!solo || policy == LocalExecutionPolicy::AskFirst)
+    {
+        (
+            ApprovalReason::FirstUseLocal,
+            None,
+            Some(ApprovalScope::LocalComputer {
+                computer: computer.id,
+            }),
+        )
+    } else if tainted_block {
+        (ApprovalReason::Review, None, None)
+    } else if computer.kind == "local"
+        && policy == LocalExecutionPolicy::AskEvery
+        && !mode_skips
+        && !trusted
+    {
+        (ApprovalReason::Rule, None, None)
     } else {
-        None
-    };
-    let Some(reason) = reason else {
         return Ok(neha_loop::Authorization::Allow(dispatched));
     };
     let index = recorder.call_index(step, call)?;
     let approval = Id::new();
-    let lasting_scope =
-        (reason == ApprovalReason::FirstUseLocal).then_some(ApprovalScope::LocalComputer {
-            computer: computer.id,
-        });
     let mut data = json!({
         "approval": approval,
         "run": recorder.log.run,
@@ -1808,7 +1849,7 @@ async fn approve_computer_mcp(
         "skill": null,
         "script": null,
         "script_sha256": null,
-        "rule": null,
+        "rule": rule,
         "lasting_scope": lasting_scope,
         "lasting_scope_display": lasting_scope,
         "grant_folder": null,
@@ -2760,6 +2801,70 @@ impl Recorder for RunRecorder<'_> {
                 computer.name
             )));
         }
+        // A Computer MCP card names no Space server. Its answer must still
+        // match the Computer MCP tool the call was made for, and every
+        // condition the card was written under is checked again: the owner
+        // may have left, paused the machine, disconnected it, or moved the
+        // Bot while the card waited. Such a call must never run unattended.
+        let computer_mcp = call
+            .server
+            .is_some_and(neha::computer::is_computer_mcp_server)
+            || self
+                .mcp
+                .mcp_tool(&call.tool)
+                .is_some_and(|tool| tool.computer.is_some());
+        if computer_mcp {
+            if approval.server.is_some() || approval.skill.is_some() || approval.script.is_some() {
+                return Ok(neha_loop::Authorization::Refuse(
+                    "the answer names a different kind of action than the Computer MCP call"
+                        .to_owned(),
+                ));
+            }
+            let Some(tool) = self
+                .mcp
+                .mcp_tool(&call.tool)
+                .filter(|tool| tool.computer.is_some())
+            else {
+                return Ok(neha_loop::Authorization::Refuse(
+                    "the Computer MCP tool is no longer offered to this run".to_owned(),
+                ));
+            };
+            let Some(source) = tool.computer.as_ref().map(|source| source.computer) else {
+                return Ok(neha_loop::Authorization::Refuse(
+                    "the Computer MCP tool names no Computer".to_owned(),
+                ));
+            };
+            if call.server.is_some_and(|known| known != tool.server)
+                || call
+                    .tool_name
+                    .as_deref()
+                    .is_some_and(|name| name != tool.tool)
+                || approval.tool != tool.tool
+                || approval.computer != source
+            {
+                return Ok(neha_loop::Authorization::Refuse(
+                    "the answer names a Computer MCP tool the call no longer names".to_owned(),
+                ));
+            }
+            if let Some(reason) = crate::computer_access::computer_mcp_refusal(
+                &state,
+                &run,
+                &bot,
+                self.log.acting,
+                source,
+                self.log.links(),
+            ) {
+                return Ok(neha_loop::Authorization::Refuse(reason));
+            }
+            return Ok(neha_loop::Authorization::Allow(neha_loop::Dispatched {
+                script: None,
+                mcp: Some(neha_loop::McpIdentity {
+                    server: tool.server,
+                    tool: tool.tool.clone(),
+                }),
+                computer: Some(source),
+            }));
+        }
         let dispatched_computer = (approval.computer != home).then_some(approval.computer);
         if let Some(server) = approval.server {
             // The answer names one server's tool. The offer must still name
@@ -2813,10 +2918,15 @@ impl Recorder for RunRecorder<'_> {
                     server: tool.server,
                     tool: tool.tool.clone(),
                 });
+            let computer = mcp.as_ref().and_then(|_| {
+                self.mcp
+                    .mcp_tool(&call.tool)
+                    .and_then(|tool| tool.computer.as_ref().map(|source| source.computer))
+            });
             return Ok(neha_loop::Authorization::Allow(neha_loop::Dispatched {
                 script: None,
                 mcp,
-                computer: dispatched_computer,
+                computer: computer.or(dispatched_computer),
             }));
         };
         let trusted = |value: Option<&String>, what: &'static str| {
@@ -2886,6 +2996,7 @@ impl Recorder for RunRecorder<'_> {
                 reads_page: crate::run::auto_review::reads_library_page(&tool, &arguments),
                 tool: tool.clone(),
                 server,
+                computer: dispatched.computer,
             },
         );
         let recorded_arguments =
@@ -2942,7 +3053,32 @@ impl Recorder for RunRecorder<'_> {
         // every later call that writes something durable is reviewed. A
         // Library Page counts only when the read succeeded: a refused or
         // missing Page answers an error and never returns a body.
-        if crate::run::auto_review::action_taints(&tool, server)
+        // A Computer MCP answer is the machine's own only when it ran on the
+        // Run's Home Computer. Read the Run's Home from the record (a missing
+        // state or Home fails closed in `action_taints`).
+        let (source_computer, home) = self.log.state().read().map_or((None, None), |state| {
+            let run = state.runs.get(&self.log.run);
+            let source = self
+                .identities
+                .get(&action)
+                .and_then(|identity| identity.computer)
+                .or_else(|| {
+                    run.and_then(|run| {
+                        run.actions
+                            .iter()
+                            .find(|recorded| recorded.id == action)
+                            .and_then(|recorded| recorded.computer)
+                    })
+                });
+            let home = run.and_then(|run| {
+                state
+                    .bots
+                    .get(&run.bot)
+                    .map(|bot| crate::computer_access::home_computer(run, bot))
+            });
+            (source, home)
+        });
+        if crate::run::auto_review::action_taints(&tool, server, source_computer, home)
             || (reads_page && status == RecordedActionStatus::Succeeded)
         {
             self.tainted = true;

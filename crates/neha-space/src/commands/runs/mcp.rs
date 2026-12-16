@@ -1376,7 +1376,7 @@ pub(crate) async fn discover_computer_mcp(
         let server_name = format!("computer:{}", server.name);
         let tools = match listed {
             Ok(tools) => tools,
-            Err((timed_out, error)) => {
+            Err((timed_out, _error)) => {
                 if timed_out {
                     tracing::warn!(
                         target: "neha::mcp",
@@ -1391,7 +1391,6 @@ pub(crate) async fn discover_computer_mcp(
                         event = "computer.mcp.discovery",
                         computer_id = %computer,
                         server = %server.name,
-                        %error,
                         "a Computer MCP server could not list its tools"
                     );
                 }

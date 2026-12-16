@@ -2162,9 +2162,11 @@ export default function ComputersSection(
 
   // The Computer MCP servers this machine reported are read-only here: their
   // commands and environment stay on the owner's machine. The row names each
-  // server, its state, and its last known tool count.
+  // server, its state, and its last known tool count. An absent list means the
+  // server list was not reported (offline, older daemon, or another owner's
+  // machine); a known empty list means the machine configured none.
   function renderMcpServers(computer: Computer) {
-    const servers = () => computer.mcp_servers ?? [];
+    const servers = () => computer.mcp_servers;
     return (
       <Show when={computer.kind !== "ssh"}>
         <section class="computer-mcp" aria-label={t("settings.computers.mcp.title")}>
@@ -2174,31 +2176,38 @@ export default function ComputersSection(
           </div>
           <p class="computer-mcp__hint">{t("settings.computers.mcp.hint")}</p>
           <Show
-            when={servers().length > 0}
-            fallback={<p class="computer-mcp__empty">{t("settings.computers.mcp.empty")}</p>}
+            when={servers()}
+            fallback={<p class="computer-mcp__unknown">{t("settings.computers.mcp.unknown")}</p>}
           >
-            <ul class="computer-mcp__list">
-              <For each={servers()}>
-                {(server) => (
-                  <li class="computer-mcp__row">
-                    <span class="computer-mcp__name">{server.name}</span>
-                    <span class={`computer-mcp__state is-${server.state}`}>
-                      {t(mcpStateKey(server.state))}
-                    </span>
-                    <span class="computer-mcp__tools">
-                      {server.tool_count == null
-                        ? t("settings.computers.mcp.toolsUnknown")
-                        : t(
-                            server.tool_count === 1
-                              ? "settings.computers.mcp.tools.one"
-                              : "settings.computers.mcp.tools.other",
-                            { count: server.tool_count },
-                          )}
-                    </span>
-                  </li>
-                )}
-              </For>
-            </ul>
+            {(list) => (
+              <Show
+                when={list().length > 0}
+                fallback={<p class="computer-mcp__empty">{t("settings.computers.mcp.empty")}</p>}
+              >
+                <ul class="computer-mcp__list">
+                  <For each={list()}>
+                    {(server) => (
+                      <li class="computer-mcp__row">
+                        <span class="computer-mcp__name">{server.name}</span>
+                        <span class={`computer-mcp__state is-${server.state}`}>
+                          {t(mcpStateKey(server.state))}
+                        </span>
+                        <span class="computer-mcp__tools">
+                          {server.tool_count == null
+                            ? t("settings.computers.mcp.toolsUnknown")
+                            : t(
+                                server.tool_count === 1
+                                  ? "settings.computers.mcp.tools.one"
+                                  : "settings.computers.mcp.tools.other",
+                                { count: server.tool_count },
+                              )}
+                        </span>
+                      </li>
+                    )}
+                  </For>
+                </ul>
+              </Show>
+            )}
           </Show>
         </section>
       </Show>

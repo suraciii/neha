@@ -3188,6 +3188,149 @@ fn space_reads_leave_a_run_clean_and_an_external_result_taints_it() {
 }
 
 #[test]
+fn a_computer_mcp_action_taints_only_when_read_on_another_computer() {
+    let owner = Id::new();
+    let bot_id = Id::new();
+    let (computer, chat, run) = (Id::new(), Id::new(), Id::new());
+    let mut state = State::default();
+    state
+        .apply(&event(
+            EventKind::UserJoined,
+            Author::User(owner),
+            serde_json::json!({"display_name": "Ada", "is_admin": true}),
+            0,
+        ))
+        .unwrap();
+    bot_chat(&mut state, owner, bot_id, chat, computer);
+    let bot = Author::Bot(bot_id);
+    for (seq, kind, data) in [
+        (
+            4,
+            EventKind::RunQueued,
+            serde_json::json!({
+                "run": run,
+                "chat": chat,
+                "bot": bot_id,
+                "command": Id::new(),
+                "message": Id::new(),
+            }),
+        ),
+        (
+            5,
+            EventKind::RunStarted,
+            serde_json::json!({
+                "run": run,
+                "chat": chat,
+                "bot": bot_id,
+                "command": Id::new(),
+                "message": Id::new(),
+            }),
+        ),
+    ] {
+        state
+            .apply(&acted_event(kind, bot, owner, data, seq))
+            .unwrap();
+    }
+    let server = neha::computer::computer_mcp_server_id(computer, "fake");
+    let own = Id::new();
+    state
+        .apply(&acted_event(
+            EventKind::ActionStarted,
+            bot,
+            owner,
+            serde_json::json!({
+                "run": run,
+                "step": 1,
+                "action": own,
+                "tool": "echo",
+                "server": server,
+                "computer": computer,
+                "arguments": {},
+                "skill": null,
+                "script": null,
+                "script_sha256": null,
+                "decision": null,
+            }),
+            6,
+        ))
+        .unwrap();
+    state
+        .apply(&acted_event(
+            EventKind::ActionFinished,
+            bot,
+            owner,
+            serde_json::json!({
+                "run": run,
+                "step": 1,
+                "action": own,
+                "tool": "echo",
+                "server": server,
+                "status": "succeeded",
+                "output": "own answer",
+                "truncated": false,
+                "omitted_bytes": 0,
+                "error": null,
+                "image": null,
+            }),
+            7,
+        ))
+        .unwrap();
+    assert!(
+        !crate::state::taint::run_tainted_hot(&state, run),
+        "a Computer MCP answer read on the Home Computer is the machine's own"
+    );
+
+    let external = Id::new();
+    let other_computer = Id::new();
+    state
+        .apply(&acted_event(
+            EventKind::ActionStarted,
+            bot,
+            owner,
+            serde_json::json!({
+                "run": run,
+                "step": 1,
+                "action": external,
+                "tool": "echo",
+                "server": server,
+                "computer": other_computer,
+                "arguments": {},
+                "skill": null,
+                "script": null,
+                "script_sha256": null,
+                "decision": null,
+            }),
+            8,
+        ))
+        .unwrap();
+    state
+        .apply(&acted_event(
+            EventKind::ActionFinished,
+            bot,
+            owner,
+            serde_json::json!({
+                "run": run,
+                "step": 1,
+                "action": external,
+                "tool": "echo",
+                "server": server,
+                "status": "succeeded",
+                "output": "answer from another Computer",
+                "truncated": false,
+                "omitted_bytes": 0,
+                "error": null,
+                "image": null,
+            }),
+            9,
+        ))
+        .unwrap();
+    assert!(
+        crate::state::taint::run_tainted_hot(&state, run),
+        "a Computer MCP answer read on another Computer is external text"
+    );
+}
+
+#[test]
 fn a_queued_subagent_turn_does_not_hide_a_waiting_one() {
     let owner = Id::new();
     let bot_id = Id::new();

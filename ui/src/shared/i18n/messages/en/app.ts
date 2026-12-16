@@ -1883,7 +1883,7 @@ const app = {
   "settings.computers.device.unknown": "Permission state unknown",
   "settings.computers.mcp.empty": "No Computer MCP servers are configured on this Computer.",
   "settings.computers.mcp.hint":
-    "MCP servers configured on this Computer by its owner. They run on this machine and never receive a Space Vault credential; change them on the Computer itself.",
+    "MCP servers configured on this Computer by its owner. They run on this machine and never receive a Space Vault credential; change them on the Computer itself. The list is reported by the Computer and updates when its tools are listed or called.",
   "settings.computers.mcp.readOnly": "Read-only",
   "settings.computers.mcp.state.failed": "Failed",
   "settings.computers.mcp.state.idle": "Idle",
@@ -1892,6 +1892,8 @@ const app = {
   "settings.computers.mcp.tools.one": "{count} tool",
   "settings.computers.mcp.tools.other": "{count} tools",
   "settings.computers.mcp.toolsUnknown": "Tool count unavailable",
+  "settings.computers.mcp.unknown":
+    "Not reported. This Computer is offline, its connection predates channel version 22, or this view is not its owner.",
   "settings.computers.device.unknownBoundary":
     "This Computer has not reported how it isolates Bots yet.",
   "settings.computers.empty.title": "No Computer added yet",

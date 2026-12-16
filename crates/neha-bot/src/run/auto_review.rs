@@ -751,47 +751,80 @@ mod tests {
     fn process_start_and_process_read_taint_the_run() {
         // A session's output is external text the Run did not write, exactly
         // as a shell's command output is.
-        assert!(action_taints(neha_loop::tools::PROCESS_START, None));
-        assert!(action_taints(neha_loop::tools::PROCESS_READ, None));
+        assert!(action_taints(
+            neha_loop::tools::PROCESS_START,
+            None,
+            None,
+            None
+        ));
+        assert!(action_taints(
+            neha_loop::tools::PROCESS_READ,
+            None,
+            None,
+            None
+        ));
         // Steering a session writes to the machine; it reads nothing back.
-        assert!(!action_taints(neha_loop::tools::PROCESS_WRITE, None));
-        assert!(!action_taints(neha_loop::tools::PROCESS_LIST, None));
+        assert!(!action_taints(
+            neha_loop::tools::PROCESS_WRITE,
+            None,
+            None,
+            None
+        ));
+        assert!(!action_taints(
+            neha_loop::tools::PROCESS_LIST,
+            None,
+            None,
+            None
+        ));
         // Stopping answers the session's last output, so it reads external
         // text back like a read does.
-        assert!(action_taints(neha_loop::tools::PROCESS_STOP, None));
+        assert!(action_taints(
+            neha_loop::tools::PROCESS_STOP,
+            None,
+            None,
+            None
+        ));
     }
 
     #[test]
     fn untrusted_results_taint_a_run_and_own_state_does_not() {
-        assert!(action_taints("shell", None));
-        assert!(action_taints("read_file", None));
-        assert!(action_taints("run_skill_script", None));
-        assert!(action_taints("screenshot", None));
-        assert!(action_taints("search", Some(neha::id::Id::new())));
+        let home = neha::id::Id::new();
+        let other = neha::id::Id::new();
+        let own_mcp = neha::computer::computer_mcp_server_id(home, "fake");
+        assert!(action_taints("shell", None, None, Some(home)));
+        assert!(action_taints("read_file", None, None, Some(home)));
+        assert!(action_taints("run_skill_script", None, None, Some(home)));
+        assert!(action_taints("screenshot", None, None, Some(home)));
+        assert!(action_taints(
+            "search",
+            Some(neha::id::Id::new()),
+            None,
+            Some(home)
+        ));
         assert!(
-            !action_taints(
-                "echo",
-                Some(neha::computer::computer_mcp_server_id(
-                    neha::id::Id::new(),
-                    "fake"
-                ))
-            ),
-            "a Computer MCP answer is the machine's own tool, not external text"
+            !action_taints("echo", Some(own_mcp), Some(home), Some(home)),
+            "an own-machine Computer MCP answer is not external text"
         );
         assert!(
-            !action_taints(
-                "shell",
-                Some(neha::computer::computer_mcp_server_id(
-                    neha::id::Id::new(),
-                    "fake"
-                ))
-            ),
+            !action_taints("shell", Some(own_mcp), Some(home), Some(home)),
             "a server-provided tool named like a built-in stays the server's tool"
         );
-        assert!(!action_taints("plan", None));
-        assert!(!action_taints("remember", None));
-        assert!(!action_taints("space_list_bots", None));
-        assert!(!action_taints("write_file", None));
+        assert!(
+            action_taints("echo", Some(own_mcp), Some(other), Some(home)),
+            "a Computer MCP answer read on another Computer is external"
+        );
+        assert!(
+            action_taints("echo", Some(own_mcp), None, Some(home)),
+            "a Computer MCP answer with no recorded source fails closed"
+        );
+        assert!(
+            action_taints("echo", Some(own_mcp), Some(home), None),
+            "a Computer MCP answer with no known Home fails closed"
+        );
+        assert!(!action_taints("plan", None, None, Some(home)));
+        assert!(!action_taints("remember", None, None, Some(home)));
+        assert!(!action_taints("space_list_bots", None, None, Some(home)));
+        assert!(!action_taints("write_file", None, None, Some(home)));
     }
 
     #[test]

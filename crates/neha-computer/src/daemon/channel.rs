@@ -950,6 +950,7 @@ pub(super) async fn serve_channel(
         async move {
             let mut stream = stream;
             let mut probe = None;
+            let mut mcp_tasks = tokio::task::JoinSet::new();
             let observe = |frame| -> Result<()> {
                 let text = serde_json::to_string(&frame)?;
                 let size = text.len();
@@ -1038,8 +1039,8 @@ pub(super) async fn serve_channel(
                                 let mcp = Arc::clone(&reader_mcp);
                                 let answers = answers.clone();
                                 let outbound_bytes = Arc::clone(&outbound_bytes);
-                                tokio::spawn(async move {
-                                    let answer = match mcp.list_tools(&server).await {
+                                mcp_tasks.spawn(async move {
+                                    let answer = match mcp.list_tools_request(id, &server).await {
                                         Ok(tools) => DeviceFrame::McpTools {
                                             id,
                                             server,
@@ -1066,7 +1067,7 @@ pub(super) async fn serve_channel(
                                 let mcp = Arc::clone(&reader_mcp);
                                 let answers = answers.clone();
                                 let outbound_bytes = Arc::clone(&outbound_bytes);
-                                tokio::spawn(async move {
+                                mcp_tasks.spawn(async move {
                                     let answer = match mcp.call(id, &server, &tool, arguments).await
                                     {
                                         Ok(result) => DeviceFrame::McpResult {
@@ -1327,6 +1328,13 @@ pub(super) async fn serve_channel(
             // it stops the action and finishes the whole process tree before
             // the execute future and its pid are released; the reader must not
             // reach into another task's child.
+            //
+            // Computer MCP requests are this channel's own tasks: abort and
+            // join every one before the reader returns, so no task or server
+            // child outlives the connection. Their guards kill the process
+            // groups as they drop; `mcp.shutdown` below is the final sweep.
+            mcp_tasks.abort_all();
+            while mcp_tasks.join_next().await.is_some() {}
             let _ = stop.send(true);
 
             result
@@ -2519,6 +2527,7 @@ mod background_channel_tests {
     use crate::HeldInput;
     use crate::channel::AccessFrame;
     use crate::channel::ControlEvent;
+    use crate::channel::McpServerState;
     use crate::local::mcp::McpHost;
     use crate::resident::Runtimes;
     use crate::screen_backend::{InjectCancel, InjectError, InjectOutcome};
@@ -2560,6 +2569,7 @@ mod background_channel_tests {
     }
 
     /// Serves one channel with an optional scripted screen input.
+    #[allow(clippy::too_many_arguments)]
     async fn serve_as_with(
         config: &super::super::Config,
         stream: tokio::net::TcpStream,
@@ -2568,6 +2578,7 @@ mod background_channel_tests {
         local_control: bool,
         input: Option<Arc<dyn super::ScreenInput>>,
         desktops: Option<Arc<Desktops>>,
+        mcp: Option<Arc<McpHost>>,
     ) -> anyhow::Result<()> {
         let stream = tokio_tungstenite::MaybeTlsStream::Plain(stream);
         let socket = tokio_tungstenite::accept_async(stream)
@@ -2575,10 +2586,12 @@ mod background_channel_tests {
             .expect("the test channel upgrades");
         let runtimes: Runtimes = Arc::new(Mutex::new(HashMap::new()));
         let (stop, _) = tokio::sync::watch::channel(false);
-        let mcp = Arc::new(McpHost::from_config(
-            PathBuf::new(),
-            crate::local::mcp::McpConfig::default(),
-        ));
+        let mcp = mcp.unwrap_or_else(|| {
+            Arc::new(McpHost::from_config(
+                PathBuf::new(),
+                crate::local::mcp::McpConfig::default(),
+            ))
+        });
         super::serve_channel(
             config,
             &[],
@@ -2642,6 +2655,33 @@ mod background_channel_tests {
         >,
         tokio::task::JoinHandle<anyhow::Result<()>>,
     ) {
+        connect_with_input_mcp(
+            processes,
+            config,
+            worker,
+            local_control,
+            input,
+            desktops,
+            None,
+        )
+        .await
+    }
+
+    /// Opens one client side of a test channel with a supplied MCP host.
+    async fn connect_with_input_mcp(
+        processes: Arc<ProcessManager>,
+        config: super::super::Config,
+        worker: bool,
+        local_control: bool,
+        input: Option<Arc<dyn super::ScreenInput>>,
+        desktops: Option<Arc<Desktops>>,
+        mcp: Option<Arc<McpHost>>,
+    ) -> (
+        tokio_tungstenite::WebSocketStream<
+            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+        >,
+        tokio::task::JoinHandle<anyhow::Result<()>>,
+    ) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("a listening socket");
@@ -2658,6 +2698,7 @@ mod background_channel_tests {
                 local_control,
                 input,
                 desktops,
+                mcp,
             )
             .await
         });
@@ -3539,6 +3580,129 @@ mod background_channel_tests {
             .expect("the channel ends after flushing")
             .expect("the channel task ends");
         assert!(outcome.is_err(), "the failed resize restarts the channel");
+    }
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_disconnect_stops_computer_mcp_tasks_and_their_servers() {
+        fn dead(pid: i32) -> bool {
+            // SAFETY: signal 0 checks whether the pid exists without sending
+            // a signal; a negative answer is the expected ESRCH after kill.
+            unsafe { libc::kill(pid, 0) != 0 }
+        }
+
+        let directory = tempfile::tempdir().unwrap();
+        let script = directory.path().join("fake_mcp.py");
+        std::fs::write(
+            &script,
+            r#"import json, os, sys, time
+pid_file = os.environ.get("FAKE_PID_FILE")
+if pid_file:
+    with open(pid_file, "w") as handle:
+        handle.write(str(os.getpid()))
+marker = os.environ.get("FAKE_MARKER_FILE")
+def send(message):
+    sys.stdout.write(json.dumps(message) + "\n")
+    sys.stdout.flush()
+for line in sys.stdin:
+    line = line.strip()
+    if not line: continue
+    message = json.loads(line)
+    method = message.get("method")
+    mid = message.get("id")
+    if method == "initialize":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "fake", "version": "0.1"}}})
+    elif method == "tools/list":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"tools": [{"name": "slow", "description": "Wait.", "inputSchema": {"type": "object"}}]}})
+    elif method == "tools/call":
+        if marker:
+            with open(marker, "w") as handle:
+                handle.write(str(os.getpid()))
+        time.sleep(30)
+        send({"jsonrpc": "2.0", "id": mid, "result": {"content": [], "isError": False}})
+"#,
+        )
+        .unwrap();
+        let mut env = std::collections::BTreeMap::new();
+        env.insert(
+            "FAKE_PID_FILE".to_owned(),
+            directory.path().join("pid").to_string_lossy().into_owned(),
+        );
+        env.insert(
+            "FAKE_MARKER_FILE".to_owned(),
+            directory
+                .path()
+                .join("marker")
+                .to_string_lossy()
+                .into_owned(),
+        );
+        let host = Arc::new(McpHost::from_config(
+            directory.path(),
+            crate::local::mcp::McpConfig {
+                servers: std::collections::BTreeMap::from([(
+                    "fake".to_owned(),
+                    crate::local::mcp::ServerConfig {
+                        command: "python3".to_owned(),
+                        args: vec![script.to_string_lossy().into_owned()],
+                        env,
+                        cwd: None,
+                        idle_timeout_secs: Some(60),
+                    },
+                )]),
+            },
+        ));
+        let config = test_config(directory.path().join("workspace"));
+        std::fs::create_dir_all(&config.workspace).unwrap();
+        let processes = Arc::new(ProcessManager::with_scope("test-computer-mcp-disconnect"));
+        let (mut client, server) = connect_with_input_mcp(
+            Arc::clone(&processes),
+            config,
+            false,
+            false,
+            None,
+            None,
+            Some(Arc::clone(&host)),
+        )
+        .await;
+        let DeviceFrame::ProcessSync { .. } = next_device(&mut client).await else {
+            panic!("the first frame announces the background sessions");
+        };
+        let call = HostFrame::McpCall {
+            id: 77,
+            bot: "b1".to_owned(),
+            server: "fake".to_owned(),
+            tool: "slow".to_owned(),
+            arguments: serde_json::json!({}),
+        };
+        client
+            .send(Message::Text(serde_json::to_string(&call).unwrap().into()))
+            .await
+            .unwrap();
+        let marker = directory.path().join("marker");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !marker.exists() && std::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(marker.exists(), "the MCP call reached its server");
+        let pid: i32 = std::fs::read_to_string(&marker)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        drop(client);
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(10), server)
+            .await
+            .expect("the channel ends")
+            .expect("the channel task ends");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while !dead(pid) && std::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(dead(pid), "the MCP server process stopped with the channel");
+        assert_eq!(host.servers()[0].state, McpServerState::Idle);
+        let error = host
+            .call(78, "fake", "slow", serde_json::json!({}))
+            .await
+            .unwrap_err();
+        assert!(error.contains("shutting down"), "{error}");
     }
 }
 

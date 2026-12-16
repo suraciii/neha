@@ -670,12 +670,20 @@ describe("ComputersSection confirmations", () => {
     expect(section?.querySelector("button, input, select, textarea")).toBeNull();
   });
 
-  it("shows an empty state for a Computer with no local MCP servers", () => {
-    const view = renderSection({ computers: [makeComputer()] });
+  it("distinguishes an unknown MCP list from one known to be empty", () => {
+    const unknown = renderSection({ computers: [makeComputer()] });
+    const unknownDetail = openDetail(unknown, "Work");
+    expect(unknownDetail.querySelector(".computer-mcp__unknown")?.textContent).toContain(
+      "Not reported",
+    );
+    expect(unknownDetail.querySelector(".computer-mcp__empty")).toBeNull();
+    cleanup();
+    const view = renderSection({ computers: [makeComputer({ mcp_servers: [] })] });
     const detail = openDetail(view, "Work");
     expect(detail.querySelector(".computer-mcp__empty")?.textContent).toContain(
       "No Computer MCP servers are configured on this Computer.",
     );
+    expect(detail.querySelector(".computer-mcp__unknown")).toBeNull();
     expect(detail.querySelector(".computer-mcp__row")).toBeNull();
     // An SSH Computer runs no local daemon, so it shows no MCP section.
     cleanup();

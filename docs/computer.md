@@ -593,15 +593,17 @@ No real-machine acceptance is recorded yet for the Local application drivers. Be
 
 ## Computer-local MCP servers
 
-A Computer's owner may configure MCP servers on the machine itself. Those servers are the owner's local software: on a Local Computer they run natively with the machine user's rights and the machine's own trust boundary (Neha wraps neither them nor a Local shell in a Seatbelt or `bubblewrap` process sandbox), and on a Hosted Computer they run inside the Worker's container. A Bot reaches them over the Computer's outbound channel, and they appear to the Model as `computer:<server>` tool groups that `load_tools` loads on demand.
+A Computer's owner may configure MCP servers on the machine itself. Those servers are the owner's local software: on a Local Computer they run natively with the machine user's rights and the machine's own trust boundary (Neha wraps neither them nor a Local shell in a Seatbelt or `bubblewrap` process sandbox), and on a worker-backed Hosted Computer they run inside the Worker's container. A process-local Hosted Computer has no daemon channel and does not offer Computer MCP servers. A Bot reaches them over the Computer's outbound channel, and they appear to the Model as `computer:<server>` tool groups that `load_tools` loads on demand.
 
-Computer MCP is separate from Space MCP. A Space MCP server runs on the Space host or remotely and uses Space Vault credentials; a Computer MCP server never receives a Space Vault credential or a Space token. It uses the machine's own state plus the safe local system variables (`PATH`, `HOME`, locale, and similar) and the environment the owner wrote into the machine's `mcp.json`. Its result text is scrubbed of its configured environment values before it reaches the record or the Model, and inline images are shrunk to the shared picture bounds. Only the owner of the Computer can see or call its Computer MCP tools, in a Run the owner is attending; the owner's Local Computer pause and first-use consent apply, and `Ask every` keeps asking.
+Computer MCP is separate from Space MCP. A Space MCP server runs on the Space host or remotely and uses Space Vault credentials; a Computer MCP server never receives a Space Vault credential or a Space token. It uses the machine's own state plus the safe local system variables (`PATH`, `HOME`, locale, and similar) and the environment the owner wrote into the machine's `mcp.json`. Its result text is scrubbed of its configured environment values on the Computer; the Space also scrubs the Run token and every current or historical Vault value that Computer may hold from results, errors, and timeouts, withholding the answer whole when those values cannot all be named. Inline images are shrunk to the shared picture bounds. Only the owner of the Computer can see or call its Computer MCP tools, in a Run the owner is attending; the owner's Local Computer pause and first-use consent apply, and `Ask every` keeps asking.
 
-The Space can list and call these servers, never change them. Only this machine can write its configuration; there is no remote write command or frame. The Computer's Settings detail page shows the configured servers read-only, with each server's state and last known tool count.
+The owner's plain Ask and Allow rules can also name a Computer MCP tool: the rule command discovers the tools the Bot can reach, including its Computer's servers. A matching Ask rule asks every time, an Allow rule lets an untainted call run under the owner's `Ask every` policy, and a tie keeps the Ask; a rule bound to another Computer does not cover this one. A call the user denied stays refused for the rest of that Run. A Run that already read external content always asks before a non-read-only Computer MCP call, even under an Allow rule.
+
+The Space can list and call these servers, never change them. Only this machine can write its configuration; there is no remote write command or frame. The Computer's Settings detail page shows the servers its owner's connected Computer last reported, read-only: each name, state, and last known tool count. The list is unknown while the Computer is offline, its daemon is older than channel version 22, or the viewer is not the Computer's owner; a connected owner's Computer with no configured servers shows an empty list.
 
 ### Configuration
 
-The daemon reads `<computer_home>/mcp.json` from the same configuration directory it uses for pairing: `NEHA_COMPUTER_HOME` when set, otherwise `$XDG_CONFIG_HOME/neha` or `~/.config/neha` on Unix, and `%LOCALAPPDATA%\Neha\computer` on Windows. On a Hosted Worker container, set `NEHA_COMPUTER_HOME` to a mounted directory to provide a file. The file must be a regular file owned and readable only by the machine user (mode `0600` on Unix; Neha refuses a symbolic link, a loose mode, unknown fields, a command without arguments' validity limits, and more than 32 servers).
+The daemon reads `<computer_home>/mcp.json` from the same configuration directory it uses for pairing: `NEHA_COMPUTER_HOME` when set, otherwise `$XDG_CONFIG_HOME/neha` or `~/.config/neha` on Unix, and `%LOCALAPPDATA%\Neha\computer` on Windows. On a Worker container (a worker-backed Hosted Computer), set `NEHA_COMPUTER_HOME` to a mounted directory to provide a file; a process-local Hosted Computer does not read one. The file must be a regular file owned by the daemon's user and readable only by that user (mode `0600` on Unix; Neha refuses a symbolic link, another owner, a loose mode, unknown fields, invalid command or argument limits, more than 32 servers, and content over 256 KiB).
 
 ```json
 {
@@ -632,10 +634,10 @@ Servers start lazily on the first `tools/list` or `tools/call`, are reused while
 # List this machine's configured servers: name, command, state, env count.
 neha computer mcp list
 
-# Add a server. Repeat --args for each argument.
+# Add a server. Pass one --args per argument, including values starting with '-'.
 neha computer mcp add chrome-devtools \
   --command "/opt/homebrew/bin/npx" \
-  --args -y chrome-devtools-mcp@latest \
+  --args -y --args chrome-devtools-mcp@latest \
   --idle-timeout-secs 900
 
 # Remove a server.
@@ -647,11 +649,21 @@ neha computer mcp test chrome-devtools
 
 `add` writes `mcp.json` atomically with mode `0600`; `list` never prints environment values. Reconnect the daemon (restart `neha computer run` or the Worker) after editing the file so the new list is announced in the next greeting.
 
+`--args` takes one value and accepts values that start with `-` (for example `--args -y` for `npx`); repeat `--args` for each further argument, and later options such as `--idle-timeout-secs` keep parsing normally.
+
 ### Templates
 
 The examples below are starting points; check the server's own documentation and use the absolute path to the executable where the daemon's `PATH` might not include it.
 
-**DeepSeek Harness `cua-mcp`** (macOS and Windows machines with DSH installed; `cua_run_code` gives a TypeScript REPL over computer use, with `cua_get_api_reference` and `cua_reset`):
+**DeepSeek Harness `cua-mcp`** (macOS and Windows machines with `@deepseek-ai/dsh` 0.3.0-rc.1 or a compatible release installed; `cua_run_code` gives a TypeScript REPL over computer use, with `cua_get_api_reference` and `cua_reset`):
+
+In that DSH release `cua-mcp` is an optional bundle, not a shipped profile. Create the profile once under the Harness home (`$DSH_HOME`, by default `~/.dsh`), selecting only the bundle; do not add it to a profile that already composes `dsh-base`:
+
+```sh
+DSH_HOME=/absolute/path/to/dsh-home
+mkdir -p "$DSH_HOME/profiles/cua-mcp"
+printf '%s\n' '{ "name": "dsh-profile-cua-mcp", "private": true, "dependencies": {}, "dsh": { "profile": { "bundles": ["@deepseek-ai/dsh-cua-mcp"] } } }' > "$DSH_HOME/profiles/cua-mcp/package.json"
+```
 
 ```json
 {
@@ -660,6 +672,7 @@ The examples below are starting points; check the server's own documentation and
       "command": "/absolute/path/to/dsh",
       "args": ["--profile", "cua-mcp"],
       "env": {
+        "DSH_HOME": "/absolute/path/to/dsh-home",
         "DSH_CUA_CONSENT": "allow"
       }
     }
@@ -667,7 +680,7 @@ The examples below are starting points; check the server's own documentation and
 }
 ```
 
-`dsh --profile cua-mcp` serves one MCP client over stdio. `DSH_CUA_CONSENT=allow` grants application access without a human prompt; `DSH_HOME` selects another Harness home and `DSH_CUA_WORKSPACE` starts programs in a chosen workspace. Find the executable with `command -v dsh` (on Windows, `where dsh`), or use `dsh cua-mcp --help` to check the installed version. DSH's native computer use targets macOS and Windows; verify the installed DSH build supports your platform.
+`dsh --profile cua-mcp` serves one MCP client over stdio. `DSH_CUA_CONSENT=allow` grants application access without a human prompt; `DSH_HOME` selects the Harness home holding that profile (use the same path in the setup step above) and `DSH_CUA_WORKSPACE` starts programs in a chosen workspace. Find the executable with `command -v dsh` (on Windows, `where dsh`), and check the installed version with `dsh --profile cua-mcp --help`. DSH's native computer use targets macOS and Windows; verify the installed DSH build supports your platform.
 
 **Chrome DevTools MCP** (Node.js and Chrome installed; drives a browser DevTools session):
 

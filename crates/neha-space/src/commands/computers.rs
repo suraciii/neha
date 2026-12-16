@@ -232,7 +232,7 @@ pub(crate) async fn computer_add(
         screen_viewers: None,
         app_control: false,
         permissions: vec![],
-        mcp_servers: Vec::new(),
+        mcp_servers: None,
         asleep: false,
         starting: false,
         start_failed: None,
@@ -582,7 +582,7 @@ fn new_hosted(
         screen_viewers: None,
         app_control: false,
         permissions: vec![],
-        mcp_servers: Vec::new(),
+        mcp_servers: None,
         // The projection does not know a worker's phase; the view overlays it.
         asleep: false,
         starting: false,
@@ -866,7 +866,7 @@ fn default_local_computer(context: &CommandContext<'_>, account: &Account) -> Op
         screen_viewers: None,
         app_control: false,
         permissions: vec![],
-        mcp_servers: Vec::new(),
+        mcp_servers: None,
         asleep: false,
         starting: false,
         start_failed: None,
@@ -4369,6 +4369,27 @@ fn clear_workspace(path: &std::path::Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Returns the Computer-local MCP server snapshot one owner may see.
+///
+/// A greeting is the only frame that lists configured servers, and only a
+/// connected daemon that speaks the Computer MCP version reports one. `None`
+/// means unknown — offline, older daemon, SSH, or a process-local Hosted
+/// Computer with no daemon link — and is shown differently from a known empty
+/// list.
+pub(crate) fn computer_mcp_snapshot(
+    kind: &str,
+    computer: Id,
+    links: &ComputerLinks,
+) -> Option<Vec<neha::computer::McpServerInfo>> {
+    if kind == "ssh" || !links.online(computer) {
+        return None;
+    }
+    if links.channel_version(computer)? < neha::computer::COMPUTER_MCP_VERSION {
+        return None;
+    }
+    Some(links.mcp_servers(computer))
+}
+
 /// Returns a Computer as one User reads it through a Bot.
 ///
 /// The owner's Workspace is where their machine keeps the Bot's files; a User
@@ -4389,8 +4410,9 @@ pub(crate) fn viewed_computer_for(
     let mut view = viewed_computer(computer, runtime, links, ssh, worker, meter);
     if viewer != owner {
         view.workspace = String::new();
-        // The owner's local MCP server names describe the owner's own machine.
-        view.mcp_servers = Vec::new();
+        // The owner's local MCP server names describe the owner's own machine,
+        // and only its own connected daemon reports them.
+        view.mcp_servers = None;
         // A configured default working folder names a path on the owner's
         // machine, like the Workspace it sits in.
         view.default_working_dir = None;
@@ -4455,8 +4477,10 @@ pub(crate) fn viewed_computer(
     let remote = computer.kind == "local" || (computer.kind == "hosted" && links.hosted_workers());
     computer.online = !remote || links.online(computer.id);
     // Only the machine's owner configured these servers; another viewer is
-    // cleared in `viewed_computer_for`.
-    computer.mcp_servers = links.mcp_servers(computer.id);
+    // cleared in `viewed_computer_for`. Unknown stays `None` (offline, older
+    // daemon, SSH, or a process-local Hosted Computer without a daemon link),
+    // while an empty list means the connected Computer configured none.
+    computer.mcp_servers = computer_mcp_snapshot(&computer.kind, computer.id, links);
     // The meter's session is the billing truth for a worker-backed Computer:
     // while one is open the Desktop is awake even if a replaced channel's
     // close event already reached the client.

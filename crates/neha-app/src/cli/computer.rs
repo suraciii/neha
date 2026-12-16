@@ -1096,7 +1096,7 @@ mod tests {
             screen_viewers: None,
             app_control: false,
             permissions: Vec::new(),
-            mcp_servers: Vec::new(),
+            mcp_servers: None,
             asleep: false,
             starting: false,
             start_failed: None,

@@ -157,6 +157,31 @@ pub fn config_path(directory: &Path) -> PathBuf {
     directory.join(CONFIG_FILE_NAME)
 }
 
+#[cfg(unix)]
+fn check_config_owner(path: &Path, metadata: &std::fs::Metadata, euid: u32) -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt as _;
+    if metadata.uid() != euid {
+        return Err(format!(
+            "{} must be owned by the user running Neha (uid {euid})",
+            path.display()
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn check_config_mode(path: &Path, metadata: &std::fs::Metadata) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt as _;
+    if metadata.permissions().mode() & 0o077 != 0 {
+        return Err(format!(
+            "{} must be private to its owner (run `chmod 600 {}`)",
+            path.display(),
+            path.display()
+        ));
+    }
+    Ok(())
+}
+
 /// Validates one configured server name.
 ///
 /// Names stay readable inside the catalog group `computer:<server>` and the
@@ -310,15 +335,11 @@ pub fn load_config(directory: &Path) -> Result<McpConfig, String> {
     }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt as _;
-        let mode = metadata.permissions().mode();
-        if mode & 0o077 != 0 {
-            return Err(format!(
-                "{} must be private to its owner (run `chmod 600 {}`)",
-                path.display(),
-                path.display()
-            ));
-        }
+        // SAFETY: `geteuid` takes no arguments, reads only this process's
+        // effective user id, and cannot fail or touch memory.
+        let euid = unsafe { libc::geteuid() };
+        check_config_owner(&path, &metadata, euid)?;
+        check_config_mode(&path, &metadata)?;
     }
     if metadata.len() > MAX_CONFIG_BYTES as u64 {
         return Err(format!(
@@ -350,16 +371,28 @@ pub fn save_config(directory: &Path, config: &McpConfig) -> Result<(), String> {
         let _ = std::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o700));
     }
     let path = config_path(directory);
-    if let Ok(metadata) = std::fs::symlink_metadata(&path)
-        && metadata.file_type().is_symlink()
-    {
-        return Err(format!(
-            "{} must be a regular file, not a symbolic link",
-            path.display()
-        ));
+    if let Ok(metadata) = std::fs::symlink_metadata(&path) {
+        if metadata.file_type().is_symlink() {
+            return Err(format!(
+                "{} must be a regular file, not a symbolic link",
+                path.display()
+            ));
+        }
+        #[cfg(unix)]
+        if metadata.is_file() {
+            // SAFETY: `geteuid` takes no arguments, reads only this process's
+            // effective user id, and cannot fail or touch memory.
+            let euid = unsafe { libc::geteuid() };
+            check_config_owner(&path, &metadata, euid)?;
+        }
     }
     let bytes = serde_json::to_vec_pretty(config)
         .map_err(|error| format!("cannot encode mcp.json: {error}"))?;
+    if bytes.len().saturating_add(1) > MAX_CONFIG_BYTES {
+        return Err(format!(
+            "the Computer MCP configuration would be larger than {MAX_CONFIG_BYTES} bytes"
+        ));
+    }
     let mut temp = tempfile::NamedTempFile::new_in(directory)
         .map_err(|error| format!("cannot write {}: {error}", path.display()))?;
     use std::io::Write as _;
@@ -488,19 +521,31 @@ struct ServerSlot {
 /// A cancellation token for one in-flight request.
 struct CancelToken {
     sender: watch::Sender<bool>,
+    cancelled: AtomicBool,
 }
 
 impl CancelToken {
     fn new() -> Self {
         let (sender, _) = watch::channel(false);
-        Self { sender }
+        Self {
+            sender,
+            cancelled: AtomicBool::new(false),
+        }
     }
 
     fn cancel(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
         let _ = self.sender.send(true);
     }
 
+    fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
+
     async fn cancelled(&self) {
+        if self.is_cancelled() {
+            return;
+        }
         let mut receiver = self.sender.subscribe();
         if *receiver.borrow() {
             return;
@@ -704,37 +749,94 @@ impl McpHost {
     /// Returns a readable failure when the configuration is unusable, the
     /// server is unknown, cannot start, or does not answer.
     pub async fn list_tools(&self, server: &str) -> Result<Vec<McpToolInfo>, String> {
+        self.list_tools_inner(None, server).await
+    }
+
+    /// Lists one configured server's tools for one cancellable request.
+    ///
+    /// A Space request carries its channel id so `Cancel` stops a queued call
+    /// or a `tools/list` the server has not finished.
+    pub async fn list_tools_request(
+        &self,
+        request_id: u64,
+        server: &str,
+    ) -> Result<Vec<McpToolInfo>, String> {
+        self.list_tools_inner(Some(request_id), server).await
+    }
+
+    async fn list_tools_inner(
+        &self,
+        request_id: Option<u64>,
+        server: &str,
+    ) -> Result<Vec<McpToolInfo>, String> {
         self.ready()?;
         let slot = self.slot(server)?;
-        let mut state = slot.runtime.lock().await;
-        self.ensure_running(&slot, &mut state, None).await?;
-        let listed = match &mut *state {
-            RuntimeState::Running(running) => list_pages(running).await,
-            RuntimeState::Idle => Err(RpcFailure::Transport(
-                "the MCP server did not start".to_owned(),
-            )),
+        let token = match request_id {
+            Some(id) => Some(self.begin_request(id)?),
+            None => None,
         };
-        match listed {
-            Ok(tools) => {
-                if let RuntimeState::Running(running) = &mut *state {
-                    running.last_used = Instant::now();
-                }
-                slot.failed.store(false, Ordering::SeqCst);
-                slot.tool_count.store(
-                    u32::try_from(tools.len()).unwrap_or(u32::MAX),
-                    Ordering::SeqCst,
-                );
-                Ok(tools)
-            }
-            Err(failure) => {
-                let kills = failure.kills_server();
-                let message = redact_failure(&slot.config, failure.into_message());
-                if kills {
-                    stop_running(&self.inner, server, &slot, state).await;
-                }
-                Err(message)
-            }
+        let mut guard = CallGuard {
+            host: self,
+            request_id,
+            slot: Arc::clone(&slot),
+            armed: true,
+        };
+        if token.as_ref().is_some_and(|token| token.is_cancelled()) {
+            guard.armed = false;
+            return Err("the MCP call was cancelled".to_owned());
         }
+        let result = {
+            let mut state = slot.runtime.lock().await;
+            if let Err(error) = self.ready() {
+                guard.armed = false;
+                return Err(error);
+            }
+            if token.as_ref().is_some_and(|token| token.is_cancelled()) {
+                guard.armed = false;
+                return Err("the MCP call was cancelled".to_owned());
+            }
+            if let Err(error) = self
+                .ensure_running(&slot, &mut state, token.as_deref())
+                .await
+            {
+                guard.armed = false;
+                return Err(error);
+            }
+            let listed = match &mut *state {
+                RuntimeState::Running(running) => list_pages(running, token.as_deref()).await,
+                RuntimeState::Idle => Err(RpcFailure::Transport(
+                    "the MCP server did not start".to_owned(),
+                )),
+            };
+            match listed {
+                Ok(tools) => {
+                    if let RuntimeState::Running(running) = &mut *state {
+                        running.last_used = Instant::now();
+                    }
+                    slot.failed.store(false, Ordering::SeqCst);
+                    slot.tool_count.store(
+                        u32::try_from(tools.len()).unwrap_or(u32::MAX),
+                        Ordering::SeqCst,
+                    );
+                    Ok(tools)
+                }
+                Err(failure) => {
+                    let kills = failure.kills_server();
+                    let cancelled = matches!(&failure, RpcFailure::Cancelled);
+                    let message = redact_failure(&slot.config, failure.into_message());
+                    if kills {
+                        stop_running(&self.inner, server, &slot, state).await;
+                        slot.tool_count.store(u32::MAX, Ordering::SeqCst);
+                        if !cancelled {
+                            slot.failed.store(true, Ordering::SeqCst);
+                        }
+                    }
+                    Err(message)
+                }
+            }
+        };
+        guard.armed = false;
+        result
     }
 
     /// Calls one tool of a configured server, starting it lazily.
@@ -766,12 +868,24 @@ impl McpHost {
         let token = self.begin_request(request_id)?;
         let mut guard = CallGuard {
             host: self,
-            request_id,
+            request_id: Some(request_id),
             slot: Arc::clone(&slot),
             armed: true,
         };
+        if token.is_cancelled() {
+            guard.armed = false;
+            return Err("the MCP call was cancelled".to_owned());
+        }
         let result = {
             let mut state = slot.runtime.lock().await;
+            if let Err(error) = self.ready() {
+                guard.armed = false;
+                return Err(error);
+            }
+            if token.is_cancelled() {
+                guard.armed = false;
+                return Err("the MCP call was cancelled".to_owned());
+            }
             if let Err(error) = self.ensure_running(&slot, &mut state, Some(&token)).await {
                 drop(state);
                 guard.armed = false;
@@ -801,9 +915,13 @@ impl McpHost {
                 Ok(result) => parse_call_result(&slot.config, &result),
                 Err(failure) => {
                     let kills = failure.kills_server();
+                    let cancelled = matches!(&failure, RpcFailure::Cancelled);
                     let message = redact_failure(&slot.config, failure.into_message());
                     if kills {
                         stop_running(&self.inner, server, &slot, state).await;
+                        if !cancelled {
+                            slot.failed.store(true, Ordering::SeqCst);
+                        }
                     }
                     Err(message)
                 }
@@ -933,6 +1051,10 @@ impl McpHost {
         state: &mut RuntimeState,
         cancel: Option<&CancelToken>,
     ) -> Result<(), String> {
+        self.ready()?;
+        if cancel.is_some_and(CancelToken::is_cancelled) {
+            return Err("the MCP call was cancelled".to_owned());
+        }
         if let RuntimeState::Running(_) = state {
             let dirty = slot
                 .control
@@ -969,25 +1091,41 @@ impl McpHost {
             .control
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = Some(control.clone());
+        // Shutdown can race the spawn: it sets the flag and cancels every
+        // active request before taking this slot's lock, which this task
+        // still holds. Check both here so a server never outlives the start
+        // that spawned it.
+        if self.inner.shutdown.load(Ordering::SeqCst)
+            || cancel.is_some_and(CancelToken::is_cancelled)
+        {
+            let shutdown = self.inner.shutdown.load(Ordering::SeqCst);
+            abort_started(&self.inner, &name, slot, &control, running).await;
+            return Err(if shutdown {
+                "this Computer is shutting down".to_owned()
+            } else {
+                "the MCP call was cancelled".to_owned()
+            });
+        }
         if let Err(error) = handshake(&mut running, cancel).await {
-            control.kill_sync();
-            let _ = running.child.start_kill();
-            let _ = tokio::time::timeout(Duration::from_secs(2), running.child.wait()).await;
-            self.inner
-                .controls
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .remove(&name);
-            *slot
-                .control
-                .lock()
-                .unwrap_or_else(|error| error.into_inner()) = None;
-            slot.running.store(false, Ordering::SeqCst);
+            abort_started(&self.inner, &name, slot, &control, running).await;
             if !matches!(&error, RpcFailure::Cancelled) {
                 slot.failed.store(true, Ordering::SeqCst);
             }
             let message = redact_failure(&slot.config, error.into_message());
             return Err(message);
+        }
+        // The handshake may have completed while shutdown or a cancel was
+        // racing it; do not publish a Running server in that case.
+        if self.inner.shutdown.load(Ordering::SeqCst)
+            || cancel.is_some_and(CancelToken::is_cancelled)
+        {
+            let shutdown = self.inner.shutdown.load(Ordering::SeqCst);
+            abort_started(&self.inner, &name, slot, &control, running).await;
+            return Err(if shutdown {
+                "this Computer is shutting down".to_owned()
+            } else {
+                "the MCP call was cancelled".to_owned()
+            });
         }
         *state = RuntimeState::Running(Box::new(running));
         slot.running.store(true, Ordering::SeqCst);
@@ -996,22 +1134,47 @@ impl McpHost {
     }
 }
 
+/// Kills a server whose start was abandoned before it became `Running`.
+async fn abort_started(
+    inner: &HostInner,
+    name: &str,
+    slot: &Arc<ServerSlot>,
+    control: &Arc<ProcessControl>,
+    mut running: RunningServer,
+) {
+    control.kill_sync();
+    let _ = running.child.start_kill();
+    let _ = tokio::time::timeout(Duration::from_secs(2), running.child.wait()).await;
+    inner
+        .controls
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .remove(name);
+    *slot
+        .control
+        .lock()
+        .unwrap_or_else(|error| error.into_inner()) = None;
+    slot.running.store(false, Ordering::SeqCst);
+}
+
 /// Kills a server whose request future was dropped before it finished.
 struct CallGuard<'a> {
     host: &'a McpHost,
-    request_id: u64,
+    request_id: Option<u64>,
     slot: Arc<ServerSlot>,
     armed: bool,
 }
 
 impl Drop for CallGuard<'_> {
     fn drop(&mut self) {
-        self.host
-            .inner
-            .active
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .remove(&self.request_id);
+        if let Some(request_id) = self.request_id {
+            self.host
+                .inner
+                .active
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .remove(&request_id);
+        }
         if self.armed {
             let control = self
                 .slot
@@ -1026,14 +1189,27 @@ impl Drop for CallGuard<'_> {
     }
 }
 
-async fn list_pages(running: &mut RunningServer) -> Result<Vec<McpToolInfo>, RpcFailure> {
+async fn list_pages(
+    running: &mut RunningServer,
+    cancel: Option<&CancelToken>,
+) -> Result<Vec<McpToolInfo>, RpcFailure> {
     let mut tools = Vec::new();
     let mut cursor: Option<String> = None;
     for _ in 0..16 {
+        if cancel.is_some_and(CancelToken::is_cancelled) {
+            return Err(RpcFailure::Cancelled);
+        }
         let params = cursor
             .as_ref()
             .map_or_else(|| json!({}), |cursor| json!({ "cursor": cursor }));
-        let result = rpc(running, "tools/list", Some(params), HANDSHAKE_TIMEOUT, None).await?;
+        let result = rpc(
+            running,
+            "tools/list",
+            Some(params),
+            HANDSHAKE_TIMEOUT,
+            cancel,
+        )
+        .await?;
         running.last_used = Instant::now();
         let page = result
             .get("tools")
@@ -1264,6 +1440,9 @@ async fn rpc(
     timeout: Duration,
     cancel: Option<&CancelToken>,
 ) -> Result<Value, RpcFailure> {
+    if cancel.is_some_and(CancelToken::is_cancelled) {
+        return Err(RpcFailure::Cancelled);
+    }
     let id = server.next_id;
     server.next_id = server.next_id.saturating_add(1);
     let mut message = json!({"jsonrpc": "2.0", "id": id, "method": method});
@@ -1283,8 +1462,14 @@ async fn exchange(
     id: u64,
     cancel: Option<&CancelToken>,
 ) -> Result<Value, RpcFailure> {
+    if cancel.is_some_and(CancelToken::is_cancelled) {
+        return Err(RpcFailure::Cancelled);
+    }
     write_message(&mut server.stdin, message).await?;
     loop {
+        if cancel.is_some_and(CancelToken::is_cancelled) {
+            return Err(RpcFailure::Cancelled);
+        }
         let line = read_line_or_cancel(server, cancel).await?;
         if line.is_empty() {
             continue;
@@ -1309,6 +1494,9 @@ async fn exchange(
                         "error": {"code": -32601_i64, "message": "method not found"},
                     })
                 };
+                if cancel.is_some_and(CancelToken::is_cancelled) {
+                    return Err(RpcFailure::Cancelled);
+                }
                 write_message(&mut server.stdin, &reply).await?;
             }
             continue;
@@ -1712,6 +1900,45 @@ mod tests {
         assert!(missing.servers.is_empty());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_config_file_owned_by_another_user_is_refused() {
+        use std::os::unix::fs::MetadataExt as _;
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = config_path(directory.path());
+        std::fs::write(&path, r#"{"servers":{}}"#).unwrap();
+        let metadata = std::fs::metadata(&path).unwrap();
+        let other = metadata.uid().wrapping_add(1);
+        let error = check_config_owner(&path, &metadata, other).unwrap_err();
+        assert!(error.contains("owned by the user running Neha"), "{error}");
+        check_config_owner(&path, &metadata, metadata.uid()).unwrap();
+    }
+
+    #[test]
+    fn a_configuration_that_would_not_load_is_not_written() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut servers = BTreeMap::new();
+        for index in 0..5 {
+            servers.insert(
+                format!("big{index}"),
+                ServerConfig {
+                    command: "true".to_owned(),
+                    args: vec!["a".repeat(1000); 60],
+                    env: BTreeMap::new(),
+                    cwd: None,
+                    idle_timeout_secs: None,
+                },
+            );
+        }
+        let config = McpConfig { servers };
+        assert!(serde_json::to_vec_pretty(&config).unwrap().len() > MAX_CONFIG_BYTES);
+        assert!(validate_config(&config).is_ok());
+        let error = save_config(directory.path(), &config).unwrap_err();
+        assert!(error.contains("larger than"), "{error}");
+        assert!(!config_path(directory.path()).exists());
+    }
+
     #[test]
     fn saving_and_adding_servers_keeps_the_configuration_private() {
         let directory = tempfile::tempdir().unwrap();
@@ -1771,6 +1998,8 @@ if pid_file:
     with open(pid_file, "w") as handle:
         handle.write(str(os.getpid()))
 marker = os.environ.get("FAKE_MARKER_FILE")
+call_log = os.environ.get("FAKE_CALL_LOG")
+pending_list = None
 
 def send(message):
     sys.stdout.write(json.dumps(message) + "\n")
@@ -1783,6 +2012,14 @@ for line in sys.stdin:
     message = json.loads(line)
     method = message.get("method")
     mid = message.get("id")
+    if method is None and mid == 9001 and pending_list is not None:
+        listed = pending_list
+        pending_list = None
+        send({"jsonrpc": "2.0", "id": listed, "result": {"tools": [
+            {"name": "echo", "description": "Echo text.", "inputSchema": {"type": "object"}, "annotations": {"readOnlyHint": True}},
+            {"name": "shot", "description": "Return an image.", "inputSchema": {"type": "object"}},
+        ], "nextCursor": "next"}})
+        continue
     if method == "initialize":
         send({"jsonrpc": "2.0", "id": mid, "result": {
             "protocolVersion": "2025-06-18",
@@ -1792,18 +2029,24 @@ for line in sys.stdin:
     elif method == "notifications/initialized":
         pass
     elif method == "tools/list":
-        send({"jsonrpc": "2.0", "id": mid, "result": {"tools": [
-            {"name": "echo", "description": "Echo text.", "inputSchema": {"type": "object"}, "annotations": {"readOnlyHint": True}},
-            {"name": "shot", "description": "Return an image.", "inputSchema": {"type": "object"}},
-            {"name": "env", "description": "Echo the environment.", "inputSchema": {"type": "object"}},
-            {"name": "slow", "description": "Wait forever.", "inputSchema": {"type": "object"}},
-        ]}})
+        params = message.get("params") or {}
+        if params.get("cursor") == "next":
+            send({"jsonrpc": "2.0", "id": mid, "result": {"tools": [
+                {"name": "env", "description": "Echo the environment.", "inputSchema": {"type": "object"}},
+                {"name": "slow", "description": "Wait forever.", "inputSchema": {"type": "object"}},
+            ]}})
+        else:
+            pending_list = mid
+            send({"jsonrpc": "2.0", "id": 9001, "method": "ping"})
     elif method == "tools/call":
         params = message.get("params") or {}
         name = params.get("name")
         arguments = params.get("arguments") or {}
         if mid is None:
             continue
+        if call_log:
+            with open(call_log, "a") as handle:
+                handle.write(str(name) + "\n")
         if name == "echo":
             send({"jsonrpc": "2.0", "id": mid, "result": {
                 "content": [{"type": "text", "text": "echo:" + str(arguments.get("text", ""))}],
@@ -1842,6 +2085,10 @@ for line in sys.stdin:
             env.insert(
                 "FAKE_MARKER_FILE".to_owned(),
                 directory.join("marker").to_string_lossy().into_owned(),
+            );
+            env.insert(
+                "FAKE_CALL_LOG".to_owned(),
+                directory.join("calls").to_string_lossy().into_owned(),
             );
             env.insert("API_TOKEN".to_owned(), "owner-local-secret-123".to_owned());
             let mut servers = BTreeMap::new();
@@ -1959,7 +2206,7 @@ for line in sys.stdin:
                 assert!(
                     matches!(
                         key.as_str(),
-                        "API_TOKEN" | "FAKE_PID_FILE" | "FAKE_MARKER_FILE"
+                        "API_TOKEN" | "FAKE_PID_FILE" | "FAKE_MARKER_FILE" | "FAKE_CALL_LOG"
                     ) || SAFE_ENV_KEYS.contains(&key.as_str()),
                     "unexpected inherited env key {key}"
                 );
@@ -2052,6 +2299,140 @@ for line in sys.stdin:
                 }]
             );
             host.shutdown().await;
+        }
+
+        #[tokio::test]
+        async fn a_cancelled_request_never_starts_or_writes_to_a_server() {
+            let directory = tempfile::tempdir().unwrap();
+            let host = load_host(directory.path());
+            host.cancel(41);
+            let error = host
+                .call(41, "fake", "echo", json!({"text": "never"}))
+                .await
+                .unwrap_err();
+            assert!(error.contains("cancelled"), "{error}");
+            assert!(
+                !directory.path().join("pid").exists(),
+                "a cancelled queued call starts no process"
+            );
+            assert!(
+                !directory.path().join("calls").exists(),
+                "a cancelled queued call writes no tools/call"
+            );
+            host.cancel(42);
+            let error = host.list_tools_request(42, "fake").await.unwrap_err();
+            assert!(error.contains("cancelled"), "{error}");
+            assert!(!directory.path().join("pid").exists());
+            assert_eq!(host.servers()[0].state, McpServerState::Idle);
+            host.shutdown().await;
+        }
+
+        #[tokio::test]
+        async fn a_call_queued_behind_a_slow_call_is_cancelled_without_dispatch() {
+            let directory = tempfile::tempdir().unwrap();
+            let host = load_host(directory.path());
+            let first = {
+                let host = host.clone();
+                tokio::spawn(async move { host.call(43, "fake", "slow", json!({})).await })
+            };
+            let marker = directory.path().join("marker");
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !marker.exists() && Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert!(marker.exists(), "the slow call reached the server");
+            let pid: i32 = std::fs::read_to_string(&marker)
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap();
+            let second = {
+                let host = host.clone();
+                tokio::spawn(async move {
+                    host.call(44, "fake", "echo", json!({"text": "queued"}))
+                        .await
+                })
+            };
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            host.cancel(44);
+            host.cancel(43);
+            let first = tokio::time::timeout(Duration::from_secs(5), first)
+                .await
+                .expect("the first call returns")
+                .unwrap();
+            assert!(first.unwrap_err().contains("cancelled"));
+            let second = tokio::time::timeout(Duration::from_secs(5), second)
+                .await
+                .expect("the queued call returns")
+                .unwrap();
+            let error = second.unwrap_err();
+            assert!(error.contains("cancelled"), "{error}");
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while !process_dead(pid) && Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert!(process_dead(pid), "the cancelled slow server is killed");
+            let calls = std::fs::read_to_string(directory.path().join("calls")).unwrap();
+            let calls: Vec<&str> = calls.lines().collect();
+            assert_eq!(
+                calls,
+                vec!["slow"],
+                "the cancelled queued call wrote no tools/call: {calls:?}"
+            );
+            host.shutdown().await;
+        }
+
+        #[tokio::test]
+        async fn shutdown_stops_an_in_flight_call_and_refuses_new_work() {
+            let directory = tempfile::tempdir().unwrap();
+            let host = load_host(directory.path());
+            let worker = {
+                let host = host.clone();
+                tokio::spawn(async move { host.call(45, "fake", "slow", json!({})).await })
+            };
+            let marker = directory.path().join("marker");
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !marker.exists() && Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert!(marker.exists(), "the slow call reached the server");
+            let pid: i32 = std::fs::read_to_string(&marker)
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap();
+            host.shutdown().await;
+            let result = tokio::time::timeout(Duration::from_secs(5), worker)
+                .await
+                .expect("the in-flight call returns")
+                .unwrap();
+            assert!(
+                result.is_err(),
+                "shutdown cancels the in-flight call: {result:?}"
+            );
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while !process_dead(pid) && Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert!(process_dead(pid), "shutdown kills the server process group");
+            let error = host
+                .call(46, "fake", "echo", json!({"text": "after"}))
+                .await
+                .unwrap_err();
+            assert!(error.contains("shutting down"), "{error}");
+            let error = host.list_tools_request(47, "fake").await.unwrap_err();
+            assert!(error.contains("shutting down"), "{error}");
+            assert!(
+                !directory.path().join("pid").exists()
+                    || process_dead(
+                        std::fs::read_to_string(directory.path().join("pid"))
+                            .unwrap()
+                            .trim()
+                            .parse()
+                            .unwrap()
+                    ),
+                "no new server starts after shutdown"
+            );
         }
 
         #[tokio::test]

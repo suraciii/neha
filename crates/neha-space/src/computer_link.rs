@@ -21,7 +21,8 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use neha::id::Id;
 use neha::record::ScreenGeometry;
 use neha_computer::channel::{
-    DeviceFrame, HostFrame, McpContentBlock, McpServerInfo, McpToolInfo, PlatformOs, WirePicture,
+    DeviceFrame, HostFrame, McpContentBlock, McpServerInfo, McpServerState, McpToolInfo,
+    PlatformOs, WirePicture,
 };
 use neha_computer::{Action, ActionResult, ActionStatus};
 #[cfg(feature = "test-support")]
@@ -441,14 +442,17 @@ impl ComputerLink {
 
     /// Lists one configured Computer-local MCP server's tools.
     pub async fn mcp_list(&self, id: u64, server: &str) -> Answer {
-        self.request(
-            id,
-            HostFrame::McpList {
+        let answer = self
+            .request(
                 id,
-                server: server.to_owned(),
-            },
-        )
-        .await
+                HostFrame::McpList {
+                    id,
+                    server: server.to_owned(),
+                },
+            )
+            .await;
+        self.note_mcp_tools(server, &answer);
+        answer
     }
 
     /// Calls one tool of a configured Computer-local MCP server.
@@ -460,17 +464,61 @@ impl ComputerLink {
         tool: &str,
         arguments: serde_json::Value,
     ) -> Answer {
-        self.request(
-            id,
-            HostFrame::McpCall {
+        let answer = self
+            .request(
                 id,
-                bot: bot.to_string(),
-                server: server.to_owned(),
-                tool: tool.to_owned(),
-                arguments,
-            },
-        )
-        .await
+                HostFrame::McpCall {
+                    id,
+                    bot: bot.to_string(),
+                    server: server.to_owned(),
+                    tool: tool.to_owned(),
+                    arguments,
+                },
+            )
+            .await;
+        self.note_mcp_call(server, &answer);
+        answer
+    }
+
+    /// Updates the greeting snapshot from one tool-list answer.
+    ///
+    /// The greeting is the only frame that announces which servers exist;
+    /// listing a server's tools is the first time its state and tool count are
+    /// known, so the Settings readout follows that answer rather than showing
+    /// the greeting's idle placeholder forever.
+    fn note_mcp_tools(&self, server: &str, answer: &Answer) {
+        let mut servers = self.mcp_servers.lock().expect("computer mcp lock");
+        let Some(entry) = servers.iter_mut().find(|entry| entry.name == server) else {
+            return;
+        };
+        match answer {
+            Answer::McpTools { tools, error: None } => {
+                entry.state = McpServerState::Running;
+                entry.tool_count = Some(u32::try_from(tools.len()).unwrap_or(u32::MAX));
+            }
+            Answer::McpTools { error: Some(_), .. } | Answer::Failed { .. } => {
+                entry.state = McpServerState::Failed;
+                entry.tool_count = None;
+            }
+            _ => {}
+        }
+    }
+
+    /// Updates the greeting snapshot from one tool-call answer.
+    fn note_mcp_call(&self, server: &str, answer: &Answer) {
+        let mut servers = self.mcp_servers.lock().expect("computer mcp lock");
+        let Some(entry) = servers.iter_mut().find(|entry| entry.name == server) else {
+            return;
+        };
+        match answer {
+            Answer::McpResult { .. } => {
+                entry.state = McpServerState::Running;
+            }
+            Answer::Failed { .. } => {
+                entry.state = McpServerState::Failed;
+            }
+            _ => {}
+        }
     }
 
     pub(crate) fn declared_screen(&self) -> Option<bool> {

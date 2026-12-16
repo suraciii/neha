@@ -393,14 +393,17 @@ pub struct ComputerView {
     /// The connected machine's latest platform permission observations.
     #[serde(default)]
     pub permissions: Vec<PlatformPermission>,
-    /// Computer-local MCP servers this Computer's greeting reported.
+    /// Computer-local MCP servers this Computer last reported.
     ///
     /// Only names, state, and known tool counts travel; each server's command,
-    /// arguments, and environment stay on the owner's machine. Empty for an
-    /// SSH Computer, an offline machine this Space process has not greeted, or
-    /// a reader who is not the Computer's owner.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub mcp_servers: Vec<neha::computer::McpServerInfo>,
+    /// arguments, and environment stay on the owner's machine. `None` means
+    /// unknown: an SSH Computer, a process-local Hosted Computer, an offline
+    /// machine, a daemon older than the Computer MCP version, or a reader who
+    /// is not the Computer's owner. `Some(vec![])` means the owner's connected
+    /// Computer reported no configured servers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub mcp_servers: Option<Vec<neha::computer::McpServerInfo>>,
     /// Whether a worker-backed Desktop is asleep.
     #[serde(default)]
     pub asleep: bool,

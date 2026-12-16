@@ -27,13 +27,14 @@ pub(crate) enum McpCommand {
         /// The executable to start for this server.
         #[arg(long, value_name = "COMMAND")]
         command: String,
-        /// Arguments passed to the command; repeat for each argument.
+        /// One argument passed to the command; repeat --args for each one.
+        /// A value may start with `-` (for example `--args -y`).
         #[arg(
             long = "args",
             visible_alias = "arg",
             value_name = "ARG",
-            num_args = 1..,
-            action = clap::ArgAction::Append
+            action = clap::ArgAction::Append,
+            allow_hyphen_values = true
         )]
         args: Vec<String>,
         /// Working directory to start the server in; a relative path resolves
@@ -156,6 +157,51 @@ async fn test(directory: &Path, name: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn args_accept_hyphen_values_without_swallowing_later_options() {
+        use crate::cli::{Cli, Top};
+        use clap::Parser as _;
+
+        match Cli::try_parse_from([
+            "neha",
+            "computer",
+            "mcp",
+            "add",
+            "chrome-devtools",
+            "--command",
+            "/opt/homebrew/bin/npx",
+            "--args",
+            "-y",
+            "--args",
+            "chrome-devtools-mcp@latest",
+            "--idle-timeout-secs",
+            "900",
+        ])
+        .expect("a hyphen-prefixed npx argument parses")
+        .command
+        {
+            Top::Computer {
+                command:
+                    super::super::ComputerCommand::Mcp {
+                        command:
+                            McpCommand::Add {
+                                name,
+                                command,
+                                args,
+                                idle_timeout_secs,
+                                ..
+                            },
+                    },
+            } => {
+                assert_eq!(name, "chrome-devtools");
+                assert_eq!(command, "/opt/homebrew/bin/npx");
+                assert_eq!(args, ["-y", "chrome-devtools-mcp@latest"]);
+                assert_eq!(idle_timeout_secs, Some(900));
+            }
+            _ => panic!("computer mcp add did not parse"),
+        }
+    }
 
     #[test]
     fn add_list_and_remove_edit_only_the_private_config() {
