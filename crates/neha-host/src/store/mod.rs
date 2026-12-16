@@ -25,8 +25,9 @@ mod identities;
 mod rows;
 pub mod schema;
 mod security;
-#[cfg(test)]
-mod security_tests;
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub mod security_tests;
 mod sessions;
 mod spaces;
 
@@ -1211,9 +1212,6 @@ mod normalize_email_tests {
         }
     }
 }
-
-#[cfg(test)]
-mod contract;
 
 #[cfg(test)]
 mod normalize_email_proptests {

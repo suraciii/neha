@@ -8,14 +8,13 @@ use neha::seq::Seq;
 use neha::time::Timestamp;
 use tempfile::{TempDir, tempdir};
 
-use crate::RegistrationMode;
-use crate::store::{
+use neha_host::store::{
     HostDefaultModelUpdate, HostDeploymentConfig, HostDeploymentConfigExt as _, HostModelRecord,
     HostProviderRecord, SpaceInvitationKind, SpaceInvitationStatus, email_change_code_purpose,
-    hash_token, reset_code_purpose, security_tests, space_invitation_code_purpose,
-    valid_compute_pool,
+    hash_token, reset_code_purpose, space_invitation_code_purpose, valid_compute_pool,
 };
-use crate::{HostError, HostStore, SpaceLeave};
+use neha_host::test_support::security_tests;
+use neha_host::{HostError, HostStore, RegistrationMode, SpaceLeave};
 
 struct ContractStores {
     _directory: TempDir,
@@ -66,8 +65,10 @@ impl ContractFixture for PostgresFixture {
             std::env::var("NEHA_TEST_DATABASE_SHARED_SCHEMA").is_ok_and(|value| value == "1");
         let (pool, _schema) = if shared {
             let _open_lock = PG_CONTRACT_LOCK.lock().await;
-            let (pool, _schema) = crate::postgres::test_pool_shared(&url).await.unwrap();
-            for table in crate::store::schema::HOST_SHARED_TABLES {
+            let (pool, _schema) = neha_deployment::test_support::postgres::test_pool_shared(&url)
+                .await
+                .unwrap();
+            for table in neha_host::store::schema::HOST_SHARED_TABLES {
                 sqlx::query(sqlx::AssertSqlSafe(format!("DELETE FROM {table}")))
                     .execute(&*pool)
                     .await
@@ -75,7 +76,9 @@ impl ContractFixture for PostgresFixture {
             }
             (pool, _schema)
         } else {
-            crate::postgres::test_pool(&url).await.unwrap()
+            neha_deployment::test_support::postgres::test_pool(&url)
+                .await
+                .unwrap()
         };
         let directory = tempdir().unwrap();
         let host = Arc::new(HostStore::open_postgres((*pool).clone()).await.unwrap());
@@ -433,8 +436,8 @@ async fn hosting_enforces_accounts_memberships_quota_and_retention<F: ContractFi
     );
     let subject_key = [42_u8; 32];
     fixture.host.set_subject_key(subject_key);
-    let owner_subject = crate::store::pairwise_subject(&subject_key, space.id, owner.id);
-    let member_subject = crate::store::pairwise_subject(&subject_key, space.id, member.id);
+    let owner_subject = neha_host::store::pairwise_subject(&subject_key, space.id, owner.id);
+    let member_subject = neha_host::store::pairwise_subject(&subject_key, space.id, member.id);
     assert_eq!(
         fixture
             .host
@@ -665,7 +668,7 @@ async fn hosting_enforces_accounts_memberships_quota_and_retention<F: ContractFi
     assert_eq!(restored.directory_synced_seq, None);
     assert_eq!(fixture.host.active_owned(owner.id).await.unwrap(), 1);
 
-    let retention = i64::try_from(crate::SPACE_RETENTION.as_micros()).unwrap_or(i64::MAX);
+    let retention = i64::try_from(neha_host::SPACE_RETENTION.as_micros()).unwrap_or(i64::MAX);
     let deleted_at = Timestamp::now().as_microseconds() - retention - 1;
     fixture
         .host
@@ -738,7 +741,7 @@ async fn hosting_enforces_accounts_memberships_quota_and_retention<F: ContractFi
             .is_empty()
     );
     let transfer_member_subject =
-        crate::store::pairwise_subject(&subject_key, transfer.id, member.id);
+        neha_host::store::pairwise_subject(&subject_key, transfer.id, member.id);
     assert_eq!(
         fixture
             .host
@@ -757,7 +760,7 @@ async fn hosting_enforces_accounts_memberships_quota_and_retention<F: ContractFi
         .await
         .unwrap();
     let rotated_owner_subject =
-        crate::store::pairwise_subject(&rotated_key, rotated_space.id, owner.id);
+        neha_host::store::pairwise_subject(&rotated_key, rotated_space.id, owner.id);
     assert_eq!(
         fixture
             .host
@@ -877,7 +880,7 @@ async fn hosting_enforces_accounts_memberships_quota_and_retention<F: ContractFi
         .unwrap();
     assert!(matches!(
         outcome,
-        crate::store::DepartLockedOutcome::TargetIsOwner
+        neha_host::store::DepartLockedOutcome::TargetIsOwner
     ));
     assert_eq!(
         fixture
@@ -930,14 +933,11 @@ async fn hosting_enforces_accounts_memberships_quota_and_retention<F: ContractFi
 
     // Admission policy persistence, open account creation, email verification, and reusable Space invitations.
     let mut cfg = fixture.host.deployment_config().await.unwrap();
-    cfg.registration_mode = Some(crate::RegistrationMode::Open);
+    cfg.registration_mode = Some(RegistrationMode::Open);
     cfg.default_space_quota = Some(2);
     fixture.host.set_deployment_config(&cfg).await.unwrap();
     let updated_cfg = fixture.host.deployment_config().await.unwrap();
-    assert_eq!(
-        updated_cfg.registration_mode,
-        Some(crate::RegistrationMode::Open)
-    );
+    assert_eq!(updated_cfg.registration_mode, Some(RegistrationMode::Open));
     assert_eq!(updated_cfg.default_space_quota, Some(2));
 
     let (open_a, _sess_a) = fixture
@@ -3742,7 +3742,7 @@ async fn direct_invitations_enforce_active_state_and_per_space_limits<F: Contrac
         .await
         .unwrap();
     host.activate_space(limit_space.id).await.unwrap();
-    for index in 0..crate::store::MAX_PENDING_DIRECT_INVITATIONS {
+    for index in 0..neha_host::store::MAX_PENDING_DIRECT_INVITATIONS {
         host.create_direct_space_invitation(
             owner.id,
             limit_space.id,
@@ -3990,7 +3990,7 @@ async fn spaces_carry_their_compute_pool_without_leaking_it<F: ContractFixture>(
         json.get("compute_pool").is_none(),
         "the public Space JSON must not leak its compute pool: {json}"
     );
-    let decoded: crate::HostSpace = serde_json::from_value(json).unwrap();
+    let decoded: neha_host::HostSpace = serde_json::from_value(json).unwrap();
     assert_eq!(
         decoded.compute_pool, "default",
         "a payload without compute_pool decodes as the default pool"
@@ -4122,7 +4122,7 @@ macro_rules! host_storage_contract_tests {
     };
 }
 
-host_storage_contract_tests!(sqlite, super::SqliteFixture);
+host_storage_contract_tests!(sqlite, crate::SqliteFixture);
 
 #[cfg(feature = "postgres")]
-host_storage_contract_tests!(postgres, super::PostgresFixture);
+host_storage_contract_tests!(postgres, crate::PostgresFixture);

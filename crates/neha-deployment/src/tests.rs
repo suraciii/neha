@@ -22,7 +22,9 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use neha_space::config::Storage;
 use neha_space::transport::SharedTransport;
 
-use super::{Config, HostAccount, HostStore, Hosting, Mailer, RunningHosting};
+use neha_host::{Config, HostAccount, HostStore, Mailer};
+
+use super::{Hosting, RunningHosting};
 
 mod admin;
 mod admission;

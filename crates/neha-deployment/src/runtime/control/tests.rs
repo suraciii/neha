@@ -11,7 +11,8 @@ use tokio::sync::Notify;
 use uuid::Uuid;
 
 use super::{ControlDelivery, ControlRequest, Owner};
-use crate::{Config, HostStore, Hosting, Mailer};
+use crate::Hosting;
+use neha_host::{Config, HostStore, Mailer};
 use neha_space::config::Storage;
 use neha_space::postgres::cluster::ClusterNode;
 use neha_space::proxy::ProxyConfig;

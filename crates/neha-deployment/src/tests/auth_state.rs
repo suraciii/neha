@@ -1,10 +1,8 @@
 //! Process-local and PostgreSQL authentication state tests moved from
 //! `neha-host` with the Deployment runtime database.
 
-use neha::auth_state::{self, AuthStateBackend, local, unix_micros_now};
+use neha::auth_state::{local, unix_micros_now};
 use neha_host::auth::state::postgres;
-
-use super::*;
 
 #[tokio::test]
 async fn rate_limits_slide_across_aligned_window_boundaries() {

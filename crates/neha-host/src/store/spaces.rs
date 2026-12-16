@@ -3636,7 +3636,7 @@ async fn set_space_member_subjects_in(
     Ok(updated)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl HostStore {
     /// Writes a recipient identifier onto an existing link invitation so the
     /// contract tests can prove the received inbox ignores bearer-token rows.

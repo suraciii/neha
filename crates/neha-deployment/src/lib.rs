@@ -49,7 +49,7 @@ pub mod test_support {
         };
 
         pub use super::super::postgres::{
-            control_pool_from, test_admin_pool, test_database_url, test_pool,
+            control_pool_from, test_admin_pool, test_database_url, test_pool, test_pool_shared,
         };
     }
 }

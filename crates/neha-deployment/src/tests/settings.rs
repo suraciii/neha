@@ -1545,10 +1545,11 @@ async fn legacy_duplicate_space_routes_and_space_authenticator_reset_are_gone() 
 #[cfg(feature = "postgres")]
 mod remote_refresh_tests {
     use super::*;
-    use crate::{Config, Hosting, Role, RunningHosting};
+    use crate::{Hosting, RunningHosting};
     use futures_util::SinkExt as _;
     use neha::record::EventKind;
     use neha::surface::{ClientFrame, PROTOCOL_VERSION, ServerFrame};
+    use neha_host::{Config, Role};
     use tokio_tungstenite::tungstenite::Message;
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 

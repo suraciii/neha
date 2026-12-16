@@ -94,6 +94,7 @@ pub fn registration_mode_from_env() -> Result<RegistrationMode, neha::config::Co
 #[doc(hidden)]
 pub mod test_support {
     pub use super::auth::authenticator::test_support as authenticator;
+    pub use super::store::security_tests;
 
     /// Hashes a password with Argon2id for fixtures that seed a legacy account row.
     pub fn password_hash(password: &str) -> String {

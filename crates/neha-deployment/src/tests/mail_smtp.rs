@@ -1,8 +1,8 @@
 //! Account email through a native SMTP relay.
 
 use super::*;
-use crate::{MailTransport, SmtpScheme, SmtpUrl};
 use neha_host::control_plane::mail::{self, MailFailure, MailLocale};
+use neha_host::{MailTransport, SmtpScheme, SmtpUrl};
 
 const MAIL_TEST_PATH: &str = "/api/host/admin/mail/test";
 const RECIPIENT: &str = "ops@example.test";

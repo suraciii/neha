@@ -1,7 +1,7 @@
 //! Real PostgreSQL 17 Gateway role isolation tests across Space and Host tables.
 
 use neha::id::Id;
-use neha_host::test_support::postgres as pg_test;
+use neha_deployment::test_support::postgres as pg_test;
 use sqlx::Connection as _;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 

@@ -15,8 +15,9 @@ use neha::error::ErrorCode;
 use neha::id::Id;
 use neha::record::{Author, EventDraft, EventKind};
 use neha::surface::{ClientFrame, CommandCall, PROTOCOL_VERSION, ServerFrame};
-use neha_host::test_support::postgres as pg_test;
-use neha_host::{Config, Hosting, Mailer, Role, RunningHosting};
+use neha_deployment::test_support::postgres as pg_test;
+use neha_deployment::{Hosting, RunningHosting};
+use neha_host::{Config, Mailer, Role};
 use neha_space::config::Storage;
 use neha_space::server::test_support as server_test;
 use neha_supervisor_client::WorkerConfig;
@@ -1672,7 +1673,7 @@ async fn cluster_cold_invitation_entry_waits_out_a_slow_owner_open() {
     // timeout, so the invitation entry must retry the idempotent provision
     // instead of surfacing a transient pending state.
     let (open_reached, open_release) =
-        neha_host::test_support::hosting::pause_open_for_test(space_id);
+        neha_deployment::test_support::hosting::pause_open_for_test(space_id);
     let owner = Node::start_single(
         tempfile::tempdir().unwrap(),
         (*pool).clone(),
@@ -1910,7 +1911,7 @@ async fn cluster_member_provision_pending_survives_a_lease_release_race() {
         .expect("the invitation");
     let invitation_token = token(invitation["url"].as_str().unwrap());
     let (reached, release) =
-        neha_host::test_support::hosting::pause_member_provision_for_test(space_id);
+        neha_deployment::test_support::hosting::pause_member_provision_for_test(space_id);
     let registering_host = Arc::clone(&host);
     let registering_token = invitation_token.clone();
     let registering = tokio::spawn(async move {
@@ -3549,13 +3550,14 @@ async fn timed_out_unfreeze_compensates_with_a_durable_freeze() {
     .await
     .unwrap();
 
-    let (reached, release) = neha_host::test_support::pause_unfreeze_cleanup_for_test(space_id);
-    let done = neha_host::test_support::unfreeze_done_for_test(space_id);
+    let (reached, release) =
+        neha_deployment::test_support::pause_unfreeze_cleanup_for_test(space_id);
+    let done = neha_deployment::test_support::unfreeze_done_for_test(space_id);
     // The Host's unfreeze timeout starts before the Owner can open the Space
     // and would otherwise race the delayed cleanup and the assertion against a
     // second Pod. Hold that boundary and fire it below, where the test needs
     // the Host to compensate for a timed-out unfreeze.
-    let unfreeze_timeout = neha_host::test_support::hold_unfreeze_timeout_for_test(space_id);
+    let unfreeze_timeout = neha_deployment::test_support::hold_unfreeze_timeout_for_test(space_id);
     let client = host.client.clone();
     let base = host.base.clone();
     let cookie = root_cookie.clone();

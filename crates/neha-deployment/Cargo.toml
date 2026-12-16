@@ -83,5 +83,10 @@ webauthn-rs = { version = "0.6.2", default-features = false, features = ["danger
 name = "it"
 required-features = ["test-support"]
 
+# The HostStore backend-neutral storage contract, one binary.
+[[test]]
+name = "host_contract"
+required-features = ["test-support"]
+
 [lints]
 workspace = true

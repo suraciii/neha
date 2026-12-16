@@ -114,8 +114,9 @@ pub async fn test_pool(url: &str) -> Result<(Arc<PgPool>, String), PostgresError
 
 /// Creates one shared Space + Host contract schema for transaction poolers that
 /// do not preserve per-client `options` startup parameters.
-#[cfg(test)]
-pub(crate) async fn test_pool_shared(url: &str) -> Result<(Arc<PgPool>, String), PostgresError> {
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub async fn test_pool_shared(url: &str) -> Result<(Arc<PgPool>, String), PostgresError> {
     neha_space::postgres::test_pool_shared_with(url, |connection| {
         Box::pin(schema::initialize_connection(connection))
     })
