@@ -282,6 +282,10 @@ pub trait BotHost: Send + Sync {
     fn schedule_container<'a>(&'a self, chat: Id) -> BoxFuture<'a, Result<Vec<Id>, String>>;
     /// Returns the Space's ephemeral runtime state, when the host has one.
     fn runtime(&self) -> Option<SharedRuntime>;
+    /// Returns whether one Computer's Workspace is resetting, or the host
+    /// cannot tell; a host that cannot read its runtime keeps Runs off the
+    /// Computer.
+    fn computer_resetting(&self, computer: Id) -> bool;
 }
 
 /// The write-admission port the Canvas and Memory gates use.

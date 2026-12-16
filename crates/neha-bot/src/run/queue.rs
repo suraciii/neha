@@ -2582,7 +2582,23 @@ pub fn computer_ready(
     links: &dyn BotLinksPort,
     computer: Id,
 ) -> bool {
-    if links.computer_resetting(computer) {
+    computer_ready_with_reset(
+        state,
+        links,
+        &|computer| links.computer_resetting(computer),
+        computer,
+    )
+}
+
+/// Whether one Computer is ready when its reset gate comes from a caller's
+/// port rather than the link table.
+pub fn computer_ready_with_reset(
+    state: &neha_record::state::State,
+    links: &dyn BotLinksPort,
+    resetting: &dyn Fn(Id) -> bool,
+    computer: Id,
+) -> bool {
+    if resetting(computer) {
         return false;
     }
     !state

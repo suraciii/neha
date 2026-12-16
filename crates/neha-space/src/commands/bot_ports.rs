@@ -372,6 +372,13 @@ impl BotHost for PlaneHost {
     fn runtime(&self) -> Option<crate::bot::runtime::SharedRuntime> {
         Some(self.upgrade()?.bot_runtime.clone())
     }
+
+    fn computer_resetting(&self, computer: Id) -> bool {
+        let Some(plane) = self.upgrade() else {
+            return true;
+        };
+        runtime_resetting(&plane.runtime, computer)
+    }
 }
 
 /// The link adapter over a command plane.
@@ -447,12 +454,16 @@ impl BotLinksPort for PlaneLinks {
     }
 
     fn computer_resetting(&self, computer: Id) -> bool {
-        self.plane
-            .runtime
-            .lock()
-            .ok()
-            .is_some_and(|runtime| runtime.is_resetting(computer))
+        runtime_resetting(&self.plane.runtime, computer)
     }
+}
+
+/// Reads the Space's reset gate, failing closed when the runtime lock is
+/// poisoned: an unreadable runtime keeps Runs off the Computer.
+fn runtime_resetting(runtime: &crate::state::SharedRuntime, computer: Id) -> bool {
+    runtime
+        .lock()
+        .map_or(true, |runtime| runtime.is_resetting(computer))
 }
 
 /// Returns one Computer's access capabilities in the Bot's own shape.
@@ -1587,6 +1598,10 @@ impl BotHost for crate::server::SpaceServer {
     fn runtime(&self) -> Option<crate::bot::runtime::SharedRuntime> {
         Some(self.plane.bot_runtime.clone())
     }
+
+    fn computer_resetting(&self, computer: Id) -> bool {
+        runtime_resetting(&self.plane.runtime, computer)
+    }
 }
 
 /// The handles Auto review resolution reads.
@@ -1945,4 +1960,34 @@ fn personal_selection(state: &State, acting: Id) -> Option<Selection> {
     candidates
         .into_iter()
         .find_map(|model| state_selection(state, model, ReviewModelSource::Personal, Some(acting)))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use neha::id::Id;
+
+    use super::runtime_resetting;
+
+    #[test]
+    fn a_poisoned_runtime_keeps_the_reset_gate_closed() {
+        let runtime: crate::state::SharedRuntime = Default::default();
+        let computer = Id::new();
+        assert!(!runtime_resetting(&runtime, computer));
+        runtime.lock().unwrap().begin_reset(computer);
+        assert!(runtime_resetting(&runtime, computer));
+
+        let runtime: crate::state::SharedRuntime = Default::default();
+        let poison = Arc::clone(&runtime);
+        let _ = std::thread::spawn(move || {
+            let _guard = poison.lock().unwrap();
+            panic!("poison the Space runtime");
+        })
+        .join();
+        assert!(
+            runtime_resetting(&runtime, Id::new()),
+            "an unreadable runtime keeps Runs off the Computer"
+        );
+    }
 }

@@ -186,6 +186,19 @@ pub struct StandingOps<'a> {
 }
 
 impl<'a> StandingOps<'a> {
+    /// Whether one Bot's Computer is ready for a scheduled firing.
+    ///
+    /// The Space host owns the reset gate, so a resetting Computer (or an
+    /// unreadable host runtime) keeps Standing Work offline and lets a stale
+    /// queued Run be superseded.
+    fn bot_online(&self, state: &neha_record::state::State, computer: Id) -> bool {
+        let resetting = |computer: Id| match self.server {
+            Some(server) => server.computer_resetting(computer),
+            None => self.links.computer_resetting(computer),
+        };
+        crate::run::computer_ready_with_reset(state, self.links, &resetting, computer)
+    }
+
     /// Creates Standing Work for the acting User.
     #[allow(clippy::too_many_arguments)]
     pub async fn create(
@@ -598,7 +611,7 @@ impl<'a> StandingOps<'a> {
             state
                 .bots
                 .get(&work.bot)
-                .is_some_and(|bot| crate::run::computer_ready(&state, self.links, bot.computer))
+                .is_some_and(|bot| self.bot_online(&state, bot.computer))
         };
         let superseded = if manual || bot_online {
             None
