@@ -14,6 +14,7 @@ use neha::computer::{Action, ComputerRuntime, Picture};
 use neha::id::Id;
 use neha::record::{ActionStatus as RecordedActionStatus, Author, Event, EventDraft, EventKind};
 use neha::surface::ProviderProtocol;
+use neha::vault::SecretString;
 use neha_loop::model::Message as LoopMessage;
 use neha_loop::{Continuation, LoopError, Resume, RunOutcome, RunRequest, Yield};
 use serde_json::{Value, json};
@@ -43,10 +44,10 @@ pub trait RunActionRuntime: ComputerRuntime + neha_loop::run::Runtime + Send + S
     /// Returns the Vault values a recovered action's output must be scrubbed with.
     fn recovered_action_values(
         &self,
-    ) -> impl std::future::Future<Output = Result<Vec<String>, String>> + Send;
+    ) -> impl std::future::Future<Output = Result<Vec<SecretString>, String>> + Send;
 
     /// Builds the text scrubber for one recovered action's values.
-    fn scrubbed(&self, values: &[String]) -> super::redaction::Scrubbed;
+    fn scrubbed(&self, values: &[SecretString]) -> super::redaction::Scrubbed;
 }
 
 /// The prepared inputs and capabilities one Model execution uses.

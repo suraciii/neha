@@ -1066,12 +1066,10 @@ async fn a_deleted_strict_historical_entry_is_skipped() {
         strict: Some(Some(Id::new())),
     };
 
-    assert_eq!(
-        runtime
-            .historical_values(&space.plane.secrets, vec![historical])
-            .await,
-        Some(Vec::new())
-    );
+    let values: Option<Vec<neha::vault::SecretString>> = runtime
+        .historical_values(&space.plane.secrets, vec![historical])
+        .await;
+    assert_eq!(values, Some(Vec::new()));
 }
 
 #[tokio::test]
@@ -3794,7 +3792,10 @@ async fn a_recovered_action_records_a_value_free_failure_when_the_vault_cannot_b
     let runtime = vault_runtime(&space, (owner, bot, chat, run), workspace.path());
     // The readable selection is what the recovered output is scrubbed with.
     assert_eq!(
-        runtime.recovered_action_values().await,
+        runtime.recovered_action_values().await.map(|values| values
+            .into_iter()
+            .map(|value| value.as_str().to_owned())
+            .collect::<Vec<_>>()),
         Ok(vec![value.to_owned()])
     );
 
@@ -5620,16 +5621,30 @@ async fn a_structured_card_saves_defaults_and_delivers_a_file() {
     .unwrap();
     assert!(unreadable.is_empty());
     assert_eq!(environment.len(), 1);
+    let variables: Vec<(String, String)> = environment[0]
+        .variables
+        .iter()
+        .map(|(key, value)| (key.clone(), value.as_str().to_owned()))
+        .collect();
     assert_eq!(
-        environment[0].variables,
+        variables,
         vec![("PROD_BASTION_PASSPHRASE".to_owned(), "key-pass".to_owned())]
     );
+    let files: Vec<(String, String)> = environment[0]
+        .files
+        .iter()
+        .map(|(key, value)| (key.clone(), value.as_str().to_owned()))
+        .collect();
     assert_eq!(
-        environment[0].files,
+        files,
         vec![("PROD_BASTION_PRIVATE_KEY_FILE".to_owned(), pem.to_owned())]
     );
     let mut scrubbed = environment[0].values.clone();
     scrubbed.sort_unstable();
+    let scrubbed: Vec<String> = scrubbed
+        .into_iter()
+        .map(|value| value.as_str().to_owned())
+        .collect();
     assert_eq!(
         scrubbed,
         vec![pem.to_owned(), "key-pass".to_owned()],

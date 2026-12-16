@@ -15,6 +15,7 @@ use neha_bot::run::{
 
 use neha::id::Id;
 use neha::record::{Author, FileAdded, MAX_FILE_NAME_BYTES, McpTransport};
+use neha::vault::SecretString;
 use neha_computer::{ActionResult, ToolOutput};
 use serde_json::Value;
 
@@ -473,7 +474,7 @@ impl RedactingRuntime<'_> {
         server: Option<&crate::state::McpServerView>,
         credential: Option<&str>,
         redactions: &[String],
-        vault_values: &[String],
+        vault_values: &[SecretString],
     ) -> SecretSet {
         let mut builder = SecretSet::builder();
         crate::vault::add_connection(
@@ -497,7 +498,7 @@ impl RedactingRuntime<'_> {
         server: Option<&crate::state::McpServerView>,
         credential: Option<&str>,
         redactions: &[String],
-        vault_values: &[String],
+        vault_values: &[SecretString],
     ) -> (SecretSet, SecretSet, SecretSet) {
         let mut cred_builder = SecretSet::builder();
         let mut vault_builder = SecretSet::builder();
@@ -543,7 +544,7 @@ impl RedactingRuntime<'_> {
         server: Option<&crate::state::McpServerView>,
         credential: Option<&str>,
         redactions: &[String],
-        vault_values: &[String],
+        vault_values: &[SecretString],
         client: &mut McpCallClient,
     ) -> ActionResult {
         let (credential_secrets, vault_secrets, all_secrets) =

@@ -3464,7 +3464,7 @@ async fn an_mcp_answer_scrubs_each_field_once_so_the_marker_does_not_nest() {
     let (space, owner, bot, chat, run) = vault_recorder_space().await;
     let workspace = tempfile::tempdir().unwrap();
     let runtime = vault_runtime(&space, (owner, bot, chat, run), workspace.path());
-    let values = vec![value.to_owned()];
+    let values: Vec<neha::vault::SecretString> = vec![value.into()];
     let answer = crate::mcp::McpAnswer {
         content: vec![crate::mcp::McpContent::Text(value.to_owned())],
         is_error: false,

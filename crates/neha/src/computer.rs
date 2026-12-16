@@ -10,12 +10,12 @@
 use std::collections::VecDeque;
 use std::time::Duration;
 
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use ts_rs::TS;
-use zeroize::{Zeroize, Zeroizing};
 
 pub use crate::record::ShellOutput;
+pub use crate::vault::SecretString as SecretText;
 
 /// The time a shell command may run before its process group is killed.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -56,87 +56,6 @@ pub const MAX_BROWSER_PATH_BYTES: usize = 4096;
 
 /// The most browser page tabs a snapshot lists.
 pub const MAX_BROWSER_TABS: usize = 16;
-
-/// A single-line Vault secret carried by a screen or browser command.
-///
-/// Every copy clears itself when dropped, including clones, refused frames,
-/// cancelled actions, and the copy serialized onto a channel. `Debug` never
-/// prints the value, and serde keeps the plain string shape on the wire.
-#[derive(Clone, Default, PartialEq, Eq)]
-pub struct SecretText(Zeroizing<String>);
-
-impl SecretText {
-    /// Wraps one secret value.
-    #[must_use]
-    pub fn new(value: impl Into<String>) -> Self {
-        Self(Zeroizing::new(value.into()))
-    }
-
-    /// Returns the secret text.
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        self.0.as_str()
-    }
-}
-
-impl std::fmt::Debug for SecretText {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("[redacted]")
-    }
-}
-
-impl std::ops::Deref for SecretText {
-    type Target = str;
-
-    fn deref(&self) -> &str {
-        self.0.as_str()
-    }
-}
-
-impl AsRef<str> for SecretText {
-    fn as_ref(&self) -> &str {
-        self.0.as_str()
-    }
-}
-
-impl From<String> for SecretText {
-    fn from(value: String) -> Self {
-        Self(Zeroizing::new(value))
-    }
-}
-
-impl From<&str> for SecretText {
-    fn from(value: &str) -> Self {
-        Self::new(value)
-    }
-}
-
-impl From<Zeroizing<String>> for SecretText {
-    fn from(value: Zeroizing<String>) -> Self {
-        Self(value)
-    }
-}
-
-impl Zeroize for SecretText {
-    fn zeroize(&mut self) {
-        self.0.zeroize();
-    }
-}
-
-impl zeroize::ZeroizeOnDrop for SecretText {}
-
-impl Serialize for SecretText {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(self.0.as_str())
-    }
-}
-
-impl<'de> Deserialize<'de> for SecretText {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let value = String::deserialize(deserializer)?;
-        Ok(Self(Zeroizing::new(value)))
-    }
-}
 
 /// Whether one browser control ref names the canonical `@e<digits>` shape.
 ///

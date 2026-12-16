@@ -1925,8 +1925,8 @@ mod process_events {
             .await
             .unwrap();
         let exited_launch = LaunchSecrets {
-            token: Some("bot-token-value".to_owned()),
-            values: vec!["vault-value".to_owned()],
+            token: Some("bot-token-value".into()),
+            values: vec!["vault-value".into()],
         };
         store_launch_secrets(plane.secrets.as_ref(), local, "l-exited", &exited_launch)
             .await
@@ -4573,8 +4573,8 @@ mod process_events {
             .await
             .unwrap();
         let launch = Arc::new(LaunchSecrets {
-            token: Some("run-token".to_owned()),
-            values: vec!["vault-value".to_owned()],
+            token: Some("run-token".into()),
+            values: vec!["vault-value".into()],
         });
         store_launch_secrets(plane.secrets.as_ref(), computer, session, &launch)
             .await

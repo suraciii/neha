@@ -17,18 +17,19 @@ use neha::id::Id;
 use neha::surface::SshAuthInput;
 use neha::vault::{
     VaultBots, VaultFieldFormat, VaultFieldType, VaultKind, VaultSchema, VaultTemplate,
-    VaultVariable, decode_secret_values, entry_variables,
+    VaultVariable, decode_secret_values_clearing, entry_variables,
 };
 use neha_record::state::{State, StateRef, VaultView};
 use neha_record::store::{RecordBackend, StoreError, StoredVaultValue};
 use serde_json::{Value, json};
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
 
 mod collect;
 
 pub use neha::redact::{
     REDACTED, SecretSet, add_connection, add_plain_connection, add_run, run as run_scope,
 };
+pub use neha::vault::SecretString;
 
 /// Opens a sealed Vault value only for the identity and generation that sealed it.
 ///
@@ -101,12 +102,15 @@ impl<T: RecordBackend + ?Sized> VaultValueSource for T {
 /// schema names, so a caller that guards output must fail closed instead of
 /// keeping unreadable bytes.
 #[must_use]
-pub fn scrub_field_values(schema: Option<&VaultSchema>, plaintext: &str) -> Option<Vec<String>> {
-    let fields = decode_secret_values(schema, plaintext)?;
+pub fn scrub_field_values(
+    schema: Option<&VaultSchema>,
+    plaintext: &str,
+) -> Option<Vec<SecretString>> {
+    let fields = decode_secret_values_clearing(schema, plaintext)?;
     Some(
         fields
             .into_values()
-            .filter(|value| !value.is_empty())
+            .filter(|value| !value.as_str().is_empty())
             .collect(),
     )
 }
@@ -119,12 +123,12 @@ pub struct SecretEnv {
     /// The entry's identifier, for the audit.
     pub entry: Id,
     /// The variables the single-line secrets arrive under, with their values.
-    pub variables: Vec<(String, String)>,
+    pub variables: Vec<(String, SecretString)>,
     /// The variables the `multiline` secrets arrive under, with the file
     /// contents the Computer writes into its sandbox.
-    pub files: Vec<(String, String)>,
+    pub files: Vec<(String, SecretString)>,
     /// The unsealed values, for the scrubber: no variable names.
-    pub values: Vec<String>,
+    pub values: Vec<SecretString>,
 }
 
 /// One Vault entry a delivery could not read.
@@ -188,13 +192,13 @@ pub struct VaultValueRef {
 #[derive(Default)]
 pub struct VaultSelection {
     /// The variables the action's env adds, after the Space's own.
-    pub environment: Vec<(String, String)>,
+    pub environment: Vec<(String, SecretString)>,
     /// The files the Computer writes into its sandbox before the action runs.
-    pub secret_files: Vec<(String, String)>,
+    pub secret_files: Vec<(String, SecretString)>,
     /// The entries the audit names.
     pub entries: Vec<Id>,
     /// The values the recorded result must not carry.
-    pub values: Vec<String>,
+    pub values: Vec<SecretString>,
     /// The entries this selection could not read.
     pub unreadable: Vec<UnreadableSecret>,
 }
@@ -458,14 +462,12 @@ pub async fn vault_entry_readable<S: VaultValueSource + ?Sized>(
         let readable = open_stored_vault_value(sealer, entry, owner, sealed, values)
             .map(Zeroizing::new)
             .is_ok_and(|plaintext| {
-                let Some(fields) = decode_secret_values(schema, &plaintext) else {
+                let Some(fields) = decode_secret_values_clearing(schema, &plaintext) else {
                     return false;
                 };
-                // The probe only checks the payload's shape; clear the decoded
-                // secrets with the plaintext when it ends.
-                let cleared: Vec<Zeroizing<String>> =
-                    fields.into_values().map(Zeroizing::new).collect();
-                drop(cleared);
+                // The probe only checks the payload's shape; every decoded
+                // field clears when it drops.
+                drop(fields);
                 true
             });
         let current = state.read().ok().and_then(|state| {
@@ -666,7 +668,7 @@ pub struct ResolvedSecretField {
     /// The resolved secret field key.
     pub field: String,
     /// The unsealed secret value.
-    pub value: Zeroizing<String>,
+    pub value: SecretString,
 }
 
 impl std::fmt::Debug for ResolvedSecretField {
@@ -813,26 +815,19 @@ pub async fn resolve_secret_field<S: VaultValueSource + ?Sized>(
             ));
         }
     };
-    let Some(mut decoded) = decode_secret_values(schema.as_ref(), &plaintext) else {
+    let Some(mut decoded) = decode_secret_values_clearing(schema.as_ref(), &plaintext) else {
         return Err(format!(
             "the Vault entry \"{entry_name}\" needs attention and cannot be typed"
         ));
     };
     let Some(value) = decoded
         .remove(&field_key)
-        .filter(|value| !value.is_empty())
-        .map(Zeroizing::new)
+        .filter(|value| !value.as_str().is_empty())
     else {
-        for value in decoded.values_mut() {
-            value.zeroize();
-        }
         return Err(format!(
             "the Vault entry \"{entry_name}\" has no value for secret field \"{field_key}\""
         ));
     };
-    for other in decoded.values_mut() {
-        other.zeroize();
-    }
     if value.contains(['\n', '\r']) {
         return Err(format!(
             "the multiline secret field \"{field_key}\" on \"{entry_name}\" cannot be typed into a screen"
@@ -861,7 +856,7 @@ pub struct ResolvedVaultField {
     pub field: String,
     /// The value to type into the screen; clearing it on drop keeps the
     /// plaintext from lingering after the fill.
-    pub value: Zeroizing<String>,
+    pub value: SecretString,
 }
 
 impl std::fmt::Debug for ResolvedVaultField {
@@ -950,7 +945,7 @@ fn public_field_text(
     key: &str,
     field_type: VaultFieldType,
     value: &Value,
-) -> Result<Zeroizing<String>, String> {
+) -> Result<SecretString, String> {
     let text = match (field_type, value) {
         (VaultFieldType::String, Value::String(text)) => text.clone(),
         (VaultFieldType::Integer | VaultFieldType::Number, Value::Number(number)) => {
@@ -963,7 +958,7 @@ fn public_field_text(
         }
     };
     check_fill_text(entry_name, key, &text)?;
-    Ok(Zeroizing::new(text))
+    Ok(SecretString::from(text))
 }
 
 /// Checks one resolved value may be typed into a screen as one text event.
@@ -1095,17 +1090,12 @@ pub async fn resolve_owner_vault_field<S: VaultValueSource + ?Sized>(
                     ));
                 }
             };
-            let Some(decoded) = decode_secret_values(schema.as_ref(), &plaintext) else {
+            let Some(mut decoded) = decode_secret_values_clearing(schema.as_ref(), &plaintext)
+            else {
                 return Err(format!(
                     "the Vault entry \"{entry_name}\" needs attention and cannot be typed"
                 ));
             };
-            // Every decoded field is cleared on drop, including the fields
-            // this fill does not type.
-            let mut decoded: HashMap<String, Zeroizing<String>> = decoded
-                .into_iter()
-                .map(|(key, value)| (key, Zeroizing::new(value)))
-                .collect();
             let Some(value) = decoded.remove(&key) else {
                 return Err(format!(
                     "the Vault entry \"{entry_name}\" has no value for field \"{key}\""
@@ -1340,11 +1330,13 @@ pub async fn ssh_auth_from_credential<S: VaultValueSource + ?Sized>(
         .map_err(|_| format!("the Vault entry \"{name}\" cannot be read right now"))?;
     let plaintext = open_stored_vault_value(sealer, entry, entry_owner, sealed, &rows)
         .map_err(|_| format!("the Vault entry \"{name}\" needs attention and cannot be opened"))?;
-    let Some(decoded) = decode_secret_values(Some(&schema), &plaintext).filter(|decoded| {
-        decoded
-            .keys()
-            .all(|key| schema.field(key).is_some_and(|field| field.secret))
-    }) else {
+    let Some(decoded) =
+        decode_secret_values_clearing(Some(&schema), &plaintext).filter(|decoded| {
+            decoded
+                .keys()
+                .all(|key| schema.field(key).is_some_and(|field| field.secret))
+        })
+    else {
         return Err(format!(
             "the Vault entry \"{name}\" needs attention and cannot be decoded"
         ));
@@ -1354,8 +1346,8 @@ pub async fn ssh_auth_from_credential<S: VaultValueSource + ?Sized>(
             .field(key)
             .filter(|field| field.secret)
             .and_then(|_| decoded.get(key))
-            .filter(|value| !value.is_empty())
-            .cloned()
+            .filter(|value| !value.as_str().is_empty())
+            .map(|value| value.as_str().to_owned())
     };
     let auth = if let Some(private_key) = secret("private_key") {
         SshAuthInput::PrivateKey {
@@ -1439,7 +1431,8 @@ pub async fn secret_environment<S: VaultValueSource + ?Sized>(
                 // The schema decides how the sealed bytes are read; a
                 // plaintext that is not the shape it names is unreadable,
                 // never a value to guess at.
-                let Some(fields) = decode_secret_values(schema.as_ref(), &plaintext) else {
+                let Some(fields) = decode_secret_values_clearing(schema.as_ref(), &plaintext)
+                else {
                     tracing::warn!(
                         target: "neha::vault",
                         event = "vault.fail",
@@ -1464,7 +1457,7 @@ pub async fn secret_environment<S: VaultValueSource + ?Sized>(
                     let Some(value) = fields.get(&variable.field) else {
                         continue;
                     };
-                    if value.is_empty() {
+                    if value.as_str().is_empty() {
                         continue;
                     }
                     delivery.values.push(value.clone());
@@ -1495,6 +1488,103 @@ pub async fn secret_environment<S: VaultValueSource + ?Sized>(
     }
 
     Ok((environment, unreadable))
+}
+
+/// Resolves only the Vault values and audit entries a scrubber needs, without
+/// building or holding shell environment and secret-file deliveries.
+///
+/// Actions that never hand Vault values to a shell or script (File, Screen,
+/// browser, and app actions) use this selection: the unsealed values still
+/// clear on drop, the audit entries and unreadable-entry set match
+/// [`secret_environment`], and no delivery variables or file contents are
+/// materialized.
+#[allow(clippy::too_many_arguments)]
+pub async fn secret_scrubber_selection<S: VaultValueSource + ?Sized>(
+    store: &S,
+    state: StateRef<'_>,
+    sealer: &dyn VaultSealer,
+    owner: Id,
+    bot: Id,
+    run: Option<Id>,
+) -> Result<VaultSelection, String> {
+    let entries = vault_secret_entries(state, owner, bot, run)?;
+    let ids: Vec<Id> = entries.iter().map(|(selected, _)| selected.entry).collect();
+    let mut values = store
+        .vault_values_for(&ids)
+        .await
+        .map_err(|error| format!("cannot read the Vault entries: {error}"))?;
+    let mut selection = VaultSelection::default();
+    for (selected, view) in entries {
+        let name = view.name.clone();
+        let schema = view.entry_schema();
+        let Ok(variables) = entry_variables(&name, schema.as_ref()) else {
+            tracing::warn!(
+                target: "neha::vault",
+                event = "vault.fail",
+                entry = %selected.entry,
+                name = %name,
+                "cannot derive a Vault entry's delivery variables; leaving it out of the scrubber"
+            );
+            continue;
+        };
+        match read_selected_vault_value(
+            store,
+            state,
+            sealer,
+            owner,
+            bot,
+            run,
+            selected,
+            &mut values,
+        )
+        .await?
+        {
+            VaultRead::Value(plaintext) => {
+                let Some(fields) = decode_secret_values_clearing(schema.as_ref(), &plaintext)
+                else {
+                    tracing::warn!(
+                        target: "neha::vault",
+                        event = "vault.fail",
+                        entry = %selected.entry,
+                        name = %name,
+                        "cannot decode a Vault entry's sealed values; leaving it out of the scrubber"
+                    );
+                    selection.unreadable.push(UnreadableSecret {
+                        entry: selected.entry,
+                        name,
+                        sealed: selected.sealed,
+                    });
+                    continue;
+                };
+                for variable in variables {
+                    let Some(value) = fields.get(&variable.field) else {
+                        continue;
+                    };
+                    if value.as_str().is_empty() {
+                        continue;
+                    }
+                    selection.values.push(value.clone());
+                }
+                selection.entries.push(selected.entry);
+            }
+            VaultRead::Unreadable(sealed) => {
+                tracing::warn!(
+                    target: "neha::vault",
+                    event = "vault.fail",
+                    entry = %selected.entry,
+                    name = %name,
+                    "cannot read a Vault entry; leaving it out of the scrubber"
+                );
+                selection.unreadable.push(UnreadableSecret {
+                    entry: selected.entry,
+                    name,
+                    sealed,
+                });
+            }
+            VaultRead::Unavailable => {}
+        }
+    }
+    Ok(selection)
 }
 
 /// The Vault entries one Bot may use for one User, with their current projection.
@@ -1771,6 +1861,8 @@ mod tests {
 
     #[tokio::test]
     async fn an_owner_fill_resolves_only_the_owners_own_eligible_fields() {
+        use zeroize::Zeroize as _;
+
         let mut fixture = VaultFixture::new();
         let owner = fixture.owner;
         let secret = "Unit-Pass-321!";
@@ -1785,13 +1877,19 @@ mod tests {
             &sealed_json(&[("password", secret)]),
         );
 
-        let resolved = fixture.resolve(owner, "bank", "password").await.unwrap();
+        let mut resolved = fixture.resolve(owner, "bank", "password").await.unwrap();
         assert_eq!(resolved.entry, entry);
         assert_eq!(resolved.field, "password");
         assert_eq!(resolved.value.as_str(), secret);
         assert!(
             !format!("{resolved:?}").contains(secret),
             "the resolver result redacts its value: {resolved:?}"
+        );
+        assert_eq!(resolved.value.as_str(), secret);
+        resolved.value.zeroize();
+        assert!(
+            resolved.value.as_str().is_empty(),
+            "the resolved secret clears in place"
         );
 
         // The public field comes from the projection.
@@ -1887,5 +1985,79 @@ mod tests {
                 .as_str(),
             "Shape-Pass-654!"
         );
+    }
+
+    #[tokio::test]
+    async fn resolve_secret_field_returns_a_clearing_owner_and_refuses_value_free() {
+        use zeroize::Zeroize as _;
+
+        let mut fixture = VaultFixture::new();
+        let owner = fixture.owner;
+        fixture.record_entry("bank", None, None, None, "Secret-Pass-1");
+        let mut resolved = resolve_secret_field(
+            &fixture.store,
+            &fixture.state,
+            &PlaintextSealer,
+            SecretFieldTarget {
+                owner,
+                bot: Id::new(),
+                run: Id::new(),
+                entry_name: "bank",
+                field: None,
+            },
+        )
+        .await
+        .expect("the legacy entry resolves");
+        assert_eq!(resolved.value.as_str(), "Secret-Pass-1");
+        assert!(!format!("{resolved:?}").contains("Secret-Pass-1"));
+        resolved.value.zeroize();
+        assert!(resolved.value.as_str().is_empty());
+        let refused = resolve_secret_field(
+            &fixture.store,
+            &fixture.state,
+            &PlaintextSealer,
+            SecretFieldTarget {
+                owner,
+                bot: Id::new(),
+                run: Id::new(),
+                entry_name: "bank",
+                field: Some("missing"),
+            },
+        )
+        .await
+        .expect_err("an unknown field is refused");
+        assert!(!refused.contains("Secret-Pass-1"), "{refused}");
+    }
+
+    #[test]
+    fn clearing_decoder_keeps_decoded_secret_fields_in_clearing_owners() {
+        use neha::vault::{SecretString, decode_secret_values_clearing};
+        use zeroize::{Zeroize, ZeroizeOnDrop};
+
+        fn clearing<T: Zeroize + ZeroizeOnDrop>() {}
+        clearing::<SecretString>();
+
+        let schema = VaultSchema::new(
+            vec![VaultFieldSpec::secret_text("password", "Password")],
+            vec!["password".to_owned()],
+        );
+        let mut fields = decode_secret_values_clearing(
+            Some(&schema),
+            r#"{"password":"decoded-secret","other":"other-secret"}"#,
+        )
+        .expect("the payload decodes");
+        let mut password = fields.remove("password").expect("password field");
+        assert_eq!(password.as_str(), "decoded-secret");
+        password.zeroize();
+        assert!(password.as_str().is_empty());
+        let other: &SecretString = &fields["other"];
+        assert_eq!(other.as_str(), "other-secret");
+        assert!(decode_secret_values_clearing(Some(&schema), "not-json").is_none());
+        let selection = VaultSelection {
+            values: vec![SecretString::from("selection-secret")],
+            ..VaultSelection::default()
+        };
+        let values: &[SecretString] = &selection.values;
+        assert_eq!(values[0].as_str(), "selection-secret");
     }
 }

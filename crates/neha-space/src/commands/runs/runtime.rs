@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use neha::computer::SecretText;
 use neha::id::Id;
 use neha::record::EventKind;
+use neha::vault::SecretString;
 use neha_computer::screen_driver::{Pointer, ScreenCommand};
 use neha_computer::{Action, ActionResult, ComputerRuntime, ToolOutput};
 use neha_loop::model::ReasoningCapture;
@@ -42,7 +43,7 @@ fn bot_secrets(secrets: Option<&Secrets>) -> Option<&dyn neha_bot::ports::BotSec
 use crate::state::StateAccess as _;
 #[cfg(test)]
 use crate::vault::VaultValueRef;
-use crate::vault::{VaultSelection, secret_environment};
+use crate::vault::{VaultSelection, secret_environment, secret_scrubber_selection};
 
 #[cfg(any(test, feature = "test-support"))]
 use crate::commands::pause_after_screen_check;
@@ -185,6 +186,24 @@ pub(crate) const UNCHANGED_SCREEN_TEXT: &str =
 
 /// How many consecutive unchanged `screen_act` tails warn about a loop.
 const UNCHANGED_SCREEN_LOOP: usize = 3;
+
+/// Copies clearing Vault pairs into the ordinary strings the existing wire and
+/// process APIs take. The clearing owner remains the source of truth until
+/// this delivery boundary, where the Computer's protocol owns its own copies.
+fn plain_secret_pairs(pairs: &[(String, SecretString)]) -> Vec<(String, String)> {
+    pairs
+        .iter()
+        .map(|(key, value)| (key.clone(), value.as_str().to_owned()))
+        .collect()
+}
+
+/// Wraps ordinary environment pairs into clearing owners.
+fn secret_pairs_from_plain(pairs: &[(String, String)]) -> Vec<(String, SecretString)> {
+    pairs
+        .iter()
+        .map(|(key, value)| (key.clone(), SecretString::from(value.as_str())))
+        .collect()
+}
 
 /// A pause between a process frame's last awaited preparation and its send.
 ///
@@ -473,8 +492,8 @@ impl RedactingRuntime<'_> {
     }
 
     /// Returns this run's compiled redaction rule for one action's Vault values.
-    pub(crate) fn scrubbed(&self, values: &[String]) -> Scrubbed {
-        Scrubbed::new(self.secret.as_deref(), values)
+    pub(crate) fn scrubbed(&self, values: &[SecretString]) -> Scrubbed {
+        Scrubbed::from_secret_values(self.secret.as_deref(), values)
     }
 
     /// Returns why this Run may not call one Computer's local MCP server.
@@ -583,6 +602,23 @@ impl RedactingRuntime<'_> {
             self.acting,
             self.bot,
             self.run,
+        )
+        .await
+    }
+
+    /// Resolves only the Vault values a non-delivering action's scrubber
+    /// needs; shell and process delivery stays on [`Self::vault_selection`].
+    async fn vault_scrubber_selection(&self) -> Result<VaultSelection, String> {
+        let Some(secrets) = self.secrets else {
+            return Ok(VaultSelection::default());
+        };
+        secret_scrubber_selection(
+            self.store,
+            self.state,
+            secrets,
+            self.acting,
+            self.bot,
+            Some(self.run),
         )
         .await
     }
@@ -800,7 +836,11 @@ impl RedactingRuntime<'_> {
         }
         // One selection decides the environment, the audit, and the scrubber of
         // this call: the Vault may have changed since the call before it.
-        let selection = match self.vault_selection().await {
+        let selection = match if starting {
+            self.vault_selection().await
+        } else {
+            self.vault_scrubber_selection().await
+        } {
             Ok(selection) => selection,
             Err(error) => return ActionResult::failed(error),
         };
@@ -819,8 +859,8 @@ impl RedactingRuntime<'_> {
             selection.environment.clone()
         };
         if starting {
-            runtime.set_env(environment.clone());
-            runtime.set_secret_files(selection.secret_files.clone());
+            runtime.set_env(plain_secret_pairs(&environment));
+            runtime.set_secret_files(plain_secret_pairs(&selection.secret_files));
             if let Err(error) = self.audit_vault_use(&selection.entries, target).await {
                 return ActionResult::failed(format!(
                     "the Vault's use could not be recorded: {error}"
@@ -852,7 +892,7 @@ impl RedactingRuntime<'_> {
                 *label = cleaned;
             }
             Some(std::sync::Arc::new(LaunchSecrets {
-                token: self.secret.clone(),
+                token: self.secret.as_deref().map(SecretString::from),
                 values,
             }))
         } else {
@@ -1069,9 +1109,11 @@ impl RedactingRuntime<'_> {
         computer: Id,
         call: &neha_computer::ProcessCall,
         start: &BackgroundStart,
-        environment: &[(String, String)],
+        environment: &[(String, SecretString)],
         selection: &VaultSelection,
     ) -> ActionResult {
+        let environment = plain_secret_pairs(environment);
+        let secret_files = plain_secret_pairs(&selection.secret_files);
         let neha_computer::ProcessCall::Start {
             command,
             cwd,
@@ -1097,8 +1139,8 @@ impl RedactingRuntime<'_> {
             cwd: cwd.as_deref(),
             pty: *pty,
             wait: std::time::Duration::from_millis(*wait_ms),
-            env: environment,
-            secret_files: &selection.secret_files,
+            env: &environment,
+            secret_files: &secret_files,
             background: true,
             owner_key: Some(&start.owner_key),
             label: label.as_deref(),
@@ -1711,7 +1753,7 @@ impl RedactingRuntime<'_> {
     /// The rules the session started under join the target Computer's current
     /// ones. The startup Bot token is added as a value too: a Run recovery may
     /// issue a new token, and the old one is still a secret the session holds.
-    fn process_scrubber(&self, launch: &LaunchSecrets, current: &[String]) -> Scrubbed {
+    fn process_scrubber(&self, launch: &LaunchSecrets, current: &[SecretString]) -> Scrubbed {
         process_scrubber(self.secret.as_deref(), launch, current)
     }
 
@@ -1725,7 +1767,7 @@ impl RedactingRuntime<'_> {
         &self,
         computer: Id,
         selection: &VaultSelection,
-    ) -> Option<Vec<String>> {
+    ) -> Option<Vec<SecretString>> {
         redaction_values(
             self.state,
             self.store,
@@ -1747,7 +1789,7 @@ impl RedactingRuntime<'_> {
         &self,
         secrets: &Secrets,
         previous: Vec<VaultValueRef>,
-    ) -> Option<Vec<String>> {
+    ) -> Option<Vec<SecretString>> {
         historical_values(self.state, self.store, secrets, self.acting, previous).await
     }
 
@@ -1757,7 +1799,7 @@ impl RedactingRuntime<'_> {
     /// received, so the selection must be readable before the output enters
     /// the record. When it cannot be read the action records a value-free
     /// failure instead of the unscrubbed output.
-    pub(crate) async fn recovered_action_values(&self) -> Result<Vec<String>, String> {
+    pub(crate) async fn recovered_action_values(&self) -> Result<Vec<SecretString>, String> {
         let selection = self.vault_selection().await?;
         // A recovered output can repeat a value an earlier action received, so
         // the selection must be whole: a partial scrubber would record the
@@ -1951,14 +1993,14 @@ async fn selected_vault_values(
 ) -> Result<VaultSelection, String> {
     let Some(secrets) = secrets else {
         return Ok(VaultSelection {
-            environment: system_env.to_vec(),
+            environment: secret_pairs_from_plain(system_env),
             ..VaultSelection::default()
         });
     };
     let (environment, unreadable) =
         secret_environment(store, state, secrets, acting, bot, Some(run)).await?;
     let mut selection = VaultSelection {
-        environment: system_env.to_vec(),
+        environment: secret_pairs_from_plain(system_env),
         secret_files: Vec::new(),
         entries: Vec::with_capacity(environment.len()),
         values: Vec::new(),
@@ -2062,7 +2104,7 @@ impl ReasoningRedactor for VaultReasoningRedactor<'_> {
                     redacted: capture.redacted,
                 }));
             };
-            let scrubbed = Scrubbed::new(self.secret.as_deref(), &values);
+            let scrubbed = Scrubbed::from_secret_values(self.secret.as_deref(), &values);
             Ok(reasoning_row_with(capture, &scrubbed))
         })
     }
@@ -2094,7 +2136,7 @@ impl ReasoningRedactor for VaultReasoningRedactor<'_> {
                 &selection,
             )
             .await?;
-            let scrubbed = Scrubbed::new(self.secret.as_deref(), &values);
+            let scrubbed = Scrubbed::from_secret_values(self.secret.as_deref(), &values);
 
             Some(texts.into_iter().map(|text| scrubbed.text(&text)).collect())
         })
@@ -2645,7 +2687,7 @@ impl RedactingRuntime<'_> {
             Err(reason) => return ActionResult::failed(reason),
         };
         let entry = resolved.entry;
-        let value = SecretText::from(resolved.value);
+        let value = resolved.value;
         let command = ScreenCommand::BrowserAct {
             action: neha_computer::BrowserAction::FillSecret {
                 target: target.to_owned(),
@@ -2915,7 +2957,7 @@ impl RedactingRuntime<'_> {
             Err(reason) => return ActionResult::failed(reason),
         };
         let entry = resolved.entry;
-        let value = SecretText::from(resolved.value);
+        let value = resolved.value;
         let command = match target_ref {
             Some(target) => ScreenCommand::AppTypeSecret {
                 target: target.to_owned(),
@@ -2982,9 +3024,14 @@ impl RedactingRuntime<'_> {
         if self.is_closed() {
             return neha_computer::ActionResult::failed("the Space is closed");
         }
+        let accepts_vault = crate::remote::action_accepts_vault_delivery(&action);
         // One selection decides the environment, the audit, and the scrubber
         // of this action: the Vault may have changed since the one before it.
-        let selection = match self.vault_selection().await {
+        let selection = match if accepts_vault {
+            self.vault_selection().await
+        } else {
+            self.vault_scrubber_selection().await
+        } {
             Ok(selection) => selection,
             Err(error) => return neha_computer::ActionResult::failed(error),
         };
@@ -3034,7 +3081,6 @@ impl RedactingRuntime<'_> {
                 return neha_computer::ActionResult::failed(reason);
             }
         }
-        let accepts_vault = crate::remote::action_accepts_vault_delivery(&action);
         if secret_screen.is_some() {
             let version = match runtime_channel_version(&runtime).await {
                 Ok(version) => version,
@@ -3224,8 +3270,8 @@ impl RedactingRuntime<'_> {
         if self.is_ssh_computer(target) {
             return Ok(());
         }
-        runtime.set_env(selection.environment.clone());
-        runtime.set_secret_files(selection.secret_files.clone());
+        runtime.set_env(plain_secret_pairs(&selection.environment));
+        runtime.set_secret_files(plain_secret_pairs(&selection.secret_files));
         self.audit_vault_use(&selection.entries, target)
             .await
             .map_err(|error| format!("the Vault's use could not be recorded: {error}"))
@@ -3923,7 +3969,7 @@ fn app_command_needs_v22(command: &ScreenCommand) -> bool {
 /// execution path decides what they can receive.
 fn vault_delivery_refusal(
     action: &Action,
-    secret_files: &[(String, String)],
+    secret_files: &[(String, SecretString)],
     version: Option<u32>,
 ) -> Option<String> {
     if !crate::remote::action_accepts_vault_delivery(action) || secret_files.is_empty() {
@@ -4473,11 +4519,11 @@ async fn handoff_to_bot(
 impl RunActionRuntime for RedactingRuntime<'_> {
     fn recovered_action_values(
         &self,
-    ) -> impl std::future::Future<Output = Result<Vec<String>, String>> + Send {
+    ) -> impl std::future::Future<Output = Result<Vec<SecretString>, String>> + Send {
         RedactingRuntime::recovered_action_values(self)
     }
 
-    fn scrubbed(&self, values: &[String]) -> Scrubbed {
+    fn scrubbed(&self, values: &[SecretString]) -> Scrubbed {
         RedactingRuntime::scrubbed(self, values)
     }
 }
@@ -5990,7 +6036,7 @@ mod tests {
         let secret = "a\"b";
         let launch = Arc::new(super::LaunchSecrets {
             token: None,
-            values: vec![secret.to_owned()],
+            values: vec![secret.into()],
         });
         let scrubber = process_scrubber(None, &launch, &[]);
         let reply = neha_computer::ProcessReply {

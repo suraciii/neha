@@ -25,6 +25,7 @@ use std::time::{Duration, Instant};
 
 use neha::computer::{ProcessReply, SyncedProcessSession};
 use neha::id::Id;
+use neha::vault::SecretString;
 
 use neha_record::store::background::{BackgroundProcessRow, BackgroundProcessStatus};
 
@@ -70,9 +71,9 @@ struct Window {
 #[derive(Clone, Debug, Default)]
 pub struct LaunchSecrets {
     /// The Bot token the start's command was given.
-    pub token: Option<String>,
+    pub token: Option<SecretString>,
     /// The Vault values the start's command was given.
-    pub values: Vec<String>,
+    pub values: Vec<SecretString>,
 }
 
 /// What one session belongs to.

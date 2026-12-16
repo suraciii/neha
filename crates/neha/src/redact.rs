@@ -14,6 +14,7 @@ use std::collections::HashSet;
 use std::ops::Range;
 
 use crate::vault::MIN_SCRUB_BYTES;
+use crate::vault::SecretString;
 use aho_corasick::{AhoCorasick, AhoCorasickBuilder, MatchKind};
 use base64::Engine as _;
 use base64::engine::general_purpose::{
@@ -21,6 +22,7 @@ use base64::engine::general_purpose::{
     URL_SAFE as BASE64_URL_SAFE, URL_SAFE_NO_PAD as BASE64_URL_SAFE_NO_PAD,
 };
 use serde_json::Value;
+use zeroize::Zeroizing;
 
 /// The constant marker replacing every matched secret span.
 pub const REDACTED: &str = "[redacted]";
@@ -46,9 +48,9 @@ const MAX_PERCENT_DECODE_ROUNDS: usize = 2;
 pub struct SecretSetBuilder {
     /// Secrets receiving full treatment (plain + encoded forms when
     /// `len >= MIN_SCRUB_BYTES`).
-    secrets: Vec<String>,
+    secrets: Vec<SecretString>,
     /// Non-secret connection metadata receiving plain-only matching.
-    plain_only: Vec<String>,
+    plain_only: Vec<SecretString>,
 }
 
 impl SecretSetBuilder {
@@ -71,18 +73,18 @@ impl SecretSetBuilder {
         if value.is_empty() {
             return self;
         }
-        self.secrets.push(value.to_owned());
+        self.secrets.push(SecretString::from(value));
         if !value.contains(['\n', '\r']) {
             return self;
         }
-        let normalized = value.replace("\r\n", "\n").replace('\r', "\n");
-        if normalized != value {
+        let normalized = SecretString::new(value.replace("\r\n", "\n").replace('\r', "\n"));
+        if normalized.as_str() != value {
             self.secrets.push(normalized.clone());
         }
-        for line in normalized.split('\n') {
+        for line in normalized.as_str().split('\n') {
             let line = line.trim();
             if line.len() >= MIN_SCRUB_BYTES && !is_armor_line(line) {
-                self.secrets.push(line.to_owned());
+                self.secrets.push(SecretString::from(line));
             }
         }
         self
@@ -104,7 +106,7 @@ impl SecretSetBuilder {
     /// matching without expanding encoded forms.
     pub fn add_plain_only(&mut self, value: &str) -> &mut Self {
         if !value.is_empty() {
-            self.plain_only.push(value.to_owned());
+            self.plain_only.push(SecretString::from(value));
         }
         self
     }
@@ -124,7 +126,7 @@ impl SecretSetBuilder {
         let mut has_short = false;
         let mut has_long_space = false;
 
-        let mut push_text = |pattern: String, is_long: bool| {
+        let mut push_text = |pattern: SecretString, is_long: bool| {
             if pattern.is_empty() {
                 return;
             }
@@ -146,16 +148,16 @@ impl SecretSetBuilder {
             push_text(value.clone(), is_long);
 
             if is_long {
-                for form in encoded_forms(value) {
+                for form in encoded_forms(value.as_str()) {
                     push_text(form, true);
                 }
-                for pct in percent_forms(value) {
+                for pct in percent_forms(value.as_str()) {
                     if pct.contains('%') && percent_seen.insert(pct.clone()) {
                         percent_patterns.push(pct.clone());
                     }
                     push_text(pct, true);
                 }
-                for escaped in json_escaped_forms(value) {
+                for escaped in json_escaped_forms(value.as_str()) {
                     push_text(escaped, true);
                 }
             }
@@ -236,7 +238,7 @@ impl PatternPrefixes {
     /// one holds their ASCII-uppercased forms. The scrubber's percent-encoded
     /// matches are case-insensitive, and anything else a wider index withholds
     /// is only withheld longer, never answered half.
-    fn new(patterns: &[String]) -> Self {
+    fn new(patterns: &[SecretString]) -> Self {
         let mut prefixes = Self::default();
         for pattern in patterns {
             let bytes = pattern.as_bytes();
@@ -292,7 +294,7 @@ struct PatternSuffixes {
     /// The proper-suffix byte slices (`pattern[1..]`) used only while a stream
     /// is right after an eviction gap to detect short leading slices that could
     /// still grow into a proper suffix.
-    tails: Vec<Vec<u8>>,
+    tails: Vec<Zeroizing<Vec<u8>>>,
     /// The longest proper suffix, in bytes.
     longest: usize,
 }
@@ -302,7 +304,7 @@ impl PatternSuffixes {
     ///
     /// Indexes both exact and ASCII-uppercased forms (matching [`PatternPrefixes`])
     /// so lowercase `%xx` percent-encoded suffixes are caught as well.
-    fn new(patterns: &[String]) -> Self {
+    fn new(patterns: &[SecretString]) -> Self {
         let mut suffixes = Self::default();
         for pattern in patterns {
             let bytes = pattern.as_bytes();
@@ -310,7 +312,7 @@ impl PatternSuffixes {
                 continue;
             }
             suffixes.longest = suffixes.longest.max(bytes.len() - 1);
-            suffixes.tails.push(bytes[1..].to_vec());
+            suffixes.tails.push(Zeroizing::new(bytes[1..].to_vec()));
             let mut exact = 0u64;
             let mut upper = 0u64;
             let mut power = 1u64;
@@ -823,10 +825,10 @@ impl SecretSet {
 }
 
 /// Builds a standard overlapping-capable Aho-Corasick automaton.
-fn build_ac(patterns: &[String]) -> AhoCorasick {
+fn build_ac(patterns: &[SecretString]) -> AhoCorasick {
     AhoCorasickBuilder::new()
         .match_kind(MatchKind::Standard)
-        .build(patterns)
+        .build(patterns.iter().map(SecretString::as_bytes))
         .expect("SecretSet Aho-Corasick automaton fits in memory")
 }
 
@@ -895,13 +897,13 @@ fn replace_spans(text: &str, spans: Vec<(usize, usize)>) -> String {
 /// Base64 encodings of a secret of at least [`MIN_SCRUB_BYTES`] bytes:
 /// full standard and URL-safe encodings (padded and unpadded) plus the
 /// 3-phase byte-alignment cores for offsets 0, 1, and 2 across both alphabets.
-fn encoded_forms(value: &str) -> Vec<String> {
+fn encoded_forms(value: &str) -> Vec<SecretString> {
     let bytes = value.as_bytes();
     let mut forms = Vec::with_capacity(10);
-    forms.push(BASE64_STANDARD.encode(bytes));
-    forms.push(BASE64_STANDARD_NO_PAD.encode(bytes));
-    forms.push(BASE64_URL_SAFE.encode(bytes));
-    forms.push(BASE64_URL_SAFE_NO_PAD.encode(bytes));
+    forms.push(SecretString::from(BASE64_STANDARD.encode(bytes)));
+    forms.push(SecretString::from(BASE64_STANDARD_NO_PAD.encode(bytes)));
+    forms.push(SecretString::from(BASE64_URL_SAFE.encode(bytes)));
+    forms.push(SecretString::from(BASE64_URL_SAFE_NO_PAD.encode(bytes)));
     for offset in 0..3 {
         forms.push(base64_phase_core(bytes, offset, &BASE64_STANDARD_NO_PAD));
         forms.push(base64_phase_core(bytes, offset, &BASE64_URL_SAFE_NO_PAD));
@@ -920,23 +922,23 @@ fn base64_phase_core(
     secret: &[u8],
     offset: usize,
     engine: &base64::engine::GeneralPurpose,
-) -> String {
+) -> SecretString {
     debug_assert!(secret.len() >= MIN_SCRUB_BYTES);
     debug_assert!(offset < 3);
-    let mut buf = Vec::with_capacity(offset + secret.len());
+    let mut buf = Zeroizing::new(Vec::with_capacity(offset + secret.len()));
     buf.resize(offset, 0);
     buf.extend_from_slice(secret);
-    let encoded = engine.encode(&buf);
+    let encoded = Zeroizing::new(engine.encode(&buf));
     let start = (offset * 8).div_ceil(6);
     let end = ((offset + secret.len()) * 8) / 6;
-    encoded[start..end].to_owned()
+    SecretString::from(&encoded[start..end])
 }
 
 /// Returns the percent-encoded forms a URL or form payload may carry `value` in:
 /// RFC 3986 uppercase `%XX` and (when `value` contains spaces) the form-encoded
 /// space-as-`+` variant.
-fn percent_forms(value: &str) -> Vec<String> {
-    let rfc = percent_encoded(value);
+fn percent_forms(value: &str) -> Vec<SecretString> {
+    let rfc = percent_encoded_secret(value);
     if !value.contains(' ') {
         return vec![rfc];
     }
@@ -950,20 +952,24 @@ fn percent_forms(value: &str) -> Vec<String> {
 
 /// Returns the RFC 3986 percent-encoded form a URL would carry `value` in.
 pub fn percent_encoded(value: &str) -> String {
+    percent_encoded_secret(value).as_str().to_owned()
+}
+
+fn percent_encoded_secret(value: &str) -> SecretString {
     percent_encode_with(value, false)
 }
 
-fn form_percent_encoded(value: &str) -> String {
+fn form_percent_encoded(value: &str) -> SecretString {
     percent_encode_with(value, true)
 }
 
-fn percent_encode_with(value: &str, space_as_plus: bool) -> String {
+fn percent_encode_with(value: &str, space_as_plus: bool) -> SecretString {
     let unchanged =
         |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~');
     if value.bytes().all(unchanged) {
-        return value.to_owned();
+        return SecretString::from(value);
     }
-    let mut encoded = String::with_capacity(value.len() * 3);
+    let mut encoded = Zeroizing::new(String::with_capacity(value.len() * 3));
     for byte in value.bytes() {
         if unchanged(byte) {
             encoded.push(char::from(byte));
@@ -975,7 +981,7 @@ fn percent_encode_with(value: &str, space_as_plus: bool) -> String {
             encoded.push(hex_upper(byte & 0x0F));
         }
     }
-    encoded
+    SecretString::from(encoded)
 }
 
 fn hex_upper(nibble: u8) -> char {
@@ -988,7 +994,7 @@ fn hex_upper(nibble: u8) -> char {
 
 /// Returns JSON-escaped interior spellings when `value` contains control bytes,
 /// `"`, `\`, or `/`.
-fn json_escaped_forms(value: &str) -> Vec<String> {
+fn json_escaped_forms(value: &str) -> Vec<SecretString> {
     if !value
         .bytes()
         .any(|b| b < 0x20 || matches!(b, b'"' | b'\\' | b'/'))
@@ -998,15 +1004,16 @@ fn json_escaped_forms(value: &str) -> Vec<String> {
     let Ok(quoted) = serde_json::to_string(value) else {
         return Vec::new();
     };
+    let quoted = Zeroizing::new(quoted);
     let interior = &quoted[1..quoted.len() - 1];
     let mut forms = Vec::new();
     if interior != value {
-        forms.push(interior.to_owned());
+        forms.push(SecretString::from(interior));
     }
     if value.contains('/') {
-        let slash_escaped = interior.replace('/', r"\/");
-        if slash_escaped != value && slash_escaped != interior {
-            forms.push(slash_escaped);
+        let slash_escaped = Zeroizing::new(interior.replace('/', r"\/"));
+        if slash_escaped.as_str() != value && slash_escaped.as_str() != interior {
+            forms.push(SecretString::from(slash_escaped));
         }
     }
     forms
@@ -1205,16 +1212,16 @@ pub fn add_connection<'a>(
 }
 
 /// Adds the run token and the Vault values one Run holds.
-pub fn add_run(builder: &mut SecretSetBuilder, token: Option<&str>, values: &[String]) {
+pub fn add_run(builder: &mut SecretSetBuilder, token: Option<&str>, values: &[impl AsRef<str>]) {
     if let Some(token) = token {
         builder.add_secret(token);
     }
-    builder.extend_secrets(values);
+    builder.extend_secrets(values.iter().map(AsRef::as_ref));
 }
 
 /// Builds the set covering one Run's token and Vault values.
 #[must_use]
-pub fn run(token: Option<&str>, values: &[String]) -> SecretSet {
+pub fn run(token: Option<&str>, values: &[impl AsRef<str>]) -> SecretSet {
     let mut builder = SecretSet::builder();
     add_run(&mut builder, token, values);
     builder.build()
@@ -1248,6 +1255,7 @@ pub fn distinct_forms(values: &[String]) -> Vec<String> {
                 .chain(percent_forms(value))
                 .chain(json_escaped_forms(value))
             {
+                let form = form.as_str().to_owned();
                 if seen.insert(form.clone()) {
                     forms.push(form);
                 }
@@ -2181,6 +2189,42 @@ mod tests {
             !set.scrub_text(&format!("key {crlf} done"))
                 .contains("b3BlbnNzaC1rZXktdjE")
         );
+    }
+
+    #[test]
+    fn builder_holders_and_secret_strings_clear_on_drop() {
+        use super::SecretSetBuilder;
+        use crate::vault::SecretString;
+        use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
+
+        fn clearing<T: Zeroize + ZeroizeOnDrop>() {}
+        clearing::<SecretString>();
+
+        let mut builder = SecretSetBuilder::new();
+        builder.add_secret("simple-secret-value");
+        builder.add_secret("line-one-secret\nline-two-secret");
+        builder.add_plain_only("https://internal.example:8443/mcp");
+        fn owners(values: &[SecretString]) {
+            let _ = values;
+        }
+        owners(&builder.secrets);
+        owners(&builder.plain_only);
+        assert_eq!(builder.secrets[0].as_str(), "simple-secret-value");
+
+        let set = builder.build();
+        fn clearing_tails(_: &[Zeroizing<Vec<u8>>]) {}
+        clearing_tails(&set.suffixes.tails);
+        assert!(!set.suffixes.tails.is_empty());
+        let scrubbed =
+            set.scrub_text("simple-secret-value line-two-secret https://internal.example:8443/mcp");
+        assert!(!scrubbed.contains("simple-secret-value"), "{scrubbed}");
+        assert!(!scrubbed.contains("line-two-secret"), "{scrubbed}");
+        assert!(!scrubbed.contains("internal.example"), "{scrubbed}");
+        assert!(scrubbed.contains(REDACTED));
+
+        let mut secret = SecretString::from("in-place-value");
+        secret.zeroize();
+        assert!(secret.as_str().is_empty());
     }
 }
 
