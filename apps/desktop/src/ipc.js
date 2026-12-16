@@ -24,8 +24,7 @@ const {
  */
 module.exports = function createIpc({ ctx, electron, lib }) {
   const { dialog, ipcMain, protocol, session, Notification } = electron;
-  const { URL, fs, localComputerId, path, randomBytes, selection } = lib;
-  const LOCAL_ONBOARDING_FILE = "local-onboarding.json";
+  const { URL, localComputerId, selection } = lib;
   // Notifications the User has not dismissed yet; the operating system may
   // collect an object the main process no longer holds. The set is bounded so
   // a page that notifies repeatedly cannot grow it.
@@ -38,56 +37,6 @@ function keyOf(sender) {
     if (entry.view.webContents === sender) return entry.key;
   }
   return null;
-}
-
-/** The file that records the Local Space onboarding for this desktop profile. */
-function onboardingFile() {
-  return path.join(ctx.userDataDir(), LOCAL_ONBOARDING_FILE);
-}
-
-/**
- * Whether the Local Space onboarding has not been completed for this profile.
- *
- * A missing, unreadable, or corrupt file is pending: the onboarding is shown
- * again instead of skipped on a damaged record. The file is read on each call
- * so a completion written by another window is seen without a restart.
- */
-function localOnboardingPending() {
-  try {
-    const body = JSON.parse(fs.readFileSync(onboardingFile(), "utf8"));
-    return body?.completed !== true;
-  } catch {
-    return true;
-  }
-}
-
-/**
- * Records the Local Space onboarding as completed for this profile.
- *
- * The file is written beside its final name and moved into place, so a crash
- * or two windows completing together leaves a whole file, never a truncated
- * one. Either writer records the same completed state, so the last move wins.
- */
-function completeLocalOnboarding() {
-  const file = onboardingFile();
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const temporary = path.join(
-    path.dirname(file),
-    `.${path.basename(file)}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`,
-  );
-  try {
-    const descriptor = fs.openSync(temporary, "w", 0o600);
-    try {
-      fs.writeFileSync(descriptor, JSON.stringify({ completed: true }, null, 2));
-      fs.fsyncSync(descriptor);
-    } finally {
-      fs.closeSync(descriptor);
-    }
-    fs.renameSync(temporary, file);
-  } catch (error) {
-    try { fs.rmSync(temporary, { force: true }); } catch {}
-    throw error;
-  }
 }
 
 /**
@@ -210,13 +159,6 @@ function mayOpenFolderPickerNow(event, key) {
   if (ctx.mainWindow && (ctx.mainWindow.isDestroyed() || !ctx.mainWindow.isVisible())) return false;
   if (!senderFrameBelongsToSpace(event, key)) return false;
   return mayPickLocalFolder(key);
-}
-
-/** Whether the event comes from the Local Space page's own live main frame. */
-function isLocalSpacePageSender(event) {
-  if (ctx.keyOf(event.sender) !== selection.LOCAL_KEY) return false;
-  if (!isSpaceMainFrameSender(event)) return false;
-  return senderFrameBelongsToSpace(event, selection.LOCAL_KEY);
 }
 
 /** The one check every preference handler applies before reading or writing. */
@@ -592,24 +534,6 @@ function registerIpc() {
       return null;
     } finally {
       folderPickerOpen = false;
-    }
-  });
-
-  // The Local Space's first-run onboarding state belongs to this desktop
-  // profile and that page alone. No other Space or trusted page learns it.
-  ipcMain.handle(CHANNELS.localOnboardingPending, (event) => {
-    if (!isLocalSpacePageSender(event)) return false;
-    return localOnboardingPending();
-  });
-
-  ipcMain.handle(CHANNELS.localOnboardingComplete, (event) => {
-    if (!isLocalSpacePageSender(event)) return { ok: false };
-    try {
-      completeLocalOnboarding();
-      return { ok: true };
-    } catch (error) {
-      ctx.log("the Local Space onboarding could not be saved:", error?.message || String(error));
-      return { ok: false };
     }
   });
 

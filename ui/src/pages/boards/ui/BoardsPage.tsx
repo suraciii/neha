@@ -53,6 +53,7 @@ interface BoardsPageProps {
   computers: () => Computer[];
   credentials: () => VaultRequest[];
   attention: () => AttentionEntry[];
+  approvalDecisions: () => Record<string, { decided: boolean; lasting?: boolean }>;
   vaultEntries: () => VaultEntry[];
   // Re-reads the User's Vault after a Board Credential Card saves or grants.
   onVaultChanged: () => void;
@@ -91,6 +92,7 @@ export default function BoardsPage(props: BoardsPageProps) {
             computers={props.computers()}
             credentials={props.credentials()}
             attention={props.attention()}
+            approvalDecisions={props.approvalDecisions}
             vaultEntries={props.vaultEntries()}
             onVaultChanged={props.onVaultChanged}
             onOpenBotChat={props.onOpenBotChat}

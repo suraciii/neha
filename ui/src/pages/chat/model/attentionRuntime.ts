@@ -36,8 +36,17 @@ export interface AttentionDeps {
 export interface AttentionRuntime {
   readQuestions(conversation: string): Promise<QuestionView[] | null>;
   noteQuestionEvent(id: string, event: QuestionEvent): void;
-  noteApprovalEvent(id: string, event: { seq: string; decided?: boolean; expired?: boolean }): void;
-  applyDecision(approval: string, run: string, allowed: boolean, seq?: string): void;
+  noteApprovalEvent(
+    id: string,
+    event: { seq: string; decided?: boolean; expired?: boolean; lasting?: boolean },
+  ): void;
+  applyDecision(
+    approval: string,
+    run: string,
+    allowed: boolean,
+    seq?: string,
+    lasting?: boolean,
+  ): void;
   applyQuestionEvents(): void;
   adoptQuestions(questions: QuestionView[]): void;
   applyApprovalEvents(): void;
@@ -54,7 +63,10 @@ export function createAttentionRuntime(deps: AttentionDeps): AttentionRuntime {
   // Terminal events can arrive before their Card's list read. Keep the event
   // until the Card appears, then apply it over any older pending projection.
   const questionEvents = new Map<string, QuestionEvent>();
-  const approvalEvents = new Map<string, { seq: string; decided?: boolean; expired?: boolean }>();
+  const approvalEvents = new Map<
+    string,
+    { seq: string; decided?: boolean; expired?: boolean; lasting?: boolean }
+  >();
 
   function readQuestions(conversation: string): Promise<QuestionView[] | null> {
     return deps.commands.command("question_list", { conversation }).catch(() => null);
@@ -66,15 +78,30 @@ export function createAttentionRuntime(deps: AttentionDeps): AttentionRuntime {
 
   function noteApprovalEvent(
     id: string,
-    event: { seq: string; decided?: boolean; expired?: boolean },
+    event: { seq: string; decided?: boolean; expired?: boolean; lasting?: boolean },
   ): void {
     approvalEvents.set(id, event);
   }
 
   // Applies a decision the page heard about. Either answer lets the Run work
   // again: a deny rejects the waiting action alone, and the Run continues.
-  function applyDecision(approval: string, run: string, allowed: boolean, seq?: string): void {
-    answerApproval(deps.setChatState, approval, allowed, seq);
+  function applyDecision(
+    approval: string,
+    run: string,
+    allowed: boolean,
+    seq?: string,
+    lasting?: boolean,
+  ): void {
+    answerApproval(deps.setChatState, approval, allowed, seq, lasting);
+    if (lasting !== undefined) {
+      deps.setChatState((draft) => {
+        for (const cards of Object.values(draft.groupApprovals)) {
+          for (const card of cards) {
+            if (card.approval === approval && "run" in card) card.decidedLasting = lasting;
+          }
+        }
+      });
+    }
     deps.answerGroupApproval(approval, allowed);
     if (!deps.isFollowing(run)) return;
     deps.resumeRun(run);
@@ -101,6 +128,7 @@ export function createAttentionRuntime(deps: AttentionDeps): AttentionRuntime {
         const apply = (card: Approval) => {
           if (isOlderSeq(event.seq, card.seq)) return;
           if (event.decided !== undefined) card.decided = event.decided;
+          if (event.lasting !== undefined) card.decidedLasting = event.lasting;
           if (event.expired) card.expired = true;
           card.seq = event.seq;
         };
@@ -126,17 +154,25 @@ export function createAttentionRuntime(deps: AttentionDeps): AttentionRuntime {
   ): Promise<void> {
     if (deps.chat.deciding) return;
     const generation = deps.epochs.run();
+    const lasted = allow && deps.lastingAllowed(approval) && lasting;
     deps.updateChat({ deciding: approval.approval });
     deps.updateShell({ error: null });
     try {
       const decision = await deps.commands.command("approval_decide", {
         approval: approval.approval,
         allow,
-        lasting: deps.lastingAllowed(approval) ? lasting : false,
+        lasting: lasted,
       });
       if (generation !== deps.epochs.run()) return;
       if (decision.status === "expired") forgetAttention(deps.setChatState, decision.approval);
-      else applyDecision(decision.approval, decision.run, decision.status === "allowed");
+      else
+        applyDecision(
+          decision.approval,
+          decision.run,
+          decision.status === "allowed",
+          undefined,
+          lasted,
+        );
     } catch (reason) {
       if (generation === deps.epochs.run()) deps.updateShell({ error: reason });
     } finally {

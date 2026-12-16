@@ -203,6 +203,11 @@ export default function ApprovalCard(props: ApprovalCardProps) {
 
   // Whether the action belongs to an MCP server rather than a built-in tool.
   const server = () => Boolean(props.approval.server);
+  // The first use of a Local Computer has one compact confirmation with three
+  // shapes: the machine owner's own Chat offers allowing every Bot of theirs
+  // first, a shared container keeps that answer secondary and one-time first,
+  // and a card that offers no lasting answer only allows once.
+  const firstUse = () => props.approval.reason === "first_use_local";
 
   // The action's summary, in the Space's own words and with its own bound: a
   // summary over 4096 bytes says how many bytes it left out, and that sentence
@@ -229,8 +234,10 @@ export default function ApprovalCard(props: ApprovalCardProps) {
         : t("chatActions.approval.reason.crossComputerPivot.generic");
     }
     if (approval.reason === "ssh_action") return t("chat.approval.reason.sshAction");
-    return approval.reason === "first_use_local"
-      ? t("chat.approval.reason.firstUse", { name: props.botName })
+    return firstUse()
+      ? lastingOffered()
+        ? t("chat.approval.reason.firstUse", { name: props.botName })
+        : t("chat.approval.reason.firstUseOnce", { name: props.botName })
       : approval.reason === "first_screen_use"
         ? t("chat.approval.reason.firstScreen", { name: props.botName })
         : approval.reason === "first_app_control"
@@ -331,14 +338,10 @@ export default function ApprovalCard(props: ApprovalCardProps) {
       props.canLasting !== false);
 
   // The lasting answer names the machine it covers, so a reader never takes it
-  // for one that reaches another Computer.
+  // for one that reaches another Computer. The first-use card words its own
+  // lasting choice below, so this covers the other reasons.
   const lastingLabel = () => {
     const name = onHome() && !targetIsSsh() ? null : targetName();
-    // The first use of the owner's own Computer offers one lasting choice that
-    // covers every Bot of theirs there, so the button says exactly that.
-    if (props.approval.reason === "first_use_local") {
-      return t("chat.approval.alwaysAllowAllBots");
-    }
     if (props.approval.reason === "read_grant") {
       return name === null
         ? t("chat.approval.alwaysAllowRead")
@@ -350,15 +353,43 @@ export default function ApprovalCard(props: ApprovalCardProps) {
   };
 
   // The sentence an Always allow covers, shown only when the card offers one.
-  const offeredScope = () => (lastingOffered() ? scope() : null);
+  // The first-use card hides the general range: its buttons already say what
+  // lasts, and only a shared container keeps one clarifying line.
+  const offeredScope = () => {
+    if (firstUse()) {
+      return props.group === true && lastingOffered()
+        ? t("chat.approval.firstUse.sharedScope")
+        : null;
+    }
+    return lastingOffered() ? scope() : null;
+  };
 
   // What the answer was. The card shows the outcome in place of its actions.
   const outcome = () => {
     if (props.approval.expired) return t("approval.outcome.expired");
-    if (props.approval.decided === true) return t("approval.outcome.allowed");
+    if (props.approval.decided === true) {
+      if (firstUse()) {
+        if (props.approval.decidedLasting === true) {
+          return t("approval.outcome.firstUseAllBots");
+        }
+        if (props.approval.decidedLasting === false) {
+          if (!props.group && (lastingOffered() || scope() !== null)) {
+            return t("approval.outcome.firstUseThisBot", { name: props.botName });
+          }
+          return t("approval.outcome.firstUseOnce");
+        }
+      }
+      return t("approval.outcome.allowed");
+    }
     if (props.approval.decided === false) return t("approval.outcome.denied");
     return null;
   };
+
+  // Which first-use answer is primary: the owner's own Chat opens with the
+  // lasting choice that covers every Bot there; a shared container opens with
+  // the conservative one-time answer.
+  const allowAllBotsPrimary = () => firstUse() && !props.group && lastingOffered();
+  const allowAllBotsQuiet = () => firstUse() && props.group === true && lastingOffered();
 
   // What the outcome's mark says: a check for an allow, an x for a deny, and a
   // clock for an offer that ended. The word beside it carries the meaning.
@@ -471,25 +502,55 @@ export default function ApprovalCard(props: ApprovalCardProps) {
           }
         >
           <div class="approval__actions">
-            <button
-              class="btn btn--primary"
-              type="button"
-              disabled={props.pending || !isAnswerable(props.approval)}
-              onClick={() => props.onDecide(props.approval, true, false)}
+            <Show
+              when={firstUse()}
+              fallback={
+                <>
+                  <button
+                    class="btn btn--primary"
+                    type="button"
+                    disabled={props.pending || !isAnswerable(props.approval)}
+                    onClick={() => props.onDecide(props.approval, true, false)}
+                  >
+                    {props.approval.reason === "read_grant"
+                      ? t("chat.approval.allowReadOnce")
+                      : t("chat.approval.allowOnce")}
+                  </button>
+                  <Show when={lastingOffered()}>
+                    <button
+                      class="btn btn--quiet"
+                      type="button"
+                      disabled={props.pending || !isAnswerable(props.approval)}
+                      onClick={() => props.onDecide(props.approval, true, true)}
+                    >
+                      {lastingLabel()}
+                    </button>
+                  </Show>
+                </>
+              }
             >
-              {props.approval.reason === "read_grant"
-                ? t("chat.approval.allowReadOnce")
-                : t("chat.approval.allowOnce")}
-            </button>
-            <Show when={lastingOffered()}>
               <button
-                class="btn btn--quiet"
+                class="btn btn--primary"
                 type="button"
                 disabled={props.pending || !isAnswerable(props.approval)}
-                onClick={() => props.onDecide(props.approval, true, true)}
+                onClick={() => props.onDecide(props.approval, true, allowAllBotsPrimary())}
               >
-                {lastingLabel()}
+                {allowAllBotsPrimary()
+                  ? t("chat.approval.allowAllBots")
+                  : t("chat.approval.firstUseAllowOnce")}
               </button>
+              <Show when={lastingOffered()}>
+                <button
+                  class="btn btn--quiet"
+                  type="button"
+                  disabled={props.pending || !isAnswerable(props.approval)}
+                  onClick={() => props.onDecide(props.approval, true, allowAllBotsQuiet())}
+                >
+                  {allowAllBotsQuiet()
+                    ? t("chat.approval.allowAllBots")
+                    : t("chat.approval.onlyThisBot")}
+                </button>
+              </Show>
             </Show>
             <button
               class="btn btn--danger"

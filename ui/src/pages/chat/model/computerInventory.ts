@@ -14,9 +14,6 @@ export interface ComputerDeps {
   invalidateBotReads(): void;
   reloadPageBot(bot: string): Promise<void>;
   computerChangeGeneration(): number;
-  // Whether the Local Space's first-run onboarding dialog is waiting on this
-  // computer's notice.
-  localOnboardingOpen?: () => boolean;
 }
 
 export function createComputerInventory(deps: ComputerDeps) {
@@ -92,10 +89,9 @@ export function createComputerInventory(deps: ComputerDeps) {
     const page =
       deps.chat.pageComputer?.id === computer || deps.chat.pageBot?.computer === computer;
     if (!active && !page && !deps.chat.computers.some((known) => known.id === computer)) {
-      // The first pairing can land before the list does, and the Local Space's
-      // onboarding waits on a Computer the list has not caught up with. Do not
-      // drop the notice: read the list once the burst settles.
-      if (deps.chat.computers.length === 0 || deps.localOnboardingOpen?.() === true) {
+      // The first pairing can land before the list does. Do not drop the
+      // notice: read the list once the burst settles.
+      if (deps.chat.computers.length === 0) {
         queueComputerRefresh();
       }
       return;

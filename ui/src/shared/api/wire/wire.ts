@@ -560,6 +560,10 @@ export interface Approval {
   index?: number | null;
   call?: string | null;
   decided?: boolean | null;
+  // Whether the answer this page saw made a lasting rule. The Space keeps it
+  // on the event, not the card read, so a fresh history load has no field and
+  // the Card falls back to its generic outcome word.
+  decidedLasting?: boolean;
   // The Space-recorded offer deadline and outcome. Absent on an old Space.
   expires_at?: string | null;
   expired?: boolean;

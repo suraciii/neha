@@ -26,7 +26,7 @@ const machine = (id: string, name: string): Computer => ({
 const laptop = machine("p1", "Workstation");
 const other = machine("p2", "Other machine");
 
-function setup(options: { computers?: Computer[]; onboardingOpen?: boolean } = {}) {
+function setup(options: { computers?: Computer[] } = {}) {
   const chat = { ...emptyChatState(), computers: options.computers ?? [] };
   const readComputers = vi.fn(async () => [laptop]);
   const inventory = createComputerInventory({
@@ -41,7 +41,6 @@ function setup(options: { computers?: Computer[]; onboardingOpen?: boolean } = {
     invalidateBotReads: vi.fn(),
     reloadPageBot: vi.fn(async () => {}),
     computerChangeGeneration: () => 0,
-    localOnboardingOpen: () => options.onboardingOpen ?? false,
   });
   return { inventory, chat, readComputers };
 }
@@ -62,18 +61,6 @@ describe("Computer inventory notices", () => {
     expect(readComputers).not.toHaveBeenCalled();
     // A second notice in the same burst queues no second read.
     await inventory.refreshComputer("p2");
-    await vi.advanceTimersByTimeAsync(50);
-    expect(readComputers).toHaveBeenCalledTimes(1);
-    inventory.dispose();
-  });
-
-  it("keeps a Computer notice while the Local Space onboarding waits on it", async () => {
-    const { inventory, readComputers } = setup({
-      computers: [other],
-      onboardingOpen: true,
-    });
-    await inventory.refreshComputer("p1");
-    expect(readComputers).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(50);
     expect(readComputers).toHaveBeenCalledTimes(1);
     inventory.dispose();

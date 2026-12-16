@@ -137,6 +137,21 @@ function sameOverlay(left: ChatOverlay | null, right: ChatOverlay | null): boole
   return true;
 }
 
+// The desktop shell's view of this machine's own Local Computer while it
+// starts or pairs. Normalized to the phase word the shell uses for a finished
+// connection, so an older shell's "online" reads the same as "connected".
+type LocalComputerLink = { phase: string; message: string | null };
+const LOCAL_CONNECTING_PHASES = new Set(["starting", "connecting", "pairing"]);
+const LOCAL_CONNECTED_PHASES = new Set(["connected", "online"]);
+
+function linkMessage(value: unknown): string | null {
+  return typeof value === "string" && value.trim() !== "" ? value.trim() : null;
+}
+
+function linkPhase(value: unknown): string | null {
+  return typeof value === "string" && value !== "" ? value : null;
+}
+
 // The Chat page's assembly root. Record state and drafts belong to ChatPage;
 // the controllers below own the stream, composer, Group view, and shared status
 // projection for one mounted view. This component only wires those capabilities
@@ -1159,13 +1174,118 @@ export default function ChatView(props: ChatViewProps) {
   // When it is offline, name the fact and offer the one repair the shell has;
   // the machine card remains the primary surface when the panel is visible.
   const [reconnectingLocal, setReconnectingLocal] = createSignal(false);
-  const localComputerOffline = createMemo(() => {
-    const computer = props.computer;
-    if (computer === null || computer.kind !== "local" || computer.online) return false;
+  const [localLink, setLocalLink] = createSignal<LocalComputerLink | null>(null);
+  // Bumped by every shell event and read answer, so an older status read never
+  // overwrites a newer pairing state.
+  let localLinkReply = 0;
+  const localLinkBridge = () => (localSpacePage() ? spacePageBridge() : null);
+  const applyLocalLink = (phaseValue: unknown, messageValue: unknown) => {
+    const phase = linkPhase(phaseValue);
+    if (phase === null) return;
+    const normalized = LOCAL_CONNECTED_PHASES.has(phase) ? "connected" : phase;
+    setLocalLink({
+      phase: normalized,
+      message: normalized === "connected" ? null : linkMessage(messageValue),
+    });
+    if (normalized === "connected") {
+      const refresh = props.onRefreshComputers;
+      if (refresh) void Promise.resolve(refresh()).catch(() => {});
+    }
+  };
+  const readLocalComputerStatus = (bridge = localLinkBridge()): void => {
+    const read = bridge?.localComputerStatus;
+    if (!read) return;
+    const version = ++localLinkReply;
+    void read()
+      .then((status) => {
+        if (version !== localLinkReply || !status || typeof status !== "object") return;
+        localLinkReply += 1;
+        if (status.online === true) applyLocalLink("connected", null);
+        else if (LOCAL_CONNECTED_PHASES.has(status.phase)) {
+          // The pairing record may hold a stale online phase while the daemon
+          // is gone; connectivity is the online flag, not the word.
+          applyLocalLink("offline", status.message);
+        } else applyLocalLink(status.phase ?? "offline", status.message);
+      })
+      .catch(() => {});
+  };
+  createEffect(
+    () => localLinkBridge(),
+    (bridge) => {
+      if (!bridge) {
+        localLinkReply += 1;
+        setLocalLink(null);
+        return;
+      }
+      const read = bridge.localComputerStatus;
+      const subscribe = bridge.onLocalComputerState;
+      if (!read && !subscribe) {
+        localLinkReply += 1;
+        setLocalLink(null);
+        return;
+      }
+      if (read) readLocalComputerStatus(bridge);
+      if (subscribe) {
+        const stop = subscribe((state) => {
+          if (!state || typeof state !== "object") return;
+          localLinkReply += 1;
+          applyLocalLink(state.phase, state.message);
+        });
+        return () => {
+          localLinkReply += 1;
+          stop?.();
+        };
+      }
+      return () => {
+        localLinkReply += 1;
+      };
+    },
+  );
+  // Once the server's refreshed Computer record says Online, forget the shell
+  // transition: a later drop must earn the reconnect surface again.
+  createEffect(
+    () => [localLink()?.phase, props.computer?.online === true] as const,
+    ([phase, online]) => {
+      if (online && phase === "connected") setLocalLink(null);
+    },
+  );
+  const isThisMachineComputer = (computer: ChatViewProps["computer"] | null | undefined) => {
+    if (computer === null || computer === undefined || computer.kind !== "local") return false;
     if (!localSpacePage()) return false;
     const id = props.localComputerId;
     return (id !== null && id !== undefined && computer.id === id) || computer.space === true;
+  };
+  const localComputerOffline = createMemo(() => {
+    const computer = props.computer;
+    return computer !== null && !computer.online && isThisMachineComputer(computer);
   });
+  // A refusal that named this machine's Local Computer is stale once the
+  // shell reports it connected or the refreshed Computer list says it is
+  // online. Remember the dismissed sentence so a later drop does not revive
+  // the same old failure until a new error replaces it.
+  let dismissedOfflineError: string | null = null;
+  const offlineErrorIsStale = () => {
+    const error = props.error;
+    if (!error || !failureLooksLikeOfflineComputer(error)) return false;
+    const computer = props.computer;
+    if (!computer || !isThisMachineComputer(computer)) return false;
+    if (computer.name && !error.includes(computer.name)) return false;
+    return computer.online === true || localLinkConnected();
+  };
+  const shownError = () => {
+    const error = props.error;
+    if (error === null || error === undefined) {
+      dismissedOfflineError = null;
+      return null;
+    }
+    if (offlineErrorIsStale()) {
+      dismissedOfflineError = error;
+      return null;
+    }
+    if (dismissedOfflineError === error) return null;
+    dismissedOfflineError = null;
+    return error;
+  };
   const canReconnectLocal = () =>
     localSpacePage() && typeof spacePageBridge()?.retryLocalComputer === "function";
   // Only a Chat failure that names this computer gets the reconnect surface;
@@ -1183,12 +1303,52 @@ export default function ChatView(props: ChatViewProps) {
     );
   });
   const showReconnectBanner = () => chatBlockedByThisComputer() && canReconnectLocal();
+  const localLinkConnected = () =>
+    localLink()?.phase === "connected" && localLink()?.message === null;
+  const localLinkConnecting = () => {
+    const link = localLink();
+    return link !== null && link.message === null && LOCAL_CONNECTING_PHASES.has(link.phase);
+  };
+  const offlineBannerText = () => {
+    const link = localLink();
+    return link?.message != null
+      ? `${t("chat.computerOffline")} ${link.message}`
+      : t("chat.computerOffline");
+  };
   async function reconnectLocalComputer() {
-    const retry = spacePageBridge()?.retryLocalComputer;
+    const bridge = localLinkBridge();
+    const retry = bridge?.retryLocalComputer;
     if (!retry || reconnectingLocal()) return;
     setReconnectingLocal(true);
+    setLocalLink({ phase: "connecting", message: null });
+    const version = ++localLinkReply;
     try {
-      await retry();
+      const answer = await retry();
+      if (version !== localLinkReply) return;
+      if (answer?.cancelled) {
+        setLocalLink(null);
+      } else if (answer && answer.ok !== true) {
+        setLocalLink({ phase: "failed", message: linkMessage(answer.message) });
+      } else if (answer?.ok === true) {
+        if (typeof bridge?.onLocalComputerState === "function") {
+          // Keep the calm connecting state until the shell's terminal event.
+        } else if (typeof bridge?.localComputerStatus === "function") {
+          // An older shell reports no follow-up event; read its status once.
+          readLocalComputerStatus(bridge);
+        } else {
+          // The oldest shell has neither status read nor event; refresh the
+          // Computer list so the Space's own record answers.
+          setLocalLink(null);
+          const refresh = props.onRefreshComputers;
+          if (refresh) void Promise.resolve(refresh()).catch(() => {});
+        }
+      }
+    } catch (reason) {
+      if (version !== localLinkReply) return;
+      setLocalLink({
+        phase: "failed",
+        message: linkMessage(reason instanceof Error ? reason.message : null),
+      });
     } finally {
       setReconnectingLocal(false);
     }
@@ -1228,7 +1388,7 @@ export default function ChatView(props: ChatViewProps) {
         <Show
           when={
             !showReconnectBanner() &&
-            ((modelReadiness() !== "needs_setup" && (props.error || props.readFailed)) ||
+            ((modelReadiness() !== "needs_setup" && (shownError() || props.readFailed)) ||
               groupNotifications.errorText() ||
               tasksError())
           }
@@ -1236,7 +1396,7 @@ export default function ChatView(props: ChatViewProps) {
           <div class="banner banner--error banner--inchat" role="alert">
             <Icon name="alert" size="sm" />
             <span class="banner__text">
-              {props.error ??
+              {shownError() ??
                 (props.readFailed ? t("roster.readFailed") : null) ??
                 groupNotifications.errorText() ??
                 tasksError()}
@@ -1249,18 +1409,27 @@ export default function ChatView(props: ChatViewProps) {
           </div>
         </Show>
 
-        <Show when={showReconnectBanner()}>
-          <div class="banner banner--inchat" role="status">
-            <span class="banner__text">{t("chat.computerOffline")}</span>
-            <button
-              class="banner__retry"
-              type="button"
-              disabled={reconnectingLocal()}
-              onClick={() => void reconnectLocalComputer()}
-            >
-              {t("chat.computerReconnect")}
-            </button>
-          </div>
+        <Show when={showReconnectBanner() && !localLinkConnected()}>
+          <Show
+            when={localLinkConnecting()}
+            fallback={
+              <div class="banner banner--inchat" role="status">
+                <span class="banner__text">{offlineBannerText()}</span>
+                <button
+                  class="banner__retry"
+                  type="button"
+                  disabled={reconnectingLocal()}
+                  onClick={() => void reconnectLocalComputer()}
+                >
+                  {t("chat.computerReconnect")}
+                </button>
+              </div>
+            }
+          >
+            <div class="banner banner--inchat" role="status" aria-live="polite">
+              <span class="banner__text">{t("chat.computerConnecting")}</span>
+            </div>
+          </Show>
         </Show>
 
         <Show

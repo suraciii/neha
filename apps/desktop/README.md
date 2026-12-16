@@ -135,12 +135,11 @@ own choice for them.
 ## Local Computer
 
 Starting the bundled Local Space starts this computer's Local Computer, which
-asks for the owner's consent before its Bots run commands natively. On the first
-Local Space start while this machine is still at Ask first, the Local Space page
-shows one explicit acknowledgment; confirming it sets the Local Computer to Allow
-and offers an optional default working folder, while **Not now** keeps the
-current policy (Ask first on a new Computer). A machine whose policy is already
-Allow, Ask every, or Paused keeps that policy and skips the prompt.
+asks for the owner's consent in Chat on a Bot's first use before its Bots run
+commands natively. **Allow all my Bots** sets the Local Computer to Allow and
+**Only this Bot** allows that Bot there; the owner can set an optional default
+working folder in Settings → Personal Computers or change the policy in
+Settings → Approvals.
 
 The daemon starts only after the local Space has a signed-in session. The shell
 asks the Space for a one-use ticket with that session and pairs this machine.

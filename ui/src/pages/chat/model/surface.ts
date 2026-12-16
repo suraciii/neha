@@ -174,6 +174,7 @@ export interface ChatPageSurface {
     decideTakeover: ChatRuntime["decideTakeover"];
     cancelTakeover: ChatRuntime["cancelTakeover"];
     refreshQuestions: () => void;
+    refreshComputers: ChatRuntime["refreshComputers"];
   };
 
   notifications: {
@@ -303,6 +304,7 @@ export function createChatPageSurface(deps: ChatPageDeps): ChatPageSurface {
       decideTakeover: runtime.decideTakeover,
       cancelTakeover: runtime.cancelTakeover,
       refreshQuestions: runtime.refreshAttention,
+      refreshComputers: runtime.refreshComputers,
     },
     notifications: {
       busy: runtime.notificationBusy,

@@ -88,6 +88,7 @@ export default function ChatPage(props: ChatPageProps) {
     decideTakeover,
     cancelTakeover,
     refreshQuestions,
+    refreshComputers,
   } = page.actions;
   const {
     busy: notificationBusy,
@@ -570,6 +571,7 @@ export default function ChatPage(props: ChatPageProps) {
                 error={error()}
                 readFailed={readFailed()}
                 onRetryWorkspace={onRetryWorkspace}
+                onRefreshComputers={refreshComputers}
                 draft={chat.drafts[pane.id] ?? ""}
                 edits={chat.draftEdits[pane.id] ?? 0}
                 onDraft={(text) => setDraft(setChat, pane.id, text)}

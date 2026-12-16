@@ -29,6 +29,25 @@ import ChatView from "./ChatView";
 
 const desktopBridge = vi.hoisted(() => ({
   retryLocalComputer: vi.fn(async () => ({ ok: true })),
+  localComputerStatus: undefined as
+    | undefined
+    | (() => Promise<{
+        paired: boolean;
+        online: boolean;
+        phase: string;
+        message?: string | null;
+      }>),
+  listeners: new Set<(state: { phase: string; message?: string | null }) => void>(),
+  exposeLocalState: true,
+  subscribeLocalComputerState: (
+    callback: (state: { phase: string; message?: string | null }) => void,
+  ) => {
+    desktopBridge.listeners.add(callback);
+    return () => desktopBridge.listeners.delete(callback);
+  },
+  emitLocalComputerState: (state: { phase: string; message?: string | null }) => {
+    for (const listener of [...desktopBridge.listeners]) listener(state);
+  },
 }));
 
 vi.mock("@/shared/desktop", async (importOriginal) => {
@@ -36,7 +55,16 @@ vi.mock("@/shared/desktop", async (importOriginal) => {
   return {
     ...actual,
     localSpacePage: () => true,
-    spacePageBridge: () => ({ retryLocalComputer: desktopBridge.retryLocalComputer }) as never,
+    spacePageBridge: () =>
+      ({
+        retryLocalComputer: desktopBridge.retryLocalComputer,
+        ...(desktopBridge.localComputerStatus
+          ? { localComputerStatus: desktopBridge.localComputerStatus }
+          : {}),
+        ...(desktopBridge.exposeLocalState
+          ? { onLocalComputerState: desktopBridge.subscribeLocalComputerState }
+          : {}),
+      }) as never,
   };
 });
 
@@ -189,7 +217,7 @@ interface Overrides {
   users?: User[];
   bots?: Bot[];
   onGroupAction?: ChatViewProps["onGroupAction"];
-  computer?: Computer | null;
+  computer?: Computer | null | Accessor<Computer | null>;
   localComputerId?: string | null;
   messages?: Message[] | Accessor<Message[]>;
   approvals?: Approval[] | Accessor<Approval[]>;
@@ -216,6 +244,7 @@ interface Overrides {
   error?: string | null;
   readFailed?: boolean;
   onRetryWorkspace?: () => void;
+  onRefreshComputers?: () => Promise<void> | void;
   commands?: Commands;
 }
 
@@ -240,7 +269,12 @@ function view(overrides: Overrides = {}) {
     pageEvents: 0,
     chat: overrides.chat ?? null,
     bots: overrides.bots,
-    computer: overrides.computer === undefined ? computer : overrides.computer,
+    computer:
+      overrides.computer === undefined
+        ? computer
+        : typeof overrides.computer === "function"
+          ? overrides.computer()
+          : overrides.computer,
     localComputerId: overrides.localComputerId,
     messages: [],
     files: {},
@@ -271,6 +305,7 @@ function view(overrides: Overrides = {}) {
     error: overrides.error ?? null,
     readFailed: overrides.readFailed ?? false,
     onRetryWorkspace: overrides.onRetryWorkspace,
+    onRefreshComputers: overrides.onRefreshComputers,
     onDecide: overrides.onDecide ?? (() => undefined),
     onDecideQuestion: overrides.onDecideQuestion ?? (() => undefined),
     onAllowAll: overrides.onAllowAll ?? (() => undefined),
@@ -337,6 +372,9 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   desktopBridge.retryLocalComputer.mockClear();
+  desktopBridge.localComputerStatus = undefined;
+  desktopBridge.exposeLocalState = true;
+  desktopBridge.listeners.clear();
   // The Group view preference outlives a mount; a test that picks Canvas must
   // not open the next test's Chat on it.
   localStorage.clear();
@@ -354,6 +392,216 @@ describe("ChatView", () => {
     );
     fireEvent.click(rendered.getByRole("button", { name: "Reconnect" }));
     await waitFor(() => expect(desktopBridge.retryLocalComputer).toHaveBeenCalledTimes(1));
+  });
+
+  it("shows a calm connecting state while the Local Computer pairs, then collapses it", async () => {
+    desktopBridge.localComputerStatus = vi.fn(async () => ({
+      paired: true,
+      online: false,
+      phase: "starting",
+      message: null,
+    }));
+    const refreshed = vi.fn();
+    const rendered = view({
+      computer: { ...computer, online: false },
+      localComputerId: "p1",
+      error: "Studio Laptop is offline, so nothing can run there now",
+      onRefreshComputers: refreshed,
+    });
+    await waitFor(() => expect(rendered.getByText("Connecting to this computer…")).toBeTruthy());
+    expect(rendered.queryByText("This computer cannot be reached.")).toBeNull();
+    expect(
+      rendered.queryByText("Studio Laptop is offline, so nothing can run there now"),
+    ).toBeNull();
+
+    desktopBridge.emitLocalComputerState({ phase: "connected" });
+    await waitFor(() => expect(rendered.queryByText("Connecting to this computer…")).toBeNull());
+    expect(rendered.queryByText("This computer cannot be reached.")).toBeNull();
+    expect(
+      rendered.queryByText("Studio Laptop is offline, so nothing can run there now"),
+    ).toBeNull();
+    expect(refreshed).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the stale offline error hidden after the refreshed Computer is online", async () => {
+    desktopBridge.localComputerStatus = vi.fn(async () => ({
+      paired: true,
+      online: false,
+      phase: "starting",
+      message: null,
+    }));
+    const [machine, setMachine] = createSignal<Computer | null>({ ...computer, online: false });
+    const refreshed = vi.fn(async () => {
+      setMachine({ ...computer, online: true });
+    });
+    const rendered = view({
+      computer: machine,
+      localComputerId: "p1",
+      error: "Studio Laptop is offline, so nothing can run there now",
+      onRefreshComputers: refreshed,
+    });
+    await waitFor(() => expect(rendered.getByText("Connecting to this computer…")).toBeTruthy());
+
+    desktopBridge.emitLocalComputerState({ phase: "connected" });
+    await waitFor(() => expect(refreshed).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(rendered.queryByText("Connecting to this computer…")).toBeNull());
+    expect(rendered.queryByText("This computer cannot be reached.")).toBeNull();
+    expect(
+      rendered.queryByText("Studio Laptop is offline, so nothing can run there now"),
+    ).toBeNull();
+    expect(rendered.queryByRole("alert")).toBeNull();
+  });
+
+  it("keeps a newer shell event over an older status answer", async () => {
+    let answerStatus!: (value: unknown) => void;
+    desktopBridge.localComputerStatus = vi.fn(
+      () =>
+        new Promise<unknown>((resolve) => {
+          answerStatus = resolve;
+        }) as never,
+    );
+    const rendered = view({
+      computer: { ...computer, online: false },
+      localComputerId: "p1",
+      error: "Studio Laptop is offline, so nothing can run there now",
+    });
+    await waitFor(() =>
+      expect(rendered.getByText("This computer cannot be reached.")).toBeTruthy(),
+    );
+
+    desktopBridge.emitLocalComputerState({ phase: "connected" });
+    await waitFor(() =>
+      expect(rendered.queryByText("This computer cannot be reached.")).toBeNull(),
+    );
+    answerStatus({ paired: true, online: false, phase: "starting", message: null });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(rendered.queryByText("Connecting to this computer…")).toBeNull();
+    expect(rendered.queryByText("This computer cannot be reached.")).toBeNull();
+  });
+
+  it("keeps the shell's connected event when a retry answers late", async () => {
+    desktopBridge.localComputerStatus = vi.fn(async () => ({
+      paired: true,
+      online: false,
+      phase: "offline",
+      message: null,
+    }));
+    let settleRetry!: (value: { ok: boolean; message?: string }) => void;
+    desktopBridge.retryLocalComputer.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          settleRetry = resolve;
+        }) as never,
+    );
+    const rendered = view({
+      computer: { ...computer, online: false },
+      localComputerId: "p1",
+      error: "Studio Laptop is offline, so nothing can run there now",
+    });
+    await waitFor(() =>
+      expect(rendered.getByText("This computer cannot be reached.")).toBeTruthy(),
+    );
+    fireEvent.click(rendered.getByRole("button", { name: "Reconnect" }));
+    await waitFor(() => expect(rendered.getByText("Connecting to this computer…")).toBeTruthy());
+
+    desktopBridge.emitLocalComputerState({ phase: "connected" });
+    await waitFor(() => expect(rendered.queryByText("Connecting to this computer…")).toBeNull());
+    settleRetry({ ok: false, message: "late failure" });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(rendered.queryByText(/late failure/)).toBeNull();
+    expect(rendered.queryByText("This computer cannot be reached.")).toBeNull();
+  });
+
+  it("refreshes Computers when an older shell has no link methods", async () => {
+    desktopBridge.exposeLocalState = false;
+    const refreshed = vi.fn();
+    const rendered = view({
+      computer: { ...computer, online: false },
+      localComputerId: "p1",
+      error: "Studio Laptop is offline, so nothing can run there now",
+      onRefreshComputers: refreshed,
+    });
+    await waitFor(() =>
+      expect(rendered.getByText("This computer cannot be reached.")).toBeTruthy(),
+    );
+    fireEvent.click(rendered.getByRole("button", { name: "Reconnect" }));
+    await waitFor(() => expect(desktopBridge.retryLocalComputer).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(refreshed).toHaveBeenCalledTimes(1));
+    expect(rendered.queryByText("Connecting to this computer…")).toBeNull();
+  });
+
+  it("rereads the status of an older shell that cannot subscribe to events", async () => {
+    desktopBridge.exposeLocalState = false;
+    let reads = 0;
+    desktopBridge.localComputerStatus = vi.fn(async () => {
+      reads += 1;
+      return reads === 1
+        ? { paired: true, online: false, phase: "offline", message: null }
+        : { paired: true, online: true, phase: "online", message: null };
+    });
+    const refreshed = vi.fn();
+    const rendered = view({
+      computer: { ...computer, online: false },
+      localComputerId: "p1",
+      error: "Studio Laptop is offline, so nothing can run there now",
+      onRefreshComputers: refreshed,
+    });
+    await waitFor(() => expect(desktopBridge.localComputerStatus).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(rendered.getByText("This computer cannot be reached.")).toBeTruthy(),
+    );
+    fireEvent.click(rendered.getByRole("button", { name: "Reconnect" }));
+    await waitFor(() =>
+      expect(rendered.queryByText("This computer cannot be reached.")).toBeNull(),
+    );
+    expect(refreshed).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows the failure reason and a retry when pairing fails", async () => {
+    desktopBridge.localComputerStatus = vi.fn(async () => ({
+      paired: true,
+      online: false,
+      phase: "offline",
+      message: "The Local Computer did not connect.",
+    }));
+    const rendered = view({
+      computer: { ...computer, online: false },
+      localComputerId: "p1",
+      error: "Studio Laptop is offline, so nothing can run there now",
+    });
+    await waitFor(() =>
+      expect(
+        rendered.getByText("This computer cannot be reached. The Local Computer did not connect."),
+      ).toBeTruthy(),
+    );
+    expect(rendered.getByRole("button", { name: "Reconnect" })).toBeTruthy();
+
+    desktopBridge.emitLocalComputerState({ phase: "failed", message: "Pairing was refused." });
+    await waitFor(() =>
+      expect(
+        rendered.getByText("This computer cannot be reached. Pairing was refused."),
+      ).toBeTruthy(),
+    );
+  });
+
+  it("does not read a stale online phase as connected while offline", async () => {
+    desktopBridge.localComputerStatus = vi.fn(async () => ({
+      paired: true,
+      online: false,
+      phase: "online",
+      message: "The Local Computer is not running.",
+    }));
+    const rendered = view({
+      computer: { ...computer, online: false },
+      localComputerId: "p1",
+      error: "Studio Laptop is offline, so nothing can run there now",
+    });
+    await waitFor(() =>
+      expect(
+        rendered.getByText("This computer cannot be reached. The Local Computer is not running."),
+      ).toBeTruthy(),
+    );
+    expect(rendered.queryByText("Connecting to this computer…")).toBeNull();
   });
 
   it("stays quiet while this computer is offline and leaves another failure alone", () => {

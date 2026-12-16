@@ -75,6 +75,12 @@ const POLICY_LABEL: Record<LocalExecutionPolicy, MessageKey> = {
   ask_every: "settings.computers.policy.askEvery",
   disabled: "settings.computers.policy.disabled",
 };
+const POLICY_HINT: Record<LocalExecutionPolicy, MessageKey> = {
+  allow: "settings.computers.policy.allow.hint",
+  ask_first: "settings.computers.policy.askFirst.hint",
+  ask_every: "settings.computers.policy.askEvery.hint",
+  disabled: "settings.computers.policy.disabled.hint",
+};
 
 type RuleCategory = "computer" | "mcp" | "skill";
 const RULE_CATEGORIES: RuleCategory[] = ["computer", "mcp", "skill"];
@@ -535,6 +541,9 @@ export default function ApprovalsSection(props: {
                         <span class="row__name">{name()}</span>
                         <span class="row__meta">
                           {t(computer.online ? "chat.online" : "chat.offline")}
+                        </span>
+                        <span class="row__meta approvals-computer__hint">
+                          {t(POLICY_HINT[executionPolicyOf(computer)])}
                         </span>
                       </span>
                       <Select

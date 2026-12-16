@@ -46,8 +46,6 @@ const CHANNELS = Object.freeze({
   localComputerCode: "desktop:local-computer-code",
   localComputerState: "desktop:local-computer-state",
   pickLocalFolder: "desktop:pick-local-folder",
-  localOnboardingPending: "desktop:local-onboarding-pending",
-  localOnboardingComplete: "desktop:local-onboarding-complete",
   spaceNotify: "desktop:space-notify",
   notificationOpen: "desktop:notification-open",
   spaceOpenPhoneConnect: "desktop:space-open-phone-connect",
@@ -197,10 +195,6 @@ if (pageKind === "trusted" && window.location.protocol === "neha:") {
     // Space and a Space paired to this machine can open the dialog; the main
     // process decides, and every other Space resolves null.
     pickLocalFolder: () => ipcRenderer.invoke(CHANNELS.pickLocalFolder),
-    // The Local Space's first-run onboarding state, kept by the main process
-    // for this desktop profile. Every other Space reads false.
-    localOnboardingPending: () => ipcRenderer.invoke(CHANNELS.localOnboardingPending),
-    localOnboardingComplete: () => ipcRenderer.invoke(CHANNELS.localOnboardingComplete),
     onLocalComputerCode: (callback) => {
       const listener = (_event, payload) => callback(payload);
       ipcRenderer.on(CHANNELS.localComputerCode, listener);

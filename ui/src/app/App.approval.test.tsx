@@ -284,7 +284,7 @@ describe("App with approvals", () => {
     expect(cardLines(view, ".approval__reason", 3)).toEqual([
       "This action has a form no rule can judge.",
       "A rule you set asks before this action.",
-      "Scout runs directly on this computer, not in a sandbox: commands and file changes use the computer owner's account permissions. The owner can change this any time in Settings → Approvals.",
+      "Scout will read and write files and run commands directly on this computer. This applies once.",
     ]);
 
     // The card the test moved to stays the one on screen when the language
@@ -311,7 +311,7 @@ describe("App with approvals", () => {
     expect(space.decisions).toHaveLength(1);
 
     space.releaseDecide();
-    await waitFor(() => expect(card(view)).toContain("Action approved"));
+    await waitFor(() => expect(card(view)).toContain("Allowed once"));
     expect(buttons(view)).toEqual([]);
     expect(space.approvals).toEqual([]);
   });
@@ -357,7 +357,7 @@ describe("App with approvals", () => {
     const view = await openChat();
 
     press(view, "Allow once");
-    await waitFor(() => expect(card(view)).toContain("Action approved"));
+    await waitFor(() => expect(card(view)).toContain("Allowed once"));
     // Any later read of the Chat finds no approval for it any more.
     const lists = asked("approval_list");
     record("neha.message.added", {
@@ -370,7 +370,7 @@ describe("App with approvals", () => {
     await waitFor(() => expect(asked("approval_list")).toBeGreaterThan(lists));
     await flush();
 
-    expect(card(view)).toContain("Action approved");
+    expect(card(view)).toContain("Allowed once");
   });
 
   it("shows a request that arrives live, with the Chat waiting, in the reader's language", async () => {
@@ -401,14 +401,14 @@ describe("App with approvals", () => {
 
     flush(() => setLocale("zh-CN"));
     expect(header(view)).toContain("等待你的审批");
-    expect(headline(view)).toBe("允许 Scout 在这台计算机上运行命令、读写文件？");
-    expect(buttons(view).map((button) => button.textContent)).toEqual(["允许一次", "拒绝"]);
+    expect(headline(view)).toBe("允许 Scout 使用这台电脑？");
+    expect(buttons(view).map((button) => button.textContent)).toEqual(["仅允许这一次", "拒绝"]);
 
     // A granted approval lets the Run work again, and the header says so.
-    press(view, "允许一次");
+    press(view, "仅允许这一次");
     await waitFor(() => expect(element(view, ".activity").textContent).toContain("正在处理"));
     expect(header(view)).not.toContain("等待你的审批");
-    expect(card(view)).toContain("已允许");
+    expect(card(view)).toContain("已允许这一次");
   });
 
   it("does not bring an answered approval back when its read answers late", async () => {
@@ -437,7 +437,7 @@ describe("App with approvals", () => {
     expect(header(view)).toContain("Waiting for your approval");
 
     press(view, "Allow once");
-    await waitFor(() => expect(card(view)).toContain("Action approved"));
+    await waitFor(() => expect(card(view)).toContain("Allowed once"));
     expect(header(view)).not.toContain("Waiting for your approval");
 
     // The held read answers, and says nothing waits any more.
@@ -448,7 +448,7 @@ describe("App with approvals", () => {
     // Chat waits.
     await waitFor(() => expect(view.container.querySelector(".roster__state")).toBeNull());
     expect(view.container.querySelector('[data-approval="a1"]')).toBeTruthy();
-    expect(card(view)).toContain("Action approved");
+    expect(card(view)).toContain("Allowed once");
     expect(header(view)).not.toContain("Waiting for your approval");
   });
 
@@ -498,7 +498,7 @@ describe("App with approvals", () => {
     // The first approval is allowed: its Run works again, and the Chat still
     // waits for the second one.
     press(view, "Allow once");
-    await waitFor(() => expect(card(view)).toContain("Action approved"));
+    await waitFor(() => expect(card(view)).toContain("Allowed once"));
     expect(header(view)).toContain("Waiting for your approval");
     expect(view.container.querySelectorAll(".approval")).toHaveLength(2);
     // The answered approval leaves the attention list, and the roster row keeps
@@ -781,6 +781,45 @@ describe("App with approvals", () => {
     await waitFor(() =>
       expect(lines(view, ".approval__outcome")).toEqual(["Action approved", "Action approved"]),
     );
+  });
+
+  it("records the owner's lasting first-use answer and shows its exact outcome", async () => {
+    const scope = { local_computer: { computer: "p1" } };
+    space.approvals.push({
+      ...firstUse,
+      lasting_scope: scope,
+      lasting_scope_display: scope,
+    });
+    const view = await openChat();
+    await waitFor(() => expect(view.container.querySelectorAll(".approval")).toHaveLength(1));
+    expect(buttons(view).map((button) => button.textContent)).toEqual([
+      "Allow all my Bots",
+      "Only this Bot",
+      "Deny",
+    ]);
+
+    press(view, "Allow all my Bots");
+    await waitFor(() => expect(space.decisions).toHaveLength(1));
+    expect(space.decisions[0]).toEqual({ approval: "a1", allow: true, lasting: true });
+    await waitFor(() =>
+      expect(card(view)).toContain("Allowed · all your Bots can run on this computer"),
+    );
+  });
+
+  it("records the per-Bot first-use answer and shows its exact outcome", async () => {
+    const scope = { local_computer: { computer: "p1" } };
+    space.approvals.push({
+      ...firstUse,
+      lasting_scope: scope,
+      lasting_scope_display: scope,
+    });
+    const view = await openChat();
+    await waitFor(() => expect(view.container.querySelectorAll(".approval")).toHaveLength(1));
+
+    press(view, "Only this Bot");
+    await waitFor(() => expect(space.decisions).toHaveLength(1));
+    expect(space.decisions[0]).toEqual({ approval: "a1", allow: true, lasting: false });
+    await waitFor(() => expect(card(view)).toContain("Allowed · Scout can use this computer"));
   });
 
   it("shows the card that followed the one the reader answered", async () => {
