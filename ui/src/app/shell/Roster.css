@@ -994,12 +994,12 @@
      or the colour palette it precedes. */
   .roster-create .dialog__body {
     display: grid;
-    gap: var(--sp-4);
+    gap: var(--gap-group);
   }
 
   .roster-create__foot {
     flex: none;
-    padding: var(--sp-3) var(--sp-4) calc(var(--sp-3) + var(--safe-bottom));
+    padding: var(--sp-3) var(--inset-dialog-inline) calc(var(--sp-3) + var(--safe-bottom));
     border-top: 1px solid var(--line-soft);
   }
 

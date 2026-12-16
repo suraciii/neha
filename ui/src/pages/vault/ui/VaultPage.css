@@ -548,7 +548,11 @@
 
 @layer pages {
   .vault-add__pop {
-    border: 1px solid var(--line);
+    /* The hairline is painted inside the panel: the menu's 4px inset + 12px
+       row padding is the whole 16px track from the panel edge to its icons. */
+    box-shadow:
+      inset 0 0 0 1px var(--line),
+      var(--shadow-pop);
     border-radius: var(--r-xl);
   }
 

@@ -63,6 +63,7 @@ export default function NewBotForm(props: {
   const [nameError, setNameError] = createSignal<string | null>(null);
   const nameErrorId = createUniqueId();
   const computerId = createUniqueId();
+  const computerHintId = createUniqueId();
   const descriptionId = createUniqueId();
   const workingDirId = createUniqueId();
 
@@ -89,6 +90,8 @@ export default function NewBotForm(props: {
     );
   const unavailable = () =>
     computer() !== "" && !machines().some((known) => known.id === computer() && known.online);
+  const offlineHint = () =>
+    machines().some((known) => !known.online) ? t("bots.new.computer.offline") : undefined;
   // The Computer a select choice names: the Space's own default Computer for
   // the empty choice, or the chosen one. Only a Local Computer has a working
   // folder; a Hosted or SSH Computer uses its own directory.
@@ -240,12 +243,18 @@ export default function NewBotForm(props: {
         onChange={updatePicture}
       />
       <Show when={machines().length > 0 || unavailable()}>
-        <Field forId={computerId} label={t("bots.new.computer")}>
+        <Field
+          forId={computerId}
+          label={t("bots.new.computer")}
+          hint={offlineHint()}
+          hintId={offlineHint() ? computerHintId : undefined}
+        >
           <Select
             id={computerId}
             name="bot_computer"
             disabled={sending()}
             value={computer()}
+            ariaDescribedBy={offlineHint() ? computerHintId : undefined}
             onChange={(event) => setComputer(event.currentTarget.value)}
           >
             <option value="">{t("computer.space")}</option>
@@ -263,9 +272,6 @@ export default function NewBotForm(props: {
             </For>
           </Select>
         </Field>
-        <Show when={machines().some((known) => !known.online)}>
-          <span class="field__hint">{t("bots.new.computer.offline")}</span>
-        </Show>
       </Show>
       <Show when={localTarget()}>
         <div class="field">

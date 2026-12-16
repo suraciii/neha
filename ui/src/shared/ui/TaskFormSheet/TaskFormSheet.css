@@ -1,7 +1,7 @@
 @layer primitives {
   .task-form .dialog__body {
     display: grid;
-    gap: var(--sp-4);
+    gap: var(--gap-group);
   }
 
   .task-form__text {

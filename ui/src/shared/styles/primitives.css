@@ -71,13 +71,13 @@
 
   .form {
     display: grid;
-    gap: var(--sp-4);
+    gap: var(--gap-group);
     margin-top: var(--sp-6);
   }
 
   .field {
     display: grid;
-    gap: 6px;
+    gap: var(--gap-detail);
   }
 
   .field > .segmented {
@@ -88,7 +88,8 @@
     display: grid;
     grid-template-columns: 1fr 1fr;
     align-items: start;
-    gap: var(--sp-3);
+    column-gap: var(--gap-item);
+    row-gap: var(--gap-group);
   }
 
   .field__label {
@@ -728,7 +729,7 @@
 
   .dialog__stack {
     display: grid;
-    gap: var(--sp-4);
+    gap: var(--gap-group);
   }
 
   .side-empty {
@@ -965,7 +966,7 @@
 
   .panel__form {
     display: grid;
-    gap: var(--sp-4);
+    gap: var(--gap-group);
   }
 
   .rows {
@@ -1706,9 +1707,9 @@
     flex: none;
     align-items: center;
     justify-content: space-between;
-    gap: var(--sp-4);
+    gap: var(--gap-group);
     min-height: var(--h-head-page);
-    padding: 8px var(--sp-5);
+    padding: 8px var(--inset-dialog-inline);
     border-bottom: 1px solid var(--line);
   }
 
@@ -1835,8 +1836,8 @@
 
   .action-menu {
     display: grid;
-    gap: 2px;
-    padding: 5px;
+    gap: var(--gap-detail);
+    padding: var(--inset-menu);
     max-height: calc(100vh - 24px);
     overflow-y: auto;
     overscroll-behavior: contain;
@@ -1845,10 +1846,10 @@
   .action-menu__head {
     display: flex;
     flex-direction: column;
-    gap: 1px;
-    padding: 8px 10px 10px;
+    gap: var(--gap-detail);
+    padding: var(--sp-2) var(--sp-3);
     border-bottom: 1px solid var(--line-soft);
-    margin-bottom: 4px;
+    margin-bottom: 0;
   }
 
   .action-menu__name {
@@ -1867,7 +1868,7 @@
 
   .action-menu__sep {
     height: 1px;
-    margin: 5px 10px;
+    margin: var(--gap-detail) var(--gap-item);
     background: var(--line-soft);
     border: 0;
   }
@@ -1875,10 +1876,10 @@
   .action-menu__item {
     display: flex;
     align-items: center;
-    gap: var(--sp-2);
+    gap: var(--gap-cluster);
     width: 100%;
     min-height: var(--h-ctl-sm);
-    padding: 4px 10px;
+    padding: var(--sp-1) var(--sp-3);
     border: 0;
     border-radius: var(--r-sm);
     background: transparent;
@@ -1965,6 +1966,13 @@
     flex-direction: column;
     align-items: center;
     background: var(--bg);
+  }
+
+  /* Auth cards are a compact, full-surface exception: their fields keep the
+     pre-S2 6px rhythm until the sign-in and registration surfaces can be
+     verified in a hosted fixture. */
+  .auth .field {
+    gap: 6px;
   }
 
   /* The one entry head belongs to the page, not to either column. */
@@ -2331,7 +2339,7 @@
     min-height: 0;
     overflow-y: auto;
     overscroll-behavior: contain;
-    padding: var(--sp-5);
+    padding: var(--sp-5) var(--inset-dialog-inline);
   }
 
   .dialog__foot {
@@ -2339,8 +2347,8 @@
     flex: none;
     flex-wrap: wrap;
     justify-content: flex-end;
-    gap: var(--sp-2);
-    padding: var(--sp-3) var(--sp-5);
+    gap: var(--gap-cluster);
+    padding: var(--sp-3) var(--inset-dialog-inline);
     border-top: 1px solid var(--line);
   }
 
@@ -2453,8 +2461,8 @@
     }
 
     .dialog__head {
-      gap: 10px;
-      padding: 8px var(--sp-4) 4px;
+      gap: var(--gap-cluster);
+      padding: 8px var(--inset-dialog-inline) 4px;
       border-bottom: 0;
       background: transparent;
     }
@@ -2711,11 +2719,11 @@
     }
 
     .dialog__body {
-      padding: var(--sp-4);
+      padding: var(--sp-4) var(--inset-dialog-inline);
     }
 
     .dialog__foot {
-      padding: var(--sp-3) var(--sp-4) calc(var(--sp-4) + var(--safe-bottom));
+      padding: var(--sp-3) var(--inset-dialog-inline) calc(var(--sp-4) + var(--safe-bottom));
     }
   }
 
