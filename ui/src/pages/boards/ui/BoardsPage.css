@@ -16,7 +16,7 @@
     min-height: 0;
     overflow-y: auto;
     overscroll-behavior: contain;
-    padding: var(--sp-5) 20px var(--sp-7);
+    padding: var(--sp-5) var(--gutter-page) var(--sp-7);
   }
 
   .boards-page__body > .task-list,
@@ -133,7 +133,7 @@
   }
 
   .board-view__meta {
-    padding: var(--sp-2) 20px;
+    padding: var(--sp-2) var(--gutter-page);
     border-bottom: 1px solid var(--line-soft);
     background: var(--bg);
   }
@@ -154,7 +154,7 @@
   }
 
   .board-view__confirm {
-    padding: var(--sp-3) 20px 0;
+    padding: var(--sp-3) var(--gutter-page) 0;
   }
 
   .board-view__confirm[hidden] {
@@ -185,7 +185,7 @@
 
   .board-view__note {
     margin: 0;
-    padding: var(--sp-2) 20px;
+    padding: var(--sp-2) var(--gutter-page);
     border-bottom: 1px solid var(--line);
     background: var(--accent-wash);
     color: var(--ink-3);
@@ -193,7 +193,7 @@
   }
 
   .board-view__banner {
-    margin: var(--sp-3) 20px 0;
+    margin: var(--sp-3) var(--gutter-page) 0;
   }
 
   /* One bar carries the Board's tabs and the current tab's own actions, so
@@ -202,7 +202,7 @@
     display: flex;
     align-items: center;
     gap: var(--sp-3);
-    padding: 0 20px;
+    padding: 0 var(--gutter-page);
     border-bottom: 1px solid var(--line);
   }
 
@@ -223,7 +223,7 @@
     flex: 1;
     min-height: 0;
     overflow-y: auto;
-    padding: var(--sp-4) 20px var(--sp-7);
+    padding: var(--sp-4) var(--gutter-page) var(--sp-7);
   }
 
   .board-view__body > .task-list,
@@ -365,25 +365,25 @@
 
   @media (max-width: 900px) {
     .boards-page__body {
-      padding: var(--sp-4);
+      padding: var(--sp-4) var(--gutter-page);
     }
 
     .board-view__meta,
     .board-view__confirm,
     .board-view__bar {
-      padding-inline: var(--sp-3);
+      padding-inline: var(--gutter-page);
     }
 
     .board-view__body {
-      padding: var(--sp-4) var(--sp-4) var(--sp-7);
+      padding: var(--sp-4) var(--gutter-page) var(--sp-7);
     }
 
     .board-view__note {
-      padding-inline: var(--sp-4);
+      padding-inline: var(--gutter-page);
     }
 
     .board-view__banner {
-      margin-inline: var(--sp-4);
+      margin-inline: var(--gutter-page);
     }
 
     .boards-page__views {

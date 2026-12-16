@@ -1819,7 +1819,7 @@
    both sides and separated from the row below by `--gap-cluster`; a queue
    place or send caption shows as a small caption inside the status row, only
    while there is something to say. It sits in the same column as the stream's
-   rows: the narrow block changes `--chat-gutter` on `.chat` once, and both the
+   rows: `.chat` sets `--chat-gutter` from the page gutter once, and both the
    stream's padding and this width read it, so the pill's edges are the
    column's edges at every width. */
 
@@ -2502,10 +2502,9 @@
       min-height: 40px;
     }
 
-    /* The narrow reading column keeps 16px gutters; the stream and the composer
-     both read the one token, so they stay on the same column. */
+    /* The narrow reading column now follows the page gutter; the stream and
+     the composer both read the one token, so they stay on the same column. */
     .chat {
-      --chat-gutter: 16px;
       --chat-gap: 8px;
       /* Mobile bubbles stay slightly rounder without bloating single-line text. */
       --r-bubble: 20px;
