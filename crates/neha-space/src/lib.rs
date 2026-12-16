@@ -267,15 +267,15 @@ pub mod test_support {
         use tokio::sync::Notify;
 
         pub fn force_startup_wake_for_test(space: Id, bot: Id) {
-            super::super::bot::automation::force_startup_wake_for_test(space, bot);
+            super::super::commands::standing_loop::force_startup_wake_for_test(space, bot);
         }
 
         pub fn pause_startup_wake_for_test(space: Id) -> (Arc<Notify>, Arc<Notify>) {
-            super::super::bot::automation::pause_startup_wake_for_test(space)
+            super::super::commands::standing_loop::pause_startup_wake_for_test(space)
         }
 
         pub fn startup_wakes_for_test(space: Id) -> Vec<Id> {
-            super::super::bot::automation::startup_wakes_for_test(space)
+            super::super::commands::standing_loop::startup_wakes_for_test(space)
         }
     }
 

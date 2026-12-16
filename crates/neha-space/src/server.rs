@@ -1226,7 +1226,7 @@ pub mod test_support {
     pub async fn spawn_standing_for_test(
         server: Arc<SpaceServer>,
     ) -> Result<tokio::task::JoinHandle<()>, String> {
-        crate::bot::automation::spawn(server).await
+        crate::commands::standing_loop::spawn(server).await
     }
 
     /// Returns the runtime's Record.

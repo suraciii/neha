@@ -5,9 +5,9 @@
 //! `approval` owns lasting Rules and consent derivation; `memory` owns the
 //! Memory rules the loop and the command handlers share. Auto review and
 //! `remember` use the Space's shared credential scanner in
-//! [`run::redaction`]. [`expiry`] holds the Bot-facing background entry
-//! points. The Bot-facing command handlers and delivery adapters live in
-//! [`crate::commands`].
+//! [`run::redaction`]. [`expiry`] holds the expiry policy and deadline rules.
+//! The Bot-facing command handlers, delivery adapters, and background loop
+//! entry points live in [`crate::commands`].
 
 pub(crate) mod approval;
 pub(crate) mod automation;

@@ -5,6 +5,7 @@ use neha::record::{
     StandingDaily, StandingMonthly, StandingSchedule, StandingWeekday, StandingWeekly,
 };
 use neha::seq::Seq;
+use std::time::Duration;
 
 fn at(text: &str) -> Timestamp {
     text.parse().unwrap()

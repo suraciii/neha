@@ -231,7 +231,6 @@ VAULT_FORBIDDEN_T2_MODULES = {
 NEHA_SPACE_UPWARD_ALLOWLIST: frozenset[tuple[str, str]] = frozenset({
     ("crates/neha-space/src/bot/automation.rs", "commands"),
     ("crates/neha-space/src/bot/automation.rs", "server"),
-    ("crates/neha-space/src/bot/expiry.rs", "commands"),
     ("crates/neha-space/src/bot/process_sessions.rs", "commands"),
     ("crates/neha-space/src/bot/run/canvas.rs", "commands"),
     ("crates/neha-space/src/bot/run/execute.rs", "server"),
