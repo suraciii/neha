@@ -7,15 +7,18 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use neha::id::Id;
+use neha::record::OAuthTokenAuthMethod;
 use neha::seq::Seq;
 use neha::usage::Usage;
 use neha_sql::db::DbRow;
+use serde::de::DeserializeOwned;
 
 use crate::store::{
     HostAccount, HostAuthenticator, HostComputeUsageRow, HostDeploymentConfig,
-    HostDeploymentUsageRow, HostError, HostIdentity, HostInvitation, HostModelRecord, HostPasskey,
-    HostProviderRecord, HostSession, HostSpace, HostSpaceCreditGrant, HostSpaceCreditRecord,
-    HostSpaceInvitation, HostSpaceMember, SpaceInvitationKind,
+    HostDeploymentUsageRow, HostError, HostIdentity, HostInvitation, HostMcpOAuthClientRecord,
+    HostModelRecord, HostPasskey, HostPluginIndex, HostPluginSettings, HostProviderRecord,
+    HostSession, HostSpace, HostSpaceCreditGrant, HostSpaceCreditRecord, HostSpaceInvitation,
+    HostSpaceMember, SpaceInvitationKind,
 };
 
 pub(crate) fn account_from_row(row: &DbRow) -> Result<HostAccount, sqlx::Error> {
@@ -277,6 +280,85 @@ pub(crate) fn deployment_config_from_row(row: &DbRow) -> Result<HostDeploymentCo
         default_space_quota,
         updated_at: row.get_i64("updated_at")?,
     })
+}
+
+fn settings_json<T: DeserializeOwned>(raw: &str, column: &str) -> Result<T, HostError> {
+    serde_json::from_str(raw).map_err(|error| {
+        HostError::Invalid(format!("invalid host_plugin_settings.{column}: {error}"))
+    })
+}
+
+pub(crate) fn plugin_settings_from_row(row: &DbRow) -> Result<HostPluginSettings, HostError> {
+    let indexes: Vec<HostPluginIndex> =
+        settings_json(&row.get_str("indexes_json")?, "indexes_json")?;
+    Ok(HostPluginSettings {
+        configured: row.get_flag("configured")?,
+        builtin_index: row.get_flag("builtin_index")?,
+        hidden_builtins: settings_json(
+            &row.get_str("hidden_builtins_json")?,
+            "hidden_builtins_json",
+        )?,
+        indexes,
+        sources: settings_json(&row.get_str("sources_json")?, "sources_json")?,
+        public_directory_kind: row.get_opt_str("public_directory_kind")?,
+        public_directory_url: row.get_opt_str("public_directory_url")?,
+        allow_custom_mcp_urls: row.get_flag("allow_custom_mcp_urls")?,
+        oauth_clients_configured: row.get_flag("oauth_clients_configured")?,
+        updated_at: row.get_i64("updated_at")?,
+    })
+}
+
+pub(crate) fn mcp_oauth_client_from_row(
+    row: &DbRow,
+) -> Result<HostMcpOAuthClientRecord, HostError> {
+    Ok(HostMcpOAuthClientRecord {
+        id: row.get_id("id")?,
+        url: row.get_str("url")?,
+        label: row.get_opt_str("label")?,
+        client_id: row.get_str("client_id")?,
+        sealed_client_secret: row.get_opt_bytes("sealed_client_secret")?,
+        auth_method: oauth_auth_method_from_str(&row.get_str("auth_method")?)?,
+        scopes: row.get_opt_str("scopes")?,
+        send_resource: row.get_flag("send_resource")?,
+        created_at: row.get_i64("created_at")?,
+        updated_at: row.get_i64("updated_at")?,
+    })
+}
+
+/// Decodes one stored OAuth client authentication method.
+pub(crate) fn oauth_auth_method_from_str(
+    auth_method: &str,
+) -> Result<OAuthTokenAuthMethod, HostError> {
+    match auth_method {
+        "none" => Ok(OAuthTokenAuthMethod::None),
+        "client_secret_basic" => Ok(OAuthTokenAuthMethod::ClientSecretBasic),
+        "client_secret_post" => Ok(OAuthTokenAuthMethod::ClientSecretPost),
+        other => Err(HostError::Invalid(format!(
+            "unknown Deployment OAuth client auth method {other:?}"
+        ))),
+    }
+}
+
+/// Decodes one Deployment OAuth client from a plugin snapshot's `oauth_*`
+/// columns, returning `None` when the `LEFT JOIN` matched no client.
+pub(crate) fn snapshot_mcp_oauth_client_from_row(
+    row: &DbRow,
+) -> Result<Option<HostMcpOAuthClientRecord>, HostError> {
+    if row.get_opt_id("oauth_id")?.is_none() {
+        return Ok(None);
+    }
+    Ok(Some(HostMcpOAuthClientRecord {
+        id: row.get_id("oauth_id")?,
+        url: row.get_str("oauth_url")?,
+        label: row.get_opt_str("oauth_label")?,
+        client_id: row.get_str("oauth_client_id")?,
+        sealed_client_secret: row.get_opt_bytes("oauth_sealed_client_secret")?,
+        auth_method: oauth_auth_method_from_str(&row.get_str("oauth_auth_method")?)?,
+        scopes: row.get_opt_str("oauth_scopes")?,
+        send_resource: row.get_flag("oauth_send_resource")?,
+        created_at: row.get_i64("oauth_created_at")?,
+        updated_at: row.get_i64("oauth_updated_at")?,
+    }))
 }
 
 pub(crate) fn passkey_from_row(row: &DbRow) -> Result<HostPasskey, sqlx::Error> {

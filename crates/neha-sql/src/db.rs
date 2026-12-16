@@ -71,6 +71,8 @@ pub enum LockKey<'a> {
     HostCapacity,
     /// Serializes Space directory sync on a dedicated lock connection.
     HostSpaceDirectory(&'a str),
+    /// Serializes Deployment plugin settings and OAuth client mutations (`734_220_112`).
+    HostPlugins,
 }
 
 /// Typed SQL parameter value preserving PostgreSQL parameter types for `NULL`.
@@ -1381,6 +1383,7 @@ fn pg_lock_args(key: LockKey<'_>) -> (&'static str, Option<String>) {
         LockKey::HostSpaceDirectory(space_id) => {
             ("hashtextextended($1, 0)", Some(space_id.to_owned()))
         }
+        LockKey::HostPlugins => ("734_220_112", None),
     }
 }
 

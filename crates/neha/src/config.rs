@@ -12,6 +12,9 @@ use thiserror::Error;
 use crate::deployment::DeploymentMode;
 use crate::id::Id;
 
+mod plugin_catalog;
+pub use plugin_catalog::*;
+
 /// Where the bytes of Files are stored.
 #[derive(Clone, Debug, Default)]
 pub enum Storage {

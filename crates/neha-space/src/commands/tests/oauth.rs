@@ -1238,33 +1238,34 @@ async fn a_space_client_whose_secret_is_missing_is_refused() {
 }
 
 #[tokio::test]
-async fn a_deployment_client_is_matched_by_the_exact_address() {
+async fn a_deployment_client_matches_the_canonical_address() {
     let mut space = TestSpace::open().await;
     space.update_config(|config| {
         config.mcp.oauth_clients = vec![deployment_client("https://gmail.example/mcp")];
     });
     let context = space.context();
 
-    let choice = super::super::oauth_sign_in::sign_in_client(
-        &context,
-        None,
+    for url in [
         "https://gmail.example/mcp",
-        None,
-    )
-    .await
-    .unwrap();
-    assert_eq!(choice.client_id.as_deref(), Some("deploy-client"));
-    assert_eq!(
-        choice.client_source,
-        crate::secrets::OAuthClientSource::Deployment
-    );
-    assert_eq!(choice.client_secret.as_deref(), Some("deploy-secret"));
-    assert_eq!(
-        choice.auth_method,
-        neha::record::OAuthTokenAuthMethod::ClientSecretPost
-    );
-    assert_eq!(choice.scopes.as_deref(), Some("mail"));
-    assert!(!choice.send_resource);
+        "https://GMAIL.Example:443/mcp/",
+        "https://gmail.example/mcp///",
+    ] {
+        let choice = super::super::oauth_sign_in::sign_in_client(&context, None, url, None)
+            .await
+            .unwrap();
+        assert_eq!(choice.client_id.as_deref(), Some("deploy-client"), "{url}");
+        assert_eq!(
+            choice.client_source,
+            crate::secrets::OAuthClientSource::Deployment
+        );
+        assert_eq!(choice.client_secret.as_deref(), Some("deploy-secret"));
+        assert_eq!(
+            choice.auth_method,
+            neha::record::OAuthTokenAuthMethod::ClientSecretPost
+        );
+        assert_eq!(choice.scopes.as_deref(), Some("mail"));
+        assert!(!choice.send_resource);
+    }
 
     // A new server's address must match exactly: another path is another
     // server, and it falls back to dynamic registration.
@@ -1279,6 +1280,50 @@ async fn a_deployment_client_is_matched_by_the_exact_address() {
     assert!(choice.client_id.is_none());
     assert_eq!(choice.auth_method, neha::record::OAuthTokenAuthMethod::None);
     assert!(choice.send_resource);
+}
+
+#[tokio::test]
+async fn a_deployment_snapshot_supplies_and_updates_the_oauth_client() {
+    let mut space = TestSpace::open().await;
+    let seam = std::sync::Arc::new(TestDeploymentPlugins::new(
+        crate::seam::DeploymentPluginSnapshot {
+            plugins: PluginsConfig::default(),
+            oauth_clients: vec![deployment_client("https://gmail.example/mcp")],
+        },
+    ));
+    space.set_deployment_plugins(seam.clone());
+    let context = space.context();
+
+    let choice = super::super::oauth_sign_in::sign_in_client(
+        &context,
+        None,
+        "https://GMAIL.Example:443/mcp/",
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(choice.client_id.as_deref(), Some("deploy-client"));
+    assert_eq!(
+        choice.client_source,
+        crate::secrets::OAuthClientSource::Deployment
+    );
+
+    // A change in the Deployment applies to the next command without
+    // reopening the Space.
+    seam.set(crate::seam::DeploymentPluginSnapshot {
+        plugins: PluginsConfig::default(),
+        oauth_clients: Vec::new(),
+    });
+    let context = space.context();
+    let choice = super::super::oauth_sign_in::sign_in_client(
+        &context,
+        None,
+        "https://gmail.example/mcp",
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(choice.client_id.is_none());
 }
 
 #[tokio::test]

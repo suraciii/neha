@@ -370,7 +370,8 @@ pub(super) async fn mcp_oauth_info(
     // The Space's own client wins over the Deployment's; a server no one
     // configured offers discovery's dynamic registration instead. The merge
     // lives beside the `mcp_list` row that shows the same client.
-    let oauth_client = super::mcp::effective_oauth_client(&view, &context.config.mcp);
+    let deployment = context.deployment_plugins().await?;
+    let oauth_client = super::mcp::effective_oauth_client(&view, &deployment.oauth_clients);
     let (sign_in_ready, reason) =
         sign_in_readiness(info.registration_supported, oauth_client.is_some());
     let result = serde_json::to_value(McpOAuthInfoResult {

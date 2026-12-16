@@ -383,6 +383,7 @@ async fn install_one_server_package(
         sources: vec![format!("{}/", package.parent().unwrap().display())],
         indexes: Vec::new(),
         builtin_index: true,
+        ..PluginsConfig::default()
     });
     let context = space.context();
     let installed = super::super::plugin_install(
@@ -496,6 +497,7 @@ fn page_source(space: &mut TestSpace, engines: &str) -> (std::path::PathBuf, Plu
         sources: vec![format!("{}/", package.parent().unwrap().display())],
         indexes: Vec::new(),
         builtin_index: true,
+        ..PluginsConfig::default()
     };
     (package, config)
 }
@@ -1153,6 +1155,7 @@ async fn the_admin_installs_a_package_from_a_directory() {
         sources,
         indexes: Vec::new(),
         builtin_index: true,
+        ..PluginsConfig::default()
     });
     let admin = account(true);
     let context = space.context();
@@ -1303,6 +1306,7 @@ async fn a_long_directory_source_identity_survives_preview_and_install() {
         sources: vec![format!("{}/", package.parent().unwrap().display())],
         indexes: Vec::new(),
         builtin_index: true,
+        ..PluginsConfig::default()
     });
     let context = space.context();
     let admin = account(true);
@@ -1381,6 +1385,7 @@ async fn the_admin_installs_a_package_with_a_stdio_server() {
         sources,
         indexes: Vec::new(),
         builtin_index: true,
+        ..PluginsConfig::default()
     });
     let admin = account(true);
     let context = space.context();
@@ -1654,6 +1659,7 @@ async fn a_containerized_space_refuses_stdio_install_and_keeps_http_packages_wor
         sources: vec![format!("{}/", stdio.parent().unwrap().display())],
         indexes: Vec::new(),
         builtin_index: true,
+        ..PluginsConfig::default()
     });
     space.update_config(|config| config.policy.security.allow_stdio_mcp = false);
     let admin = account(true);
@@ -1761,6 +1767,7 @@ async fn a_package_stdio_working_directory_is_checked_against_the_published_root
         sources,
         indexes: Vec::new(),
         builtin_index: true,
+        ..PluginsConfig::default()
     });
     let admin = account(true);
     let context = space.context();
@@ -1907,6 +1914,7 @@ async fn the_install_stores_a_package_stdio_command_as_an_executable() {
         sources: vec![format!("{}/", package.parent().unwrap().display())],
         indexes: Vec::new(),
         builtin_index: true,
+        ..PluginsConfig::default()
     });
     let context = space.context();
 
@@ -1989,6 +1997,7 @@ async fn installing_a_package_again_replaces_it() {
         sources,
         indexes: Vec::new(),
         builtin_index: true,
+        ..PluginsConfig::default()
     });
     let admin = account(true);
     let context = space.context();
@@ -2094,6 +2103,7 @@ async fn ordinary_installs_keep_version_replacement_behavior() {
         sources: vec![format!("{}/", package.parent().unwrap().display())],
         indexes: Vec::new(),
         builtin_index: true,
+        ..PluginsConfig::default()
     });
     let admin = account(true);
     let context = space.context();
@@ -2456,6 +2466,7 @@ async fn replacing_a_package_at_the_server_limit_does_not_double_count_its_slot(
         sources: vec![format!("{}/", package.parent().unwrap().display())],
         indexes: Vec::new(),
         builtin_index: true,
+        ..PluginsConfig::default()
     });
     let context = space.context();
     let preview = super::super::plugin_preview(&context, &admin, source.clone())
@@ -2511,6 +2522,7 @@ async fn a_package_upgrade_preserves_credentials_bindings_and_rules_and_cleans_r
         sources: vec![format!("{}/", package.parent().unwrap().display())],
         indexes: Vec::new(),
         builtin_index: true,
+        ..PluginsConfig::default()
     });
     let admin = account(true);
     let context = space.context();
@@ -3010,6 +3022,7 @@ async fn changing_a_package_source_replaces_every_component_identity() {
         sources: vec![format!("{}/", package.parent().unwrap().display())],
         indexes: Vec::new(),
         builtin_index: true,
+        ..PluginsConfig::default()
     });
     let admin = account(true);
     let context = space.context();
@@ -3113,6 +3126,7 @@ async fn an_old_package_without_source_identity_rebuilds_components() {
         sources: vec![format!("{}/", package.parent().unwrap().display())],
         indexes: Vec::new(),
         builtin_index: true,
+        ..PluginsConfig::default()
     });
     let admin = account(true);
     let plugin = Id::new();
@@ -3355,6 +3369,7 @@ async fn upgrading_after_a_standalone_skill_removal_cleans_its_old_rule() {
         sources: vec![format!("{}/", package.parent().unwrap().display())],
         indexes: Vec::new(),
         builtin_index: true,
+        ..PluginsConfig::default()
     });
     let admin = account(true);
     let context = space.context();
@@ -3469,6 +3484,7 @@ async fn an_upgrade_removes_another_users_rules_only_for_removed_components() {
         sources: vec![format!("{}/", package.parent().unwrap().display())],
         indexes: Vec::new(),
         builtin_index: true,
+        ..PluginsConfig::default()
     });
     let context = space.context();
     let source = package.display().to_string();
@@ -3604,6 +3620,7 @@ async fn a_package_part_the_space_already_holds_is_skipped() {
         sources,
         indexes: Vec::new(),
         builtin_index: true,
+        ..PluginsConfig::default()
     });
     let admin = account(true);
     let context = space.context();
@@ -3670,6 +3687,7 @@ async fn a_package_header_that_carries_a_credential_skips_the_server() {
         sources,
         indexes: Vec::new(),
         builtin_index: true,
+        ..PluginsConfig::default()
     });
     let admin = account(true);
     let context = space.context();
@@ -3731,6 +3749,7 @@ async fn a_package_server_drops_a_header_the_client_generates() {
         sources,
         indexes: Vec::new(),
         builtin_index: true,
+        ..PluginsConfig::default()
     });
     let admin = account(true);
     let context = space.context();
@@ -3793,6 +3812,7 @@ async fn a_broken_mcp_configuration_does_not_stop_a_packages_skills() {
         sources,
         indexes: Vec::new(),
         builtin_index: true,
+        ..PluginsConfig::default()
     });
     let admin = account(true);
     let context = space.context();
@@ -3835,6 +3855,7 @@ async fn an_install_stores_one_reusable_archive_and_no_local_package_directory()
         sources,
         indexes: Vec::new(),
         builtin_index: true,
+        ..PluginsConfig::default()
     });
     let admin = account(true);
     let context = space.context();
@@ -3887,6 +3908,7 @@ async fn a_failed_archive_write_leaves_no_record_and_a_retry_installs() {
         sources,
         indexes: Vec::new(),
         builtin_index: true,
+        ..PluginsConfig::default()
     });
     let admin = account(true);
     let context = space.context();
@@ -4093,6 +4115,7 @@ async fn a_replayed_removal_keeps_a_later_installation_of_the_same_bytes() {
         sources,
         indexes: Vec::new(),
         builtin_index: true,
+        ..PluginsConfig::default()
     });
     let admin = account(true);
     let context = space.context();
@@ -4186,6 +4209,7 @@ async fn replaying_a_replacing_install_keeps_archives_and_preserves_clean_state(
         sources,
         indexes: Vec::new(),
         builtin_index: true,
+        ..PluginsConfig::default()
     });
     let admin = account(true);
     let context = space.context();
@@ -4534,6 +4558,7 @@ async fn the_admin_browses_and_installs_a_package_from_an_index() {
         builtin_index: false,
         // One index answers and one does not: the page shows both.
         indexes: vec![server.base.clone(), "http://127.0.0.1:1".to_owned()],
+        ..PluginsConfig::default()
     });
     let context = space.context();
     let admin = account(true);
@@ -4669,6 +4694,7 @@ async fn an_index_update_refuses_a_stale_installed_digest() {
             same_bytes_server.base.clone(),
             newer_server.base.clone(),
         ],
+        ..PluginsConfig::default()
     });
     let context = space.context();
     let admin = account(true);
@@ -4845,6 +4871,7 @@ async fn an_update_from_the_same_source_requires_strictly_newer_precedence() {
         sources: Vec::new(),
         builtin_index: false,
         indexes: vec![fixture.base.clone()],
+        ..PluginsConfig::default()
     });
     let context = space.context();
     let admin = account(true);
@@ -4957,6 +4984,7 @@ async fn an_archive_that_does_not_match_the_index_digest_is_refused() {
         sources: Vec::new(),
         builtin_index: false,
         indexes: vec![server.base.clone()],
+        ..PluginsConfig::default()
     });
     let context = space.context();
     let admin = account(true);
@@ -4995,6 +5023,7 @@ async fn the_admin_previews_a_package_from_an_index_without_installing_it() {
         sources: Vec::new(),
         builtin_index: false,
         indexes: vec![server.base.clone()],
+        ..PluginsConfig::default()
     });
     let context = space.context();
     let admin = account(true);
@@ -5045,6 +5074,7 @@ async fn an_index_entry_that_names_another_package_than_its_archive_is_refused()
         sources: Vec::new(),
         builtin_index: false,
         indexes: vec![server.base.clone()],
+        ..PluginsConfig::default()
     });
     let context = space.context();
     let admin = account(true);
@@ -5089,6 +5119,7 @@ async fn an_install_whose_preview_digest_is_stale_is_refused() {
         sources: Vec::new(),
         builtin_index: false,
         indexes: vec![server.base.clone()],
+        ..PluginsConfig::default()
     });
     let context = space.context();
     let admin = account(true);
@@ -5136,6 +5167,7 @@ async fn an_install_whose_previewed_source_changed_is_refused() {
         sources: Vec::new(),
         builtin_index: false,
         indexes: vec![server.base.clone()],
+        ..PluginsConfig::default()
     });
     let context = space.context();
     let admin = account(true);
@@ -5184,6 +5216,7 @@ async fn a_demoted_admin_can_read_indexes_but_cannot_install_from_them() {
         sources: Vec::new(),
         builtin_index: false,
         indexes: vec![server.base.clone()],
+        ..PluginsConfig::default()
     });
     let context = space.context();
     let admin = account(true);
@@ -5252,6 +5285,7 @@ async fn a_member_gets_the_same_index_refusal_as_an_admin() {
         sources: Vec::new(),
         builtin_index: false,
         indexes: vec![server.base.clone()],
+        ..PluginsConfig::default()
     });
     let context = space.context();
 
@@ -5304,6 +5338,7 @@ async fn a_replayed_install_answer_does_not_outlive_the_admin_role() {
         sources: Vec::new(),
         builtin_index: false,
         indexes: vec![server.base.clone()],
+        ..PluginsConfig::default()
     });
     let context = space.context();
     let admin = account(true);
@@ -5370,6 +5405,7 @@ async fn members_read_package_indexes_but_cannot_install_from_them() {
         sources: Vec::new(),
         builtin_index: false,
         indexes: vec![server.base.clone()],
+        ..PluginsConfig::default()
     });
     let context = space.context();
     let member = account(false);
@@ -5413,6 +5449,7 @@ async fn an_index_that_cannot_be_read_is_reported() {
         sources: Vec::new(),
         builtin_index: false,
         indexes: vec!["http://127.0.0.1:1".to_owned()],
+        ..PluginsConfig::default()
     });
     let context = space.context();
     let admin = account(true);
@@ -5795,6 +5832,7 @@ async fn an_index_preview_rechecks_the_role_after_its_fetch() {
         sources: Vec::new(),
         builtin_index: false,
         indexes: vec![server.base.clone()],
+        ..PluginsConfig::default()
     });
     let admin = account(true);
     let admin_id = admin.id;
@@ -5912,4 +5950,60 @@ async fn disabling_the_official_directory_keeps_remote_indexes_working() {
     );
     assert_eq!(error.code(), ErrorCode::InvalidArgument);
     assert!(space.plane.state.read().unwrap().plugins.is_empty());
+}
+
+#[tokio::test]
+async fn a_deployment_snapshot_controls_the_builtin_directory_live() {
+    let mut space = TestSpace::open().await;
+    let seam = std::sync::Arc::new(TestDeploymentPlugins::new(
+        crate::seam::DeploymentPluginSnapshot {
+            plugins: PluginsConfig {
+                hidden_builtins: vec!["linear".to_owned()],
+                ..PluginsConfig::default()
+            },
+            oauth_clients: Vec::new(),
+        },
+    ));
+    space.set_deployment_plugins(seam.clone());
+    let context = space.context();
+    let member = account(false);
+    let admin = account(true);
+
+    let browsed = super::super::plugin_browse(&context, &member, false)
+        .await
+        .unwrap();
+    let names: Vec<&str> = browsed.result["packages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|package| package["name"].as_str())
+        .collect();
+    assert!(!names.contains(&"linear"), "{names:?}");
+    assert!(names.contains(&"notion"), "{names:?}");
+
+    let error = refused(
+        super::super::plugin_preview_index(
+            &context,
+            &admin,
+            crate::builtin_plugins::OFFICIAL.to_owned(),
+            "linear".to_owned(),
+        )
+        .await,
+    );
+    assert_eq!(error.code(), ErrorCode::NotFound);
+
+    // The next command sees the Deployment's new setting without reopening
+    // the Space.
+    seam.set(crate::seam::DeploymentPluginSnapshot {
+        plugins: PluginsConfig {
+            builtin_index: false,
+            ..PluginsConfig::default()
+        },
+        oauth_clients: Vec::new(),
+    });
+    let browsed = super::super::plugin_browse(&context, &member, false)
+        .await
+        .unwrap();
+    assert!(browsed.result["packages"].as_array().unwrap().is_empty());
+    assert!(browsed.result["indexes"].as_array().unwrap().is_empty());
 }

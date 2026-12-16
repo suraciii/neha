@@ -15,6 +15,7 @@ const CONTROL_PLANE: &[(&str, &str)] = &[
     ("control_plane/key.rs", include_str!("key.rs")),
     ("control_plane/recovery.rs", include_str!("recovery.rs")),
     ("control_plane/providers.rs", include_str!("providers.rs")),
+    ("control_plane/plugins.rs", include_str!("plugins.rs")),
     ("control_plane/credits.rs", include_str!("credits.rs")),
     ("control_plane/security.rs", include_str!("security.rs")),
     ("control_plane/routes.rs", include_str!("routes.rs")),

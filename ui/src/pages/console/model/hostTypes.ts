@@ -47,6 +47,7 @@ export type AdminTab =
   | "accounts"
   | "spaces"
   | "models"
+  | "plugins"
   | "credits"
   | "system";
 
@@ -76,8 +77,14 @@ export type {
   AcceptInvitationResponse,
   AdminAccountsResponse,
   AdminCatalogResponse,
+  AdminMcpOAuthClientInput,
+  AdminMcpOAuthClientView,
   AdminModelsResponse,
   AdminModelUpdatedResponse,
+  AdminPluginBuiltinView,
+  AdminPluginIndex,
+  AdminPluginSettings,
+  AdminPluginSettingsView,
   AdminPreviewModelsResponse,
   AdminProviderCreatedResponse,
   AdminProvidersResponse,

@@ -460,11 +460,24 @@ pub struct CommandContext<'a> {
     /// Deployment hosted Models and Space credit accounting, when this Space
     /// runs under a Control Plane that hosts Models.
     pub(crate) models: Option<&'a Arc<dyn crate::seam::DelegatedModels>>,
+    /// The Control Plane's Deployment plugin settings seam, when this Space
+    /// runs under a Hosting process.
+    pub(crate) deployment_plugins: Option<&'a Arc<dyn crate::seam::DeploymentPlugins>>,
     /// Per-Space in-memory tracker for active in-flight Model call reservations.
     pub(crate) quota_reservations: &'a Arc<crate::billing::QuotaReservations>,
 }
 
 impl<'a> CommandContext<'a> {
+    /// Reads the Deployment's current plugin settings and OAuth clients.
+    ///
+    /// Falls back to this Space's startup configuration when no Control Plane
+    /// seam is installed.
+    pub(crate) async fn deployment_plugins(
+        &self,
+    ) -> Result<crate::seam::DeploymentPluginSnapshot, ApiError> {
+        crate::seam::deployment_plugin_snapshot(self.deployment_plugins, self.config).await
+    }
+
     /// Returns the parsed Space identifier and Deployment Models seam, when
     /// this Space runs under a Control Plane that hosts Models.
     pub(crate) fn delegated_models(

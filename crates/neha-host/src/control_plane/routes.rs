@@ -17,6 +17,9 @@ use axum::routing::{any, delete, get, patch, post};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use neha::id::Id;
+use neha_host_api::{
+    AdminMcpOAuthClientInput, AdminMcpOAuthClientView, AdminPluginSettings, AdminPluginSettingsView,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use subtle::ConstantTimeEq as _;
@@ -211,6 +214,26 @@ pub fn router(hosting: Arc<ControlPlane>) -> Router {
             post(admin_revoke_space_credit),
         )
         .route("/api/host/admin/usage", get(admin_deployment_usage))
+        .route(
+            "/api/host/admin/plugins",
+            get(admin_get_plugin_settings).patch(admin_update_plugin_settings),
+        )
+        .route(
+            "/api/host/admin/plugins/reset",
+            post(admin_reset_plugin_settings),
+        )
+        .route(
+            "/api/host/admin/oauth-clients",
+            get(admin_list_oauth_clients).post(admin_add_oauth_client),
+        )
+        .route(
+            "/api/host/admin/oauth-clients/reset",
+            post(admin_reset_oauth_clients),
+        )
+        .route(
+            "/api/host/admin/oauth-clients/{id}",
+            patch(admin_update_oauth_client).delete(admin_delete_oauth_client),
+        )
         .route("/api", any(api_not_found))
         .route("/api/", any(api_not_found))
         .route("/api/{*rest}", any(api_not_found));
@@ -554,6 +577,11 @@ impl From<HostingError> for HostApiError {
                 message: "the authenticator code is not correct".to_owned(),
             },
             HostingError::Host(super::HostError::InvalidEmail) => Self::invalid_email(),
+            HostingError::Host(super::HostError::OAuthClientUrlTaken) => Self {
+                status: StatusCode::CONFLICT,
+                code: "oauth_client_url_taken",
+                message: super::HostError::OAuthClientUrlTaken.to_string(),
+            },
             HostingError::Host(super::HostError::InvalidUsername(message)) => {
                 Self::invalid_username(message)
             }
@@ -1228,6 +1256,7 @@ async fn config(
                         spaces: !single_origin,
                         models: !single_origin,
                         credits: !single_origin,
+                        plugins: true,
                         hosted_compute: hosting.config.worker_config.is_some(),
                         system: true,
                     }),
@@ -2873,6 +2902,91 @@ async fn admin_update_billing_config(
         .admin_update_billing_config(&authed.account, patch)
         .await?;
     Ok(Json(BillingConfigResponse { config }))
+}
+
+async fn admin_get_plugin_settings(
+    State(hosting): State<Arc<ControlPlane>>,
+    authed: HostAuthed,
+) -> Result<Json<AdminPluginSettingsView>, HostApiError> {
+    let settings = hosting.plugin_settings(&authed.account).await?;
+    Ok(Json(settings))
+}
+
+async fn admin_update_plugin_settings(
+    State(hosting): State<Arc<ControlPlane>>,
+    headers: HeaderMap,
+    authed: HostAuthed,
+    Json(settings): Json<AdminPluginSettings>,
+) -> Result<Json<AdminPluginSettingsView>, HostApiError> {
+    require_admin_origin(&headers, &hosting)?;
+    let view = hosting
+        .update_plugin_settings(&authed.account, settings)
+        .await?;
+    Ok(Json(view))
+}
+
+async fn admin_reset_plugin_settings(
+    State(hosting): State<Arc<ControlPlane>>,
+    headers: HeaderMap,
+    authed: HostAuthed,
+) -> Result<Json<AdminPluginSettingsView>, HostApiError> {
+    require_admin_origin(&headers, &hosting)?;
+    let view = hosting.reset_plugin_settings(&authed.account).await?;
+    Ok(Json(view))
+}
+
+async fn admin_list_oauth_clients(
+    State(hosting): State<Arc<ControlPlane>>,
+    authed: HostAuthed,
+) -> Result<Json<Vec<AdminMcpOAuthClientView>>, HostApiError> {
+    let clients = hosting.oauth_clients(&authed.account).await?;
+    Ok(Json(clients))
+}
+
+async fn admin_add_oauth_client(
+    State(hosting): State<Arc<ControlPlane>>,
+    headers: HeaderMap,
+    authed: HostAuthed,
+    Json(input): Json<AdminMcpOAuthClientInput>,
+) -> Result<Json<AdminMcpOAuthClientView>, HostApiError> {
+    require_admin_origin(&headers, &hosting)?;
+    let client = hosting.add_oauth_client(&authed.account, input).await?;
+    Ok(Json(client))
+}
+
+async fn admin_update_oauth_client(
+    State(hosting): State<Arc<ControlPlane>>,
+    headers: HeaderMap,
+    authed: HostAuthed,
+    AxumPath(id): AxumPath<String>,
+    Json(input): Json<AdminMcpOAuthClientInput>,
+) -> Result<Json<AdminMcpOAuthClientView>, HostApiError> {
+    require_admin_origin(&headers, &hosting)?;
+    let client = hosting
+        .update_oauth_client(&authed.account, &id, input)
+        .await?;
+    Ok(Json(client))
+}
+
+async fn admin_delete_oauth_client(
+    State(hosting): State<Arc<ControlPlane>>,
+    headers: HeaderMap,
+    authed: HostAuthed,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Response, HostApiError> {
+    require_admin_origin(&headers, &hosting)?;
+    hosting.delete_oauth_client(&authed.account, &id).await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+async fn admin_reset_oauth_clients(
+    State(hosting): State<Arc<ControlPlane>>,
+    headers: HeaderMap,
+    authed: HostAuthed,
+) -> Result<Json<Vec<AdminMcpOAuthClientView>>, HostApiError> {
+    require_admin_origin(&headers, &hosting)?;
+    let clients = hosting.reset_oauth_clients(&authed.account).await?;
+    Ok(Json(clients))
 }
 
 async fn admin_list_space_credits(

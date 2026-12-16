@@ -1,0 +1,290 @@
+//! The official package directory compiled into the Space.
+//!
+//! These packages are data, not fetched indexes: the manifest, MCP endpoint,
+//! and icon of every package are embedded in the binary. Installing one still
+//! follows the ordinary package read, validation, pinning, and record path.
+
+use std::collections::BTreeMap;
+use std::sync::LazyLock;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+
+/// The URL that names the built-in official directory.
+pub const OFFICIAL: &str = "builtin://official";
+
+/// One package in the built-in official directory.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BuiltinPackage {
+    /// The directory and manifest name.
+    pub name: &'static str,
+    /// The package version.
+    pub version: &'static str,
+    /// One sentence shown in Browse.
+    pub description: &'static str,
+    /// The shelf Browse files it under.
+    pub category: &'static str,
+    /// The words Browse searches.
+    pub keywords: &'static [&'static str],
+    /// The icon as a data URL, or empty when the package carries none.
+    pub icon: String,
+    /// Every package file, by package-relative path.
+    pub files: &'static [(&'static str, &'static [u8])],
+}
+
+fn package(
+    name: &'static str,
+    version: &'static str,
+    description: &'static str,
+    category: &'static str,
+    keywords: &'static [&'static str],
+    icon: &'static [u8],
+    files: &'static [(&'static str, &'static [u8])],
+) -> BuiltinPackage {
+    BuiltinPackage {
+        name,
+        version,
+        description,
+        category,
+        keywords,
+        icon: icon_data_url(icon),
+        files,
+    }
+}
+
+static PACKAGES: LazyLock<[BuiltinPackage; 8]> = LazyLock::new(|| {
+    [
+        package(
+            "linear",
+            "1.0.0",
+            "Plan and track Linear issues and projects from Neha.",
+            "project-management",
+            &["linear", "issues", "projects", "planning"],
+            include_bytes!("../data/plugins/linear/assets/icon.svg"),
+            &[
+                (
+                    "plugin.json",
+                    include_bytes!("../data/plugins/linear/plugin.json"),
+                ),
+                (
+                    "mcp.json",
+                    include_bytes!("../data/plugins/linear/mcp.json"),
+                ),
+                (
+                    "assets/icon.svg",
+                    include_bytes!("../data/plugins/linear/assets/icon.svg"),
+                ),
+            ],
+        ),
+        package(
+            "notion",
+            "1.0.0",
+            "Search and work with Notion pages and databases from Neha.",
+            "knowledge",
+            &["notion", "pages", "databases", "search"],
+            include_bytes!("../data/plugins/notion/assets/icon.svg"),
+            &[
+                (
+                    "plugin.json",
+                    include_bytes!("../data/plugins/notion/plugin.json"),
+                ),
+                (
+                    "mcp.json",
+                    include_bytes!("../data/plugins/notion/mcp.json"),
+                ),
+                (
+                    "assets/icon.svg",
+                    include_bytes!("../data/plugins/notion/assets/icon.svg"),
+                ),
+            ],
+        ),
+        package(
+            "sentry",
+            "1.0.0",
+            "Inspect Sentry issues and events from Neha.",
+            "monitoring",
+            &["sentry", "errors", "issues", "monitoring"],
+            include_bytes!("../data/plugins/sentry/assets/icon.svg"),
+            &[
+                (
+                    "plugin.json",
+                    include_bytes!("../data/plugins/sentry/plugin.json"),
+                ),
+                (
+                    "mcp.json",
+                    include_bytes!("../data/plugins/sentry/mcp.json"),
+                ),
+                (
+                    "assets/icon.svg",
+                    include_bytes!("../data/plugins/sentry/assets/icon.svg"),
+                ),
+            ],
+        ),
+        package(
+            "context7",
+            "1.0.0",
+            "Look up current library documentation and code examples.",
+            "documentation",
+            &["context7", "documentation", "libraries", "examples"],
+            include_bytes!("../data/plugins/context7/assets/icon.svg"),
+            &[
+                (
+                    "plugin.json",
+                    include_bytes!("../data/plugins/context7/plugin.json"),
+                ),
+                (
+                    "mcp.json",
+                    include_bytes!("../data/plugins/context7/mcp.json"),
+                ),
+                (
+                    "assets/icon.svg",
+                    include_bytes!("../data/plugins/context7/assets/icon.svg"),
+                ),
+            ],
+        ),
+        package(
+            "excalidraw",
+            "1.0.0",
+            "Draw diagrams and whiteboards from your conversations.",
+            "design",
+            &["excalidraw", "diagram", "whiteboard", "canvas"],
+            include_bytes!("../data/plugins/excalidraw/assets/icon.svg"),
+            &[
+                (
+                    "plugin.json",
+                    include_bytes!("../data/plugins/excalidraw/plugin.json"),
+                ),
+                (
+                    "mcp.json",
+                    include_bytes!("../data/plugins/excalidraw/mcp.json"),
+                ),
+                (
+                    "assets/icon.svg",
+                    include_bytes!("../data/plugins/excalidraw/assets/icon.svg"),
+                ),
+            ],
+        ),
+        package(
+            "fastmail",
+            "1.0.0",
+            "Triage your Fastmail inbox, draft replies, and review them before sending.",
+            "communication",
+            &["fastmail", "email", "inbox", "mail", "triage"],
+            include_bytes!("../data/plugins/fastmail/assets/icon.svg"),
+            &[
+                (
+                    "plugin.json",
+                    include_bytes!("../data/plugins/fastmail/plugin.json"),
+                ),
+                (
+                    "mcp.json",
+                    include_bytes!("../data/plugins/fastmail/mcp.json"),
+                ),
+                (
+                    "assets/icon.svg",
+                    include_bytes!("../data/plugins/fastmail/assets/icon.svg"),
+                ),
+                (
+                    "skills/fastmail-inbox-manager/SKILL.md",
+                    include_bytes!(
+                        "../data/plugins/fastmail/skills/fastmail-inbox-manager/SKILL.md"
+                    ),
+                ),
+            ],
+        ),
+        package(
+            "gmail",
+            "1.0.1",
+            "Triage your Gmail inbox, summarize, and draft replies for you to send in Gmail.",
+            "communication",
+            &["gmail", "google", "email", "inbox", "mail", "triage"],
+            include_bytes!("../data/plugins/gmail/assets/icon.svg"),
+            &[
+                (
+                    "plugin.json",
+                    include_bytes!("../data/plugins/gmail/plugin.json"),
+                ),
+                ("mcp.json", include_bytes!("../data/plugins/gmail/mcp.json")),
+                (
+                    "assets/icon.svg",
+                    include_bytes!("../data/plugins/gmail/assets/icon.svg"),
+                ),
+                (
+                    "skills/gmail-inbox-manager/SKILL.md",
+                    include_bytes!("../data/plugins/gmail/skills/gmail-inbox-manager/SKILL.md"),
+                ),
+            ],
+        ),
+        package(
+            "coding",
+            "1.0.0",
+            "Install, configure, and drive local coding agents like dsh and pi on your Computer.",
+            "development",
+            &[
+                "coding",
+                "dsh",
+                "pi",
+                "codex",
+                "claude",
+                "development",
+                "programming",
+            ],
+            include_bytes!("../data/plugins/coding/assets/icon.svg"),
+            &[
+                (
+                    "plugin.json",
+                    include_bytes!("../data/plugins/coding/plugin.json"),
+                ),
+                (
+                    "assets/icon.svg",
+                    include_bytes!("../data/plugins/coding/assets/icon.svg"),
+                ),
+                (
+                    "skills/coding/SKILL.md",
+                    include_bytes!("../data/plugins/coding/skills/coding/SKILL.md"),
+                ),
+                (
+                    "skills/coding/references/dsh.md",
+                    include_bytes!("../data/plugins/coding/skills/coding/references/dsh.md"),
+                ),
+                (
+                    "skills/coding/references/pi.md",
+                    include_bytes!("../data/plugins/coding/skills/coding/references/pi.md"),
+                ),
+                (
+                    "skills/coding/references/other-agents.md",
+                    include_bytes!(
+                        "../data/plugins/coding/skills/coding/references/other-agents.md"
+                    ),
+                ),
+            ],
+        ),
+    ]
+});
+
+/// Returns every built-in package in display order.
+#[must_use]
+pub fn entries() -> &'static [BuiltinPackage] {
+    &*PACKAGES
+}
+
+/// Finds one built-in package by its manifest name.
+#[must_use]
+pub fn find(name: &str) -> Option<&'static BuiltinPackage> {
+    entries().iter().find(|package| package.name == name)
+}
+
+/// Returns one built-in package's files in the loader's normalized form.
+#[must_use]
+pub fn files(package: &BuiltinPackage) -> BTreeMap<String, Vec<u8>> {
+    package
+        .files
+        .iter()
+        .map(|(path, bytes)| ((*path).to_owned(), (*bytes).to_vec()))
+        .collect()
+}
+
+/// Encodes an embedded icon with the same data URL form package pages use.
+fn icon_data_url(bytes: &[u8]) -> String {
+    format!("data:image/svg+xml;base64,{}", STANDARD.encode(bytes))
+}

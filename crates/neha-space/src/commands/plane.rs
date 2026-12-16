@@ -119,6 +119,9 @@ pub struct CommandPlane {
     /// Deployment hosted Models and Space credit accounting, when this Space
     /// runs under a Control Plane that hosts Models.
     pub(crate) models: Option<Arc<dyn DelegatedModels>>,
+    /// The Control Plane's Deployment plugin settings seam, when this Space
+    /// runs under a Hosting process.
+    pub(crate) deployment_plugins: Option<Arc<dyn crate::seam::DeploymentPlugins>>,
     /// Per-Space in-memory tracker for active in-flight Model call reservations.
     pub(crate) quota_reservations: Arc<crate::billing::QuotaReservations>,
     pub(crate) browser_host: String,
@@ -238,6 +241,7 @@ impl CommandPlane {
             compute_meter: self.compute_meter.as_ref(),
             mcp_tools: &self.mcp_tools,
             runs: &self.runs,
+            deployment_plugins: self.deployment_plugins.as_ref(),
             run_wake: None,
             expiry: self.expiry.clone(),
             standing: &self.standing,
@@ -261,6 +265,17 @@ impl CommandPlane {
     /// this Space runs under a Control Plane that hosts Models.
     pub(crate) fn delegated_models(&self) -> Option<(Id, &Arc<dyn DelegatedModels>)> {
         Some((self.space_id.parse::<Id>().ok()?, self.models.as_ref()?))
+    }
+
+    /// Reads the Deployment's current plugin settings and OAuth clients.
+    ///
+    /// Falls back to this Space's startup configuration when no Control Plane
+    /// seam is installed.
+    pub(crate) async fn deployment_plugins(
+        &self,
+    ) -> Result<crate::seam::DeploymentPluginSnapshot, ApiError> {
+        crate::seam::deployment_plugin_snapshot(self.deployment_plugins.as_ref(), &self.config)
+            .await
     }
 
     /// Rebuilds the acting Account from the authoritative projection.

@@ -482,6 +482,9 @@ impl DeploymentRuntime {
                 storage: Some(storage),
                 shared: Some(Arc::clone(&self.shared_transport)),
                 models: delegated_models.clone(),
+                deployment_plugins: Some(
+                    Arc::clone(self) as Arc<dyn neha_space::server::DeploymentPlugins>
+                ),
                 hosted_compute,
             }),
         };

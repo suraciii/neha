@@ -290,6 +290,73 @@ pub use neha_record::billing::{
     HostedComputePricing,
 };
 
+/// The Deployment's effective plugin settings and OAuth clients.
+///
+/// The Control Plane owns this data, so every Space reads it through
+/// [`DeploymentPlugins`] instead of keeping its own copy. The value is one
+/// snapshot: a command reads it once, so one command cannot see half of an
+/// Operator's change.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DeploymentPluginSnapshot {
+    /// The effective plugin sources, indexes, visibility, and discovery policy.
+    pub plugins: crate::config::PluginsConfig,
+    /// The effective Deployment OAuth clients, with their secrets when one is
+    /// configured.
+    pub oauth_clients: Vec<crate::config::OAuthClientConfig>,
+}
+
+impl DeploymentPluginSnapshot {
+    /// Returns the snapshot a Space uses when no Control Plane is installed.
+    ///
+    /// A directly opened Space, or a unit test, reads the values its startup
+    /// configuration loaded. A Hosted Space reads the Control Plane's current
+    /// values instead.
+    #[must_use]
+    pub fn from_config(config: &crate::config::SpaceConfig) -> Self {
+        Self {
+            plugins: config.plugins.clone(),
+            oauth_clients: config.mcp.oauth_clients.clone(),
+        }
+    }
+}
+
+/// The Control Plane seam that serves a Deployment's plugin settings.
+///
+/// A Space calls [`DeploymentPlugins::snapshot`] at each command, Run, and App
+/// dispatch entry, so an Operator's Console change applies without reopening
+/// the Space. A Deployment built without a Control Plane does not install the
+/// seam and the Space reads its startup configuration instead.
+pub trait DeploymentPlugins: Send + Sync {
+    /// Reads the Deployment's current plugin settings and OAuth clients.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message when the settings cannot be read. The caller decides
+    /// whether to refuse the operation or report it.
+    fn snapshot<'a>(&'a self) -> BoxFuture<'a, Result<DeploymentPluginSnapshot, String>>;
+}
+
+/// Reads the current Deployment snapshot, or the Space's startup configuration
+/// when no Control Plane seam is installed.
+///
+/// # Errors
+///
+/// Returns an internal API error when an installed Control Plane cannot read
+/// its settings.
+pub async fn deployment_plugin_snapshot(
+    seam: Option<&std::sync::Arc<dyn DeploymentPlugins>>,
+    config: &crate::config::SpaceConfig,
+) -> Result<DeploymentPluginSnapshot, ApiError> {
+    match seam {
+        Some(seam) => seam.snapshot().await.map_err(|message| {
+            ApiError::internal(format!(
+                "the deployment plugin settings could not be read: {message}"
+            ))
+        }),
+        None => Ok(DeploymentPluginSnapshot::from_config(config)),
+    }
+}
+
 /// A directory refusal translated to the Space API's status and error shape.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SpaceDirectoryError {

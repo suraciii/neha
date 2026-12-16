@@ -166,6 +166,8 @@ pub fn endpoint_is_allowed(security: &SecurityPolicy, host: &str, allow_loopback
     destination_is_allowed_with_allowlist(host, allow_loopback, &security.outbound_allowlist)
 }
 
+pub use neha::config::url_is_loopback;
+
 /// Checks the part of a destination that can be checked before DNS without an
 /// allowlist.
 #[cfg(test)]
@@ -395,8 +397,32 @@ mod tests {
     use super::{
         OutboundAllowEntry, OutboundPolicyError, SecurityPolicy, destination_is_allowed,
         endpoint_is_allowed, find_policy_error, permitted_address,
-        permitted_address_with_allowlist, public_address, resolve_outbound_tcp,
+        permitted_address_with_allowlist, public_address, resolve_outbound_tcp, url_is_loopback,
     };
+
+    #[test]
+    fn a_loopback_url_accepts_localhost_and_loopback_literals() {
+        for url in [
+            "http://localhost/",
+            "http://LOCALHOST:8080/mcp",
+            "http://127.0.0.1:3000/mcp",
+            "http://127.10.0.1/",
+            "http://[::1]:8080/mcp",
+        ] {
+            assert!(url_is_loopback(&reqwest::Url::parse(url).unwrap()), "{url}");
+        }
+        for url in [
+            "https://example.com/",
+            "http://10.0.0.1/",
+            "http://[::ffff:127.0.0.1]/",
+            "http://localhost.example.com/",
+        ] {
+            assert!(
+                !url_is_loopback(&reqwest::Url::parse(url).unwrap()),
+                "{url}"
+            );
+        }
+    }
 
     #[test]
     fn the_address_policy_refuses_non_public_ranges() {

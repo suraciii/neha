@@ -10,6 +10,7 @@ export function adminTabs(capabilities: ConsoleAdminCapabilities | null | undefi
   if (capabilities.accounts) list.push("accounts");
   if (capabilities.spaces) list.push("spaces");
   if (capabilities.models) list.push("models");
+  if (capabilities.plugins) list.push("plugins");
   if (capabilities.credits) list.push("credits");
   if (capabilities.admission && !capabilities.account_invitations) list.push("access");
   if (capabilities.system) list.push("system");

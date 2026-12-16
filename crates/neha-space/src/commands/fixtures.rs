@@ -42,6 +42,8 @@ pub(crate) struct TestSpace {
     /// a Run pump's handles stay immutable; a test that changes the config
     /// changes this copy before invoking a handler through [`Self::context`].
     config: SpaceConfig,
+    /// The Deployment plugin seam a command sees, when a test installs one.
+    deployment_plugins: Option<Arc<dyn crate::seam::DeploymentPlugins>>,
     // Dropped last: it holds the directories the rest of the Space uses.
     pub(crate) _directory: tempfile::TempDir,
 }
@@ -139,6 +141,7 @@ impl TestSpace {
             directory: Arc::new(crate::server::test_support::TestSpaceDirectory),
             space_id: Id::new().to_string(),
             models: None,
+            deployment_plugins: None,
             hosted_compute: None,
             quota_reservations: Arc::new(crate::billing::QuotaReservations::default()),
             browser_host: "neha-test.localhost".to_owned(),
@@ -160,6 +163,7 @@ impl TestSpace {
             plane,
             deps: Some(deps),
             config: SpaceConfig::default(),
+            deployment_plugins: None,
             _directory: directory,
         }
     }
@@ -199,6 +203,7 @@ impl TestSpace {
     pub(crate) fn context(&self) -> CommandContext<'_> {
         CommandContext {
             config: &self.config,
+            deployment_plugins: self.deployment_plugins.as_ref(),
             ..self.plane.context(Id::new())
         }
     }
@@ -230,6 +235,14 @@ impl TestSpace {
     /// Replaces the plugin configuration before a handler reads it.
     pub(crate) fn set_plugins_config(&mut self, plugins: crate::config::PluginsConfig) {
         self.update_config(|config| config.plugins = plugins);
+    }
+
+    /// Installs the Deployment plugin seam a command reads.
+    pub(crate) fn set_deployment_plugins(
+        &mut self,
+        plugins: Arc<dyn crate::seam::DeploymentPlugins>,
+    ) {
+        self.deployment_plugins = Some(plugins);
     }
 
     /// Replaces part of the Space configuration before a handler reads it.
@@ -789,5 +802,41 @@ pub(crate) fn run_view(access: Option<AccessView>) -> crate::state::RunView {
         plan: Vec::new(),
         waiting: None,
         allow_silent: false,
+    }
+}
+
+/// A controllable Deployment plugin seam for command tests.
+pub(crate) struct TestDeploymentPlugins {
+    snapshot: std::sync::Mutex<crate::seam::DeploymentPluginSnapshot>,
+}
+
+impl TestDeploymentPlugins {
+    /// Builds a seam that answers with one snapshot.
+    pub(crate) fn new(snapshot: crate::seam::DeploymentPluginSnapshot) -> Self {
+        Self {
+            snapshot: std::sync::Mutex::new(snapshot),
+        }
+    }
+
+    /// Replaces the snapshot later reads return.
+    pub(crate) fn set(&self, snapshot: crate::seam::DeploymentPluginSnapshot) {
+        *self
+            .snapshot
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = snapshot;
+    }
+}
+
+impl crate::seam::DeploymentPlugins for TestDeploymentPlugins {
+    fn snapshot<'a>(
+        &'a self,
+    ) -> crate::seam::BoxFuture<'a, Result<crate::seam::DeploymentPluginSnapshot, String>> {
+        Box::pin(async move {
+            Ok(self
+                .snapshot
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .clone())
+        })
     }
 }

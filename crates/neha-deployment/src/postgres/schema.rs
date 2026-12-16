@@ -57,6 +57,8 @@ pub(crate) const HOST_SCHEMA: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS host_deployment_compute_usage_created ON host_deployment_compute_usage(created_at DESC)",
     "CREATE TABLE IF NOT EXISTS host_account_identities (id TEXT PRIMARY KEY, account_id TEXT NOT NULL, provider_id TEXT NOT NULL, subject TEXT NOT NULL, email TEXT, created_at BIGINT NOT NULL, UNIQUE (provider_id, subject))",
     "CREATE INDEX IF NOT EXISTS host_account_identities_account ON host_account_identities(account_id)",
+    "CREATE TABLE IF NOT EXISTS host_plugin_settings (config_key TEXT PRIMARY KEY, configured BIGINT NOT NULL DEFAULT 0, builtin_index BIGINT NOT NULL DEFAULT 1, hidden_builtins_json TEXT NOT NULL DEFAULT '[]', indexes_json TEXT NOT NULL DEFAULT '[]', sources_json TEXT NOT NULL DEFAULT '[]', public_directory_kind TEXT, public_directory_url TEXT, allow_custom_mcp_urls BIGINT NOT NULL DEFAULT 1, oauth_clients_configured BIGINT NOT NULL DEFAULT 0, updated_at BIGINT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS host_mcp_oauth_clients (id TEXT PRIMARY KEY, url TEXT NOT NULL UNIQUE, label TEXT, client_id TEXT NOT NULL, sealed_client_secret BYTEA, auth_method TEXT NOT NULL, scopes TEXT, send_resource BIGINT NOT NULL DEFAULT 1, created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL)",
 ];
 
 /// Additive Host schema 11 objects applied to an expanded v10 baseline.
@@ -153,6 +155,13 @@ const HOST_V15_SCHEMA: [&str; 3] = [
     "ALTER TABLE host_spaces ALTER COLUMN compute_pool SET NOT NULL",
 ];
 
+/// Additive Host schema 16 plugin directory settings and Deployment OAuth clients
+/// applied to an expanded v15 baseline.
+pub(crate) const HOST_V16_SCHEMA: [&str; 2] = [
+    "CREATE TABLE IF NOT EXISTS host_plugin_settings (config_key TEXT PRIMARY KEY, configured BIGINT NOT NULL DEFAULT 0, builtin_index BIGINT NOT NULL DEFAULT 1, hidden_builtins_json TEXT NOT NULL DEFAULT '[]', indexes_json TEXT NOT NULL DEFAULT '[]', sources_json TEXT NOT NULL DEFAULT '[]', public_directory_kind TEXT, public_directory_url TEXT, allow_custom_mcp_urls BIGINT NOT NULL DEFAULT 1, oauth_clients_configured BIGINT NOT NULL DEFAULT 0, updated_at BIGINT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS host_mcp_oauth_clients (id TEXT PRIMARY KEY, url TEXT NOT NULL UNIQUE, label TEXT, client_id TEXT NOT NULL, sealed_client_secret BYTEA, auth_method TEXT NOT NULL, scopes TEXT, send_resource BIGINT NOT NULL DEFAULT 1, created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL)",
+];
+
 static HOST_SCHEMA_UPGRADE_SQL: LazyLock<String> = LazyLock::new(|| {
     let mut sql = String::new();
     for statement in HOST_V11_SCHEMA
@@ -161,6 +170,7 @@ static HOST_SCHEMA_UPGRADE_SQL: LazyLock<String> = LazyLock::new(|| {
         .chain(HOST_V13_SCHEMA.iter())
         .chain(HOST_V14_SCHEMA.iter())
         .chain(HOST_V15_SCHEMA.iter())
+        .chain(HOST_V16_SCHEMA.iter())
     {
         sql.push_str(statement);
         sql.push_str(";\n");
@@ -186,7 +196,7 @@ pub(super) async fn ensure_host_cluster_schema(
     Ok(())
 }
 
-/// Adds the Host schema 11/12/13/14/15 columns, constraints, tables, and indexes in place.
+/// Adds the Host schema 11/12/13/14/15/16 columns, constraints, tables, and indexes in place.
 pub(crate) async fn ensure_host_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
     let rate_marker_present = space_schema::column_exists(
         connection,
@@ -355,6 +365,51 @@ pub(crate) async fn host_v15_schema_present(
     .map_err(|error| SchemaError::Database(error.to_string()))
 }
 
+/// Returns whether a Host baseline already has every schema 16 object.
+pub(crate) async fn host_v16_schema_present(
+    connection: &mut PgConnection,
+) -> Result<bool, SchemaError> {
+    sqlx::query_scalar(
+        "SELECT (SELECT COUNT(*) \
+                 FROM pg_catalog.pg_class c \
+                 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+                 WHERE n.nspname = current_schema() \
+                   AND c.relname IN ('host_plugin_settings', 'host_mcp_oauth_clients') \
+                   AND c.relkind IN ('r', 'p', 'v', 'f') \
+                   AND (pg_catalog.pg_has_role(c.relowner, 'USAGE') \
+                        OR pg_catalog.has_table_privilege(c.oid, 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER') \
+                        OR pg_catalog.has_any_column_privilege(c.oid, 'SELECT, INSERT, UPDATE, REFERENCES'))) = 2 \
+          AND (SELECT COUNT(*) \
+               FROM pg_catalog.pg_attribute a \
+               JOIN pg_catalog.pg_class c ON c.oid = a.attrelid \
+               JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+               WHERE n.nspname = current_schema() \
+                 AND c.relkind IN ('r', 'p', 'v', 'f') \
+                 AND ((c.relname = 'host_plugin_settings' AND a.attname IN ( \
+                         'config_key', 'configured', 'builtin_index', 'hidden_builtins_json', \
+                         'indexes_json', 'sources_json', 'public_directory_kind', \
+                         'public_directory_url', 'allow_custom_mcp_urls', \
+                         'oauth_clients_configured', 'updated_at')) \
+                      OR (c.relname = 'host_mcp_oauth_clients' AND a.attname IN ( \
+                         'id', 'url', 'label', 'client_id', 'sealed_client_secret', \
+                         'auth_method', 'scopes', 'send_resource', 'created_at', 'updated_at'))) \
+                 AND a.attnum > 0 AND NOT a.attisdropped) = 21 \
+          AND EXISTS(SELECT 1 \
+                     FROM information_schema.table_constraints tc \
+                     JOIN information_schema.key_column_usage kcu \
+                       ON kcu.constraint_schema = tc.constraint_schema \
+                      AND kcu.constraint_name = tc.constraint_name \
+                      AND kcu.table_name = tc.table_name \
+                     WHERE tc.table_schema = current_schema() \
+                       AND tc.table_name = 'host_mcp_oauth_clients' \
+                       AND tc.constraint_type = 'UNIQUE' \
+                       AND kcu.column_name = 'url')",
+    )
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(|error| SchemaError::Database(error.to_string()))
+}
+
 /// Returns whether a Host baseline already has every schema 11 object.
 pub(crate) async fn host_v11_schema_present(
     connection: &mut PgConnection,
@@ -474,10 +529,11 @@ pub async fn initialize_connection(connection: &mut PgConnection) -> Result<(), 
                         || !host_v13_schema_present(&mut transaction).await?
                         || !host_v14_schema_present(&mut transaction).await?
                         || !host_v15_schema_present(&mut transaction).await?
+                        || !host_v16_schema_present(&mut transaction).await?
                     {
                         return Err(SchemaError::Database(sqlx::Error::Configuration(
                             format!(
-                                "the PostgreSQL Host schema {host} baseline has no schema 12/13/14/15 objects; run migrate-schema --expand before startup"
+                                "the PostgreSQL Host schema {host} baseline has no schema 12/13/14/15/16 objects; run migrate-schema --expand before startup"
                             )
                             .into(),
                         ).to_string()));
@@ -538,7 +594,7 @@ async fn initialize_convergence(connection: &mut PgConnection) -> Result<(), Sch
 mod tests {
     use super::{
         HOST_SCHEMA, ensure_host_schema, host_v12_schema_present, host_v14_schema_present,
-        host_v15_schema_present, initialize, initialize_convergence,
+        host_v15_schema_present, host_v16_schema_present, initialize, initialize_convergence,
     };
     use crate::postgres::{test_admin_pool, test_database_url, test_pool, verify_schema_versions};
 
@@ -571,8 +627,10 @@ mod tests {
             "DROP TABLE IF EXISTS host_passkeys",
             "DROP TABLE IF EXISTS host_deployment_compute_usage",
             "DROP TABLE IF EXISTS host_account_identities",
+            "DROP TABLE IF EXISTS host_plugin_settings",
+            "DROP TABLE IF EXISTS host_mcp_oauth_clients",
             "ALTER TABLE host_spaces DROP COLUMN IF EXISTS compute_pool",
-            "UPDATE host_schema SET version = 13, min_reader_version = 13",
+            "UPDATE host_schema SET version = 14, min_reader_version = 14",
         ] {
             sqlx::query(sqlx::AssertSqlSafe(statement))
                 .execute(&admin)
@@ -669,6 +727,56 @@ mod tests {
         assert!(
             host_v15_schema_present(&mut connection).await.unwrap(),
             "the in-place upgrade restores the compute pool NOT NULL contract"
+        );
+        drop(connection);
+        admin.close().await;
+    }
+
+    #[tokio::test]
+    async fn postgres_v16_probe_requires_both_plugin_tables() {
+        let Some(url) = test_database_url() else {
+            return;
+        };
+        let (_pool, schema) = test_pool(&url).await.unwrap();
+        let admin = test_admin_pool(&url, &schema).await.unwrap();
+        initialize(&admin).await.unwrap();
+        let mut connection = admin.acquire().await.unwrap();
+        assert!(
+            host_v16_schema_present(&mut connection).await.unwrap(),
+            "a fresh Host baseline must have both schema 16 plugin tables"
+        );
+        for table in ["host_plugin_settings", "host_mcp_oauth_clients"] {
+            sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE {table}")))
+                .execute(&mut *connection)
+                .await
+                .unwrap();
+            assert!(
+                !host_v16_schema_present(&mut connection).await.unwrap(),
+                "a Host without {table} must fail the v16 probe"
+            );
+            ensure_host_schema(&mut connection).await.unwrap();
+            assert!(
+                host_v16_schema_present(&mut connection).await.unwrap(),
+                "the in-place upgrade restores {table} the probe requires"
+            );
+        }
+        sqlx::query(
+            "ALTER TABLE host_mcp_oauth_clients DROP CONSTRAINT host_mcp_oauth_clients_url_key",
+        )
+        .execute(&mut *connection)
+        .await
+        .unwrap();
+        assert!(
+            !host_v16_schema_present(&mut connection).await.unwrap(),
+            "a Host without the unique OAuth client URL must fail the v16 probe"
+        );
+        sqlx::query("ALTER TABLE host_plugin_settings DROP COLUMN oauth_clients_configured")
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        assert!(
+            !host_v16_schema_present(&mut connection).await.unwrap(),
+            "a Host without a schema 16 column must fail the v16 probe"
         );
         drop(connection);
         admin.close().await;

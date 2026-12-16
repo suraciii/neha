@@ -27,6 +27,10 @@ pub use neha::config::{
     ExternalProviderKind, MicrosoftTenantMode, UxMode, is_tenant_id,
 };
 pub use neha::config::{ApprovalsConfig, LimitsConfig};
+pub use neha::config::{
+    DeploymentPluginSeed, MAX_OAUTH_CLIENTS, McpConfig, OAuthClientConfig, PluginsConfig,
+    PublicDirectoryKind, normalize_oauth_client_url, validate_plugins_config,
+};
 pub use neha::config::{S3Storage, Storage};
 pub use neha::deployment::DeploymentMode;
 
@@ -73,67 +77,6 @@ pub struct SpaceConfig {
     pub limits: LimitsConfig,
     /// Which remote MCP servers the Operator preconfigured an OAuth client for.
     pub mcp: McpConfig,
-}
-
-/// The `[mcp]` section of a Space's configuration.
-///
-/// A preconfigured OAuth client is deployment data, not record data: it names
-/// no credential that belongs to one User, so every Space member reaches the
-/// server through the client the Operator registered. A Space Admin may still
-/// configure the Space's own client for one server; that one wins.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct McpConfig {
-    /// The OAuth clients the Operator preconfigured, matched by server URL.
-    pub oauth_clients: Vec<OAuthClientConfig>,
-}
-
-/// One OAuth client an Operator preconfigured for a remote MCP server.
-#[derive(Clone, PartialEq, Eq)]
-pub struct OAuthClientConfig {
-    /// The exact MCP server URL the client belongs to.
-    pub url: String,
-    /// The public client identifier the authorization server issued.
-    pub client_id: String,
-    /// The confidential client's secret, read from `client_secret_env`.
-    pub client_secret: Option<String>,
-    /// How the client presents its secret at the token endpoint.
-    pub auth_method: OAuthTokenAuthMethod,
-    /// The scope the client asks for; absent asks for what discovery names.
-    pub scopes: Option<String>,
-    /// Whether the authorization request carries the RFC 8707 `resource`.
-    ///
-    /// A standard MCP authorization server requires it. The switch exists only
-    /// for a provider known to reject the parameter, and defaults to true so
-    /// security never depends on an operator remembering it.
-    pub send_resource: bool,
-}
-
-impl std::fmt::Debug for OAuthClientConfig {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // A configuration printed for a log must not print its secret: the
-        // deployment's environment variable is the only place the value lives
-        // outside the token request.
-        formatter
-            .debug_struct("OAuthClientConfig")
-            .field("url", &self.url)
-            .field("client_id", &self.client_id)
-            .field(
-                "client_secret",
-                &self.client_secret.as_ref().map(|_| "<redacted>"),
-            )
-            .field("auth_method", &self.auth_method)
-            .field("scopes", &self.scopes)
-            .field("send_resource", &self.send_resource)
-            .finish()
-    }
-}
-
-impl OAuthClientConfig {
-    /// Whether this client is the one for an MCP server address.
-    #[must_use]
-    pub fn matches(&self, url: &str) -> bool {
-        self.url == url
-    }
 }
 
 fn utf8_env(
@@ -847,31 +790,6 @@ fn sqlite_cluster_test_hatch(lookup: &mut impl FnMut(&str) -> Option<std::ffi::O
             .is_some_and(|value| value == "1")
 }
 
-/// The package sources and indexes a Space may read.
-///
-/// An empty source list allows no repositories or directories. The built-in
-/// official directory is available unless `builtin_index` disables it; the
-/// Admin names any additional package indexes to browse and install from.
-#[derive(Clone, Debug)]
-pub struct PluginsConfig {
-    /// Source prefixes a package may come from.
-    pub sources: Vec<String>,
-    /// Index base URLs, without their trailing slashes.
-    pub indexes: Vec<String>,
-    /// Whether the built-in official directory is available.
-    pub builtin_index: bool,
-}
-
-impl Default for PluginsConfig {
-    fn default() -> Self {
-        Self {
-            sources: Vec::new(),
-            indexes: Vec::new(),
-            builtin_index: true,
-        }
-    }
-}
-
 /// What the Space does with the scripts a skill carries.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SkillsConfig {
@@ -1084,6 +1002,38 @@ fn deployment_auth_lookup_with(
     Ok(AuthConfig::default())
 }
 
+/// Reads the deployment-wide plugin seed for one deployment root.
+///
+/// # Errors
+///
+/// Returns a configuration error when a `[plugins]` or `[[mcp.oauth_clients]]`
+/// value is malformed, duplicated, or names an unset secret environment
+/// variable.
+pub fn deployment_plugin_seed(root: &Path) -> Result<DeploymentPluginSeed, ConfigError> {
+    let host = host_config_document(root)?;
+    let legacy = root_config_document(root)?;
+    let (host_plugins, host_mcp) = match host {
+        Some(document) => (document.plugins, document.mcp),
+        None => (None, None),
+    };
+    let (legacy_plugins, legacy_mcp) = match legacy {
+        Some(document) => (document.plugins, document.mcp),
+        None => (None, None),
+    };
+    let plugins = match host_plugins.or(legacy_plugins) {
+        Some(settings) => settings.into_plugins()?,
+        None => PluginsConfig::default(),
+    };
+    let oauth_clients = match host_mcp.or(legacy_mcp) {
+        Some(settings) => settings.into_mcp()?.oauth_clients,
+        None => Vec::new(),
+    };
+    Ok(DeploymentPluginSeed {
+        plugins,
+        oauth_clients,
+    })
+}
+
 /// The parsed `config.toml`; an absent section is that section's default.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1134,7 +1084,6 @@ impl McpSettings {
     /// Resolves the deployment's OAuth clients, reading each secret from the
     /// environment variable the entry names.
     fn into_mcp(self) -> Result<McpConfig, ConfigError> {
-        const MAX_OAUTH_CLIENTS: usize = 32;
         if self.oauth_clients.len() > MAX_OAUTH_CLIENTS {
             return Err(ConfigError::Invalid(format!(
                 "mcp.oauth_clients names at most {MAX_OAUTH_CLIENTS} clients"
@@ -1143,41 +1092,6 @@ impl McpSettings {
         let mut clients = Vec::with_capacity(self.oauth_clients.len());
         let mut seen = std::collections::HashSet::with_capacity(self.oauth_clients.len());
         for (index, entry) in self.oauth_clients.into_iter().enumerate() {
-            let url = entry.url.trim().to_owned();
-            if !neha::record::McpServerAdded::valid_url(&url) {
-                return Err(ConfigError::Invalid(format!(
-                    "mcp.oauth_clients[{index}].url is an https address, or http on a loopback address"
-                )));
-            }
-            if !seen.insert(url.clone()) {
-                return Err(ConfigError::Invalid(format!(
-                    "mcp.oauth_clients names `{url}` more than once"
-                )));
-            }
-            let client_id = entry.client_id.trim().to_owned();
-            if client_id.is_empty()
-                || client_id.len() > 512
-                || client_id.chars().any(char::is_control)
-            {
-                return Err(ConfigError::Invalid(format!(
-                    "mcp.oauth_clients[{index}].client_id is 1 to 512 printable bytes"
-                )));
-            }
-            let scopes = match entry.scopes {
-                Some(scopes) => {
-                    let scopes = scopes.trim().to_owned();
-                    if scopes.is_empty()
-                        || scopes.len() > 2048
-                        || scopes.chars().any(char::is_control)
-                    {
-                        return Err(ConfigError::Invalid(format!(
-                            "mcp.oauth_clients[{index}].scopes is 1 to 2048 printable bytes"
-                        )));
-                    }
-                    Some(scopes)
-                }
-                None => None,
-            };
             let client_secret = match entry.client_secret_env.as_deref() {
                 Some(name) => {
                     let value = std::env::var(name).map_err(|_| {
@@ -1185,11 +1099,6 @@ impl McpSettings {
                             "mcp.oauth_clients[{index}].client_secret_env names `{name}`, which is not set"
                         ))
                     })?;
-                    if value.is_empty() || value.chars().any(char::is_control) {
-                        return Err(ConfigError::Invalid(format!(
-                            "the client secret in `{name}` is empty or carries a control character"
-                        )));
-                    }
                     Some(value)
                 }
                 None => None,
@@ -1199,24 +1108,28 @@ impl McpSettings {
                 None if client_secret.is_some() => OAuthTokenAuthMethod::ClientSecretBasic,
                 None => OAuthTokenAuthMethod::None,
             };
-            if auth_method.presents_secret() && client_secret.is_none() {
-                return Err(ConfigError::Invalid(format!(
-                    "mcp.oauth_clients[{index}].auth_method presents a secret but no client_secret_env is set"
-                )));
-            }
-            if auth_method == OAuthTokenAuthMethod::None && client_secret.is_some() {
-                return Err(ConfigError::Invalid(format!(
-                    "mcp.oauth_clients[{index}].auth_method is `none` but a client secret is configured"
-                )));
-            }
-            clients.push(OAuthClientConfig {
-                url,
-                client_id,
+            let client = OAuthClientConfig {
+                url: entry.url,
+                client_id: entry.client_id,
                 client_secret,
                 auth_method,
-                scopes,
+                scopes: entry.scopes,
                 send_resource: entry.send_resource.unwrap_or(true),
-            });
+            }
+            .validated()
+            .map_err(|error| match error {
+                ConfigError::Invalid(message) => {
+                    ConfigError::Invalid(format!("mcp.oauth_clients[{index}]: {message}"))
+                }
+                other => other,
+            })?;
+            if !seen.insert(client.url.clone()) {
+                return Err(ConfigError::Invalid(format!(
+                    "mcp.oauth_clients names `{}` more than once",
+                    client.url
+                )));
+            }
+            clients.push(client);
         }
 
         Ok(McpConfig {
@@ -1626,6 +1539,10 @@ struct HostConfigDocument {
     storage: Option<StorageSettings>,
     #[serde(default)]
     auth: Option<AuthSettings>,
+    #[serde(default)]
+    plugins: Option<PluginsSettings>,
+    #[serde(default)]
+    mcp: Option<McpSettings>,
 }
 
 /// The legacy root configuration; its storage section selects the store.
@@ -1635,6 +1552,10 @@ struct RootConfigDocument {
     storage: StorageSettings,
     #[serde(default)]
     auth: Option<AuthSettings>,
+    #[serde(default)]
+    plugins: Option<PluginsSettings>,
+    #[serde(default)]
+    mcp: Option<McpSettings>,
 }
 
 /// The `[plugins]` section.
@@ -1644,56 +1565,33 @@ struct PluginsSettings {
     sources: Option<Vec<String>>,
     indexes: Option<Vec<String>>,
     builtin_index: Option<bool>,
+    hidden_builtins: Option<Vec<String>>,
+    trusted_indexes: Option<Vec<String>>,
+    public_directory_kind: Option<String>,
+    public_directory_url: Option<String>,
+    allow_custom_mcp_urls: Option<bool>,
 }
 
 impl PluginsSettings {
     fn into_plugins(self) -> Result<PluginsConfig, ConfigError> {
-        let sources = self.sources.unwrap_or_default();
-        if sources.len() > 64 {
-            return Err(ConfigError::Invalid(
-                "plugins.sources names at most 64 sources".to_owned(),
-            ));
-        }
-        for source in &sources {
-            if source.is_empty() || source.len() > 512 || source.chars().any(char::is_control) {
-                return Err(ConfigError::Invalid(
-                    "a plugins.sources entry is 1 to 512 printable bytes".to_owned(),
-                ));
-            }
-        }
-
-        let indexes = self.indexes.unwrap_or_default();
-        if indexes.len() > crate::package_index::MAX_INDEXES {
-            return Err(ConfigError::Invalid(format!(
-                "plugins.indexes names at most {} indexes",
-                crate::package_index::MAX_INDEXES
-            )));
-        }
-        // One parser decides what a base is, for the configuration and for
-        // every fetch: a base the configuration stores is one the Space can
-        // read, and the stored form is the one cache entries are keyed by.
-        // Two spellings of one address are one index: the key decodes the
-        // escapes that name the same byte, while the stored base keeps the
-        // spelling its operator wrote for the fetch. Naming one index twice
-        // would show it and its packages twice on Browse.
-        let mut normalized = Vec::with_capacity(indexes.len());
-        let mut seen = std::collections::HashSet::with_capacity(indexes.len());
-        for index in indexes {
-            let base = crate::package_index::parse_base(&index).map_err(|reason| {
-                ConfigError::Invalid(format!("a plugins.indexes entry {reason}"))
-            })?;
-            if !seen.insert(crate::package_index::base_key(&base)) {
-                return Err(ConfigError::Invalid(format!(
-                    "plugins.indexes names `{base}` more than once"
-                )));
-            }
-            normalized.push(base);
-        }
-
-        Ok(PluginsConfig {
-            sources,
-            indexes: normalized,
+        let public_directory_kind = match self.public_directory_kind.as_deref() {
+            Some(kind) => Some(PublicDirectoryKind::parse(kind.trim()).ok_or_else(|| {
+                ConfigError::Invalid(
+                    "plugins.public_directory_kind is `integrations_sh` or `mcp_registry`"
+                        .to_owned(),
+                )
+            })?),
+            None => None,
+        };
+        validate_plugins_config(PluginsConfig {
+            sources: self.sources.unwrap_or_default(),
+            indexes: self.indexes.unwrap_or_default(),
             builtin_index: self.builtin_index.unwrap_or(true),
+            hidden_builtins: self.hidden_builtins.unwrap_or_default(),
+            trusted_indexes: self.trusted_indexes.unwrap_or_default(),
+            public_directory_kind,
+            public_directory_url: self.public_directory_url,
+            allow_custom_mcp_urls: self.allow_custom_mcp_urls.unwrap_or(true),
         })
     }
 }

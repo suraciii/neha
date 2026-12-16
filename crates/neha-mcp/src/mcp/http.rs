@@ -18,7 +18,7 @@ use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValu
 use serde_json::{Value, json};
 use tracing::Instrument as _;
 
-use crate::net::{apply_outbound_policy, endpoint_is_allowed, find_policy_error};
+use crate::net::{apply_outbound_policy, endpoint_is_allowed, find_policy_error, url_is_loopback};
 
 use super::{
     MAX_ANSWER_BYTES, McpAnswer, McpError, McpResource, McpTool, PROTOCOL_VERSION, ToolPages,
@@ -84,7 +84,7 @@ impl McpClient {
             .map_err(|_| protocol_error("the MCP server URL is not valid"))?;
         let allowed = match url.scheme() {
             "https" => url.has_host(),
-            "http" => is_loopback(&url),
+            "http" => url_is_loopback(&url),
             _ => false,
         };
         // reqwest connects IP literals without calling the DNS resolver.
@@ -517,19 +517,6 @@ fn mcp_error_kind(error: &McpError) -> &'static str {
         McpError::Unreachable(_) => "unreachable",
         McpError::NotConnected { .. } => "not_connected",
         McpError::Protocol(_) => "protocol",
-    }
-}
-
-/// Whether a URL's host is the Space's own machine.
-fn is_loopback(url: &reqwest::Url) -> bool {
-    match url.host_str() {
-        Some("localhost") => true,
-        Some(host) => host
-            .trim_start_matches('[')
-            .trim_end_matches(']')
-            .parse::<std::net::IpAddr>()
-            .is_ok_and(|address| address.is_loopback()),
-        None => false,
     }
 }
 

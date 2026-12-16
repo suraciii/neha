@@ -1769,6 +1769,7 @@ async fn space_bootstrap_reports_unauthenticated_topology_for_single_origin_and_
             storage: None,
             shared: None,
             models: None,
+            deployment_plugins: None,
             hosted_compute: None,
         }),
     })
@@ -1862,6 +1863,7 @@ async fn space_bootstrap_reports_unauthenticated_topology_for_single_origin_and_
             storage: None,
             shared: None,
             models: None,
+            deployment_plugins: None,
             hosted_compute: None,
         }),
     })
@@ -1927,6 +1929,7 @@ async fn space_bootstrap_reports_unauthenticated_topology_for_single_origin_and_
                 storage: None,
                 shared: None,
                 models: None,
+                deployment_plugins: None,
                 hosted_compute: None,
             }),
         })

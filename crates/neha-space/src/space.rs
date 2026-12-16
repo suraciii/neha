@@ -993,6 +993,7 @@ mod tests {
             storage: None,
             shared: None,
             models: None,
+            deployment_plugins: None,
             hosted_compute: None,
         });
         let opening = OpeningSpace::open(options).await.expect("open space");
@@ -1095,6 +1096,7 @@ mod tests {
             storage: None,
             shared: None,
             models: None,
+            deployment_plugins: None,
             hosted_compute: None,
         });
         let opening = OpeningSpace::open(options).await.expect("open space");

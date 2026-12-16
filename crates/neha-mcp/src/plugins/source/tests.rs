@@ -862,6 +862,11 @@ fn repository(url: &str) -> Source {
     }
 }
 
+/// The test deployment's outbound policy: private endpoints admitted.
+fn permissive() -> crate::SecurityPolicy {
+    crate::SecurityPolicy::default()
+}
+
 #[test]
 fn authorizes_a_directory_source_at_or_below_an_allowed_directory() {
     let dir = tempfile::tempdir().unwrap();
@@ -1156,7 +1161,7 @@ async fn fetches_the_archive_of_a_repository_source() {
     let source = parse_source(&format!("{server}/ok@{COMMIT}")).unwrap();
     let allowed = [server.clone()];
 
-    let bytes = fetch_archive(&source, &allowed)
+    let bytes = fetch_archive(&source, &allowed, &permissive())
         .await
         .expect("an archive fetches");
 
@@ -1177,12 +1182,16 @@ async fn follows_three_redirects_and_no_more() {
     let looped = repository(&format!("{server}/loop"));
 
     assert_eq!(
-        fetch_archive(&redirected, &allowed).await.unwrap(),
-        fetch_archive(&source, &allowed).await.unwrap(),
+        fetch_archive(&redirected, &allowed, &permissive())
+            .await
+            .unwrap(),
+        fetch_archive(&source, &allowed, &permissive())
+            .await
+            .unwrap(),
         "three redirects are followed"
     );
     assert!(matches!(
-        fetch_archive(&looped, &allowed).await,
+        fetch_archive(&looped, &allowed, &permissive()).await,
         Err(PluginError::Fetch(_))
     ));
 }
@@ -1198,9 +1207,13 @@ async fn fetches_a_redirect_only_within_the_allowed_urls() {
         format!("{server}/three"),
         format!("{server}/ok"),
     ];
-    let bytes = fetch_archive(&repository(&format!("{server}/one")), &allowed)
-        .await
-        .expect("every redirect is below an allowed URL");
+    let bytes = fetch_archive(
+        &repository(&format!("{server}/one")),
+        &allowed,
+        &permissive(),
+    )
+    .await
+    .expect("every redirect is below an allowed URL");
     let mut skipped = Vec::new();
     extract_archive(&bytes, &mut skipped).expect("the fetched archive unpacks");
 
@@ -1209,6 +1222,7 @@ async fn fetches_a_redirect_only_within_the_allowed_urls() {
     let error = fetch_archive(
         &repository(&format!("{server}/one")),
         &[format!("{server}/one")],
+        &permissive(),
     )
     .await
     .unwrap_err();
@@ -1218,9 +1232,13 @@ async fn fetches_a_redirect_only_within_the_allowed_urls() {
     );
 
     // A redirect to a different origin is refused as well.
-    let error = fetch_archive(&repository(&format!("{server}/away")), &[server])
-        .await
-        .unwrap_err();
+    let error = fetch_archive(
+        &repository(&format!("{server}/away")),
+        &[server],
+        &permissive(),
+    )
+    .await
+    .unwrap_err();
     assert!(
         matches!(error, PluginError::NotAllowed(_) | PluginError::Fetch(_)),
         "answered {error}"
@@ -1237,7 +1255,7 @@ async fn refuses_what_a_fetch_may_not_answer() {
         format!("{server}/away"),
         "http://deploy.example.com/weekly".to_owned(),
     ] {
-        let error = fetch_archive(&repository(&url), &allowed)
+        let error = fetch_archive(&repository(&url), &allowed, &permissive())
             .await
             .unwrap_err();
         assert!(
@@ -1250,6 +1268,7 @@ async fn refuses_what_a_fetch_may_not_answer() {
     let error = fetch_archive(
         &repository(&format!("{server}/ok")),
         &[format!("{server}/absent")],
+        &permissive(),
     )
     .await
     .unwrap_err();
@@ -1260,7 +1279,7 @@ async fn refuses_what_a_fetch_may_not_answer() {
 
     let big = repository(&format!("{server}/big"));
     assert!(matches!(
-        fetch_archive(&big, &allowed).await,
+        fetch_archive(&big, &allowed, &permissive()).await,
         Err(PluginError::TooLarge(_))
     ));
 }
@@ -1271,7 +1290,7 @@ async fn an_archive_fetch_times_out() {
     let allowed = [server.clone()];
     let source = repository(&format!("{server}/slow"));
 
-    let error = fetch_archive_within(&source, &allowed, Duration::from_millis(50))
+    let error = fetch_archive_within(&source, &allowed, &permissive(), Duration::from_millis(50))
         .await
         .unwrap_err();
 
@@ -1287,9 +1306,28 @@ async fn a_directory_source_is_not_fetched() {
             &Source::Directory {
                 path: dir.path().to_owned()
             },
-            &[]
+            &[],
+            &permissive()
         )
         .await,
         Err(PluginError::NotFetched)
     ));
+}
+
+#[tokio::test]
+async fn an_archive_fetch_obeys_the_deployment_outbound_policy() {
+    let server = archive_server().await;
+    let allowed = [server.clone()];
+    let source = repository(&format!("{server}/ok"));
+    let strict = crate::SecurityPolicy {
+        allow_private_endpoints: false,
+        ..permissive()
+    };
+
+    let error = fetch_archive(&source, &allowed, &strict).await.unwrap_err();
+
+    assert!(
+        matches!(&error, PluginError::Fetch(reason) if reason.contains("will not reach")),
+        "answered {error}"
+    );
 }

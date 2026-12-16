@@ -35,7 +35,7 @@ use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
 use crate::SecurityPolicy;
-use crate::net::{apply_outbound_policy, endpoint_is_allowed, find_policy_error};
+use crate::net::{apply_outbound_policy, endpoint_is_allowed, find_policy_error, url_is_loopback};
 
 use super::{PROTOCOL_VERSION, header_class};
 
@@ -1412,7 +1412,7 @@ fn openid_configuration_url(issuer: &reqwest::Url) -> Result<reqwest::Url, OAuth
 fn secure(url: &reqwest::Url) -> bool {
     let transport = match url.scheme() {
         "https" => url.has_host(),
-        "http" => is_loopback(url),
+        "http" => url_is_loopback(url),
         _ => false,
     };
 
@@ -1451,19 +1451,6 @@ fn require_identifier(
     }
 
     Ok(())
-}
-
-/// Whether the URL's host is the Space's own machine.
-fn is_loopback(url: &reqwest::Url) -> bool {
-    match url.host_str() {
-        Some("localhost") => true,
-        Some(host) => host
-            .trim_start_matches('[')
-            .trim_end_matches(']')
-            .parse::<std::net::IpAddr>()
-            .is_ok_and(|address| address.is_loopback()),
-        None => false,
-    }
 }
 
 /// One required endpoint of the authorization server metadata.

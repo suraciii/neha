@@ -508,6 +508,9 @@ pub struct DelegatedSpaceOptions {
     pub shared: Option<Arc<crate::transport::SharedTransport>>,
     /// The Deployment Models seam, when the Control Plane serves Models.
     pub models: Option<Arc<dyn super::DelegatedModels>>,
+    /// The Deployment's plugin settings seam, when this Space runs under a
+    /// Hosting process.
+    pub deployment_plugins: Option<Arc<dyn super::DeploymentPlugins>>,
     /// The Control Plane Hosted Compute pricing seam, when this deployment
     /// bills worker run time. Absent for a Local deployment, which is free.
     pub hosted_compute: Option<Arc<dyn super::HostedComputePricing>>,
@@ -619,6 +622,7 @@ impl SpaceServer {
             storage_override,
             shared,
             models,
+            deployment_plugins,
             hosted_compute,
         ) = match delegated {
             Some(delegated) => (
@@ -632,6 +636,7 @@ impl SpaceServer {
                 delegated.storage,
                 delegated.shared,
                 delegated.models,
+                delegated.deployment_plugins,
                 delegated.hosted_compute,
             ),
             None => {
@@ -657,6 +662,7 @@ impl SpaceServer {
                     Arc::new(super::directory::UnavailableSpaceDirectory);
                 (
                     authority, directory, None, policy, None, None, None, None, None, None, None,
+                    None,
                 )
             }
         };
@@ -1042,6 +1048,7 @@ impl SpaceServer {
                 directory,
                 space_id: space_id.clone(),
                 models,
+                deployment_plugins,
                 quota_reservations: Arc::new(crate::billing::QuotaReservations::default()),
                 browser_host,
                 public_url,
@@ -1298,6 +1305,7 @@ impl SpaceServer {
                 storage: Some(storage),
                 shared: None,
                 models: None,
+                deployment_plugins: None,
                 hosted_compute: None,
             }),
         })
@@ -1365,6 +1373,7 @@ impl SpaceServer {
                 storage: None,
                 shared: None,
                 models: None,
+                deployment_plugins: None,
                 hosted_compute: None,
             }),
         })

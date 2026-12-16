@@ -398,6 +398,7 @@ async fn browsing_keeps_configured_order_and_merges_the_indexes_that_answered() 
         &cache,
         &installed,
         false,
+        &[],
         false,
         crate::SecurityPolicy::default(),
     )
@@ -444,6 +445,7 @@ async fn browsing_caps_the_packages_it_shows() {
         &cache,
         &[],
         true,
+        &[],
         false,
         crate::SecurityPolicy::default(),
     )
@@ -581,6 +583,7 @@ async fn browsing_puts_builtin_first_and_derives_installed_and_update_fields() {
         &cache,
         &installed,
         true,
+        &[],
         false,
         crate::SecurityPolicy::default(),
     )
@@ -714,6 +717,7 @@ async fn nested_indexes_do_not_share_an_update_identity() {
         &cache,
         &installed,
         false,
+        &[],
         false,
         crate::SecurityPolicy::default(),
     )
@@ -755,6 +759,7 @@ async fn repository_and_index_identities_do_not_cross_match() {
         &cache,
         std::slice::from_ref(&repository),
         false,
+        &[],
         false,
         crate::SecurityPolicy::default(),
     )
@@ -773,6 +778,7 @@ async fn repository_and_index_identities_do_not_cross_match() {
         &cache,
         std::slice::from_ref(&index),
         false,
+        &[],
         false,
         crate::SecurityPolicy::default(),
     )
@@ -792,6 +798,7 @@ async fn disabling_the_builtin_directory_leaves_remote_indexes_in_place() {
         &cache,
         &[],
         false,
+        &[],
         false,
         crate::SecurityPolicy::default(),
     )

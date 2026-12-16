@@ -4,6 +4,7 @@
 mod authority;
 pub(crate) mod control;
 mod delegated_models;
+mod deployment_plugins;
 mod directory;
 mod directory_sync;
 mod dispatch;
@@ -1499,6 +1500,7 @@ impl DeploymentRuntime {
                 store,
                 space_backend: Arc::new(SqliteSpaceBackend::new(PathBuf::new())),
                 key,
+                plugin_seed: Default::default(),
                 auth_state,
                 reads_shared_direct_invitations: false,
                 auth,
@@ -1853,6 +1855,10 @@ impl DeploymentRuntime {
         };
         auth.validate_for(deployment)
             .map_err(|error| HostingError::Message(error.to_string()))?;
+        // The Deployment's plugin directory seeds and OAuth clients are read
+        // once at start; a Space sees the effective values through the seam.
+        let plugin_seed = neha_space::config::deployment_plugin_seed(&config.root)
+            .map_err(|error| HostingError::Message(error.to_string()))?;
         let external_sign_in = if role == Role::Space {
             None
         } else {
@@ -1967,6 +1973,7 @@ impl DeploymentRuntime {
                 store,
                 space_backend,
                 key,
+                plugin_seed,
                 auth_state,
                 reads_shared_direct_invitations: deployment.is_cluster() && role == Role::Space,
                 auth,
@@ -2320,6 +2327,7 @@ impl DeploymentRuntime {
                 store,
                 space_backend,
                 key: host_key,
+                plugin_seed: Default::default(),
                 auth_state,
                 reads_shared_direct_invitations: role == Role::Space,
                 auth,

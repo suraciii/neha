@@ -22,6 +22,7 @@ use thiserror::Error;
 mod accounts;
 mod billing;
 mod identities;
+mod plugin_settings;
 mod rows;
 pub mod schema;
 mod security;
@@ -343,6 +344,9 @@ pub enum HostError {
     /// Removing this identity would leave the Account no way to sign in.
     #[error("that is the only way this Account can sign in")]
     LastSignInMethod,
+    /// Another Deployment OAuth client already names this URL.
+    #[error("another Deployment OAuth client already names this URL")]
+    OAuthClientUrlTaken,
 }
 
 pub use neha_host_api::store::{
@@ -350,6 +354,7 @@ pub use neha_host_api::store::{
     HostSpace, HostSpaceCreditGrant, HostSpaceInvitation, HostSpaceInvitationSummary,
     SpaceInvitationKind, SpaceInvitationStatus, valid_compute_pool,
 };
+pub(crate) use plugin_settings::{HostMcpOAuthClientRecord, HostPluginIndex, HostPluginSettings};
 
 pub trait HostDeploymentConfigExt: Sized {
     /// Applies the startup environment default for the Hosted Compute rate when

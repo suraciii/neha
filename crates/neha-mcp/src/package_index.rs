@@ -2,8 +2,9 @@
 //!
 //! A package index is one JSON document at `<base>/index.json` that lists the
 //! packages an operator's registry offers, with the archive path and digest of
-//! each. The Admin names the index base URLs in `<home>/config.toml`; there is
-//! no command that manages them.
+//! each. The Operator names the Deployment's index base URLs in the Console or
+//! with `neha operator plugins`, and a standalone Space reads them from
+//! `<home>/config.toml`.
 //!
 //! The Space reads an index only when an Admin asks to browse one, and caches
 //! the answer for [`INDEX_CACHE_TTL`] so a page that is opened repeatedly does
@@ -30,8 +31,7 @@ use sha2::{Digest, Sha256};
 
 use crate::net::{apply_outbound_policy, endpoint_is_allowed, find_policy_error};
 
-/// The most indexes an Admin may configure.
-pub const MAX_INDEXES: usize = 8;
+pub use neha::config::{MAX_INDEXES, base_key, parse_base};
 /// The most bytes one index document may carry.
 pub const MAX_INDEX_BYTES: u64 = 5 * 1024 * 1024;
 /// The most bytes one package archive may carry.
@@ -43,8 +43,6 @@ pub const MAX_BROWSE_PACKAGES: usize = 800;
 /// How long a fetched index stays fresh.
 pub const INDEX_CACHE_TTL: Duration = Duration::from_secs(60 * 60);
 
-/// The most bytes one index base URL may carry.
-const MAX_BASE_BYTES: usize = 2048;
 /// The most bytes one package entry's name may carry.
 pub const MAX_PACKAGE_NAME_BYTES: usize = 64;
 /// The most bytes one package entry's version may carry.
@@ -70,136 +68,13 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long one index or archive connection may take to open.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Why one configured base URL is not one the Space fetches from.
-const BASE_RULE: &str = "is an https URL with no query or fragment";
-
-/// Parses and normalizes one configured index base URL.
-///
-/// The base names the directory the index lives under: `index.json` and every
-/// archive path resolve below it. A base carries no query or fragment and keeps
-/// no trailing slashes, so two spellings of one base name one cache entry. The
-/// path may be empty, which makes the host the index's directory.
-///
-/// HTTPS is required everywhere. Plain HTTP is accepted only on a loopback
-/// address, which is how a test or a Space on this machine is served an index;
-/// a configured index is otherwise expected to be a remote HTTPS registry.
-///
-/// # Errors
-///
-/// Returns the reason, as the rest of a sentence, when the text is not a base:
-/// it is too long or carries a control character, or it does not parse as an
-/// https URL with a host and without a query or fragment.
-pub fn parse_base(raw: &str) -> Result<String, String> {
-    Ok(base_parts(raw)?.0)
-}
-
-/// Returns the comparison key that decides whether two bases name one index.
-///
-/// A base keeps the spelling its operator wrote, and that spelling is the
-/// address the Space fetches. Two spellings can still address one document, so
-/// the configuration compares keys: a percent-encoded unreserved byte is
-/// decoded (`%7E` is `~`), and every remaining escape uses uppercase hex. A
-/// reserved escape stays an escape, because `%2F` and `/` need not name one
-/// path to the server.
-pub fn base_key(base: &str) -> String {
-    let characters: Vec<char> = base.chars().collect();
-    let mut key = String::with_capacity(base.len());
-    let mut index = 0;
-    while index < characters.len() {
-        if characters[index] == '%'
-            && index + 2 < characters.len()
-            && let (Some(high), Some(low)) = (
-                hex_value(characters[index + 1]),
-                hex_value(characters[index + 2]),
-            )
-        {
-            let byte = high << 4 | low;
-            let decoded = byte as char;
-            if decoded.is_ascii_alphanumeric() || matches!(decoded, '-' | '.' | '_' | '~') {
-                key.push(decoded);
-            } else {
-                key.push('%');
-                for nibble in [high, low] {
-                    key.push(
-                        std::char::from_digit(u32::from(nibble), 16)
-                            .unwrap()
-                            .to_ascii_uppercase(),
-                    );
-                }
-            }
-            index += 3;
-            continue;
-        }
-        // A malformed escape is not an escape. Its `%` becomes a byte no
-        // base text can carry, because parse_base refuses control characters
-        // and an encoded `%00` stays the three characters `%00`. A plain
-        // `%` here could collide with a valid escape sequence that follows.
-        if characters[index] == '%' {
-            key.push('\u{0}');
-        } else {
-            key.push(characters[index]);
-        }
-        index += 1;
-    }
-
-    key
-}
-
-/// Returns one hexadecimal digit's value.
-fn hex_value(character: char) -> Option<u8> {
-    character.to_digit(16).map(|value| value as u8)
-}
-
 /// Returns one base's normalized text, parsed address, and trimmed path.
 fn base_parts(raw: &str) -> Result<(String, Url, String), String> {
-    if raw.is_empty() || raw.len() > MAX_BASE_BYTES || raw.chars().any(char::is_control) {
-        return Err(format!("is 1 to {MAX_BASE_BYTES} printable bytes"));
-    }
-    let mut address = Url::parse(raw).map_err(|_| BASE_RULE.to_owned())?;
-    let transport = match address.scheme() {
-        "https" => address.has_host(),
-        "http" => is_loopback(&address),
-        _ => false,
-    };
-    if !transport || address.query().is_some() || address.fragment().is_some() {
-        return Err(BASE_RULE.to_owned());
-    }
-    if !address.username().is_empty() || address.password().is_some() {
-        return Err("names no user name or password".to_owned());
-    }
+    let text = parse_base(raw)?;
+    let address =
+        Url::parse(&text).map_err(|_| "is an https URL with no query or fragment".to_owned())?;
     let path = address.path().trim_end_matches('/').to_owned();
-    address.set_path(&path);
-    address.set_query(None);
-    address.set_fragment(None);
-    let mut text = address.to_string();
-    if path.is_empty() {
-        // A special URL always serializes a path, and the root path is the one
-        // separator. The normalized root base names no path.
-        text.truncate(text.trim_end_matches('/').len());
-    }
-    // Percent encoding may make the normalized form longer than the text the
-    // operator wrote, and this text is what a record and a page hold.
-    if text.len() > MAX_BASE_BYTES {
-        return Err(format!("is 1 to {MAX_BASE_BYTES} printable bytes"));
-    }
-    // The parsed address is read back from the normalized text, so the address
-    // a caller builds on and the text a caller sees name the same base.
-    let address = Url::parse(&text).map_err(|_| BASE_RULE.to_owned())?;
-
     Ok((text, address, path))
-}
-
-/// Whether the address is on this machine, so HTTP needs no certificate.
-fn is_loopback(address: &Url) -> bool {
-    match address.host_str() {
-        Some("localhost") => true,
-        Some(host) => host
-            .trim_start_matches('[')
-            .trim_end_matches(']')
-            .parse::<std::net::IpAddr>()
-            .is_ok_and(|address| address.is_loopback()),
-        None => false,
-    }
 }
 
 /// What one index document names.
@@ -683,6 +558,7 @@ pub async fn browse(
     cache: &PackageIndexCache,
     installed: &[InstalledPackage],
     builtin: bool,
+    hidden_builtins: &[String],
     refresh: bool,
     security: crate::SecurityPolicy,
 ) -> PackageBrowseView {
@@ -707,6 +583,9 @@ pub async fn browse(
             fetched_at: None,
         });
         for package in crate::builtin_plugins::entries() {
+            if hidden_builtins.iter().any(|hidden| hidden == package.name) {
+                continue;
+            }
             if packages.len() >= MAX_BROWSE_PACKAGES {
                 truncated = true;
                 break;

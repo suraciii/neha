@@ -375,6 +375,10 @@ _Avoid_: user limit, seat budget, plan quota
 A source of tools a Bot can call over the Model Context Protocol. A Space or User may connect it with a credential kept in the Vault; a public server needs none.
 _Avoid_: connector, integration, tool server
 
+**Deployment OAuth client**:
+An OAuth client an Operator registers in the Control Plane for one MCP server address, so every Space in the Deployment can sign in when the provider does not support dynamic registration. Its secret stays in the Control Plane and never enters a Space Record, Vault, or Space backup.
+_Avoid_: official connector, OAuth app preset, shared client secret
+
 **Chat**:
 The conversation between one User and one Bot. Each User allowed to use a Bot has one Chat with it; the owner's is created and removed with the Bot.
 _Avoid_: home, DM, 1:1, main chat, private chat
@@ -498,3 +502,7 @@ _Avoid_: core, platform, foundation, system
 **Plugin**:
 An installable unit that adds MCP servers and Skills to Bots. An Admin installs, updates, or removes it while keeping matching component identities, Vault credentials, Bot bindings, and Approval rules; Users connect their own credentials and enable its components for Bots they own.
 _Avoid_: package, bundle, extension, addon, integration, connector
+
+**Deployment plugin settings**:
+The Operator's Control Plane choices for a Deployment's Plugins: approved sources and indexes, hidden built-in packages, the public directory policy, and whether custom MCP URLs are allowed. Every Space reads the choices live, and resetting returns to the deployment configuration file.
+_Avoid_: plugin console, catalog cache, plugin store

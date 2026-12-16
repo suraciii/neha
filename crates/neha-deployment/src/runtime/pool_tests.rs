@@ -3223,7 +3223,12 @@ async fn non_default_pool_allocation_requires_the_finished_contract() {
             host_version,
             host_version,
         ),
-        (space_version, space_version, host_version, host_version - 1),
+        (
+            space_version,
+            space_version,
+            host_version,
+            neha_host::COMPUTE_POOLS_HOST_SCHEMA_VERSION - 1,
+        ),
     ] {
         sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $2")
             .bind(space_v)

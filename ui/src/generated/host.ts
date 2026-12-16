@@ -188,6 +188,94 @@ export type AdminCreditsOverview = { config: HostDeploymentConfig, compute_suppo
 export type AdminDailyUsage = { day: string, cost_micro_usd: number, compute_cost_micro_usd: number, compute_seconds: number, tokens: number, calls: number, };
 
 /**
+ * Request payload for creating or updating one Deployment MCP OAuth client.
+ */
+export type AdminMcpOAuthClientInput = {
+/**
+ * The MCP server URL the client is registered for.
+ */
+url: string,
+/**
+ * An optional human-readable label.
+ */
+label?: string | null,
+/**
+ * The OAuth client id.
+ */
+client_id: string,
+/**
+ * Write-only secret; absent/empty keeps an existing secret on update.
+ */
+client_secret?: string | null,
+/**
+ * The token endpoint authentication method: `"none"`,
+ * `"client_secret_basic"`, or `"client_secret_post"`.
+ */
+auth_method: string,
+/**
+ * The OAuth scopes the client requests, when set.
+ */
+scopes?: string | null,
+/**
+ * Whether to send the protected resource indicator on authorization and
+ * token requests.
+ */
+send_resource: boolean, };
+
+/**
+ * Public Operator-facing view of a Deployment MCP OAuth client (never exposes
+ * the client secret).
+ */
+export type AdminMcpOAuthClientView = {
+/**
+ * The OAuth client's identifier.
+ */
+id: string,
+/**
+ * The MCP server URL the client is registered for.
+ */
+url: string,
+/**
+ * An optional human-readable label.
+ */
+label: string | null,
+/**
+ * The OAuth client id.
+ */
+client_id: string,
+/**
+ * Whether a client secret is stored for this client.
+ */
+has_secret: boolean,
+/**
+ * The token endpoint authentication method: `"none"`,
+ * `"client_secret_basic"`, or `"client_secret_post"`.
+ */
+auth_method: string,
+/**
+ * The OAuth scopes the client requests, when set.
+ */
+scopes: string | null,
+/**
+ * Whether to send the protected resource indicator on authorization and
+ * token requests.
+ */
+send_resource: boolean,
+/**
+ * `"console"` when the Console manages this client, or `"config"` when it
+ * comes from the deployment config.
+ */
+source: string,
+/**
+ * When the client was created, in Unix microseconds.
+ */
+created_at: number,
+/**
+ * When the client was last updated, in Unix microseconds.
+ */
+updated_at: number, };
+
+/**
  * One Model declared when adding a custom Deployment Provider.
  */
 export type AdminModelDeclaration = { name: string, display_name?: string | null, context_limit?: number | null, max_output?: number | null, reads_images?: boolean | null, tools?: boolean | null, pricing?: ModelPricing | null, published?: boolean | null, };
@@ -208,6 +296,98 @@ export type AdminModelView = { id: string, provider_id: string, provider_name: s
  * The Deployment hosted Model listing and its billing configuration.
  */
 export type AdminModelsResponse = { config: HostDeploymentConfig, models: Array<AdminModelView>, };
+
+/**
+ * One built-in plugin the Console lets the Operator show or hide.
+ */
+export type AdminPluginBuiltinView = {
+/**
+ * The plugin name.
+ */
+name: string,
+/**
+ * The short description built-in discovery shows.
+ */
+description: string,
+/**
+ * The plugin category.
+ */
+category: string,
+/**
+ * Whether this Deployment hides the plugin from discovery.
+ */
+hidden: boolean, };
+
+/**
+ * One external plugin index the Operator configured for this Deployment.
+ */
+export type AdminPluginIndex = {
+/**
+ * The index URL.
+ */
+base: string,
+/**
+ * An optional human-readable label.
+ */
+label?: string | null,
+/**
+ * Whether the Operator vouches for this index as an official Connectors
+ * catalog.
+ */
+trusted: boolean, };
+
+/**
+ * Deployment plugin catalog settings as the Console edits them.
+ */
+export type AdminPluginSettings = {
+/**
+ * Whether built-in discovery includes the built-in plugin catalog.
+ */
+builtin_index: boolean,
+/**
+ * Names of built-in plugins hidden from discovery.
+ */
+hidden_builtins: Array<string>,
+/**
+ * External indexes the Deployment may browse.
+ */
+indexes: Array<AdminPluginIndex>,
+/**
+ * Allowed external repository or catalog prefixes.
+ */
+sources: Array<string>,
+/**
+ * Which public catalog is enabled: `integrations_sh`, `mcp_registry`, or
+ * none when absent.
+ */
+public_directory_kind?: string | null,
+/**
+ * The public catalog URL, when configured.
+ */
+public_directory_url?: string | null,
+/**
+ * Whether Spaces may install from custom MCP URLs.
+ */
+allow_custom_mcp_urls: boolean, };
+
+/**
+ * The effective plugin settings plus where they come from and the built-in
+ * plugins available to toggle.
+ */
+export type AdminPluginSettingsView = {
+/**
+ * `"console"` when the Console overrides the deployment config, or
+ * `"config"` when the start-up configuration is in effect.
+ */
+source: string,
+/**
+ * The settings the Deployment currently enforces.
+ */
+effective: AdminPluginSettings,
+/**
+ * Every built-in plugin the Console can show or hide.
+ */
+builtins: Array<AdminPluginBuiltinView>, };
 
 /**
  * One Model an endpoint listed in a read-only preview (never persisted).
@@ -463,6 +643,10 @@ spaces: boolean,
  * Whether the Operator may configure hosted Models.
  */
 models: boolean,
+/**
+ * Whether the Operator may manage Deployment plugin settings and OAuth clients.
+ */
+plugins: boolean,
 /**
  * Whether the Operator may grant credits.
  */

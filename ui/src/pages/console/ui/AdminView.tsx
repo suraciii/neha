@@ -21,6 +21,7 @@ import type {
 } from "../model/hostTypes";
 import AdminCreditsTab from "./AdminCreditsTab";
 import AdminModelsTab from "./AdminModelsTab";
+import AdminPluginsTab from "./AdminPluginsTab";
 import AdminSystemTab from "./AdminSystemTab";
 
 const adminTabKeys = {
@@ -29,6 +30,7 @@ const adminTabKeys = {
   accounts: "console.admin.tabs.accounts",
   spaces: "console.admin.tabs.spaces",
   models: "console.admin.tabs.models",
+  plugins: "console.admin.tabs.plugins",
   credits: "console.admin.tabs.credits",
   system: "console.admin.tabs.system",
 } as const;
@@ -576,6 +578,10 @@ export default function AdminView(props: AdminViewProps) {
       </Show>
       <Show when={activeTab() === "models"}>
         <AdminModelsTab billing={props.billing} busy={props.busy} />
+      </Show>
+
+      <Show when={activeTab() === "plugins"}>
+        <AdminPluginsTab busy={props.busy} />
       </Show>
 
       <Show when={activeTab() === "credits"}>

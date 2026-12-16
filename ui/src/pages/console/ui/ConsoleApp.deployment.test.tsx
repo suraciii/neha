@@ -915,6 +915,22 @@ function mockHostApi(options: {
       const row = billingCredits.find((entry) => entry.space_id === id);
       return answer({ space: row, grants: billingGrants[id] ?? [] });
     }
+    if (path === "/api/host/admin/plugins" && method === "GET") {
+      return answer({
+        source: "config",
+        effective: {
+          builtin_index: true,
+          hidden_builtins: [],
+          indexes: [],
+          sources: [],
+          public_directory_kind: null,
+          public_directory_url: null,
+          allow_custom_mcp_urls: true,
+        },
+        builtins: [],
+      });
+    }
+    if (path === "/api/host/admin/oauth-clients" && method === "GET") return answer([]);
     throw new Error(`Unexpected request: ${path}`);
   });
 }
@@ -2122,6 +2138,7 @@ describe("ConsoleApp administration", () => {
     expect(fetchSpy.mock.calls.some(([url]) => String(url) === "/api/host/admin/spaces")).toBe(
       false,
     );
+    expect(view.queryByRole("tab", { name: "Plugins" })).toBeNull();
 
     flush(() =>
       fireEvent.keyDown(required(tabs[0], "the Account invitations tab is missing"), {
@@ -2149,6 +2166,55 @@ describe("ConsoleApp administration", () => {
         ),
       ).toBe(true),
     );
+  });
+
+  it("shows the Plugins tab when the Control Plane offers it", async () => {
+    window.history.replaceState(null, "", "/console/admin");
+    mockHostApi({
+      account: operator,
+      quota: 1,
+      consoleCapabilities: {
+        default_section: "spaces",
+        spaces: { visible: true, can_create: true },
+        invitations: { received: false, can_join_by_link: false, pending_count: 0 },
+        account: {
+          credentials: true,
+          email: true,
+          external_identities: false,
+          sessions: true,
+          devices: true,
+        },
+        administration: {
+          accounts: true,
+          admission: true,
+          account_invitations: true,
+          spaces: true,
+          models: true,
+          plugins: true,
+          credits: true,
+          hosted_compute: false,
+          system: true,
+        },
+      },
+    });
+    const view = render(() => <ConsoleApp />);
+
+    await waitFor(() => expect(view.getByRole("tab", { name: "Plugins" })).toBeTruthy());
+    const tabs = [...view.baseElement.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
+    expect(tabs.map((tab) => tab.textContent?.trim())).toEqual([
+      "Account invitations",
+      "Accounts",
+      "Spaces",
+      "Models",
+      "Plugins",
+      "Credits",
+      "System",
+    ]);
+
+    flush(() => fireEvent.click(view.getByRole("tab", { name: "Plugins" })));
+    await waitFor(() => expect(window.location.pathname).toBe("/console/admin/plugins"));
+    await waitFor(() => expect(view.baseElement.textContent).toContain("Catalog & defaults"));
+    expect(view.getByRole("tab", { name: "Plugins" }).getAttribute("aria-selected")).toBe("true");
   });
 
   it("refuses a non-Operator without requesting Admin data", async () => {
@@ -3212,6 +3278,7 @@ describe("Console navigation", () => {
           account_invitations: false,
           spaces: false,
           models: false,
+          plugins: false,
           credits: false,
           hosted_compute: false,
           system: true,

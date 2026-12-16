@@ -167,6 +167,8 @@ pub struct ConsoleAdminCapabilities {
     pub spaces: bool,
     /// Whether the Operator may configure hosted Models.
     pub models: bool,
+    /// Whether the Operator may manage Deployment plugin settings and OAuth clients.
+    pub plugins: bool,
     /// Whether the Operator may grant credits.
     pub credits: bool,
     /// Whether the Operator may manage hosted compute.

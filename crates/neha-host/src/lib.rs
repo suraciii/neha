@@ -62,7 +62,7 @@ pub use types::{
 };
 
 /// The Control Plane Host schema version this build writes.
-pub const HOST_SCHEMA_VERSION: i64 = 15;
+pub const HOST_SCHEMA_VERSION: i64 = 16;
 
 /// The Control Plane Host schema version that introduced compute pools.
 ///
@@ -76,6 +76,10 @@ const _: () = assert!(COMPUTE_POOLS_HOST_SCHEMA_VERSION <= HOST_SCHEMA_VERSION);
 pub use auth::passkey::MAX_PASSKEYS;
 pub use auth::password::MIN_PASSWORD_BYTES;
 pub use neha_host_api::RegistrationMode;
+pub use neha_host_api::{
+    AdminMcpOAuthClientInput, AdminMcpOAuthClientView, AdminPluginBuiltinView, AdminPluginIndex,
+    AdminPluginSettings, AdminPluginSettingsView,
+};
 
 /// Reads `NEHA_REGISTRATION_MODE`; an unset value defaults to `invite_only`.
 pub fn registration_mode_from_env() -> Result<RegistrationMode, neha::config::ConfigError> {
@@ -95,6 +99,8 @@ pub fn registration_mode_from_env() -> Result<RegistrationMode, neha::config::Co
 pub mod test_support {
     pub use super::auth::authenticator::test_support as authenticator;
     pub use super::store::security_tests;
+
+    pub mod plugins;
 
     /// Hashes a password with Argon2id for fixtures that seed a legacy account row.
     pub fn password_hash(password: &str) -> String {

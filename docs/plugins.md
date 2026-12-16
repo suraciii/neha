@@ -20,20 +20,35 @@ configuring, and running local coding-agent CLIs. Built-in entries use the same
 validation, digest, preview, and installation path as external entries. They
 need no network request, and external archive rules do not apply to them.
 
-To hide the built-in entries from discovery, add this setting and restart the
-Space:
+An Operator manages a Deployment's catalog in **Console → Administration →
+Plugins** or with `neha operator plugins`. The same settings can seed a
+Deployment in `<root>/host/config.toml` (falling back to `<root>/config.toml`):
 
 ```toml
 [plugins]
-builtin_index = false
+builtin_index = true
+hidden_builtins = ["linear"]
+indexes = ["https://plugins.example.com/neha"]
+trusted_indexes = ["https://plugins.example.com/neha"]
+sources = ["https://github.com/acme/"]
 ```
 
-This setting leaves already installed Plugins unchanged.
+`hidden_builtins` keeps named built-in packages out of Discover and out of
+installation from the built-in directory without disabling the rest.
+Disabling `builtin_index` hides the whole built-in directory. Either setting
+leaves already installed Plugins unchanged.
+
+A Console or `neha operator plugins set` change applies to every Space in the
+Deployment on its next command without a restart.
+`neha operator plugins reset` clears the Console override and returns to the
+start-up configuration. A Space opened without a Control Plane reads its own
+`<home>/config.toml`.
 
 ## Allow a source
 
-A Space installs an external Plugin only from a source allowed in
-`<home>/config.toml`:
+A Space installs an external Plugin only from a source the Deployment allows
+in its `[plugins]` settings: the startup seed, Console, or
+`neha operator plugins set --add-source <prefix>`:
 
 ```toml
 [plugins]
@@ -59,7 +74,12 @@ other platform, macOS among them, the Space refuses one with an error, and a
 Plugin must come from a repository there.
 
 With no `[plugins]` section, no external source is allowed. The built-in index
-remains available. The Space restarts with the new list.
+remains available. A source list change takes effect on the next command; a
+configuration-file change applies at the next start.
+
+An archive fetch obeys the Deployment's outbound policy: it refuses private or
+loopback destinations where the policy admits public endpoints only, ignores
+ambient proxy variables, and uses any configured Deployment outbound proxy.
 
 ## Install
 
@@ -247,7 +267,9 @@ Plugin index is a directory served over HTTPS with an `index.json` at its base:
 }
 ```
 
-An Operator names the indexes a Space reads in `config.toml`:
+An Operator names the indexes a Space reads in Console or with
+`neha operator plugins set --add-index <url> [--trusted] [--label <label>]`,
+or seeds the Deployment from its start-up configuration:
 
 ```toml
 [plugins]
@@ -260,6 +282,34 @@ relative segments, and the Space verifies its bytes against `sha256` before it
 reads the Plugin. An index is served over HTTPS; a Space on this machine may
 read a loopback index over plain HTTP. At most eight indexes are read, and each
 base is named once.
+
+The Console records an optional label and a trusted mark for each index; a
+trusted index is an Operator-approved directory. `neha operator plugins set
+--trust-index <url>` and `--untrust-index <url>` change the mark, and removing
+an index takes the same normalized base spelling the list shows.
+
+## Manage the Deployment catalog
+
+```bash
+neha operator plugins show [--json]
+neha operator plugins set --builtin-index false --hide-builtin linear \
+  --add-index https://plugins.example.com/neha --trusted --label Team \
+  --add-source https://github.com/acme/
+neha operator plugins set --remove-index https://plugins.example.com/neha
+neha operator plugins set --show-builtin linear \
+  --add-source https://codeload.github.com/acme/
+neha operator plugins set --public-directory integrations-sh \
+  --public-directory-url https://integrations.example.com \
+  --allow-custom-mcp-urls false
+neha operator plugins reset
+```
+
+Only the flags passed change a value. `--public-directory` takes `off`,
+`integrations-sh`, or `mcp-registry`; `off` is the default, so a Deployment
+never contacts a public directory unless its Operator enables one. `reset`
+clears the Console plugin override without touching the separate Deployment
+OAuth client override. [MCP servers](mcp.md#oauth-clients) covers the OAuth
+client commands.
 
 ## In the browser client
 
