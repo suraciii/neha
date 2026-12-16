@@ -9,7 +9,7 @@ import { runInNewContext } from "node:vm";
 import { describe, expect, it, vi } from "vitest";
 
 const ORIGIN = "https://space.example.com";
-const SHELL = "neha-shell-v8";
+const SHELL = "neha-shell-v9";
 const CACHED_SHELL = "<!doctype html><p>last good shell</p>";
 // Pages the server owns: the Console router, the static launcher entries, and
 // the auth handoff. The Console route ignores every trailing slash, and its

@@ -2,7 +2,6 @@ import { Show } from "solid-js";
 import type { Account, CatalogVendor } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import Banner from "@/shared/ui/Banner";
-import BotAvatar from "@/shared/ui/BotAvatar";
 import HelpPopover from "@/shared/ui/HelpPopover";
 import Icon from "@/shared/ui/Icon";
 import LocaleSwitch from "@/shared/ui/LocaleSwitch";
@@ -52,7 +51,14 @@ export default function SetupPage(props: SetupPageProps) {
     <div class="setup">
       <header class="setup__head">
         <div class="setup__bot-identity" aria-hidden="true">
-          <BotAvatar name="Neha" size="sm" />
+          <img
+            class="setup__bot-mark"
+            src="/icons/neha-mark.png"
+            alt=""
+            width="26"
+            height="26"
+            decoding="async"
+          />
           <span class="setup__bot-name">Neha</span>
         </div>
         <div class="setup__top">

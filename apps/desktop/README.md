@@ -36,7 +36,7 @@ Environment:
 
 ## Your Spaces
 
-With no saved Spaces, the app opens **Welcome to Neha**.
+With no saved Spaces, the app opens the welcome screen (**Neha is all you need**).
 
 - **Start on this computer** starts the bundled Local Space and opens setup or
   sign-in. During setup, create the Space Owner account with a username and password.

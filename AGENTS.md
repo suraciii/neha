@@ -17,7 +17,7 @@ Neha is a Rust workspace. Human-ratified product context (vision, user stories, 
 - Require measured evidence for numerical and performance claims.
 - Keep plans, research, probes, logs, build artifacts, session state, and every other transient artifact outside the repository, ignored or not; durable non-contract conclusions go in the relevant Issue or pull request.
 - Before adding or changing a test, read [eng/testing.md](eng/testing.md).
-- For Web UI work, read [design-system.md](specs/client/design-system.md), [client](specs/client/README.md), and [tokens.css](ui/src/shared/styles/tokens.css); for Electron or Android shell work, read [desktop.md](specs/client/desktop.md) or [android.md](specs/client/android.md) instead.
+- For Web UI or user-facing copy work, read [design-system.md](specs/client/design-system.md), [client](specs/client/README.md), and [tokens.css](ui/src/shared/styles/tokens.css); for Electron or Android shell work, read [desktop.md](specs/client/desktop.md) or [android.md](specs/client/android.md) instead.
 
 ## Rule to enforcer
 

@@ -42,6 +42,14 @@
     pointer-events: none;
   }
 
+  .setup__bot-mark {
+    display: block;
+    width: 26px;
+    height: 26px;
+    flex: none;
+    object-fit: contain;
+  }
+
   .setup__bot-name {
     color: var(--ink);
     font-size: var(--text-md);

@@ -2,9 +2,9 @@
 
 ## Why
 
-Neha is the intimate AI partner and helper for everyone who uses a computer. It serves a teacher preparing a course, a traveler planning a trip, a photographer organizing a shoot, and a builder creating a product.
+Neha is an AI that stays with you and helps you every day. It serves a teacher preparing a course, a traveler planning a trip, a photographer organizing a shoot, and a builder creating a product.
 
-A Bot stays close to the human—their goals, habits, and decisions—while commanding the computer, software, network, and specialist tools on their behalf.
+A Bot stays close to the human—their goals, habits, and decisions—while working on a real computer and taking on the friction of software, websites, and specialist tools behind the scenes. The complexity of apps and interfaces recedes behind one calm, gentle presence.
 
 ## What
 

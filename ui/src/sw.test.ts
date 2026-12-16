@@ -4,7 +4,7 @@ import { runInNewContext } from "node:vm";
 
 import { describe, expect, it, vi } from "vitest";
 
-const SHELL = "neha-shell-v8";
+const SHELL = "neha-shell-v9";
 const SHELL_HTML =
   '<!doctype html><meta name="neha-client" content="space"><div id="root"></div><script src="/assets/app.js"></script>';
 const LAST_GOOD = "<!doctype html><p>last good shell</p>";
@@ -443,6 +443,7 @@ describe("the installed shell worker", () => {
     expect(worker.showNotification).toHaveBeenCalledWith(
       "Scout",
       expect.objectContaining({
+        badge: "/icons/badge-192.png",
         body: "Finished a run.",
         data: { url: "/?chat=h1&message=m1" },
         tag: "chat-h1",

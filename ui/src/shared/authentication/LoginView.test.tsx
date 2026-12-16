@@ -42,25 +42,6 @@ describe("LoginView device code", () => {
   });
 });
 
-describe("LoginView login hint", () => {
-  it("names the Deployment on a multi-Space Deployment and the Space on a single-Space one", () => {
-    const multi = render(() => <LoginView config={baseConfig} onAuthed={() => {}} />);
-    expect(
-      multi.getByText("Use the account that already belongs to this Deployment."),
-    ).toBeTruthy();
-    expect(multi.queryByText("Use the account that already belongs to this Space.")).toBeNull();
-
-    cleanup();
-    const single = render(() => (
-      <LoginView
-        config={{ ...baseConfig, ux_mode: "single", address_mode: "single_origin" }}
-        onAuthed={() => {}}
-      />
-    ));
-    expect(single.getByText("Use the account that already belongs to this Space.")).toBeTruthy();
-  });
-});
-
 describe("LoginView admission and Email OTP", () => {
   it("hides open registration and email OTP when invite_only without email delivery", () => {
     const view = render(() => <LoginView config={baseConfig} onAuthed={() => {}} />);

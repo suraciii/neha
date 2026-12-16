@@ -452,7 +452,7 @@ export default function DesktopLauncher() {
   return (
     <div class="launcher">
       <header class="launcher__head">
-        <Brand />
+        <Brand wordmarkOnly={isFirstRun() && !(remoteViewOpen() && hasRemoteAccessBridge())} />
         <LocaleSwitch />
       </header>
 
