@@ -347,6 +347,61 @@ pub fn load_config(directory: &Path) -> Result<McpConfig, String> {
             path.display()
         ));
     }
+    #[cfg(unix)]
+    let bytes = {
+        use std::io::Read as _;
+        use std::os::unix::fs::OpenOptionsExt as _;
+        // O_NOFOLLOW closes the swap between the path checks above and the
+        // read; ownership, mode, and size are checked again on the opened
+        // descriptor, and the read itself is bounded.
+        let mut file = match std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&path)
+        {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(McpConfig::default());
+            }
+            Err(error) if error.raw_os_error() == Some(libc::ELOOP) => {
+                return Err(format!(
+                    "{} must be a regular file, not a symbolic link",
+                    path.display()
+                ));
+            }
+            Err(error) => return Err(format!("cannot read {}: {error}", path.display())),
+        };
+        let opened = file
+            .metadata()
+            .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+        if !opened.is_file() {
+            return Err(format!("{} is not a regular file", path.display()));
+        }
+        // SAFETY: `geteuid` takes no arguments, reads only this process's
+        // effective user id, and cannot fail or touch memory.
+        let euid = unsafe { libc::geteuid() };
+        check_config_owner(&path, &opened, euid)?;
+        check_config_mode(&path, &opened)?;
+        if opened.len() > MAX_CONFIG_BYTES as u64 {
+            return Err(format!(
+                "{} is larger than {MAX_CONFIG_BYTES} bytes",
+                path.display()
+            ));
+        }
+        let mut bytes = Vec::new();
+        (&mut file)
+            .take(MAX_CONFIG_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+        if bytes.len() > MAX_CONFIG_BYTES {
+            return Err(format!(
+                "{} is larger than {MAX_CONFIG_BYTES} bytes",
+                path.display()
+            ));
+        }
+        bytes
+    };
+    #[cfg(not(unix))]
     let bytes =
         std::fs::read(&path).map_err(|error| format!("cannot read {}: {error}", path.display()))?;
     let config: McpConfig = serde_json::from_slice(&bytes).map_err(|error| {
@@ -562,10 +617,145 @@ struct HostInner {
     directory: PathBuf,
     config_error: Option<String>,
     slots: BTreeMap<String, Arc<ServerSlot>>,
-    active: Mutex<HashMap<u64, Arc<CancelToken>>>,
-    early_cancels: Mutex<VecDeque<u64>>,
+    /// Request registration and early cancellation share one lock: `cancel`
+    /// and `begin_request` are linearized so a cancellation that arrives
+    /// while a request is being registered can never fall between them.
+    requests: Mutex<Requests>,
+    /// Cancelled once by `shutdown`; every RPC read and write selects on it,
+    /// so a blocked frame write or line read stops with the host.
+    shutdown_token: CancelToken,
     controls: Mutex<HashMap<String, Arc<ProcessControl>>>,
     shutdown: AtomicBool,
+}
+
+#[derive(Default)]
+struct Requests {
+    active: HashMap<u64, Arc<CancelToken>>,
+    early: VecDeque<u64>,
+}
+
+/// Deterministic test rendezvous points for the cancellation windows.
+///
+/// Each hook is installed once, reached once, and taken by the first call,
+/// so only the test that installs it can block there.
+#[cfg(test)]
+type BeginPause = (Arc<std::sync::Barrier>, Arc<std::sync::Barrier>);
+#[cfg(test)]
+type BarrierPause = (Arc<tokio::sync::Barrier>, Arc<tokio::sync::Barrier>);
+#[cfg(test)]
+type AfterBeginPause = (u64, Arc<tokio::sync::Barrier>, Arc<tokio::sync::Barrier>);
+#[cfg(test)]
+static BEGIN_REQUEST_PAUSE: Mutex<Option<BeginPause>> = Mutex::new(None);
+#[cfg(test)]
+static AFTER_BEGIN_PAUSE: Mutex<Option<AfterBeginPause>> = Mutex::new(None);
+#[cfg(test)]
+static WRITE_PAUSE: Mutex<Option<BarrierPause>> = Mutex::new(None);
+#[cfg(test)]
+static CALL_WAIT_NOTIFY: Mutex<Option<(u64, tokio::sync::oneshot::Sender<()>)>> = Mutex::new(None);
+
+#[cfg(test)]
+fn pause_begin_request_for_test() -> BeginPause {
+    let pair = (
+        Arc::new(std::sync::Barrier::new(2)),
+        Arc::new(std::sync::Barrier::new(2)),
+    );
+    *BEGIN_REQUEST_PAUSE
+        .lock()
+        .unwrap_or_else(|error| error.into_inner()) = Some(pair.clone());
+    pair
+}
+
+#[cfg(test)]
+fn pause_call_after_begin_for_test(request_id: u64) -> BarrierPause {
+    let pair = (
+        Arc::new(tokio::sync::Barrier::new(2)),
+        Arc::new(tokio::sync::Barrier::new(2)),
+    );
+    *AFTER_BEGIN_PAUSE
+        .lock()
+        .unwrap_or_else(|error| error.into_inner()) =
+        Some((request_id, pair.0.clone(), pair.1.clone()));
+    pair
+}
+
+#[cfg(test)]
+fn pause_write_for_test() -> BarrierPause {
+    let pair = (
+        Arc::new(tokio::sync::Barrier::new(2)),
+        Arc::new(tokio::sync::Barrier::new(2)),
+    );
+    *WRITE_PAUSE
+        .lock()
+        .unwrap_or_else(|error| error.into_inner()) = Some(pair.clone());
+    pair
+}
+
+#[cfg(test)]
+fn notify_call_wait_for_test(request_id: u64) -> tokio::sync::oneshot::Receiver<()> {
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    *CALL_WAIT_NOTIFY
+        .lock()
+        .unwrap_or_else(|error| error.into_inner()) = Some((request_id, sender));
+    receiver
+}
+
+#[cfg(test)]
+fn wait_begin_request_pause() {
+    let hook = BEGIN_REQUEST_PAUSE
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .take();
+    if let Some((entered, release)) = hook {
+        entered.wait();
+        release.wait();
+    }
+}
+
+#[cfg(test)]
+async fn wait_after_begin_pause(request_id: u64) {
+    let hook = {
+        let mut slot = AFTER_BEGIN_PAUSE
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if slot.as_ref().is_some_and(|(id, _, _)| *id == request_id) {
+            slot.take().map(|(_, entered, release)| (entered, release))
+        } else {
+            None
+        }
+    };
+    if let Some((entered, release)) = hook {
+        entered.wait().await;
+        release.wait().await;
+    }
+}
+
+#[cfg(test)]
+async fn wait_write_pause() {
+    let hook = WRITE_PAUSE
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .take();
+    if let Some((entered, release)) = hook {
+        entered.wait().await;
+        release.wait().await;
+    }
+}
+
+#[cfg(test)]
+fn notify_call_waiting(request_id: u64) {
+    let sender = {
+        let mut slot = CALL_WAIT_NOTIFY
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if slot.as_ref().is_some_and(|(id, _)| *id == request_id) {
+            slot.take().map(|(_, sender)| sender)
+        } else {
+            None
+        }
+    };
+    if let Some(sender) = sender {
+        let _ = sender.send(());
+    }
 }
 
 impl Drop for HostInner {
@@ -655,8 +845,8 @@ impl McpHost {
                 directory,
                 config_error: None,
                 slots,
-                active: Mutex::new(HashMap::new()),
-                early_cancels: Mutex::new(VecDeque::new()),
+                requests: Mutex::new(Requests::default()),
+                shutdown_token: CancelToken::new(),
                 controls: Mutex::new(HashMap::new()),
                 shutdown: AtomicBool::new(false),
             }),
@@ -669,8 +859,8 @@ impl McpHost {
                 directory,
                 config_error: Some(error),
                 slots: BTreeMap::new(),
-                active: Mutex::new(HashMap::new()),
-                early_cancels: Mutex::new(VecDeque::new()),
+                requests: Mutex::new(Requests::default()),
+                shutdown_token: CancelToken::new(),
                 controls: Mutex::new(HashMap::new()),
                 shutdown: AtomicBool::new(false),
             }),
@@ -718,27 +908,21 @@ impl McpHost {
 
     /// Requests cancellation of one in-flight tool call or list request.
     pub fn cancel(&self, request_id: u64) {
-        let token = self
+        let mut requests = self
             .inner
-            .active
+            .requests
             .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .get(&request_id)
-            .cloned();
-        if let Some(token) = token {
+            .unwrap_or_else(|error| error.into_inner());
+        if let Some(token) = requests.active.get(&request_id).cloned() {
+            drop(requests);
             token.cancel();
             return;
         }
-        let mut early = self
-            .inner
-            .early_cancels
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        if !early.contains(&request_id) {
-            if early.len() >= 64 {
-                early.pop_front();
+        if !requests.early.contains(&request_id) {
+            if requests.early.len() >= 64 {
+                requests.early.pop_front();
             }
-            early.push_back(request_id);
+            requests.early.push_back(request_id);
         }
     }
 
@@ -803,7 +987,9 @@ impl McpHost {
                 return Err(error);
             }
             let listed = match &mut *state {
-                RuntimeState::Running(running) => list_pages(running, token.as_deref()).await,
+                RuntimeState::Running(running) => {
+                    list_pages(running, token.as_deref(), &self.inner.shutdown_token).await
+                }
                 RuntimeState::Idle => Err(RpcFailure::Transport(
                     "the MCP server did not start".to_owned(),
                 )),
@@ -872,17 +1058,21 @@ impl McpHost {
             slot: Arc::clone(&slot),
             armed: true,
         };
+        #[cfg(test)]
+        wait_after_begin_pause(request_id).await;
         if token.is_cancelled() {
             guard.armed = false;
             return Err("the MCP call was cancelled".to_owned());
         }
+        #[cfg(test)]
+        notify_call_waiting(request_id);
         let result = {
             let mut state = slot.runtime.lock().await;
             if let Err(error) = self.ready() {
                 guard.armed = false;
                 return Err(error);
             }
-            if token.is_cancelled() {
+            if token.is_cancelled() || self.inner.shutdown_token.is_cancelled() {
                 guard.armed = false;
                 return Err("the MCP call was cancelled".to_owned());
             }
@@ -900,6 +1090,7 @@ impl McpHost {
                         Some(params),
                         MCP_CALL_TIMEOUT,
                         Some(&token),
+                        &self.inner.shutdown_token,
                     )
                     .await;
                     if outcome.is_ok() {
@@ -972,11 +1163,13 @@ impl McpHost {
     /// Stops every running server and refuses new requests.
     pub async fn shutdown(&self) {
         self.inner.shutdown.store(true, Ordering::SeqCst);
+        self.inner.shutdown_token.cancel();
         let tokens: Vec<Arc<CancelToken>> = self
             .inner
-            .active
+            .requests
             .lock()
             .unwrap_or_else(|error| error.into_inner())
+            .active
             .values()
             .cloned()
             .collect();
@@ -1004,7 +1197,11 @@ impl McpHost {
 
     fn ready(&self) -> Result<(), String> {
         if let Some(error) = &self.inner.config_error {
-            return Err(format!("this Computer's mcp.json is not usable: {error}"));
+            return Err(bound_text(
+                &format!("this Computer's mcp.json is not usable: {error}"),
+                MAX_RESULT_TEXT_BYTES,
+            )
+            .0);
         }
         if self.inner.shutdown.load(Ordering::SeqCst) {
             return Err("this Computer is shutting down".to_owned());
@@ -1021,27 +1218,27 @@ impl McpHost {
     }
 
     fn begin_request(&self, request_id: u64) -> Result<Arc<CancelToken>, String> {
-        let early = {
-            let mut early = self
-                .inner
-                .early_cancels
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            early
-                .iter()
-                .position(|id| *id == request_id)
-                .map(|index| early.remove(index))
-                .is_some()
-        };
+        // One lock covers the early-cancel check and the active registration:
+        // `cancel` either sees this request here or leaves an early mark this
+        // same critical section consumes. No interleaving can lose a cancel.
+        let mut requests = self
+            .inner
+            .requests
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let early = requests
+            .early
+            .iter()
+            .position(|id| *id == request_id)
+            .map(|index| requests.early.remove(index))
+            .is_some();
+        #[cfg(test)]
+        wait_begin_request_pause();
         let token = Arc::new(CancelToken::new());
         if early {
             token.cancel();
         }
-        self.inner
-            .active
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .insert(request_id, Arc::clone(&token));
+        requests.active.insert(request_id, Arc::clone(&token));
         Ok(token)
     }
 
@@ -1052,7 +1249,7 @@ impl McpHost {
         cancel: Option<&CancelToken>,
     ) -> Result<(), String> {
         self.ready()?;
-        if cancel.is_some_and(CancelToken::is_cancelled) {
+        if stopped(cancel, &self.inner.shutdown_token) {
             return Err("the MCP call was cancelled".to_owned());
         }
         if let RuntimeState::Running(_) = state {
@@ -1095,8 +1292,7 @@ impl McpHost {
         // active request before taking this slot's lock, which this task
         // still holds. Check both here so a server never outlives the start
         // that spawned it.
-        if self.inner.shutdown.load(Ordering::SeqCst)
-            || cancel.is_some_and(CancelToken::is_cancelled)
+        if self.inner.shutdown.load(Ordering::SeqCst) || stopped(cancel, &self.inner.shutdown_token)
         {
             let shutdown = self.inner.shutdown.load(Ordering::SeqCst);
             abort_started(&self.inner, &name, slot, &control, running).await;
@@ -1106,7 +1302,7 @@ impl McpHost {
                 "the MCP call was cancelled".to_owned()
             });
         }
-        if let Err(error) = handshake(&mut running, cancel).await {
+        if let Err(error) = handshake(&mut running, cancel, &self.inner.shutdown_token).await {
             abort_started(&self.inner, &name, slot, &control, running).await;
             if !matches!(&error, RpcFailure::Cancelled) {
                 slot.failed.store(true, Ordering::SeqCst);
@@ -1116,8 +1312,7 @@ impl McpHost {
         }
         // The handshake may have completed while shutdown or a cancel was
         // racing it; do not publish a Running server in that case.
-        if self.inner.shutdown.load(Ordering::SeqCst)
-            || cancel.is_some_and(CancelToken::is_cancelled)
+        if self.inner.shutdown.load(Ordering::SeqCst) || stopped(cancel, &self.inner.shutdown_token)
         {
             let shutdown = self.inner.shutdown.load(Ordering::SeqCst);
             abort_started(&self.inner, &name, slot, &control, running).await;
@@ -1170,9 +1365,10 @@ impl Drop for CallGuard<'_> {
         if let Some(request_id) = self.request_id {
             self.host
                 .inner
-                .active
+                .requests
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
+                .active
                 .remove(&request_id);
         }
         if self.armed {
@@ -1192,11 +1388,12 @@ impl Drop for CallGuard<'_> {
 async fn list_pages(
     running: &mut RunningServer,
     cancel: Option<&CancelToken>,
+    shutdown: &CancelToken,
 ) -> Result<Vec<McpToolInfo>, RpcFailure> {
     let mut tools = Vec::new();
     let mut cursor: Option<String> = None;
     for _ in 0..16 {
-        if cancel.is_some_and(CancelToken::is_cancelled) {
+        if stopped(cancel, shutdown) {
             return Err(RpcFailure::Cancelled);
         }
         let params = cursor
@@ -1208,6 +1405,7 @@ async fn list_pages(
             Some(params),
             HANDSHAKE_TIMEOUT,
             cancel,
+            shutdown,
         )
         .await?;
         running.last_used = Instant::now();
@@ -1374,6 +1572,7 @@ async fn spawn_process(
 async fn handshake(
     running: &mut RunningServer,
     cancel: Option<&CancelToken>,
+    shutdown: &CancelToken,
 ) -> Result<(), RpcFailure> {
     let params = json!({
         "protocolVersion": MCP_PROTOCOL_VERSION,
@@ -1386,6 +1585,7 @@ async fn handshake(
         Some(params),
         HANDSHAKE_TIMEOUT,
         cancel,
+        shutdown,
     )
     .await?;
     let negotiated = result
@@ -1402,6 +1602,8 @@ async fn handshake(
     write_message(
         &mut running.stdin,
         &json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        cancel,
+        shutdown,
     )
     .await?;
     running.last_used = Instant::now();
@@ -1439,8 +1641,9 @@ async fn rpc(
     params: Option<Value>,
     timeout: Duration,
     cancel: Option<&CancelToken>,
+    shutdown: &CancelToken,
 ) -> Result<Value, RpcFailure> {
-    if cancel.is_some_and(CancelToken::is_cancelled) {
+    if stopped(cancel, shutdown) {
         return Err(RpcFailure::Cancelled);
     }
     let id = server.next_id;
@@ -1449,7 +1652,7 @@ async fn rpc(
     if let Some(params) = params {
         message["params"] = params;
     }
-    let exchange = exchange(server, &message, id, cancel);
+    let exchange = exchange(server, &message, id, cancel, shutdown);
     match tokio::time::timeout(timeout, exchange).await {
         Ok(result) => result,
         Err(_) => Err(RpcFailure::Timeout),
@@ -1461,16 +1664,17 @@ async fn exchange(
     message: &Value,
     id: u64,
     cancel: Option<&CancelToken>,
+    shutdown: &CancelToken,
 ) -> Result<Value, RpcFailure> {
-    if cancel.is_some_and(CancelToken::is_cancelled) {
+    if stopped(cancel, shutdown) {
         return Err(RpcFailure::Cancelled);
     }
-    write_message(&mut server.stdin, message).await?;
+    write_message(&mut server.stdin, message, cancel, shutdown).await?;
     loop {
-        if cancel.is_some_and(CancelToken::is_cancelled) {
+        if stopped(cancel, shutdown) {
             return Err(RpcFailure::Cancelled);
         }
-        let line = read_line_or_cancel(server, cancel).await?;
+        let line = read_line_or_cancel(server, cancel, shutdown).await?;
         if line.is_empty() {
             continue;
         }
@@ -1494,10 +1698,10 @@ async fn exchange(
                         "error": {"code": -32601_i64, "message": "method not found"},
                     })
                 };
-                if cancel.is_some_and(CancelToken::is_cancelled) {
+                if stopped(cancel, shutdown) {
                     return Err(RpcFailure::Cancelled);
                 }
-                write_message(&mut server.stdin, &reply).await?;
+                write_message(&mut server.stdin, &reply, cancel, shutdown).await?;
             }
             continue;
         }
@@ -1516,9 +1720,11 @@ async fn exchange(
                 .get("message")
                 .and_then(Value::as_str)
                 .unwrap_or("the server reported an error");
-            return Err(RpcFailure::Server(format!(
-                "the MCP server reported an error: {message}"
-            )));
+            let (bounded, _) = bound_text(
+                &format!("the MCP server reported an error: {message}"),
+                MAX_RESULT_TEXT_BYTES,
+            );
+            return Err(RpcFailure::Server(bounded));
         }
         if let Some(result) = object.get("result") {
             return Ok(result.clone());
@@ -1532,31 +1738,76 @@ async fn exchange(
 async fn read_line_or_cancel(
     server: &mut RunningServer,
     cancel: Option<&CancelToken>,
+    shutdown: &CancelToken,
 ) -> Result<Vec<u8>, RpcFailure> {
-    match cancel {
-        Some(token) => {
-            tokio::select! {
-                biased;
-                _ = token.cancelled() => Err(RpcFailure::Cancelled),
-                line = read_line(&mut server.stdout) => line,
-            }
-        }
-        None => read_line(&mut server.stdout).await,
+    tokio::select! {
+        biased;
+        _ = wait_stopped(cancel, shutdown) => Err(RpcFailure::Cancelled),
+        line = read_line(&mut server.stdout) => line,
     }
 }
 
-async fn write_message(stdin: &mut ChildStdin, message: &Value) -> Result<(), RpcFailure> {
+fn stopped(cancel: Option<&CancelToken>, shutdown: &CancelToken) -> bool {
+    shutdown.is_cancelled() || cancel.is_some_and(CancelToken::is_cancelled)
+}
+
+async fn wait_request_cancel(cancel: Option<&CancelToken>) {
+    match cancel {
+        Some(token) => token.cancelled().await,
+        None => std::future::pending::<()>().await,
+    }
+}
+
+async fn wait_stopped(cancel: Option<&CancelToken>, shutdown: &CancelToken) {
+    tokio::select! {
+        biased;
+        _ = shutdown.cancelled() => {}
+        _ = wait_request_cancel(cancel) => {}
+    }
+}
+
+async fn write_message<W>(
+    stdin: &mut W,
+    message: &Value,
+    cancel: Option<&CancelToken>,
+    shutdown: &CancelToken,
+) -> Result<(), RpcFailure>
+where
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    if stopped(cancel, shutdown) {
+        return Err(RpcFailure::Cancelled);
+    }
     let mut bytes = serde_json::to_vec(message)
         .map_err(|_| RpcFailure::Protocol("the MCP request could not be encoded".to_owned()))?;
     bytes.push(b'\n');
-    stdin
-        .write_all(&bytes)
-        .await
-        .map_err(|_| RpcFailure::Transport("the MCP server closed its input".to_owned()))?;
-    stdin
-        .flush()
-        .await
-        .map_err(|_| RpcFailure::Transport("the MCP server closed its input".to_owned()))
+    #[cfg(test)]
+    wait_write_pause().await;
+    if stopped(cancel, shutdown) {
+        return Err(RpcFailure::Cancelled);
+    }
+    let write = stdin.write_all(&bytes);
+    tokio::pin!(write);
+    tokio::select! {
+        biased;
+        _ = wait_stopped(cancel, shutdown) => return Err(RpcFailure::Cancelled),
+        result = &mut write => result.map_err(|_| {
+            RpcFailure::Transport("the MCP server closed its input".to_owned())
+        })?,
+    }
+    if stopped(cancel, shutdown) {
+        return Err(RpcFailure::Cancelled);
+    }
+    let flush = stdin.flush();
+    tokio::pin!(flush);
+    tokio::select! {
+        biased;
+        _ = wait_stopped(cancel, shutdown) => return Err(RpcFailure::Cancelled),
+        result = &mut flush => result.map_err(|_| {
+            RpcFailure::Transport("the MCP server closed its input".to_owned())
+        })?,
+    }
+    Ok(())
 }
 
 /// Reads one newline-terminated JSON-RPC message with a hard byte bound.
@@ -1800,7 +2051,8 @@ fn redact_text(config: &ServerConfig, text: &str) -> String {
 }
 
 fn redact_failure(config: &ServerConfig, message: String) -> String {
-    redact_text(config, &message)
+    let clean = redact_text(config, &message);
+    bound_text(&clean, MAX_RESULT_TEXT_BYTES).0
 }
 
 #[cfg(windows)]
@@ -1975,6 +2227,58 @@ mod tests {
         assert_eq!(text.parse::<neha::id::Id>().unwrap(), first);
     }
 
+    struct PendingWrite {
+        started: Option<tokio::sync::oneshot::Sender<()>>,
+    }
+
+    impl tokio::io::AsyncWrite for PendingWrite {
+        fn poll_write(
+            mut self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+            _buf: &[u8],
+        ) -> std::task::Poll<std::io::Result<usize>> {
+            if let Some(started) = self.started.take() {
+                let _ = started.send(());
+            }
+            std::task::Poll::Pending
+        }
+
+        fn poll_flush(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Pending
+        }
+
+        fn poll_shutdown(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_blocked_write_is_aborted_by_cancel() {
+        let (sender, started) = tokio::sync::oneshot::channel();
+        let mut writer = PendingWrite {
+            started: Some(sender),
+        };
+        let cancel = CancelToken::new();
+        let shutdown = CancelToken::new();
+        let message = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call"});
+        let write = write_message(&mut writer, &message, Some(&cancel), &shutdown);
+        tokio::pin!(write);
+        tokio::select! {
+            _ = &mut write => panic!("a pending write cannot complete"),
+            started = started => {
+                started.unwrap();
+                cancel.cancel();
+            }
+        }
+        assert!(matches!(write.await, Err(RpcFailure::Cancelled)));
+    }
+
     #[cfg(unix)]
     mod unix {
         use super::super::*;
@@ -2065,6 +2369,11 @@ for line in sys.stdin:
             send({"jsonrpc": "2.0", "id": mid, "result": {
                 "content": [{"type": "text", "text": "env=" + json.dumps(dict(os.environ), sort_keys=True)}],
                 "isError": False,
+            }})
+        elif name == "bigerr":
+            send({"jsonrpc": "2.0", "id": mid, "error": {
+                "code": -32000,
+                "message": "e" * (300 * 1024),
             }})
         elif name == "slow":
             if marker:
@@ -2346,6 +2655,7 @@ for line in sys.stdin:
                 .trim()
                 .parse()
                 .unwrap();
+            let queued = notify_call_wait_for_test(44);
             let second = {
                 let host = host.clone();
                 tokio::spawn(async move {
@@ -2353,7 +2663,10 @@ for line in sys.stdin:
                         .await
                 })
             };
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            tokio::time::timeout(Duration::from_secs(5), queued)
+                .await
+                .expect("the second call reaches the runtime lock")
+                .unwrap();
             host.cancel(44);
             host.cancel(43);
             let first = tokio::time::timeout(Duration::from_secs(5), first)
@@ -2379,6 +2692,88 @@ for line in sys.stdin:
                 vec!["slow"],
                 "the cancelled queued call wrote no tools/call: {calls:?}"
             );
+            host.shutdown().await;
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_cancel_arriving_during_request_registration_is_not_lost() {
+            let directory = tempfile::tempdir().unwrap();
+            let host = load_host(directory.path());
+            let (begin_entered, begin_release) = pause_begin_request_for_test();
+            let (after_entered, after_release) = pause_call_after_begin_for_test(50);
+            let call = {
+                let host = host.clone();
+                tokio::spawn(async move {
+                    host.call(50, "fake", "echo", json!({"text": "never"}))
+                        .await
+                })
+            };
+            begin_entered.wait();
+            // Registration holds the one request lock while paused, so this
+            // cancel must wait for it instead of slipping an early mark in.
+            let cancel = {
+                let host = host.clone();
+                tokio::spawn(async move { host.cancel(50) })
+            };
+            begin_release.wait();
+            after_entered.wait().await;
+            tokio::time::timeout(Duration::from_secs(5), cancel)
+                .await
+                .expect("cancel completes")
+                .unwrap();
+            after_release.wait().await;
+            let result = tokio::time::timeout(Duration::from_secs(5), call)
+                .await
+                .expect("the call returns")
+                .unwrap();
+            let error = result.unwrap_err();
+            assert!(error.contains("cancelled"), "{error}");
+            assert!(
+                !directory.path().join("pid").exists(),
+                "a cancelled registering call starts no process"
+            );
+            assert!(!directory.path().join("calls").exists());
+            host.shutdown().await;
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_cancel_between_the_check_and_the_write_prevents_dispatch() {
+            let directory = tempfile::tempdir().unwrap();
+            let host = load_host(directory.path());
+            // Warm the server so the next write is the `tools/call` frame
+            // rather than the handshake.
+            host.list_tools("fake").await.unwrap();
+            let (write_entered, write_release) = pause_write_for_test();
+            let call = {
+                let host = host.clone();
+                tokio::spawn(async move {
+                    host.call(51, "fake", "echo", json!({"text": "never"}))
+                        .await
+                })
+            };
+            write_entered.wait().await;
+            host.cancel(51);
+            write_release.wait().await;
+            let result = tokio::time::timeout(Duration::from_secs(5), call)
+                .await
+                .expect("the call returns")
+                .unwrap();
+            let error = result.unwrap_err();
+            assert!(error.contains("cancelled"), "{error}");
+            assert!(
+                !directory.path().join("calls").exists(),
+                "a cancel after the check still writes no tools/call"
+            );
+            let pid: i32 = std::fs::read_to_string(directory.path().join("pid"))
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap();
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while !process_dead(pid) && Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert!(process_dead(pid), "the cancelled server is killed");
             host.shutdown().await;
         }
 
@@ -2456,6 +2851,24 @@ for line in sys.stdin:
             let error = host.list_tools("any").await.unwrap_err();
             assert!(error.contains("mcp.json is not usable"), "{error}");
             assert!(host.servers().is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_server_error_message_is_bounded_like_result_text() {
+            let directory = tempfile::tempdir().unwrap();
+            let host = load_host(directory.path());
+            let error = host
+                .call(53, "fake", "bigerr", json!({}))
+                .await
+                .unwrap_err();
+            assert!(
+                error.len() <= MAX_RESULT_TEXT_BYTES,
+                "the server error is capped: {} bytes",
+                error.len()
+            );
+            assert!(error.contains("[truncated]"), "the cap is marked");
+            assert!(error.starts_with("the MCP server reported an error: "));
+            host.shutdown().await;
         }
     }
 }

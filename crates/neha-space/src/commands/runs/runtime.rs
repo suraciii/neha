@@ -138,6 +138,7 @@ pub(crate) fn computer_mcp_action_result(
         };
         return (withheld_vault_result(result), None);
     }
+    let text = bound_mcp_text(text);
     let result = if outcome.is_error {
         ActionResult::failed(text)
     } else {
@@ -155,7 +156,25 @@ fn computer_mcp_failure(detail: &str, scrubber: &Scrubbed) -> ActionResult {
     if scrubber.as_secret_set().contains_unredacted_in_text(&text) {
         return withheld_vault_result(ActionResult::failed(String::new()));
     }
-    ActionResult::failed(text)
+    ActionResult::failed(bound_mcp_text(text))
+}
+
+/// Bounds one Computer MCP result or error with the same 256 KiB limit the
+/// Computer applies to result text, so a failed call cannot carry more than a
+/// successful one into the record or the Model.
+fn bound_mcp_text(mut text: String) -> String {
+    const LIMIT: usize = neha_computer::local::mcp::MAX_RESULT_TEXT_BYTES;
+    const MARKER: &str = "\n[truncated]";
+    if text.len() <= LIMIT {
+        return text;
+    }
+    let mut end = LIMIT.saturating_sub(MARKER.len()).min(text.len());
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text.truncate(end);
+    text.push_str(MARKER);
+    text
 }
 
 /// A pause between a process frame's last awaited preparation and its send.
@@ -5983,5 +6002,41 @@ mod tests {
             incoming.try_recv().is_err(),
             "an answer that cannot be scrubbed is never requested from the Computer"
         );
+    }
+
+    #[test]
+    fn computer_mcp_results_and_failures_are_bounded_like_success_text() {
+        use neha_computer::channel::{McpContentBlock, McpToolResult};
+
+        let scrubber = crate::bot::run::redaction::Scrubbed::new(
+            Some("run-token-123"),
+            &["vault-secret-456".to_owned()],
+        );
+        let limit = neha_computer::local::mcp::MAX_RESULT_TEXT_BYTES;
+        let huge = format!(
+            "vault-secret-456 run-token-123 {}",
+            "x".repeat(limit + 1024)
+        );
+        let failure = super::computer_mcp_failure(&huge, &scrubber);
+        assert_eq!(failure.status, neha_computer::ActionStatus::Failed);
+        assert!(failure.output.text.len() <= limit);
+        assert!(failure.output.text.contains("[redacted]"));
+        assert!(failure.output.text.contains("[truncated]"));
+        assert!(!failure.output.text.contains("vault-secret-456"));
+
+        let outcome = |is_error| McpToolResult {
+            content: vec![McpContentBlock::Text { text: huge.clone() }],
+            is_error,
+        };
+        let (success, picture) = super::computer_mcp_action_result(outcome(false), &scrubber);
+        assert_eq!(success.status, neha_computer::ActionStatus::Succeeded);
+        assert!(success.output.text.len() <= limit);
+        assert!(success.output.text.contains("[truncated]"));
+        assert!(picture.is_none());
+        let (error, _) = super::computer_mcp_action_result(outcome(true), &scrubber);
+        assert_eq!(error.status, neha_computer::ActionStatus::Failed);
+        assert!(error.output.text.len() <= limit);
+        assert!(error.output.text.contains("[truncated]"));
+        assert!(!error.output.text.contains("vault-secret-456"));
     }
 }

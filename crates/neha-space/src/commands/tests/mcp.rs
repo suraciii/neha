@@ -7459,6 +7459,15 @@ async fn computer_mcp_settings_are_unknown_offline_and_hidden_from_other_readers
         None,
     );
     assert!(computer_mcp_snapshot("local", computer, &old_links).is_none());
+    // A call whose future is dropped before any answer records the failed
+    // state instead of leaving the readout at its greeting placeholder.
+    let dropped = tokio::time::timeout(
+        std::time::Duration::from_millis(20),
+        link.mcp_call(999, owner, "notes", "echo", json!({})),
+    )
+    .await;
+    assert!(dropped.is_err(), "no script answers the timed-out call");
+    assert_eq!(link.mcp_servers()[0].state, McpServerState::Failed);
     // Disconnecting hides the reported list again.
     assert!(space.plane.links.disconnect(&link));
     assert!(computer_mcp_snapshot("local", computer, &space.plane.links).is_none());

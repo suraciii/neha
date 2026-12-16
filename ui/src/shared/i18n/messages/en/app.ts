@@ -1893,7 +1893,7 @@ const app = {
   "settings.computers.mcp.tools.other": "{count} tools",
   "settings.computers.mcp.toolsUnknown": "Tool count unavailable",
   "settings.computers.mcp.unknown":
-    "Not reported. This Computer is offline, its connection predates channel version 22, or this view is not its owner.",
+    "Not reported. This Computer is offline, its connection version is not supported, or this view is not its owner.",
   "settings.computers.device.unknownBoundary":
     "This Computer has not reported how it isolates Bots yet.",
   "settings.computers.empty.title": "No Computer added yet",

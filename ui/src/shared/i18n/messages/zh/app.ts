@@ -1831,7 +1831,7 @@ const app: Record<AppKey, string> = {
   "settings.computers.mcp.tools.other": "{count} 个工具",
   "settings.computers.mcp.toolsUnknown": "工具数未知",
   "settings.computers.mcp.unknown":
-    "未上报。这台计算机离线、连接版本低于通道版本 22，或你不是它的所有者。",
+    "未上报。这台计算机离线、连接版本不受支持，或你不是它的所有者。",
   "settings.computers.device.unknownBoundary": "这台计算机尚未报告它如何隔离 Bot。",
   "settings.computers.empty.title": "还没有添加计算机",
   "settings.computers.empty.body": "添加一台计算机，让 Bot 可以在上面工作。",

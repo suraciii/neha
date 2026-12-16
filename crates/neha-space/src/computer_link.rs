@@ -442,6 +442,11 @@ impl ComputerLink {
 
     /// Lists one configured Computer-local MCP server's tools.
     pub async fn mcp_list(&self, id: u64, server: &str) -> Answer {
+        let mut guard = McpSnapshotGuard {
+            link: self,
+            server,
+            done: false,
+        };
         let answer = self
             .request(
                 id,
@@ -452,6 +457,7 @@ impl ComputerLink {
             )
             .await;
         self.note_mcp_tools(server, &answer);
+        guard.done = true;
         answer
     }
 
@@ -464,6 +470,11 @@ impl ComputerLink {
         tool: &str,
         arguments: serde_json::Value,
     ) -> Answer {
+        let mut guard = McpSnapshotGuard {
+            link: self,
+            server,
+            done: false,
+        };
         let answer = self
             .request(
                 id,
@@ -477,6 +488,7 @@ impl ComputerLink {
             )
             .await;
         self.note_mcp_call(server, &answer);
+        guard.done = true;
         answer
     }
 
@@ -496,7 +508,7 @@ impl ComputerLink {
                 entry.state = McpServerState::Running;
                 entry.tool_count = Some(u32::try_from(tools.len()).unwrap_or(u32::MAX));
             }
-            Answer::McpTools { error: Some(_), .. } | Answer::Failed { .. } => {
+            Answer::McpTools { error: Some(_), .. } | Answer::Failed { .. } | Answer::Gone(_) => {
                 entry.state = McpServerState::Failed;
                 entry.tool_count = None;
             }
@@ -514,10 +526,20 @@ impl ComputerLink {
             Answer::McpResult { .. } => {
                 entry.state = McpServerState::Running;
             }
-            Answer::Failed { .. } => {
+            Answer::Failed { .. } | Answer::Gone(_) => {
                 entry.state = McpServerState::Failed;
             }
             _ => {}
+        }
+    }
+
+    /// Records that one MCP request ended without an answer (timeout, cancel,
+    /// dropped future, or disconnect), so the readout does not keep claiming
+    /// the server is running.
+    fn note_mcp_failed(&self, server: &str) {
+        let mut servers = self.mcp_servers.lock().expect("computer mcp lock");
+        if let Some(entry) = servers.iter_mut().find(|entry| entry.name == server) {
+            entry.state = McpServerState::Failed;
         }
     }
 
@@ -1212,6 +1234,22 @@ fn decode_picture(picture: WirePicture) -> Option<PictureBytes> {
         display_width: picture.display_width,
         display_height: picture.display_height,
     })
+}
+
+/// Marks one MCP request's snapshot outcome when its future is dropped before
+/// an answer arrives (timeout, cancel, or channel loss).
+struct McpSnapshotGuard<'a> {
+    link: &'a ComputerLink,
+    server: &'a str,
+    done: bool,
+}
+
+impl Drop for McpSnapshotGuard<'_> {
+    fn drop(&mut self) {
+        if !self.done {
+            self.link.note_mcp_failed(self.server);
+        }
+    }
 }
 
 /// Every Computer channel a Space has, by Computer.

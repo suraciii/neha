@@ -419,6 +419,35 @@ impl CancelTracker {
 pub(super) const CANCEL_GRACE: Duration = Duration::from_secs(2);
 /// How many frames may wait in one direction of one channel.
 const CHANNEL_QUEUE: usize = 64;
+
+#[cfg(test)]
+static MCP_TASKS_SPAWNED: AtomicUsize = AtomicUsize::new(0);
+#[cfg(test)]
+static MCP_TASKS_REAPED: AtomicUsize = AtomicUsize::new(0);
+
+#[cfg(test)]
+fn record_mcp_task_spawned() {
+    MCP_TASKS_SPAWNED.fetch_add(1, Ordering::SeqCst);
+}
+
+#[cfg(test)]
+fn record_mcp_task_reaped() {
+    MCP_TASKS_REAPED.fetch_add(1, Ordering::SeqCst);
+}
+
+#[cfg(test)]
+pub(super) fn mcp_task_counts_for_test() -> (usize, usize) {
+    (
+        MCP_TASKS_SPAWNED.load(Ordering::SeqCst),
+        MCP_TASKS_REAPED.load(Ordering::SeqCst),
+    )
+}
+
+#[cfg(test)]
+pub(super) fn reset_mcp_task_counts_for_test() {
+    MCP_TASKS_SPAWNED.store(0, Ordering::SeqCst);
+    MCP_TASKS_REAPED.store(0, Ordering::SeqCst);
+}
 /// How long one socket write may take before the channel is dropped.
 ///
 /// Ten seconds in a production build. Tests get a short limit, in the
@@ -989,6 +1018,22 @@ pub(super) async fn serve_channel(
                         if let Err(error) = observe(DeviceFrame::Permissions { permissions }) { break Err(error); }
                         continue;
                     }
+                    // A finished Computer MCP request must leave the JoinSet
+                    // as soon as it is done: a long-lived connection that
+                    // lists or calls tools repeatedly would otherwise keep
+                    // every completed task handle and output forever.
+                    joined = mcp_tasks.join_next(), if !mcp_tasks.is_empty() => {
+                        #[cfg(test)]
+                        record_mcp_task_reaped();
+                        if let Some(Err(error)) = joined
+                            && error.is_panic()
+                        {
+                            break Err(anyhow::anyhow!(
+                                "a Computer MCP request task panicked"
+                            ));
+                        }
+                        continue;
+                    }
                     message = tokio::time::timeout(SILENT_READ_TIMEOUT, stream.next()) => match message {
                         Ok(message) => message,
                         // A Space that stopped answering is indistinguishable
@@ -1039,6 +1084,8 @@ pub(super) async fn serve_channel(
                                 let mcp = Arc::clone(&reader_mcp);
                                 let answers = answers.clone();
                                 let outbound_bytes = Arc::clone(&outbound_bytes);
+                                #[cfg(test)]
+                                record_mcp_task_spawned();
                                 mcp_tasks.spawn(async move {
                                     let answer = match mcp.list_tools_request(id, &server).await {
                                         Ok(tools) => DeviceFrame::McpTools {
@@ -1067,6 +1114,8 @@ pub(super) async fn serve_channel(
                                 let mcp = Arc::clone(&reader_mcp);
                                 let answers = answers.clone();
                                 let outbound_bytes = Arc::clone(&outbound_bytes);
+                                #[cfg(test)]
+                                record_mcp_task_spawned();
                                 mcp_tasks.spawn(async move {
                                     let answer = match mcp.call(id, &server, &tool, arguments).await
                                     {
@@ -1334,7 +1383,10 @@ pub(super) async fn serve_channel(
             // child outlives the connection. Their guards kill the process
             // groups as they drop; `mcp.shutdown` below is the final sweep.
             mcp_tasks.abort_all();
-            while mcp_tasks.join_next().await.is_some() {}
+            while mcp_tasks.join_next().await.is_some() {
+                #[cfg(test)]
+                record_mcp_task_reaped();
+            }
             let _ = stop.send(true);
 
             result
@@ -2538,6 +2590,9 @@ mod background_channel_tests {
 
     use super::super::test_support::config as test_config;
 
+    /// Serializes tests that assert the MCP task accounting.
+    static MCP_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
     /// One start frame for a long-running session.
     fn start(bot: &str, id: u64, run: &str, background: bool) -> HostFrame {
         HostFrame::ProcessStart {
@@ -3583,6 +3638,8 @@ mod background_channel_tests {
     }
     #[tokio::test(flavor = "multi_thread")]
     async fn a_disconnect_stops_computer_mcp_tasks_and_their_servers() {
+        let _mcp_guard = MCP_TEST_LOCK.lock().await;
+        super::reset_mcp_task_counts_for_test();
         fn dead(pid: i32) -> bool {
             // SAFETY: signal 0 checks whether the pid exists without sending
             // a signal; a negative answer is the expected ESRCH after kill.
@@ -3703,6 +3760,116 @@ for line in sys.stdin:
             .await
             .unwrap_err();
         assert!(error.contains("shutting down"), "{error}");
+        let (spawned, reaped) = super::mcp_task_counts_for_test();
+        assert_eq!(spawned, 1);
+        assert_eq!(reaped, spawned, "the aborted MCP task was reclaimed");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn many_computer_mcp_requests_are_reaped_on_a_long_connection() {
+        let _mcp_guard = MCP_TEST_LOCK.lock().await;
+        super::reset_mcp_task_counts_for_test();
+        let directory = tempfile::tempdir().unwrap();
+        let script = directory.path().join("fake_list.py");
+        std::fs::write(
+            &script,
+            r#"import json, sys
+for line in sys.stdin:
+    line = line.strip()
+    if not line: continue
+    message = json.loads(line)
+    method = message.get("method")
+    mid = message.get("id")
+    if method == "initialize":
+        print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "fake", "version": "0.1"}}}), flush=True)
+    elif method == "tools/list":
+        print(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {"tools": [{"name": "echo", "description": "Echo.", "inputSchema": {"type": "object"}}]}}), flush=True)
+"#,
+        )
+        .unwrap();
+        let host = Arc::new(McpHost::from_config(
+            directory.path(),
+            crate::local::mcp::McpConfig {
+                servers: std::collections::BTreeMap::from([(
+                    "fake".to_owned(),
+                    crate::local::mcp::ServerConfig {
+                        command: "python3".to_owned(),
+                        args: vec![script.to_string_lossy().into_owned()],
+                        env: std::collections::BTreeMap::new(),
+                        cwd: None,
+                        idle_timeout_secs: Some(60),
+                    },
+                )]),
+            },
+        ));
+        let config = test_config(directory.path().join("workspace"));
+        std::fs::create_dir_all(&config.workspace).unwrap();
+        let processes = Arc::new(ProcessManager::with_scope("test-computer-mcp-reap"));
+        let (mut client, server) = connect_with_input_mcp(
+            Arc::clone(&processes),
+            config,
+            false,
+            false,
+            None,
+            None,
+            Some(Arc::clone(&host)),
+        )
+        .await;
+        let DeviceFrame::ProcessSync { .. } = next_device(&mut client).await else {
+            panic!("the first frame announces the background sessions");
+        };
+        const REQUESTS: u64 = 20;
+        for index in 0..REQUESTS {
+            let id = 100 + index;
+            let request = HostFrame::McpList {
+                id,
+                server: "fake".to_owned(),
+            };
+            client
+                .send(Message::Text(
+                    serde_json::to_string(&request).unwrap().into(),
+                ))
+                .await
+                .unwrap();
+            let DeviceFrame::McpTools {
+                id: answered,
+                server: answered_server,
+                tools: Some(tools),
+                error,
+            } = next_device(&mut client).await
+            else {
+                panic!("expected the tool list for request {id}");
+            };
+            assert_eq!(answered, id);
+            assert_eq!(answered_server, "fake");
+            assert!(error.is_none());
+            assert_eq!(tools.len(), 1);
+        }
+        // Give the reader a bounded chance to run its join_next branch; the
+        // request tasks have already answered, so no I/O wait is involved.
+        let (spawned, reaped) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let counts = super::mcp_task_counts_for_test();
+                if counts.0 >= REQUESTS as usize && counts.0 == counts.1 {
+                    return counts;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("completed MCP tasks are reaped while the connection stays open");
+        assert_eq!(spawned, REQUESTS as usize);
+        assert_eq!(
+            reaped, spawned,
+            "no completed task handle stays in the JoinSet"
+        );
+        drop(client);
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(10), server)
+            .await
+            .expect("the channel ends")
+            .expect("the channel task ends");
+        let (spawned, reaped) = super::mcp_task_counts_for_test();
+        assert_eq!(reaped, spawned, "disconnect leaves no unjoined MCP tasks");
     }
 }
 
