@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 use base64::Engine as _;
 use std::time::{Duration, Instant};
 
+use neha::computer::SecretText;
 use neha::id::Id;
 use neha::record::EventKind;
 use neha_computer::screen_driver::{Pointer, ScreenCommand};
@@ -22,7 +23,6 @@ use neha_loop::tools::TransferFileCall;
 use neha_loop::tools::{AppBatch, AppStep, BrowserBatch, BrowserStep};
 use neha_loop::{LoopError, ScreenBatch, ScreenStep, SpaceCall, Yield};
 use serde_json::{Value, json};
-use zeroize::Zeroizing;
 
 use super::{RunRuntime, ssh_runtime};
 use crate::blobs::Blobs;
@@ -625,6 +625,18 @@ impl RedactingRuntime<'_> {
         result: neha_computer::ActionResult,
         selection: &VaultSelection,
     ) -> neha_computer::ActionResult {
+        self.finalize_result_with_extra(result, selection, &[])
+            .await
+    }
+
+    /// Finalizes one Computer action's result, also scrubbing any borrowed
+    /// secret owner that was not copied into the ordinary selection values.
+    async fn finalize_result_with_extra(
+        &self,
+        result: neha_computer::ActionResult,
+        selection: &VaultSelection,
+        extra: &[&str],
+    ) -> neha_computer::ActionResult {
         let Some(values) = redaction_values(
             self.state,
             self.store,
@@ -637,7 +649,12 @@ impl RedactingRuntime<'_> {
         else {
             return withheld_vault_result(result);
         };
-        redacted_result(result, &self.scrubbed(&values))
+        let scrubber = if extra.is_empty() {
+            self.scrubbed(&values)
+        } else {
+            Scrubbed::new_with_extra(self.secret.as_deref(), &values, extra)
+        };
+        redacted_result(result, &scrubber)
     }
 
     /// Serves one managed process call, with the Vault and the withheld tail.
@@ -2535,7 +2552,8 @@ impl RedactingRuntime<'_> {
     /// The first failure stops the batch and reports how far it got. A
     /// `fill_secret` step resolves one Vault secret field in the Space and
     /// moves it into a value that clears itself; the Computer fills it only
-    /// after verifying the page's HTTPS origin and returns a fixed `done`.
+    /// after verifying the page's HTTPS origin. The browser command returns a
+    /// fixed `done`; a batch reports only how many actions completed.
     async fn browser_act(&self, batch: BrowserBatch) -> Result<ActionResult, LoopError> {
         let required = match self.state.read() {
             Ok(state) => state.observation_required(self.run),
@@ -2543,7 +2561,7 @@ impl RedactingRuntime<'_> {
         };
         if required {
             return Ok(ActionResult::failed(
-                "take a screenshot or call browser_snapshot before acting on the screen",
+                "call browser_snapshot for a fresh page observation before acting",
             ));
         }
         let total = batch.actions.len();
@@ -2609,7 +2627,7 @@ impl RedactingRuntime<'_> {
         let Some(secrets) = self.secrets else {
             return ActionResult::failed("the Space Vault is not available");
         };
-        let mut resolved = match crate::vault::resolve_secret_field(
+        let resolved = match crate::vault::resolve_secret_field(
             self.store,
             self.state,
             secrets,
@@ -2626,22 +2644,19 @@ impl RedactingRuntime<'_> {
             Ok(resolved) => resolved,
             Err(reason) => return ActionResult::failed(reason),
         };
+        let entry = resolved.entry;
+        let value = SecretText::from(resolved.value);
         let command = ScreenCommand::BrowserAct {
             action: neha_computer::BrowserAction::FillSecret {
                 target: target.to_owned(),
-                text: resolved.value.clone(),
+                text: value.clone(),
             },
         };
-        // Move the plaintext out of the resolved view into a value that clears
-        // itself when the action returns. The frame's copy is cleared where the
-        // frame is serialized, and the daemon clears its copy after the fill.
-        let value = Zeroizing::new(std::mem::take(&mut resolved.value));
-        self.run_action_inner(
-            None,
-            Action::Screen { command },
-            Some((resolved.entry, value)),
-        )
-        .await
+        // Both owners are `SecretText`: the action's copy, the scrubber copy,
+        // every wire copy, and the copy in the daemon frame clear on drop even
+        // when an early refusal or cancellation returns before delivery.
+        self.run_action_inner(None, Action::Screen { command }, Some((entry, value)))
+            .await
     }
 
     /// Refuses the next step of a batch when the Space, the run, or the screen
@@ -2899,21 +2914,19 @@ impl RedactingRuntime<'_> {
             Ok(resolved) => resolved,
             Err(reason) => return ActionResult::failed(reason),
         };
+        let entry = resolved.entry;
+        let value = SecretText::from(resolved.value);
         let command = match target_ref {
             Some(target) => ScreenCommand::AppTypeSecret {
                 target: target.to_owned(),
-                text: resolved.value.clone(),
+                text: value.clone(),
             },
             None => ScreenCommand::TypeSecret {
-                text: resolved.value.clone(),
+                text: value.clone(),
             },
         };
-        self.run_action_inner(
-            None,
-            Action::Screen { command },
-            Some((resolved.entry, Zeroizing::new(resolved.value))),
-        )
-        .await
+        self.run_action_inner(None, Action::Screen { command }, Some((entry, value)))
+            .await
     }
 
     pub(crate) async fn run_action(
@@ -2928,7 +2941,7 @@ impl RedactingRuntime<'_> {
         &self,
         target: Option<Id>,
         action: neha_computer::Action,
-        secret_screen: Option<(Id, Zeroizing<String>)>,
+        secret_screen: Option<(Id, SecretText)>,
     ) -> neha_computer::ActionResult {
         let target = target.unwrap_or(self.computer);
         if self.is_closed() {
@@ -2971,13 +2984,10 @@ impl RedactingRuntime<'_> {
         }
         // One selection decides the environment, the audit, and the scrubber
         // of this action: the Vault may have changed since the one before it.
-        let mut selection = match self.vault_selection().await {
+        let selection = match self.vault_selection().await {
             Ok(selection) => selection,
             Err(error) => return neha_computer::ActionResult::failed(error),
         };
-        if let Some((_, ref secret_value)) = secret_screen {
-            selection.values.push(secret_value.to_string());
-        }
         if self.is_closed() {
             return neha_computer::ActionResult::failed("the Space is closed");
         }
@@ -3122,9 +3132,9 @@ impl RedactingRuntime<'_> {
         } else {
             runtime.set_env(Vec::new());
             runtime.set_secret_files(Vec::new());
-            if let Some((secret_entry, _)) = secret_screen
+            if let Some((secret_entry, _)) = &secret_screen
                 && !self.is_ssh_computer(target)
-                && let Err(error) = self.audit_vault_use(&[secret_entry], target).await
+                && let Err(error) = self.audit_vault_use(&[*secret_entry], target).await
             {
                 return neha_computer::ActionResult::failed(format!(
                     "the Vault's use could not be recorded: {error}"
@@ -3142,7 +3152,14 @@ impl RedactingRuntime<'_> {
         );
         let result = runtime.execute_screen(action, screen_generation).await;
         drop(_screen_geometry);
-        let result = self.finalize_result(result, &selection).await;
+        let extra: Vec<&str> = secret_screen
+            .as_ref()
+            .map(|(_, value)| value.as_str())
+            .into_iter()
+            .collect();
+        let result = self
+            .finalize_result_with_extra(result, &selection, &extra)
+            .await;
         if screenshot && result.status == neha_computer::ActionStatus::Succeeded {
             self.deduplicate_screenshot(target, &runtime, result)
         } else {
@@ -4536,6 +4553,14 @@ fn last_screen_digest_in(run: &crate::state::RunView, home: Id, target: Id) -> O
 
 /// Returns how many consecutive successful `screen_act` tails stayed visually
 /// unchanged since the last new screen picture.
+///
+/// Only a successful observing `screen_act` whose output says the screen was
+/// unchanged adds to the count; a failed or `observe: false` batch adds
+/// nothing. Any other action (including a text-only deduplicated screenshot or
+/// a semantic `browser_snapshot`) neither adds nor resets it: the count is
+/// about repeated blind screen actions, and only a newly recorded screen
+/// picture resets the baseline. A plain screenshot with a new picture is such
+/// a reset.
 ///
 /// This is derived from the record's actions, so a Space restart or resume
 /// continues the count from the recorded outputs rather than starting over.
@@ -6408,6 +6433,40 @@ mod tests {
             None,
         ));
         assert_eq!(unchanged_screen_act_streak_in(&run, home, home), 1);
+        // Other actions neither add nor reset the blind screen_act count:
+        // a text-only deduplicated screenshot is still the same picture, and a
+        // semantic snapshot or shell action does not change the screen state
+        // recorded here.
+        run.actions.push(screen_action_view(
+            "screenshot",
+            json!({}),
+            neha::record::ActionStatus::Succeeded,
+            UNCHANGED_SCREEN_TEXT,
+            None,
+        ));
+        run.actions.push(screen_action_view(
+            "browser_snapshot",
+            json!({}),
+            neha::record::ActionStatus::Succeeded,
+            "URL: https://example.com\nTitle: Example",
+            None,
+        ));
+        run.actions.push(screen_action_view(
+            "shell",
+            json!({"command": "true"}),
+            neha::record::ActionStatus::Succeeded,
+            "",
+            None,
+        ));
+        assert_eq!(unchanged_screen_act_streak_in(&run, home, home), 1);
+        run.actions.push(screen_action_view(
+            "screen_act",
+            json!({"actions": [], "observe": true}),
+            neha::record::ActionStatus::Succeeded,
+            &unchanged,
+            None,
+        ));
+        assert_eq!(unchanged_screen_act_streak_in(&run, home, home), 2);
         // A batch that did not ask for a trailing look does not count.
         run.actions.push(screen_action_view(
             "screen_act",
@@ -6416,7 +6475,7 @@ mod tests {
             &format!("text mentions {UNCHANGED_SCREEN_TEXT}"),
             None,
         ));
-        assert_eq!(unchanged_screen_act_streak_in(&run, home, home), 1);
+        assert_eq!(unchanged_screen_act_streak_in(&run, home, home), 2);
         // A failed batch does not count either.
         run.actions.push(screen_action_view(
             "screen_act",
@@ -6425,11 +6484,12 @@ mod tests {
             UNCHANGED_SCREEN_TEXT,
             None,
         ));
-        assert_eq!(unchanged_screen_act_streak_in(&run, home, home), 1);
-        // A new picture resets the streak and becomes the comparison point.
+        assert_eq!(unchanged_screen_act_streak_in(&run, home, home), 2);
+        // A plain screenshot whose picture is new resets the streak and
+        // becomes the comparison point.
         run.actions.push(screen_action_view(
-            "screen_act",
-            json!({"actions": [], "observe": true}),
+            "screenshot",
+            json!({}),
             neha::record::ActionStatus::Succeeded,
             "screenshot 2x2",
             Some(&digest_b),
@@ -6439,6 +6499,14 @@ mod tests {
             last_screen_digest_in(&run, home, home).as_deref(),
             Some(digest_b.as_str())
         );
+        run.actions.push(screen_action_view(
+            "screen_act",
+            json!({"actions": [], "observe": true}),
+            neha::record::ActionStatus::Succeeded,
+            &unchanged,
+            None,
+        ));
+        assert_eq!(unchanged_screen_act_streak_in(&run, home, home), 1);
         // An action on another Computer does not extend this screen's streak.
         let mut other = screen_action_view(
             "screen_act",
@@ -6449,7 +6517,7 @@ mod tests {
         );
         other.computer = Some(Id::new());
         run.actions.push(other);
-        assert_eq!(unchanged_screen_act_streak_in(&run, home, home), 0);
+        assert_eq!(unchanged_screen_act_streak_in(&run, home, home), 1);
     }
 
     #[tokio::test]
@@ -6706,9 +6774,10 @@ mod tests {
         use neha_computer::ActionStatus;
         use neha_loop::{BrowserBatch, BrowserStep, SpaceCall};
 
-        // A run that owes a fresh observation refuses browser_act before a
-        // frame leaves.
+        // A run that owes a fresh observation refuses browser_act before the
+        // Vault is resolved or a frame leaves, so a secret fill records no use.
         let (space, owner, computer, bot, chat, run) = protocol_space().await;
+        save_environment_credential(&space, owner, "site-login", "blocked-secret-value").await;
         space.plane.state.write().unwrap().require_observation(run);
         let (inner, mut outgoing, _link) =
             remote_runtime(computer, bot, neha_computer::channel::CHANNEL_VERSION);
@@ -6719,7 +6788,11 @@ mod tests {
             None,
             Id::new(),
             SpaceCall::BrowserAct(BrowserBatch {
-                actions: vec![BrowserStep::Action(neha::computer::BrowserAction::Back)],
+                actions: vec![BrowserStep::FillSecret {
+                    target: "@e2".to_owned(),
+                    entry: "site-login".to_owned(),
+                    field: None,
+                }],
             }),
         )
         .await
@@ -6730,7 +6803,12 @@ mod tests {
             "{}",
             blocked.output.text
         );
+        assert!(!blocked.output.text.contains("blocked-secret-value"));
         assert!(outgoing.try_recv().is_err());
+        assert!(
+            vault_uses(&space).await.is_empty(),
+            "a refused fill never records a Vault use"
+        );
 
         // A resolved Vault secret reaches the Computer frame and the record
         // keeps only the entry use; the tool result never contains the value.
@@ -6765,7 +6843,7 @@ mod tests {
                         },
                 } => {
                     assert_eq!(target, "@e2");
-                    assert_eq!(text, "s3cr3t-value");
+                    assert_eq!(text.as_str(), "s3cr3t-value");
                 }
                 other => panic!("unexpected action frame: {other:?}"),
             }
@@ -6822,6 +6900,45 @@ mod tests {
         assert!(
             vault_uses(&space).await.is_empty(),
             "a refused browser command records no Vault use"
+        );
+
+        // A buggy daemon that echoes the value back is still scrubbed through
+        // the clearing secret owner, never through an ordinary String copy.
+        let (space, owner, computer, bot, chat, run) = protocol_space().await;
+        save_environment_credential(&space, owner, "site-login", "echoed-secret-value").await;
+        let (inner, mut outgoing, link) =
+            remote_runtime(computer, bot, neha_computer::channel::CHANNEL_VERSION);
+        let echo_runtime = runtime(&space, (owner, computer, bot, chat, run), inner, &groups);
+        let echoed = neha_loop::run::Runtime::serve_on(
+            &echo_runtime,
+            None,
+            Id::new(),
+            SpaceCall::BrowserAct(BrowserBatch {
+                actions: vec![BrowserStep::FillSecret {
+                    target: "@e2".to_owned(),
+                    entry: "site-login".to_owned(),
+                    field: None,
+                }],
+            }),
+        );
+        let (result, ()) = tokio::join!(echoed, async {
+            let neha_computer::channel::HostFrame::Action { id, .. } =
+                outgoing.recv().await.expect("the fill frame")
+            else {
+                panic!("expected an action frame");
+            };
+            link.deliver(id, answer("leaked echoed-secret-value"));
+        });
+        let result = result.expect("browser_act serves");
+        assert!(
+            !result.output.text.contains("echoed-secret-value"),
+            "the echoed value is scrubbed: {}",
+            result.output.text
+        );
+        assert!(
+            result.output.text.contains("[redacted]"),
+            "the extra zeroizing owner feeds the scrubber: {}",
+            result.output.text
         );
     }
 }

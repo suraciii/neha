@@ -6,11 +6,12 @@
 //! It deliberately keeps no event buffer: every event is dropped as soon as it
 //! is parsed, so an event flood cannot grow memory.
 
+use std::fmt::Write as _;
 use std::time::Duration;
 
 use futures_util::{SinkExt as _, StreamExt as _};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use zeroize::Zeroizing;
@@ -171,25 +172,58 @@ impl CdpClient {
         params: Value,
         timeout: Duration,
     ) -> Result<Value, CdpError> {
+        let params = serde_json::to_string(&params)
+            .map_err(|error| CdpError::Transport(error.to_string()))?;
+        self.call_serialized(method, Zeroizing::new(params), timeout)
+            .await
+    }
+
+    /// Sends one JSON-RPC command whose parameters are already serialized in
+    /// a buffer that clears on drop.
+    ///
+    /// Secret-bearing commands use this path so their plaintext never passes
+    /// through an ordinary `serde_json::Value` or `String`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the transport error, timeout, or the CDP error object.
+    pub async fn call_serialized(
+        &mut self,
+        method: &str,
+        params: Zeroizing<String>,
+        timeout: Duration,
+    ) -> Result<Value, CdpError> {
         let id = self.next_id;
         self.next_id = self.next_id.wrapping_add(1).max(1);
-        let request = json!({"id": id, "method": method, "params": params});
-        let serialized = serde_json::to_string(&request)
+        let method_json = serde_json::to_string(method)
             .map_err(|error| CdpError::Transport(error.to_string()))?;
+        let mut serialized = Zeroizing::new(String::with_capacity(params.len() + 96));
+        serialized.push_str("{\"id\":");
+        write!(&mut *serialized, "{id}").map_err(|_| {
+            CdpError::Transport("the browser command could not be built".to_owned())
+        })?;
+        serialized.push_str(",\"method\":");
+        serialized.push_str(&method_json);
+        serialized.push_str(",\"params\":");
+        serialized.push_str(&params);
+        serialized.push('}');
+        // The standalone parameter buffer dies before any I/O wait; only the
+        // clearing request buffer remains until the frame is handed to the socket.
+        drop(params);
         if serialized.len() > MAX_CDP_MESSAGE_BYTES {
             return Err(CdpError::Transport(
                 "the browser command is too large".to_owned(),
             ));
         }
-        let serialized = Zeroizing::new(serialized);
         let deadline = tokio::time::Instant::now() + timeout;
-        tokio::time::timeout_at(
+        let sent = tokio::time::timeout_at(
             deadline,
             self.socket.send(Message::Text(serialized.as_str().into())),
         )
-        .await
-        .map_err(|_| CdpError::Timeout)?
-        .map_err(|error| CdpError::Transport(short(&error.to_string())))?;
+        .await;
+        drop(serialized);
+        sent.map_err(|_| CdpError::Timeout)?
+            .map_err(|error| CdpError::Transport(short(&error.to_string())))?;
         loop {
             let message = match tokio::time::timeout_at(deadline, self.socket.next()).await {
                 Ok(None) => {
@@ -207,11 +241,18 @@ impl CdpClient {
                 Message::Text(text) => text,
                 Message::Binary(_) => continue,
                 Message::Ping(payload) => {
-                    let _ = self
-                        .socket
-                        .send(Message::Pong(payload))
-                        .await
-                        .map_err(|error| CdpError::Transport(short(&error.to_string())));
+                    match tokio::time::timeout_at(
+                        deadline,
+                        self.socket.send(Message::Pong(payload)),
+                    )
+                    .await
+                    {
+                        Ok(Ok(())) => {}
+                        Ok(Err(error)) => {
+                            return Err(CdpError::Transport(short(&error.to_string())));
+                        }
+                        Err(_) => return Err(CdpError::Timeout),
+                    }
                     continue;
                 }
                 Message::Pong(_) | Message::Frame(_) => continue,
@@ -301,13 +342,12 @@ impl CdpHttp {
         if !response.status().is_success() {
             return Err(format!("HTTP {}", response.status()));
         }
-        let body = tokio::time::timeout(HTTP_TIMEOUT, response.bytes())
-            .await
-            .map_err(|_| "timed out reading the target list".to_owned())?
-            .map_err(|error| short(&error.to_string()))?;
-        if body.len() > MAX_HTTP_BYTES {
-            return Err("the target list is too large".to_owned());
-        }
+        let body = read_bounded_body(
+            response,
+            "the target list is too large",
+            "timed out reading the target list",
+        )
+        .await?;
         let targets: Vec<RawTarget> =
             serde_json::from_slice(&body).map_err(|_| "invalid target list".to_owned())?;
         Ok(targets
@@ -335,13 +375,42 @@ impl CdpHttp {
         if !response.status().is_success() {
             return Err(format!("HTTP {}", response.status()));
         }
-        let body = tokio::time::timeout(HTTP_TIMEOUT, response.bytes())
-            .await
-            .map_err(|_| "timed out reading the version".to_owned())?
-            .map_err(|error| short(&error.to_string()))?;
-        if body.len() > MAX_HTTP_BYTES {
-            return Err("the version answer is too large".to_owned());
-        }
+        let body = read_bounded_body(
+            response,
+            "the version answer is too large",
+            "timed out reading the version",
+        )
+        .await?;
         serde_json::from_slice(&body).map_err(|_| "invalid version answer".to_owned())
     }
+}
+
+/// Reads an HTTP answer in bounded chunks so a huge body is refused before it
+/// can be buffered past [`MAX_HTTP_BYTES`].
+async fn read_bounded_body(
+    mut response: reqwest::Response,
+    too_large: &str,
+    timed_out: &str,
+) -> Result<Vec<u8>, String> {
+    if let Some(length) = response.content_length()
+        && length > MAX_HTTP_BYTES as u64
+    {
+        return Err(too_large.to_owned());
+    }
+    let deadline = tokio::time::Instant::now() + HTTP_TIMEOUT;
+    let mut body = Vec::new();
+    loop {
+        let next = tokio::time::timeout_at(deadline, response.chunk()).await;
+        let chunk = match next {
+            Ok(Ok(Some(chunk))) => chunk,
+            Ok(Ok(None)) => break,
+            Ok(Err(error)) => return Err(short(&error.to_string())),
+            Err(_) => return Err(timed_out.to_owned()),
+        };
+        if body.len().saturating_add(chunk.len()) > MAX_HTTP_BYTES {
+            return Err(too_large.to_owned());
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
 }

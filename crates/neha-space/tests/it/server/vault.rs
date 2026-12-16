@@ -3310,7 +3310,7 @@ async fn ephemeral_only_otp_request_types_blindly_without_second_approval_and_cl
                     },
                 ..
             } => {
-                assert_eq!(text, otp);
+                assert_eq!(text.as_str(), otp);
                 break id;
             }
             _ => continue,
@@ -3489,7 +3489,7 @@ async fn blind_screen_autofill_of_preexisting_entry_requires_one_time_approval_a
                     },
                 ..
             } => {
-                assert_eq!(text, secret_pass);
+                assert_eq!(text.as_str(), secret_pass);
                 break id;
             }
             _ => continue,
@@ -3704,7 +3704,7 @@ async fn local_app_type_secret_requires_one_time_review_even_with_lasting_app_co
                 ..
             } => {
                 assert_eq!(target, "@obs-1:e1");
-                assert_eq!(text, secret_pass);
+                assert_eq!(text.as_str(), secret_pass);
                 break id;
             }
             _ => continue,

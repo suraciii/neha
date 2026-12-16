@@ -209,26 +209,15 @@ pub fn approval_summary(
                 .get("actions")
                 .and_then(Value::as_array)
                 .and_then(|actions| {
-                    let secrets: Vec<String> = actions
-                        .iter()
-                        .filter(|action| {
-                            action.get("kind").and_then(Value::as_str) == Some("fill_secret")
-                        })
-                        .filter_map(|action| {
-                            let entry = action.get("entry").and_then(Value::as_str)?;
-                            let field = action.get("field").and_then(Value::as_str);
-                            let target = action.get("target").and_then(Value::as_str);
-                            let secret = match field {
-                                Some(field) => format!("fill secret \"{entry}\" ({field})"),
-                                None => format!("fill secret \"{entry}\""),
-                            };
-                            Some(match target {
-                                Some(target) => format!("{secret} into {target}"),
-                                None => secret,
-                            })
-                        })
-                        .collect();
-                    (!secrets.is_empty()).then(|| secrets.join(", "))
+                    if actions.is_empty() {
+                        return None;
+                    }
+                    let mut parts: Vec<String> =
+                        actions.iter().take(3).map(browser_action_summary).collect();
+                    if actions.len() > parts.len() {
+                        parts.push("…".to_owned());
+                    }
+                    Some(parts.join(" → "))
                 })
         }
         neha::tool::APP_TYPE_SECRET => {
@@ -264,6 +253,67 @@ pub fn approval_summary(
     }
 
     clip_summary(&text)
+}
+
+/// Summarizes one browser action for an approval card without any typed text.
+fn browser_action_summary(action: &Value) -> String {
+    let kind = action
+        .get("kind")
+        .and_then(Value::as_str)
+        .unwrap_or("action");
+    let target = action.get("target").and_then(Value::as_str);
+    match kind {
+        "click" | "fill" | "type" | "select" => {
+            format!("{kind} {}", target.unwrap_or("control"))
+        }
+        "fill_secret" => {
+            let entry = action
+                .get("entry")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let field = action.get("field").and_then(Value::as_str);
+            let secret = match field {
+                Some(field) => format!("fill secret \"{entry}\" ({field})"),
+                None => format!("fill secret \"{entry}\""),
+            };
+            match target {
+                Some(target) => format!("{secret} into {target}"),
+                None => secret,
+            }
+        }
+        "press" => format!(
+            "press {}",
+            action.get("key").and_then(Value::as_str).unwrap_or("a key")
+        ),
+        "scroll" => {
+            let direction = action
+                .get("direction")
+                .and_then(Value::as_str)
+                .unwrap_or("the page");
+            match target {
+                Some(target) => format!("scroll {direction} in {target}"),
+                None => format!("scroll {direction}"),
+            }
+        }
+        "upload" => {
+            let path = action.get("path").and_then(Value::as_str);
+            match (path, target) {
+                (Some(path), Some(target)) => format!("upload {path:?} into {target}"),
+                (Some(path), None) => format!("upload {path:?}"),
+                (None, Some(target)) => format!("upload into {target}"),
+                (None, None) => "upload".to_owned(),
+            }
+        }
+        "switch_tab" => format!(
+            "switch tab {}",
+            action
+                .get("index")
+                .and_then(Value::as_u64)
+                .unwrap_or_default()
+        ),
+        "back" => "back".to_owned(),
+        other => other.to_owned(),
+    }
 }
 
 /// Returns a summary computed without the card's working directory.
@@ -311,7 +361,6 @@ mod tests {
                 .contains("/home/ada/private")
         );
     }
-
     #[test]
     fn an_app_act_batch_summary_names_its_blind_fills_and_nothing_else() {
         let arguments = json!({
@@ -333,5 +382,30 @@ mod tests {
             ),
             "app_act on this Computer"
         );
+    }
+
+    #[test]
+    fn a_browser_approval_summary_names_actions_without_typed_text() {
+        let arguments = json!({
+            "actions": [
+                {"kind": "click", "target": "@e1"},
+                {"kind": "fill", "target": "@e2", "text": "typed-secret"},
+                {"kind": "fill_secret", "target": "@e3", "entry": "bank", "field": "password"},
+                {"kind": "back"}
+            ]
+        });
+        let summary = approval_summary("browser_act", &arguments, None, PathStyle::Posix);
+        assert_eq!(
+            summary,
+            "browser_act: click @e1 → fill @e2 → fill secret \"bank\" (password) into @e3 → …"
+        );
+        assert!(!summary.contains("typed-secret"), "{summary}");
+        let upload = approval_summary(
+            "browser_act",
+            &json!({"actions": [{"kind": "upload", "target": "@e4", "path": "report.pdf"}]}),
+            None,
+            PathStyle::Posix,
+        );
+        assert_eq!(upload, "browser_act: upload \"report.pdf\" into @e4");
     }
 }

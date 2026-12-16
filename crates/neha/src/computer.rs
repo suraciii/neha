@@ -10,9 +10,10 @@
 use std::collections::VecDeque;
 use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use thiserror::Error;
 use ts_rs::TS;
+use zeroize::{Zeroize, Zeroizing};
 
 pub use crate::record::ShellOutput;
 
@@ -55,6 +56,87 @@ pub const MAX_BROWSER_PATH_BYTES: usize = 4096;
 
 /// The most browser page tabs a snapshot lists.
 pub const MAX_BROWSER_TABS: usize = 16;
+
+/// A single-line Vault secret carried by a screen or browser command.
+///
+/// Every copy clears itself when dropped, including clones, refused frames,
+/// cancelled actions, and the copy serialized onto a channel. `Debug` never
+/// prints the value, and serde keeps the plain string shape on the wire.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct SecretText(Zeroizing<String>);
+
+impl SecretText {
+    /// Wraps one secret value.
+    #[must_use]
+    pub fn new(value: impl Into<String>) -> Self {
+        Self(Zeroizing::new(value.into()))
+    }
+
+    /// Returns the secret text.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+}
+
+impl std::fmt::Debug for SecretText {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("[redacted]")
+    }
+}
+
+impl std::ops::Deref for SecretText {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        self.0.as_str()
+    }
+}
+
+impl AsRef<str> for SecretText {
+    fn as_ref(&self) -> &str {
+        self.0.as_str()
+    }
+}
+
+impl From<String> for SecretText {
+    fn from(value: String) -> Self {
+        Self(Zeroizing::new(value))
+    }
+}
+
+impl From<&str> for SecretText {
+    fn from(value: &str) -> Self {
+        Self::new(value)
+    }
+}
+
+impl From<Zeroizing<String>> for SecretText {
+    fn from(value: Zeroizing<String>) -> Self {
+        Self(value)
+    }
+}
+
+impl Zeroize for SecretText {
+    fn zeroize(&mut self) {
+        self.0.zeroize();
+    }
+}
+
+impl zeroize::ZeroizeOnDrop for SecretText {}
+
+impl Serialize for SecretText {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.0.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for SecretText {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = String::deserialize(deserializer)?;
+        Ok(Self(Zeroizing::new(value)))
+    }
+}
 
 /// Whether one browser control ref names the canonical `@e<digits>` shape.
 ///
@@ -484,7 +566,7 @@ pub enum BrowserAction {
         /// The control's `@eN` ref.
         target: String,
         /// The unsealed secret text; never echoed or logged.
-        text: String,
+        text: SecretText,
     },
     /// Switches to another open page tab from the snapshot's tab list.
     SwitchTab {
@@ -567,7 +649,7 @@ pub enum ScreenCommand {
     AppType { target: String, text: String },
     /// Types a Vault secret into one control from the Bot's latest snapshot
     /// without echoing its text or length.
-    AppTypeSecret { target: String, text: String },
+    AppTypeSecret { target: String, text: SecretText },
     /// Replaces the value of a target control.
     AppSetValue { target: String, value: String },
     /// Scrolls a target control in its own window.
@@ -626,7 +708,7 @@ pub enum ScreenCommand {
     /// Types a Vault secret without echoing its text or length.
     TypeSecret {
         /// The unsealed text to type.
-        text: String,
+        text: SecretText,
     },
     /// Presses a key chord, such as `ctrl+l` or `Enter`.
     Key {
@@ -2538,10 +2620,11 @@ fn signal_name(signal: i32) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::{
-        AppAction, AppControlDriver, AppMouseButton, FileContent, HEAD_BYTES, MAX_READ_BYTES,
-        Picture, PictureFormat, ScreenCommand, ShellStream, TAIL_BYTES,
+        AppAction, AppControlDriver, AppMouseButton, BrowserAction, FileContent, HEAD_BYTES,
+        MAX_READ_BYTES, Picture, PictureFormat, ScreenCommand, SecretText, ShellStream, TAIL_BYTES,
         app_observe_version_refusal, render_file, truncate,
     };
+    use zeroize::{Zeroize, ZeroizeOnDrop};
 
     #[test]
     fn legacy_screen_commands_round_trip_and_the_new_forms_are_explicit() {
@@ -2736,5 +2819,45 @@ mod tests {
             error,
             "cannot read image bad.jpg: the image could not be decoded: broken"
         );
+    }
+
+    #[test]
+    fn secret_text_zeroizes_in_place_and_keeps_the_wire_as_a_plain_string() {
+        fn clearing<T: Zeroize + ZeroizeOnDrop + Clone>() {}
+        clearing::<SecretText>();
+
+        let mut secret = SecretText::from("correct-horse");
+        assert_eq!(secret.as_str(), "correct-horse");
+        assert_eq!(
+            serde_json::to_string(&secret).expect("serializes"),
+            "\"correct-horse\""
+        );
+        let parsed: SecretText = serde_json::from_str("\"battery-staple\"").expect("decodes");
+        assert_eq!(parsed.as_str(), "battery-staple");
+        assert_eq!(format!("{secret:?}"), "[redacted]");
+
+        let command = ScreenCommand::BrowserAct {
+            action: BrowserAction::FillSecret {
+                target: "@e2".to_owned(),
+                text: secret.clone(),
+            },
+        };
+        let debug = format!("{command:?}");
+        assert!(!debug.contains("correct-horse"), "{debug}");
+        let wire = serde_json::to_value(&command).expect("serializes");
+        assert_eq!(wire["action"]["text"], "correct-horse");
+        assert!(
+            serde_json::from_value::<ScreenCommand>(wire)
+                .expect("decodes")
+                .is_input()
+        );
+
+        let clone = secret.clone();
+        secret.zeroize();
+        assert!(secret.as_str().is_empty(), "zeroize clears this owner");
+        assert_eq!(clone.as_str(), "correct-horse", "clones own their own copy");
+        let mut clone = clone;
+        clone.zeroize();
+        assert!(clone.as_str().is_empty());
     }
 }

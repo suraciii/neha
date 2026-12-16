@@ -22,8 +22,9 @@ use neha::computer::{
     MAX_BROWSER_TABS, MAX_TYPE_CHARS, ScreenCommand, ScrollDirection, valid_browser_ref,
     validate_browser_url,
 };
+use serde::Serialize;
 use serde_json::{Value, json};
-use zeroize::Zeroize as _;
+use zeroize::Zeroizing;
 
 use cdp::{COMMAND_TIMEOUT, CdpClient, CdpError, CdpHttp, PageTarget};
 use snapshot::{FormattedSnapshot, SnapshotData, TabInfo};
@@ -154,6 +155,27 @@ impl BrowserSession {
         result
     }
 
+    /// Sends one CDP command with parameters already serialized in a clearing
+    /// buffer, so secret material never enters an ordinary `Value`.
+    async fn command_raw_serialized(
+        &mut self,
+        method: &str,
+        params: Zeroizing<String>,
+    ) -> Result<Value, CdpError> {
+        let Some(client) = self.client.as_mut() else {
+            return Err(CdpError::Transport(
+                "the browser connection is closed".to_owned(),
+            ));
+        };
+        let result = client
+            .call_serialized(method, params, COMMAND_TIMEOUT)
+            .await;
+        if matches!(&result, Err(error) if error.is_transport()) {
+            self.client = None;
+        }
+        result
+    }
+
     /// Sends one command and maps its failure to a readable message.
     async fn request(&mut self, method: &str, params: Value) -> Result<Value, String> {
         match self.command_raw(method, params).await {
@@ -184,6 +206,52 @@ impl BrowserSession {
                 }),
             )
             .await?;
+        Self::evaluation_value(result)
+    }
+
+    /// Evaluates one action expression whose source may contain a Vault
+    /// secret, serializing the parameters directly into a clearing buffer.
+    async fn evaluate_isolated_sensitive(
+        &mut self,
+        expression: &str,
+        context_id: u64,
+    ) -> Result<Value, CdpError> {
+        #[derive(Serialize)]
+        struct EvaluateParams<'a> {
+            expression: &'a str,
+            #[serde(rename = "contextId")]
+            context_id: u64,
+            #[serde(rename = "returnByValue")]
+            return_by_value: bool,
+            #[serde(rename = "awaitPromise")]
+            await_promise: bool,
+            #[serde(rename = "userGesture")]
+            user_gesture: bool,
+        }
+        let mut bytes = Zeroizing::new(Vec::new());
+        serde_json::to_writer(
+            &mut *bytes,
+            &EvaluateParams {
+                expression,
+                context_id,
+                return_by_value: true,
+                await_promise: false,
+                user_gesture: true,
+            },
+        )
+        .map_err(|error| CdpError::Transport(error.to_string()))?;
+        let params = Zeroizing::new(
+            String::from_utf8(std::mem::take(&mut *bytes))
+                .map_err(|_| CdpError::Transport("the browser command is not UTF-8".to_owned()))?,
+        );
+        let result = self
+            .command_raw_serialized("Runtime.evaluate", params)
+            .await?;
+        Self::evaluation_value(result)
+    }
+
+    /// Extracts one `Runtime.evaluate` answer value.
+    fn evaluation_value(result: Value) -> Result<Value, CdpError> {
         if result.get("exceptionDetails").is_some() {
             return Err(CdpError::Script(
                 "the page script could not be evaluated".to_owned(),
@@ -271,7 +339,13 @@ impl BrowserSession {
             self.snapshot = None;
             return Err(stale_snapshot(None));
         };
-        match self.evaluate_isolated(expression, context_id).await {
+        let evaluated = if sensitive {
+            self.evaluate_isolated_sensitive(expression, context_id)
+                .await
+        } else {
+            self.evaluate_isolated(expression, context_id).await
+        };
+        match evaluated {
             Ok(value) => Ok(value),
             Err(error) if error.context_lost() => {
                 self.invalidate_page();
@@ -843,6 +917,11 @@ impl BrowserSession {
         )
         .await
         .map_err(|error| format!("upload failed: {error}"))?;
+        // Release the remote file-input object after the upload so a long
+        // session does not retain page objects on every upload.
+        let _ = self
+            .command_raw("Runtime.releaseObject", json!({"objectId": object_id}))
+            .await;
         Ok(format!("uploaded {file_name:?} to {target}"))
     }
 
@@ -853,27 +932,14 @@ impl BrowserSession {
             let snapshot = self.require_snapshot()?;
             (snapshot.origin.clone(), snapshot.url.clone())
         };
-        if !origin.starts_with("https://")
-            || origin == "https://"
-            || url == "about:blank"
-            || origin == "null"
-        {
+        if !valid_https_origin(&origin, &url) {
             return Err(Self::script_error("fill_secret", "NOT_HTTPS", Some(target)));
         }
-        // Keep the secret in one expression buffer that is cleared after the
-        // CDP call. The daemon clears the action frame after this returns, and
-        // the Space clears its resolved value on drop.
-        let mut expression = script::call_expression(
-            "fillSecret",
-            &[
-                script::json_string(target),
-                script::json_string(&origin),
-                script::json_string(secret),
-            ],
-        );
-        let result = self.eval_action(&expression, true).await;
-        expression.zeroize();
-        let value = result?;
+        // The expression, its serialized parameters, and the JSON-RPC request
+        // are clearing buffers; no copy of the secret enters a `serde_json`
+        // value or an ordinary `String`.
+        let expression = script::secret_call_expression(target, &origin, secret);
+        let value = self.eval_action(&expression, true).await?;
         // The script returns fixed object fields only; never read or echo any
         // value or length from the page.
         Self::script_ok("fill_secret", &value, Some(target))?;
@@ -1382,14 +1448,24 @@ fn key_properties(
 /// Returns the unavailable-CDP error with fallback advice.
 fn unavailable(port: u16, detail: &str) -> String {
     format!(
-        "browser tools are unavailable: Chromium's loopback CDP endpoint on 127.0.0.1:{port} did not answer ({}); fall back to screenshot or screen_act, which use the Hosted desktop directly",
+        "browser tools are unavailable: Chromium's loopback CDP endpoint on 127.0.0.1:{port} did not answer ({}); try another available tool or strategy for the page, or ask the User to take over the Screen",
         truncate(detail, 160)
     )
 }
 
 /// Returns the no-page-target error with fallback advice.
 fn no_page_target() -> String {
-    "browser tools are unavailable: the Hosted browser has no open page target (it may have crashed or closed); fall back to screenshot or screen_act, or reopen the browser".to_owned()
+    "browser tools are unavailable: the Hosted browser has no open page target (it may have crashed or closed); try another available tool or ask the User to reopen the browser".to_owned()
+}
+
+/// Returns whether a snapshot origin and URL are a valid HTTPS page for a
+/// Vault fill.
+fn valid_https_origin(origin: &str, url: &str) -> bool {
+    origin.starts_with("https://")
+        && origin != "https://"
+        && origin != "null"
+        && !url.is_empty()
+        && url != "about:blank"
 }
 
 /// Returns the recoverable stale-snapshot error.
@@ -1534,5 +1610,20 @@ mod tests {
             })
             .is_err()
         );
+    }
+
+    #[test]
+    fn a_vault_fill_requires_a_real_https_page_origin() {
+        assert!(valid_https_origin(
+            "https://bank.example",
+            "https://bank.example/login"
+        ));
+        assert!(!valid_https_origin(
+            "http://bank.example",
+            "http://bank.example/login"
+        ));
+        assert!(!valid_https_origin("https://", "https://"));
+        assert!(!valid_https_origin("null", "about:blank"));
+        assert!(!valid_https_origin("https://bank.example", "about:blank"));
     }
 }

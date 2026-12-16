@@ -1237,11 +1237,11 @@ mod tests {
     #[test]
     fn secret_screen_commands_redact_their_text_in_debug() {
         let hosted = crate::screen_driver::ScreenCommand::TypeSecret {
-            text: "super-secret-password".to_owned(),
+            text: "super-secret-password".into(),
         };
         let local = crate::screen_driver::ScreenCommand::AppTypeSecret {
             target: "w1:r2".to_owned(),
-            text: "another-secret-otp".to_owned(),
+            text: "another-secret-otp".into(),
         };
         assert!(!format!("{hosted:?}").contains("super-secret-password"));
         assert!(!format!("{local:?}").contains("another-secret-otp"));
@@ -1298,7 +1298,7 @@ mod tests {
         let secret = ScreenCommand::BrowserAct {
             action: BrowserAction::FillSecret {
                 target: "@e2".to_owned(),
-                text: "top-secret-value".to_owned(),
+                text: "top-secret-value".into(),
             },
         };
         let debug = format!("{secret:?}");

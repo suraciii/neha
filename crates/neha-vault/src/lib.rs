@@ -22,7 +22,7 @@ use neha::vault::{
 use neha_record::state::{State, StateRef, VaultView};
 use neha_record::store::{RecordBackend, StoreError, StoredVaultValue};
 use serde_json::{Value, json};
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 mod collect;
 
@@ -666,7 +666,7 @@ pub struct ResolvedSecretField {
     /// The resolved secret field key.
     pub field: String,
     /// The unsealed secret value.
-    pub value: String,
+    pub value: Zeroizing<String>,
 }
 
 impl std::fmt::Debug for ResolvedSecretField {
@@ -818,11 +818,21 @@ pub async fn resolve_secret_field<S: VaultValueSource + ?Sized>(
             "the Vault entry \"{entry_name}\" needs attention and cannot be typed"
         ));
     };
-    let Some(value) = decoded.remove(&field_key).filter(|value| !value.is_empty()) else {
+    let Some(value) = decoded
+        .remove(&field_key)
+        .filter(|value| !value.is_empty())
+        .map(Zeroizing::new)
+    else {
+        for value in decoded.values_mut() {
+            value.zeroize();
+        }
         return Err(format!(
             "the Vault entry \"{entry_name}\" has no value for secret field \"{field_key}\""
         ));
     };
+    for other in decoded.values_mut() {
+        other.zeroize();
+    }
     if value.contains(['\n', '\r']) {
         return Err(format!(
             "the multiline secret field \"{field_key}\" on \"{entry_name}\" cannot be typed into a screen"

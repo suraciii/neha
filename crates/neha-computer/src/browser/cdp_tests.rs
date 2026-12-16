@@ -431,7 +431,7 @@ async fn fill_secret_checks_https_and_never_echoes_the_secret() {
         &ScreenCommand::BrowserAct {
             action: BrowserAction::FillSecret {
                 target: "@e3".to_owned(),
-                text: secret.to_owned(),
+                text: secret.to_owned().into(),
             },
         },
     )
@@ -467,7 +467,7 @@ async fn fill_secret_checks_https_and_never_echoes_the_secret() {
         &ScreenCommand::BrowserAct {
             action: BrowserAction::FillSecret {
                 target: "@e9".to_owned(),
-                text: secret.to_owned(),
+                text: secret.to_owned().into(),
             },
         },
     )
@@ -531,7 +531,7 @@ async fn fill_secret_checks_https_and_never_echoes_the_secret() {
         &ScreenCommand::BrowserAct {
             action: BrowserAction::FillSecret {
                 target: "@e3".to_owned(),
-                text: secret.to_owned(),
+                text: secret.to_owned().into(),
             },
         },
     )
@@ -598,7 +598,7 @@ async fn fill_secret_checks_https_and_never_echoes_the_secret() {
         &ScreenCommand::BrowserAct {
             action: BrowserAction::FillSecret {
                 target: "@e3".to_owned(),
-                text: secret.to_owned(),
+                text: secret.to_owned().into(),
             },
         },
     )
@@ -658,7 +658,7 @@ async fn switching_tabs_invalidates_the_previous_snapshot() {
 }
 
 #[tokio::test]
-async fn unavailable_cdp_reports_the_screenshot_fallback() {
+async fn unavailable_cdp_suggests_another_strategy() {
     let root = tempfile::tempdir().expect("a temporary workspace");
     // Bind and drop a listener to find a port that refuses connections.
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("a port");
@@ -677,7 +677,11 @@ async fn unavailable_cdp_reports_the_screenshot_fallback() {
     .await
     .expect_err("no CDP listener");
     assert!(error.contains("browser tools are unavailable"), "{error}");
-    assert!(error.contains("screenshot or screen_act"), "{error}");
+    assert!(error.contains("another available tool"), "{error}");
+    assert!(
+        !error.contains("screenshot or screen_act"),
+        "the fallback does not assume tools a non-vision Model lacks: {error}"
+    );
 }
 
 #[tokio::test]
@@ -685,6 +689,31 @@ async fn cdp_version_reads_the_loopback_version_endpoint() {
     let mock = spawn_mock(one_page(), full_handler()).await;
     let version = cdp_version(mock.port).await.expect("the version endpoint");
     assert_eq!(version["Browser"], "Chromium/123.0.0.0");
+}
+
+#[tokio::test]
+async fn a_huge_discovery_answer_is_refused_before_its_body_is_read() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("a port");
+    let port = listener.local_addr().expect("the address").port();
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.expect("a request");
+        let mut request = [0u8; 1024];
+        let _ = stream.read(&mut request).await;
+        let _ = stream
+            .write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 600000\r\nContent-Type: application/json\r\n\r\n",
+            )
+            .await;
+        let _ = stream.flush().await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    });
+    let http = super::cdp::CdpHttp::new(port).expect("an HTTP client");
+    let error = http
+        .version()
+        .await
+        .expect_err("an oversized version answer");
+    assert!(error.contains("too large"), "{error}");
+    server.abort();
 }
 
 /// A real Chromium run is optional: the default gate never depends on a
@@ -820,7 +849,7 @@ async fn live_chromium_navigate_snapshot_fill_and_click() {
         &ScreenCommand::BrowserAct {
             action: BrowserAction::FillSecret {
                 target: password,
-                text: "live-secret-value".to_owned(),
+                text: "live-secret-value".into(),
             },
         },
     )
@@ -905,4 +934,82 @@ async fn live_chromium_navigate_snapshot_fill_and_click() {
     .expect("the next page snapshots");
     assert!(next_page.contains("Next Page"), "{next_page}");
     assert!(next_page.contains("Back link"), "{next_page}");
+}
+
+/// Exercises the real `fillSecret` page script on an HTTPS origin. Run with
+/// `NEHA_CDP_LIVE_PORT`, `NEHA_CDP_LIVE_HTTPS_URL`, and a Chromium launched
+/// with a trusted or ignored local certificate.
+#[tokio::test]
+#[ignore = "needs a live Chromium CDP endpoint and an HTTPS page (NEHA_CDP_LIVE_HTTPS_URL)"]
+async fn live_chromium_https_fill_secret_runs_the_page_script() {
+    let Some(port) = std::env::var("NEHA_CDP_LIVE_PORT")
+        .ok()
+        .and_then(|value| value.parse::<u16>().ok())
+    else {
+        return;
+    };
+    let url = std::env::var("NEHA_CDP_LIVE_HTTPS_URL").expect("NEHA_CDP_LIVE_HTTPS_URL");
+    let root = tempfile::tempdir().expect("a temporary workspace");
+    let mut session = BrowserSession::new(port);
+    let navigated = perform(
+        &mut session,
+        "bot-1",
+        root.path(),
+        port,
+        &ScreenCommand::BrowserNavigate { url },
+    )
+    .await
+    .expect("the HTTPS page opens");
+    assert!(navigated.contains("https://"), "{navigated}");
+    let snapshot = perform(
+        &mut session,
+        "bot-1",
+        root.path(),
+        port,
+        &ScreenCommand::BrowserSnapshot { query: None },
+    )
+    .await
+    .expect("the HTTPS page snapshots");
+    assert!(
+        snapshot.contains("textbox \"Password\" (secret)"),
+        "{snapshot}"
+    );
+    let password = snapshot
+        .lines()
+        .find(|line| line.contains("textbox \"Password\""))
+        .and_then(|line| line.split_whitespace().next())
+        .expect("a Password ref")
+        .to_owned();
+    let secret = "https-live-secret-value";
+    let filled = perform(
+        &mut session,
+        "bot-1",
+        root.path(),
+        port,
+        &ScreenCommand::BrowserAct {
+            action: BrowserAction::FillSecret {
+                target: password,
+                text: secret.into(),
+            },
+        },
+    )
+    .await
+    .expect("the HTTPS secret fill runs");
+    assert_eq!(filled, "done");
+    assert!(!filled.contains(secret));
+    // Read the field in the page's main world only to prove the fill script
+    // really wrote it; the tool result above never carries the value.
+    let client = session.client.as_mut().expect("the page connection");
+    let observed = client
+        .call(
+            "Runtime.evaluate",
+            json!({
+                "expression": "document.getElementById('password') ? document.getElementById('password').value : null",
+                "returnByValue": true
+            }),
+            Duration::from_secs(5),
+        )
+        .await
+        .expect("the test reads the field");
+    assert_eq!(observed["result"]["value"], secret);
 }

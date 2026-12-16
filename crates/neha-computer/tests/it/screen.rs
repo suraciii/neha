@@ -3213,7 +3213,7 @@ async fn the_hosted_browser_exposes_loopback_cdp_and_answers_browser_tools() {
         &neha::computer::ScreenCommand::BrowserAct {
             action: neha::computer::BrowserAction::FillSecret {
                 target: password_ref,
-                text: "do-not-echo-me".to_owned(),
+                text: "do-not-echo-me".into(),
             },
         },
     )

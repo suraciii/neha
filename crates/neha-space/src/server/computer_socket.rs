@@ -2600,6 +2600,51 @@ mod version_tests {
     }
 
     #[test]
+    fn a_browser_secret_frame_serializes_then_clears_its_plaintext() {
+        let mut frame = HostFrame::Action {
+            id: 7,
+            bot: "b".to_owned(),
+            action: WireAction::Screen {
+                command: neha_computer::screen_driver::ScreenCommand::BrowserAct {
+                    action: neha::computer::BrowserAction::FillSecret {
+                        target: "@e1".to_owned(),
+                        text: "vault-secret".into(),
+                    },
+                },
+            },
+            working_dir: None,
+            working_dir_fallback: false,
+            access: neha_computer::channel::AccessFrame::default(),
+            env: Vec::new(),
+            secret_files: Vec::new(),
+            traceparent: None,
+            screen_generation: None,
+        };
+        let message = serialize_host_frame(&mut frame).expect("the frame serializes");
+        let axum::extract::ws::Message::Text(text) = message else {
+            panic!("a Host Frame serializes as a text message");
+        };
+        assert!(text.as_str().contains("vault-secret"));
+        let HostFrame::Action {
+            action:
+                WireAction::Screen {
+                    command:
+                        neha_computer::screen_driver::ScreenCommand::BrowserAct {
+                            action: neha::computer::BrowserAction::FillSecret { text, .. },
+                        },
+                },
+            ..
+        } = &frame
+        else {
+            panic!("the frame stayed a browser secret action");
+        };
+        assert!(
+            text.is_empty(),
+            "the source secret is cleared after serialization"
+        );
+    }
+
+    #[test]
     fn a_version_twenty_computer_gets_no_screen_geometry() {
         for geometry in [
             HostFrame::ScreenGeometry {

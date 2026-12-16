@@ -4536,6 +4536,24 @@ mod working_dir_tests {
         );
         assert!(!workspace.join(&bot).join("written.txt").exists());
     }
+
+    #[test]
+    fn a_browser_secret_command_clears_in_place_after_execution() {
+        let mut command = crate::screen_driver::ScreenCommand::BrowserAct {
+            action: neha::computer::BrowserAction::FillSecret {
+                target: "@e1".to_owned(),
+                text: "vault-secret".into(),
+            },
+        };
+        super::zeroize_screen_secret(&mut command);
+        let crate::screen_driver::ScreenCommand::BrowserAct {
+            action: neha::computer::BrowserAction::FillSecret { text, .. },
+        } = &command
+        else {
+            panic!("the command stayed a browser secret fill");
+        };
+        assert!(text.is_empty());
+    }
 }
 
 #[cfg(test)]

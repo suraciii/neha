@@ -5,6 +5,8 @@
 //! read that world's globals, and every action validates the ref, visibility,
 //! and HTTPS origin before touching a control.
 
+use zeroize::Zeroizing;
+
 /// Installs the helper object in an isolated world, keeping existing refs.
 pub const INSTALL: &str = r##"(() => {
   const previous = globalThis.__nehaBrowser || {};
@@ -362,6 +364,23 @@ pub fn call_expression(method: &str, arguments: &[String]) -> String {
 #[must_use]
 pub fn json_string(value: &str) -> String {
     serde_json::to_string(value).unwrap_or_else(|_| "\"\"".to_owned())
+}
+
+/// Builds the `fillSecret` call expression, keeping every intermediate copy
+/// of the secret in a clearing buffer.
+#[must_use]
+pub fn secret_call_expression(target: &str, origin: &str, secret: &str) -> Zeroizing<String> {
+    let mut expression = Zeroizing::new(String::from("globalThis.__nehaBrowser.fillSecret("));
+    for (index, argument) in [target, origin, secret].into_iter().enumerate() {
+        if index > 0 {
+            expression.push_str(", ");
+        }
+        let json = Zeroizing::new(json_string(argument));
+        expression.push_str(&json);
+        drop(json);
+    }
+    expression.push(')');
+    expression
 }
 
 /// Looks up one ref object without returning it by value.

@@ -65,6 +65,21 @@ impl Scrubbed {
         }
     }
 
+    /// Compiles one scrubber with extra borrowed secret values that the
+    /// caller keeps in a clearing owner (for example a screen fill's
+    /// `Zeroizing` value) instead of copying them into an ordinary `String`.
+    pub fn new_with_extra(token: Option<&str>, values: &[String], extra: &[&str]) -> Self {
+        if extra.is_empty() {
+            return Self::new(token, values);
+        }
+        let mut builder = SecretSet::builder();
+        neha_vault::add_run(&mut builder, token, values);
+        builder.extend_secrets(extra.iter().copied());
+        Self {
+            secrets: builder.build(),
+        }
+    }
+
     /// Returns the underlying compiled [`SecretSet`].
     pub fn as_secret_set(&self) -> &SecretSet {
         &self.secrets
