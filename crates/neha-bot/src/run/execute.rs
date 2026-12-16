@@ -671,9 +671,12 @@ fn final_message_draft(
 ///
 /// The token is issued per run and lives only in this process; the environment
 /// reaches only the shell action, never a Model request or the record.
+/// `space_url` is the origin this Space answers at, when it is bound; the
+/// caller owns that Space runtime state.
 pub fn bot_environment(
     state: neha_record::state::StateRef<'_>,
     runtime: &SharedRuntime,
+    space_url: Option<&str>,
     pending: &PendingRun,
     workers: bool,
     links: &dyn BotLinksPort,
@@ -689,12 +692,7 @@ pub fn bot_environment(
     {
         return Ok(Vec::new());
     }
-    let Some(url) = runtime
-        .lock()
-        .map_err(|_| BotError::internal("runtime state lock"))?
-        .url
-        .clone()
-    else {
+    let Some(url) = space_url.map(str::to_owned) else {
         return Ok(Vec::new());
     };
     // The mint answers none for a run that ended between the pump's start and
@@ -1842,6 +1840,10 @@ mod tests {
         fn supports_local_control(&self, _computer: Id) -> bool {
             false
         }
+
+        fn computer_resetting(&self, _computer: Id) -> bool {
+            false
+        }
     }
 
     fn run_view(run: Id) -> RunView {
@@ -2207,12 +2209,18 @@ mod tests {
         );
         let shared = shared_state(state);
         let runtime = crate::runtime::SharedRuntime::default();
-        runtime.lock().expect("the runtime state").url = Some("http://127.0.0.1:1".to_owned());
         let pending = pending_run(&bot, &run, computer);
         let links = NoLinks;
 
-        let environment = super::bot_environment(&shared, &runtime, &pending, false, &links)
-            .expect("the environment resolves");
+        let environment = super::bot_environment(
+            &shared,
+            &runtime,
+            Some("http://127.0.0.1:1"),
+            &pending,
+            false,
+            &links,
+        )
+        .expect("the environment resolves");
 
         assert!(
             environment.is_empty(),

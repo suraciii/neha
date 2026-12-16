@@ -45,9 +45,9 @@ clap = { workspace = true, optional = true }
 data-encoding.workspace = true
 ed25519-dalek.workspace = true
 futures-util.workspace = true
-http-body = { version = "1", optional = true }
-hyper = { version = "1", default-features = false, features = ["client", "http1"], optional = true }
-hyper-util = { version = "0.1", default-features = false, features = ["tokio"], optional = true }
+http-body = { workspace = true, optional = true }
+hyper = { workspace = true, features = ["client", "http1"], optional = true }
+hyper-util = { workspace = true, features = ["tokio"], optional = true }
 rand.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
@@ -67,8 +67,8 @@ zeroize.workspace = true
 
 [dev-dependencies]
 axum = { workspace = true, features = ["http1", "json", "tokio", "ws"] }
-hyper = { version = "1", features = ["client", "server", "http1"] }
-hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
+hyper = { workspace = true, features = ["client", "server", "http1"] }
+hyper-util = { workspace = true, features = ["tokio"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net", "time", "io-util", "sync", "test-util"] }
 tokio-tungstenite = { workspace = true, features = ["rustls-tls-native-roots"] }

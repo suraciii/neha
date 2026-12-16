@@ -244,12 +244,10 @@ impl crate::screens::ScreenHost for SpaceServer {
         &self.plane.links
     }
 
-    fn runs(&self) -> &neha_bot::run::RunQueue {
-        &self.plane.runs
-    }
-
-    fn run_deps(&self) -> neha_bot::run::RunDeps {
-        SpaceServer::run_deps(self)
+    fn enqueue_bot(&self, bot: Id) {
+        self.plane
+            .runs
+            .enqueue_deps(&SpaceServer::run_deps(self), bot);
     }
 
     fn worker_runtime(&self) -> Option<&Arc<crate::workers::WorkerRuntime>> {
@@ -1883,7 +1881,7 @@ pub mod test_support {
         binding: crate::state::BotToken,
     ) -> String {
         server
-            .runtime
+            .bot_runtime
             .lock()
             .expect("runtime state lock")
             .issue_bot_token(binding)
@@ -1892,7 +1890,7 @@ pub mod test_support {
     /// Returns whether any process-local Bot token is bound to one Run.
     pub fn has_bot_token_for_run(server: &SpaceServer, run: neha::id::Id) -> bool {
         server
-            .runtime
+            .bot_runtime
             .lock()
             .expect("runtime state lock")
             .bot_tokens
@@ -2031,7 +2029,7 @@ pub mod test_support {
         /// Issues a process-local Bot token for an integration test.
         pub fn issue_bot_token_for_test(&self, binding: crate::state::BotToken) -> String {
             self.server
-                .runtime
+                .bot_runtime
                 .lock()
                 .expect("runtime state lock")
                 .issue_bot_token(binding)
@@ -2042,7 +2040,7 @@ pub mod test_support {
             &self,
         ) -> std::collections::HashMap<String, crate::state::BotToken> {
             self.server
-                .runtime
+                .bot_runtime
                 .lock()
                 .expect("runtime state lock")
                 .bot_tokens

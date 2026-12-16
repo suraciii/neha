@@ -3271,7 +3271,6 @@ dependencies = [
  "flate2",
  "futures-util",
  "neha",
- "neha-loop",
  "neha-net",
  "neha-telemetry",
  "rand 0.10.4",
@@ -3390,7 +3389,6 @@ dependencies = [
  "flate2",
  "futures-util",
  "hkdf",
- "libc",
  "neha",
  "neha-blob",
  "neha-bot",
@@ -3548,7 +3546,6 @@ version = "2026.12.1"
 dependencies = [
  "http",
  "neha",
- "neha-loop",
  "opentelemetry",
  "opentelemetry-prometheus",
  "opentelemetry_sdk",

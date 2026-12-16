@@ -842,7 +842,8 @@ impl SpaceServer {
         };
         let space_id = space_id.unwrap_or_else(|| store.space_scope().to_owned());
         let runtime = SharedRuntime::default();
-        runtime
+        let bot_runtime = crate::bot::runtime::SharedRuntime::default();
+        bot_runtime
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .process_sessions
@@ -851,7 +852,7 @@ impl SpaceServer {
             ));
         store.set_commit_reactor(crate::board::commit_reactor());
         store.add_commit_observer({
-            let runtime = Arc::clone(&runtime);
+            let runtime = Arc::clone(&bot_runtime);
             Arc::new(move |events| {
                 if let Ok(mut runtime) = runtime.lock() {
                     runtime.observe_events(events);
@@ -1011,6 +1012,7 @@ impl SpaceServer {
                 blobs: Arc::new(blobs),
                 state: state.clone(),
                 runtime: Arc::clone(&runtime),
+                bot_runtime: Arc::clone(&bot_runtime),
                 secrets: Arc::clone(&secrets),
                 catalog,
                 events,

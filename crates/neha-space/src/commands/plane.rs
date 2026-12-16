@@ -68,7 +68,12 @@ pub struct CommandPlane {
     pub store: Arc<ProjectedStore>,
     #[doc(hidden)]
     pub state: crate::state::SharedState,
+    /// The Space's process-local runtime state: bound URL, Hosted Workspace
+    /// roots, and Workspace reset marks.
     pub(crate) runtime: SharedRuntime,
+    /// The Bot domain's process-local runtime state: Run tokens, resume
+    /// markers, and managed process sessions.
+    pub(crate) bot_runtime: crate::bot::runtime::SharedRuntime,
     pub(crate) closed: Arc<AtomicBool>,
     pub(crate) config: Arc<SpaceConfig>,
     /// The path root of a process-local Hosted Computer; absent when a
@@ -150,7 +155,7 @@ impl CommandPlane {
     pub(crate) fn process_sessions(&self) -> Arc<crate::bot::process_sessions::ProcessSessions> {
         Arc::clone(
             &self
-                .runtime
+                .bot_runtime
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
                 .process_sessions,

@@ -952,7 +952,7 @@ async fn read_anthropic_stream(
     let continuation = if tool_calls.is_empty() {
         None
     } else {
-        Some(neha_loop::Continuation {
+        Some(neha::Continuation {
             protocol: protocol_wire(ProviderProtocol::AnthropicMessages),
             provider: request.provider.to_owned(),
             model: request.model.to_owned(),

@@ -1,6 +1,9 @@
 //! Track children that move out of the shell's process group. Darwin can
 //! reparent an unobserved child to launchd between samples.
 
+// FFI: the `libproc` and `kill` calls below are Darwin process APIs.
+#![allow(unsafe_code)]
+
 use crate::Identity;
 use std::collections::{HashMap, HashSet};
 use std::mem::{MaybeUninit, size_of_val};

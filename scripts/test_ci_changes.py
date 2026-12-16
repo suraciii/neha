@@ -94,6 +94,10 @@ def test_cluster_rust_enables_chaos() -> None:
         "crates/neha-deployment/src/postgres/mod.rs",
         "crates/neha-space/src/server/startup.rs",
         "crates/neha-space/src/workers.rs",
+        "crates/neha-space/src/postgres/mod.rs",
+        "crates/neha-space/src/space/workers.rs",
+        "crates/neha-space/src/space/workers/archive.rs",
+        "crates/neha-space/src/workers/reset.rs",
         "crates/neha-gateway/src/lib.rs",
         "crates/neha-sql/src/lib.rs",
         "crates/neha-sql/src/postgres.rs",
@@ -111,6 +115,22 @@ def test_cluster_rust_enables_chaos() -> None:
             "platform",
             "platform_runtime",
         }, path
+
+
+def test_former_chaos_paths_no_longer_enable_chaos() -> None:
+    # The Deployment root and the backend-neutral single-writer guard are
+    # ordinary service code; neither drives the chaos domain.
+    assert active(classify_paths(["crates/neha-space/src/ownership.rs"])) == {
+        "docs",
+        "rust",
+        "platform",
+    }
+    assert active(classify_paths(["crates/neha-app/src/host.rs"])) == {
+        "docs",
+        "rust",
+        "platform",
+        "platform_runtime",
+    }
 
 
 def test_platform_runtime_covers_the_neha_binary_and_probe() -> None:
@@ -409,6 +429,7 @@ def main() -> int:
         test_generated_wire_types_runs_ui_and_rust,
         test_non_cluster_rust_skips_chaos_and_ui,
         test_cluster_rust_enables_chaos,
+        test_former_chaos_paths_no_longer_enable_chaos,
         test_platform_runtime_covers_the_neha_binary_and_probe,
         test_service_crate_changes_skip_the_platform_runtime_probe,
         test_shells_deploy_and_auxiliary_workflows_stay_scoped,

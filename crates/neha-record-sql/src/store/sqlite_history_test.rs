@@ -1,5 +1,5 @@
 //! SQLite history snapshot integration test exercising the record-sql backend
-//! through the Space facades.
+//! through the projected record facade.
 
 use std::sync::Arc;
 
@@ -7,9 +7,10 @@ use futures_util::future::BoxFuture;
 use neha::id::Id;
 use neha::seq::Seq;
 use neha_record::store::{AppendRequest, ProjectedStore, RecordBackend as _};
-use neha_record_sql::store::read::{HistoryRequest, history_fixture_events, history_update_events};
-use neha_record_sql::store::sqlite::SqliteStore;
 use sqlx::Acquire as _;
+
+use crate::store::read::{HistoryRequest, history_fixture_events, history_update_events};
+use crate::store::sqlite::SqliteStore;
 
 #[tokio::test]
 async fn history_snapshot_is_consistent_across_every_projection_query() {
@@ -70,13 +71,10 @@ async fn history_snapshot_is_consistent_across_every_projection_query() {
                 .unwrap();
         })
     };
-    let snapshot = neha_record_sql::store::sqlite::read_history_snapshot(
-        &mut transaction,
-        request.clone(),
-        &mut hook,
-    )
-    .await
-    .unwrap();
+    let snapshot =
+        crate::store::sqlite::read_history_snapshot(&mut transaction, request.clone(), &mut hook)
+            .await
+            .unwrap();
     transaction.commit().await.unwrap();
     drop(connection);
 

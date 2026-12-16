@@ -1485,7 +1485,7 @@ async fn wait_out_grace<S: ScreenHost + 'static>(
                     notify_control_change(active.links(), active.state(), &change);
                     drop(ordering);
                     for bot in resumed {
-                        active.runs().enqueue_deps(&active.run_deps(), bot);
+                        active.enqueue_bot(bot);
                     }
                     return;
                 }
@@ -1739,7 +1739,7 @@ pub(crate) async fn end_lost_input<S: ScreenHost + ?Sized>(
     notify_control_change(server.links(), server.state(), &change);
     drop(ordering);
     for bot in resumed {
-        server.runs().enqueue_deps(&server.run_deps(), bot);
+        server.enqueue_bot(bot);
     }
 
     LostInputEnd::Ended
@@ -2098,7 +2098,7 @@ fn notify_deferred_releases<S: ScreenHost + ?Sized>(server: &Arc<S>, releases: &
 /// Wakes the Bots whose waiting Runs a recorded change resumed.
 fn enqueue_resumed<S: ScreenHost + ?Sized>(server: &Arc<S>, bots: Vec<Id>) {
     for bot in bots {
-        server.runs().enqueue_deps(&server.run_deps(), bot);
+        server.enqueue_bot(bot);
     }
 }
 
@@ -2187,7 +2187,7 @@ pub(crate) async fn update_permissions<S: ScreenHost + ?Sized>(
         notify_control_change(server.links(), server.state(), &change);
         drop(_guard);
         for bot in bots {
-            server.runs().enqueue_deps(&server.run_deps(), bot);
+            server.enqueue_bot(bot);
         }
     }
     Ok(())
@@ -2246,7 +2246,7 @@ pub(crate) async fn release_control<S: ScreenHost + ?Sized>(
             notify_control_change(server.links(), server.state(), &change);
             drop(ordering);
             for bot in resumed {
-                server.runs().enqueue_deps(&server.run_deps(), bot);
+                server.enqueue_bot(bot);
             }
             ReleaseOutcome::Released
         }

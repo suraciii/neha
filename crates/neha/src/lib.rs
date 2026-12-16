@@ -26,6 +26,7 @@ pub mod guides;
 pub mod id;
 pub mod identity;
 pub mod memory;
+pub mod model;
 pub mod plugin;
 pub mod record;
 pub mod redact;

@@ -23,7 +23,6 @@ pub(crate) fn schema_database<E: std::fmt::Display>(error: E) -> SchemaError {
 ///
 /// SQLite drops them in the schema 39 migration; PostgreSQL keeps them across
 /// `--expand` for rolling N-1 compatibility and drops them during `--contract`.
-#[doc(hidden)]
 pub const RETIRED_V39_TABLES: [&str; 7] = [
     "tokens",
     "sessions",
@@ -38,7 +37,6 @@ pub const RETIRED_V39_TABLES: [&str; 7] = [
 ///
 /// SQLite adds the `proj_messages_fts` virtual table separately. Its shadow
 /// tables are implementation details and are not Space business tables.
-#[doc(hidden)]
 pub const V37_TABLES: [&str; 14] = [
     "space_entities",
     "proj_messages",
@@ -60,7 +58,6 @@ pub const V37_TABLES: [&str; 14] = [
 ///
 /// These tables are not projections: replay rebuilds neither reasoning text,
 /// Run metadata, immutable usage billing records, nor quota configuration.
-#[doc(hidden)]
 pub const V38_TABLES: [&str; 5] = [
     "run_reasoning",
     "run_metadata",
@@ -74,7 +71,6 @@ pub const V38_TABLES: [&str; 5] = [
 /// `compute_usage_records` is not a projection: replay never rebuilds the
 /// immutable Hosted Compute billing ledger, and ending a Run or a Computer
 /// keeps its rows.
-#[doc(hidden)]
 pub const V40_TABLES: [&str; 1] = ["compute_usage_records"];
 
 /// The auxiliary tables added by the additive schema 42 expansion.
@@ -86,7 +82,6 @@ pub const V40_TABLES: [&str; 1] = ["compute_usage_records"];
 /// already routed; `channel_approval_tags` keeps the final Approval tag
 /// assignment across a restart. They are not projections: replay rebuilds none, and
 /// deleting a connection deletes its origin and inbound rows explicitly.
-#[doc(hidden)]
 pub const V42_TABLES: [&str; 4] = [
     "channel_approval_tags",
     "channel_connections",
@@ -101,7 +96,6 @@ pub const V42_TABLES: [&str; 4] = [
 /// keep living in `space_secrets` under the same master key. The table is not a
 /// projection, so replay never rebuilds it and ending a process deletes its row
 /// explicitly.
-#[doc(hidden)]
 pub const V44_TABLES: [&str; 1] = ["background_processes"];
 
 /// The auxiliary table added by the additive schema 45 expansion.
@@ -112,7 +106,6 @@ pub const V44_TABLES: [&str; 1] = ["background_processes"];
 /// object metadata. It is not a projection, so replay never rebuilds it, and
 /// it is not part of the Event Record. The table carries no ciphertext and no
 /// archive bytes; the object lives in the deployment's File store.
-#[doc(hidden)]
 pub const V45_TABLES: [&str; 1] = ["computer_workspace_archives"];
 
 /// The projection tables added by the additive schema 38 expansion.
@@ -122,7 +115,6 @@ pub const V45_TABLES: [&str; 1] = ["computer_workspace_archives"];
 /// keeps its single row per File ID for the download path.
 /// `proj_message_cursors` keeps one row per recorded Message cursor, so a
 /// repeated `MessageAdded` for one ID at a later cursor stays addressable.
-#[doc(hidden)]
 pub const V38_PROJECTION_TABLES: [&str; 2] = ["proj_file_scopes", "proj_message_cursors"];
 
 /// The statements that create the tables of schema version 1.

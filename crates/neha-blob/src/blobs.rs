@@ -43,14 +43,12 @@ pub const MAX_PLUGIN_ARCHIVE_BYTES: u64 = 64 * 1024 * 1024;
 /// single-object, single-method, and short-lived. The restore download uses
 /// the same TTL for the same reason while the waiting budget stays five
 /// minutes.
-#[doc(hidden)]
 pub const WORKSPACE_ARCHIVE_PRESIGN_TTL: Duration = Duration::from_secs(45 * 60);
 
 /// A single-object presigned request: the URL and the signed headers the
 /// transfer Job must replay. `Debug` is deliberately omitted so a presigned
 /// URL or signed header can never be logged by accident.
 #[derive(Clone, Eq, PartialEq)]
-#[doc(hidden)]
 pub struct PresignedTransfer {
     /// The complete presigned URL.
     pub uri: String,
@@ -82,7 +80,6 @@ pub fn archive_nonce_from_id(id: &Id) -> String {
 /// archive. The nonce is 12 lowercase hex characters from a fresh random Id's
 /// random suffix.
 #[cfg_attr(test, allow(dead_code))]
-#[doc(hidden)]
 pub fn new_workspace_archive_nonce() -> String {
     archive_nonce_from_id(&Id::new())
 }
@@ -94,7 +91,6 @@ pub fn new_workspace_archive_nonce() -> String {
 /// nonce comes from [`new_workspace_archive_nonce`] and is persisted in the
 /// ledger when the archive starts, so a crash keeps using the same key and a
 /// delayed orphan delete can never match a later archive generation.
-#[doc(hidden)]
 pub fn workspace_archive_key(computer: Id, generation: u64, nonce: &str) -> String {
     format!("workspaces/{computer}/gen-{generation}-{nonce}.tar.gz")
 }
@@ -104,7 +100,6 @@ pub fn workspace_archive_key(computer: Id, generation: u64, nonce: &str) -> Stri
 /// Only `workspaces/<uuid>/gen-<decimal>-<8..16 hex nonce>.tar.gz` is an
 /// archive object; legacy nonce-less keys and any other path under the prefix
 /// are foreign and never swept.
-#[doc(hidden)]
 pub fn worker_archive_key_generation(key: &str) -> Option<u64> {
     let rest = key.strip_prefix("workspaces/")?;
     let (computer, file) = rest.split_once('/')?;
@@ -124,7 +119,6 @@ pub fn worker_archive_key_generation(key: &str) -> Option<u64> {
 
 /// One canonical Workspace archive object listed from the store.
 #[derive(Clone, Debug, Eq, PartialEq)]
-#[doc(hidden)]
 pub struct ListedArchiveObject {
     /// Canonical archive object key relative to the Space's store root.
     pub key: String,
@@ -215,7 +209,6 @@ impl Blobs {
     }
 
     /// Checks a deployment store before any Space home exists.
-    #[doc(hidden)]
     pub async fn check_storage(storage: &Storage) -> Result<(), BlobsError> {
         match storage {
             Storage::Local => Ok(()),
@@ -381,7 +374,6 @@ impl Blobs {
     }
 
     /// Signs one Workspace archive `PUT` for a short-lived transfer Job.
-    #[doc(hidden)]
     pub async fn presign_workspace_archive_write(
         &self,
         key: &str,
@@ -391,7 +383,6 @@ impl Blobs {
     }
 
     /// Signs one Workspace archive `GET` for a short-lived transfer Job.
-    #[doc(hidden)]
     pub async fn presign_workspace_archive_read(
         &self,
         key: &str,
@@ -436,7 +427,6 @@ impl Blobs {
     /// A missing object is [`BlobsError::ArchiveMissing`], distinct from a
     /// store outage, so archive verification fails closed without retrying the
     /// PVC deletion.
-    #[doc(hidden)]
     pub async fn workspace_archive_head(&self, key: &str) -> Result<u64, BlobsError> {
         match self.operator.stat(key).await {
             Ok(metadata) => Ok(metadata.content_length()),
@@ -447,7 +437,6 @@ impl Blobs {
 
     /// Deletes one Workspace archive object. An already absent object is the
     /// requested state.
-    #[doc(hidden)]
     pub async fn delete_workspace_archive(&self, key: &str) -> Result<(), BlobsError> {
         match self.operator.delete(key).await {
             Ok(()) => Ok(()),
@@ -462,7 +451,6 @@ impl Blobs {
     /// Only complete file entries under `workspaces/` with a canonical archive
     /// key are returned. `last_modified_micros` is `None` when the store did
     /// not report a parseable time; callers must fail closed on it.
-    #[doc(hidden)]
     pub async fn list_workspace_archive_objects(
         &self,
     ) -> Result<Vec<ListedArchiveObject>, BlobsError> {
@@ -608,7 +596,6 @@ impl Blobs {
     }
 
     /// Opens one File's bytes for a streaming response.
-    #[doc(hidden)]
     pub async fn get_stream(&self, sha256: &str) -> Result<BlobStream, BlobsError> {
         let key = key(sha256)?;
         let metadata = self
@@ -671,7 +658,6 @@ impl Blobs {
 /// The deployment store is always scoped through `for_space` here, so an
 /// empty base prefix still removes only `spaces/<space_id>/`. Deleting an
 /// absent prefix is already the requested state.
-#[doc(hidden)]
 pub async fn purge_s3_space(base: &S3Storage, space_id: Id) -> Result<(), BlobsError> {
     let scoped = base.for_space(space_id);
     let operator = s3_operator(&scoped)?;
@@ -687,7 +673,6 @@ pub async fn purge_s3_space(base: &S3Storage, space_id: Id) -> Result<(), BlobsE
 // The stream is moved straight into the response body; boxing it would add an
 // allocation to every download only to shrink this short-lived enum.
 #[allow(clippy::large_enum_variant)]
-#[doc(hidden)]
 pub enum BlobStream {
     /// A stored object with no bytes.
     Empty,
@@ -946,7 +931,6 @@ pub enum BlobsError {
 impl BlobsError {
     /// Names the stage that failed, for logs; the display text can carry a
     /// remote response body and must not.
-    #[doc(hidden)]
     pub fn kind(&self) -> &'static str {
         match self {
             Self::Open(_) => "open",
@@ -989,7 +973,6 @@ impl BlobsError {
     }
 
     /// Returns whether the store has no object under the requested key.
-    #[doc(hidden)]
     pub fn is_missing(&self) -> bool {
         match self {
             Self::Backend(error) => error.kind() == ErrorKind::NotFound,
@@ -1002,13 +985,11 @@ impl BlobsError {
     }
 
     /// Returns whether a Plugin archive exceeds the bounded read limit.
-    #[doc(hidden)]
     pub fn is_too_large(&self) -> bool {
         matches!(self, Self::PluginArchiveTooLarge)
     }
 
     /// Returns whether a remote archive ended before its advertised length.
-    #[doc(hidden)]
     pub fn is_incomplete(&self) -> bool {
         matches!(self, Self::PluginArchiveIncomplete)
     }

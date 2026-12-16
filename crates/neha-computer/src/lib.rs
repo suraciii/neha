@@ -51,22 +51,6 @@ pub mod screen_backend;
 pub mod screen_driver;
 pub mod signals;
 
-/// The bubblewrap mount rules shared with another crate's sandbox.
-pub use neha_sandbox::sandbox;
-
-#[cfg(windows)]
-pub use neha_sandbox::win32;
-
-/// Darwin process-tree helpers shared with another crate's sandbox.
-///
-/// The stdio MCP sandbox starts a server in its own process group and keeps
-/// the tree that leaves that group observable, so it needs the same sampling
-/// and group-kill calls this crate uses for a Computer's shell.
-#[cfg(target_os = "macos")]
-pub mod darwin {
-    pub use neha_sandbox::darwin_process::{Tree, kill_group};
-}
-
 // The Computer vocabulary is defined in `neha::computer`; re-export it here so
 // every historical `neha_computer::*` path keeps working.
 pub use neha::computer::*;

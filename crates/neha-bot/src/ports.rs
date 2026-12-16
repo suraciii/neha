@@ -227,6 +227,11 @@ pub trait BotLinksPort: Send + Sync {
     fn offers_apps(&self, computer: &neha_record::state::ComputerView, acting: Id) -> bool;
     /// Returns whether a Local Computer supports local screen control.
     fn supports_local_control(&self, computer: Id) -> bool;
+    /// Returns whether the Space holds this Computer out for a Workspace reset.
+    ///
+    /// The reset mark is process-local Space state: a reset holds every Run
+    /// on its Computer until the Workspace is ready again.
+    fn computer_resetting(&self, computer: Id) -> bool;
 }
 
 /// The SSH capabilities a Bot's approval and management flows ask for.
@@ -277,6 +282,10 @@ pub trait BotHost: Send + Sync {
     fn schedule_container<'a>(&'a self, chat: Id) -> BoxFuture<'a, Result<Vec<Id>, String>>;
     /// Returns the Space's ephemeral runtime state, when the host has one.
     fn runtime(&self) -> Option<SharedRuntime>;
+    /// Returns whether one Computer's Workspace is resetting, or the host
+    /// cannot tell; a host that cannot read its runtime keeps Runs off the
+    /// Computer.
+    fn computer_resetting(&self, computer: Id) -> bool;
 }
 
 /// The write-admission port the Canvas and Memory gates use.

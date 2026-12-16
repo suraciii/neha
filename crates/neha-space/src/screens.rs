@@ -49,10 +49,8 @@ pub(crate) trait ScreenHost: Send + Sync {
     fn state(&self) -> &crate::state::SharedState;
     /// The live Computer link table.
     fn links(&self) -> &crate::computer_link::ComputerLinks;
-    /// The Bot run queue that resumes waiting Runs.
-    fn runs(&self) -> &neha_bot::run::RunQueue;
-    /// The dependencies a resumed Run pump needs.
-    fn run_deps(&self) -> neha_bot::run::RunDeps;
+    /// Wakes one Bot's waiting Runs after a screen change resumes them.
+    fn enqueue_bot(&self, bot: Id);
     /// The Worker runtime when this Space hosts Worker-backed Computers.
     fn worker_runtime(&self) -> Option<&Arc<crate::workers::WorkerRuntime>>;
     /// The projected Record store.
@@ -679,7 +677,7 @@ impl Screens {
             control::notify_control_change(server.links(), server.state(), &change);
             drop(ordering);
             for bot in resumed {
-                server.runs().enqueue_deps(&server.run_deps(), bot);
+                server.enqueue_bot(bot);
             }
         }
         Ok(cancelled)

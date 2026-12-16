@@ -58,8 +58,6 @@ use crate::postgres::lease::SpaceLease;
 
 pub(crate) mod preload;
 pub(crate) mod projected;
-#[cfg(test)]
-mod sqlite_history_test;
 
 /// A Space's record.
 #[derive(Clone)]
@@ -1025,9 +1023,6 @@ impl Store {
         computer: Id,
         now: i64,
     ) -> Result<(), StoreError> {
-        if !self.backend.workspace_archive_policy().is_active() {
-            return Ok(());
-        }
         self.backend.record_workspace_awake(computer, now).await
     }
 
@@ -1040,9 +1035,6 @@ impl Store {
         computer: Id,
         now: i64,
     ) -> Result<(), StoreError> {
-        if !self.backend.workspace_archive_policy().is_active() {
-            return Ok(());
-        }
         self.backend.record_computer_unassigned(computer, now).await
     }
 
@@ -1055,9 +1047,6 @@ impl Store {
         computer: Id,
         now: i64,
     ) -> Result<(), StoreError> {
-        if !self.backend.workspace_archive_policy().is_active() {
-            return Ok(());
-        }
         self.backend.clear_computer_unassigned(computer, now).await
     }
 
@@ -1075,9 +1064,6 @@ impl Store {
         computer: Id,
         now: i64,
     ) -> Result<bool, StoreError> {
-        if !self.backend.workspace_archive_policy().is_active() {
-            return Ok(false);
-        }
         self.backend.record_workspace_activity(computer, now).await
     }
 
@@ -1095,11 +1081,6 @@ impl Store {
         now: i64,
         object_key: &str,
     ) -> Result<Option<i64>, StoreError> {
-        if object_key.is_empty() {
-            return Err(StoreError::Corrupt(
-                "a Workspace archive object key must not be empty".to_owned(),
-            ));
-        }
         self.backend
             .begin_workspace_archive(computer, now, object_key.to_owned())
             .await
@@ -1118,9 +1099,6 @@ impl Store {
         computer: Id,
         now: i64,
     ) -> Result<bool, StoreError> {
-        if !self.backend.workspace_archive_policy().is_active() {
-            return Ok(false);
-        }
         self.backend.defer_workspace_archive(computer, now).await
     }
 

@@ -7,12 +7,14 @@ Checks deterministic invariants over `crates/` with zero Rust compilation:
    transitive layer and heavy-I/O checks via `cargo metadata --all-features`
    (`--with-metadata`).
 2. Workspace Cargo.toml forbidden dependency boundaries (including renamed
-   packages).
+   packages), plus their transitive reachability under `--with-metadata`.
 3. `neha-host::control_plane` never references runtime/Space handles.
 4. `neha-space::board` is imported only from Tier 5 (`commands`, `dispatch`,
    `server`, `space`).
 5. `neha-space::vault` and the external `neha_vault` crate are never imported
-   by Tier 1 (`shared`), Computer/SSH, Billing, or Board modules.
+   by Tier 1 (`shared`), Computer/SSH, Billing, or Board modules, and the
+   external `neha_bot` crate is never imported by Tier 1-2 modules; renamed
+   dependency aliases in `crates/neha-space/Cargo.toml` are resolved.
 6. `neha-space` 5-tier FSD layering parsed from `crates/neha-space/src/lib.rs`
    (`// Tier 1` .. `// Tier 5`) with a strict shrinking ratchet for existing
    upward edges (both new upward edges and stale allowlist entries fail).
@@ -108,6 +110,7 @@ FORBIDDEN_CRATE_DEPS: dict[str, tuple[set[str], str]] = {
             "neha-host-api",
             "neha-gateway",
             "neha-deployment",
+            "neha-relay",
             "neha-supervisor-docker",
             "neha-supervisor-k8s",
             "webauthn-rs",
@@ -120,12 +123,14 @@ FORBIDDEN_CRATE_DEPS: dict[str, tuple[set[str], str]] = {
         {
             "neha-space",
             "neha-space-api",
+            "neha-relay",
             "neha-record-sql",
             "neha-bot",
             "neha-vault",
             "neha-mcp",
             "neha-channel",
             "neha-computer",
+            "neha-loop",
         },
         "keep `neha-host` the pure Control Plane; the Deployment runtime lives in `neha-deployment`",
     ),
@@ -232,9 +237,12 @@ FORBIDDEN_CRATE_DEPS: dict[str, tuple[set[str], str]] = {
             "neha-host-api",
             "neha-gateway",
             "neha-deployment",
+            "neha-space-api",
+            "neha-sql",
+            "neha-record-sql",
             "sqlx",
         },
-        "keep `neha-relay` a standalone tunnel transport with no Space, Control Plane, Gateway, Deployment, or SQL dependency",
+        "keep `neha-relay` a standalone tunnel transport with no Space, Control Plane, Gateway, Deployment, SQL, or SQLx dependency",
     ),
     "neha-vault": (
         {
@@ -748,6 +756,56 @@ def _manifest_deps(
     return deps
 
 
+def _renamed_dep_identifiers(
+    data: dict[str, object],
+    workspace_renames: dict[str, str] | None,
+    package: str,
+) -> set[str]:
+    """Return Rust identifiers that name `package` in one crate manifest.
+
+    Includes the canonical `neha_vault`/`neha_bot` spelling and every
+    dependency alias (`alias = { package = "neha-vault", ... }`, including a
+    renamed `workspace = true` dependency) so `use alias::...` cannot bypass
+    an external import scan. All dependency tables count; test-only code is
+    stripped separately. An explicit alias wins over the canonical spelling
+    when it binds that identifier to another package.
+    """
+    aliases: dict[str, str] = {}
+
+    def add_table(table: object) -> None:
+        if not isinstance(table, dict):
+            return
+        for key, spec in table.items():
+            if not isinstance(key, str) or not isinstance(spec, dict):
+                continue
+            ident = key.replace("-", "_")
+            if isinstance(spec.get("package"), str):
+                aliases[ident] = spec["package"]
+            elif spec.get("workspace") is True:
+                renamed = (workspace_renames or {}).get(key)
+                if renamed is not None:
+                    aliases[ident] = renamed
+            else:
+                aliases[ident] = key
+
+    add_table(data.get("dependencies"))
+    add_table(data.get("dev-dependencies"))
+    add_table(data.get("build-dependencies"))
+    target = data.get("target")
+    if isinstance(target, dict):
+        for target_cfg in target.values():
+            if isinstance(target_cfg, dict):
+                add_table(target_cfg.get("dependencies"))
+                add_table(target_cfg.get("dev-dependencies"))
+                add_table(target_cfg.get("build-dependencies"))
+
+    canonical = package.replace("-", "_")
+    idents = {ident for ident, pkg in aliases.items() if pkg == package}
+    if aliases.get(canonical, package) == package:
+        idents.add(canonical)
+    return idents
+
+
 def load_workspace_manifests(
     root: Path,
 ) -> tuple[dict[str, tuple[str, dict[str, object]]], list[str]]:
@@ -998,7 +1056,7 @@ def check_metadata_graph(
     layer_allowlist: frozenset[tuple[str, str]] = WORKSPACE_LAYER_ALLOWLIST,
     manifest_paths: dict[str, str] | None = None,
 ) -> list[str]:
-    """Verify transitive normal/build layer and heavy-I/O purity from `cargo metadata`."""
+    """Verify transitive normal/build layer, heavy-I/O, and forbidden-crate purity."""
     problems: list[str] = []
     packages = metadata.get("packages")
     resolve = metadata.get("resolve")
@@ -1112,6 +1170,63 @@ def check_metadata_graph(
 
                 queue.append(nxt)
 
+    # `FORBIDDEN_CRATE_DEPS` also applies to transitive normal/build edges for
+    # every source crate, including app shells without `api = true`. `adj`
+    # already excludes dev-only edges.
+    #
+    # Workspace forbidden targets fail whenever they are reachable. External
+    # forbidden targets fail unless the last workspace crate on the path is an
+    # `infra` adapter or base, which encapsulates its external dependency
+    # closure (`neha-space -> neha-ssh -> russh -> ssh-key -> argon2`). The
+    # two-state BFS tracks whether the most recent workspace crate is a
+    # non-infra crate (`tainted`), so an external target is still reported when
+    # any non-infra route reaches it. Report each target once per source with
+    # the shortest reported chain.
+    for src, (forbidden, guidance) in sorted(FORBIDDEN_CRATE_DEPS.items()):
+        start = id_by_name.get(src)
+        if start is None:
+            continue
+        rel = paths.get(src, f"crates/{src}/Cargo.toml")
+        start_state = (start, arch[src][0] != "infra")
+        visited_states: set[tuple[str, bool]] = {start_state}
+        parent_state: dict[tuple[str, bool], tuple[str, bool]] = {}
+        queue: deque[tuple[str, bool]] = deque([start_state])
+        reported_forbidden: set[str] = set()
+
+        def state_chain(state: tuple[str, bool]) -> str:
+            chain = [pkg_name.get(state[0], state[0])]
+            walk = state
+            while walk in parent_state:
+                walk = parent_state[walk]
+                chain.append(pkg_name.get(walk[0], walk[0]))
+            chain.reverse()
+            return " -> ".join(chain)
+
+        while queue:
+            state = queue.popleft()
+            cur, tainted = state
+            for nxt in adj.get(cur, []):
+                is_workspace = nxt in workspace_ids
+                if is_workspace:
+                    nxt_name = pkg_name.get(nxt, nxt)
+                    next_tainted = arch.get(nxt_name, ("", False, False))[0] != "infra"
+                else:
+                    next_tainted = tainted
+                nxt_state = (nxt, next_tainted)
+                if nxt_state in visited_states:
+                    continue
+                visited_states.add(nxt_state)
+                parent_state[nxt_state] = state
+                nxt_name = pkg_name.get(nxt, nxt)
+                if nxt_name in forbidden and nxt_name not in reported_forbidden:
+                    if is_workspace or next_tainted:
+                        reported_forbidden.add(nxt_name)
+                        problems.append(
+                            f"{rel}: forbidden transitive dependency `{nxt_name}` "
+                            f"({guidance}) (via {state_chain(nxt_state)})"
+                        )
+                queue.append(nxt_state)
+
     return problems
 
 
@@ -1192,14 +1307,14 @@ def check_control_plane_isolation(root: Path) -> list[str]:
             if target == "runtime":
                 problems.append(
                     f"{rel}:{lineno}: control_plane must not reference `crate::runtime` "
-                    f"(move Space lifecycle calls to `neha_host::runtime` behind `neha_space::seam`)"
+                    f"(move Space lifecycle calls to `neha_deployment::runtime` behind `neha_space::seam`)"
                 )
         for lineno, line in enumerate(cleaned.splitlines(), 1):
             for pattern, name in CONTROL_PLANE_FORBIDDEN_SYMBOLS:
                 if pattern.search(line):
                     problems.append(
                         f"{rel}:{lineno}: control_plane must not reference `{name}` "
-                        f"(move Space lifecycle calls to `neha_host::runtime` behind `neha_space::seam`)"
+                        f"(move Space lifecycle calls to `neha_deployment::runtime` behind `neha_space::seam`)"
                     )
     return problems
 
@@ -1252,6 +1367,19 @@ def check_neha_space_layering(
 
     tiers, tier_problems = parse_neha_space_tiers(lib_path)
     problems.extend(tier_problems)
+    space_manifest_path = root / "crates" / "neha-space" / "Cargo.toml"
+    space_manifest: dict[str, object] = {}
+    if space_manifest_path.exists():
+        loaded = tomllib.loads(space_manifest_path.read_text(encoding="utf-8"))
+        if isinstance(loaded, dict):
+            space_manifest = loaded
+    workspace_renames = _workspace_dep_renames(root)
+    vault_idents = sorted(
+        _renamed_dep_identifiers(space_manifest, workspace_renames, "neha-vault")
+    )
+    bot_idents = sorted(
+        _renamed_dep_identifiers(space_manifest, workspace_renames, "neha-bot")
+    )
     test_only = collect_test_only_files(src_dir)
     seen_allowlisted: set[tuple[str, str]] = set()
 
@@ -1280,10 +1408,30 @@ def check_neha_space_layering(
             src_tier == 1 or src_mod in VAULT_FORBIDDEN_T2_MODULES or src_mod == "board"
         )
         if vault_blocked:
-            for lineno in extract_external_crate_lines(cleaned, "neha_vault"):
+            vault_lines = sorted(
+                {
+                    lineno
+                    for ident in vault_idents
+                    for lineno in extract_external_crate_lines(cleaned, ident)
+                }
+            )
+            for lineno in vault_lines:
                 problems.append(
                     f"{rel}:{lineno}: `{src_mod}` must not import `neha_vault` "
                     f"(SSH credentials live in `space_secrets`, and Billing/Board stay Vault-free)"
+                )
+        if src_tier <= 2:
+            bot_lines = sorted(
+                {
+                    lineno
+                    for ident in bot_idents
+                    for lineno in extract_external_crate_lines(cleaned, ident)
+                }
+            )
+            for lineno in bot_lines:
+                problems.append(
+                    f"{rel}:{lineno}: `{src_mod}` must not import `neha_bot` "
+                    f"(Tier 1-2 modules stay below the Bot engine; route Bot work through Tier 3+)"
                 )
         reported_edges: set[tuple[str, str]] = set()
         for lineno, dst_mod in extract_root_targets(cleaned, include_super):

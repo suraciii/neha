@@ -1,5 +1,5 @@
 //! The Control Plane: Accounts, Host Sessions, passkeys, Authenticators,
-//! Space directory, Deployment Providers, credits, and database migration.
+//! Space directory, Deployment Providers, and credits.
 //!
 //! `neha-host` is the pure Control Plane. It owns the Host schema and the
 //! offline Space directory, and it exposes narrow seams for the Deployment

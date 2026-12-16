@@ -51,7 +51,7 @@ uuid = { workspace = true, features = ["v7"] }
 webauthn-rs = { version = "0.6.2", default-features = false, features = ["danger-allow-state-serialisation"] }
 
 [dev-dependencies]
-p256 = "0.14"
+p256.workspace = true
 proptest.workspace = true
 rsa = "0.10"
 tempfile.workspace = true

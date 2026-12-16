@@ -110,7 +110,6 @@ impl GatewayAuth {
 
 /// The proxy trust configuration of one listener.
 #[derive(Clone, Debug)]
-#[doc(hidden)]
 pub struct ProxyConfig {
     deployment: DeploymentMode,
     trusted: Option<TrustedProxies>,
@@ -178,7 +177,6 @@ impl ProxyConfig {
     }
 
     /// Signs one internal Gateway request when Gateway authentication is configured.
-    #[doc(hidden)]
     pub fn sign_internal(&self, method: &Method, uri: &Uri, host: &str) -> Option<String> {
         self.gateway
             .as_ref()
@@ -186,14 +184,12 @@ impl ProxyConfig {
     }
 
     /// Reads the proxy and Gateway settings for one deployment mode.
-    #[doc(hidden)]
     pub fn from_env(deployment: DeploymentMode) -> Result<Self, String> {
         Self::from_env_lookup(deployment, |name| std::env::var_os(name))
     }
 
     /// Reads the proxy and Gateway settings for one deployment mode from a
     /// caller-supplied environment lookup.
-    #[doc(hidden)]
     pub fn from_env_lookup(
         deployment: DeploymentMode,
         mut lookup: impl FnMut(&str) -> Option<std::ffi::OsString>,
@@ -212,7 +208,6 @@ impl ProxyConfig {
 
     /// Returns the deployment this policy was validated for.
     #[must_use]
-    #[doc(hidden)]
     pub fn deployment(&self) -> DeploymentMode {
         self.deployment
     }
@@ -221,19 +216,17 @@ impl ProxyConfig {
     ///
     /// Delegated Spaces sit behind the same reverse proxy or signed Gateway as
     /// the root listener, so they share its trusted-proxy configuration.
-    #[doc(hidden)]
     pub fn for_delegated_space(&self) -> Self {
         self.clone()
     }
 
     /// Returns the client address, trusting forwarded values only from a
     /// configured proxy: a signed Gateway in its ranges, or an address named
-    /// in [`TrustedProxies`].
+    /// in the trusted-proxy configuration.
     ///
     /// A loopback peer is not trusted by default. A process inside a sandbox
     /// shares the machine's loopback, so trusting it would let that process
     /// choose the address a sign-in attempt counts against.
-    #[doc(hidden)]
     pub fn client_ip(
         &self,
         peer: IpAddr,
@@ -273,7 +266,6 @@ impl ProxyConfig {
 
     /// Returns whether an internal control request may pass the proxy gate.
     #[must_use]
-    #[doc(hidden)]
     pub fn internal_allowed(
         &self,
         peer: IpAddr,

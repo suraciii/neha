@@ -55,7 +55,10 @@ flate2 = "1"
 futures-util = "0.3"
 hmac = "0.13"
 http = "1"
+http-body = "1"
 http-body-util = "0.1"
+hyper = { version = "1", default-features = false }
+hyper-util = { version = "0.1", default-features = false }
 jsonwebtoken = { version = "12", default-features = false, features = ["aws_lc_rs"] }
 jiff = { version = "1.0", default-features = false, features = ["std", "serde"] }
 json-subscriber = { version = "0.3.1", features = ["tracing-log"] }
@@ -99,6 +102,7 @@ tracing-subscriber = { version = "0.3", default-features = false, features = ["e
 opentelemetry = { version = "0.33", default-features = false, features = ["trace", "metrics"] }
 opentelemetry_sdk = { version = "0.33", default-features = false, features = ["trace", "metrics"] }
 tracing-opentelemetry = { version = "0.34", default-features = false, features = ["tracing-log"] }
+p256 = "0.14"
 zeroize = "1.9"
 
 # Workspace-wide lints. `cargo clippy -- -D warnings` turns every warning into a

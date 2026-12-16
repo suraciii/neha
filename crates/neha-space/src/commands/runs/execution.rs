@@ -74,7 +74,7 @@ fn lazy_connector(
         Arc::clone(&plane.links),
         plane.worker_runtime.clone(),
         plane.compute_meter.clone(),
-        Arc::clone(&plane.runs),
+        plane.runs.drain_changes(),
         plane.state.clone(),
         plane.runs.stop_changes(),
         budget,
@@ -148,9 +148,16 @@ pub(crate) async fn finish_quiet_run(
         )
         .await;
     }
+    let space_url = plane
+        .runtime
+        .lock()
+        .map_err(|_| ApiError::internal("runtime state lock"))?
+        .url
+        .clone();
     let system_env = bot_environment(
         state,
-        &plane.runtime,
+        &plane.bot_runtime,
+        space_url.as_deref(),
         &pending,
         links.hosted_workers(),
         links,
@@ -826,9 +833,16 @@ pub(crate) async fn finish_run_with(
     // A Vault entry that cannot be read no longer stops the run: each
     // action resolves its own entries, delivers the readable ones, and leaves
     // an unreadable one out.
+    let space_url = plane
+        .runtime
+        .lock()
+        .map_err(|_| ApiError::internal("runtime state lock"))?
+        .url
+        .clone();
     let system_env = bot_environment(
         state,
-        &plane.runtime,
+        &plane.bot_runtime,
+        space_url.as_deref(),
         &pending,
         links.hosted_workers(),
         links,

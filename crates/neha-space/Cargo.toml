@@ -35,10 +35,7 @@ postgres = ["sqlx/postgres", "sqlx/uuid", "dep:uuid", "neha-record-sql/postgres"
 axum = { workspace = true, features = ["http1", "json", "tokio", "ws"] }
 base64.workspace = true
 bytes.workspace = true
-flate2.workspace = true
-tempfile.workspace = true
 futures-util.workspace = true
-libc.workspace = true
 neha = { path = "../neha", features = ["cluster"] }
 neha-blob = { path = "../neha-blob" }
 neha-bot = { path = "../neha-bot" }
@@ -70,16 +67,17 @@ thiserror.workspace = true
 zeroize.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "net", "process", "rt", "sync", "time"] }
 tower = { workspace = true, features = ["util"] }
-toml = "1.2"
+toml.workspace = true
 tracing.workspace = true
 sad-web-push = { version = "0.12", default-features = false }
-p256 = { version = "0.14", features = ["ecdh", "ecdsa"] }
+p256 = { workspace = true, features = ["ecdh", "ecdsa"] }
 
 [dev-dependencies]
 neha-bot = { path = "../neha-bot", features = ["test-support"] }
 neha-record = { path = "../neha-record", features = ["test-support"] }
 neha-record-sql = { path = "../neha-record-sql", features = ["test-support"] }
 aes-gcm.workspace = true
+flate2.workspace = true
 hkdf = "0.13"
 opentelemetry.workspace = true
 opentelemetry_sdk.workspace = true
@@ -96,6 +94,7 @@ neha-ssh = { path = "../neha-ssh", features = ["test-support"] }
 neha-supervisor-client = { path = "../neha-supervisor-client", features = ["test-support"] }
 neha-telemetry = { path = "../neha-telemetry", features = ["test-support"] }
 tar.workspace = true
+tempfile.workspace = true
 tower = { workspace = true, features = ["util"] }
 tracing-subscriber.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }

@@ -36,6 +36,26 @@ fn workspace_archive_from_row(row: &DbRow) -> Result<WorkspaceArchiveRow, StoreE
     })
 }
 
+/// Returns whether `policy` enables new Workspace archive tracking writes.
+///
+/// Both SQL backends call this before touching their database, so a
+/// deployment with archiving disabled (`idle_days == 0` or always-on) runs no
+/// archive tracking I/O at all.
+pub(super) fn tracking_active(policy: WorkspaceArchivePolicy) -> bool {
+    policy.is_active()
+}
+
+/// Validates a pending Workspace archive object key before a backend writes.
+///
+/// Both SQL backends call this before opening a transaction, so an empty key
+/// never touches an archive row.
+pub(super) fn validate_object_key(object_key: &str) -> Result<(), StoreError> {
+    if object_key.is_empty() {
+        return Err(corrupt("a Workspace archive object key must not be empty"));
+    }
+    Ok(())
+}
+
 /// Inserts or replaces one Workspace archive row.
 ///
 /// The pair `(space_id, computer_id)` is the key in PostgreSQL and

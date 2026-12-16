@@ -12,21 +12,27 @@ layer = "infra"
 [features]
 # Compiles the in-process fake S3 service used by Workspace archive and
 # plugin tests.
-test-support = ["dep:axum", "tokio/rt-multi-thread"]
+test-support = [
+    "dep:axum",
+    "tokio/net",
+    "tokio/rt-multi-thread",
+    "tokio/sync",
+    "tokio/time",
+]
 
 [dependencies]
-axum = { workspace = true, features = ["http1", "json", "tokio"], optional = true }
+axum = { workspace = true, features = ["http1", "tokio"], optional = true }
 bytes.workspace = true
 futures-util.workspace = true
 neha = { path = "../neha" }
 opendal = { version = "0.59", default-features = false, features = ["services-fs", "services-s3", "executors-tokio", "http-transport-reqwest", "layers-timeout"] }
 thiserror.workspace = true
-tokio = { workspace = true, features = ["fs", "io-util", "net", "rt", "sync", "time"] }
+tokio = { workspace = true, features = ["fs", "io-util"] }
 
 [dev-dependencies]
 reqwest = { workspace = true, features = ["rustls"] }
 tempfile.workspace = true
-tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
 
 [lints]
 workspace = true

@@ -1,16 +1,18 @@
 //! The Control Plane layering gate.
 //!
 //! This is a deliberately small source scan over an explicit file manifest,
-//! not a parser: the repository forbids layering-parsing scripts, and the
-//! durable enforcement of this boundary is the module boundary itself. The list
-//! is explicit so adding a Control Plane file is a considered edit, and the
-//! test fails when a listed file names a runtime dependency.
+//! not a parser: the durable enforcement of this boundary is the module
+//! boundary itself, which `scripts/check_arch.py` checks too. The list is
+//! explicit so adding a Control Plane file is a considered edit, and the test
+//! fails when a listed file names a runtime dependency.
 
 /// Every production file that belongs to the Control Plane half of `neha-host`.
 const CONTROL_PLANE: &[(&str, &str)] = &[
     ("control_plane/mod.rs", include_str!("mod.rs")),
     ("control_plane/identity.rs", include_str!("identity.rs")),
     ("control_plane/directory.rs", include_str!("directory.rs")),
+    ("control_plane/external.rs", include_str!("external.rs")),
+    ("control_plane/handoff.rs", include_str!("handoff.rs")),
     ("control_plane/address.rs", include_str!("address.rs")),
     ("control_plane/key.rs", include_str!("key.rs")),
     ("control_plane/recovery.rs", include_str!("recovery.rs")),
@@ -28,6 +30,14 @@ const CONTROL_PLANE: &[(&str, &str)] = &[
     ("store/accounts.rs", include_str!("../store/accounts.rs")),
     ("store/sessions.rs", include_str!("../store/sessions.rs")),
     ("store/spaces.rs", include_str!("../store/spaces.rs")),
+    (
+        "store/identities.rs",
+        include_str!("../store/identities.rs"),
+    ),
+    (
+        "store/plugin_settings.rs",
+        include_str!("../store/plugin_settings.rs"),
+    ),
     ("store/security.rs", include_str!("../store/security.rs")),
     ("store/billing.rs", include_str!("../store/billing.rs")),
 ];

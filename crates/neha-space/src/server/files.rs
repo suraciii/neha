@@ -344,7 +344,7 @@ async fn bot_bearer(
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let mut runtime = server
-            .runtime
+            .bot_runtime
             .lock()
             .map_err(|_| ApiError::internal("runtime state lock"))?;
         runtime.bot_token(&state, raw).ok_or_else(|| {
@@ -543,7 +543,7 @@ pub(super) async fn bot_message(
             commands::HandoffDeps {
                 store: server.store.as_ref(),
                 state: &server.state,
-                runtime: &server.runtime,
+                runtime: &server.bot_runtime,
                 groups: server.locks.groups(),
                 runs: &server.runs,
             },
@@ -574,7 +574,7 @@ pub(super) async fn bot_message(
         commands::bot_message(
             server.store.as_ref(),
             &server.state,
-            &server.runtime,
+            &server.bot_runtime,
             &token,
             chat,
             text,
@@ -645,7 +645,7 @@ pub(super) async fn bot_file_upload(
         let _admit = server.runs.admit(token.bot).await;
         let upload_lock = server.upload_lock(token.chat);
         let _upload = upload_lock.lock().await;
-        commands::ensure_bot_token_live(&server.state, &server.runtime, &token)?;
+        commands::ensure_bot_token_live(&server.state, &server.bot_runtime, &token)?;
         commands::record_prepared_file(
             server.store.as_ref(),
             &server.state,
@@ -891,7 +891,7 @@ pub(super) async fn bot_board_read(
     let container = live_bot_container(&server, &token, token.chat)?;
     let library = bot_library_items(&server, &token).await?;
     let container = live_bot_container(&server, &token, container.id())?;
-    commands::ensure_bot_token_live(&server.state, &server.runtime, &token)?;
+    commands::ensure_bot_token_live(&server.state, &server.bot_runtime, &token)?;
 
     let canvas = container
         .canvas()
@@ -929,7 +929,7 @@ pub(super) async fn bot_task_list(
     let container = live_bot_container(&server, &token, token.chat)?;
     let (tasks, total) = bot_tasks(&server, &token, container.id()).await?;
     live_bot_container(&server, &token, container.id())?;
-    commands::ensure_bot_token_live(&server.state, &server.runtime, &token)?;
+    commands::ensure_bot_token_live(&server.state, &server.bot_runtime, &token)?;
     let result = commands::responses::BotTaskListResult { tasks, total };
     Ok(Json(serde_json::to_value(result).map_err(|_| {
         ApiError::internal("the Tasks could not be serialized")
@@ -968,7 +968,7 @@ pub(super) async fn bot_task_get(
     let tail = bot_tail(query.tail);
     let (messages, truncated) = bot_thread_tail(&server, &token, view.thread, tail, None).await?;
     live_bot_container(&server, &token, view.group)?;
-    commands::ensure_bot_token_live(&server.state, &server.runtime, &token)?;
+    commands::ensure_bot_token_live(&server.state, &server.bot_runtime, &token)?;
     let result = commands::responses::BotTaskReadResult {
         task: bot_task_view(view),
         messages,
@@ -1005,7 +1005,7 @@ pub(super) async fn bot_thread_read(
     let (messages, truncated) =
         bot_thread_tail(&server, &token, thread, tail, query.before_seq).await?;
     live_bot_container(&server, &token, container.id())?;
-    commands::ensure_bot_token_live(&server.state, &server.runtime, &token)?;
+    commands::ensure_bot_token_live(&server.state, &server.bot_runtime, &token)?;
     let result = commands::responses::BotThreadReadResult {
         thread,
         messages,
@@ -1358,7 +1358,7 @@ pub(super) async fn bot_page_create(
     let outcome = commands::bot_page_save(
         server.store.as_ref(),
         &server.state,
-        &server.runtime,
+        &server.bot_runtime,
         &server.blobs,
         &token,
         commands::PageSave {
@@ -1405,7 +1405,7 @@ pub(super) async fn bot_page_save(
     let outcome = commands::bot_page_save(
         server.store.as_ref(),
         &server.state,
-        &server.runtime,
+        &server.bot_runtime,
         &server.blobs,
         &token,
         commands::PageSave {

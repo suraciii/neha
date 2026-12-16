@@ -123,7 +123,8 @@ pub(super) async fn call(
     let job = {
         use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, CREATE_SUSPENDED};
         command.creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW);
-        crate::win32::JobObject::create().ok_or("unsupported: cannot contain desktop driver")?
+        neha_sandbox::win32::JobObject::create()
+            .ok_or("unsupported: cannot contain desktop driver")?
     };
     let child = command
         .spawn()
@@ -142,7 +143,9 @@ pub(super) async fn call(
         let pid = child.id().ok_or("desktop driver exited before launch")?;
         let handle = child.raw_handle().ok_or("missing desktop driver handle")?;
         // SAFETY: the suspended child owns this valid process handle until wait.
-        if !unsafe { job.assign(handle) } || !crate::win32::JobObject::resume_suspended_child(pid) {
+        if !unsafe { job.assign(handle) }
+            || !neha_sandbox::win32::JobObject::resume_suspended_child(pid)
+        {
             return Err("unsupported: cannot start contained desktop driver".into());
         }
     }

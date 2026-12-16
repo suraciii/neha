@@ -11,7 +11,7 @@ layer = "infra"
 
 [features]
 # Compiles the in-process mock SSH server used by Space integration tests.
-test-support = ["dep:rand", "dep:tempfile"]
+test-support = ["dep:rand", "dep:tempfile", "dep:rustix", "tokio/process"]
 
 [dependencies]
 base64.workspace = true
@@ -23,16 +23,19 @@ russh-sftp = "4"
 serde = { workspace = true, features = ["derive"] }
 sha2.workspace = true
 tempfile = { workspace = true, optional = true }
-tokio = { workspace = true, features = ["io-util", "net", "process", "rt", "sync", "time"] }
+tokio = { workspace = true, features = ["io-util", "net", "rt", "sync", "time"] }
 tracing.workspace = true
 
 [target.'cfg(unix)'.dependencies]
-rustix = { workspace = true, features = ["process"] }
+rustix = { workspace = true, features = ["process"], optional = true }
 
 [dev-dependencies]
 rand.workspace = true
 tempfile.workspace = true
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
+tokio = { workspace = true, features = ["macros", "process", "rt-multi-thread", "test-util"] }
+
+[target.'cfg(unix)'.dev-dependencies]
+rustix = { workspace = true, features = ["process"] }
 
 [lints]
 workspace = true

@@ -7,7 +7,6 @@
 use std::net::IpAddr;
 
 /// Returns the host and non-default port of an authority, lowercased.
-#[doc(hidden)]
 pub fn canonical_authority(value: &str, scheme: &str) -> Option<String> {
     let (host, port) = split_authority(value)?;
     let default = if scheme == "https" { 443 } else { 80 };
@@ -32,7 +31,6 @@ pub fn canonical_authority(value: &str, scheme: &str) -> Option<String> {
 
 /// Splits an authority into its host and optional port without validating
 /// either; an IPv6 host is returned without its brackets.
-#[doc(hidden)]
 pub fn split_authority(value: &str) -> Option<(&str, Option<&str>)> {
     if let Some(rest) = value.strip_prefix('[') {
         let (host, tail) = rest.split_once(']')?;
@@ -55,7 +53,6 @@ pub fn split_authority(value: &str) -> Option<(&str, Option<&str>)> {
 /// Only a bare loopback alias (`localhost`, `127.0.0.0/8`, or `::1`) with an
 /// absent or valid non-zero port qualifies: a dedicated Space browser host
 /// such as `neha-<hash>.localhost` is not a loopback alias.
-#[doc(hidden)]
 pub fn loopback_host(value: &str) -> bool {
     let Some((host, port)) = split_authority(value) else {
         return false;
@@ -72,7 +69,6 @@ pub fn loopback_host(value: &str) -> bool {
             .is_ok_and(|address| address.is_loopback())
 }
 
-#[doc(hidden)]
 pub fn same_authority(origin: &str, host: &str, scheme: &str) -> bool {
     let Some((origin_scheme, rest)) = origin.split_once("://") else {
         return false;
@@ -95,7 +91,6 @@ pub fn same_authority(origin: &str, host: &str, scheme: &str) -> bool {
 /// router; this comparison lets a development origin that names a port accept
 /// the same host spelled without one, as the control plane's Session cookie is
 /// host-scoped rather than port-scoped.
-#[doc(hidden)]
 pub fn same_host_name(origin: &str, host: &str) -> bool {
     let Some((origin_name, _)) = origin
         .split_once("://")

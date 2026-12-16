@@ -14,8 +14,9 @@
 //!
 //! [`Identity`] states what the platform could say about one process; a
 //! caller that signals never treats an unreadable answer as a gone process.
-//! The crate declares `unsafe_code = "allow"` because the macOS `libproc`
-//! calls and the Windows Job Object calls are FFI.
+//! The crate denies `unsafe_code`; only the macOS `libproc` calls in
+//! `darwin_process` and the Windows Job Object calls in `win32` locally allow
+//! it because they are FFI.
 
 pub mod sandbox;
 

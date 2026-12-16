@@ -1,4 +1,5 @@
 use super::*;
+use crate::ports::{BotDeliveryDecision, BotHost, BotToolFailureStatus};
 use neha::record::{
     StandingDaily, StandingMonthly, StandingSchedule, StandingWeekday, StandingWeekly,
 };
@@ -363,9 +364,105 @@ impl crate::ports::BotLinksPort for TestLinks {
     fn supports_local_control(&self, _computer: Id) -> bool {
         false
     }
+
+    fn computer_resetting(&self, _computer: Id) -> bool {
+        false
+    }
 }
 
 struct FailingBaselineStore;
+
+struct HostReset(bool);
+
+impl BotHost for HostReset {
+    fn publish(&self, _events: &[Event]) {}
+
+    fn store_error(&self, _operation: &str) {}
+
+    fn tool_failure(&self, _tool: &str, _server: bool, _status: BotToolFailureStatus) {}
+
+    fn resume_if_free<'a>(&'a self, _run: Id) -> BoxFuture<'a, Vec<Id>> {
+        Box::pin(async { Vec::new() })
+    }
+
+    fn board_delivery<'a>(
+        &'a self,
+        _bot: Id,
+        _child: &'a neha_record::state::RunView,
+    ) -> BoxFuture<'a, Result<BotDeliveryDecision, crate::error::BotError>> {
+        Box::pin(async { Ok(BotDeliveryDecision::Ordinary) })
+    }
+
+    fn delegated_member_active<'a>(
+        &'a self,
+        _account: Id,
+    ) -> BoxFuture<'a, Result<bool, crate::error::BotError>> {
+        Box::pin(async { Ok(true) })
+    }
+
+    fn admit_write<'a>(
+        &'a self,
+        _acting: Id,
+        _write: bool,
+        _check_member: bool,
+    ) -> BoxFuture<'a, Result<(), crate::error::BotError>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn schedule_container<'a>(&'a self, _chat: Id) -> BoxFuture<'a, Result<Vec<Id>, String>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn runtime(&self) -> Option<crate::runtime::SharedRuntime> {
+        None
+    }
+
+    fn computer_resetting(&self, _computer: Id) -> bool {
+        self.0
+    }
+}
+
+#[test]
+fn standing_fire_respects_the_host_reset_gate() {
+    let (state, _user, bot, _chat) = base_state();
+    let computer = state.read().unwrap().bots[&bot].computer;
+    let (events, _) = tokio::sync::broadcast::channel(8);
+    let runs = crate::run::RunQueue::new();
+    let links = TestLinks::default();
+    let expiry = Expiry::with_clock(
+        Arc::new(neha_record::clock::ManualClock::default()),
+        Duration::from_secs(30 * 60),
+    );
+    let control = StandingControl::new(LimitsConfig::default());
+    let store = FailingBaselineStore;
+    let open = HostReset(false);
+    let resetting = HostReset(true);
+    let open_ops = StandingOps {
+        store: &store,
+        state: &state,
+        events: &events,
+        runs: &runs,
+        links: &links,
+        expiry: &expiry,
+        control: &control,
+        server: Some(&open),
+        quota: None,
+    };
+    let resetting_ops = StandingOps {
+        store: &store,
+        state: &state,
+        events: &events,
+        runs: &runs,
+        links: &links,
+        expiry: &expiry,
+        control: &control,
+        server: Some(&resetting),
+        quota: None,
+    };
+    let state_guard = state.read().unwrap();
+    assert!(open_ops.bot_online(&state_guard, computer));
+    assert!(!resetting_ops.bot_online(&state_guard, computer));
+}
 
 impl StandingAppend for FailingBaselineStore {
     fn append_for_standing(

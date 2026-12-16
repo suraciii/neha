@@ -169,7 +169,6 @@ pub fn from_env_lookup(
 }
 
 /// Seals one Space master key with its persistent identity as associated data.
-#[doc(hidden)]
 pub fn seal_master_key(
     kek: &[u8; KEY_BYTES],
     space_scope: &str,
@@ -180,7 +179,6 @@ pub fn seal_master_key(
 }
 
 /// Opens one Space master key only for the identity that sealed it.
-#[doc(hidden)]
 pub fn open_master_key(
     kek: &[u8; KEY_BYTES],
     space_scope: &str,

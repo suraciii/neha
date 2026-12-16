@@ -3570,6 +3570,9 @@ mod tests {
         fn supports_local_control(&self, _computer: Id) -> bool {
             false
         }
+        fn computer_resetting(&self, _computer: Id) -> bool {
+            false
+        }
         fn origin(&self, _computer: Id) -> Option<String> {
             None
         }

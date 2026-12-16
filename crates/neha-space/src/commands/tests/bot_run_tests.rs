@@ -132,7 +132,7 @@ mod approval {
                     skills: String::new(),
                     unavailable_mcps: Vec::new(),
                     prerequisite_evidence: HashMap::new(),
-                    runtime: self.space.plane.runtime.clone(),
+                    runtime: self.space.plane.bot_runtime.clone(),
                 },
                 history_cursors: Vec::new(),
             }
@@ -3631,7 +3631,7 @@ mod journal {
                 skills: String::new(),
                 unavailable_mcps: Vec::new(),
                 prerequisite_evidence: std::collections::HashMap::new(),
-                runtime: space.plane.runtime.clone(),
+                runtime: space.plane.bot_runtime.clone(),
             },
             history_cursors: Vec::new(),
         };
@@ -3724,7 +3724,7 @@ mod journal {
                 skills: String::new(),
                 unavailable_mcps: Vec::new(),
                 prerequisite_evidence: HashMap::new(),
-                runtime: space.plane.runtime.clone(),
+                runtime: space.plane.bot_runtime.clone(),
             },
             history_cursors: Vec::new(),
         };

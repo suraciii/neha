@@ -299,89 +299,72 @@ impl ProjectedStore {
         self.inner.record.set_member_quota(quota.clone()).await
     }
 
-    /// Records that one Computer was awake, honoring the archive policy.
+    /// Records that one Computer was awake.
+    ///
+    /// The SQL adapters enforce the archive-policy boundary; this wrapper
+    /// forwards without duplicating the rule.
     pub async fn record_workspace_awake(&self, computer: Id, now: i64) -> Result<(), StoreError> {
-        if !self.inner.record.workspace_archive_policy().is_active() {
-            return Ok(());
-        }
         self.inner
             .record
             .record_workspace_awake(computer, now)
             .await
     }
 
-    /// Records that the last Bot left one Computer, honoring the archive policy.
+    /// Records that the last Bot left one Computer.
     pub async fn record_computer_unassigned(
         &self,
         computer: Id,
         now: i64,
     ) -> Result<(), StoreError> {
-        if !self.inner.record.workspace_archive_policy().is_active() {
-            return Ok(());
-        }
         self.inner
             .record
             .record_computer_unassigned(computer, now)
             .await
     }
 
-    /// Clears `unassigned_since` for one Computer, honoring the archive policy.
+    /// Clears `unassigned_since` for one Computer.
     pub async fn clear_computer_unassigned(
         &self,
         computer: Id,
         now: i64,
     ) -> Result<(), StoreError> {
-        if !self.inner.record.workspace_archive_policy().is_active() {
-            return Ok(());
-        }
         self.inner
             .record
             .clear_computer_unassigned(computer, now)
             .await
     }
 
-    /// Refreshes one archive row's activity time, honoring the archive policy.
+    /// Refreshes one archive row's activity time.
     pub async fn record_workspace_activity(
         &self,
         computer: Id,
         now: i64,
     ) -> Result<bool, StoreError> {
-        if !self.inner.record.workspace_archive_policy().is_active() {
-            return Ok(false);
-        }
         self.inner
             .record
             .record_workspace_activity(computer, now)
             .await
     }
 
-    /// Atomically starts archiving one active Workspace, refusing an empty key.
+    /// Atomically starts archiving one active Workspace.
     pub async fn begin_workspace_archive(
         &self,
         computer: Id,
         now: i64,
         object_key: &str,
     ) -> Result<Option<i64>, StoreError> {
-        if object_key.is_empty() {
-            return Err(StoreError::Corrupt(
-                "a Workspace archive object key must not be empty".to_owned(),
-            ));
-        }
         self.inner
             .record
             .begin_workspace_archive(computer, now, object_key.to_owned())
             .await
     }
 
-    /// Defers one active Workspace's archive deadline, honoring the policy.
+    /// Defers one active Workspace's archive deadline.
     pub async fn defer_workspace_archive(
         &self,
         computer: Id,
         now: i64,
     ) -> Result<bool, StoreError> {
-        if !self.inner.record.workspace_archive_policy().is_active() {
-            return Ok(false);
-        }
         self.inner
             .record
             .defer_workspace_archive(computer, now)

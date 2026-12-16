@@ -162,7 +162,7 @@ async fn the_management_tool_reads_the_same_summary() {
             skills: String::new(),
             unavailable_mcps: Vec::new(),
             prerequisite_evidence: HashMap::new(),
-            runtime: space.plane.runtime.clone(),
+            runtime: space.plane.bot_runtime.clone(),
         },
         history_cursors: Vec::new(),
     };

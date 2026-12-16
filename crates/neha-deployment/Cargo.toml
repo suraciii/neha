@@ -68,7 +68,7 @@ neha-host = { path = "../neha-host", features = ["test-support"] }
 neha-gateway = { path = "../neha-gateway", features = ["postgres", "test-support"] }
 neha-space = { path = "../neha-space", features = ["test-support"] }
 neha-supervisor-client = { path = "../neha-supervisor-client", features = ["test-support"] }
-p256 = "0.14"
+p256.workspace = true
 proptest.workspace = true
 rsa = "0.10"
 tempfile.workspace = true
