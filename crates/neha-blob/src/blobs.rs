@@ -19,6 +19,7 @@ use neha::blob::digest;
 use neha::config::{S3Storage, Storage};
 use neha::file::is_sha256;
 use neha::id::Id;
+use opendal::layers::TimeoutLayer;
 use opendal::services::{Fs, S3};
 use opendal::{ErrorKind, FuturesBytesStream, Operator};
 use thiserror::Error;
@@ -765,6 +766,13 @@ fn install_http_transport() {
     INSTALLED.call_once(opendal::install_default);
 }
 
+/// How long one S3 operation may take before it fails as unavailable.
+///
+/// The same bound applies to control operations (`stat`, `delete`, presign)
+/// and to the I/O operations behind reads, writes, and listings, so a network
+/// black hole cannot hold a lifecycle lock or a Space startup forever.
+const S3_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// Test-only credentials keyed by exact S3 endpoint, so a fake store opened
 /// by one unit test never changes the credentials a real S3 test uses for its
 /// own (different) endpoint.
@@ -786,6 +794,40 @@ pub fn set_test_s3_credentials_for_endpoint(endpoint: &str, access_key: &str, se
             endpoint.trim_end_matches('/').to_owned(),
             (access_key.to_owned(), secret_key.to_owned()),
         );
+}
+
+/// Test-only timeouts keyed by exact S3 endpoint, so one timeout test can
+/// shorten the wait for its fake store without changing real S3 tests.
+#[cfg(any(test, feature = "test-support"))]
+static TEST_S3_TIMEOUTS: std::sync::Mutex<Option<std::collections::HashMap<String, Duration>>> =
+    std::sync::Mutex::new(None);
+
+/// Sets the request timeout for the fake S3 at one exact endpoint, for tests.
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub fn set_test_s3_timeout_for_endpoint(endpoint: &str, timeout: Duration) {
+    let mut guard = TEST_S3_TIMEOUTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    guard
+        .get_or_insert_with(std::collections::HashMap::new)
+        .insert(endpoint.trim_end_matches('/').to_owned(), timeout);
+}
+
+/// Returns how long operations on one S3 store may take.
+fn s3_timeout(storage: &S3Storage) -> Duration {
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(timeout) = TEST_S3_TIMEOUTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+        .and_then(|map| map.get(storage.endpoint.trim_end_matches('/')))
+    {
+        return *timeout;
+    }
+    #[cfg(not(any(test, feature = "test-support")))]
+    let _ = storage;
+    S3_TIMEOUT
 }
 
 /// Opens the S3-compatible bucket and prefix that hold the bytes.
@@ -810,7 +852,13 @@ fn s3_operator(storage: &S3Storage) -> Result<Operator, BlobsError> {
     };
     #[cfg(not(any(test, feature = "test-support")))]
     let builder = s3_builder(storage);
-    Operator::new(builder).map_err(BlobsError::Open)
+    let timeout = s3_timeout(storage);
+    let operator = Operator::new(builder).map_err(BlobsError::Open)?;
+    Ok(operator.layer(
+        TimeoutLayer::new()
+            .with_timeout(timeout)
+            .with_io_timeout(timeout),
+    ))
 }
 
 /// Builds the S3 client for the configured bucket, prefix, and options.
@@ -1672,6 +1720,82 @@ mod tests {
             assert_eq!(objects.len(&object_key), None);
             // Deleting an already absent object is the requested state.
             blobs.delete_workspace_archive(&key).await.unwrap();
+        });
+    }
+
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn a_suspended_s3_request_times_out_instead_of_hanging() {
+        use std::time::Duration;
+
+        use crate::test_fake_s3::{FakeStore, fake_s3};
+
+        async fn wait_for_request(store: &FakeStore, before: usize) {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while store.stall_hits() <= before {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("the request reached the stalled store");
+        }
+
+        test_s3::block_on(async {
+            let (endpoint, store) = fake_s3().await;
+            super::set_test_s3_credentials_for_endpoint(&endpoint, "test", "test");
+            super::set_test_s3_timeout_for_endpoint(&endpoint, Duration::from_millis(500));
+            let storage = S3Storage {
+                bucket: "neha".to_owned(),
+                region: "us-east-1".to_owned(),
+                prefix: "timeout".to_owned(),
+                endpoint,
+                profile: None,
+                virtual_host: false,
+                sse_kms_key_id: None,
+            };
+            let dir = tempfile::tempdir().unwrap();
+            let blobs = Blobs::open(&local_blobs_dir(&dir), &Storage::S3(storage)).unwrap();
+            store.set_stall(true);
+            let guard = Duration::from_secs(5);
+            let mut hits = store.stall_hits();
+
+            let error = tokio::time::timeout(guard, blobs.check())
+                .await
+                .expect("a hung S3 list must time out")
+                .unwrap_err();
+            assert!(error.is_unavailable(), "{error}");
+            wait_for_request(&store, hits).await;
+            hits = store.stall_hits();
+
+            let error = tokio::time::timeout(
+                guard,
+                blobs.workspace_archive_head("workspaces/x/gen-1-000000000001.tar.gz"),
+            )
+            .await
+            .expect("a hung S3 stat must time out")
+            .unwrap_err();
+            assert!(error.is_unavailable(), "{error}");
+            assert!(!error.is_missing(), "{error}");
+            wait_for_request(&store, hits).await;
+            hits = store.stall_hits();
+
+            let error = tokio::time::timeout(guard, blobs.get(ABC))
+                .await
+                .expect("a hung S3 read must time out")
+                .unwrap_err();
+            assert!(error.is_unavailable(), "{error}");
+            wait_for_request(&store, hits).await;
+            hits = store.stall_hits();
+
+            let error = tokio::time::timeout(guard, blobs.put_slice(b"abc"))
+                .await
+                .expect("a hung S3 write must time out")
+                .unwrap_err();
+            assert!(error.is_unavailable(), "{error}");
+            wait_for_request(&store, hits).await;
+
+            store.set_stall(false);
+            store.release_stalled();
         });
     }
 

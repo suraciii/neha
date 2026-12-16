@@ -8,6 +8,7 @@
 use crate::store::Store;
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 
 use neha::id::Id;
@@ -245,6 +246,14 @@ pub struct Channels {
     http: Option<reqwest::Client>,
     enabled: bool,
     state: RwLock<ChannelState>,
+    /// Serializes on-demand loads after a startup connection-row read failed.
+    ///
+    /// Lock order is `loading` -> `lifecycle` -> `state`: a load holds the
+    /// lifecycle lock while it reads and installs the snapshot, and the
+    /// operations that change the cached connection set hold `lifecycle` too.
+    loading: tokio::sync::Mutex<()>,
+    /// Whether the connection rows have been loaded into `state`.
+    connections_loaded: AtomicBool,
     /// The typing ticket of each connection, fetched once and reused.
     typing_tickets: RwLock<HashMap<Id, String>>,
     /// Serializes a QR confirmation against a disconnect or lifecycle end.
@@ -274,17 +283,66 @@ impl Channels {
         security: &crate::config::SecurityPolicy,
         enabled: bool,
     ) -> Arc<Self> {
-        let rows = match store.channel_connections().await {
+        let http = match super::http::build_http_client(security) {
+            Ok(http) => Some(http),
+            Err(error) => {
+                tracing::warn!(
+                    target: "neha::channel",
+                    event = "channel.http_unavailable",
+                    error = %error,
+                    "the channel HTTP pool could not be built"
+                );
+                None
+            }
+        };
+        let channels = Self {
+            store,
+            secrets,
+            http,
+            enabled,
+            state: RwLock::new(ChannelState::default()),
+            loading: tokio::sync::Mutex::new(()),
+            connections_loaded: AtomicBool::new(false),
+            typing_tickets: RwLock::new(HashMap::new()),
+            lifecycle: tokio::sync::Mutex::new(()),
+        };
+        // A startup read that fails leaves the cache unloaded, not
+        // authoritatively empty; a later asynchronous entry point retries it.
+        let _ = channels.ensure_loaded().await;
+        Arc::new(channels)
+    }
+
+    /// Loads the Space's channel connections when a startup read failed.
+    ///
+    /// A transient database failure leaves the cache unloaded instead of
+    /// treating the empty set as authoritative. A later asynchronous entry
+    /// point retries under a single-flight load lock, reads the rows and their
+    /// sealed tokens, and drops disabled rows just like startup. The lifecycle
+    /// lock stays held while the snapshot is read and installed so a completed
+    /// confirmation, disconnect, settings update, or refresh cannot be
+    /// overwritten by a stale read.
+    pub async fn ensure_loaded(&self) -> Result<(), ApiError> {
+        if self.connections_loaded.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let _loading = self.loading.lock().await;
+        if self.connections_loaded.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let _lifecycle = self.lifecycle.lock().await;
+        let rows = match self.store.channel_connections().await {
             Ok(rows) => rows,
             Err(error) => {
                 tracing::warn!(
                     target: "neha::channel",
                     event = "channel.connections_unreadable",
                     error_kind = "database",
-                    "the channel connections could not be read; the channel is disabled for this start"
+                    "the channel connections could not be read; a later request will retry"
                 );
                 let _ = error;
-                Vec::new()
+                return Err(ApiError::internal(
+                    "the channel connections could not be read",
+                ));
             }
         };
         let mut connections = HashMap::with_capacity(rows.len());
@@ -298,12 +356,12 @@ impl Channels {
             }
             connections.insert(connection.id, connection);
         }
-        let mut state = ChannelState {
-            connections,
-            pending: HashMap::new(),
-        };
-        for connection in state.connections.values_mut() {
-            match secrets.get_named_secret(&secret_name(connection.id)).await {
+        for connection in connections.values_mut() {
+            match self
+                .secrets
+                .get_named_secret(&secret_name(connection.id))
+                .await
+            {
                 Ok(token) => connection.token = token,
                 Err(error) => {
                     tracing::warn!(
@@ -316,27 +374,15 @@ impl Channels {
                 }
             }
         }
-        let http = match super::http::build_http_client(security) {
-            Ok(http) => Some(http),
-            Err(error) => {
-                tracing::warn!(
-                    target: "neha::channel",
-                    event = "channel.http_unavailable",
-                    error = %error,
-                    "the channel HTTP pool could not be built"
-                );
-                None
-            }
-        };
-        Arc::new(Self {
-            store,
-            secrets,
-            http,
-            enabled,
-            state: RwLock::new(state),
-            typing_tickets: RwLock::new(HashMap::new()),
-            lifecycle: tokio::sync::Mutex::new(()),
-        })
+        if let Ok(mut state) = self.state.write() {
+            // Pending QR logins are process memory, not database rows; a load
+            // replaces only the connection set.
+            state.connections = connections;
+        } else {
+            return Err(ApiError::internal("channel state lock"));
+        }
+        self.connections_loaded.store(true, Ordering::Release);
+        Ok(())
     }
 
     pub(crate) fn enabled(&self) -> bool {
@@ -369,16 +415,23 @@ impl Channels {
             .channel_connection(id)
             .await
             .map_err(|error| error.to_string())?;
-        let cached_generation = self
-            .connection(id)
+        let cached = self.connection(id);
+        let cached_generation = cached
+            .as_ref()
             .map(|connection| connection.token_generation);
+        let cached_has_token = cached
+            .as_ref()
+            .is_some_and(|connection| connection.token.is_some());
         if let Some(row) = row.as_ref()
             && ChannelStatus::parse(&row.status) != ChannelStatus::Disabled
             && cached_generation == Some(row.token_generation)
+            && cached_has_token
         {
             // The token column is not refreshed here. Only a same-generation
-            // row may patch narrow fields; a new generation needs its sealed
-            // token loaded, or an old token would be paired with a new one.
+            // row whose token is already cached may patch narrow fields; a
+            // new generation or a connection whose startup token read failed
+            // needs its sealed token loaded, or an old or missing token would
+            // be kept forever.
             if let Ok(mut state) = self.state.write()
                 && let Some(updated) = state.connections.get_mut(&id)
             {
@@ -772,6 +825,9 @@ impl Channels {
         target: Option<Option<Id>>,
         mode: Option<SyncMode>,
     ) -> Result<ChannelConnection, ApiError> {
+        // Serialize with a lazy connection load and a reconnect, so a stale
+        // snapshot cannot overwrite settings that already committed.
+        let _lifecycle = self.lifecycle.lock().await;
         let connection = self
             .connection_for(user)
             .ok_or_else(|| ApiError::not_found("no WeChat connection"))?;
@@ -1389,6 +1445,117 @@ mod tests {
         .await;
         assert!(channels.connections().is_empty());
         assert!(channels.connection_for(user).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_connection_whose_startup_token_read_failed_reloads_its_token() {
+        let (_directory, store, secrets) = test_store().await;
+        let user = Id::new();
+        let row = stored_row(user, "active", 5);
+        store.save_channel_connection(row.clone()).await.unwrap();
+
+        // The row opens even though its sealed token is absent, leaving the
+        // cached connection at the current generation without a token.
+        let channels = Channels::open_with_enabled(
+            store.clone(),
+            Arc::clone(&secrets),
+            &crate::config::SecurityPolicy::default(),
+            true,
+        )
+        .await;
+        let cached = channels.connection(row.id).expect("the connection");
+        assert_eq!(cached.token_generation, row.token_generation);
+        assert!(cached.token.is_none());
+
+        // A later refresh at the same generation must load the token now that
+        // it exists instead of taking the same-generation fast path.
+        secrets
+            .put_named_secret(&secret_name(row.id), b"recovered-token")
+            .await
+            .unwrap();
+        channels.refresh_connection(row.id).await.unwrap();
+        assert_eq!(
+            channels
+                .connection(row.id)
+                .expect("the refreshed connection")
+                .token
+                .as_deref(),
+            Some("recovered-token")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_connection_row_read_failure_at_start_is_loaded_on_a_later_request() {
+        let directory = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open(directory.path()).unwrap();
+        let store = Arc::new(Store::open(&home).await.unwrap());
+        let secrets = Arc::new(
+            Secrets::load_with_kek(
+                &home,
+                store.clone(),
+                store.space_scope().to_owned(),
+                crate::config::DeploymentMode::Local,
+                None,
+            )
+            .await
+            .unwrap(),
+        );
+        let user = Id::new();
+        let row = stored_row(user, "active", 3);
+        store.save_channel_connection(row.clone()).await.unwrap();
+        secrets
+            .put_named_secret(&secret_name(row.id), b"recovered-token")
+            .await
+            .unwrap();
+        let disabled = stored_row(Id::new(), "disabled", 1);
+        store
+            .save_channel_connection(disabled.clone())
+            .await
+            .unwrap();
+
+        // A missing table makes the startup connection-row read fail once.
+        use sqlx::Connection as _;
+        let options = sqlx::sqlite::SqliteConnectOptions::new().filename(home.db_path());
+        let mut conn = sqlx::SqliteConnection::connect_with(&options)
+            .await
+            .unwrap();
+        sqlx::query("ALTER TABLE channel_connections RENAME TO channel_connections_unavailable")
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        let channels = Channels::open_with_enabled(
+            store.clone(),
+            Arc::clone(&secrets),
+            &crate::config::SecurityPolicy::default(),
+            true,
+        )
+        .await;
+        assert!(
+            channels.connections().is_empty(),
+            "a failed startup read is not authoritative"
+        );
+        sqlx::query("ALTER TABLE channel_connections_unavailable RENAME TO channel_connections")
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        conn.close().await.unwrap();
+
+        // A later asynchronous request retries the read and restores the
+        // stored connections with their tokens and disabled rows filtered.
+        channels
+            .ensure_loaded()
+            .await
+            .expect("the later load succeeds");
+        let loaded = channels
+            .connection(row.id)
+            .expect("the stored connection is visible");
+        assert_eq!(loaded.status, ChannelStatus::Active);
+        assert_eq!(loaded.token.as_deref(), Some("recovered-token"));
+        assert!(channels.connection_for(user).is_some());
+        assert!(
+            channels.connection(disabled.id).is_none(),
+            "a disabled row is still not a connection"
+        );
     }
 
     #[tokio::test]

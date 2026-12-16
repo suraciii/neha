@@ -10,6 +10,7 @@
 //! `Retry-After: 1` until the local Space registers its origin.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::body::Bytes;
 use axum::extract::{Path, Query, Request, State};
@@ -31,6 +32,19 @@ use crate::config::RuntimeMode;
 use crate::error::Error;
 use crate::supervisor::Supervisor;
 use crate::worker::CreateWorker;
+
+/// How long `POST /reset` waits for the background clear before answering
+/// `202 Accepted` with its generation.
+///
+/// The Space's Supervisor client gives up after ten seconds, so the answer
+/// arrives before that cutoff. A clear that outlives the wait keeps running on
+/// the background task; the Space then follows `GET /reset` until it settles.
+/// Tests shorten the wait so they can observe the answer while the clear is
+/// still running.
+#[cfg(test)]
+const RESET_WAIT_TIMEOUT: Duration = Duration::from_millis(200);
+#[cfg(not(test))]
+const RESET_WAIT_TIMEOUT: Duration = Duration::from_secs(8);
 
 /// The body of `PUT /v1/local-space`.
 #[derive(Deserialize)]
@@ -185,10 +199,33 @@ async fn reset_worker(
     let epoch = request_epoch(&headers)?;
     let computer = identifier(&computer, "computer")?;
     let space_id = worker_space_id(query)?;
-    let generation = state
+    // The epoch, lock, running-Worker conflict, and generation are settled
+    // before this call answers; only the clear itself is detached from the
+    // request. A disconnected client drops this future, which detaches the
+    // task instead of cancelling it.
+    let started = state
         .supervisor
-        .reset_worker(&computer, space_id.as_deref(), epoch)
+        .start_reset_worker(&computer, space_id.as_deref(), epoch)
         .await?;
+    let generation = started.generation;
+    match tokio::time::timeout(RESET_WAIT_TIMEOUT, started.completion).await {
+        Ok(Ok(result)) => result?,
+        Ok(Err(error)) => {
+            return Err(Error::Internal(format!(
+                "the background reset task did not finish: {error}"
+            )));
+        }
+        Err(_) => {
+            tracing::info!(
+                target: "neha::supervisor",
+                event = "supervisor.worker.reset_detached",
+                computer_id = %computer,
+                space_id = space_id.as_deref().unwrap_or(""),
+                generation,
+                "a Worker reset outlived the request wait; it continues in the background"
+            );
+        }
+    }
     Ok((
         StatusCode::ACCEPTED,
         Json(ResetAcceptedResponse { generation }),

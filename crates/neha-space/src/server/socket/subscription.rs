@@ -41,6 +41,28 @@ static RECOVERY_PAUSES: std::sync::Mutex<Option<std::collections::HashMap<Id, Li
 static RECOVERY_CALLS: std::sync::Mutex<Option<std::collections::HashMap<Id, usize>>> =
     std::sync::Mutex::new(None);
 
+#[cfg(any(test, feature = "test-support"))]
+static READ_FAILURES: std::sync::Mutex<Option<HashSet<Id>>> = std::sync::Mutex::new(None);
+
+/// Makes the next subscription record read for one Account fail, once.
+#[cfg(all(test, feature = "test-support"))]
+pub(crate) fn fail_next_subscription_read_for_test(account: Id) {
+    READ_FAILURES
+        .lock()
+        .expect("subscription read failures")
+        .get_or_insert_with(HashSet::new)
+        .insert(account);
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn take_subscription_read_failure(account: Id) -> bool {
+    READ_FAILURES
+        .lock()
+        .expect("subscription read failures")
+        .as_mut()
+        .is_some_and(|accounts| accounts.remove(&account))
+}
+
 /// Pauses the next live loop for one Account after its initial catch-up.
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) fn pause_live_for_test(account: Id) -> LivePause {
@@ -126,6 +148,29 @@ pub(super) struct SubscriptionRequest {
     pub(super) limit: Option<usize>,
 }
 
+/// Why one subscription forwarder stopped.
+///
+/// An ended subscription normally leaves the connection open for commands and
+/// a later `Subscribe`; a failed record read or liveness check ends the
+/// connection so the client reconnects and catches up from its cursor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ForwarderEnd {
+    /// The subscription queue closed: the subscription is inactive while the
+    /// socket stays open.
+    QueueClosed,
+    /// The forwarder ended cleanly: it sent its final protocol frame, its queue
+    /// was superseded, or its output closed; the socket stays open.
+    Completed,
+    /// The record could not be read; the socket must close.
+    StoreFailed,
+    /// The session liveness check failed; the socket must close.
+    SessionCheckFailed,
+    /// The session is no longer live; the socket ends with Unauthorized.
+    SessionGone,
+    /// The Hot state needed to judge events is unusable; the socket must close.
+    Failed,
+}
+
 struct CatchUp<'a> {
     reader: &'a StoreReader,
     out: &'a mpsc::Sender<ServerFrame>,
@@ -184,7 +229,7 @@ pub(super) fn spawn_forwarder(
     request: SubscriptionRequest,
     (account, session): (Id, crate::identity::Session),
     capabilities: HashSet<String>,
-) -> JoinHandle<()> {
+) -> JoinHandle<ForwarderEnd> {
     let capabilities = Arc::new(capabilities);
     tokio::spawn(async move {
         let SubscriptionRequest {
@@ -195,12 +240,10 @@ pub(super) fn spawn_forwarder(
         // The socket ends a removed session too; the forwarder checks on its
         // own so a lost end cannot leave events streaming to it.
         let mut revocations = server.revocations.subscribe();
-        if !server
-            .session_is_live_with_source(account, &session)
-            .await
-            .unwrap_or(false)
-        {
-            return;
+        match server.session_is_live_with_source(account, &session).await {
+            Ok(true) => {}
+            Ok(false) => return ForwarderEnd::SessionGone,
+            Err(_) => return ForwarderEnd::SessionCheckFailed,
         }
         let reader = server.store.reader();
         let context = CatchUp {
@@ -216,46 +259,40 @@ pub(super) fn spawn_forwarder(
         let mut cursor =
             match start_subscription(server.store.as_ref(), &context, cursor, tail).await {
                 Ok(Some(cursor)) => cursor,
-                Ok(None) => return,
+                Ok(None) => return ForwarderEnd::Completed,
                 Err(StreamError::Oversized(event)) => {
                     let _ = out.send(oversized_event_frame(event)).await;
-                    return;
+                    return ForwarderEnd::Completed;
                 }
-                Err(StreamError::Closed) => return,
-                Err(StreamError::Store) => {
-                    let _ = out
-                        .send(ServerFrame::Error {
-                            id: None,
-                            code: ErrorCode::Internal,
-                            message: "the record could not be read".to_owned(),
-                        })
-                        .await;
-                    return;
-                }
+                Err(StreamError::Closed) => return ForwarderEnd::Completed,
+                Err(StreamError::SessionGone) => return ForwarderEnd::SessionGone,
+                Err(StreamError::Store) => return ForwarderEnd::StoreFailed,
             };
         #[cfg(any(test, feature = "test-support"))]
         live_pause(account).await;
         loop {
             if !queue.is_current() {
-                return;
+                return ForwarderEnd::Completed;
             }
             if queue.take_overflow() {
                 crate::metrics::install().ws_events_lagged();
                 match recover_subscription(server.store.as_ref(), &context, cursor).await {
                     Ok(Some(next)) => cursor = next,
-                    Ok(None) => return,
+                    Ok(None) => return ForwarderEnd::Completed,
                     Err(StreamError::Oversized(event)) => {
                         let _ = out.send(oversized_event_frame(event)).await;
-                        break;
+                        return ForwarderEnd::Completed;
                     }
-                    Err(StreamError::Store | StreamError::Closed) => break,
+                    Err(StreamError::Store) => return ForwarderEnd::StoreFailed,
+                    Err(StreamError::Closed) => return ForwarderEnd::Completed,
+                    Err(StreamError::SessionGone) => return ForwarderEnd::SessionGone,
                 }
                 continue;
             }
             let received = tokio::select! {
                 revoked = revocations.recv() => {
                     if super::super::sessions::revocation_ends(&server, account, &session, revoked).await {
-                        return;
+                        return ForwarderEnd::SessionGone;
                     }
                     continue;
                 }
@@ -270,12 +307,16 @@ pub(super) fn spawn_forwarder(
                     if cursor.next() != Some(seq) {
                         match recover_subscription(server.store.as_ref(), &context, cursor).await {
                             Ok(Some(next)) => cursor = next,
-                            Ok(None) => return,
+                            Ok(None) => return ForwarderEnd::Completed,
                             Err(StreamError::Oversized(event)) => {
                                 let _ = out.send(oversized_event_frame(event)).await;
-                                break;
+                                return ForwarderEnd::Completed;
                             }
-                            Err(StreamError::Store | StreamError::Closed) => break,
+                            Err(StreamError::Store) => return ForwarderEnd::StoreFailed,
+                            Err(StreamError::Closed) => return ForwarderEnd::Completed,
+                            Err(StreamError::SessionGone) => {
+                                return ForwarderEnd::SessionGone;
+                            }
                         }
                         continue;
                     }
@@ -285,12 +326,10 @@ pub(super) fn spawn_forwarder(
                     if event.seq <= cursor {
                         continue;
                     }
-                    if !server
-                        .session_is_live_with_source(account, &session)
-                        .await
-                        .unwrap_or(false)
-                    {
-                        break;
+                    match server.session_is_live_with_source(account, &session).await {
+                        Ok(true) => {}
+                        Ok(false) => return ForwarderEnd::SessionGone,
+                        Err(_) => return ForwarderEnd::SessionCheckFailed,
                     }
                     // Publishers append and then broadcast independently, so a
                     // later sequence may arrive first. Drain the ordered record
@@ -300,12 +339,16 @@ pub(super) fn spawn_forwarder(
                     if cursor.next() != Some(event.seq) {
                         match recover_subscription(server.store.as_ref(), &context, cursor).await {
                             Ok(Some(next)) => cursor = next,
-                            Ok(None) => return,
+                            Ok(None) => return ForwarderEnd::Completed,
                             Err(StreamError::Oversized(event)) => {
                                 let _ = out.send(oversized_event_frame(event)).await;
-                                break;
+                                return ForwarderEnd::Completed;
                             }
-                            Err(StreamError::Store | StreamError::Closed) => break,
+                            Err(StreamError::Store) => return ForwarderEnd::StoreFailed,
+                            Err(StreamError::Closed) => return ForwarderEnd::Completed,
+                            Err(StreamError::SessionGone) => {
+                                return ForwarderEnd::SessionGone;
+                            }
                         }
                         continue;
                     }
@@ -325,7 +368,7 @@ pub(super) fn spawn_forwarder(
                         ),
                         // A poisoned Hot state is fatal and already closing the
                         // Space; this connection must not keep judging events.
-                        Err(_) => break,
+                        Err(_) => return ForwarderEnd::Failed,
                     };
                     let Some(event) =
                         project_for_viewer(account, (*event).clone(), &view, &capabilities)
@@ -336,14 +379,14 @@ pub(super) fn spawn_forwarder(
                     let frame = ServerFrame::Event { event };
                     if !frame_fits(&frame) {
                         let _ = out.send(oversized_event_frame(seq)).await;
-                        break;
+                        return ForwarderEnd::Completed;
                     }
                     if out.send(frame).await.is_err() {
-                        break;
+                        return ForwarderEnd::Completed;
                     }
                     cursor = seq;
                 }
-                None => break,
+                None => return ForwarderEnd::QueueClosed,
             }
         }
     })
@@ -401,13 +444,16 @@ async fn send_checked(
     if let Some((_, account, _)) = live {
         recovery_pause(account).await;
     }
-    if let Some((server, account, session)) = live
-        && !server
-            .session_is_live_with_source(account, session)
-            .await
-            .unwrap_or(false)
-    {
-        return Err(StreamError::Closed);
+    if let Some((server, account, session)) = live {
+        match server.session_is_live_with_source(account, session).await {
+            Ok(true) => {}
+            // A removed session ends the socket with Unauthorized instead of
+            // leaving it heartbeating until its next check.
+            Ok(false) => return Err(StreamError::SessionGone),
+            // A liveness check that cannot reach its authority is a dependency
+            // failure: end the connection so the client reconnects.
+            Err(_) => return Err(StreamError::Store),
+        }
     }
     out.send(frame).await.map_err(|_| StreamError::Closed)
 }
@@ -478,6 +524,10 @@ async fn start_subscription(
     cursor: Option<neha::seq::Seq>,
     tail: bool,
 ) -> Result<Option<neha::seq::Seq>, StreamError> {
+    #[cfg(any(test, feature = "test-support"))]
+    if take_subscription_read_failure(context.account) {
+        return Err(StreamError::Store);
+    }
     let last_seq = record_last_seq(store).await?;
     if tail {
         return send_tail(
@@ -511,6 +561,10 @@ async fn recover_subscription(
     cursor: neha::seq::Seq,
 ) -> Result<Option<neha::seq::Seq>, StreamError> {
     note_recovery(context.account);
+    #[cfg(any(test, feature = "test-support"))]
+    if take_subscription_read_failure(context.account) {
+        return Err(StreamError::Store);
+    }
     let last_seq = record_last_seq(store).await?;
     recover_at(context, last_seq, cursor).await
 }
@@ -520,6 +574,7 @@ pub(crate) enum StreamError {
     Store,
     Oversized(neha::seq::Seq),
     Closed,
+    SessionGone,
 }
 
 fn frame_fits(frame: &ServerFrame) -> bool {
@@ -2522,7 +2577,7 @@ mod tests {
         for cursor in [Seq::ZERO, Seq::from_i64(last.as_i64() - 2).unwrap()] {
             assert!(matches!(
                 recover_at(&context, last, cursor).await,
-                Err(StreamError::Closed)
+                Err(StreamError::SessionGone)
             ));
             assert!(frames.try_recv().is_err());
         }
@@ -2674,5 +2729,146 @@ mod tests {
         forwarder.abort();
         let _ = forwarder.await;
         running.server.fanout.unregister(connection);
+    }
+
+    #[cfg(feature = "test-support")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_store_failure_ends_the_subscribed_socket() {
+        use std::time::Duration;
+
+        use futures_util::{SinkExt as _, StreamExt as _};
+        use neha::error::ErrorCode;
+        use neha::record::EventDraft;
+        use neha::surface::{ClientFrame, PROTOCOL_VERSION};
+        use tokio_tungstenite::tungstenite::Message;
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+        use crate::store::{AppendRequest, Projection as _};
+
+        let directory = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open(directory.path()).unwrap();
+        let running = crate::server::start(home, 0).await.unwrap();
+        let signed_in = crate::server::test_support::sign_in(&running, "Ada").await;
+        let token = signed_in["token"].as_str().unwrap().to_owned();
+        let authenticated = crate::server::test_support::authenticated(&running, &token).await;
+        let account = authenticated.account.id;
+        running.server.state.write().unwrap().users.insert(
+            account,
+            UserView {
+                id: account,
+                display_name: "Ada".to_owned(),
+                role: neha::role::Role::Owner,
+                authenticator: false,
+            },
+        );
+        let (live_reached, live_release) = pause_live_for_test(account);
+        let mut request = format!("ws://{}/api/socket", running.addr)
+            .into_client_request()
+            .unwrap();
+        request
+            .headers_mut()
+            .insert("authorization", format!("Bearer {token}").parse().unwrap());
+        let (mut socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+        socket
+            .send(Message::Text(
+                serde_json::to_string(&ClientFrame::Hello {
+                    version: PROTOCOL_VERSION,
+                    capabilities: Vec::new(),
+                    time_zone: None,
+                    release: None,
+                })
+                .unwrap()
+                .into(),
+            ))
+            .await
+            .unwrap();
+        let hello = tokio::time::timeout(Duration::from_secs(10), socket.next())
+            .await
+            .expect("the socket answers hello")
+            .unwrap()
+            .unwrap();
+        assert!(matches!(hello, Message::Text(_)), "{hello:?}");
+        socket
+            .send(Message::Text(
+                serde_json::to_string(&ClientFrame::Subscribe {
+                    id: Id::new(),
+                    cursor: None,
+                    tail: true,
+                    limit: Some(256),
+                })
+                .unwrap()
+                .into(),
+            ))
+            .await
+            .unwrap();
+        let snapshot = tokio::time::timeout(Duration::from_secs(10), socket.next())
+            .await
+            .expect("the subscription starts")
+            .unwrap()
+            .unwrap();
+        let snapshot: ServerFrame = serde_json::from_str(snapshot.to_text().unwrap()).unwrap();
+        assert!(
+            matches!(snapshot, ServerFrame::Snapshot { .. }),
+            "{snapshot:?}"
+        );
+        tokio::time::timeout(Duration::from_secs(5), live_reached.notified())
+            .await
+            .expect("the live loop reaches its pause");
+
+        // Fail the record read the overflow recovery depends on, then force
+        // the live queue past its capacity so recovery is the next step.
+        fail_next_subscription_read_for_test(account);
+        let drafts = (0..300)
+            .map(|_| {
+                EventDraft::new(
+                    EventKind::InvitationChanged,
+                    Author::User(account),
+                    json!({}),
+                )
+            })
+            .collect();
+        let appended = running
+            .server
+            .store
+            .append(AppendRequest::new(Id::new(), "store-failure", drafts))
+            .await
+            .unwrap();
+        for event in &appended.events {
+            running.server.state.write().unwrap().apply(event).unwrap();
+        }
+        crate::server::test_support::broadcast(&running, &appended.events);
+        live_release.notify_one();
+
+        let mut saw_error = false;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                match socket.next().await {
+                    Some(Ok(Message::Text(text))) => {
+                        let frame: ServerFrame = serde_json::from_str(text.as_str()).unwrap();
+                        match frame {
+                            ServerFrame::Error {
+                                id: None,
+                                code: ErrorCode::Internal,
+                                message,
+                            } => {
+                                assert_eq!(message, "the record could not be read");
+                                saw_error = true;
+                            }
+                            ServerFrame::Heartbeat { .. } => {
+                                panic!("the socket kept heartbeating without a subscription")
+                            }
+                            other => panic!("unexpected frame before close: {other:?}"),
+                        }
+                    }
+                    Some(Ok(Message::Close(_))) | None => break,
+                    Some(Ok(_)) => {}
+                    Some(Err(_)) => break,
+                }
+            }
+        })
+        .await
+        .expect("the socket closes instead of heartbeating forever");
+        assert!(saw_error, "the socket reports why it is closing");
+        running.shutdown().await;
     }
 }

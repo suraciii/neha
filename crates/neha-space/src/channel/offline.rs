@@ -124,13 +124,27 @@ impl OfflineSpace {
     ) -> Result<Self, String> {
         match backend {
             OfflineBackend::Sqlite { home, space } => {
-                if !home.db_path().exists() {
-                    return Ok(Self {
-                        inner: Inner::Missing,
-                        home: Some(home),
-                        deployment,
-                        kek,
-                    });
+                let db_path = home.db_path();
+                match std::fs::metadata(&db_path) {
+                    Ok(_) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        return Ok(Self {
+                            inner: Inner::Missing,
+                            home: Some(home),
+                            deployment,
+                            kek,
+                        });
+                    }
+                    Err(error) => {
+                        // Only an absent database means this Space has no
+                        // channel state. Any other stat failure is an I/O
+                        // problem, not proof that the database is gone, so it
+                        // must not turn into a permanently empty Space.
+                        return Err(format!(
+                            "the Space database at {} could not be inspected: {error}",
+                            db_path.display()
+                        ));
+                    }
                 }
                 let scope = space.to_string();
                 let store = Store::open_with_space(&home, Some(&scope))
@@ -444,7 +458,11 @@ impl OfflineSpace {
         }
     }
 
-    /// Claims one external message for delivery; false means it was claimed.
+    /// Claims one external message for delivery; false means it was claimed
+    /// and the receipt is still live or finalized.
+    ///
+    /// A claim left `inflight` past the stale window is taken over by the next
+    /// delivery attempt; finalized receipts stay deduplicated.
     pub async fn begin_inbound(&self, connection: Id, message_id: &str) -> Result<bool, String> {
         match &self.inner {
             Inner::Missing => Ok(false),
@@ -835,5 +853,29 @@ mod tests {
         .err()
         .expect("another Space's database is refused");
         assert!(error.contains("different Space"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_database_inspection_error_is_not_a_missing_database() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::resolve(dir.path()).unwrap();
+        // A regular file where the database directory belongs makes
+        // `metadata(db_path)` fail with ENOTDIR, not NotFound. The Space must
+        // report the I/O failure instead of considering its channel state
+        // permanently absent.
+        std::fs::write(home.root().join("db"), b"not a directory").unwrap();
+
+        let error = OfflineSpace::open_with_kek(
+            OfflineBackend::Sqlite {
+                home,
+                space: Id::new(),
+            },
+            DeploymentMode::Local,
+            None,
+        )
+        .await
+        .err()
+        .expect("an inspection error is not a missing database");
+        assert!(error.contains("could not be inspected"), "{error}");
     }
 }

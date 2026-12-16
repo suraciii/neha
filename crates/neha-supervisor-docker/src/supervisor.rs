@@ -30,7 +30,7 @@ use crate::worker::{
     CreateWorker, LOCAL_OWNER_LABEL, LOCAL_OWNER_VALUE, WORKER_EGRESS_GUARD_ENV,
     WORKER_EGRESS_GUARD_LABEL, WORKER_EGRESS_GUARD_LABEL_VALUE, WorkerTarget, container_name,
     local_worker_filters, owner_labels, owns_volume, plan_worker, reset_container_config,
-    space_volume_filters, space_worker_filters, volume_name,
+    reset_helper_filters, space_volume_filters, space_worker_filters, volume_name,
 };
 use crate::workspace;
 
@@ -159,6 +159,98 @@ struct Locks {
 struct Operation {
     _space: Option<OwnedRwLockReadGuard<()>>,
     _computer: OwnedMutexGuard<()>,
+}
+
+/// A reset generation whose clear runs on a background task.
+///
+/// The checks and the generation bump already happened; `completion` carries
+/// the task's answer. Dropping the handle detaches the task instead of aborting
+/// it, which is what keeps an HTTP disconnect from cancelling the clear.
+pub(crate) struct StartedReset {
+    pub(crate) generation: u64,
+    pub(crate) completion: tokio::task::JoinHandle<Result<(), Error>>,
+}
+
+/// The reset gate a test arms, or nothing outside test builds.
+#[cfg(all(test, unix))]
+type ResetGate = Option<Arc<TestResetGate>>;
+#[cfg(not(all(test, unix)))]
+type ResetGate = ();
+
+/// Pauses a reset after its generation is recorded, when a test armed a gate.
+#[cfg(all(test, unix))]
+async fn wait_for_reset_gate(gate: ResetGate) {
+    if let Some(gate) = gate {
+        gate.reached.notify_one();
+        gate.release.notified().await;
+    }
+}
+
+/// Pauses a reset after its generation is recorded, when a test armed a gate.
+#[cfg(not(all(test, unix)))]
+async fn wait_for_reset_gate(_gate: ResetGate) {}
+
+/// Ends a reset generation when the background task leaves without finishing.
+///
+/// Every early return, panic, or task abort drops the guard, which records
+/// `Failed`; only [`Self::finish`] records the outcome the body produced. The
+/// guard owns its `Arc` and key so it exists before the task is spawned and
+/// moves into the task future: an abort before the task's first poll drops the
+/// future, and with it this guard, instead of leaving the generation
+/// `Running` with no owner.
+struct ResetFinishGuard {
+    supervisor: Arc<Supervisor>,
+    key: ComputerKey,
+    generation: u64,
+    finished: bool,
+}
+
+impl ResetFinishGuard {
+    fn new(
+        supervisor: &Arc<Supervisor>,
+        computer: &str,
+        space_id: Option<&str>,
+        generation: u64,
+    ) -> Self {
+        Self {
+            supervisor: Arc::clone(supervisor),
+            key: (space_id.map(str::to_owned), computer.to_owned()),
+            generation,
+            finished: false,
+        }
+    }
+
+    fn finish(mut self, complete: bool) -> Result<(), Error> {
+        self.finished = true;
+        self.supervisor.finish_reset(
+            &self.key.1,
+            self.key.0.as_deref(),
+            self.generation,
+            complete,
+        )
+    }
+}
+
+impl Drop for ResetFinishGuard {
+    fn drop(&mut self) {
+        if !self.finished
+            && let Err(error) = self.supervisor.finish_reset(
+                &self.key.1,
+                self.key.0.as_deref(),
+                self.generation,
+                false,
+            )
+        {
+            tracing::warn!(
+                target: "neha::supervisor",
+                event = "supervisor.worker.reset_finish_failed",
+                computer_id = self.key.1,
+                generation = self.generation,
+                error_message = %error,
+                "a background reset could not record its failure"
+            );
+        }
+    }
 }
 
 /// What the engine holds under one Workspace volume's name.
@@ -797,14 +889,21 @@ impl Supervisor {
         self.stop_container(&id).await.map_err(Error::from)
     }
 
-    /// Clears a stopped Computer's Workspace and returns the generation.
-    pub async fn reset_worker(
-        &self,
+    /// Starts a reset and returns its generation.
+    ///
+    /// The checks that decide whether a reset may start — the per-Computer
+    /// lock, the epoch, the Worker's running state, and the generation — run
+    /// synchronously with the caller. The clear itself runs on a background
+    /// task that keeps the lock until it finishes, so a cancelled HTTP request
+    /// or a caller that stops waiting cannot abandon a half-cleared Workspace
+    /// or leave the generation `Running` forever.
+    pub(crate) async fn start_reset_worker(
+        self: &Arc<Self>,
         computer: &str,
         space_id: Option<&str>,
         epoch: u64,
-    ) -> Result<u64, Error> {
-        let _operation = self.locks.computer(space_id, computer)?;
+    ) -> Result<StartedReset, Error> {
+        let operation = self.locks.computer(space_id, computer)?;
         self.enforce_epoch(space_id, epoch)?;
         let existing = self.find_worker_info(computer, space_id).await?;
         if let Some(info) = &existing
@@ -813,14 +912,52 @@ impl Supervisor {
             return Err(Error::Conflict("stop the Worker before reset".to_owned()));
         }
         let generation = self.begin_reset(computer, space_id)?;
+        // The guard exists before the task is spawned and moves into the task
+        // future, so even a task aborted before its first poll still drops it
+        // and settles the generation instead of leaving `Running` behind.
+        let finish = ResetFinishGuard::new(self, computer, space_id, generation);
         #[cfg(all(test, unix))]
-        {
-            let gate = self.reset_gate.lock().unwrap().take();
-            if let Some(gate) = gate {
-                gate.reached.notify_one();
-                gate.release.notified().await;
-            }
-        }
+        let gate = self.reset_gate.lock().unwrap().take();
+        #[cfg(not(all(test, unix)))]
+        let gate = ();
+        let supervisor = Arc::clone(self);
+        let computer = computer.to_owned();
+        let space_id = space_id.map(str::to_owned);
+        let completion = tokio::spawn(async move {
+            supervisor
+                .run_worker_reset(
+                    operation,
+                    &computer,
+                    space_id.as_deref(),
+                    existing,
+                    gate,
+                    finish,
+                )
+                .await
+        });
+        Ok(StartedReset {
+            generation,
+            completion,
+        })
+    }
+
+    /// Clears one reset generation on the background task.
+    ///
+    /// [`ResetFinishGuard`] records `Failed` on any exit that does not reach
+    /// the end — an error, a panic, or an abort — and `Complete` only after
+    /// the body succeeded.
+    async fn run_worker_reset(
+        &self,
+        operation: Operation,
+        computer: &str,
+        space_id: Option<&str>,
+        existing: Option<Value>,
+        gate: ResetGate,
+        finish: ResetFinishGuard,
+    ) -> Result<(), Error> {
+        let _operation = operation;
+        let generation = finish.generation;
+        wait_for_reset_gate(gate).await;
         let result = match &self.settings.storage {
             StorageBackend::PerComputerVolume { volume_prefix } => {
                 let volume = volume_name(volume_prefix, space_id, computer);
@@ -837,7 +974,8 @@ impl Supervisor {
                         match self.volume_state(&volume, computer, space_id).await {
                             Ok(VolumeState::Foreign) => Err(foreign_volume(&volume)),
                             Ok(VolumeState::Owned) => {
-                                self.clear_workspace(computer, &volume, image).await
+                                self.clear_workspace(computer, space_id, &volume, image)
+                                    .await
                             }
                             Ok(VolumeState::Absent) => {
                                 self.recreate_volume(&volume, computer, space_id).await
@@ -882,7 +1020,7 @@ impl Supervisor {
                 .await
             }
         };
-        self.finish_reset(computer, space_id, generation, result.is_ok())?;
+        finish.finish(result.is_ok())?;
         result?;
         tracing::info!(
             target: "neha::supervisor",
@@ -891,6 +1029,30 @@ impl Supervisor {
             generation,
             "a Worker Workspace was reset"
         );
+        Ok(())
+    }
+
+    /// Clears a stopped Computer's Workspace and returns the generation.
+    ///
+    /// The clear runs on a background task; this awaits that task's answer so
+    /// callers that can wait keep the synchronous contract. Dropping this
+    /// future detaches the task instead of cancelling it.
+    pub async fn reset_worker(
+        self: &Arc<Self>,
+        computer: &str,
+        space_id: Option<&str>,
+        epoch: u64,
+    ) -> Result<u64, Error> {
+        let started = self.start_reset_worker(computer, space_id, epoch).await?;
+        let generation = started.generation;
+        match started.completion.await {
+            Ok(result) => result?,
+            Err(error) => {
+                return Err(Error::Internal(format!(
+                    "the reset task did not finish: {error}"
+                )));
+            }
+        }
         Ok(generation)
     }
 
@@ -925,6 +1087,11 @@ impl Supervisor {
                 // A same-named volume this Supervisor did not create belongs to
                 // another deployment (or to the user) and survives deletion.
                 if self.volume_state(&volume, computer, space_id).await? == VolumeState::Owned {
+                    // A reset helper left by a crashed or interrupted reset
+                    // still holds the volume; Docker would refuse the delete
+                    // with `409 volume is in use` forever.
+                    self.remove_orphan_reset_containers(Some(computer), space_id)
+                        .await?;
                     self.remove_volume(&volume).await?;
                 }
             }
@@ -1001,6 +1168,11 @@ impl Supervisor {
         if !keep_data {
             match &self.settings.storage {
                 StorageBackend::PerComputerVolume { .. } => {
+                    // Remove every helper of the Space before its volumes are
+                    // deleted: a helper holding one of them makes Docker
+                    // answer `409 volume is in use` and locks the Space out.
+                    self.remove_orphan_reset_containers(None, Some(space_id))
+                        .await?;
                     for volume in self.space_volumes(space_id).await? {
                         self.remove_volume(&volume).await?;
                     }
@@ -1643,6 +1815,61 @@ impl Supervisor {
         }
     }
 
+    /// Removes reset helper containers this Supervisor left behind for one
+    /// Computer, or for every Computer of one Space when `computer` is `None`.
+    ///
+    /// A helper mounts the Workspace volume while it clears it. A Supervisor
+    /// crash or an aborted helper can leave one behind, after which Docker
+    /// refuses to remove the volume with `409 volume is in use` forever. The
+    /// list is scoped by the helper's own labels and the deployment mode, so
+    /// another Computer's, Space's, or deployment's helper is never removed.
+    async fn remove_orphan_reset_containers(
+        &self,
+        computer: Option<&str>,
+        space_id: Option<&str>,
+    ) -> Result<(), Error> {
+        let filters = reset_helper_filters(self.settings.mode, computer, space_id);
+        let query = serde_json::to_string(&filters)
+            .map_err(|error| Error::Internal(format!("the label filter is not JSON: {error}")))?;
+        let path = format!("/containers/json?all=1&filters={}", encode_query(&query));
+        let list = self.docker.call(DockerRequest::get(path)).await?;
+        let Some(containers) = list.as_array() else {
+            return Err(Error::Docker(
+                "Docker returned no container list".to_owned(),
+            ));
+        };
+        for container in containers {
+            // Standalone mode must never remove a Local Supervisor's helper
+            // sharing the same Docker engine, even when it names the same
+            // Computer and Space.
+            if self.settings.mode == RuntimeMode::Standalone
+                && container
+                    .get("Labels")
+                    .and_then(|labels| labels.get(LOCAL_OWNER_LABEL))
+                    .is_some()
+            {
+                continue;
+            }
+            // An unscoped Computer (Local, or a hosted Space-less Worker) never
+            // owns a hosted Space's helper even when the Computer id matches.
+            if space_id.is_none()
+                && container
+                    .get("Labels")
+                    .and_then(|labels| labels.get("neha.space_id"))
+                    .is_some()
+            {
+                continue;
+            }
+            let id = container
+                .get("Id")
+                .and_then(Value::as_str)
+                .filter(|id| !id.is_empty())
+                .ok_or_else(|| Error::Docker("Docker returned no container id".to_owned()))?;
+            self.remove_container(id).await?;
+        }
+        Ok(())
+    }
+
     /// Clears a Workspace by mounting it in a short-lived helper container.
     ///
     /// A stopped Worker still holds the volume, so Docker refuses to remove it;
@@ -1651,6 +1878,7 @@ impl Supervisor {
     async fn clear_workspace(
         &self,
         computer: &str,
+        space_id: Option<&str>,
         volume: &str,
         image: &str,
     ) -> Result<(), Error> {
@@ -1662,7 +1890,13 @@ impl Supervisor {
         let path = format!("/containers/create?name={}", encode_component(&name));
         let created = self
             .docker
-            .call(DockerRequest::post(path).json(reset_container_config(image, volume)))
+            .call(DockerRequest::post(path).json(reset_container_config(
+                self.settings.mode,
+                computer,
+                space_id,
+                image,
+                volume,
+            )))
             .await?;
         let id = created
             .get("Id")
@@ -1670,6 +1904,9 @@ impl Supervisor {
             .filter(|id| !id.is_empty())
             .ok_or_else(|| Error::Docker("Docker did not return a container id".to_owned()))?
             .to_owned();
+        // A cancelled or panicking clear must not leave the helper holding the
+        // Workspace volume; the guard removes it on any early exit.
+        let mut helper = ResetHelperGuard::new(Arc::clone(&self.docker), &id);
         let result = match self
             .docker
             .call(DockerRequest::post(format!(
@@ -1684,7 +1921,9 @@ impl Supervisor {
         // The Supervisor removes the helper after reading its exit status; one
         // that never started is removed here too, so a retry does not collide
         // with its name.
-        let _ = self.remove_container(&id).await;
+        if self.remove_container(&id).await.is_ok() {
+            helper.defuse();
+        }
         result
     }
 
@@ -1724,7 +1963,11 @@ impl Supervisor {
     ) -> Result<(), Error> {
         match self.volume_state(volume, computer, space_id).await? {
             VolumeState::Foreign => return Err(foreign_volume(volume)),
-            VolumeState::Owned => self.remove_volume(volume).await?,
+            VolumeState::Owned => {
+                self.remove_orphan_reset_containers(Some(computer), space_id)
+                    .await?;
+                self.remove_volume(volume).await?;
+            }
             VolumeState::Absent => {}
         }
         self.create_owned_volume(volume, computer, space_id).await
@@ -2041,6 +2284,53 @@ async fn wait_for_shutdown(receiver: &mut watch::Receiver<bool>) {
     }
 }
 
+/// Removes a reset helper container if the clearing task leaves early.
+///
+/// The normal path waits for the helper and removes it while holding its
+/// result; a cancelled or panicking task drops this guard instead, which
+/// schedules the same forced removal so the helper cannot keep holding the
+/// Workspace volume.
+struct ResetHelperGuard {
+    docker: Arc<dyn Docker>,
+    id: String,
+    defused: bool,
+}
+
+impl ResetHelperGuard {
+    fn new(docker: Arc<dyn Docker>, id: &str) -> Self {
+        Self {
+            docker,
+            id: id.to_owned(),
+            defused: false,
+        }
+    }
+
+    fn defuse(&mut self) {
+        self.defused = true;
+    }
+}
+
+impl Drop for ResetHelperGuard {
+    fn drop(&mut self) {
+        if self.defused {
+            return;
+        }
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let docker = Arc::clone(&self.docker);
+        let id = std::mem::take(&mut self.id);
+        handle.spawn(async move {
+            let _ = docker
+                .call(DockerRequest::delete(format!(
+                    "/containers/{}?force=1",
+                    encode_component(&id)
+                )))
+                .await;
+        });
+    }
+}
+
 /// The refusal for a same-named Workspace volume this Supervisor does not own.
 fn foreign_volume(volume: &str) -> Error {
     Error::Conflict(format!(
@@ -2340,6 +2630,9 @@ mod tests {
         /// The answer the next `GET /volumes/{name}` returns, as when the
         /// engine is temporarily unavailable.
         volume_inspect_error: Option<u16>,
+        /// Panic when the next reset helper container is created, as a bug in
+        /// an earlier step of the Supervisor's clear would.
+        panic_on_reset_helper: bool,
     }
 
     struct Fake {
@@ -2401,6 +2694,39 @@ mod tests {
 
         fn seed_space_worker(&self, space_id: &str, computer: &str, running: bool, image_id: &str) {
             self.push_container(worker_info(computer, Some(space_id), running, image_id));
+        }
+
+        /// Seeds a reset helper container the way an earlier Supervisor left
+        /// one behind: a distinct container name, the reset labels, and the
+        /// Workspace mount that would make Docker refuse to remove the volume.
+        fn seed_reset_helper(&self, space_id: Option<&str>, computer: &str) {
+            let volume = crate::worker::volume_name("neha-local-ws", space_id, computer);
+            let mut labels = json!({
+                crate::worker::RESET_HELPER_LABEL: crate::worker::RESET_HELPER_LABEL_VALUE,
+                crate::worker::RESET_COMPUTER_LABEL: computer,
+                LOCAL_OWNER_LABEL: LOCAL_OWNER_VALUE,
+            });
+            if let Some(space_id) = space_id {
+                labels["neha.space_id"] = json!(space_id);
+            }
+            let mut state = self.state.lock().unwrap();
+            state.next_id += 1;
+            let id = format!("reset-helper-{}", state.next_id);
+            let name = format!("/neha-worker-reset-{computer}-{}", state.next_id);
+            state.containers.push(json!({
+                "Id": id,
+                "Name": name,
+                "Config": {"Labels": labels},
+                "HostConfig": {
+                    "Mounts": [{"Type": "volume", "Source": volume, "Target": "/workspace"}],
+                },
+                "State": {"Running": false},
+            }));
+        }
+
+        /// Makes the next reset helper creation panic, like a bug mid-clear.
+        fn panic_on_next_reset_helper(&self) {
+            self.state.lock().unwrap().panic_on_reset_helper = true;
         }
 
         fn seed_volume_labels(&self, name: &str, labels: Value) {
@@ -2748,7 +3074,19 @@ mod tests {
                 .and_then(|rest| rest.strip_suffix("?force=1"))
             {
                 let mut state = self.state.lock().unwrap();
-                return if state.volumes.remove(&decode(name)).is_some() {
+                let name = decode(name);
+                if state.containers.iter().any(|info| {
+                    info.pointer("/HostConfig/Mounts")
+                        .and_then(Value::as_array)
+                        .is_some_and(|mounts| {
+                            mounts.iter().any(|mount| {
+                                mount.get("Source").and_then(Value::as_str) == Some(name.as_str())
+                            })
+                        })
+                }) {
+                    return Err(DockerError::http(request, 409, "volume is in use"));
+                }
+                return if state.volumes.remove(&name).is_some() {
                     Ok(Value::Null)
                 } else {
                     Err(DockerError::http(request, 404, "no such volume"))
@@ -2762,6 +3100,17 @@ mod tests {
         fn call<'a>(&'a self, request: DockerRequest) -> BoxFuture<'a, Result<Value, DockerError>> {
             Box::pin(async move {
                 self.state.lock().unwrap().calls.push(request.clone());
+                let panics = {
+                    let state = self.state.lock().unwrap();
+                    state.panic_on_reset_helper
+                        && request.path.starts_with("/containers/create")
+                        && request.body.as_ref().and_then(|body| {
+                            body.pointer("/Labels/neha.reset").and_then(Value::as_str)
+                        }) == Some("1")
+                };
+                if panics {
+                    panic!("injected reset helper creation failure");
+                }
                 if request.path.starts_with("/images/") && request.path.ends_with("/json") {
                     let inspect_gate = { self.block_image_inspect.lock().unwrap().clone() };
                     if let Some(gate) = inspect_gate {
@@ -3949,6 +4298,320 @@ mod tests {
             .unwrap_err();
         assert!(matches!(error, Error::Conflict(message) if message.contains("reset")));
         supervisor.stop_worker(COMPUTER, None, 0).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_dropped_reset_request_still_converges_and_leaves_no_helper_for_delete() {
+        use axum::body::Body as HttpBody;
+        use axum::http::{Method, Request as HttpRequest, header};
+        use tower::ServiceExt as _;
+
+        let fake = Fake::new();
+        fake.seed_owned_volume(COMPUTER);
+        fake.seed_worker(COMPUTER, false, "image-sha");
+        let supervisor = supervisor(Arc::clone(&fake), true);
+        let gate = fake.gate_create();
+        let app = crate::http::router(Arc::new(crate::http::AppState::new(
+            Arc::clone(&supervisor),
+            "supervisor-secret",
+        )));
+        let request = HttpRequest::builder()
+            .method(Method::POST)
+            .uri(format!("/v1/workers/{COMPUTER}/reset"))
+            .header(header::AUTHORIZATION, "Bearer supervisor-secret")
+            .header(neha::cluster::EPOCH_HEADER, "0")
+            .body(HttpBody::empty())
+            .unwrap();
+        let pending = tokio::spawn(app.oneshot(request));
+        gate.reached.notified().await;
+        assert_eq!(
+            supervisor.reset_status(COMPUTER, None).unwrap(),
+            (ResetState::Running, 1)
+        );
+        // The client goes away while the clear waits on Docker. Dropping the
+        // handler future must detach the reset task, not abort it.
+        pending.abort();
+        let _ = pending.await;
+        gate.release.notify_one();
+        for _ in 0..10_000 {
+            if supervisor.reset_status(COMPUTER, None).unwrap() == (ResetState::Complete, 1) {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(
+            supervisor.reset_status(COMPUTER, None).unwrap(),
+            (ResetState::Complete, 1),
+            "the detached reset must converge after the request is gone"
+        );
+        assert!(
+            fake.state
+                .lock()
+                .unwrap()
+                .containers
+                .iter()
+                .all(|info| !info
+                    .get("Name")
+                    .and_then(Value::as_str)
+                    .is_some_and(|name| name.starts_with("/neha-worker-reset-"))),
+            "no reset helper may remain"
+        );
+        // The fake engine answers 409 while any container still mounts the
+        // volume, so this delete also proves the helper was removed first.
+        assert!(supervisor.delete_worker(COMPUTER, None, 0).await.unwrap());
+        assert!(
+            !fake
+                .state
+                .lock()
+                .unwrap()
+                .volumes
+                .contains_key(&format!("neha-local-ws-{COMPUTER}"))
+        );
+    }
+
+    #[tokio::test]
+    async fn an_overlong_reset_answers_accepted_without_cancelling_the_clear() {
+        use axum::body::Body as HttpBody;
+        use axum::http::{Method, Request as HttpRequest, header};
+        use tower::ServiceExt as _;
+
+        let fake = Fake::new();
+        fake.seed_owned_volume(COMPUTER);
+        fake.seed_worker(COMPUTER, false, "image-sha");
+        let supervisor = supervisor(Arc::clone(&fake), true);
+        let gate = fake.gate_create();
+        let app = crate::http::router(Arc::new(crate::http::AppState::new(
+            Arc::clone(&supervisor),
+            "supervisor-secret",
+        )));
+        let request = HttpRequest::builder()
+            .method(Method::POST)
+            .uri(format!("/v1/workers/{COMPUTER}/reset"))
+            .header(header::AUTHORIZATION, "Bearer supervisor-secret")
+            .header(neha::cluster::EPOCH_HEADER, "0")
+            .body(HttpBody::empty())
+            .unwrap();
+        let response = tokio::spawn(async move { app.oneshot(request).await })
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(response.status(), axum::http::StatusCode::ACCEPTED);
+        assert_eq!(
+            serde_json::from_slice::<Value>(
+                &axum::body::to_bytes(response.into_body(), 1024)
+                    .await
+                    .unwrap()
+            )
+            .unwrap(),
+            json!({"generation": 1})
+        );
+        assert_eq!(
+            supervisor.reset_status(COMPUTER, None).unwrap(),
+            (ResetState::Running, 1),
+            "the clear is still running after the bounded wait"
+        );
+        gate.release.notify_one();
+        for _ in 0..10_000 {
+            if supervisor.reset_status(COMPUTER, None).unwrap() == (ResetState::Complete, 1) {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(
+            supervisor.reset_status(COMPUTER, None).unwrap(),
+            (ResetState::Complete, 1)
+        );
+    }
+
+    #[tokio::test]
+    async fn an_aborted_reset_task_records_failed_and_releases_the_worker() {
+        let fake = Fake::new();
+        fake.seed_owned_volume(COMPUTER);
+        fake.seed_worker(COMPUTER, false, "image-sha");
+        let supervisor = supervisor(Arc::clone(&fake), true);
+        let gate = fake.gate_create();
+        let started = supervisor
+            .start_reset_worker(COMPUTER, None, 0)
+            .await
+            .unwrap();
+        assert_eq!(started.generation, 1);
+        gate.reached.notified().await;
+        assert_eq!(
+            supervisor.reset_status(COMPUTER, None).unwrap(),
+            (ResetState::Running, 1)
+        );
+        started.completion.abort();
+        assert!(started.completion.await.unwrap_err().is_cancelled());
+        assert_eq!(
+            supervisor.reset_status(COMPUTER, None).unwrap(),
+            (ResetState::Failed, 1),
+            "an aborted reset task must not leave the generation running"
+        );
+        assert!(supervisor.delete_worker(COMPUTER, None, 0).await.unwrap());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_reset_aborted_before_its_first_poll_records_failed_and_can_be_retried() {
+        let fake = Fake::new();
+        fake.seed_owned_volume(COMPUTER);
+        fake.seed_worker(COMPUTER, false, "image-sha");
+        let supervisor = supervisor(Arc::clone(&fake), true);
+        let started = supervisor
+            .start_reset_worker(COMPUTER, None, 0)
+            .await
+            .unwrap();
+        assert_eq!(started.generation, 1);
+        assert!(
+            fake.calls_matching("/volumes/").is_empty(),
+            "the spawned task has not been polled yet"
+        );
+        // Abort without yielding first: the task future never runs its body,
+        // so only a guard already created and captured before spawn can settle
+        // the generation.
+        started.completion.abort();
+        assert!(started.completion.await.unwrap_err().is_cancelled());
+        assert_eq!(
+            supervisor.reset_status(COMPUTER, None).unwrap(),
+            (ResetState::Failed, 1),
+            "an abort before the first poll must still settle the generation"
+        );
+        assert_eq!(supervisor.reset_worker(COMPUTER, None, 0).await.unwrap(), 2);
+        assert_eq!(
+            supervisor.reset_status(COMPUTER, None).unwrap(),
+            (ResetState::Complete, 2)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_panicking_reset_task_records_failed_and_a_retry_completes() {
+        let fake = Fake::new();
+        fake.seed_owned_volume(COMPUTER);
+        fake.seed_worker(COMPUTER, false, "image-sha");
+        let supervisor = supervisor(Arc::clone(&fake), true);
+        fake.panic_on_next_reset_helper();
+        let error = supervisor
+            .reset_worker(COMPUTER, None, 0)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, Error::Internal(_)), "{error:?}");
+        assert_eq!(
+            supervisor.reset_status(COMPUTER, None).unwrap(),
+            (ResetState::Failed, 1),
+            "a panicking reset task must not leave the generation running"
+        );
+        fake.state.lock().unwrap().panic_on_reset_helper = false;
+        assert_eq!(supervisor.reset_worker(COMPUTER, None, 0).await.unwrap(), 2);
+        assert_eq!(
+            supervisor.reset_status(COMPUTER, None).unwrap(),
+            (ResetState::Complete, 2)
+        );
+    }
+
+    #[tokio::test]
+    async fn delete_removes_only_this_computers_orphan_reset_helpers_before_the_volume() {
+        let fake = Fake::new();
+        fake.seed_owned_volume(COMPUTER);
+        fake.seed_worker(COMPUTER, false, "image-sha");
+        fake.seed_reset_helper(None, COMPUTER);
+        fake.seed_reset_helper(None, OTHER);
+        fake.seed_reset_helper(Some(SPACE), COMPUTER);
+        let supervisor = supervisor(Arc::clone(&fake), true);
+        assert!(supervisor.delete_worker(COMPUTER, None, 0).await.unwrap());
+        {
+            let state = fake.state.lock().unwrap();
+            let helpers: Vec<&Value> = state
+                .containers
+                .iter()
+                .filter(|info| info.pointer("/Config/Labels/neha.reset").is_some())
+                .collect();
+            assert_eq!(
+                helpers.len(),
+                2,
+                "only this Computer's unscoped helper goes"
+            );
+            assert!(
+                helpers.iter().any(|info| {
+                    info.pointer("/Config/Labels/neha.computer_id") == Some(&json!(OTHER))
+                }),
+                "another Computer's helper survives"
+            );
+            assert!(
+                helpers.iter().any(|info| {
+                    info.pointer("/Config/Labels/neha.computer_id") == Some(&json!(COMPUTER))
+                        && info.pointer("/Config/Labels/neha.space_id") == Some(&json!(SPACE))
+                }),
+                "a hosted Space's helper for this Computer survives"
+            );
+            assert!(
+                !state
+                    .volumes
+                    .contains_key(&format!("neha-local-ws-{COMPUTER}"))
+            );
+        }
+        let calls = fake.calls();
+        let helper_delete = calls
+            .iter()
+            .position(|call| {
+                call.method == DockerMethod::Delete
+                    && call.path.starts_with("/containers/reset-helper-")
+            })
+            .expect("the orphan helper is deleted");
+        let volume_delete = calls
+            .iter()
+            .position(|call| {
+                call.method == DockerMethod::Delete && call.path.starts_with("/volumes/")
+            })
+            .expect("the volume is deleted");
+        assert!(helper_delete < volume_delete);
+    }
+
+    #[tokio::test]
+    async fn delete_space_workers_removes_only_that_spaces_orphan_reset_helpers() {
+        let fake = Fake::new();
+        fake.seed_space_volume(SPACE, COMPUTER);
+        fake.seed_space_volume(OTHER, COMPUTER);
+        fake.seed_reset_helper(Some(SPACE), COMPUTER);
+        fake.seed_reset_helper(Some(OTHER), COMPUTER);
+        let supervisor = supervisor(Arc::clone(&fake), true);
+        supervisor
+            .delete_space_workers(SPACE, false, 0)
+            .await
+            .unwrap();
+        let state = fake.state.lock().unwrap();
+        assert_eq!(state.containers.len(), 1);
+        assert_eq!(
+            state.containers[0].pointer("/Config/Labels/neha.space_id"),
+            Some(&json!(OTHER))
+        );
+        assert_eq!(state.volumes.len(), 1);
+        assert!(
+            state
+                .volumes
+                .contains_key(&format!("neha-local-ws-{OTHER}-{COMPUTER}"))
+        );
+    }
+
+    #[tokio::test]
+    async fn reset_recreates_a_volume_after_removing_an_orphan_reset_helper() {
+        let fake = Fake::new();
+        fake.seed_owned_volume(COMPUTER);
+        fake.seed_reset_helper(None, COMPUTER);
+        let supervisor = supervisor(Arc::clone(&fake), true);
+        assert_eq!(supervisor.reset_worker(COMPUTER, None, 0).await.unwrap(), 1);
+        assert_eq!(
+            supervisor.reset_status(COMPUTER, None).unwrap(),
+            (ResetState::Complete, 1)
+        );
+        let state = fake.state.lock().unwrap();
+        assert!(
+            state.containers.is_empty(),
+            "reset removed the orphan helper before recreating the volume"
+        );
+        assert!(
+            state
+                .volumes
+                .contains_key(&format!("neha-local-ws-{COMPUTER}"))
+        );
     }
 
     #[tokio::test]

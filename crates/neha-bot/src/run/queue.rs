@@ -13,8 +13,9 @@
 //! Run; the first Computer tool answers with the lazy-bind refusal.
 //!
 //! One pump works the runs of one Bot at a time. A run it cannot prepare, or
-//! one it cannot finish, is recorded by the pump itself; a store failure ends
-//! the pump, and the next start of the Space recovers what it left.
+//! one it cannot finish, is recorded by the pump itself; a recoverable store
+//! failure backs off and retries while the Space stays open, and the next
+//! start of the Space recovers anything a closing Space left behind.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -39,8 +40,27 @@ use neha_record::store::read::{
     DeliveryContext, DeliveryContextQuery, LaneRunQuery, LaneRuns, PendingDeliveryQuery,
 };
 
-/// How long a queued Run waits before retrying a failed start query.
-const START_RETRY_BACKOFF: Duration = Duration::from_secs(1);
+/// How long a pump waits before retrying a recoverable record failure.
+///
+/// The delays grow from 1s to a 15s cap. Tests use shorter delays so a retry
+/// completes quickly and deterministically.
+#[cfg(not(any(test, feature = "test-support")))]
+const RETRY_DELAYS: [Duration; 4] = [
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+    Duration::from_secs(5),
+    Duration::from_secs(15),
+];
+
+/// How long a pump waits before retrying a recoverable record failure in a
+/// build that exposes test seams.
+#[cfg(any(test, feature = "test-support"))]
+const RETRY_DELAYS: [Duration; 4] = [
+    Duration::from_millis(10),
+    Duration::from_millis(20),
+    Duration::from_millis(50),
+    Duration::from_millis(150),
+];
 
 /// The capabilities one Run pump needs from its Space.
 ///
@@ -230,6 +250,62 @@ struct DrainWork<'a> {
 impl Drop for DrainWork<'_> {
     fn drop(&mut self) {
         self.runs.end_work();
+    }
+}
+
+/// Holds one Bot lane's active-Run marker until its pump leaves the Run.
+///
+/// Dropping the guard clears the marker only while it still names this Run,
+/// so a pump that panics or a later Run never inherits a finished Run's
+/// marker.
+pub struct ActiveRunGuard<'a> {
+    runs: &'a RunQueue,
+    bot: Id,
+    lane: Lane,
+    run: Id,
+}
+
+impl Drop for ActiveRunGuard<'_> {
+    fn drop(&mut self) {
+        self.runs.clear_active(self.bot, self.lane, self.run);
+    }
+}
+
+/// Walks a pump's capped retry delays across repeated failures.
+struct RetryBackoff {
+    attempt: usize,
+}
+
+impl RetryBackoff {
+    fn new() -> Self {
+        Self { attempt: 0 }
+    }
+
+    fn reset(&mut self) {
+        self.attempt = 0;
+    }
+
+    fn next_delay(&mut self) -> Duration {
+        let index = self.attempt.min(RETRY_DELAYS.len() - 1);
+        self.attempt = self.attempt.saturating_add(1);
+        RETRY_DELAYS[index]
+    }
+
+    /// Waits for the next attempt, returning `false` when the pump must stop.
+    ///
+    /// A stop ends the wait. A wake retries at once, because the wake may be
+    /// the event that announced the healed record.
+    async fn wait(&mut self, stop: &mut watch::Receiver<bool>, wake: &Notify) -> bool {
+        if *stop.borrow() {
+            return false;
+        }
+        let delay = self.next_delay();
+        tokio::select! {
+            biased;
+            _ = stop.changed() => false,
+            _ = wake.notified() => true,
+            _ = tokio::time::sleep(delay) => true,
+        }
     }
 }
 
@@ -576,13 +652,19 @@ impl RunQueue {
     /// Returns the Run this Bot's pump is executing, when one is.
     ///
     /// The caller holds the Bot's gate for the answer to be the one a steer
-    /// decision and a finish guard agree on.
+    /// decision and a finish guard agree on. A marker left by a finished task
+    /// is not activity, matching [`Self::has_active_run`].
     #[must_use]
     pub fn active_run(&self, bot: Id) -> Option<Id> {
         self.bots
             .lock()
             .expect("run queue lock")
             .get(&bot)
+            .filter(|pump| {
+                pump.worker
+                    .as_ref()
+                    .is_some_and(|worker| !worker.is_finished())
+            })
             .and_then(|pump| pump.active_run)
     }
 
@@ -627,6 +709,53 @@ impl RunQueue {
                 }
             }
         }
+    }
+
+    /// Marks one Run as the lane's executing Run and returns the guard that
+    /// clears the marker when the pump leaves it.
+    fn set_active_guarded(&self, bot: Id, lane: Lane, run: Id) -> ActiveRunGuard<'_> {
+        self.set_active(bot, lane, run);
+        ActiveRunGuard {
+            runs: self,
+            bot,
+            lane,
+            run,
+        }
+    }
+
+    /// Marks a Run's lane active and returns the guard that clears it.
+    pub(crate) fn set_active_run_guarded(
+        &self,
+        bot: Id,
+        run: Id,
+        subagent: Option<Id>,
+    ) -> ActiveRunGuard<'_> {
+        self.set_active_guarded(bot, subagent.map_or(Lane::Main, Lane::Subagent), run)
+    }
+
+    /// Returns the raw active-Run marker of one Bot's main pump, for tests
+    /// that must tell a cleared marker from a hidden finished worker.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn active_run_marker_for_test(&self, bot: Id) -> Option<Id> {
+        self.bots
+            .lock()
+            .expect("run queue lock")
+            .get(&bot)
+            .and_then(|pump| pump.active_run)
+    }
+
+    /// Makes the next lane read of one Bot fail, for retry tests.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn fail_next_lane_runs_for_test(&self, bot: Id, count: usize) {
+        let mut failures = LANE_RUNS_FAILURES.lock().expect("lane failure lock");
+        failures.get_or_insert_with(HashMap::new).insert(bot, count);
+    }
+
+    /// Makes the next pump of one Bot panic after it starts a Run, for tests.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn panic_after_start_for_test(&self, bot: Id) {
+        let mut flags = PANIC_AFTER_START.lock().expect("pump panic flag lock");
+        flags.get_or_insert_with(HashMap::new).insert(bot, 1);
     }
 
     /// Starts one Subagent lane for a test without a full command.
@@ -1240,6 +1369,58 @@ async fn pause_work(bot: Id) {
     }
 }
 
+/// The injected lane-read failures by Bot, consumed once per failed read.
+#[cfg(any(test, feature = "test-support"))]
+static LANE_RUNS_FAILURES: Mutex<Option<HashMap<Id, usize>>> = Mutex::new(None);
+
+/// The Bots whose next pump panics after starting a Run, for tests.
+#[cfg(any(test, feature = "test-support"))]
+static PANIC_AFTER_START: Mutex<Option<HashMap<Id, usize>>> = Mutex::new(None);
+
+/// Consumes one injected lane-read failure of a Bot, when armed.
+#[cfg(any(test, feature = "test-support"))]
+fn take_lane_runs_failure(bot: Id) -> bool {
+    let mut failures = LANE_RUNS_FAILURES.lock().expect("lane failure lock");
+    let Some(failures) = failures.as_mut() else {
+        return false;
+    };
+    let Some(count) = failures.get_mut(&bot) else {
+        return false;
+    };
+    if *count == 0 {
+        failures.remove(&bot);
+        return false;
+    }
+    *count -= 1;
+    if *count == 0 {
+        failures.remove(&bot);
+    }
+    true
+}
+
+/// Panics inside a test pump after it started its Run.
+#[cfg(any(test, feature = "test-support"))]
+fn maybe_panic_after_start(bot: Id) {
+    let fire = {
+        let mut flags = PANIC_AFTER_START.lock().expect("pump panic flag lock");
+        let Some(flags) = flags.as_mut() else {
+            return;
+        };
+        let Some(count) = flags.get_mut(&bot) else {
+            return;
+        };
+        *count = count.saturating_sub(1);
+        let fire = *count == 0;
+        if fire {
+            flags.remove(&bot);
+        }
+        fire
+    };
+    if fire {
+        panic!("the test pump panics after starting its Run");
+    }
+}
+
 /// Fails the queued Runs of one Bot whose member or owner is gone.
 ///
 /// The pump only reaches a queued Run it can start, and it skips one whose
@@ -1247,7 +1428,12 @@ async fn pause_work(bot: Id) {
 /// without this sweep their Run stays queued until that Computer returns,
 /// which is never. Returns whether it failed one, so the caller re-reads the
 /// queue instead of waiting for a wake that may not come.
-async fn fail_queued_runs_without_their_members(deps: &RunDeps, bot: Id) -> QueuedSweep {
+async fn fail_queued_runs_without_their_members(
+    deps: &RunDeps,
+    bot: Id,
+    stop: &mut watch::Receiver<bool>,
+    wake: &Notify,
+) -> QueuedSweep {
     let queued = {
         let Ok(state) = deps.plane.state.read() else {
             return QueuedSweep::default();
@@ -1303,25 +1489,8 @@ async fn fail_queued_runs_without_their_members(deps: &RunDeps, bot: Id) -> Queu
                 continue;
             }
         };
-        if let Err(error) = fail_queued_run(
-            &deps.plane.store,
-            &deps.plane.state,
-            &deps.plane.events,
-            &run,
-            reason,
-            &deps.plane.runs,
-        )
-        .await
-        {
-            deps.plane.host.store_error("fail_queued_run");
-            tracing::error!(
-                target: "neha::store",
-                event = "store.fail",
-                operation = "fail_queued_run",
-                run_id = %run.id,
-                error_message = scrub_error(&error.to_string()).as_str(),
-                "cannot fail a departed member's queued run"
-            );
+        if !fail_queued_run_retrying(deps, &run, reason, stop, wake).await {
+            sweep.stopped = true;
             return sweep;
         }
         sweep.failed = true;
@@ -1336,6 +1505,98 @@ struct QueuedSweep {
     failed: bool,
     /// A membership check failed, so some Runs are undecided.
     unresolved: bool,
+    /// The pump must stop instead of retrying a failed write.
+    stopped: bool,
+}
+
+/// Whether the pump must stop instead of retrying a failed record operation.
+fn pumping_stopped(deps: &RunDeps, stop: &watch::Receiver<bool>) -> bool {
+    deps.is_closed() || *stop.borrow() || deps.plane.runs.draining()
+}
+
+/// Whether preparing a queued Run failed in a way a later pass may heal.
+///
+/// The Bot error hides whether an internal failure was a record read or a
+/// state lock; both are worth another attempt while the Space stays open,
+/// while a refused Model, missing Conversation, or quota refusal is final.
+fn recoverable_prepare_failure(error: &BotError) -> bool {
+    matches!(error, BotError::Internal)
+}
+
+/// Whether a failed failure-write is a recoverable record failure.
+///
+/// Command-level refusals (an invalid event, an unsupported version) would
+/// fail the same way on every attempt, so they keep the pump's old stop.
+fn recoverable_record_failure(error: &BotError) -> bool {
+    matches!(error, BotError::Internal | BotError::Unavailable(_))
+}
+
+/// Reads a lane's projected queue, honoring the test-only failure injection.
+async fn read_lane_runs(
+    deps: &RunDeps,
+    bot: Id,
+    lane: Lane,
+) -> Result<LaneRuns, neha_record::store::StoreError> {
+    #[cfg(any(test, feature = "test-support"))]
+    if take_lane_runs_failure(bot) {
+        return Err(neha_record::store::StoreError::Database(
+            "injected lane_runs read failure".to_owned(),
+        ));
+    }
+    deps.plane
+        .store
+        .reader()
+        .lane_runs(LaneRunQuery {
+            bot,
+            subagent: lane.subagent(),
+        })
+        .await
+}
+
+/// Records a queued Run's failure, retrying a recoverable store failure while
+/// the Space stays open. Returns `false` when the pump must stop.
+async fn fail_queued_run_retrying(
+    deps: &RunDeps,
+    run: &RunView,
+    reason: &str,
+    stop: &mut watch::Receiver<bool>,
+    wake: &Notify,
+) -> bool {
+    let mut backoff = RetryBackoff::new();
+    loop {
+        match fail_queued_run(
+            &deps.plane.store,
+            &deps.plane.state,
+            &deps.plane.events,
+            run,
+            reason,
+            &deps.plane.runs,
+        )
+        .await
+        {
+            Ok(()) => return true,
+            Err(error) => {
+                deps.plane.host.store_error("fail_queued_run");
+                tracing::error!(
+                    target: "neha::store",
+                    event = "store.fail",
+                    operation = "fail_queued_run",
+                    run_id = %run.id,
+                    error_message = scrub_error(&error.to_string()).as_str(),
+                    "cannot fail queued run"
+                );
+                if !recoverable_record_failure(&error) || pumping_stopped(deps, stop) {
+                    return false;
+                }
+                if !backoff.wait(stop, wake).await {
+                    return false;
+                }
+                if pumping_stopped(deps, stop) {
+                    return false;
+                }
+            }
+        }
+    }
 }
 
 /// The work one Bot's pump takes next, in the order the record decides.
@@ -1449,6 +1710,7 @@ async fn work_inner(
         // holds work of this Bot. A waiting run does not hold the pump: it is
         // skipped until the acting User answers.
         let mut stale_projection_retries = 0u8;
+        let mut retry_backoff = RetryBackoff::new();
         loop {
             // A draining Pod starts no new Run or Step; the current one was
             // allowed to reach its safe point by the code that ran it.
@@ -1481,31 +1743,35 @@ async fn work_inner(
             // one started after it uses the new one. The lock is released before
             // any wait and before the run itself, so commands and the run never
             // block each other.
-            let lane_runs = match deps
-                .plane
-                .store
-                .reader()
-                .lane_runs(LaneRunQuery {
-                    bot,
-                    subagent: lane.subagent(),
-                })
-                .await
-            {
-                Ok(lane) => lane,
-                Err(error) => {
-                    deps.plane.host.store_error("lane_runs");
-                    tracing::warn!(
-                        target: "neha::store",
-                        event = "store.fail",
-                        operation = "lane_runs",
-                        bot_id = %bot,
-                        error_message = scrub_error(&error.to_string()).as_str(),
-                        "cannot read a lane's queued Runs"
-                    );
-                    // The record decides which Run starts; parking keeps this
-                    // pass from inventing work Hot no longer holds. The next
-                    // wake retries, and a store failure closes the Space.
-                    break;
+            let lane_runs = {
+                let mut backoff = RetryBackoff::new();
+                loop {
+                    match read_lane_runs(&deps, bot, lane).await {
+                        Ok(lane_runs) => break lane_runs,
+                        Err(error) => {
+                            deps.plane.host.store_error("lane_runs");
+                            tracing::warn!(
+                                target: "neha::store",
+                                event = "store.fail",
+                                operation = "lane_runs",
+                                bot_id = %bot,
+                                error_message = scrub_error(&error.to_string()).as_str(),
+                                "cannot read a lane's queued Runs"
+                            );
+                            // The record decides which Run starts; a transient
+                            // failure backs off and retries instead of parking
+                            // the pump with work still queued.
+                            if pumping_stopped(&deps, &stop) {
+                                return;
+                            }
+                            if !backoff.wait(&mut stop, &wake).await {
+                                return;
+                            }
+                            if pumping_stopped(&deps, &stop) {
+                                return;
+                            }
+                        }
+                    }
                 }
             };
             let admit = deps.plane.runs.admit(bot).await;
@@ -1560,15 +1826,25 @@ async fn work_inner(
                 // Nothing here can start: `next_queued` skips a Run whose
                 // Computer is offline, so a Run whose member left would stay
                 // queued until that Computer came back. Fail those here.
-                let sweep = fail_queued_runs_without_their_members(&deps, bot).await;
+                let sweep =
+                    fail_queued_runs_without_their_members(&deps, bot, &mut stop, &wake).await;
+                if sweep.stopped {
+                    return;
+                }
                 if sweep.failed {
+                    retry_backoff.reset();
                     continue;
                 }
                 if sweep.unresolved {
                     // A membership check failed this round. The departed
                     // Computer will not wake the pump again, so ask once more
                     // instead of waiting for a wake that may never come.
-                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                    if pumping_stopped(&deps, &stop) {
+                        return;
+                    }
+                    if !retry_backoff.wait(&mut stop, &wake).await {
+                        return;
+                    }
                     continue;
                 }
                 break;
@@ -1577,25 +1853,42 @@ async fn work_inner(
             match work {
                 Work::Deny(run) => {
                     drop(admit);
-                    if let Err(error) = fail_denied_run(
-                        &deps.plane.store,
-                        &deps.plane.state,
-                        &run,
-                        &deps.plane.runs,
-                    )
-                    .await
-                    {
-                        deps.plane.host.store_error("fail_denied_run");
-                        tracing::error!(
-                            target: "neha::store",
-                            event = "store.fail",
-                            operation = "fail_denied_run",
-                            run_id = %run.id,
-                            error_message = scrub_error(&error.to_string()).as_str(),
-                            "cannot record a denied run"
-                        );
-                        return;
+                    let mut backoff = RetryBackoff::new();
+                    loop {
+                        match fail_denied_run(
+                            &deps.plane.store,
+                            &deps.plane.state,
+                            &run,
+                            &deps.plane.runs,
+                        )
+                        .await
+                        {
+                            Ok(_) => break,
+                            Err(error) => {
+                                deps.plane.host.store_error("fail_denied_run");
+                                tracing::error!(
+                                    target: "neha::store",
+                                    event = "store.fail",
+                                    operation = "fail_denied_run",
+                                    run_id = %run.id,
+                                    error_message = scrub_error(&error.to_string()).as_str(),
+                                    "cannot record a denied run"
+                                );
+                                if !recoverable_record_failure(&error)
+                                    || pumping_stopped(&deps, &stop)
+                                {
+                                    return;
+                                }
+                                if !backoff.wait(&mut stop, &wake).await {
+                                    return;
+                                }
+                                if pumping_stopped(&deps, &stop) {
+                                    return;
+                                }
+                            }
+                        }
                     }
+                    retry_backoff.reset();
                     if lane != Lane::Main
                         && let Err(error) = enqueue_delivery(&deps, bot, &run).await
                     {
@@ -1650,7 +1943,7 @@ async fn work_inner(
                     // one execution place; a send that steers now joins this
                     // Run and not the sibling whose approval merely made it
                     // Running.
-                    {
+                    let active_run = {
                         let _gate = deps.plane.runs.gate(bot).await;
                         // The gate can wait behind a command; the target may
                         // have left while it was held. Check once more before
@@ -1676,11 +1969,12 @@ async fn work_inner(
                         if !still_startable {
                             continue;
                         }
-                        deps.plane.runs.set_active(bot, lane, run.id);
+                        let active_run = deps.plane.runs.set_active_guarded(bot, lane, run.id);
                         if recovering && let Ok(mut state) = deps.plane.state.write() {
                             state.clear_recovered(run.id);
                         }
-                    }
+                        active_run
+                    };
                     let started_at = std::time::Instant::now();
                     let run_span = tracing::info_span!(
                         target: "neha::runs",
@@ -1747,7 +2041,7 @@ async fn work_inner(
                             deps.plane.runs.enqueue_deps(&deps, bot);
                         }
                         Err(error) => {
-                            deps.plane.runs.clear_active(bot, lane, run.id);
+                            drop(active_run);
                             deps.plane.runs.release_first_use_for_run(run.id);
                             if lane != Lane::Main {
                                 deps.plane.runs.wake_main(&deps, bot);
@@ -1770,7 +2064,7 @@ async fn work_inner(
                         }
                     }
                     release_first_use_if_terminal(&deps, run.id);
-                    deps.plane.runs.clear_active(bot, lane, run.id);
+                    drop(active_run);
                     if lane != Lane::Main
                         && let Err(error) = enqueue_delivery(&deps, bot, &run).await
                     {
@@ -1786,6 +2080,7 @@ async fn work_inner(
                     if lane == Lane::Main {
                         schedule_after_settlement(&deps, run.chat).await;
                     }
+                    retry_backoff.reset();
                 }
                 Work::Queued(run) => {
                     let active = match deps.plane.host.delegated_member_active(run.acting).await {
@@ -1799,33 +2094,29 @@ async fn work_inner(
                                 error_message = scrub_error(&error.to_string()).as_str(),
                                 "the Membership check failed; keeping the Run queued"
                             );
-                            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                            if pumping_stopped(&deps, &stop) {
+                                return;
+                            }
+                            if !retry_backoff.wait(&mut stop, &wake).await {
+                                return;
+                            }
                             continue;
                         }
                     };
                     if !active {
                         drop(admit);
-                        if let Err(failure) = fail_queued_run(
-                            &deps.plane.store,
-                            &deps.plane.state,
-                            &deps.plane.events,
+                        if !fail_queued_run_retrying(
+                            &deps,
                             &run,
                             "the acting User is no longer active in this Space",
-                            &deps.plane.runs,
+                            &mut stop,
+                            &wake,
                         )
                         .await
                         {
-                            deps.plane.host.store_error("fail_queued_run");
-                            tracing::error!(
-                                target: "neha::store",
-                                event = "store.fail",
-                                operation = "fail_queued_run",
-                                run_id = %run.id,
-                                error_message = scrub_error(&failure.to_string()).as_str(),
-                                "cannot fail queued run"
-                            );
                             return;
                         }
+                        retry_backoff.reset();
                         continue;
                     }
                     let owner = deps
@@ -1846,33 +2137,29 @@ async fn work_inner(
                                     error_message = scrub_error(&error.to_string()).as_str(),
                                     "the Bot owner check failed; keeping the Run queued"
                                 );
-                                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                                if pumping_stopped(&deps, &stop) {
+                                    return;
+                                }
+                                if !retry_backoff.wait(&mut stop, &wake).await {
+                                    return;
+                                }
                                 continue;
                             }
                         };
                         if !active {
                             drop(admit);
-                            if let Err(failure) = fail_queued_run(
-                                &deps.plane.store,
-                                &deps.plane.state,
-                                &deps.plane.events,
+                            if !fail_queued_run_retrying(
+                                &deps,
                                 &run,
                                 "the Bot owner's Account is disabled or has left the Space",
-                                &deps.plane.runs,
+                                &mut stop,
+                                &wake,
                             )
                             .await
                             {
-                                deps.plane.host.store_error("fail_queued_run");
-                                tracing::error!(
-                                    target: "neha::store",
-                                    event = "store.fail",
-                                    operation = "fail_queued_run",
-                                    run_id = %run.id,
-                                    error_message = scrub_error(&failure.to_string()).as_str(),
-                                    "cannot fail queued run"
-                                );
                                 return;
                             }
+                            retry_backoff.reset();
                             wake_child_slot(&deps, bot, lane);
                             continue;
                         }
@@ -1892,7 +2179,13 @@ async fn work_inner(
                                         "cannot read active Subagent Runs for concurrency check"
                                     );
                                     drop(admit);
-                                    break;
+                                    if pumping_stopped(&deps, &stop) {
+                                        return;
+                                    }
+                                    if !retry_backoff.wait(&mut stop, &wake).await {
+                                        return;
+                                    }
+                                    continue;
                                 }
                             };
                         let at_limit = if let Ok(state) = deps.plane.state.read() {
@@ -1940,28 +2233,29 @@ async fn work_inner(
                         Err(error) => {
                             drop(commit);
                             drop(admit);
-                            let reason = error.to_string();
-                            if let Err(failure) = fail_queued_run(
-                                &deps.plane.store,
-                                &deps.plane.state,
-                                &deps.plane.events,
-                                &run,
-                                &reason,
-                                &deps.plane.runs,
-                            )
-                            .await
-                            {
-                                deps.plane.host.store_error("fail_queued_run");
-                                tracing::error!(
-                                    target: "neha::store",
-                                    event = "store.fail",
-                                    operation = "fail_queued_run",
+                            if recoverable_prepare_failure(&error) && !deps.is_closed() {
+                                tracing::warn!(
+                                    target: "neha::runs",
+                                    event = "run.prepare_retry",
                                     run_id = %run.id,
-                                    error_message = scrub_error(&failure.to_string()).as_str(),
-                                    "cannot fail queued run"
+                                    error = %error,
+                                    "a queued Run could not be prepared; retrying"
                                 );
+                                if pumping_stopped(&deps, &stop) {
+                                    return;
+                                }
+                                if !retry_backoff.wait(&mut stop, &wake).await {
+                                    return;
+                                }
+                                continue;
+                            }
+                            let reason = error.to_string();
+                            if !fail_queued_run_retrying(&deps, &run, &reason, &mut stop, &wake)
+                                .await
+                            {
                                 return;
                             }
+                            retry_backoff.reset();
                             wake_child_slot(&deps, bot, lane);
                             continue;
                         }
@@ -2007,7 +2301,12 @@ async fn work_inner(
                                 error_message = scrub_error(&error.to_string()).as_str(),
                                 "the Membership check failed; keeping the Run queued"
                             );
-                            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                            if pumping_stopped(&deps, &stop) {
+                                return;
+                            }
+                            if !retry_backoff.wait(&mut stop, &wake).await {
+                                return;
+                            }
                             continue;
                         }
                     };
@@ -2015,19 +2314,18 @@ async fn work_inner(
                         drop(commit);
                         drop(revoking);
                         drop(admit);
-                        if let Err(_failure) = fail_queued_run(
-                            &deps.plane.store,
-                            &deps.plane.state,
-                            &deps.plane.events,
+                        if !fail_queued_run_retrying(
+                            &deps,
                             &run,
                             "the acting User is no longer active in this Space",
-                            &deps.plane.runs,
+                            &mut stop,
+                            &wake,
                         )
                         .await
                         {
-                            deps.plane.host.store_error("fail_queued_run");
                             return;
                         }
+                        retry_backoff.reset();
                         wake_child_slot(&deps, bot, lane);
                         continue;
                     }
@@ -2049,19 +2347,10 @@ async fn work_inner(
                         drop(commit);
                         drop(revoking);
                         drop(admit);
-                        if let Err(_failure) = fail_queued_run(
-                            &deps.plane.store,
-                            &deps.plane.state,
-                            &deps.plane.events,
-                            &run,
-                            &reason,
-                            &deps.plane.runs,
-                        )
-                        .await
-                        {
-                            deps.plane.host.store_error("fail_queued_run");
+                        if !fail_queued_run_retrying(&deps, &run, &reason, &mut stop, &wake).await {
                             return;
                         }
+                        retry_backoff.reset();
                         wake_child_slot(&deps, bot, lane);
                         continue;
                     }
@@ -2073,7 +2362,7 @@ async fn work_inner(
                         drop(admit);
                         continue;
                     };
-                    match start_run(
+                    let active_run = match start_run(
                         &deps.plane.store,
                         &deps.plane.state,
                         &deps.plane.events,
@@ -2086,13 +2375,13 @@ async fn work_inner(
                     {
                         // The run was stopped before it could start; the pump
                         // keeps working the queue behind it.
-                        Ok(false) => {
+                        Ok(None) => {
                             drop(commit);
                             drop(revoking);
                             drop(admit);
                             continue;
                         }
-                        Ok(true) => {}
+                        Ok(Some(active_run)) => active_run,
                         Err(error) => {
                             tracing::warn!(
                                 target: "neha::runs",
@@ -2104,13 +2393,21 @@ async fn work_inner(
                             drop(commit);
                             drop(revoking);
                             drop(admit);
-                            tokio::time::sleep(START_RETRY_BACKOFF).await;
+                            if pumping_stopped(&deps, &stop) {
+                                return;
+                            }
+                            if !retry_backoff.wait(&mut stop, &wake).await {
+                                return;
+                            }
                             continue;
                         }
-                    }
+                    };
                     drop(commit);
                     drop(revoking);
                     drop(admit);
+                    retry_backoff.reset();
+                    #[cfg(any(test, feature = "test-support"))]
+                    maybe_panic_after_start(bot);
                     let started_at = std::time::Instant::now();
                     let run_span = tracing::info_span!(
                         target: "neha::runs",
@@ -2181,7 +2478,7 @@ async fn work_inner(
                             deps.plane.runs.enqueue_deps(&deps, bot);
                         }
                         Err(error) => {
-                            deps.plane.runs.clear_active(bot, lane, run.id);
+                            drop(active_run);
                             deps.plane.runs.release_first_use_for_run(run.id);
                             if lane != Lane::Main {
                                 deps.plane.runs.wake_main(&deps, bot);
@@ -2204,7 +2501,7 @@ async fn work_inner(
                         }
                     }
                     release_first_use_if_terminal(&deps, run.id);
-                    deps.plane.runs.clear_active(bot, lane, run.id);
+                    drop(active_run);
                     if lane != Lane::Main
                         && let Err(error) = enqueue_delivery(&deps, bot, &run).await
                     {
@@ -2220,6 +2517,7 @@ async fn work_inner(
                     if lane == Lane::Main {
                         schedule_after_settlement(&deps, run.chat).await;
                     }
+                    retry_backoff.reset();
                 }
             }
         }
@@ -3995,6 +4293,89 @@ mod tests {
             .expect("a cancelled owner wakes the waiting lane")
             .expect("the waiter does not panic");
         drop(first);
+    }
+
+    #[tokio::test]
+    async fn a_panicking_pump_clears_its_active_run_marker() {
+        use std::sync::Arc;
+
+        let queue = Arc::new(super::RunQueue::new());
+        let bot = neha::id::Id::new();
+        let run = neha::id::Id::new();
+        let task_queue = Arc::clone(&queue);
+        let pump = tokio::spawn(async move {
+            let _active = task_queue.set_active_guarded(bot, super::Lane::Main, run);
+            panic!("the pump panics while its Run is active");
+        });
+        assert!(pump.await.unwrap_err().is_panic());
+        assert_eq!(
+            queue.active_run_marker_for_test(bot),
+            None,
+            "the guard clears the marker when the pump unwinds"
+        );
+        assert_eq!(queue.active_run(bot), None);
+    }
+
+    #[test]
+    fn an_old_active_guard_does_not_clear_a_later_runs_marker() {
+        let queue = super::RunQueue::new();
+        let bot = neha::id::Id::new();
+        let first = neha::id::Id::new();
+        let second = neha::id::Id::new();
+        let guard = queue.set_active_guarded(bot, super::Lane::Main, first);
+        queue.set_active(bot, super::Lane::Main, second);
+        drop(guard);
+        assert_eq!(queue.active_run_marker_for_test(bot), Some(second));
+    }
+
+    #[tokio::test]
+    async fn active_run_ignores_a_finished_pump() {
+        let queue = super::RunQueue::new();
+        let bot = neha::id::Id::new();
+        let run = neha::id::Id::new();
+        let (release, wait) = tokio::sync::oneshot::channel::<()>();
+        let worker = tokio::spawn(async move {
+            let _ = wait.await;
+        });
+        {
+            let mut bots = queue.bots.lock().unwrap();
+            let pump = bots.entry(bot).or_insert_with(super::Pump::new);
+            pump.active_run = Some(run);
+            pump.worker = Some(worker);
+        }
+        assert_eq!(queue.active_run(bot), Some(run));
+        release.send(()).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(1), async {
+            loop {
+                let finished = queue
+                    .bots
+                    .lock()
+                    .unwrap()
+                    .get(&bot)
+                    .and_then(|pump| pump.worker.as_ref())
+                    .is_some_and(|worker| worker.is_finished());
+                if finished {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the pump task finishes");
+        assert_eq!(queue.active_run(bot), None);
+    }
+
+    #[tokio::test]
+    async fn retry_wait_stops_on_the_stop_signal() {
+        let (stop_tx, mut stop) = tokio::sync::watch::channel(false);
+        let wake = tokio::sync::Notify::new();
+        let mut backoff = super::RetryBackoff::new();
+        let stopper = tokio::spawn(async move {
+            tokio::task::yield_now().await;
+            stop_tx.send_replace(true);
+        });
+        assert!(!backoff.wait(&mut stop, &wake).await);
+        stopper.await.unwrap();
     }
 }
 

@@ -98,6 +98,7 @@ impl WorkerRuntime {
             started: tokio::time::Instant::now(),
             unreadable_since: None,
             none_since: None,
+            not_found_since: None,
             saw_running: false,
             foreground: true,
             confirmed_complete: false,

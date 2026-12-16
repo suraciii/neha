@@ -48,6 +48,10 @@ pub struct ResetTracking {
     pub started: tokio::time::Instant,
     pub unreadable_since: Option<tokio::time::Instant>,
     pub none_since: Option<tokio::time::Instant>,
+    /// When a `not found` status started being continuously returned after
+    /// `saw_running`. A reset the Supervisor no longer knows about fails after
+    /// the short lost window instead of waiting for the whole running limit.
+    pub not_found_since: Option<tokio::time::Instant>,
     pub saw_running: bool,
     pub foreground: bool,
     /// Set once the Supervisor has confirmed this reset complete, so a retry

@@ -420,13 +420,28 @@ pub async fn channel_inbound_seen(
     Ok(exec.fetch_i64(q).await? > 0)
 }
 
-/// Claims one external message for delivery; false means it was already claimed.
+/// How long an `inflight` inbound claim may stay unsettled before another
+/// poller may take it over.
+///
+/// A poller records the receipt before delivering and finalizes it afterwards.
+/// A process that dies between the two leaves the row `inflight`; the stale
+/// window lets a later poller deliver the message at least once instead of
+/// losing it forever. Finalized (`routed`/`dropped`) receipts never expire.
+pub const CHANNEL_INBOUND_STALE_US: i64 = 3 * 60 * 1_000_000;
+
+/// Claims one external message for delivery; false means it was already
+/// claimed and the existing receipt is still live or finalized.
+///
+/// A claim left `inflight` for at least [`CHANNEL_INBOUND_STALE_US`] before
+/// `created_at` is stale and is taken over, refreshing `created_at` to the new
+/// claim time. A `routed` or `dropped` receipt is never replaced.
 pub async fn begin_channel_inbound(
     exec: &mut DbExec<'_>,
     connection: Id,
     message_id: &str,
     created_at: i64,
 ) -> Result<bool, StoreError> {
+    let stale_cutoff = created_at.saturating_sub(CHANNEL_INBOUND_STALE_US);
     let mut q = exec.sql();
     q.insert("channel_inbound_messages")
         .col("connection_id", connection)
@@ -435,7 +450,12 @@ pub async fn begin_channel_inbound(
         .col("created_at", created_at)
         .finish()
         .on_conflict(&["connection_id", "message_id"])
-        .push(" DO NOTHING");
+        .push(
+            " DO UPDATE SET created_at = EXCLUDED.created_at \
+             WHERE channel_inbound_messages.action = 'inflight' \
+             AND channel_inbound_messages.created_at <= ",
+        )
+        .bind(stale_cutoff);
     Ok(exec.execute(q).await? > 0)
 }
 

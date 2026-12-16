@@ -96,6 +96,19 @@ impl DeploymentRuntime {
         )
     }
 
+    /// Returns the per-Space gate that serializes publication against orphan
+    /// opening reclamation.
+    async fn publish_gate(&self, id: Id) -> Arc<tokio::sync::Mutex<()>> {
+        let mut gates = self.publish_gates.lock().await;
+        if let Some(gate) = gates.get(&id).and_then(std::sync::Weak::upgrade) {
+            return gate;
+        }
+        gates.retain(|_, gate| gate.strong_count() > 0);
+        let gate = Arc::new(tokio::sync::Mutex::new(()));
+        gates.insert(id, Arc::downgrade(&gate));
+        gate
+    }
+
     /// Removes a Space from the serving maps and stops its runtime.
     pub(crate) async fn stop_space_runtime(&self, id: Id) {
         // Freeze and delete both stop one Space; the second waits for the
@@ -729,6 +742,19 @@ impl DeploymentRuntime {
     ) {
         let shutdown = self.shutdown_lock(id).await;
         let _shutdown = shutdown.lock().await;
+        self.abort_unpublished_locked(id, cell, runtime, drain_handoff)
+            .await;
+    }
+
+    /// Aborts a runtime that must not be published; the caller holds
+    /// `shutdowns[id]`.
+    async fn abort_unpublished_locked(
+        self: &Arc<Self>,
+        id: Id,
+        cell: &OpeningCell,
+        runtime: &Arc<SpaceRuntime>,
+        drain_handoff: bool,
+    ) {
         let still_owns_cell = {
             let opening = self.opening.lock().await;
             opening
@@ -822,11 +848,19 @@ impl DeploymentRuntime {
         // drained for the final checkpoint, wait for the close so the caller
         // gets `421` after the lease releases instead of a `503` from a closed
         // store.
-        if let Some(runtime) = self.spaces.lock().await.get(&space.id).cloned() {
+        let cached = self.spaces.lock().await.get(&space.id).cloned();
+        if let Some(runtime) = cached {
             if runtime.is_draining_store_closed() {
                 return Err(self.wait_for_draining_close(&runtime).await);
             }
-            return Ok(runtime);
+            if runtime.is_closed_or_lost_ownership() {
+                // A runtime whose store failed or whose lease moved ownership
+                // must not stay cached forever: evict it before the normal
+                // reopen path claims a fresh lease and store.
+                self.evict_dead_runtime(space.id, &runtime).await;
+            } else {
+                return Ok(runtime);
+            }
         }
         // Fencing outranks draining; check both before any Cluster owner lookup
         // so a draining Pod avoids a redundant database roundtrip.
@@ -938,15 +972,29 @@ impl DeploymentRuntime {
                         StatusCode::SERVICE_UNAVAILABLE
                     });
                 }
+                // Publication and orphan reclamation share the per-Space
+                // publication gate: reclamation only aborts while holding the
+                // gate, and a runtime inserted into `spaces` under the gate is
+                // published and must never be aborted by reclamation.
+                let gate = self.publish_gate(space.id).await;
+                let _gate = gate.lock().await;
                 let mut spaces = self.spaces.lock().await;
                 // Another request may have won the insertion while this one
-                // waited for the shared open: it is the serving runtime.
-                if let Some(existing) = spaces.get(&space.id).cloned() {
+                // waited for the shared open: it is the serving runtime unless
+                // it has since died and this fresh runtime must replace it.
+                loop {
+                    let Some(existing) = spaces.get(&space.id).cloned() else {
+                        break;
+                    };
                     drop(spaces);
                     if existing.is_draining_store_closed() {
                         return Err(self.wait_for_draining_close(&existing).await);
                     }
-                    return Ok(existing);
+                    if !existing.is_closed_or_lost_ownership() {
+                        return Ok(existing);
+                    }
+                    self.evict_dead_runtime(space.id, &existing).await;
+                    spaces = self.spaces.lock().await;
                 }
                 // A fence or a drain that began during the open must abort the
                 // runtime this request just built, before it can serve a
@@ -965,7 +1013,10 @@ impl DeploymentRuntime {
                 }
                 if runtime.is_closed_or_lost_ownership() {
                     drop(spaces);
-                    let deleted = matches!(self.current_open_space_row(space.id).await, Ok(current) if !active(&current));
+                    let deleted = matches!(
+                        self.current_open_space_row(space.id).await,
+                        Ok(current) if !active(&current)
+                    );
                     self.abort_unpublished_open(space.id, &cell, runtime, false)
                         .await;
                     return Err(if deleted {
@@ -1032,6 +1083,113 @@ impl DeploymentRuntime {
         }
     }
 
+    /// Evicts one closed or ownership-lost runtime from the serving map and
+    /// finishes its teardown before the Space is reopened.
+    ///
+    /// Serialized with `unload_runtime` and `stop_space_runtime` on
+    /// `shutdowns[id]`, but claims only the given cached runtime and its
+    /// matching `opening` cell: a concurrent open may already have registered
+    /// a fresh cell that this eviction must not clear.
+    async fn evict_dead_runtime(self: &Arc<Self>, id: Id, stale: &Arc<SpaceRuntime>) {
+        let shutdown = self.shutdown_lock(id).await;
+        let _shutdown = shutdown.lock().await;
+        // Keep the dead runtime in the serving map through teardown so every
+        // concurrent request for it waits on `shutdowns[id]` instead of opening
+        // a second runtime against the same home and lease.
+        let still_cached = self
+            .spaces
+            .lock()
+            .await
+            .get(&id)
+            .is_some_and(|current| Arc::ptr_eq(current, stale));
+        if !still_cached {
+            return;
+        }
+        let runtime = Arc::clone(stale);
+        let mode = if self.pod_is_fenced() {
+            neha_space::UnloadMode::Fenced
+        } else {
+            neha_space::UnloadMode::Stop { passivate: false }
+        };
+        let _ = runtime
+            .unload_with_fence(mode, || self.pod_is_fenced())
+            .await;
+        {
+            let mut spaces = self.spaces.lock().await;
+            if spaces
+                .get(&id)
+                .is_some_and(|current| Arc::ptr_eq(current, &runtime))
+            {
+                spaces.remove(&id);
+            }
+        }
+        {
+            let mut opening = self.opening.lock().await;
+            let matching = opening.get(&id).is_some_and(|cell| {
+                cell.get()
+                    .and_then(|value| value.as_ref().ok())
+                    .is_some_and(|current| Arc::ptr_eq(current, &runtime))
+            });
+            if matching {
+                opening.remove(&id);
+            }
+        }
+    }
+
+    /// Reclaims initialized openings that were never published because the
+    /// requesting client went away, so their background tasks and lease do not
+    /// leak until the Space is opened again.
+    pub(super) async fn reclaim_orphaned_opening(self: &Arc<Self>) {
+        let candidates = {
+            let published: HashSet<Id> = self.spaces.lock().await.keys().copied().collect();
+            let opening = self.opening.lock().await;
+            opening
+                .iter()
+                .filter(|(id, cell)| !published.contains(id) && cell.initialized())
+                .map(|(id, cell)| (*id, Arc::clone(cell)))
+                .collect::<Vec<_>>()
+        };
+        for (id, cell) in candidates {
+            #[cfg(test)]
+            super::pause_reclaim_orphan_before_lock(id).await;
+            let gate = self.publish_gate(id).await;
+            let _gate = gate.lock().await;
+            // Publication holds the same gate until its runtime is in `spaces`
+            // (or aborted), so check under it: a runtime that reached the
+            // serving map is published and must never be aborted here.
+            if self.spaces.lock().await.contains_key(&id) {
+                continue;
+            }
+            let current = {
+                let opening = self.opening.lock().await;
+                opening
+                    .get(&id)
+                    .filter(|current| Arc::ptr_eq(current, &cell))
+                    .cloned()
+            };
+            let Some(current) = current else {
+                continue;
+            };
+            let Some(Ok(runtime)) = current.get() else {
+                // A failed initialization left an empty cache entry behind;
+                // drop it so the next request retries the open.
+                let mut opening = self.opening.lock().await;
+                if opening
+                    .get(&id)
+                    .is_some_and(|current| Arc::ptr_eq(current, &cell))
+                {
+                    opening.remove(&id);
+                }
+                continue;
+            };
+            let runtime = Arc::clone(runtime);
+            // Teardown is serialized through `shutdowns[id]`; the publication
+            // gate held above guarantees no publisher can insert meanwhile.
+            self.abort_unpublished_open(id, &cell, &runtime, false)
+                .await;
+        }
+    }
+
     /// Releases one Space during a bounded Pod drain and returns any spawned
     /// handoff wake task so shutdown can await it before exiting.
     pub(crate) async fn drain_space(
@@ -1066,6 +1224,9 @@ impl DeploymentRuntime {
         let Some(node) = self.placement.cluster_node() else {
             if self.placement.is_cluster() {
                 self.retry_control_round().await?;
+            }
+            if self.placement.hosts_spaces() {
+                self.reclaim_orphaned_opening().await;
             }
             if scan_wakeups {
                 tokio::time::timeout(BACKGROUND_STEP_TIMEOUT, self.cp.auth_state.sweep())
@@ -1205,6 +1366,7 @@ impl DeploymentRuntime {
             };
         }
         self.retry_control_round().await?;
+        self.reclaim_orphaned_opening().await;
         if scan_wakeups {
             self.retry_pending_directory_syncs().await;
             tokio::time::timeout(BACKGROUND_STEP_TIMEOUT, self.cp.auth_state.sweep())

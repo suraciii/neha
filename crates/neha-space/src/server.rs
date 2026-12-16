@@ -2208,7 +2208,7 @@ pub mod test_support {
             .map_err(|error| match error {
                 StreamError::Store => CatchUpError::Store,
                 StreamError::Oversized(cursor) => CatchUpError::Oversized(cursor),
-                StreamError::Closed => CatchUpError::Closed,
+                StreamError::Closed | StreamError::SessionGone => CatchUpError::Closed,
             })
     }
 

@@ -116,6 +116,7 @@ struct ChatAttention {
 
 /// Handles one inbound channel message.
 pub async fn handle(server: &Arc<SpaceServer>, inbound: ChannelInbound) -> Result<(), ApiError> {
+    server.channels.ensure_loaded().await?;
     let Some(mut connection) = server.channels.connection(inbound.connection) else {
         return Ok(());
     };

@@ -1213,6 +1213,12 @@ pub(crate) struct ControlResume<'a> {
 /// after it, so two of them can never append two resumes for one wait. The
 /// projected store publishes only after a successful commit; an append that
 /// fails wakes nothing.
+///
+/// A transient store failure is retried a bounded number of times with a short
+/// backoff. The ordering guard is dropped while waiting, and every attempt
+/// re-reads the wait under a fresh guard, so a concurrent release or claim
+/// still records one resume. If every attempt fails the wait stays in the
+/// record: a later release, claim, or Space restart resumes it.
 pub(crate) async fn resume_if_free(resume: ControlResume<'_>, run: Id) -> Option<Vec<Id>> {
     let (bot, computer) = {
         let state = resume.state.read().ok()?;
@@ -1224,43 +1230,98 @@ pub(crate) async fn resume_if_free(resume: ControlResume<'_>, run: Id) -> Option
     };
     #[cfg(any(test, feature = "test-support"))]
     pause_resume_free(bot).await;
-    let Ok(ordering) = resume.screens.lock_control(computer, bot).await else {
-        // The Space is closing: a poisoned projection cannot decide whether
-        // the screen is free, so nothing is resumed.
-        return None;
-    };
-    if resume.screens.controlled(computer, bot) {
-        return None;
-    }
-    let drafts = match control_resume_drafts(resume.state, computer, bot) {
-        Ok(drafts) => drafts,
-        Err(error) => {
-            eprintln!("neha: cannot read a waiting run's state: {error}");
+    let mut remaining = RESUME_FREE_ATTEMPTS;
+    let mut backoff = RESUME_FREE_BACKOFF;
+    loop {
+        let Ok(ordering) = resume.screens.lock_control(computer, bot).await else {
+            // The Space is closing: a poisoned projection cannot decide whether
+            // the screen is free, so nothing is resumed.
+            return None;
+        };
+        if resume.screens.controlled(computer, bot) {
             return None;
         }
-    };
-    if drafts.is_empty() {
-        return None;
-    }
-    let bots = resumed_bots(&drafts);
-    match resume
-        .store
-        .append(AppendRequest::new(
-            Id::new(),
-            format!("run.resume:{bot}"),
-            drafts,
-        ))
-        .await
-    {
-        Ok(_) => {}
-        Err(error) => {
-            eprintln!("neha: cannot record a run's resume: {error}");
+        let drafts = match control_resume_drafts(resume.state, computer, bot) {
+            Ok(drafts) => drafts,
+            Err(error) => {
+                drop(ordering);
+                remaining = remaining.saturating_sub(1);
+                if remaining == 0 {
+                    tracing::warn!(
+                        target: "neha::screens",
+                        event = "screen.resume_failed",
+                        error = %error,
+                        "cannot read a waiting run's state; the wait stays in the record"
+                    );
+                    return None;
+                }
+                tracing::warn!(
+                    target: "neha::screens",
+                    event = "screen.resume_retrying",
+                    error = %error,
+                    "cannot read a waiting run's state; retrying"
+                );
+                tokio::time::sleep(backoff).await;
+                backoff = backoff.saturating_mul(2).min(RESUME_FREE_MAX_BACKOFF);
+                continue;
+            }
+        };
+        if drafts.is_empty() {
             return None;
         }
-    };
-    drop(ordering);
-    Some(bots)
+        let bots = resumed_bots(&drafts);
+        match resume
+            .store
+            .append(AppendRequest::new(
+                Id::new(),
+                format!("run.resume:{bot}"),
+                drafts,
+            ))
+            .await
+        {
+            Ok(_) => {
+                drop(ordering);
+                return Some(bots);
+            }
+            Err(error) => {
+                drop(ordering);
+                remaining = remaining.saturating_sub(1);
+                if remaining == 0 {
+                    tracing::warn!(
+                        target: "neha::screens",
+                        event = "screen.resume_failed",
+                        error = %error,
+                        "cannot record a run's resume; the wait stays in the record"
+                    );
+                    return None;
+                }
+                tracing::warn!(
+                    target: "neha::screens",
+                    event = "screen.resume_retrying",
+                    error = %error,
+                    "cannot record a run's resume; retrying"
+                );
+                tokio::time::sleep(backoff).await;
+                backoff = backoff.saturating_mul(2).min(RESUME_FREE_MAX_BACKOFF);
+            }
+        }
+    }
 }
+
+/// How many times a free-screen resume retries a failed plan or append.
+const RESUME_FREE_ATTEMPTS: usize = 4;
+/// The first retry wait for a free-screen resume.
+const RESUME_FREE_BACKOFF: Duration = if cfg!(any(test, feature = "test-support")) {
+    Duration::from_millis(5)
+} else {
+    Duration::from_millis(100)
+};
+/// The longest retry wait for a free-screen resume.
+const RESUME_FREE_MAX_BACKOFF: Duration = if cfg!(any(test, feature = "test-support")) {
+    Duration::from_millis(50)
+} else {
+    Duration::from_secs(2)
+};
 
 /// Ends one screen session, and starts the grace over the control it held.
 ///
@@ -2319,9 +2380,18 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use neha::id::Id;
+    use neha::record::{Author, EventDraft, EventKind};
+    use neha::seq::Seq;
+    use serde_json::json;
 
-    use super::{CONTROL_GRACE, ControlChange, ControlClaim, ControlRefusal, HeldScreen, Screens};
+    use super::{
+        CONTROL_GRACE, ControlChange, ControlClaim, ControlRefusal, ControlResume, HeldScreen,
+        Screens, resume_if_free,
+    };
+    use crate::home::Home;
     use crate::screens::{POINTER_INTERVAL, ScreenEvent, Viewer};
+    use crate::server::SpaceServer;
+    use crate::store::AppendRequest;
 
     fn screens() -> Screens {
         Screens::default()
@@ -2329,6 +2399,113 @@ mod tests {
 
     fn viewer(screens: &Screens, computer: Id, bot: Id, account: Id) -> Viewer {
         screens.open(computer, bot, account)
+    }
+
+    #[tokio::test]
+    async fn a_free_screen_resume_retries_a_transient_store_failure() {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let server = SpaceServer::open(Home::open(directory.path()).unwrap())
+            .await
+            .expect("the Space");
+        let owner = server
+            .identity
+            .create_delegated_account("neha-host", "test:owner", "Owner", neha::role::Role::Owner)
+            .await
+            .expect("the Owner account");
+        let computer = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let run = Id::new();
+        let command = Id::new();
+        let user = Author::User(owner.id);
+        let run_data = json!({
+            "run": run,
+            "chat": chat,
+            "bot": bot,
+            "command": command,
+            "message": Id::new(),
+        });
+        server
+            .store
+            .append(AppendRequest::new(
+                Id::new(),
+                "free-screen-resume-seed",
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        user,
+                        json!({"display_name": "Owner", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        user,
+                        json!({
+                            "computer": computer,
+                            "owner": owner.id,
+                            "kind": "managed",
+                            "workspace": "/tmp/workspace",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        user,
+                        json!({
+                            "bot": bot,
+                            "owner": owner.id,
+                            "name": "Scout",
+                            "computer": computer,
+                            "chat": chat,
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::ChatCreated,
+                        user,
+                        json!({"chat": chat, "owner": owner.id, "bot": bot}),
+                    ),
+                    EventDraft::new(EventKind::RunQueued, Author::Bot(bot), run_data.clone())
+                        .acting(owner.id),
+                    EventDraft::new(EventKind::RunStarted, Author::Bot(bot), run_data)
+                        .acting(owner.id),
+                    EventDraft::new(
+                        EventKind::RunWaiting,
+                        Author::Bot(bot),
+                        json!({"run": run, "reason": "control"}),
+                    )
+                    .acting(owner.id),
+                ],
+            ))
+            .await
+            .expect("the waiting Run is seeded");
+
+        // The next resume append fails once before the attempt retries.
+        server
+            .store
+            .refuse_next_append_matching_for_test("run.resume:");
+        let resumed = resume_if_free(
+            ControlResume {
+                state: &server.state,
+                screens: &server.screens,
+                store: &server.store,
+            },
+            run,
+        )
+        .await;
+        assert_eq!(resumed, Some(vec![bot]));
+        let events = server
+            .store
+            .events_from(Seq::ZERO, 1_000)
+            .await
+            .expect("the recorded events");
+        assert_eq!(
+            events
+                .events
+                .iter()
+                .filter(|event| event.kind == EventKind::RunResumed
+                    && event.data["run"] == json!(run.to_string()))
+                .count(),
+            1,
+            "one wait records one resume despite the transient failure"
+        );
     }
 
     #[test]

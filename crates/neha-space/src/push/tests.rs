@@ -680,6 +680,90 @@ async fn a_subscription_survives_a_restart() {
 }
 
 #[tokio::test]
+async fn a_startup_subscription_read_failure_retries_on_a_later_request() {
+    let directory = tempfile::tempdir().unwrap();
+    let home = Home::open(directory.path()).unwrap();
+    let store = Arc::new(DatabaseStore::open(&home).await.unwrap());
+    let secrets = Secrets::load(&home, store.clone(), store.space_scope().to_owned())
+        .await
+        .unwrap();
+
+    // Seed one stored device through a healthy start.
+    let account = Id::new();
+    let seeded = Push::open(
+        store.clone(),
+        &secrets,
+        "mailto:test@example.com".to_owned(),
+    )
+    .await;
+    seeded
+        .subscribe(
+            account,
+            Id::new(),
+            "https://push.example.com/a".to_owned(),
+            P256DH.to_owned(),
+            AUTH.to_owned(),
+            None,
+        )
+        .await
+        .unwrap();
+    drop(seeded);
+
+    // A missing table makes the startup subscription read fail once.
+    use sqlx::Connection as _;
+    let options = sqlx::sqlite::SqliteConnectOptions::new().filename(home.db_path());
+    let mut conn = sqlx::SqliteConnection::connect_with(&options)
+        .await
+        .unwrap();
+    sqlx::query("ALTER TABLE push_subscriptions RENAME TO push_subscriptions_unavailable")
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    let push = Push::open(
+        store.clone(),
+        &secrets,
+        "mailto:test@example.com".to_owned(),
+    )
+    .await;
+    assert!(
+        push.store.lock().await.subscriptions.is_empty(),
+        "the failed startup read installed no snapshot"
+    );
+    sqlx::query("ALTER TABLE push_subscriptions_unavailable RENAME TO push_subscriptions")
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    conn.close().await.unwrap();
+
+    // A later request retries the load instead of staying disabled forever.
+    let other = Id::new();
+    push.subscribe(
+        other,
+        Id::new(),
+        "https://push.example.com/b".to_owned(),
+        P256DH.to_owned(),
+        AUTH.to_owned(),
+        None,
+    )
+    .await
+    .unwrap();
+    let subscriptions = push.store.lock().await.subscriptions.clone();
+    assert_eq!(subscriptions.len(), 2, "the stored device was loaded");
+    assert!(
+        subscriptions
+            .iter()
+            .any(|subscription| subscription.account == account
+                && subscription.endpoint == "https://push.example.com/a")
+    );
+    assert!(
+        subscriptions
+            .iter()
+            .any(|subscription| subscription.account == other
+                && subscription.endpoint == "https://push.example.com/b")
+    );
+}
+
+#[tokio::test]
 async fn one_members_registrations_never_prune_or_replace_another_members_devices() {
     let (_directory, push) = push().await;
     let first = Id::new();

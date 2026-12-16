@@ -10,9 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::sync::Mutex;
-#[cfg(feature = "test-support")]
-use std::sync::atomic::AtomicBool;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -271,9 +269,13 @@ impl reqwest::dns::Resolve for PublicResolver {
 pub(crate) struct Push {
     database: Arc<dyn crate::store::RecordBackend>,
     store: tokio::sync::Mutex<Store>,
-    /// A database read or decode failure. Notifications stay disabled until a
-    /// later start can read the stored subscription set.
-    storage_error: Option<String>,
+    /// Serializes on-demand loads after a startup subscription read failed.
+    loading: tokio::sync::Mutex<()>,
+    /// Whether the stored subscription set has been loaded into `store`.
+    subscriptions_loaded: AtomicBool,
+    /// A pending legacy import keeps push off until the operator repairs the
+    /// legacy files and the Space restarts.
+    legacy_pending: bool,
     key: Option<[u8; 32]>,
     public: Option<String>,
     /// The VAPID contact URI: the public origin, or a local placeholder.
@@ -310,71 +312,33 @@ impl Push {
         contact: String,
         client: Arc<reqwest::Client>,
     ) -> Arc<Self> {
-        let (store, storage_error, key) = if secrets.legacy_import_pending() {
-            let message = "legacy auxiliary import is pending; repair or remove secrets/vapid.key and the other legacy files".to_owned();
+        let legacy_pending = secrets.legacy_import_pending();
+        if legacy_pending {
             tracing::warn!(
                 target: "neha::push",
                 event = "push.disabled",
                 reason = "legacy_import_pending",
                 "web push is disabled; repair or remove secrets/vapid.key and the other legacy files"
             );
-            (Store::default(), Some(message), None)
-        } else {
-            let (store, storage_error) = match database.push_subscriptions().await {
-                Ok(rows) => {
-                    let subscriptions = rows
-                        .into_iter()
-                        .map(|row| {
-                            Ok(Subscription {
-                                endpoint: row.endpoint,
-                                p256dh: row.p256dh,
-                                auth: row.auth,
-                                account: row.account_id.parse().map_err(|_| {
-                                    crate::store::StoreError::Corrupt(
-                                        "a push Account identifier is invalid".to_owned(),
-                                    )
-                                })?,
-                                session: row
-                                    .session_id
-                                    .map(|session| {
-                                        session.parse().map_err(|_| {
-                                            crate::store::StoreError::Corrupt(
-                                                "a push Session identifier is invalid".to_owned(),
-                                            )
-                                        })
-                                    })
-                                    .transpose()?,
-                            })
-                        })
-                        .collect::<Result<Vec<_>, crate::store::StoreError>>();
-                    match subscriptions {
-                        Ok(subscriptions) => (Store { subscriptions }, None),
-                        Err(error) => {
-                            let message =
-                                format!("the push subscriptions are not readable: {error}");
-                            tracing::warn!(
-                                target: "neha::push",
-                                event = "push.disabled",
-                                reason = "subscriptions_unreadable",
-                                error_kind = "database",
-                                "web push is disabled for this start"
-                            );
-                            (Store::default(), Some(message))
-                        }
-                    }
-                }
-                Err(error) => {
-                    let message = format!("the push subscriptions could not be read: {error}");
-                    tracing::warn!(
-                        target: "neha::push",
-                        event = "push.disabled",
-                        reason = "subscriptions_read_failed",
-                        error_kind = "database",
-                        "web push is disabled for this start"
-                    );
-                    (Store::default(), Some(message))
-                }
-            };
+        }
+        let mut push = Self {
+            database,
+            store: tokio::sync::Mutex::new(Store::default()),
+            loading: tokio::sync::Mutex::new(()),
+            subscriptions_loaded: AtomicBool::new(false),
+            legacy_pending,
+            key: None,
+            public: None,
+            contact,
+            client,
+            address_policy: AddressPolicy::from_environment(),
+            backoff: Mutex::new(HashMap::new()),
+            processed: AtomicU64::new(0),
+            #[cfg(feature = "test-support")]
+            fail_account_cleanup: AtomicBool::new(false),
+        };
+        if !legacy_pending {
+            push.ensure_loaded().await;
             let key = match secrets.vapid_private_key().await {
                 Ok(key) => Some(key),
                 Err(error) => {
@@ -398,24 +362,80 @@ impl Push {
                     None
                 }
             };
-            (store, storage_error, key)
-        };
-        let public = key.as_ref().and_then(vapid_public);
+            push.public = key.as_ref().and_then(vapid_public);
+            push.key = key;
+        }
+        Arc::new(push)
+    }
 
-        Arc::new(Self {
-            database,
-            store: tokio::sync::Mutex::new(store),
-            storage_error,
-            key,
-            public,
-            contact,
-            client,
-            address_policy: AddressPolicy::from_environment(),
-            backoff: Mutex::new(HashMap::new()),
-            processed: AtomicU64::new(0),
-            #[cfg(feature = "test-support")]
-            fail_account_cleanup: AtomicBool::new(false),
-        })
+    /// Loads the stored subscription set when a startup read failed.
+    ///
+    /// A transient database failure leaves push unavailable only until a later
+    /// request asks for it again; the load is single-flight so concurrent
+    /// requests cannot install two different snapshots.
+    async fn ensure_loaded(&self) {
+        if self.legacy_pending || self.subscriptions_loaded.load(Ordering::Acquire) {
+            return;
+        }
+        let _loading = self.loading.lock().await;
+        if self.legacy_pending || self.subscriptions_loaded.load(Ordering::Acquire) {
+            return;
+        }
+        let loaded = match self.database.push_subscriptions().await {
+            Ok(rows) => {
+                let subscriptions = rows
+                    .into_iter()
+                    .map(|row| {
+                        Ok(Subscription {
+                            endpoint: row.endpoint,
+                            p256dh: row.p256dh,
+                            auth: row.auth,
+                            account: row.account_id.parse().map_err(|_| {
+                                crate::store::StoreError::Corrupt(
+                                    "a push Account identifier is invalid".to_owned(),
+                                )
+                            })?,
+                            session: row
+                                .session_id
+                                .map(|session| {
+                                    session.parse().map_err(|_| {
+                                        crate::store::StoreError::Corrupt(
+                                            "a push Session identifier is invalid".to_owned(),
+                                        )
+                                    })
+                                })
+                                .transpose()?,
+                        })
+                    })
+                    .collect::<Result<Vec<_>, crate::store::StoreError>>();
+                match subscriptions {
+                    Ok(subscriptions) => Ok(Store { subscriptions }),
+                    Err(error) => {
+                        let _ = error;
+                        Err("subscriptions_unreadable")
+                    }
+                }
+            }
+            Err(error) => {
+                let _ = error;
+                Err("subscriptions_read_failed")
+            }
+        };
+        match loaded {
+            Ok(store) => {
+                *self.store.lock().await = store;
+                self.subscriptions_loaded.store(true, Ordering::Release);
+            }
+            Err(reason) => {
+                tracing::warn!(
+                    target: "neha::push",
+                    event = "push.disabled",
+                    reason,
+                    error_kind = "database",
+                    "web push stays unavailable until a later load succeeds"
+                );
+            }
+        }
     }
 
     /// Returns the shared pool for hosting structure tests.
@@ -426,7 +446,7 @@ impl Push {
 
     /// Returns the public key when push is configured.
     pub(crate) fn status(&self) -> Option<Status> {
-        if self.storage_error.is_some() {
+        if self.legacy_pending {
             return None;
         }
         let key = self.public.clone()?;
@@ -447,6 +467,7 @@ impl Push {
         auth: String,
         live: Option<&std::collections::HashSet<Id>>,
     ) -> Result<(), SubscribeError> {
+        self.ensure_loaded().await;
         self.writable()?;
         validate_subscription_with_policy(&endpoint, &p256dh, &auth, self.address_policy)?;
         let mut store = self.store.lock().await;
@@ -502,6 +523,7 @@ impl Push {
         account: Id,
         endpoint: &str,
     ) -> Result<(), SubscribeError> {
+        self.ensure_loaded().await;
         self.writable()?;
         let mut store = self.store.lock().await;
         let mut next = store.clone();
@@ -524,6 +546,7 @@ impl Push {
         if self.fail_account_cleanup.load(Ordering::Relaxed) {
             return Err(SubscribeError::Store);
         }
+        self.ensure_loaded().await;
         self.writable()?;
         let mut store = self.store.lock().await;
         let mut next = store.clone();
@@ -574,7 +597,7 @@ impl Push {
     }
 
     fn writable(&self) -> Result<(), SubscribeError> {
-        if self.storage_error.is_some() {
+        if self.legacy_pending || !self.subscriptions_loaded.load(Ordering::Acquire) {
             return Err(SubscribeError::Store);
         }
         Ok(())
@@ -582,7 +605,8 @@ impl Push {
 
     /// Builds one batch's notifications from one projection snapshot.
     async fn notices_batch(&self, context: &PushContext, events: &[Event]) -> Vec<Notice> {
-        if self.public.is_none() {
+        self.ensure_loaded().await;
+        if self.public.is_none() || !self.subscriptions_loaded.load(Ordering::Acquire) {
             return Vec::new();
         }
         let request = push_request(events);
@@ -661,6 +685,7 @@ impl Push {
         notice: &Notice,
         live: &std::collections::HashSet<Id>,
     ) -> Option<(Vec<Subscription>, Vec<u8>)> {
+        self.ensure_loaded().await;
         let store = self.store.lock().await;
         let subscriptions: Vec<Subscription> = store
             .subscriptions
@@ -696,7 +721,8 @@ impl Push {
         live: &std::collections::HashSet<Id>,
         suppressed: bool,
     ) -> Readiness {
-        if self.storage_error.is_some() {
+        self.ensure_loaded().await;
+        if self.legacy_pending || !self.subscriptions_loaded.load(Ordering::Acquire) {
             return Readiness::Muted;
         }
         let store = self.store.lock().await;

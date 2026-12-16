@@ -2109,6 +2109,100 @@ async fn channel_narrow_updates_respect_generation_and_track_inbound<F: Contract
     );
 }
 
+async fn channel_inbound_stale_inflight_can_be_reclaimed<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let connection = channel_connection(Id::new(), "weixin");
+    fixture
+        .store
+        .save_channel_connection(connection.clone())
+        .await
+        .unwrap();
+    let start = 1_700_000_000_000_000_i64;
+    let stale = 3 * 60 * 1_000_000_i64;
+
+    // An inflight claim blocks another delivery until the stale window passes.
+    assert!(
+        fixture
+            .store
+            .begin_channel_inbound(connection.id, "message-stale".to_owned(), start)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !fixture
+            .store
+            .begin_channel_inbound(connection.id, "message-stale".to_owned(), start + stale - 1,)
+            .await
+            .unwrap(),
+        "a live inflight claim is refused"
+    );
+
+    // Once the claim is at least three minutes old a later poller takes it
+    // over and refreshes the claim time.
+    assert!(
+        fixture
+            .store
+            .begin_channel_inbound(connection.id, "message-stale".to_owned(), start + stale)
+            .await
+            .unwrap(),
+        "a stale inflight claim is taken over"
+    );
+    assert!(
+        !fixture
+            .store
+            .begin_channel_inbound(connection.id, "message-stale".to_owned(), start + stale + 1,)
+            .await
+            .unwrap(),
+        "the takeover restarts the stale window"
+    );
+
+    // A finalized receipt never expires, whether routed or dropped.
+    fixture
+        .store
+        .mark_channel_inbound(
+            connection.id,
+            "message-stale".to_owned(),
+            "routed".to_owned(),
+            start + stale,
+        )
+        .await
+        .unwrap();
+    assert!(
+        !fixture
+            .store
+            .begin_channel_inbound(
+                connection.id,
+                "message-stale".to_owned(),
+                start + 10 * stale,
+            )
+            .await
+            .unwrap(),
+        "a routed receipt is never taken over"
+    );
+    fixture
+        .store
+        .mark_channel_inbound(
+            connection.id,
+            "message-dropped".to_owned(),
+            "dropped".to_owned(),
+            start,
+        )
+        .await
+        .unwrap();
+    assert!(
+        !fixture
+            .store
+            .begin_channel_inbound(
+                connection.id,
+                "message-dropped".to_owned(),
+                start + 10 * stale,
+            )
+            .await
+            .unwrap(),
+        "a dropped receipt is never taken over"
+    );
+}
+
 async fn delete_channel_connections_for_user_removes_rows<F: ContractFixture>() {
     let fixture = F::open().await;
     let user = Id::new();
@@ -7840,6 +7934,8 @@ macro_rules! contract_tests {
             contract_case!(channel_poll_release_requires_the_owner_and_generation);
 
             contract_case!(channel_narrow_updates_respect_generation_and_track_inbound);
+
+            contract_case!(channel_inbound_stale_inflight_can_be_reclaimed);
 
             contract_case!(delete_channel_connections_for_user_removes_rows);
 

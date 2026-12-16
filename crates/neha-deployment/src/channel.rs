@@ -52,8 +52,13 @@ const CLIENT_PAUSE_US: i64 = 60 * 1_000_000;
 ///
 /// A poll task records one message receipt before delivery and finalizes it
 /// after, so aborting at the cancel signal could leave the receipt `inflight`
-/// forever. The bounded grace lets the delivery finish or roll back first.
+/// until a later poller takes over the stale claim. The bounded grace lets the
+/// delivery finish or roll back first.
 const STOP_GRACE: Duration = Duration::from_secs(2);
+/// The longest long-poll timeout a server suggestion may ask for.
+const MAX_LONGPOLL_MS: u64 = 60_000;
+/// The bound on one inbound delivery, local or forwarded to a remote Owner.
+const INBOUND_DELIVERY_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Starts the deployment's channel manager.
 ///
@@ -186,6 +191,13 @@ impl Manager {
         let pod_id = pod_id(hosting);
         let (pods, db_now) = cluster_pods(hosting).await;
         let mut desired: HashMap<(Id, Id), DesiredPoll> = HashMap::new();
+        // A Space whose channel state or connection rows could not be read
+        // keeps the poll tasks it already had: a transient database failure or
+        // timeout is not proof that its connections disappeared.
+        let mut unresolved: HashSet<Id> = HashSet::new();
+        // One connection whose token could not be read keeps its running task
+        // while the row still names the same generation and Pod.
+        let mut preserved: HashSet<(Id, Id)> = HashSet::new();
         for space in &spaces {
             let offline = match tokio::time::timeout(
                 neha_host::types::BACKGROUND_STEP_TIMEOUT,
@@ -194,8 +206,12 @@ impl Manager {
             .await
             {
                 Ok(Some(offline)) => offline,
-                Ok(None) => continue,
+                Ok(None) => {
+                    unresolved.insert(space.id);
+                    continue;
+                }
                 Err(_) => {
+                    unresolved.insert(space.id);
                     tracing::warn!(
                         target: "neha::channel",
                         event = "channel.manager.space_open_failed",
@@ -213,6 +229,7 @@ impl Manager {
             {
                 Ok(Ok(rows)) => rows,
                 Ok(Err(error)) => {
+                    unresolved.insert(space.id);
                     tracing::warn!(
                         target: "neha::channel",
                         event = "channel.manager.connections_unreadable",
@@ -223,6 +240,7 @@ impl Manager {
                     continue;
                 }
                 Err(_) => {
+                    unresolved.insert(space.id);
                     tracing::warn!(
                         target: "neha::channel",
                         event = "channel.manager.connections_unreadable",
@@ -275,6 +293,11 @@ impl Manager {
                     }
                     Ok(Ok(_)) => {}
                     Ok(Err(error)) => {
+                        if self.tasks.get(&(space.id, row.id)).is_some_and(|task| {
+                            poll_task_matches(task, row.token_generation, &pod_id)
+                        }) {
+                            preserved.insert((space.id, row.id));
+                        }
                         tracing::warn!(
                             target: "neha::channel",
                             event = "channel.manager.token_unreadable",
@@ -285,6 +308,11 @@ impl Manager {
                         );
                     }
                     Err(_) => {
+                        if self.tasks.get(&(space.id, row.id)).is_some_and(|task| {
+                            poll_task_matches(task, row.token_generation, &pod_id)
+                        }) {
+                            preserved.insert((space.id, row.id));
+                        }
                         tracing::warn!(
                             target: "neha::channel",
                             event = "channel.manager.token_unreadable",
@@ -300,6 +328,9 @@ impl Manager {
             .tasks
             .iter()
             .filter(|(key, task)| {
+                if unresolved.contains(&key.0) || preserved.contains(key) {
+                    return false;
+                }
                 desired
                     .get(key)
                     .is_none_or(|next| !poll_task_matches(task, next.generation, &next.pod_id))
@@ -584,7 +615,7 @@ async fn run_poll(mut spec: PollSpec, mut cancel: watch::Receiver<bool>) {
             return;
         }
     }
-    let mut timeout_ms = DEFAULT_LONGPOLL_MS + LONGPOLL_SLACK_MS;
+    let mut timeout_ms = longpoll_timeout_ms(None);
     let mut failures = 0_usize;
     let mut claim = tokio::time::interval(CLAIM_INTERVAL);
     claim.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -647,10 +678,7 @@ async fn run_poll(mut spec: PollSpec, mut cancel: watch::Receiver<bool>) {
                     "a channel long poll answered"
                 );
                 let next_cursor = updates.cursor.clone();
-                let suggested = updates
-                    .longpolling_timeout_ms
-                    .unwrap_or(DEFAULT_LONGPOLL_MS);
-                timeout_ms = suggested.max(DEFAULT_LONGPOLL_MS) + LONGPOLL_SLACK_MS;
+                timeout_ms = longpoll_timeout_ms(updates.longpolling_timeout_ms);
                 let mut delivered = true;
                 for message in updates.messages {
                     // Do not start another message after a stop or a fence.
@@ -676,9 +704,11 @@ async fn run_poll(mut spec: PollSpec, mut cancel: watch::Receiver<bool>) {
                     let Some(inbound) = inbound_from_message(spec.connection, message) else {
                         continue;
                     };
-                    // Record the receipt before delivery: a poller that dies
-                    // after the owner commits must skip the replay instead of
-                    // re-reading a changed waiting state.
+                    // Record the receipt before delivery: an immediate replay
+                    // must skip a message already claimed instead of
+                    // re-reading a changed waiting state. A poller that dies
+                    // before finalizing leaves the receipt `inflight`, which a
+                    // later poller may take over once it goes stale.
                     match spec
                         .offline
                         .begin_inbound(spec.connection, &inbound.message_id)
@@ -818,7 +848,9 @@ async fn run_poll(mut spec: PollSpec, mut cancel: watch::Receiver<bool>) {
                             // A refused or failed request definitely did not
                             // commit, so retry it. A timeout is ambiguous: the
                             // owner may have committed before the reply was
-                            // lost, so keep the receipt and never re-judge it.
+                            // lost, so keep the receipt rather than re-judging
+                            // it here; it only becomes claimable again after
+                            // the stale window.
                             if route_outcome_permanent(&error) {
                                 // The Space is gone or refused this message;
                                 // retrying the page would loop forever. Mark
@@ -1106,6 +1138,18 @@ fn jitter(seconds: u64) -> Duration {
     Duration::from_millis(u64::try_from(millis as u128).unwrap_or(u64::MAX))
 }
 
+/// Returns the long-poll timeout to ask for after one response.
+///
+/// The server's suggestion is clamped between the default and [`MAX_LONGPOLL_MS`]
+/// so a stale or hostile server cannot hold the client's request open
+/// indefinitely or force a busy loop.
+fn longpoll_timeout_ms(suggested: Option<u64>) -> u64 {
+    suggested
+        .unwrap_or(DEFAULT_LONGPOLL_MS)
+        .clamp(DEFAULT_LONGPOLL_MS, MAX_LONGPOLL_MS)
+        + LONGPOLL_SLACK_MS
+}
+
 /// Returns whether one stored connection should be polled now.
 fn pollable(status: &str, paused_until: Option<i64>, now: i64) -> bool {
     match status {
@@ -1179,6 +1223,7 @@ async fn mark_reauth(spec: &PollSpec) -> Result<(), String> {
             .get(&spec.space)
             .map(|runtime| std::sync::Arc::clone(&runtime.server));
         if let Some(server) = server
+            && server.channels.ensure_loaded().await.is_ok()
             && server
                 .channels
                 .connection(spec.connection)
@@ -1217,6 +1262,7 @@ async fn pause_connection(spec: &PollSpec, reason: &str) -> Result<(), String> {
             .get(&spec.space)
             .map(|runtime| std::sync::Arc::clone(&runtime.server));
         if let Some(server) = server {
+            let _ = server.channels.ensure_loaded().await;
             server
                 .channels
                 .mark_paused(spec.connection, spec.generation, reason, until)
@@ -1433,6 +1479,16 @@ impl DeploymentRuntime {
         // token live after the database row was revoked.
         let runtime = self.spaces.lock().await.get(&space).cloned();
         if let Some(runtime) = runtime {
+            runtime
+                .server
+                .channels
+                .ensure_loaded()
+                .await
+                .map_err(|error| {
+                    HostingError::Message(format!(
+                        "the Space's channel connections could not be read: {error}"
+                    ))
+                })?;
             let mut users = runtime
                 .server
                 .channels
@@ -1507,7 +1563,35 @@ impl DeploymentRuntime {
         space: Id,
         inbound: ChannelInbound,
     ) -> Result<(), HostingError> {
+        tokio::time::timeout(
+            INBOUND_DELIVERY_TIMEOUT,
+            self.deliver_channel_inbound_local_inner(space, inbound),
+        )
+        .await
+        .map_err(|_| HostingError::ChannelUnknown)?
+    }
+
+    /// Runs the local delivery under the shared inbound delivery bound.
+    ///
+    /// A timed-out delivery is ambiguous: the Space may have committed before
+    /// the future was dropped, so it surfaces as [`HostingError::ChannelUnknown`]
+    /// and the caller keeps the receipt instead of retrying it immediately.
+    async fn deliver_channel_inbound_local_inner(
+        self: &Arc<Self>,
+        space: Id,
+        inbound: ChannelInbound,
+    ) -> Result<(), HostingError> {
         let mut runtime = self.spaces.lock().await.get(&space).cloned();
+        // A runtime whose store failed or whose lease moved ownership is dead
+        // even while it lingers in the serving map. Drop this reference and
+        // take the normal wake path, whose `open_runtime` evicts the dead
+        // runtime and builds a fresh one. A draining runtime stays on its
+        // normal path: its in-flight delivery is still allowed to settle.
+        if runtime.as_ref().is_some_and(|runtime| {
+            !runtime.is_draining_store_closed() && runtime.is_closed_or_lost_ownership()
+        }) {
+            runtime = None;
+        }
         if runtime.is_none() {
             match self.wake_space_local(space).await {
                 Ok(()) => {}
@@ -1536,6 +1620,13 @@ impl DeploymentRuntime {
                 "the Space Owner has no open runtime".to_owned(),
             ));
         };
+        if !runtime.is_draining_store_closed() && runtime.is_closed_or_lost_ownership() {
+            // The wake path did not replace the dead runtime (the Space is
+            // deleted or inactive). Do not deliver to a closed store.
+            return Err(HostingError::Unavailable(
+                "the Space runtime is closed and could not be reopened".to_owned(),
+            ));
+        }
         neha_space::commands::channel_inbound::handle(&runtime.server, inbound)
             .await
             .map_err(|error| HostingError::Message(error.to_string()))
@@ -1614,7 +1705,7 @@ impl DeploymentRuntime {
         // request; a short timeout would make the sender retry a delivery that
         // is still running.
         let sent = tokio::time::timeout(
-            Duration::from_secs(120),
+            INBOUND_DELIVERY_TIMEOUT,
             self.cp
                 .mail_http
                 .post(url)
@@ -1870,6 +1961,254 @@ mod tests {
         assert!(
             !super::poll_task_matches(&poll, 7, "new-pod"),
             "the same generation under a rejoined Pod identity is stale"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_transient_connection_read_failure_keeps_the_spaces_poll_task() {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let store = HostStore::open(directory.path())
+            .await
+            .expect("the Host store");
+        let hosting = Hosting::for_test(
+            Config {
+                root: directory.path().to_path_buf(),
+                storage: Storage::Local,
+                domain: "neha.example.com".to_owned(),
+                origin: "https://neha.example.com".to_owned(),
+                external_origin: None,
+                ui: None,
+                multi_space: true,
+                worker_config: None,
+                mailer: None,
+            },
+            store,
+        );
+        let owner = hosting
+            .cp
+            .store
+            .create_account("channel-owner@example.com", "Owner", "unused", true, 10)
+            .await
+            .expect("the Owner Account");
+        let space = hosting
+            .create_space(&owner, "Channel Space", None)
+            .await
+            .expect("a Space");
+        hosting.stop_space_runtime(space.id).await;
+
+        // The Space opens, but reading its auxiliary channel table fails like
+        // a transient database error would.
+        let db_path = hosting.space_path(space.id).join("db").join("neha.sqlite3");
+        use sqlx::Connection as _;
+        let mut conn = sqlx::SqliteConnection::connect_with(
+            &sqlx::sqlite::SqliteConnectOptions::new().filename(&db_path),
+        )
+        .await
+        .expect("a direct database connection");
+        sqlx::query("ALTER TABLE channel_connections RENAME COLUMN base_url TO broken_base_url")
+            .execute(&mut conn)
+            .await
+            .expect("the channel table is broken for the failure");
+        conn.close().await.expect("the direct connection closes");
+
+        let finished = Arc::new(AtomicBool::new(false));
+        let (cancel, task) = cancellable_task(Arc::clone(&finished), Duration::ZERO);
+        let connection = Id::new();
+        let mut manager = Manager {
+            hosting: Arc::downgrade(&hosting),
+            tasks: HashMap::new(),
+            offline: HashMap::new(),
+        };
+        manager.tasks.insert(
+            (space.id, connection),
+            PollTask {
+                generation: 1,
+                pod_id: "local".to_owned(),
+                cancel,
+                task,
+            },
+        );
+
+        manager
+            .reconcile(&hosting)
+            .await
+            .expect("a Space whose connections cannot be read is skipped");
+        assert!(
+            manager.tasks.contains_key(&(space.id, connection)),
+            "a transient read failure keeps the running poll task"
+        );
+        assert!(
+            !finished.load(Ordering::SeqCst),
+            "the poll task was not stopped"
+        );
+    }
+
+    #[test]
+    fn a_longpoll_suggestion_is_clamped_to_a_bounded_window() {
+        assert_eq!(super::longpoll_timeout_ms(None), 35_000 + 15_000);
+        assert_eq!(super::longpoll_timeout_ms(Some(1)), 35_000 + 15_000);
+        assert_eq!(super::longpoll_timeout_ms(Some(45_000)), 45_000 + 15_000);
+        assert_eq!(super::longpoll_timeout_ms(Some(u64::MAX)), 60_000 + 15_000);
+    }
+
+    #[tokio::test]
+    async fn local_delivery_reopens_a_closed_cached_runtime() {
+        use neha::record::{Author, EventDraft, EventKind};
+        use neha_space::store::RecordBackend as _;
+
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let store = HostStore::open(directory.path())
+            .await
+            .expect("the Host store");
+        let hosting = Hosting::for_test(
+            Config {
+                root: directory.path().to_path_buf(),
+                storage: Storage::Local,
+                domain: "localhost".to_owned(),
+                origin: "http://localhost".to_owned(),
+                external_origin: None,
+                ui: None,
+                multi_space: false,
+                worker_config: None,
+                mailer: None,
+            },
+            store,
+        );
+        let owner = hosting
+            .cp
+            .store
+            .create_account("channel-owner@example.com", "Owner", "unused", true, 1)
+            .await
+            .expect("the Owner Account");
+        let space = hosting
+            .cp
+            .store
+            .insert_space(Id::new(), "channel-reopen", "Channel Space", owner.id)
+            .await
+            .expect("a Space");
+        hosting
+            .cp
+            .store
+            .activate_space(space.id)
+            .await
+            .expect("the Space is active");
+
+        // Seed an active channel connection for one User, then reopen
+        // once so the Space's Channels cache loads the connection.
+        let runtime = hosting
+            .open_runtime(&space.address)
+            .await
+            .expect("the Space opens");
+        let user = {
+            let state = neha_space::server::test_support::state(&runtime.server);
+            let state = state.read().expect("the Space state");
+            *state
+                .users
+                .keys()
+                .next()
+                .expect("the Space has an Owner user")
+        };
+        let connection = Id::new();
+        let now = neha_space::channel::now_micros();
+        runtime
+            .server
+            .store
+            .record()
+            .save_channel_connection(neha_space::store::StoredChannelConnection {
+                id: connection,
+                user_id: user,
+                channel_kind: "weixin".to_owned(),
+                target_bot_id: None,
+                external_bot_id: "bot@external.example".to_owned(),
+                external_user_id: "user@external.example".to_owned(),
+                base_url: "http://127.0.0.1:1".to_owned(),
+                sync_cursor: String::new(),
+                last_context_token: String::new(),
+                last_inbound_at: Some(now),
+                sync_mode: "smart".to_owned(),
+                status: "active".to_owned(),
+                token_generation: 1,
+                paused_until: None,
+                last_error: None,
+                poller_pod_id: None,
+                poller_lease_until: None,
+                created_at: now,
+                updated_at: now,
+            })
+            .await
+            .expect("the connection is seeded");
+        drop(runtime);
+        hosting.stop_space_runtime(space.id).await;
+        let dead = hosting
+            .open_runtime(&space.address)
+            .await
+            .expect("the Space reopens");
+        assert!(
+            dead.server.channels.connection(connection).is_some(),
+            "the reopened runtime loaded the channel connection"
+        );
+
+        // A fatal projection failure closes the cached runtime while it stays
+        // in the serving map until the next open evicts it.
+        neha_space::server::test_support::fail_after_apply_for_test(&dead.server);
+        neha_space::server::test_support::append_for_test(
+            &dead.server,
+            neha_space::store::AppendRequest::new(
+                Id::new(),
+                "fatal-projection".to_owned(),
+                vec![EventDraft::new(
+                    EventKind::InvitationChanged,
+                    Author::User(Id::new()),
+                    serde_json::json!({}),
+                )],
+            ),
+        )
+        .await
+        .expect_err("the injected fatal failure closes the runtime");
+        assert!(dead.is_closed_or_lost_ownership());
+        assert!(!dead.is_draining_store_closed());
+        // Only the serving map holds the dead runtime; delivery must evict it
+        // and open a fresh runtime instead of reusing the closed one.
+        let old = Arc::downgrade(&dead);
+        drop(dead);
+
+        hosting
+            .deliver_channel_inbound_local(
+                space.id,
+                neha_space::channel::ChannelInbound {
+                    connection,
+                    sender_id: "user@external.example".to_owned(),
+                    message_id: "message-recovered".to_owned(),
+                    text: Some("hello".to_owned()),
+                    files: Vec::new(),
+                    quoted_text: None,
+                    context_token: "context-recovered".to_owned(),
+                    received_at_ms: 1_700_000_000_000,
+                },
+            )
+            .await
+            .expect("the reopened Space receives the inbound message");
+
+        let current = hosting
+            .spaces
+            .lock()
+            .await
+            .get(&space.id)
+            .cloned()
+            .expect("a live runtime is cached");
+        assert!(
+            old.upgrade().is_none(),
+            "the dead cached runtime was evicted and torn down"
+        );
+        assert!(!current.is_closed_or_lost_ownership());
+        assert_eq!(
+            current
+                .server
+                .channels
+                .connection(connection)
+                .expect("the connection is cached in the reopened runtime")
+                .last_context_token,
+            "context-recovered"
         );
     }
 

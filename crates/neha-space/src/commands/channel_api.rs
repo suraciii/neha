@@ -39,6 +39,7 @@ pub(crate) async fn list(
     State(server): State<Arc<SpaceServer>>,
     Authed { account, .. }: Authed,
 ) -> Result<Json<ChannelsResponse>, ApiError> {
+    server.channels.ensure_loaded().await?;
     // A poller on another Pod may have written a new status. Refresh the one
     // cached row before answering so a revoked token is never reported active.
     if let Some(connection) = server.channels.connection_for(account.id)
@@ -71,6 +72,7 @@ pub(crate) async fn auth_start(
     if let Some(bot) = body.target_bot_id {
         ensure_target(&server, account.id, bot)?;
     }
+    server.channels.ensure_loaded().await?;
     // A re-scan keeps the User's chosen target; only a first connection may
     // fall back to the Space's Primary Bot.
     let existing_target = server
@@ -94,6 +96,7 @@ pub(crate) async fn auth_poll(
     Authed { account, .. }: Authed,
     Path(auth): Path<Id>,
 ) -> Result<Json<ChannelAuthPoll>, ApiError> {
+    server.channels.ensure_loaded().await?;
     let default_bot = if server.channels.connection_for(account.id).is_some() {
         None
     } else {
@@ -135,6 +138,7 @@ pub(crate) async fn patch(
     if let Some(bot) = body.target_bot_id {
         ensure_target(&server, account.id, bot)?;
     }
+    server.channels.ensure_loaded().await?;
     // One update carries both fields, so an invalid mode or a failed second
     // write cannot leave a half-applied patch.
     let connection = server
@@ -152,6 +156,7 @@ pub(crate) async fn disconnect(
 ) -> Result<StatusCode, ApiError> {
     ensure_kind(&kind)?;
     server.channels.require_enabled()?;
+    server.channels.ensure_loaded().await?;
     server.channels.disconnect(account.id).await?;
     Ok(StatusCode::NO_CONTENT)
 }

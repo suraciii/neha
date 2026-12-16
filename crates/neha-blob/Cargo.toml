@@ -19,7 +19,7 @@ axum = { workspace = true, features = ["http1", "json", "tokio"], optional = tru
 bytes.workspace = true
 futures-util.workspace = true
 neha = { path = "../neha" }
-opendal = { version = "0.59", default-features = false, features = ["services-fs", "services-s3", "executors-tokio", "http-transport-reqwest"] }
+opendal = { version = "0.59", default-features = false, features = ["services-fs", "services-s3", "executors-tokio", "http-transport-reqwest", "layers-timeout"] }
 thiserror.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "net", "rt", "sync", "time"] }
 

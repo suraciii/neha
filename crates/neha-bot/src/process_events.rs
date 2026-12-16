@@ -210,6 +210,59 @@ fn now_millis() -> i64 {
     Timestamp::now().as_microseconds() / 1_000
 }
 
+/// The injected background exit write failures by session, for tests.
+#[cfg(any(test, feature = "test-support"))]
+static EXIT_WRITE_FAILURES: std::sync::Mutex<
+    Option<std::collections::HashMap<(Id, String), usize>>,
+> = std::sync::Mutex::new(None);
+
+/// Makes the next background exit write of one session fail, for tests.
+#[cfg(any(test, feature = "test-support"))]
+pub fn fail_next_background_exit_write_for_test(computer: Id, session: &str) {
+    let mut failures = EXIT_WRITE_FAILURES.lock().expect("exit write failure lock");
+    failures
+        .get_or_insert_with(std::collections::HashMap::new)
+        .insert((computer, session.to_owned()), 1);
+}
+
+/// Consumes one injected background exit write failure, when armed.
+#[cfg(any(test, feature = "test-support"))]
+fn take_background_exit_write_failure(computer: Id, session: &str) -> bool {
+    let mut failures = EXIT_WRITE_FAILURES.lock().expect("exit write failure lock");
+    let Some(failures) = failures.as_mut() else {
+        return false;
+    };
+    let key = (computer, session.to_owned());
+    let Some(count) = failures.get_mut(&key) else {
+        return false;
+    };
+    *count -= 1;
+    if *count == 0 {
+        failures.remove(&key);
+    }
+    true
+}
+
+/// Records one background process's exit, honoring the test-only failure
+/// injection.
+async fn record_background_exit(
+    plane: &PlaneHolder,
+    computer: Id,
+    session: &str,
+    exit_code: Option<i32>,
+) -> Result<(), neha_record::store::StoreError> {
+    #[cfg(any(test, feature = "test-support"))]
+    if take_background_exit_write_failure(computer, session) {
+        return Err(neha_record::store::StoreError::Database(
+            "injected background exit write failure".to_owned(),
+        ));
+    }
+    plane
+        .store
+        .mark_background_process_exited(computer, session.to_owned(), exit_code, now_millis())
+        .await
+}
+
 /// The launch rules as they are sealed at rest.
 ///
 /// The fields are exactly [`LaunchSecrets`]'s; a separate wire shape keeps the
@@ -397,51 +450,49 @@ pub async fn on_ended(deps: &crate::run::RunDeps, computer: Id, ended: SessionEn
     }
     let already_exited = row.status == BackgroundProcessStatus::Exited;
     let mut backfilled = false;
-    if row.status == BackgroundProcessStatus::Running {
-        if let Err(error) = plane
-            .store
-            .mark_background_process_exited(
-                computer,
-                session.clone(),
-                ended.exit_code,
-                now_millis(),
-            )
-            .await
-        {
-            tracing::warn!(
-                target: "neha::process",
-                event = "process.exit_write_failed",
-                computer = %computer,
-                error = %error,
-                "a background process's exit could not be recorded"
-            );
-        }
-    } else if row.exit_code.is_none() && ended.exit_code.is_some() {
-        // A reconciled end tombstoned the row without its exit code. The
-        // Computer's late notice still fills it in (the update COALESCEs
-        // the original exit instant) so clients and details stop showing
-        // an unknown code.
-        match plane
-            .store
-            .mark_background_process_exited(
-                computer,
-                session.clone(),
-                ended.exit_code,
-                now_millis(),
-            )
-            .await
-        {
-            Ok(()) => backfilled = true,
+    let ended_in_record = if row.status == BackgroundProcessStatus::Running {
+        match record_background_exit(plane, computer, &session, ended.exit_code).await {
+            Ok(()) => true,
             Err(error) => {
                 tracing::warn!(
                     target: "neha::process",
                     event = "process.exit_write_failed",
                     computer = %computer,
                     error = %error,
-                    "a late background process exit code could not be recorded"
+                    "a background process's exit could not be recorded"
                 );
+                // Keep the session tracked as active so the next calibration
+                // sweep asks the Computer about it and records the end it
+                // missed. Dropping it here would leave a Running row no later
+                // path reconciles.
+                false
             }
         }
+    } else {
+        if row.exit_code.is_none() && ended.exit_code.is_some() {
+            // A reconciled end tombstoned the row without its exit code. The
+            // Computer's late notice still fills it in (the update COALESCEs
+            // the original exit instant) so clients and details stop showing
+            // an unknown code.
+            match record_background_exit(plane, computer, &session, ended.exit_code).await {
+                Ok(()) => backfilled = true,
+                Err(error) => {
+                    tracing::warn!(
+                        target: "neha::process",
+                        event = "process.exit_write_failed",
+                        computer = %computer,
+                        error = %error,
+                        "a late background process exit code could not be recorded"
+                    );
+                }
+            }
+        }
+        // The row was already ended, so a failed exit-code backfill keeps the
+        // end; only the late exit code stays unknown.
+        true
+    };
+    if !ended_in_record {
+        return;
     }
     sessions.background_ended(computer, &session);
     let acting_user_id = row.acting_user_id;

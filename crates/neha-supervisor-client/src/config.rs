@@ -40,6 +40,7 @@ pub struct WorkerConfig {
     pub(crate) public_host: Option<String>,
     pub(crate) image: Option<String>,
     pub(crate) reset_lost_window: Duration,
+    pub(crate) reset_running_timeout: Duration,
     pub always_on: bool,
     pub idle: Duration,
     /// How long a Worker that only a silent Watcher check woke may stay idle.
@@ -71,6 +72,7 @@ impl std::fmt::Debug for WorkerConfig {
             .field("public_host", &self.public_host)
             .field("image", &self.image)
             .field("reset_lost_window", &self.reset_lost_window)
+            .field("reset_running_timeout", &self.reset_running_timeout)
             .field("always_on", &self.always_on)
             .field("idle", &self.idle)
             .field("watcher_idle", &self.watcher_idle)
@@ -145,6 +147,13 @@ pub(crate) const RESET_TIMEOUT: Duration = Duration::from_millis(150);
 pub(crate) const DEFAULT_RESET_LOST_WINDOW: Duration = Duration::from_millis(50);
 #[cfg(not(test))]
 pub(crate) const DEFAULT_RESET_LOST_WINDOW: Duration = Duration::from_secs(30);
+/// How long a reset that has reported `running` may keep running before the
+/// Space stops treating it as progress.
+///
+/// The Supervisor's clear normally finishes in seconds; five minutes is long
+/// enough for a large Workspace on a slow disk while still bounding a reset
+/// whose Supervisor task died without settling its state.
+pub(crate) const DEFAULT_RESET_RUNNING_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 pub(crate) const RESET_POLL_BASE: Duration = Duration::from_millis(50);
 pub(crate) const RESET_POLL_MAX: Duration = Duration::from_millis(500);
 
@@ -271,6 +280,7 @@ impl WorkerConfig {
             public_host: None,
             image,
             reset_lost_window: DEFAULT_RESET_LOST_WINDOW,
+            reset_running_timeout: DEFAULT_RESET_RUNNING_TIMEOUT,
             always_on,
             idle,
             watcher_idle,
@@ -300,6 +310,7 @@ impl WorkerConfig {
             public_host: None,
             image: None,
             reset_lost_window: DEFAULT_RESET_LOST_WINDOW,
+            reset_running_timeout: DEFAULT_RESET_RUNNING_TIMEOUT,
             always_on,
             idle,
             watcher_idle: Duration::from_secs(60).min(idle),
@@ -368,6 +379,15 @@ impl WorkerConfig {
     #[must_use]
     pub fn with_reset_lost_window(mut self, window: Duration) -> Self {
         self.reset_lost_window = window;
+        self
+    }
+
+    /// Sets how long a reset that reported `running` may stay unfinished
+    /// before it is failed. Tests use a short deterministic limit.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn with_reset_running_timeout(mut self, timeout: Duration) -> Self {
+        self.reset_running_timeout = timeout;
         self
     }
 

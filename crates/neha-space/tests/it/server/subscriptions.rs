@@ -2196,34 +2196,39 @@ async fn recovery_revoke_is_fail_closed(overflow: bool) {
     .await
     .expect("the revoked recovery exits and drops its queue");
 
-    // A command is a deterministic barrier after recovery: its Unauthorized
-    // answer must not be preceded by a recovery Snapshot.
-    socket
-        .send(Message::Text(
-            serde_json::to_string(&ClientFrame::Command {
-                id: Id::new(),
-                command: CommandCall::NotificationList,
-            })
-            .unwrap()
-            .into(),
-        ))
-        .await
-        .unwrap();
-    loop {
-        match next_frame(&mut socket, None).await {
-            ServerFrame::Snapshot { .. } => {
-                panic!("a removed session received a recovery Snapshot")
+    // The revoked recovery ends the socket with an Unauthorized answer: no
+    // recovery Snapshot may precede it, and no Heartbeat may follow it.
+    let mut unauthorized = false;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match socket.next().await {
+                Some(Ok(Message::Text(text))) => {
+                    let frame: ServerFrame = serde_json::from_str(text.as_str()).unwrap();
+                    match frame {
+                        ServerFrame::Snapshot { .. } => {
+                            panic!("a removed session received a recovery Snapshot")
+                        }
+                        ServerFrame::Error {
+                            id: None,
+                            code: ErrorCode::Unauthorized,
+                            ..
+                        } => unauthorized = true,
+                        ServerFrame::Heartbeat { .. } => {}
+                        other => panic!("unexpected frame after revoked recovery: {other:?}"),
+                    }
+                }
+                Some(Ok(Message::Close(_))) | None => break,
+                Some(Ok(_)) => {}
+                Some(Err(_)) => break,
             }
-            ServerFrame::Error {
-                id: None,
-                code: ErrorCode::Unauthorized,
-                ..
-            } => break,
-            ServerFrame::Accepted { .. } | ServerFrame::Heartbeat { .. } => {}
-            other => panic!("unexpected frame after revoked recovery: {other:?}"),
         }
-    }
-    let _ = socket.close(None).await;
+    })
+    .await
+    .expect("the revoked recovery closes the socket instead of heartbeating");
+    assert!(
+        unauthorized,
+        "the socket tells the removed session why it closed"
+    );
     running.shutdown().await;
 }
 

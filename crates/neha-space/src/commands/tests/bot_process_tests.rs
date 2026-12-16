@@ -1617,9 +1617,10 @@ mod process_events {
     use crate::bot::ports::PlaneHolder;
     use crate::bot::process_events::{
         Cleanup, EventScope, apply_exit_off_queue, clear_auto_wakes, delete_launch_secrets,
-        ended_elsewhere, finish_reconciled_end, flush_early_watch_if_recorded, load_launch_secrets,
-        on_ended, on_sync, owner_key, reap_computer, record_watch_request, startup_reconcile,
-        store_launch_secrets, sweep, wake_unregistered_exit,
+        ended_elsewhere, fail_next_background_exit_write_for_test, finish_reconciled_end,
+        flush_early_watch_if_recorded, load_launch_secrets, on_ended, on_sync, owner_key,
+        reap_computer, record_watch_request, startup_reconcile, store_launch_secrets, sweep,
+        wake_unregistered_exit,
     };
     use crate::bot::process_sessions::LaunchSecrets;
     use crate::bot::run::process_wake;
@@ -2164,6 +2165,91 @@ mod process_events {
             .unwrap()
             .expect("the row stays as a tombstone");
         assert_eq!(ended.status, BackgroundProcessStatus::Exited);
+    }
+
+    /// A failed exit write must keep the session tracked so the next
+    /// calibration sweep reconciles the end it could not record.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_failed_exit_write_keeps_background_tracking_for_calibration() {
+        let fixture = WakeFixture::open(true).await;
+        let plane = fixture.space.deps().plane.clone();
+        plane.process_sessions().opened_background(
+            fixture.computer,
+            fixture.bot,
+            &fixture.owner_key,
+            "bg-1",
+            Some(Arc::new(LaunchSecrets::default())),
+        );
+        plane
+            .process_sessions()
+            .set_reconcile_exit_grace(Duration::ZERO);
+        fail_next_background_exit_write_for_test(fixture.computer, "bg-1");
+        on_ended(
+            fixture.space.deps(),
+            fixture.computer,
+            neha::computer::SessionEnded {
+                bot: fixture.bot.to_string(),
+                run: Id::new().to_string(),
+                session: "bg-1".to_owned(),
+                owner_key: Some(fixture.owner_key.clone()),
+                exit_code: Some(0),
+                signal: None,
+                stop_reason: None,
+                snapshot: None,
+            },
+        )
+        .await;
+        assert!(
+            plane
+                .process_sessions()
+                .is_active_background(fixture.computer, "bg-1"),
+            "a failed exit write keeps the session counted as active"
+        );
+        let row = plane
+            .store
+            .background_process(fixture.computer, "bg-1".to_owned())
+            .await
+            .unwrap()
+            .expect("the row stays");
+        assert_eq!(row.status, BackgroundProcessStatus::Running);
+        assert!(
+            fixture.wake_input("bg-1").is_none(),
+            "no wake is queued without a recorded exit"
+        );
+
+        // The next calibration asks the Computer about the kept session and
+        // records the end it missed.
+        let removed = plane.process_sessions().reconcile_background(
+            fixture.computer,
+            &fixture.owner_key,
+            &["bg-1".to_owned()],
+            &[],
+        );
+        assert_eq!(removed, ["bg-1"]);
+        for session in removed {
+            ended_elsewhere(
+                fixture.space.deps(),
+                fixture.computer,
+                session,
+                "the Computer no longer holds this process",
+            )
+            .await;
+        }
+        plane
+            .process_sessions()
+            .wait_for_reconcile_finished(1)
+            .await;
+        let row = plane
+            .store
+            .background_process(fixture.computer, "bg-1".to_owned())
+            .await
+            .unwrap()
+            .expect("the row stays");
+        assert_eq!(row.status, BackgroundProcessStatus::Exited);
+        assert!(
+            fixture.wake_input("bg-1").is_some(),
+            "the calibration records the missed end wake"
+        );
     }
 
     /// A stop reason the Computer already reported wins over the user-stop

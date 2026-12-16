@@ -140,6 +140,9 @@ async fn catch_up(server: &Arc<SpaceServer>, cursor: &mut Seq) {
 }
 
 async fn deliver_event(server: &Arc<SpaceServer>, event: &Event) {
+    if server.channels.ensure_loaded().await.is_err() {
+        return;
+    }
     // A Space without a channel binding has nothing to deliver; skip the
     // projection reads for its whole event stream.
     if server.channels.connections().is_empty() {
@@ -649,6 +652,9 @@ async fn deliver_finished_result(
     data: &RunFinished,
     origin: Option<Id>,
 ) {
+    if server.channels.ensure_loaded().await.is_err() {
+        return;
+    }
     let Some(run) = finished_run(server, data).await else {
         return;
     };
@@ -1108,6 +1114,9 @@ async fn deliver_waiting(server: &Arc<SpaceServer>, event: &Event) -> bool {
 }
 
 async fn deliver_waiting_card(server: &Arc<SpaceServer>, payload: WaitingPayload) {
+    if server.channels.ensure_loaded().await.is_err() {
+        return;
+    }
     let WaitingPayload {
         run,
         chat,
@@ -1547,6 +1556,9 @@ pub(crate) fn trigger_typing(server: &Arc<SpaceServer>, connection: &ChannelConn
 /// Every failure is silent: a typing indicator is cosmetic and must never
 /// disturb delivery. Tickets stay in memory for as long as their connection.
 async fn typing_tick(server: &Arc<SpaceServer>, state: &mut TypingState) {
+    if server.channels.ensure_loaded().await.is_err() {
+        return;
+    }
     // Only a Run that is working and User-facing may type. Keeping the origin
     // of non-channel Runs as `None` avoids one store read per heartbeat.
     let running: Vec<Id> = {

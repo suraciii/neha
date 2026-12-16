@@ -4188,6 +4188,7 @@ mod lifecycle {
             )
             .await
             .unwrap()
+            .is_some()
         );
 
         let run_view = space.state.read().unwrap().runs[&run].clone();
