@@ -936,7 +936,7 @@ pub enum DeviceFrame {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum WireAction {
-    /// Runs a POSIX shell command in the Bot's folder.
+    /// Runs a shell command in the Bot's folder (POSIX `sh` on Unix, PowerShell on Windows).
     Shell {
         /// The command line.
         command: String,

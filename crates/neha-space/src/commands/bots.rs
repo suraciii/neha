@@ -1004,10 +1004,15 @@ pub(crate) async fn bot_move(
             .links
             .access_capabilities(computer)
             .unwrap_or_else(|| AccessCapabilities::unsupported_for_workspace(&to_view.workspace));
+        let path_style = crate::bot::computer_access::computer_path_style(
+            &to_view,
+            None,
+            context.links.declared_path_style(computer),
+        );
         if bot_view
             .grants
             .iter()
-            .any(|grant| neha::folder::normalize_recorded_for(grant, access.path_style).is_err())
+            .any(|grant| neha::folder::normalize_recorded_for(grant, path_style).is_err())
         {
             return Err(ApiError::invalid_argument(
                 "the Bot's grants do not match this Computer's path style; revoke them before moving it there",
@@ -2010,17 +2015,15 @@ fn access_narrowing_target(context: &CommandContext<'_>, update: &BotUpdate) -> 
         .get(&target)
         .cloned()
         .unwrap_or_default();
-    let style = context
-        .links
-        .access_capabilities(target)
-        .map(|access| access.path_style)
-        .unwrap_or_else(|| {
-            state
-                .computers
-                .get(&target)
-                .map_or_else(Default::default, |computer| {
-                    crate::computer_link::workspace_path_style(&computer.workspace)
-                })
+    let style = state
+        .computers
+        .get(&target)
+        .map_or_else(Default::default, |computer| {
+            crate::bot::computer_access::computer_path_style(
+                computer,
+                None,
+                context.links.declared_path_style(target),
+            )
         });
     let normalized = |grants: &[String]| {
         grants
@@ -2356,7 +2359,11 @@ fn plan_update(
         .links
         .access_capabilities(computer.id)
         .unwrap_or_else(|| AccessCapabilities::unsupported_for_workspace(&computer.workspace));
-    let path_style = access.path_style;
+    let path_style = crate::bot::computer_access::computer_path_style(
+        computer,
+        None,
+        context.links.declared_path_style(computer.id),
+    );
     let working_dir = if checked.shape.working_dir {
         if target != home {
             return Err(ApiError::invalid_argument(

@@ -972,3 +972,140 @@ async fn a_windows_local_shell_writes_outside_the_bot_folder() {
     assert_eq!(result.status, ActionStatus::Succeeded, "{result:?}");
     assert_eq!(std::fs::read_to_string(&outside).unwrap().trim(), "native");
 }
+
+#[tokio::test]
+async fn windows_shell_and_process_start_decode_powershell_clixml_and_ansi_errors() {
+    use std::time::Duration;
+
+    use neha_computer::local::{ProcessCursors, ProcessManager, ProcessOwner, ProcessStartRequest};
+
+    let directory = tempfile::tempdir().unwrap();
+    let runtime = LocalRuntime::machine_with_hidden(directory.path(), Vec::new()).unwrap();
+
+    // 1. Runtime error reproducing POSIX `2>/dev/null` redirection in PowerShell.
+    let runtime_error = runtime
+        .execute(Action::Shell {
+            command: "Write-Output hi 2>/dev/null".to_owned(),
+        })
+        .await;
+    assert_eq!(
+        runtime_error.status,
+        ActionStatus::Failed,
+        "{runtime_error:?}"
+    );
+    let text = &runtime_error.output.text;
+    assert!(
+        !text.contains("#< CLIXML")
+            && !text.contains("<Objs")
+            && !text.contains("_x001B_")
+            && !text.contains('\x1b'),
+        "PowerShell runtime error must be decoded plain text: {text:?}"
+    );
+    assert!(
+        text.contains("dev\\null") || text.contains("/dev/null"),
+        "the decoded error keeps the diagnostic path: {text:?}"
+    );
+
+    // 2. Parse error (fails before `$PSStyle.OutputRendering = 'PlainText'` runs).
+    let parse_error = runtime
+        .execute(Action::Shell {
+            command: "if [ -f foo ]; then echo hi; fi".to_owned(),
+        })
+        .await;
+    assert_eq!(parse_error.status, ActionStatus::Failed, "{parse_error:?}");
+    let parse_text = &parse_error.output.text;
+    assert!(
+        !parse_text.contains("#< CLIXML")
+            && !parse_text.contains("<Objs")
+            && !parse_text.contains("_x001B_")
+            && !parse_text.contains('\x1b'),
+        "PowerShell parse error must be decoded plain text: {parse_text:?}"
+    );
+    assert!(
+        parse_text
+            .split_once("stderr:\n")
+            .is_some_and(|(_, body)| !body.trim().is_empty()),
+        "the decoded parse error retains a non-empty stderr body: {parse_text:?}"
+    );
+
+    // 3. Plain native stderr passes through untouched.
+    let native_err = runtime
+        .execute(Action::Shell {
+            command: "cmd.exe /d /c \"echo native-plain-err 1>&2 & exit 0\"".to_owned(),
+        })
+        .await;
+    assert_eq!(native_err.status, ActionStatus::Succeeded, "{native_err:?}");
+    assert!(
+        native_err.output.text.contains("native-plain-err"),
+        "native stderr stays intact: {}",
+        native_err.output.text
+    );
+
+    // 4. `process_start` on Windows also decodes PowerShell CLIXML stderr.
+    let manager = ProcessManager::new();
+    let owner = ProcessOwner {
+        bot: "bot-win",
+        run: "run-win",
+    };
+    let started = manager
+        .start_now(
+            &runtime,
+            ProcessStartRequest {
+                bot: owner.bot,
+                run: owner.run,
+                command: "Write-Error 'session-boom'",
+                cwd: None,
+                pty: false,
+                wait: Duration::from_secs(5),
+                env: &[],
+                secret_files: &[],
+                background: false,
+                owner_key: None,
+                label: None,
+                notify_on_exit: false,
+                watch: None,
+                max_ttl: None,
+                unwatched_idle_ttl: None,
+            },
+        )
+        .await
+        .expect("Windows process_start succeeds");
+    let mut stderr = started.stderr.text.clone();
+    let mut cursors = ProcessCursors {
+        stdout: started.stdout.next_cursor,
+        stderr: started.stderr.next_cursor,
+    };
+    let mut done = started.exited && started.stderr.at_end;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    while !done && tokio::time::Instant::now() < deadline {
+        let reply = manager
+            .read(
+                owner,
+                &started.session,
+                cursors,
+                Duration::from_secs(10),
+                true,
+                neha_computer::channel::ProcessReadView::Stream,
+                None,
+            )
+            .await
+            .expect("process_read settles");
+        stderr.push_str(&reply.stderr.text);
+        cursors = ProcessCursors {
+            stdout: reply.stdout.next_cursor,
+            stderr: reply.stderr.next_cursor,
+        };
+        done = reply.exited && reply.stderr.at_end;
+    }
+    assert!(
+        stderr.contains("session-boom"),
+        "session stderr keeps the error message: {stderr:?}"
+    );
+    assert!(
+        !stderr.contains("#< CLIXML")
+            && !stderr.contains("<Objs")
+            && !stderr.contains("_x001B_")
+            && !stderr.contains('\x1b'),
+        "session stderr must not leak CLIXML or ANSI: {stderr:?}"
+    );
+}

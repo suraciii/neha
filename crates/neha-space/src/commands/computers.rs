@@ -1929,13 +1929,11 @@ pub(crate) async fn computer_update(
             arguments.clear_default_working_dir,
         ) {
             (Some(path), false) => {
-                let style = context
-                    .links
-                    .access_capabilities(current.id)
-                    .map(|access| access.path_style)
-                    .unwrap_or_else(|| {
-                        crate::computer_link::workspace_path_style(&current.workspace)
-                    });
+                let style = crate::bot::computer_access::computer_path_style(
+                    &current,
+                    None,
+                    context.links.declared_path_style(current.id),
+                );
                 Some(Some(crate::commands::checked_working_dir(path, style)?))
             }
             (None, true) => Some(None),
@@ -4390,7 +4388,11 @@ pub(crate) fn viewed_computer(
         computer.supports_grants = access.grants;
         computer.supports_full_access = access.full_access;
         computer.supports_cwd = access.supports_cwd;
-        computer.path_style = access.path_style;
+        computer.path_style = crate::bot::computer_access::computer_path_style(
+            &computer,
+            None,
+            known.map(|access| access.path_style),
+        );
         // Unknown is not the same as an unsandboxed machine: a client shows
         // that it waits for the Computer instead of explaining user rights.
         computer.sandboxed = known.map(|access| access.sandboxed);

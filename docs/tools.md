@@ -8,7 +8,7 @@ A Bot has four tools for files and processes, all starting in its own directory 
 
 | Tool | What it does |
 | --- | --- |
-| `shell` | Runs a POSIX shell command in the Bot's directory and returns the exit code, stdout, and stderr. A command has a 30-second limit: split long tasks or start them in the background and poll. On a Hosted Computer the shell can reach the rest of the Computer's Workspace. |
+| `shell` | Runs a shell command in the Bot's directory (POSIX `sh` on Hosted, SSH, macOS, and Linux Computers; PowerShell on Windows Local Computers) and returns the exit code, stdout, and stderr. A command has a 30-second limit: split long tasks or start them in the background and poll. On a Hosted Computer the shell can reach the rest of the Computer's Workspace. |
 | `read_file` | Reads a text or image file the Computer's rules allow. An image read returns metadata such as `image: photo.png (PNG, 1920x1080, 342100 bytes)` and, for a Model that reads images, a bounded JPEG. On a Hosted Computer that is any file in the Computer's Workspace; on a Local Computer it is any file the machine's user can read, except Neha's own configuration directories. |
 | `write_file` | Writes a file the Computer's rules allow, under the same range. |
 | `list_files` | Lists a directory the Computer's rules allow, under the same range. |

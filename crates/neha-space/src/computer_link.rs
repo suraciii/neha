@@ -216,17 +216,9 @@ impl AccessCapabilities {
 
 /// Returns the path language a Local Computer's Workspace spelling names.
 ///
-/// A drive-letter path or a backslash is Windows. The prompt reads a Local
-/// Computer's shell family from the same shape, so an offline Computer's folder
-/// validation agrees with the shell it will run once connected.
-#[must_use]
-pub fn workspace_path_style(workspace: &str) -> neha::folder::PathStyle {
-    if workspace.as_bytes().get(1) == Some(&b':') || workspace.contains('\\') {
-        neha::folder::PathStyle::Windows
-    } else {
-        neha::folder::PathStyle::Posix
-    }
-}
+/// Re-exported from [`neha::folder::workspace_path_style`] so folder checks,
+/// Computer views, and Bot prompts share one rule.
+pub use neha::folder::workspace_path_style;
 
 /// What a request waits for.
 #[derive(Debug)]
@@ -1400,9 +1392,15 @@ impl ComputerLinks {
     /// Returns the path language the Computer last declared.
     #[must_use]
     pub fn path_style(&self, computer: Id) -> neha::folder::PathStyle {
+        self.declared_path_style(computer).unwrap_or_default()
+    }
+
+    /// Returns the path language the Computer's handshake declared, when this
+    /// Space process has seen one.
+    #[must_use]
+    pub fn declared_path_style(&self, computer: Id) -> Option<neha::folder::PathStyle> {
         self.access_capabilities(computer)
             .map(|access| access.path_style)
-            .unwrap_or_default()
     }
 
     /// Returns whether the Computer last declared support for a run directory.

@@ -941,6 +941,7 @@ impl<'a> RunLog<'a> {
                     &self.parts.skills,
                     mcp_catalog,
                     &self.parts.unavailable_mcps,
+                    Some(self.links()),
                 )),
             );
         }
@@ -1653,6 +1654,7 @@ impl RunRecorder<'_> {
             &self.log.parts.skills,
             &catalog,
             &self.log.parts.unavailable_mcps,
+            Some(self.log.links()),
         )
     }
 

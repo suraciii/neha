@@ -3013,14 +3013,13 @@ impl RedactingRuntime<'_> {
                 "name": view.name,
                 "role": role,
                 "kind": view.kind,
-                "path_style": match view.kind.as_str() {
-                    "ssh" => view.path_style,
-                    _ => self
-                        .log
+                "path_style": crate::bot::computer_access::computer_path_style(
+                    view,
+                    (id == home).then_some(run.cwd.as_deref()).flatten(),
+                    self.log
                         .as_ref()
-                        .map(|log| log.links().path_style(id))
-                        .unwrap_or_default(),
-                },
+                        .and_then(|log| log.links().declared_path_style(id)),
+                ),
                 "status": status,
                 "capabilities": {
                     "screen": screen,

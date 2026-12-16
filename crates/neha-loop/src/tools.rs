@@ -364,23 +364,63 @@ pub fn approval_tool(name: &str) -> &str {
     if name == PROCESS_START { SHELL } else { name }
 }
 
-/// Returns the tools every Bot has.
+/// Which shell syntax a Run's `shell` and `process_start` tool schemas describe.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ShellTarget {
+    /// Every reachable Computer runs a POSIX shell (`sh`).
+    #[default]
+    Posix,
+    /// Every reachable Computer runs PowerShell on Windows.
+    PowerShell,
+    /// The Run can reach both Windows PowerShell and POSIX Computers.
+    Mixed,
+}
+
+/// Returns the tools every Bot has, assuming a POSIX shell.
 #[must_use]
 pub fn specs() -> Vec<ToolSpec> {
+    specs_for(ShellTarget::Posix)
+}
+
+/// Returns the tools every Bot has, tailored to the Run's shell family.
+#[must_use]
+pub fn specs_for(shell: ShellTarget) -> Vec<ToolSpec> {
+    let shell_description = match shell {
+        ShellTarget::Posix => format!(
+            "Run a POSIX shell command in the Bot's Computer workspace. \
+             The output is the command's exit code, stdout, and stderr. \
+             A command has a {} second limit; split long tasks or start them \
+             in the background and poll.",
+            DEFAULT_TIMEOUT.as_secs()
+        ),
+        ShellTarget::PowerShell => format!(
+            "Run a PowerShell command on the Bot's Windows Computer (use PowerShell \
+             syntax, not POSIX/bash). The output is the command's exit code, stdout, \
+             and stderr. A command has a {} second limit; split long tasks or start \
+             them in the background and poll.",
+            DEFAULT_TIMEOUT.as_secs()
+        ),
+        ShellTarget::Mixed => format!(
+            "Run a shell command on the target Computer using its shell (PowerShell \
+             on Windows; POSIX sh on Unix, Hosted, or SSH). The output is the \
+             command's exit code, stdout, and stderr. A command has a {} second \
+             limit; split long tasks or start them in the background and poll.",
+            DEFAULT_TIMEOUT.as_secs()
+        ),
+    };
+    let shell_command_description = match shell {
+        ShellTarget::Posix => "The command line to run.",
+        ShellTarget::PowerShell => "The PowerShell command line to run.",
+        ShellTarget::Mixed => "The command line in the target Computer's shell.",
+    };
     let mut tools = vec![
         ToolSpec {
             name: SHELL.to_owned(),
-            description: format!(
-                "Run a POSIX shell command in the Bot's Computer workspace. \
-                 The output is the command's exit code, stdout, and stderr. \
-                 A command has a {} second limit; split long tasks or start them \
-                 in the background and poll.",
-                DEFAULT_TIMEOUT.as_secs()
-            ),
+            description: shell_description,
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "command": {"type": "string", "description": "The command line to run."}
+                    "command": {"type": "string", "description": shell_command_description}
                 },
                 "required": ["command"],
                 "additionalProperties": false
@@ -991,7 +1031,7 @@ pub fn specs() -> Vec<ToolSpec> {
         },
     ];
     tools.extend(automation_specs());
-    tools.extend(process_specs());
+    tools.extend(process_specs(shell));
     tools
 }
 
@@ -1000,17 +1040,32 @@ pub fn specs() -> Vec<ToolSpec> {
 /// The Model needs to tell these from `shell`: a managed session outlives its
 /// answer, keeps running, and is read and steered later. The descriptions say
 /// what the bounds are, so a refused call names a fix the Model can make.
-fn process_specs() -> Vec<ToolSpec> {
+fn process_specs(shell: ShellTarget) -> Vec<ToolSpec> {
+    let start_description = match shell {
+        ShellTarget::Posix => {
+            "Start a process or terminal session; it ends with this Run unless background."
+        }
+        ShellTarget::PowerShell => {
+            "Start a PowerShell process session; it ends with this Run unless background."
+        }
+        ShellTarget::Mixed => {
+            "Start a process or terminal session in the target Computer's shell; it ends with \
+             this Run unless background."
+        }
+    };
+    let start_command_description = match shell {
+        ShellTarget::Posix => "Command line to run.",
+        ShellTarget::PowerShell => "PowerShell command line to run.",
+        ShellTarget::Mixed => "Command line in the target Computer's shell.",
+    };
     vec![
         ToolSpec {
             name: PROCESS_START.to_owned(),
-            description: "Start a process or terminal session; it ends with this Run unless \
-                          background."
-                .to_owned(),
+            description: start_description.to_owned(),
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "command": {"type": "string", "description": "Command line to run."},
+                    "command": {"type": "string", "description": start_command_description},
                     "cwd": {"type": "string", "description": "Working directory."},
                     "pty": {
                         "type": "boolean",
@@ -4151,20 +4206,61 @@ mod tests {
 
     #[test]
     fn every_tool_has_a_strict_schema() {
+        use super::{ShellTarget, specs_for};
+
         assert_eq!(specs().len(), 36);
         assert_eq!(screen_specs().len(), 2);
-        for spec in specs()
-            .iter()
-            .chain(screen_specs().iter())
-            .chain(space_management_specs().iter())
-        {
-            assert_eq!(
-                spec.parameters["additionalProperties"], false,
-                "{}",
-                spec.name
+        for target in [
+            ShellTarget::Posix,
+            ShellTarget::PowerShell,
+            ShellTarget::Mixed,
+        ] {
+            let declared = specs_for(target);
+            assert_eq!(declared.len(), 36);
+            for spec in declared
+                .iter()
+                .chain(screen_specs().iter())
+                .chain(space_management_specs().iter())
+            {
+                assert_eq!(
+                    spec.parameters["additionalProperties"], false,
+                    "{}",
+                    spec.name
+                );
+                assert!(spec.description.len() < 300, "{}", spec.name);
+            }
+            let process_cost: usize = declared
+                .iter()
+                .filter(|spec| PROCESS_NAMES.contains(&spec.name.as_str()))
+                .map(|spec| serde_json::to_string(spec).expect("serializes").len())
+                .sum();
+            assert!(
+                process_cost <= 3_100,
+                "process schemas for {target:?} cost {process_cost}"
             );
-            assert!(spec.description.len() < 300, "{}", spec.name);
         }
+        let powershell_shell = specs_for(ShellTarget::PowerShell)
+            .into_iter()
+            .find(|spec| spec.name == SHELL)
+            .expect("shell spec");
+        assert!(
+            powershell_shell.description.contains("PowerShell")
+                && !powershell_shell
+                    .description
+                    .contains("Run a POSIX shell command"),
+            "{}",
+            powershell_shell.description
+        );
+        let mixed_shell = specs_for(ShellTarget::Mixed)
+            .into_iter()
+            .find(|spec| spec.name == SHELL)
+            .expect("shell spec");
+        assert!(
+            mixed_shell.description.contains("PowerShell")
+                && mixed_shell.description.contains("POSIX sh"),
+            "{}",
+            mixed_shell.description
+        );
     }
 
     #[test]

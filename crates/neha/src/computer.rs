@@ -42,7 +42,7 @@ pub const MAX_TYPE_CHARS: usize = 2000;
 /// own Serde shape is for tests and local transports.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Action {
-    /// Runs a POSIX shell command in the workspace.
+    /// Runs a shell command in the workspace (POSIX `sh` on Unix, PowerShell on Windows).
     Shell {
         /// The command line.
         command: String,

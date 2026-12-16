@@ -387,6 +387,10 @@ impl BotLinksPort for PlaneLinks {
         self.plane.links.path_style(computer)
     }
 
+    fn declared_path_style(&self, computer: Id) -> Option<neha::folder::PathStyle> {
+        self.plane.links.declared_path_style(computer)
+    }
+
     fn hosted_workers(&self) -> bool {
         self.plane.links.hosted_workers()
     }
@@ -490,6 +494,10 @@ impl BotLinksPort for crate::computer_link::ComputerLinks {
 
     fn path_style(&self, computer: Id) -> neha::folder::PathStyle {
         ComputerLinks::path_style(self, computer)
+    }
+
+    fn declared_path_style(&self, computer: Id) -> Option<neha::folder::PathStyle> {
+        ComputerLinks::declared_path_style(self, computer)
     }
 
     fn hosted_workers(&self) -> bool {

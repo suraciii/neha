@@ -971,3 +971,125 @@ async fn an_invalid_huge_path_is_recorded_bounded() {
     );
     store.close().await.unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_windows_local_ticket_computer_sends_powershell_prompt_and_tools_to_the_model() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, token) = admin(&running, &invite).await;
+    let http = reqwest::Client::new();
+    let issued: Value = http
+        .post(format!("{}/api/computer/ticket", running.url()))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let paired: Value = http
+        .post(format!("{}/api/computer/pair", running.url()))
+        .json(&json!({ "ticket": issued["ticket"] }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let computer: Id = serde_json::from_value(paired["computer"].clone()).unwrap();
+    let credential = paired["credential"].as_str().unwrap().to_owned();
+    assert_eq!(
+        running
+            .test_fields()
+            .state
+            .read()
+            .unwrap()
+            .computers
+            .get(&computer)
+            .unwrap()
+            .workspace,
+        "",
+        "local ticket pairing leaves the recorded workspace empty"
+    );
+
+    let mut device = connect_computer_with(
+        &running,
+        &credential,
+        computer,
+        AccessCapabilities {
+            grants: false,
+            full_access: true,
+            supports_cwd: true,
+            path_style: neha::folder::PathStyle::Windows,
+            sandboxed: false,
+        },
+    )
+    .await;
+    wait_online(&mut socket, computer).await;
+
+    let (base, provider_task, recorded) = protocol_provider(
+        ProviderProtocol::OpenAiResponses,
+        vec![responses_text_reply()],
+    )
+    .await;
+    command(
+        &mut socket,
+        Id::new(),
+        provider_add_on(base, ProviderProtocol::OpenAiResponses, false, None),
+    )
+    .await;
+    let created = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotCreate(BotCreate {
+            working_dir: None,
+            description: None,
+            name: "Windows Bot".to_owned(),
+            computer: Some(neha::surface::BotComputer::Id(computer)),
+            thinking: None,
+            model: None,
+            picture: None,
+            instructions: None,
+        }),
+    )
+    .await;
+    let chat: Id = serde_json::from_value(created["chat"]["id"].clone()).unwrap();
+
+    let result = send(&mut socket, chat, "check the workspace").await;
+    assert_eq!(result["status"], "succeeded");
+
+    {
+        let requests = recorded.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        let instructions = requests[0]["instructions"].as_str().unwrap_or("");
+        assert!(
+            instructions.contains("PowerShell on Windows")
+                && instructions.contains("do not use POSIX/bash syntax")
+                && !instructions.contains("POSIX shell (sh)"),
+            "model instructions must specify PowerShell on Windows: {instructions}"
+        );
+        let tools = requests[0]["tools"].as_array().expect("tools array");
+        let shell_desc = tools
+            .iter()
+            .find(|tool| tool["name"] == "shell")
+            .and_then(|tool| tool["description"].as_str())
+            .expect("shell tool");
+        assert!(
+            shell_desc.contains("PowerShell") && !shell_desc.contains("Run a POSIX shell command"),
+            "shell tool schema must advertise PowerShell: {shell_desc}"
+        );
+        let process_desc = tools
+            .iter()
+            .find(|tool| tool["name"] == "process_start")
+            .and_then(|tool| tool["description"].as_str())
+            .expect("process_start tool");
+        assert!(
+            process_desc.contains("PowerShell"),
+            "process_start tool schema must advertise PowerShell: {process_desc}"
+        );
+    }
+
+    let _ = device.close(None).await;
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}

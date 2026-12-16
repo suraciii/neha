@@ -1287,11 +1287,34 @@ impl Drop for Session {
 /// Writes one pipe's output into a session.
 pub(super) async fn pump(mut reader: BoxedRead, session: Arc<Session>, stream: Stream) {
     let mut buffer = vec![0u8; 8192];
+    #[cfg(windows)]
+    let mut clixml = (stream == Stream::Stderr).then(crate::local::clixml::ClixmlDecoder::new);
+    #[cfg(windows)]
+    let mut decoded = Vec::new();
     loop {
         match reader.read(&mut buffer).await {
             Ok(0) => break,
-            Ok(count) => session.push(stream, &buffer[..count]),
+            Ok(count) => {
+                #[cfg(windows)]
+                if let Some(decoder) = clixml.as_mut() {
+                    decoded.clear();
+                    decoder.push(&buffer[..count], &mut decoded);
+                    if !decoded.is_empty() {
+                        session.push(stream, &decoded);
+                    }
+                    continue;
+                }
+                session.push(stream, &buffer[..count]);
+            }
             Err(_) => break,
+        }
+    }
+    #[cfg(windows)]
+    if let Some(decoder) = clixml {
+        decoded.clear();
+        decoder.finish(&mut decoded);
+        if !decoded.is_empty() {
+            session.push(stream, &decoded);
         }
     }
     session.close_stream(stream);
