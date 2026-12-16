@@ -743,7 +743,7 @@ impl From<SpaceBackendError> for HostingError {
             SpaceBackendError::Home(error) => Self::Home(error),
             SpaceBackendError::Store(error) => Self::Store(error),
             SpaceBackendError::Identity(error) => Self::Identity(error),
-            SpaceBackendError::Database(error) => Self::Store(error),
+            SpaceBackendError::Database(error) => Self::Store(format!("database error: {error}")),
             SpaceBackendError::Io(error) => Self::Io(error),
         }
     }

@@ -1026,8 +1026,7 @@ impl Hosting {
                 .map_err(|error| HostingError::Message(error.to_string()))?;
         } else {
             self.provision_space_member(&runtime, space_id, account_id, display_name)
-                .await
-                .map_err(|error| HostingError::Message(error.to_string()))?;
+                .await?;
         }
         Ok(())
     }
