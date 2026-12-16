@@ -948,3 +948,15 @@ mod gateway_url_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::HostingError;
+    use neha::space_backend::SpaceBackendError;
+
+    #[test]
+    fn space_backend_database_errors_keep_their_display_prefix() {
+        let error = HostingError::from(SpaceBackendError::Database("boom".to_owned()));
+        assert_eq!(error.to_string(), "database error: boom");
+    }
+}
