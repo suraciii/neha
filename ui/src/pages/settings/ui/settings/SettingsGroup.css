@@ -25,6 +25,31 @@
     line-height: 1.5;
   }
 
+  /* Preferences is one explicit stack of labelled groups. The section's own
+     gap owns the space between groups, so each following group keeps its
+     hairline and 16px upper inset without an extra outer margin. A title sits
+     directly on its rows or fold (whose own top padding separates them), and
+     a note takes 4px under the title with no bottom margin. Other settings
+     panes keep the generic rhythm above. */
+
+  .settings-section.settings-section--preferences {
+    row-gap: var(--gap-cluster);
+  }
+
+  .settings-section--preferences > .settings-group + .settings-group {
+    margin-top: 0;
+    padding-top: var(--gap-group);
+  }
+
+  .settings-section--preferences .settings-group__title,
+  .settings-section--preferences .settings-group__note {
+    margin-bottom: 0;
+  }
+
+  .settings-section--preferences .settings-group__title + .settings-group__note {
+    margin-top: var(--gap-detail);
+  }
+
   /* One choice with consequences starts folded to its confirmed value: the row
      states what is chosen now, and the radios appear only when asked for. */
 

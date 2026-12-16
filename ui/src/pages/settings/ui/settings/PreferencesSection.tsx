@@ -278,7 +278,7 @@ export default function PreferencesSection(props: {
 
   return (
     <Show when={props.shown}>
-      <section class="settings-section">
+      <section class="settings-section settings-section--preferences">
         <h2 class="settings-section__title">{t("settings.section.preferences")}</h2>
         {groups()}
       </section>
