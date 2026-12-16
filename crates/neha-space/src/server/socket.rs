@@ -6,6 +6,7 @@ use std::sync::atomic::Ordering;
 
 use axum::extract::ws::{CloseCode, CloseFrame, Message, WebSocket};
 use axum::extract::{State, WebSocketUpgrade};
+use axum::http::HeaderMap;
 use axum::response::Response;
 use futures_util::{SinkExt, StreamExt};
 use neha::error::ErrorCode;
@@ -22,7 +23,7 @@ use crate::commands;
 use crate::identity::Account;
 
 use super::fanout::ConnectionId;
-use super::{AcceptedSocket, Authed, SpaceServer};
+use super::{AcceptedSocket, Authed, SpaceServer, request_origin};
 
 mod subscription;
 
@@ -60,6 +61,7 @@ impl Drop for ConnectionGuard {
 pub(super) async fn socket(
     Authed { account, session }: Authed,
     ws: WebSocketUpgrade,
+    headers: HeaderMap,
     State(server): State<Arc<SpaceServer>>,
 ) -> Response {
     use tracing::Instrument as _;
@@ -76,6 +78,10 @@ pub(super) async fn socket(
     // wait for the server handle and home lock it owns.
     let live_socket = Arc::new(AcceptedSocket::enter(Arc::clone(&server)));
     let failed_upgrade = Arc::clone(&live_socket);
+    // The origin this connection's commands address: the command plane's
+    // configured browser origin is only the fallback when the upgrade names
+    // no served origin.
+    let browser_origin = request_origin(&server, &headers);
     limit_frames(ws, MAX_FRAME_BYTES)
         .on_failed_upgrade(move |_error| {
             // The handler never ran; its count ends with the failed upgrade.
@@ -93,7 +99,8 @@ pub(super) async fn socket(
                 // The upgrade callback runs in a new task; task-locals do not
                 // cross the spawn, so this task enters its own command root.
                 crate::commands::command_root(
-                    handle_socket(socket, server, account, session).instrument(span.clone()),
+                    handle_socket(socket, server, account, session, browser_origin)
+                        .instrument(span.clone()),
                 )
                 .await;
                 span.in_scope(|| {
@@ -144,6 +151,7 @@ async fn handle_socket(
     server: Arc<SpaceServer>,
     account: Account,
     session: crate::identity::Session,
+    browser_origin: String,
 ) {
     let connection = ConnectionId::new();
     // The handshake and the record subscription are two waits; a removal that
@@ -584,7 +592,8 @@ async fn handle_socket(
                             .await;
                             continue;
                         }
-                        let context = server.command_context_for_connection(connection.id());
+                        let mut context = server.command_context_for_connection(connection.id());
+                        context.browser_origin = browser_origin.clone();
                         let command_span = tracing::info_span!(
                             target: "neha::command",
                             "command",

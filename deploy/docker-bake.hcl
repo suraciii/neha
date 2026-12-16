@@ -41,7 +41,7 @@ group "k8s" {
 }
 
 group "release" {
-  targets = ["space", "supervisor", "worker", "supervisor-k8s"]
+  targets = ["space", "supervisor", "worker", "supervisor-k8s", "relay"]
 }
 
 target "space" {
@@ -106,6 +106,23 @@ target "supervisor-k8s" {
     EXTRA_TAGS == "" ? [] : [
       for tag in split(",", EXTRA_TAGS) :
       (REGISTRY == "" ? "neha-supervisor-k8s:${tag}" : "${REGISTRY}/neha-supervisor-k8s:${tag}")
+    ],
+  )
+  platforms = split(",", PLATFORMS)
+}
+
+target "relay" {
+  context    = "."
+  dockerfile = "deploy/space.Dockerfile"
+  target     = "relay"
+  args = {
+    CARGO_PROFILE = "${CARGO_PROFILE}"
+  }
+  tags = concat(
+    [REGISTRY == "" ? "neha-relay:${TAG}" : "${REGISTRY}/neha-relay:${TAG}"],
+    EXTRA_TAGS == "" ? [] : [
+      for tag in split(",", EXTRA_TAGS) :
+      (REGISTRY == "" ? "neha-relay:${tag}" : "${REGISTRY}/neha-relay:${tag}")
     ],
   )
   platforms = split(",", PLATFORMS)

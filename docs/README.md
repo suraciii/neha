@@ -15,7 +15,8 @@ Contracts live in [../specs/](../specs/). Domain terms live in [../CONTEXT.md](.
 - [Chat in a Group](groups.md) — shared history, member management, mentions, replies, parallel Bots, and Group Approvals.
 - [Boards and Tasks](boards.md) — start a solo or shared Board, assign work to Bots, and follow each Task's Thread.
 - [Serve a Space on a domain](deploying.md) — put a TLS proxy in front, install the client on a phone, and keep the listener on loopback.
-- [Reach a Local Space from a phone or another computer](remote-access.md) — add an external HTTPS origin, run a TLS proxy, and connect a phone by scanning its QR code.
+- [Run a Neha Relay](relay.md) — self-host the relay that gives a Local Space a public HTTPS address, configure invite tokens, and connect a computer through it.
+- [Reach a Local Space from a phone or another computer](remote-access.md) — choose a relay, Tailscale Serve, or a reverse proxy, and connect a phone by scanning its QR code.
 - [Host many Spaces on one deployment](multi-space.md) — turn on Hosted mode, run Spaces from the Console, and keep each Space's data apart.
 - [Use Neha on Android](android.md) — install the APK, connect a Space, and know what the shell does.
 - [Run a Space in containers](container.md) — build and run a Hosted Space with Docker Compose, Caddy, and one Worker per Hosted Computer.

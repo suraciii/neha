@@ -2953,6 +2953,8 @@ dependencies = [
  "data-encoding",
  "futures-util",
  "hmac",
+ "hyper",
+ "hyper-util",
  "jiff 1.0.3",
  "libc",
  "neha",
@@ -2961,6 +2963,7 @@ dependencies = [
  "neha-gateway",
  "neha-host",
  "neha-host-api",
+ "neha-relay",
  "neha-space",
  "neha-space-api",
  "neha-supervisor-docker",
@@ -2977,7 +2980,9 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-tungstenite 0.30.0",
+ "tower",
  "tracing",
+ "url",
  "uuid",
  "x11rb",
 ]
@@ -3327,6 +3332,38 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "neha-relay"
+version = "2026.12.1"
+dependencies = [
+ "axum",
+ "base64 0.23.1",
+ "bytes",
+ "clap",
+ "data-encoding",
+ "ed25519-dalek",
+ "futures-util",
+ "http-body",
+ "hyper",
+ "hyper-util",
+ "rand 0.10.4",
+ "serde",
+ "serde_json",
+ "sha2",
+ "subtle",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-tungstenite 0.30.0",
+ "tokio-util",
+ "toml",
+ "tower",
+ "tracing",
+ "tracing-subscriber",
+ "url",
+ "yamux",
 ]
 
 [[package]]
@@ -5793,6 +5830,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "static_assertions"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
+
+[[package]]
 name = "stringprep"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6125,6 +6168,7 @@ checksum = "e464cf451ba96ebfc6f9b6542f17ee8b8956e33f1e40d9690624e59d7a7f8a4b"
 dependencies = [
  "bytes",
  "futures-core",
+ "futures-io",
  "futures-sink",
  "futures-util",
  "libc",
@@ -7131,6 +7175,21 @@ checksum = "963d6fab92d5504b971dc8bd90ca743c2575e590bc8071ea5bc571598667ae08"
 dependencies = [
  "libc",
  "rustix",
+]
+
+[[package]]
+name = "yamux"
+version = "0.14.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4f4e661d6ba6f09a768e31c6f3d88f9fac596ad5d376515d598a37b62d220b34"
+dependencies = [
+ "futures",
+ "log",
+ "nohash-hasher",
+ "parking_lot",
+ "pin-project",
+ "static_assertions",
+ "web-time",
 ]
 
 [[package]]

@@ -150,19 +150,21 @@ class DeploymentLayoutTests(unittest.TestCase):
         stages = re.split(r"(?m)^(?=FROM )", dockerfile)
         stage_blocks = [block for block in stages if block.startswith("FROM ")]
         stage_headers = [block.splitlines()[0] for block in stage_blocks]
-        self.assertEqual(len(stage_blocks), 7, stage_headers)
+        self.assertEqual(len(stage_blocks), 9, stage_headers)
         self.assertEqual(
-            stage_headers[:3],
+            stage_headers[:4],
             [
                 "FROM rust:1.99.0-bookworm AS rust-build-supervisor",
                 "FROM rust:1.99.0-bookworm AS rust-build-worker",
                 "FROM rust:1.99.0-bookworm AS rust-build-space",
+                "FROM rust:1.99.0-bookworm AS rust-build-relay",
             ],
         )
-        self.assertEqual(stage_headers[3], "FROM debian:bookworm-slim AS supervisor")
-        self.assertEqual(stage_headers[4], "FROM debian:bookworm-slim AS worker")
-        self.assertIn(" AS ui-build", stage_headers[5])
-        self.assertEqual(stage_headers[6], "FROM debian:bookworm-slim AS space")
+        self.assertEqual(stage_headers[4], "FROM debian:bookworm-slim AS supervisor")
+        self.assertEqual(stage_headers[5], "FROM debian:bookworm-slim AS worker")
+        self.assertIn(" AS ui-build", stage_headers[6])
+        self.assertEqual(stage_headers[7], "FROM debian:bookworm-slim AS space")
+        self.assertEqual(stage_headers[8], "FROM debian:bookworm-slim AS relay")
 
         cargo = tomllib.loads((REPO_ROOT / "Cargo.toml").read_text(encoding="utf-8"))
         release_fast = cargo.get("profile", {}).get("release-fast")
@@ -191,8 +193,13 @@ class DeploymentLayoutTests(unittest.TestCase):
                 "-p neha-app --bin neha --features postgres",
                 'cp "/src/target/${profile_dir}/neha" /out/neha',
             ),
+            "rust-build-relay": (
+                "cargo build --locked --profile \"${CARGO_PROFILE}\" "
+                "-p neha-relay --bin neha-relay --no-default-features --features server",
+                'cp "/src/target/${profile_dir}/neha-relay" /out/neha-relay',
+            ),
         }
-        for stage in stage_blocks[:3]:
+        for stage in stage_blocks[:4]:
             self.assertIn("ARG TARGETARCH", stage)
             self.assertIn("ARG CARGO_PROFILE=release", stage)
             self.assertNotIn("COPY apps", stage)
@@ -206,7 +213,7 @@ class DeploymentLayoutTests(unittest.TestCase):
             self.assertIn(cargo_command, stage_blocks[index])
             self.assertIn(copy_command, stage_blocks[index])
 
-        supervisor_stage = stage_blocks[3]
+        supervisor_stage = stage_blocks[4]
         self.assertIn(
             "COPY --from=rust-build-supervisor /out/neha-supervisor-docker /usr/local/bin/neha-supervisor-docker",
             supervisor_stage,
@@ -216,7 +223,7 @@ class DeploymentLayoutTests(unittest.TestCase):
         self.assertNotIn("ui-build", supervisor_stage)
         self.assertNotIn("/app/ui", supervisor_stage)
 
-        worker_stage = stage_blocks[4]
+        worker_stage = stage_blocks[5]
         self.assertIn(
             "COPY --from=rust-build-worker /out/neha-worker /usr/local/bin/neha-worker",
             worker_stage,
@@ -237,14 +244,27 @@ class DeploymentLayoutTests(unittest.TestCase):
             "copying the Rust binary must stay after worker OS/uv layers",
         )
 
-        ui_mounts = cache_mounts(stage_blocks[5])
+        ui_mounts = cache_mounts(stage_blocks[6])
         self.assertIn("/pnpm/store", ui_mounts)
         self.assertEqual(ui_mounts["/pnpm/store"].get("sharing"), "locked")
 
-        space_stage = stage_blocks[6]
+        space_stage = stage_blocks[7]
         self.assertIn("COPY --from=rust-build-space /out/neha /usr/local/bin/neha", space_stage)
         self.assertIn("USER 10001:10001", space_stage)
         self.assertIn('ENTRYPOINT ["neha", "serve", "--port", "7337", "--ui", "/app/ui"]', space_stage)
+
+        relay_stage = stage_blocks[8]
+        self.assertIn(
+            "COPY --from=rust-build-relay /out/neha-relay /usr/local/bin/neha-relay",
+            relay_stage,
+        )
+        self.assertIn("ca-certificates", relay_stage)
+        self.assertIn("USER 10001:10001", relay_stage)
+        self.assertIn("EXPOSE 8080", relay_stage)
+        self.assertNotIn("EXPOSE 8081", relay_stage)
+        self.assertIn('ENTRYPOINT ["neha-relay"]', relay_stage)
+        self.assertNotIn("ui-build", relay_stage)
+        self.assertNotIn("/app/ui", relay_stage)
 
         k8s_supervisor = (ROOT / "k8s" / "supervisor.Dockerfile").read_text(encoding="utf-8")
         self.assertIn("ARG TARGETARCH", k8s_supervisor)
@@ -275,7 +295,13 @@ class DeploymentLayoutTests(unittest.TestCase):
         self.assertRegex(bake, r'variable "EXTRA_TAGS"\s*\{\s*default\s*=\s*""\s*\}')
         # The registry defaults to the published one; an empty REGISTRY keeps the
         # local, unprefixed image names that deploy/compose.yml builds.
-        for image in ("neha-space", "neha-supervisor", "neha-worker", "neha-supervisor-k8s"):
+        for image in (
+            "neha-space",
+            "neha-supervisor",
+            "neha-worker",
+            "neha-supervisor-k8s",
+            "neha-relay",
+        ):
             self.assertIn(
                 f'REGISTRY == "" ? "{image}:${{TAG}}" : "${{REGISTRY}}/{image}:${{TAG}}"',
                 bake,
@@ -284,10 +310,70 @@ class DeploymentLayoutTests(unittest.TestCase):
         for expected in (
             'targets = ["space", "supervisor", "worker"]',
             'targets = ["space", "worker", "supervisor-k8s"]',
+            'targets = ["space", "supervisor", "worker", "supervisor-k8s", "relay"]',
             'dockerfile = "deploy/space.Dockerfile"',
             'dockerfile = "deploy/k8s/supervisor.Dockerfile"',
         ):
             self.assertIn(expected, bake)
+        self.assertRegex(bake, r'target "relay"\s*\{')
+        # The relay joins the release graph only: default and k8s stay the
+        # same Space stack.
+        for group, targets in (
+            ("default", 'targets = ["space", "supervisor", "worker"]'),
+            ("k8s", 'targets = ["space", "worker", "supervisor-k8s"]'),
+        ):
+            pattern = rf'group "{group}"\s*\{{\s*{re.escape(targets)}\s*\}}'
+            self.assertRegex(bake, pattern)
+
+    def test_relay_compose_and_caddy_use_on_demand_tls(self) -> None:
+        relay_root = ROOT / "relay"
+        caddyfile = (relay_root / "Caddyfile").read_text(encoding="utf-8")
+        self.assertIn("on_demand_tls {", caddyfile)
+        self.assertIn("ask http://relay:8081/internal/allow-tls", caddyfile)
+        self.assertIn("{$NEHA_RELAY_DOMAIN} {", caddyfile)
+        self.assertIn("tls {\n\t\ton_demand\n\t}", caddyfile)
+        self.assertIn("reverse_proxy relay:8080", caddyfile)
+
+        compose = (relay_root / "compose.yml").read_text(encoding="utf-8")
+        caddy = service_block(compose, "caddy")
+        relay = service_block(compose, "relay")
+        self.assertIn("name: neha-relay", compose)
+        self.assertIn("image: caddy:2.10-alpine", caddy)
+        self.assertIn("- \"80:80\"", caddy)
+        self.assertIn("- \"443:443\"", caddy)
+        self.assertIn("- \"443:443/udp\"", caddy)
+        self.assertIn("./Caddyfile:/etc/caddy/Caddyfile:ro", caddy)
+        self.assertIn(
+            "NEHA_RELAY_DOMAIN: ${NEHA_RELAY_DOMAIN:?set NEHA_RELAY_DOMAIN in .env}",
+            caddy,
+        )
+        self.assertIn(
+            "image: ghcr.io/suraciii/neha-relay:${NEHA_RELAY_IMAGE_TAG:-latest}",
+            relay,
+        )
+        self.assertIn(
+            "NEHA_RELAY_DOMAIN: ${NEHA_RELAY_DOMAIN:?set NEHA_RELAY_DOMAIN in .env}",
+            relay,
+        )
+        self.assertIn("NEHA_RELAY_TOKEN: ${NEHA_RELAY_TOKEN:-}", relay)
+        self.assertIn("NEHA_RELAY_TOKENS_FILE: ${NEHA_RELAY_TOKENS_FILE:-}", relay)
+        self.assertIn('NEHA_RELAY_TRUST_PROXY: "true"', relay)
+        self.assertIn("NEHA_RELAY_INTERNAL_LISTEN: 0.0.0.0:8081", relay)
+        # Caddy is the only public listener; the relay and its TLS ask
+        # listener stay off the host ports.
+        self.assertNotIn("ports:", relay)
+        self.assertNotIn("8080", relay.split("NEHA_RELAY_INTERNAL_LISTEN")[0])
+        self.assertNotIn("8081:8081", compose)
+        self.assertNotIn("8080:8080", compose)
+        self.assertNotIn("internal: true", compose)
+        self.assertIn("./tokens.toml:/etc/neha-relay/tokens.toml:ro", compose)
+
+        env = (relay_root / ".env.example").read_text(encoding="utf-8")
+        self.assertIn("NEHA_RELAY_DOMAIN=relay.example.com", env)
+        self.assertIn("NEHA_RELAY_TOKEN=\n", env)
+        self.assertNotIn("change-me", env)
+        self.assertIn("openssl rand", env)
+        self.assertIn("NEHA_RELAY_TOKENS_FILE=", env)
 
     def test_compose_pulls_published_images_and_preserves_the_r1_contract(self) -> None:
         compose = (ROOT / "compose.yml").read_text(encoding="utf-8")
@@ -424,10 +510,17 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIn("--include-prerelease", self.workflow)
 
     def test_linux_and_container_assets_are_built_before_publish(self) -> None:
-        for job in ("  linux:\n", "  containers:\n", "  android:\n", "  windows:\n"):
+        for job in (
+            "  linux:\n",
+            "  linux-arm64:\n",
+            "  containers:\n",
+            "  android:\n",
+            "  windows:\n",
+        ):
             self.assertIn(job, self.workflow)
         self.assertIn(
-            "needs: [validate, windows, linux, android, containers]", self.workflow
+            "needs: [validate, windows, linux, linux-arm64, android, containers]",
+            self.workflow,
         )
         # The smoke drives the tarball that will be uploaded, unpacked from
         # dist/, never the source tree's target/release binary.
@@ -437,14 +530,35 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertNotIn("NEHA_SMOKE_BINARY: target/release/neha", self.workflow)
         self.assertNotIn("NEHA_SMOKE_UI: ui/dist", self.workflow)
         self.assertIn("neha-v${VERSION}-linux-x86_64.tar.gz", self.workflow)
+        self.assertIn("neha-relay-v${VERSION}-linux-x86_64.tar.gz", self.workflow)
+        self.assertIn("neha-relay-v${VERSION}-linux-aarch64.tar.gz", self.workflow)
+        self.assertIn(
+            "f\"neha-relay-v{version}-linux-x86_64.tar.gz\"", self.workflow
+        )
+        self.assertIn(
+            "f\"neha-relay-v{version}-linux-x86_64.tar.gz.sha256\"", self.workflow
+        )
+        self.assertIn(
+            "f\"neha-relay-v{version}-linux-aarch64.tar.gz\"", self.workflow
+        )
+        self.assertIn(
+            "f\"neha-relay-v{version}-linux-aarch64.tar.gz.sha256\"", self.workflow
+        )
         self.assertIn("scripts/e2e/smoke.mjs", self.workflow)
         self.assertIn("bubblewrap", self.workflow)
         self.assertIn(
             "kernel.apparmor_restrict_unprivileged_userns=0", self.workflow
         )
         self.assertIn(
-            "for image in neha-worker neha-space neha-supervisor neha-supervisor-k8s; do",
+            "for image in neha-worker neha-space neha-supervisor neha-supervisor-k8s neha-relay; do",
             self.workflow,
+        )
+        self.assertEqual(
+            self.workflow.count(
+                "for image in neha-worker neha-space neha-supervisor neha-supervisor-k8s neha-relay; do"
+            ),
+            2,
+            "the merge and verify loops must both cover neha-relay",
         )
         self.assertIn('ghcr.io/suraciii/${image}:${VERSION}', self.workflow)
         self.assertIn("docker/bake-action@", self.workflow)
@@ -455,8 +569,57 @@ class ReleaseWorkflowTests(unittest.TestCase):
             r'group "release"\s*\{\s*targets = \[(.*?)\]\s*\}', bake, re.DOTALL
         )
         self.assertIsNotNone(release_group, "the release group must exist")
-        for target in ("space", "supervisor", "worker", "supervisor-k8s"):
+        for target in ("space", "supervisor", "worker", "supervisor-k8s", "relay"):
             self.assertIn(f'"{target}"', release_group.group(1))
+
+    def test_relay_binaries_are_attested_and_uploaded_for_both_architectures(
+        self,
+    ) -> None:
+        build = (
+            "cargo build --locked --release -p neha-relay --bin neha-relay "
+            "--no-default-features --features server"
+        )
+        linux = workflow_job(self.workflow, "linux")
+        arm64 = workflow_job(self.workflow, "linux-arm64")
+
+        self.assertIn("runs-on: ubuntu-24.04-arm", arm64)
+        self.assertIn(build, arm64)
+        self.assertIn(build, linux)
+        self.assertNotIn("pnpm", arm64)
+        self.assertNotIn("ui/dist", arm64)
+
+        for job, arch in ((linux, "x86_64"), (arm64, "aarch64")):
+            self.assertIn(
+                f'directory="neha-relay-${{VERSION}}-linux-{arch}"', job
+            )
+            self.assertIn(
+                f'artifact="neha-relay-v${{VERSION}}-linux-{arch}.tar.gz"', job
+            )
+            self.assertIn(
+                'install -m 0755 target/release/neha-relay "dist/${directory}/neha-relay"',
+                job,
+            )
+            self.assertIn(
+                '(cd dist && sha256sum "${artifact}" > "${artifact}.sha256")', job
+            )
+            self.assertIn(
+                "actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8",
+                job,
+            )
+            self.assertIn(
+                f"subject-path: dist/neha-relay-v${{{{ needs.validate.outputs.version }}}}-linux-{arch}.tar.gz",
+                job,
+            )
+            self.assertIn(
+                f'"dist/neha-relay-v${{VERSION}}-linux-{arch}.tar.gz"', job
+            )
+            self.assertIn(
+                f'"dist/neha-relay-v${{VERSION}}-linux-{arch}.tar.gz.sha256"', job
+            )
+            self.assertIn("gh release upload", job)
+        # The arm64 job needs only the relay binary: no UI build, no pnpm, and
+        # no browser smoke.
+        self.assertNotIn("scripts/e2e/smoke.mjs", arm64)
 
     def test_containers_build_on_native_architectures_and_merge_manifests(self) -> None:
         containers = workflow_job(self.workflow, "containers")

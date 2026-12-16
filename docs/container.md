@@ -55,8 +55,9 @@ mirror. A `:beta` image is never older than `:latest`: a Stable release moves
 its immutable `:<version>` image without moving `:beta` back. Pin an exact
 version when a deployment must not change until an Operator upgrades it.
 
-The release publishes four images: `neha-space`, `neha-supervisor`,
-`neha-worker`, and `neha-supervisor-k8s` for the Kubernetes Supervisor. This
+The release publishes five images: `neha-space`, `neha-supervisor`,
+`neha-worker`, `neha-supervisor-k8s` for the Kubernetes Supervisor, and
+`neha-relay` for the self-hosted relay ([Run a Neha Relay](relay.md)). This
 Compose stack runs the Space and the Supervisor as services. The Supervisor
 pulls `neha-worker` in the background on demand when a Hosted Computer first
 wakes, so `docker compose pull` does not fetch the Worker image. The base stack

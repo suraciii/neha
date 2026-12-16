@@ -1737,6 +1737,20 @@ pub async fn start_with_clock(
     start_with_options(options, port).await
 }
 
+/// Starts a Local test Space with one external HTTPS origin.
+#[cfg(any(test, feature = "test-support"))]
+pub async fn start_with_external_origin(
+    home: Home,
+    port: u16,
+    external_origin: &str,
+) -> Result<Running, ServerError> {
+    let mut options = SpaceOptions::from_env(home)?;
+    options.public_url = None;
+    options.external_origin = normalize_public_url(Some(external_origin.to_owned()))?;
+    options.workers = WorkerPlan::LocalOnly;
+    start_with_options(options, port).await
+}
+
 /// Validates the startup configuration and binds its listener.
 ///
 /// Resolve the configuration in one place before the caller opens its home.
@@ -1873,6 +1887,7 @@ async fn start_bound(
         ui,
         tool_timeout,
         public_url,
+        external_origin,
         workers,
         proxy,
         kek,
@@ -1907,7 +1922,7 @@ async fn start_bound(
         ui,
         tool_timeout,
         public_url,
-        external_origin: None,
+        external_origin,
         workers,
         proxy,
         kek,

@@ -8,6 +8,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use tempfile::TempDir;
+use tower::ServiceExt as _;
 
 use super::*;
 
@@ -2074,4 +2075,44 @@ async fn a_malformed_or_oversized_pair_nonce_is_dropped_before_storage() {
         )
         .await;
     assert_eq!(bad_poll.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn the_external_router_only_answers_its_external_origin() {
+    let fixture = DualFixture::start().await;
+    let router = fixture
+        ._running
+        .external_router()
+        .expect("the Local deployment has an external router");
+    let request = |host: &str, path: &str| {
+        axum::http::Request::builder()
+            .method("GET")
+            .uri(path)
+            .header(axum::http::header::HOST, host)
+            .body(axum::body::Body::empty())
+            .expect("a request")
+    };
+    let response = router
+        .clone()
+        .oneshot(request(EXTERNAL_AUTHORITY, "/healthz"))
+        .await
+        .expect("the router answers");
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(response.into_body(), 4096)
+        .await
+        .expect("the body");
+    assert_eq!(&body[..], b"ok");
+
+    let refused = router
+        .clone()
+        .oneshot(request("other.example.test", "/healthz"))
+        .await
+        .expect("the router answers");
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    let refused = router
+        .clone()
+        .oneshot(request("pc.example.test:444", "/healthz"))
+        .await
+        .expect("the router answers");
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
 }

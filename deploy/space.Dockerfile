@@ -1,11 +1,12 @@
 # syntax=docker/dockerfile:1.7
-# One Dockerfile builds the three Rust images. Each image has its own target
-# build stage so a Supervisor or Worker image never compiles the Space, the
-# database, or the browser client. All three stages mount the same BuildKit
-# Cargo caches, so a `docker buildx bake` (deploy/docker-bake.hcl) reuses
-# compatible Cargo artifacts across targets (a target whose feature set differs
-# recompiles only the units that differ), while a single `--target worker` or
-# `--target supervisor` build skips the rest of the workspace.
+# One Dockerfile builds the four Rust images. Each image has its own target
+# build stage so a Supervisor, Worker, Space, or Relay image never compiles the
+# others' crates, the database, or the browser client. All four build stages
+# mount the same BuildKit Cargo caches, so a `docker buildx bake`
+# (deploy/docker-bake.hcl) reuses compatible Cargo artifacts across targets (a
+# target whose feature set differs recompiles only the units that differ),
+# while a single `--target worker` or `--target relay` build skips the rest of
+# the workspace.
 FROM rust:1.99.0-bookworm AS rust-build-supervisor
 ARG TARGETARCH
 ARG CARGO_PROFILE=release
@@ -58,6 +59,24 @@ RUN --mount=type=cache,id=neha-cargo-registry-${TARGETARCH},target=/usr/local/ca
     if [ "${profile_dir}" = "dev" ]; then profile_dir="debug"; fi; \
     mkdir -p /out; \
     cp "/src/target/${profile_dir}/neha" /out/neha
+
+FROM rust:1.99.0-bookworm AS rust-build-relay
+ARG TARGETARCH
+ARG CARGO_PROFILE=release
+WORKDIR /src
+COPY Cargo.toml Cargo.lock ./
+COPY crates ./crates
+# The Relay server is a standalone binary with no Space, database, or browser
+# client.
+RUN --mount=type=cache,id=neha-cargo-registry-${TARGETARCH},target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,id=neha-cargo-git-${TARGETARCH},target=/usr/local/cargo/git,sharing=locked \
+    --mount=type=cache,id=neha-target-${TARGETARCH},target=/src/target,sharing=locked \
+    set -eu; \
+    cargo build --locked --profile "${CARGO_PROFILE}" -p neha-relay --bin neha-relay --no-default-features --features server; \
+    profile_dir="${CARGO_PROFILE}"; \
+    if [ "${profile_dir}" = "dev" ]; then profile_dir="debug"; fi; \
+    mkdir -p /out; \
+    cp "/src/target/${profile_dir}/neha-relay" /out/neha-relay
 
 FROM debian:bookworm-slim AS supervisor
 RUN apt-get update \
@@ -238,3 +257,14 @@ ENV NEHA_HOME=/data \
     NEHA_UI_DIR=/app/ui
 EXPOSE 7337
 ENTRYPOINT ["neha", "serve", "--port", "7337", "--ui", "/app/ui"]
+
+FROM debian:bookworm-slim AS relay
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --gid 10001 neha \
+    && useradd --uid 10001 --gid neha --no-create-home --shell /usr/sbin/nologin neha
+COPY --from=rust-build-relay /out/neha-relay /usr/local/bin/neha-relay
+USER 10001:10001
+EXPOSE 8080
+ENTRYPOINT ["neha-relay"]

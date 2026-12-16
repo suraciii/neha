@@ -415,7 +415,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   linux:
-    name: Linux binary, browser smoke, and tarball
+    name: Linux x86_64 binaries, browser smoke, and tarballs
     needs: validate
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -452,6 +452,9 @@ jobs:
       - name: Build the release binary
         run: cargo build --locked --release -p neha-app --bin neha
 
+      - name: Build the relay binary
+        run: cargo build --locked --release -p neha-relay --bin neha-relay --no-default-features --features server
+
       - name: Package the Linux release
         run: |
           set -euo pipefail
@@ -460,6 +463,18 @@ jobs:
           mkdir -p "dist/${directory}"
           install -m 0755 target/release/neha "dist/${directory}/neha"
           cp -R ui/dist "dist/${directory}/ui"
+          tar -C dist -czf "dist/${artifact}" "${directory}"
+          (cd dist && sha256sum "${artifact}" > "${artifact}.sha256")
+          test -s "dist/${artifact}"
+          test -s "dist/${artifact}.sha256"
+
+      - name: Package the relay binary
+        run: |
+          set -euo pipefail
+          directory="neha-relay-${VERSION}-linux-x86_64"
+          artifact="neha-relay-v${VERSION}-linux-x86_64.tar.gz"
+          mkdir -p "dist/${directory}"
+          install -m 0755 target/release/neha-relay "dist/${directory}/neha-relay"
           tar -C dist -czf "dist/${artifact}" "${directory}"
           (cd dist && sha256sum "${artifact}" > "${artifact}.sha256")
           test -s "dist/${artifact}"
@@ -502,6 +517,11 @@ jobs:
         with:
           subject-path: dist/neha-v${{ needs.validate.outputs.version }}-linux-x86_64.tar.gz
 
+      - name: Attest the relay release tarball provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/neha-relay-v${{ needs.validate.outputs.version }}-linux-x86_64.tar.gz
+
       - name: Upload the Linux release assets
         env:
           GH_TOKEN: ${{ github.token }}
@@ -511,6 +531,70 @@ jobs:
           gh release upload "$TAG" \
             "dist/neha-v${VERSION}-linux-x86_64.tar.gz" \
             "dist/neha-v${VERSION}-linux-x86_64.tar.gz.sha256" \
+            --repo "$GH_REPO" \
+            --clobber
+
+      - name: Upload the relay release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh release upload "$TAG" \
+            "dist/neha-relay-v${VERSION}-linux-x86_64.tar.gz" \
+            "dist/neha-relay-v${VERSION}-linux-x86_64.tar.gz.sha256" \
+            --repo "$GH_REPO" \
+            --clobber
+
+  # The arm64 runner is native, so the aarch64 relay binary is compiled rather
+  # than cross-compiled or emulated. It needs no UI build.
+  linux-arm64:
+    name: Linux aarch64 relay binary and tarball
+    needs: validate
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      VERSION: ${{ needs.validate.outputs.version }}
+      TAG: ${{ needs.validate.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.validate.outputs.commit_sha }}
+          persist-credentials: false
+
+      - name: Build the relay binary
+        run: cargo build --locked --release -p neha-relay --bin neha-relay --no-default-features --features server
+
+      - name: Package the relay binary
+        run: |
+          set -euo pipefail
+          directory="neha-relay-${VERSION}-linux-aarch64"
+          artifact="neha-relay-v${VERSION}-linux-aarch64.tar.gz"
+          mkdir -p "dist/${directory}"
+          install -m 0755 target/release/neha-relay "dist/${directory}/neha-relay"
+          tar -C dist -czf "dist/${artifact}" "${directory}"
+          (cd dist && sha256sum "${artifact}" > "${artifact}.sha256")
+          test -s "dist/${artifact}"
+          test -s "dist/${artifact}.sha256"
+
+      - name: Attest the relay release tarball provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/neha-relay-v${{ needs.validate.outputs.version }}-linux-aarch64.tar.gz
+
+      - name: Upload the relay release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh release upload "$TAG" \
+            "dist/neha-relay-v${VERSION}-linux-aarch64.tar.gz" \
+            "dist/neha-relay-v${VERSION}-linux-aarch64.tar.gz.sha256" \
             --repo "$GH_REPO" \
             --clobber
 
@@ -543,7 +627,7 @@ jobs:
           set -euo pipefail
           printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
 
-      - name: Build and push the four amd64 images
+      - name: Build and push the five amd64 images
         uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
         env:
           # Bake reads its HCL variables from the environment. The arch suffix
@@ -586,7 +670,7 @@ jobs:
           set -euo pipefail
           printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
 
-      - name: Build and push the four arm64 images
+      - name: Build and push the five arm64 images
         uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7.5.0
         env:
           REGISTRY: ghcr.io/suraciii
@@ -653,7 +737,7 @@ jobs:
           TAGS_BETA: ${{ steps.tags.outputs.beta }}
         run: |
           set -euo pipefail
-          for image in neha-worker neha-space neha-supervisor neha-supervisor-k8s; do
+          for image in neha-worker neha-space neha-supervisor neha-supervisor-k8s neha-relay; do
             args=(-t "ghcr.io/suraciii/${image}:${VERSION}")
             if [ "$TAGS_LATEST" = "true" ]; then
               args+=(-t "ghcr.io/suraciii/${image}:latest")
@@ -672,7 +756,7 @@ jobs:
           TAGS_BETA: ${{ steps.tags.outputs.beta }}
         run: |
           set -euo pipefail
-          for image in neha-worker neha-space neha-supervisor neha-supervisor-k8s; do
+          for image in neha-worker neha-space neha-supervisor neha-supervisor-k8s neha-relay; do
             reference="ghcr.io/suraciii/${image}:${VERSION}"
             tags=("$VERSION")
             if [ "$TAGS_LATEST" = "true" ]; then tags+=(latest); fi
@@ -845,7 +929,7 @@ jobs:
 
   publish:
     name: Publish the complete release
-    needs: [validate, windows, linux, android, containers]
+    needs: [validate, windows, linux, linux-arm64, android, containers]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -890,6 +974,10 @@ jobs:
               "android-latest.json",
               f"neha-v{version}-linux-x86_64.tar.gz",
               f"neha-v{version}-linux-x86_64.tar.gz.sha256",
+              f"neha-relay-v{version}-linux-x86_64.tar.gz",
+              f"neha-relay-v{version}-linux-x86_64.tar.gz.sha256",
+              f"neha-relay-v{version}-linux-aarch64.tar.gz",
+              f"neha-relay-v{version}-linux-aarch64.tar.gz.sha256",
           }
           assets = {asset["name"]: asset for asset in release["assets"]}
           missing = sorted(expected - set(assets))

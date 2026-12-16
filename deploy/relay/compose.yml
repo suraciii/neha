@@ -1,0 +1,60 @@
+# The self-hosted Neha Relay stack.
+#
+# Caddy owns ports 80 and 443 and obtains certificates on demand for
+# https://<slug>.<NEHA_RELAY_DOMAIN>, after asking the relay's internal
+# listener whether that slug has an online tunnel. The relay publishes no host
+# port: Caddy reaches it on the Compose network only.
+#
+# Copy `.env.example` to `.env`, fill `NEHA_RELAY_DOMAIN` and
+# `NEHA_RELAY_TOKEN`, then run `docker compose up -d`.
+name: neha-relay
+
+services:
+  caddy:
+    image: caddy:2.10-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      NEHA_RELAY_DOMAIN: ${NEHA_RELAY_DOMAIN:?set NEHA_RELAY_DOMAIN in .env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - relay
+    networks:
+      - relay
+
+  relay:
+    image: ghcr.io/suraciii/neha-relay:${NEHA_RELAY_IMAGE_TAG:-latest}
+    restart: unless-stopped
+    environment:
+      NEHA_RELAY_DOMAIN: ${NEHA_RELAY_DOMAIN:?set NEHA_RELAY_DOMAIN in .env}
+      # One operator invite token, or leave NEHA_RELAY_TOKEN empty and set
+      # NEHA_RELAY_TOKENS_FILE to a mounted tokens.toml for several tokens.
+      NEHA_RELAY_TOKEN: ${NEHA_RELAY_TOKEN:-}
+      NEHA_RELAY_TOKENS_FILE: ${NEHA_RELAY_TOKENS_FILE:-}
+      # Caddy is the only client of the public listener and writes
+      # X-Forwarded-For from the visitor's address.
+      NEHA_RELAY_TRUST_PROXY: "true"
+      # The TLS ask listener stays on the Compose network and is never
+      # published on the host.
+      NEHA_RELAY_INTERNAL_LISTEN: 0.0.0.0:8081
+    # Multi-user mode: leave NEHA_RELAY_TOKEN empty in .env, set
+    # NEHA_RELAY_TOKENS_FILE=/etc/neha-relay/tokens.toml, append entries from
+    # `neha-relay token generate --label <name>` to ./tokens.toml, and
+    # uncomment this mount:
+    # volumes:
+    #   - ./tokens.toml:/etc/neha-relay/tokens.toml:ro
+    networks:
+      - relay
+
+networks:
+  relay:
+
+volumes:
+  caddy_data:
+  caddy_config:

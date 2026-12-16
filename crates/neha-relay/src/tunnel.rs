@@ -1,0 +1,80 @@
+//! Yamux configuration and the stream header reader shared by both ends.
+
+use std::net::SocketAddr;
+
+use thiserror::Error;
+use tokio::io::{AsyncRead, AsyncReadExt as _};
+use tokio_util::compat::{Compat, FuturesAsyncReadCompatExt as _};
+
+use crate::protocol::{StreamHeaderError, decode_stream_header, encode_stream_header};
+
+/// The Yamux window each stream starts with (and keeps as its floor).
+pub const STREAM_WINDOW_BYTES: usize = 256 * 1024;
+
+/// The upper bound on streams a tunnel can configure.
+pub const MAX_STREAMS_CEILING: usize = 1024;
+
+/// The laptop side's view of one relay stream, implementing Tokio I/O.
+pub type TunnelStream = Compat<yamux::Stream>;
+
+/// A stream header could not be read.
+#[derive(Debug, Error)]
+pub enum StreamReadError {
+    /// The bytes on the stream did not form a valid header.
+    #[error("the stream header is invalid: {0}")]
+    Header(#[from] StreamHeaderError),
+    /// The stream failed while reading.
+    #[error("the stream failed while reading its header: {0}")]
+    Io(#[from] std::io::Error),
+}
+
+/// Returns the Yamux configuration for one tunnel.
+///
+/// Each stream keeps the Yamux 256 KiB receive window, and the connection's
+/// total window is capped at one window per allowed stream, so one tunnel's
+/// buffered bytes are bounded by its stream limit. The stream ceiling carries
+/// one extra slot: a response body can release its stream permit before Yamux
+/// removes the closed stream, and the headroom keeps that hand-over from
+/// making `poll_new_outbound` return the fatal `TooManyStreams` error.
+#[must_use]
+pub fn yamux_config(max_streams: usize) -> yamux::Config {
+    let max_streams = max_streams.clamp(1, MAX_STREAMS_CEILING);
+    let yamux_streams = max_streams.saturating_add(1);
+    let mut config = yamux::Config::default();
+    config.set_max_num_streams(yamux_streams);
+    config.set_max_connection_receive_window(Some(yamux_streams * STREAM_WINDOW_BYTES));
+    config
+}
+
+/// Adapts one Yamux stream to Tokio's I/O traits.
+#[must_use]
+pub fn tunnel_stream(stream: yamux::Stream) -> TunnelStream {
+    stream.compat()
+}
+
+/// Reads the minimal per-stream header before any proxied bytes.
+pub async fn read_stream_header<R: AsyncRead + Unpin>(
+    reader: &mut R,
+) -> Result<Option<SocketAddr>, StreamReadError> {
+    let mut prefix = [0_u8; 2];
+    reader.read_exact(&mut prefix).await?;
+    let total = match crate::protocol::stream_header_len(&prefix) {
+        Ok(total) => total,
+        Err(error) => return Err(error.into()),
+    };
+    let mut header = vec![0_u8; total];
+    header[..2].copy_from_slice(&prefix);
+    reader.read_exact(&mut header[2..]).await?;
+    let (peer, _) = decode_stream_header(&header)?;
+    Ok(peer)
+}
+
+/// Writes the minimal per-stream header.
+pub async fn write_stream_header<W: tokio::io::AsyncWrite + Unpin>(
+    writer: &mut W,
+    peer: Option<SocketAddr>,
+) -> std::io::Result<()> {
+    use tokio::io::AsyncWriteExt as _;
+    writer.write_all(&encode_stream_header(peer)).await?;
+    writer.flush().await
+}

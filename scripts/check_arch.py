@@ -221,6 +221,16 @@ FORBIDDEN_CRATE_DEPS: dict[str, tuple[set[str], str]] = {
         },
         "keep `neha-record-sql` an infra adapter below app shells; share only domain and base infra crates",
     ),
+    "neha-relay": (
+        {
+            "neha-space",
+            "neha-host",
+            "neha-host-api",
+            "neha-gateway",
+            "sqlx",
+        },
+        "keep `neha-relay` a standalone tunnel transport with no Space, Control Plane, Gateway, or SQL dependency",
+    ),
     "neha-vault": (
         {
             "neha-app",

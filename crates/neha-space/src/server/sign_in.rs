@@ -14,7 +14,7 @@ use crate::commands::{
     SIGN_IN_CANCELLED, SIGN_IN_EXPIRED, SIGN_IN_INCOMPLETE, SIGN_IN_TTL, SignInStatus,
 };
 
-use super::{SpaceServer, browser_session, cookie_token};
+use super::{SpaceServer, browser_session, cookie_token, request_origin};
 
 /// The prefix of the cookie that binds a browser flow to its browser.
 ///
@@ -158,6 +158,7 @@ pub(super) async fn mcp_sign_in_bind(
     headers: HeaderMap,
     Query(query): Query<SignInBindQuery>,
 ) -> Response {
+    let browser_origin = request_origin(&server, &headers);
     // A command line flow's browser needs no Space session, so first read which
     // kind of flow the URL names. Only that immutable flag is read here; the
     // whole record is read again under the lock below, after the identity
@@ -171,10 +172,7 @@ pub(super) async fn mcp_sign_in_bind(
     let nonce = if cli {
         None
     } else {
-        server
-            .oauth
-            .nonce(&server.browser_origin(), query.sign_in)
-            .await
+        server.oauth.nonce(&browser_origin, query.sign_in).await
     };
     // Authenticate the initiating browser before the flow's record is read: the
     // identity lookup may wait, and a flow a second start replaces while it does
@@ -257,6 +255,7 @@ pub(super) async fn mcp_sign_in_callback(
     Query(query): Query<SignInCallbackQuery>,
 ) -> Response {
     let secure = server.request_secure(&headers);
+    let browser_origin = request_origin(&server, &headers);
     let Some(state) = query.state.as_deref().filter(|state| !state.is_empty()) else {
         return sign_in_page(StatusCode::BAD_REQUEST, SIGN_IN_FAILED_PAGE);
     };
@@ -281,7 +280,7 @@ pub(super) async fn mcp_sign_in_callback(
         // the flow's own (see [`sign_in_cookie_name`]), so one flow's cookie
         // cannot satisfy another, and this answer clears only this flow's.
         let cookie = cookie_token(&headers, &sign_in_cookie_name(sign_in));
-        let nonce = server.oauth.nonce(&server.browser_origin(), sign_in).await;
+        let nonce = server.oauth.nonce(&browser_origin, sign_in).await;
         let pending = signins
             .get_mut(&sign_in)
             .expect("the sign-in was just found");
@@ -359,7 +358,7 @@ pub(super) async fn mcp_sign_in_callback(
     };
     server
         .oauth
-        .forget_nonce(&server.browser_origin(), pending.sign_in)
+        .forget_nonce(&browser_origin, pending.sign_in)
         .await;
     // Finishing a sign-in writes the connected server and its Vault entries,
     // so it admits like every other write. The refusal answers the existing

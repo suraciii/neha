@@ -612,6 +612,152 @@ async fn a_browser_sign_in_connects_a_new_mcp_server() {
     running.shutdown().await;
 }
 
+/// A browser reaching a Space through its external HTTPS origin runs its
+/// MCP sign-in on that origin from the socket through the callback.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_external_origin_sign_in_follows_the_socket_origin() {
+    const EXTERNAL_HOST: &str = "remote.neha.test";
+    const EXTERNAL_ORIGIN: &str = "https://remote.neha.test";
+    let (mcp_url, authorization_server, _tokens, _forms, _calls, _registrations, mcp_task, as_task) =
+        fake_sign_in_landscape().await;
+    let directory = tempfile::tempdir().unwrap();
+    let home = test_home(directory.path());
+    let running =
+        neha_space::test_support::server::start_with_external_origin(home, 0, EXTERNAL_ORIGIN)
+            .await
+            .unwrap();
+    let signed_in = neha_space::test_support::server::sign_in(&running, "Ada").await;
+    let token = signed_in["token"].as_str().unwrap();
+
+    // A browser on the external origin opens the Space's socket there.
+    let mut request = format!("ws://{}/api/socket", running.addr)
+        .into_client_request()
+        .unwrap();
+    request
+        .headers_mut()
+        .insert("host", EXTERNAL_HOST.parse().unwrap());
+    request
+        .headers_mut()
+        .insert("origin", EXTERNAL_ORIGIN.parse().unwrap());
+    request
+        .headers_mut()
+        .insert("authorization", format!("Bearer {token}").parse().unwrap());
+    let (mut socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+    socket
+        .send(Message::Text(
+            serde_json::to_string(&ClientFrame::Hello {
+                version: PROTOCOL_VERSION,
+                capabilities: Vec::new(),
+                time_zone: None,
+                release: None,
+            })
+            .unwrap()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let _hello = next_frame(&mut socket, None).await;
+
+    // The start answers the bind URL on the origin the socket reached.
+    let started = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::McpSignInStart(neha::surface::McpSignInStart {
+            server: None,
+            name: Some("docs".to_owned()),
+            url: Some(mcp_url.clone()),
+            scope: None,
+            redirect_uri: None,
+        }),
+    )
+    .await;
+    let sign_in: Id = serde_json::from_value(started["sign_in"].clone()).unwrap();
+    assert_eq!(
+        started["url"],
+        json!(format!(
+            "{EXTERNAL_ORIGIN}/api/mcp/signin/bind?sign_in={sign_in}"
+        )),
+        "the bind URL names the origin the browser reached"
+    );
+
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let flow_cookie_name = test_support::sign_in_cookie_name(sign_in);
+    let bind = client
+        .get(format!("http://{}/api/mcp/signin/bind", running.addr))
+        .header(reqwest::header::HOST, EXTERNAL_HOST)
+        .header("cookie", format!("__Host-neha_host={token}"))
+        .query(&[("sign_in", sign_in.to_string())])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bind.status(), reqwest::StatusCode::FOUND);
+    let set_cookie = bind
+        .headers()
+        .get("set-cookie")
+        .and_then(|value| value.to_str().ok())
+        .expect("the external bind answer sets the flow's nonce cookie");
+    assert!(
+        set_cookie.contains("Secure"),
+        "an HTTPS bind sets a Secure cookie: {set_cookie}"
+    );
+    let cookie = set_cookie
+        .split(';')
+        .next()
+        .expect("the cookie's name and value")
+        .to_owned();
+    let (name, nonce) = cookie.split_once('=').expect("a cookie name and value");
+    assert_eq!(name, flow_cookie_name);
+    assert_eq!(nonce.len(), 43);
+    let location = bind
+        .headers()
+        .get("location")
+        .and_then(|value| value.to_str().ok())
+        .expect("the bind answer redirects");
+    assert!(
+        location.starts_with(&format!("{authorization_server}/authorize")),
+        "{location}"
+    );
+    assert_eq!(
+        query_parameter(location, "redirect_uri"),
+        Some(format!(
+            "{EXTERNAL_ORIGIN}/api/mcp/signin/{}/callback",
+            neha_space::oauth::issuer_key(&authorization_server)
+        )),
+        "the provider returns to the origin that started the flow"
+    );
+    let state = query_parameter(location, "state").expect("the redirect carries a state");
+
+    // The callback on the same external origin finds the nonce bind stored
+    // there and finishes the flow.
+    let callback = client
+        .get(format!(
+            "http://{}/api/mcp/signin/{}/callback",
+            running.addr,
+            neha_space::oauth::issuer_key(&authorization_server)
+        ))
+        .header(reqwest::header::HOST, EXTERNAL_HOST)
+        .header("cookie", &cookie)
+        .query(&[
+            ("code", "fake-code"),
+            ("state", state.as_str()),
+            ("iss", authorization_server.as_str()),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(callback.status(), reqwest::StatusCode::OK);
+    let page = callback.text().await.unwrap();
+    assert!(page.contains("MCP sign-in finished"), "{page}");
+
+    socket.close(None).await.unwrap();
+    mcp_task.abort();
+    as_task.abort();
+    running.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_command_line_sign_in_finishes_with_the_loopback_code() {
     let (mcp_url, authorization_server, _tokens, forms, _calls, _registrations, mcp_task, as_task) =
