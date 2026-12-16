@@ -18,6 +18,8 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 use tokio::io::AsyncRead;
+#[cfg(windows)]
+use tokio::io::AsyncReadExt as _;
 use tokio::process::Child;
 
 use crate::action::{ActionResult, ActionStatus};
@@ -136,6 +138,9 @@ pub(super) async fn run_running(
         wait,
     } = shell;
     let stdout_task = stdout.map(|stdout| tokio::spawn(read_shell_stream(stdout)));
+    #[cfg(windows)]
+    let stderr_task = stderr.map(|stderr| tokio::spawn(read_windows_stderr_stream(stderr)));
+    #[cfg(not(windows))]
     let stderr_task = stderr.map(|stderr| tokio::spawn(read_shell_stream(stderr)));
     let deadline = tokio::time::Instant::now() + timeout;
 
@@ -191,6 +196,36 @@ pub(super) async fn run_running(
         };
     }
     shell_result(output, &outcome)
+}
+
+/// Reads Windows stderr through [`super::clixml::ClixmlDecoder`] into a bounded
+/// [`ShellStream`], so PowerShell `-EncodedCommand` errors arrive as plain text
+/// instead of CLIXML/ANSI noise.
+#[cfg(windows)]
+async fn read_windows_stderr_stream(
+    mut reader: impl AsyncRead + Unpin,
+) -> std::io::Result<ShellStream> {
+    let mut stream = ShellStream::new();
+    let mut decoder = super::clixml::ClixmlDecoder::new();
+    let mut buffer = [0_u8; 8 * 1024];
+    let mut decoded = Vec::new();
+    loop {
+        let read = reader.read(&mut buffer).await?;
+        if read == 0 {
+            break;
+        }
+        decoded.clear();
+        decoder.push(&buffer[..read], &mut decoded);
+        if !decoded.is_empty() {
+            stream.push(&decoded);
+        }
+    }
+    decoded.clear();
+    decoder.finish(&mut decoded);
+    if !decoded.is_empty() {
+        stream.push(&decoded);
+    }
+    Ok(stream)
 }
 
 /// Marks the shell whose process group is running until it is gone.

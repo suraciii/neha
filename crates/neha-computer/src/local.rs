@@ -25,6 +25,8 @@ use thiserror::Error;
 use crate::action::{Action, ActionResult, ByteError, ComputerRuntime};
 use crate::picture::Picture;
 
+#[cfg(any(windows, test))]
+mod clixml;
 mod fs;
 mod process;
 mod process_sessions;

@@ -189,6 +189,12 @@ pub trait BotLinksPort: Send + Sync {
     fn online(&self, computer: Id) -> bool;
     /// Returns the path style a Computer's workspace uses.
     fn path_style(&self, computer: Id) -> PathStyle;
+    /// Returns the path style a Computer's handshake declared, when this Space
+    /// process has observed one.
+    fn declared_path_style(&self, computer: Id) -> Option<PathStyle> {
+        let _ = computer;
+        None
+    }
     /// Returns whether this Space runs Worker-backed Hosted Computers.
     fn hosted_workers(&self) -> bool;
     /// Returns the channel version a Computer last reported.

@@ -7,6 +7,7 @@
 use std::collections::HashMap;
 use std::sync::RwLockReadGuard;
 
+use neha::folder::PathStyle;
 use neha::id::Id;
 use neha::memory::MemoryKind;
 use neha::record::{Author, ComputerSharing, Handoff, PlanState, TaskState};
@@ -17,7 +18,8 @@ use neha_loop::model::{Message as LoopMessage, Role as LoopRole};
 use super::execute::UnavailableMcp;
 use crate::error::BotError;
 use crate::memory::memory_applies;
-use neha_record::state::State;
+use crate::ports::BotLinksPort;
+use neha_record::state::{ComputerView, State};
 use neha_record::store::ProjectedStore;
 use neha_record::store::read::{HistoryRequest, HistorySnapshot, HistoryWindowRequest};
 
@@ -561,14 +563,32 @@ fn truncated(text: &str, max: usize) -> String {
     text[..end].to_owned()
 }
 
+/// Short shell label shown beside each Computer in multi-Computer prompts.
+fn computer_shell_label(
+    view: &ComputerView,
+    run_cwd: Option<&str>,
+    links: Option<&dyn BotLinksPort>,
+) -> &'static str {
+    match crate::computer_access::computer_path_style(
+        view,
+        run_cwd,
+        links.and_then(|links| links.declared_path_style(view.id)),
+    ) {
+        PathStyle::Windows => "PowerShell on Windows",
+        PathStyle::Posix => "POSIX sh",
+    }
+}
+
 /// The static list of Computers this Chat may act on.
 ///
-/// It names topology only, never live online state: a laptop that closes and
-/// opens again must not move the prompt prefix the model cached.
+/// It names topology and each Computer's shell family only, never live online
+/// state: a laptop that closes and opens again must not move the prompt prefix
+/// the model cached.
 fn multi_computer_prompt(
     state: neha_record::state::StateRef<'_>,
     run: Id,
     bot: Id,
+    links: Option<&dyn BotLinksPort>,
 ) -> Option<String> {
     let state = state.read().ok()?;
     let run = state.runs.get(&run)?;
@@ -581,14 +601,20 @@ fn multi_computer_prompt(
     let home_view = state.computers.get(&home)?;
     let mut text = String::from("\n\nComputers available in this private Chat:");
     text.push_str(&format!(
-        "\n- Home (default): {} [id: {}] ({})",
-        home_view.name, home_view.id, home_view.kind
+        "\n- Home (default): {} [id: {}] ({}, {})",
+        home_view.name,
+        home_view.id,
+        home_view.kind,
+        computer_shell_label(home_view, run.cwd.as_deref(), links),
     ));
     for computer in granted {
         if let Some(view) = state.computers.get(&computer) {
             text.push_str(&format!(
-                "\n- Granted: {} [id: {}] ({})",
-                view.name, view.id, view.kind
+                "\n- Granted: {} [id: {}] ({}, {})",
+                view.name,
+                view.id,
+                view.kind,
+                computer_shell_label(view, None, links),
             ));
             // An SSH Computer's host has no fence, so a read-only host says so
             // before the Model writes a command the approval gate will refuse.
@@ -609,12 +635,16 @@ fn multi_computer_prompt(
 /// The stable paragraph a Local Computer's Run reads about its own machine.
 ///
 /// It follows every static instruction so it never invalidates the cached
-/// prefix above it, and it is derived only from recorded values (`kind`, the
-/// Workspace, the Run's pinned working directory and its source, the Bot id),
-/// so replaying a Run produces the same text. The shell family comes from the
-/// Workspace path language: a drive path is Windows, an empty or POSIX path is
-/// not.
-fn local_computer_prompt(state: &State, run: Id, bot: Id) -> Option<String> {
+/// prefix above it. The shell family comes from the machine's declared path
+/// style (covering Local Spaces whose default `"This computer"` has an empty
+/// recorded Workspace) and falls back to recorded paths (`workspace`,
+/// `default_working_dir`, and `cwd`).
+fn local_computer_prompt(
+    state: &State,
+    run: Id,
+    bot: Id,
+    links: Option<&dyn BotLinksPort>,
+) -> Option<String> {
     let run_view = state.runs.get(&run)?;
     let bot_view = state.bots.get(&bot)?;
     let home = crate::computer_access::home_computer(run_view, bot_view);
@@ -622,15 +652,19 @@ fn local_computer_prompt(state: &State, run: Id, bot: Id) -> Option<String> {
     if computer.kind != "local" {
         return None;
     }
-    let separator = if is_windows_path(&computer.workspace) {
-        '\\'
-    } else {
-        '/'
-    };
-    let shell = if separator == '\\' {
-        "PowerShell on Windows"
-    } else {
-        "a POSIX shell (sh) on macOS or Linux"
+    let style = crate::computer_access::computer_path_style(
+        computer,
+        run_view.cwd.as_deref(),
+        links.and_then(|links| links.declared_path_style(home)),
+    );
+    let separator = style.separator();
+    let (shell, syntax_note) = match style {
+        PathStyle::Windows => (
+            "PowerShell on Windows",
+            " Write PowerShell commands and Windows paths; do not use POSIX/bash syntax such as \
+             /dev/null or POSIX find/head.",
+        ),
+        PathStyle::Posix => ("a POSIX shell (sh) on macOS or Linux", ""),
     };
     // The machine's owner's workspace and working directory are the owner's
     // paths. Another User acting through a shared Bot learns only that this
@@ -638,12 +672,13 @@ fn local_computer_prompt(state: &State, run: Id, bot: Id) -> Option<String> {
     if run_view.acting != computer.owner {
         return Some(format!(
             "\n\nLocal Computer: you run on another User's machine in {shell}, in shared \
-             context. This is a restricted Local Computer: only its owner approves Local \
-             actions here, and its directories are not shown to you."
+             context.{syntax_note} This is a restricted Local Computer: only its owner approves \
+             Local actions here, and its directories are not shown to you."
         ));
     }
-    let mut text =
-        format!("\n\nLocal Computer: you run natively on the owner's machine in {shell}.");
+    let mut text = format!(
+        "\n\nLocal Computer: you run natively on the owner's machine in {shell}.{syntax_note}"
+    );
     if !computer.workspace.trim().is_empty() {
         text.push_str(&format!(
             " Your default directory on this machine is `{}`.",
@@ -678,11 +713,6 @@ fn local_computer_prompt(state: &State, run: Id, bot: Id) -> Option<String> {
          not scan the whole home directory or an entire drive unless the User asks.",
     );
     Some(text)
-}
-
-/// Returns whether a recorded path uses Windows path syntax.
-fn is_windows_path(path: &str) -> bool {
-    path.as_bytes().get(1) == Some(&b':') || path.starts_with("\\\\")
 }
 
 /// Whether the Run works on a Hosted Computer more than one Bot may use.
@@ -759,7 +789,18 @@ pub fn prompt_for(
     acting: Id,
     skills: &str,
 ) -> String {
-    prompt_for_with_previews(state, bot_name, bot, chat, run, acting, skills, "", &[])
+    prompt_for_with_previews(
+        state,
+        bot_name,
+        bot,
+        chat,
+        run,
+        acting,
+        skills,
+        "",
+        &[],
+        None,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -773,6 +814,7 @@ pub fn prompt_for_with_previews(
     skills: &str,
     mcp_catalog: &str,
     unavailable_mcps: &[UnavailableMcp],
+    links: Option<&dyn BotLinksPort>,
 ) -> String {
     let (kind, owner, instructions, subagent, ssh_home, local_computer) = state
         .read()
@@ -794,7 +836,7 @@ pub fn prompt_for_with_previews(
                 home.and_then(|home| state.computers.get(&home))
                     .filter(|computer| computer.kind == "ssh")
                     .and_then(|computer| computer.ssh.clone()),
-                local_computer_prompt(&state, run, bot),
+                local_computer_prompt(&state, run, bot, links),
             )
         })
         .unwrap_or((None, None, None, None, None, None));
@@ -824,6 +866,9 @@ pub fn prompt_for_with_previews(
         prompt.push_str(&skills.replace(SPACE_MANAGEMENT_PROMPT, ""));
         if group {
             prompt.push_str(SUBAGENT_GROUP_CONTEXT_PROMPT);
+        }
+        if let Some(local) = &local_computer {
+            prompt.push_str(local);
         }
         match &ssh_home {
             Some(config) => {
@@ -870,7 +915,7 @@ pub fn prompt_for_with_previews(
         prompt.push_str(instructions);
     }
     prompt.push_str(skills);
-    if let Some(computers) = multi_computer_prompt(state, run, bot) {
+    if let Some(computers) = multi_computer_prompt(state, run, bot, links) {
         prompt.push_str(&computers);
     }
     if let Some(local) = &local_computer {
@@ -1662,6 +1707,7 @@ pub fn guide_visible(
 /// A skill's name and description enter the Bot's context; its body enters
 /// only when the Bot loads the skill. A Run without user skills or visible
 /// built-in guides is offered neither skill tool.
+#[allow(clippy::too_many_arguments)]
 pub fn run_tools_and_skills(
     state: neha_record::state::StateRef<'_>,
     bot: Id,
@@ -1670,6 +1716,7 @@ pub fn run_tools_and_skills(
     screens: super::ScreenOffer,
     run: Option<Id>,
     chat: Option<Id>,
+    links: Option<&dyn BotLinksPort>,
 ) -> (Vec<neha_loop::ToolSpec>, String) {
     let manages_space = state
         .read()
@@ -1695,9 +1742,13 @@ pub fn run_tools_and_skills(
         .read()
         .map(|state| guides_for(guide_scene(&state, bot, acting, run, chat)))
         .unwrap_or_default();
+    let shell_target = state
+        .read()
+        .map(|state| crate::computer_access::shell_target_for_run(&state, run, bot, links))
+        .unwrap_or_default();
     // The Space-management tools are not offered statically: a Primary Bot
     // loads them on demand through `load_tools` (see `discover_tools`).
-    let mut tools = neha_loop::tools::specs();
+    let mut tools = neha_loop::tools::specs_for(shell_target);
     match screens {
         super::ScreenOffer::Hosted { takeover } => {
             tools.extend(neha_loop::tools::screen_specs());
@@ -1986,6 +2037,7 @@ mod tests {
             crate::run::ScreenOffer::None,
             Some(fixture.run),
             Some(fixture.chat),
+            None,
         );
         assert!(
             tools
@@ -2032,6 +2084,7 @@ mod tests {
             crate::run::ScreenOffer::None,
             Some(fixture.run),
             Some(fixture.chat),
+            None,
         );
         for name in neha_loop::tools::SPACE_MANAGEMENT_NAMES {
             assert!(
@@ -2067,6 +2120,7 @@ mod tests {
             &format!("Skills you have:\n{}", SPACE_MANAGEMENT_PROMPT),
             &catalog.prompt_catalog(),
             &[],
+            None,
         );
         assert!(
             prompt.contains("call `load_tools`"),
@@ -2103,6 +2157,7 @@ mod tests {
             "",
             &plain_catalog.prompt_catalog(),
             &[],
+            None,
         );
         assert!(!plain_prompt.contains("load_tools"), "{plain_prompt}");
         assert!(!plain_prompt.contains("- neha ("), "{plain_prompt}");
@@ -2125,6 +2180,7 @@ mod tests {
             crate::run::ScreenOffer::None,
             Some(fixture.run),
             Some(fixture.chat),
+            None,
         );
         assert!(
             tools
@@ -2147,6 +2203,7 @@ mod tests {
             &skills,
             "",
             &[],
+            None,
         );
         assert!(prompt.contains("- neha:doc:"), "{prompt}");
         assert!(!prompt.contains(SPACE_MANAGEMENT_PROMPT), "{prompt}");
@@ -2511,6 +2568,7 @@ mod tests {
             "",
             catalog,
             &[],
+            None,
         )
     }
 
@@ -2866,7 +2924,7 @@ mod tests {
             run.acting = other;
             run.cwd = Some("/home/ada/project".to_owned());
         }
-        let text = super::local_computer_prompt(&local.state, local.run, local.bot)
+        let text = super::local_computer_prompt(&local.state, local.run, local.bot, None)
             .expect("a Local Computer prompt");
         assert!(
             text.contains("restricted Local Computer"),
@@ -3453,11 +3511,284 @@ mod tests {
             &neha_record::state::SharedState::from_state(fixture.state.clone()),
             fixture.run,
             fixture.bot,
+            None,
         )
         .expect("the grant adds the Computer list");
         assert!(
             text.contains("Build Box [id: ") && text.contains("[read-only]"),
             "the granted host is marked read-only: {text}"
+        );
+        assert!(
+            text.contains("(ssh, POSIX sh)"),
+            "each Computer names its shell family: {text}"
+        );
+    }
+
+    struct DeclaredPathLinks {
+        styles: HashMap<Id, PathStyle>,
+    }
+
+    impl BotLinksPort for DeclaredPathLinks {
+        fn online(&self, _computer: Id) -> bool {
+            true
+        }
+        fn path_style(&self, computer: Id) -> PathStyle {
+            self.styles.get(&computer).copied().unwrap_or_default()
+        }
+        fn declared_path_style(&self, computer: Id) -> Option<PathStyle> {
+            self.styles.get(&computer).copied()
+        }
+        fn hosted_workers(&self) -> bool {
+            false
+        }
+        fn channel_version(&self, _computer: Id) -> Option<u32> {
+            None
+        }
+        fn access_capabilities(&self, _computer: Id) -> crate::ports::BotComputerAccess {
+            crate::ports::BotComputerAccess::default()
+        }
+        fn read_isolation(&self, _computer: Id) -> Option<neha::computer::ReadIsolationReport> {
+            None
+        }
+        fn lock_revocations(
+            &self,
+        ) -> futures_util::future::BoxFuture<'_, neha_record::locks::LockGuard<'_>> {
+            panic!("not used in prompt tests")
+        }
+        fn notify_background_changed(&self, _computer: Id, _acting: Option<Id>) {}
+        fn stop_background_scope(
+            &self,
+            _computer: Id,
+            _bot: &str,
+            _owner_key: Option<&str>,
+            _session: Option<&str>,
+        ) {
+        }
+        fn offers_apps(&self, _computer: &ComputerView, _acting: Id) -> bool {
+            false
+        }
+        fn supports_local_control(&self, _computer: Id) -> bool {
+            false
+        }
+        fn origin(&self, _computer: Id) -> Option<String> {
+            None
+        }
+        fn public_host(&self) -> Option<String> {
+            None
+        }
+        fn offers_screen(&self, _computer: Id, _kind: &str) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn a_default_windows_local_computer_with_empty_workspace_advertises_powershell() {
+        let mut local = fixture(false, false);
+        {
+            let computer = local.state.computers.get_mut(&local.computer).unwrap();
+            computer.kind = "local".to_owned();
+            computer.name = "This computer".to_owned();
+            computer.workspace = String::new();
+            computer.space = true;
+        }
+        let state = neha_record::state::SharedState::from_state(local.state.clone());
+        let links = DeclaredPathLinks {
+            styles: HashMap::from([(local.computer, PathStyle::Windows)]),
+        };
+
+        let (tools, _skills) = run_tools_and_skills(
+            &state,
+            local.bot,
+            local.owner,
+            false,
+            crate::run::ScreenOffer::None,
+            Some(local.run),
+            Some(local.chat),
+            Some(&links),
+        );
+        let shell_tool = tools
+            .iter()
+            .find(|tool| tool.name == neha_loop::tools::SHELL)
+            .expect("shell tool");
+        assert!(
+            shell_tool.description.contains("PowerShell")
+                && !shell_tool.description.contains("Run a POSIX shell command"),
+            "Windows Local Computer offers PowerShell shell tool: {}",
+            shell_tool.description
+        );
+        let process_tool = tools
+            .iter()
+            .find(|tool| tool.name == neha_loop::tools::PROCESS_START)
+            .expect("process_start tool");
+        assert!(
+            process_tool.description.contains("PowerShell"),
+            "Windows Local Computer offers PowerShell process_start tool: {}",
+            process_tool.description
+        );
+
+        let prompt = prompt_for_with_previews(
+            &state,
+            "Scout",
+            local.bot,
+            local.chat,
+            local.run,
+            local.owner,
+            "",
+            "",
+            &[],
+            Some(&links),
+        );
+        assert!(
+            prompt.contains("PowerShell on Windows"),
+            "prompt uses declared Windows path style despite empty workspace: {prompt}"
+        );
+        assert!(
+            prompt.contains("do not use POSIX/bash syntax"),
+            "prompt warns against POSIX syntax on Windows: {prompt}"
+        );
+        assert!(
+            !prompt.contains("POSIX shell (sh)"),
+            "prompt must not claim POSIX shell on Windows: {prompt}"
+        );
+
+        // Even before a handshake, a Windows Run cwd keeps PowerShell active.
+        local.state.runs.get_mut(&local.run).unwrap().cwd = Some(r"D:\work\ticketing".to_owned());
+        let offline_state = neha_record::state::SharedState::from_state(local.state.clone());
+        let offline_prompt = prompt_for_with_previews(
+            &offline_state,
+            "Scout",
+            local.bot,
+            local.chat,
+            local.run,
+            local.owner,
+            "",
+            "",
+            &[],
+            None,
+        );
+        assert!(
+            offline_prompt.contains("PowerShell on Windows"),
+            "Windows cwd keeps PowerShell before handshake: {offline_prompt}"
+        );
+    }
+
+    #[test]
+    fn a_windows_subagent_receives_powershell_prompt_and_tools() {
+        let mut local = fixture(false, false);
+        {
+            let computer = local.state.computers.get_mut(&local.computer).unwrap();
+            computer.kind = "local".to_owned();
+            computer.workspace = String::new();
+        }
+        // Grant a POSIX Computer to the parent Bot: a Subagent never uses
+        // granted Computers, so its shell target stays PowerShell (not Mixed).
+        let granted_posix = Id::new();
+        let mut posix_view = local.state.computers[&local.computer].clone();
+        posix_view.id = granted_posix;
+        posix_view.name = "Linux Box".to_owned();
+        posix_view.workspace = "/home/ada/neha".to_owned();
+        local.state.computers.insert(granted_posix, posix_view);
+        local.state.computer_order.push(granted_posix);
+        local
+            .state
+            .computer_grants
+            .insert((granted_posix, local.bot));
+        {
+            let run = local.state.runs.get_mut(&local.run).unwrap();
+            run.subagent = Some(Id::new());
+            run.origin = neha::record::RunOrigin::Subagent;
+        }
+        let state = neha_record::state::SharedState::from_state(local.state.clone());
+        let links = DeclaredPathLinks {
+            styles: HashMap::from([
+                (local.computer, PathStyle::Windows),
+                (granted_posix, PathStyle::Posix),
+            ]),
+        };
+
+        let (tools, _skills) = run_tools_and_skills(
+            &state,
+            local.bot,
+            local.owner,
+            false,
+            crate::run::ScreenOffer::None,
+            Some(local.run),
+            Some(local.chat),
+            Some(&links),
+        );
+        let shell_tool = tools
+            .iter()
+            .find(|tool| tool.name == neha_loop::tools::SHELL)
+            .expect("shell tool");
+        assert!(
+            shell_tool.description.contains("PowerShell")
+                && !shell_tool.description.contains("POSIX sh"),
+            "{}",
+            shell_tool.description
+        );
+
+        let prompt = prompt_for_with_previews(
+            &state,
+            "Scout",
+            local.bot,
+            local.chat,
+            local.run,
+            local.owner,
+            "",
+            "",
+            &[],
+            Some(&links),
+        );
+        assert!(
+            prompt.contains("PowerShell on Windows"),
+            "Subagent on Windows Local Computer receives Local Computer prompt: {prompt}"
+        );
+    }
+
+    #[test]
+    fn a_mixed_multi_computer_run_labels_each_shell_and_uses_mixed_tool_schema() {
+        let mut fixture = fixture(false, false);
+        let win_pc = Id::new();
+        let mut view = fixture.state.computers[&fixture.computer].clone();
+        view.id = win_pc;
+        view.name = "Windows PC".to_owned();
+        view.kind = "local".to_owned();
+        view.workspace = String::new();
+        fixture.state.computers.insert(win_pc, view);
+        fixture.state.computer_order.push(win_pc);
+        fixture.state.computer_grants.insert((win_pc, fixture.bot));
+
+        let state = neha_record::state::SharedState::from_state(fixture.state.clone());
+        let links = DeclaredPathLinks {
+            styles: HashMap::from([(win_pc, PathStyle::Windows)]),
+        };
+        let (tools, _skills) = run_tools_and_skills(
+            &state,
+            fixture.bot,
+            fixture.owner,
+            false,
+            crate::run::ScreenOffer::None,
+            Some(fixture.run),
+            Some(fixture.chat),
+            Some(&links),
+        );
+        let shell_tool = tools
+            .iter()
+            .find(|tool| tool.name == neha_loop::tools::SHELL)
+            .expect("shell tool");
+        assert!(
+            shell_tool.description.contains("PowerShell on Windows")
+                && shell_tool.description.contains("POSIX sh"),
+            "mixed run offers neutral multi-shell description: {}",
+            shell_tool.description
+        );
+        let text = multi_computer_prompt(&state, fixture.run, fixture.bot, Some(&links))
+            .expect("multi-computer prompt");
+        assert!(
+            text.contains("(hosted, POSIX sh)")
+                && text.contains("Windows PC [id: ")
+                && text.contains("(local, PowerShell on Windows)"),
+            "multi-computer prompt labels each Computer's shell: {text}"
         );
     }
 }

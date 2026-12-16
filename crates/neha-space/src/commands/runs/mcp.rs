@@ -1196,10 +1196,19 @@ pub(crate) async fn discover_tools(
     screens: ScreenOffer,
     run: Option<Id>,
     chat: Option<Id>,
+    links: Option<&dyn crate::bot::ports::BotLinksPort>,
     mcp: &dyn RunMcpCapabilities,
 ) -> OfferedTools {
-    let (mut tools, skills) =
-        run_tools_and_skills(state, bot, acting, instructions_only, screens, run, chat);
+    let (mut tools, skills) = run_tools_and_skills(
+        state,
+        bot,
+        acting,
+        instructions_only,
+        screens,
+        run,
+        chat,
+        links,
+    );
     // A Primary Bot loads the Space-management tools from the built-in
     // `neha` group; a Subagent never gets that group, even under a Primary
     // Bot parent. Both the authority and the Run's lane decide.

@@ -45,6 +45,19 @@ pub fn path_style_for_input(path: &str) -> PathStyle {
     }
 }
 
+/// Returns the path language a recorded workspace or directory spelling names.
+///
+/// A drive-letter prefix (`C:...`) or any backslash (`\`, including UNC paths)
+/// is Windows; empty or POSIX paths return [`PathStyle::Posix`].
+#[must_use]
+pub fn workspace_path_style(path: &str) -> PathStyle {
+    if path_style_for_input(path) == PathStyle::Windows || path.contains('\\') {
+        PathStyle::Windows
+    } else {
+        PathStyle::Posix
+    }
+}
+
 impl PathStyle {
     /// The separator between components in this style.
     #[must_use]

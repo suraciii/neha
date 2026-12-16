@@ -11,10 +11,97 @@
 //! 4. the Conversation is the acting User's own private Chat;
 //! 5. the Run came from the acting User, not from Automation or a Subagent.
 
+use neha::folder::PathStyle;
 use neha::id::Id;
 use neha::record::RunOrigin;
 
-use neha_record::state::{BotView, RunView, State};
+use neha_record::state::{BotView, ComputerView, RunView, State};
+
+use crate::ports::BotLinksPort;
+
+/// Returns the path style one Computer uses for prompts, tool schemas, and
+/// path formatting.
+///
+/// Non-Local Computers (Hosted and SSH) always use POSIX. A Local Computer
+/// prefers the path style its daemon handshake declared — which covers a
+/// Local Space's default `"This computer"` whose recorded `workspace` is empty
+/// — and falls back to recorded paths (`workspace`, `default_working_dir`, and
+/// the Run's `cwd`) when no handshake has been observed yet.
+#[must_use]
+pub fn computer_path_style(
+    computer: &ComputerView,
+    run_cwd: Option<&str>,
+    declared: Option<PathStyle>,
+) -> PathStyle {
+    if computer.kind != "local" {
+        return PathStyle::Posix;
+    }
+    if let Some(style) = declared {
+        return style;
+    }
+    for path in [
+        Some(computer.workspace.as_str()),
+        computer.default_working_dir.as_deref(),
+        run_cwd,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        let trimmed = path.trim();
+        if !trimmed.is_empty() {
+            return neha::folder::workspace_path_style(trimmed);
+        }
+    }
+    computer.path_style
+}
+
+/// Returns which shell syntax a Run's `shell` and `process_start` tool schemas
+/// should advertise.
+#[must_use]
+pub fn shell_target_for_run(
+    state: &State,
+    run: Option<Id>,
+    bot: Id,
+    links: Option<&dyn BotLinksPort>,
+) -> neha_loop::tools::ShellTarget {
+    let Some(bot_view) = state.bots.get(&bot) else {
+        return neha_loop::tools::ShellTarget::Posix;
+    };
+    let run_view = run.and_then(|id| state.runs.get(&id));
+    let home = run_view
+        .map(|run_view| home_computer(run_view, bot_view))
+        .unwrap_or(bot_view.computer);
+    let mut has_posix = false;
+    let mut has_windows = false;
+    let mut observe = |id: Id, cwd: Option<&str>| {
+        let style = state
+            .computers
+            .get(&id)
+            .map(|view| {
+                computer_path_style(
+                    view,
+                    cwd,
+                    links.and_then(|links| links.declared_path_style(id)),
+                )
+            })
+            .unwrap_or(PathStyle::Posix);
+        match style {
+            PathStyle::Windows => has_windows = true,
+            PathStyle::Posix => has_posix = true,
+        }
+    };
+    observe(home, run_view.and_then(|run_view| run_view.cwd.as_deref()));
+    if let Some(run_view) = run_view {
+        for granted in eligible_granted_computers(state, run_view, bot_view) {
+            observe(granted, None);
+        }
+    }
+    match (has_posix, has_windows) {
+        (false, true) => neha_loop::tools::ShellTarget::PowerShell,
+        (true, true) => neha_loop::tools::ShellTarget::Mixed,
+        _ => neha_loop::tools::ShellTarget::Posix,
+    }
+}
 
 /// How a Run reaches one Computer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

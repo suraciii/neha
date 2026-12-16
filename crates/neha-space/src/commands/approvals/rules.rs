@@ -408,6 +408,7 @@ async fn discover_unnamed_tool(
                 crate::bot::run::ScreenOffer::None,
                 None,
                 None,
+                Some(context.links),
             )
             .await,
         )
@@ -485,6 +486,7 @@ async fn discover_server_tool(
         crate::bot::run::ScreenOffer::None,
         None,
         None,
+        Some(context.links),
     )
     .await;
     let known = offered

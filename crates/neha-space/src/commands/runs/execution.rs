@@ -680,6 +680,7 @@ pub(crate) async fn finish_run(deps: &RunDeps, pending: PendingRun) -> Result<Fi
         screens_offered(state, &pending, links),
         Some(pending.chat.id()),
         Some(pending.run),
+        Some(links),
     )
     .await;
     offer_subagent_tools(&mut offered, pending.subagent);
@@ -1095,6 +1096,7 @@ pub(crate) async fn offered_tools(
     screens: crate::bot::run::ScreenOffer,
     chat: Option<Id>,
     run: Option<Id>,
+    links: Option<&dyn crate::bot::ports::BotLinksPort>,
 ) -> OfferedTools {
     let mut offered = discover_tools(
         state,
@@ -1106,6 +1108,7 @@ pub(crate) async fn offered_tools(
         screens,
         run,
         chat,
+        links,
         &CommandMcp {
             blobs,
             security,

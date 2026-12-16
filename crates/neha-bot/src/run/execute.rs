@@ -172,6 +172,7 @@ pub async fn compact_history(
         &offered.skills,
         &offered.mcp.prompt_catalog(),
         &offered.unavailable_mcps,
+        Some(log.links()),
     ));
     if neha_loop::estimate_tokens_with_system(Some(&system), &history, &offered.tools) < threshold {
         return (history, history_cursors);
