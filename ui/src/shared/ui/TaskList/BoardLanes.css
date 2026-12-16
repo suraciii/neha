@@ -60,12 +60,12 @@
   .board-lanes__lanes {
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: var(--sp-4);
+    gap: var(--gap-group);
   }
 
   .board-lanes__lane {
     display: grid;
-    gap: var(--sp-3);
+    gap: var(--gap-cluster);
     min-width: 0;
     align-content: start;
   }
@@ -98,7 +98,7 @@
 
   .board-lanes__stack {
     display: grid;
-    gap: var(--sp-3);
+    gap: var(--gap-item);
     margin: 0;
     padding: 0;
     list-style: none;
@@ -135,7 +135,7 @@
 
   .board-lanes__card-copy {
     display: grid;
-    gap: 6px;
+    gap: var(--gap-detail);
     min-width: 0;
   }
 
@@ -176,7 +176,7 @@
     flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
-    gap: var(--sp-2);
+    gap: var(--gap-cluster);
     color: var(--ink-3);
     font-size: var(--text-sm);
     line-height: 1.5;
@@ -261,7 +261,7 @@
      phone's own touch rules stay on the 900px breakpoint. */
   .board-lanes--stacked .board-lanes__lanes {
     grid-template-columns: minmax(0, 1fr);
-    gap: var(--sp-6);
+    gap: var(--gap-section);
   }
 
   .board-lanes--stacked .board-lanes__stack {
@@ -295,12 +295,12 @@
   }
 
   .board-lanes--stacked .board-lanes__why {
-    margin-top: 4px;
+    margin-top: 0;
   }
 
   .board-lanes--stacked .board-lanes__card-meta {
     flex-direction: row-reverse;
-    gap: var(--sp-4);
+    gap: var(--gap-group);
   }
 
   .board-lanes--stacked .board-lanes__labels {
@@ -332,10 +332,6 @@
 }
 
 @layer primitives {
-  .board-lanes__lane {
-    gap: 10px;
-  }
-
   .board-lanes__card {
     gap: 12px;
     padding: 14px 16px 13px;
@@ -433,7 +429,7 @@
   }
 
   .board-lanes__card-meta {
-    gap: 8px;
+    gap: var(--gap-cluster);
   }
 
   .board-lanes__card-meta .board-lanes__labels {
@@ -458,7 +454,7 @@
 
   .board-lanes--sparse .board-lanes__stack {
     grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr));
-    gap: var(--sp-4);
+    gap: var(--gap-group);
   }
 
   .board-lanes--sparse .board-lanes__card {
@@ -467,24 +463,31 @@
   }
 
   @media (max-width: 900px) {
+    .board-lanes--stacked {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
     .board-lanes__jump {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 4px;
-      padding: 2px 0 4px;
+      gap: var(--gap-detail);
+      padding: 0 0 var(--sp-2);
     }
 
     .board-lanes__jump button {
       display: inline-flex;
       align-items: center;
-      gap: 5px;
+      gap: var(--gap-detail);
+      min-width: 0;
       min-height: 40px;
-      padding: 0 3px;
+      padding: 0 var(--sp-1);
       border-radius: var(--r-sm);
       color: var(--ink-3);
       font-size: var(--text-sm);
-      white-space: nowrap;
+      white-space: normal;
+      overflow-wrap: anywhere;
+      text-align: start;
     }
 
     .board-lanes__jump button:hover:not(:disabled) {
@@ -497,30 +500,33 @@
     }
 
     .board-lanes__jump b {
+      flex: none;
       color: var(--ink-2);
       font-size: var(--text-sm);
       font-weight: 600;
       font-variant-numeric: tabular-nums;
     }
 
-    .board-lanes--stacked .board-lanes__lanes {
-      gap: var(--sp-5);
+    .board-lanes--stacked .board-lanes__lane .board-lanes__stack {
+      gap: var(--gap-item);
     }
 
-    .board-lanes--stacked .board-lanes__stack {
+    /* Canceled rows keep their existing phone spacing; this slice only
+       changes the state-lane stacks above. */
+    .board-lanes--stacked .board-lanes__canceled .board-lanes__stack {
       gap: 10px;
     }
 
     .board-lanes--stacked .board-lanes__lane-title {
       min-height: 0;
-      padding: 16px 2px 9px;
+      padding: 0;
     }
 
     .board-lanes--stacked .board-lanes__card {
       display: grid;
       grid-template-columns: minmax(0, 1fr) auto;
       align-items: center;
-      gap: 0 9px;
+      gap: 0 var(--gap-cluster);
       min-height: 0;
       padding: 12px 16px;
       border: 1px solid var(--line);
@@ -560,7 +566,7 @@
     .board-lanes--stacked .board-lanes__why,
     .board-lanes--stacked .board-lanes__attachment {
       grid-column: 1 / -1;
-      margin-top: 4px;
+      margin-top: var(--gap-detail);
     }
 
     .board-lanes--stacked .board-lanes__card-meta {
@@ -569,8 +575,8 @@
       flex-direction: row;
       align-items: center;
       justify-content: flex-start;
-      gap: 7px;
-      margin-top: 9px;
+      gap: var(--gap-cluster);
+      margin-top: var(--gap-cluster);
       color: var(--ink-4);
       font-size: var(--text-sm);
       line-height: 20px;
@@ -615,17 +621,19 @@
     }
   }
 
-  @media (max-width: 360px) {
-    .board-lanes__jump {
+  @media (max-width: 560px) {
+    .board-lanes--stacked .board-lanes__jump {
       display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 0 8px;
+      gap: 0 var(--gap-cluster);
     }
 
-    .board-lanes__jump button {
+    .board-lanes--stacked .board-lanes__jump button {
       justify-content: flex-start;
     }
+  }
 
+  @media (max-width: 360px) {
     .board-lanes--stacked .board-lanes__card {
       padding: 12px;
     }

@@ -135,6 +135,14 @@
     --sp-7: 32px;
     --sp-8: 40px;
 
+    /* Relationship steps: how tightly content belongs together. Components
+       name the relationship and keep the four-pixel scale as its only source. */
+    --gap-detail: var(--sp-1);
+    --gap-cluster: var(--sp-2);
+    --gap-item: var(--sp-3);
+    --gap-group: var(--sp-4);
+    --gap-section: var(--sp-6);
+
     --r-sm: 8px;
     --r-md: 10px;
     --r-lg: 12px;

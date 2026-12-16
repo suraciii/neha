@@ -161,7 +161,7 @@
   .settings__nav {
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    gap: 0;
     min-height: 0;
     overflow-y: auto;
     overscroll-behavior: contain;
@@ -175,7 +175,7 @@
     align-items: center;
     gap: var(--sp-3);
     min-height: var(--h-ctl-md);
-    padding: 6px var(--sp-3);
+    padding: var(--gap-detail) var(--sp-3);
     border-radius: var(--r-sm);
     color: var(--ink-2);
     font-size: var(--text-md);
@@ -214,14 +214,17 @@
     min-width: 0;
   }
 
+  /* Items sit 4 apart inside a group; the group margin is the only space
+     between groups because the nav itself has no gap. */
+
   .settings__group {
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    gap: var(--gap-detail);
   }
 
   .settings__group + .settings__group {
-    margin-top: var(--sp-4);
+    margin-top: var(--gap-group);
   }
 
   .settings__nav-foot {

@@ -5,7 +5,15 @@
 import type { Declaration } from "postcss";
 import { describe, expect, it } from "vitest";
 
-import { customProps, type FlatRule, findRules, flatten, readAllSheets } from "@/test/cssAudit";
+import {
+  customProps,
+  type FlatRule,
+  findRules,
+  flatten,
+  parseSheet,
+  readAllSheets,
+  type Sheet,
+} from "@/test/cssAudit";
 
 const sheets = readAllSheets();
 const flat: FlatRule[] = sheets.flatMap((sheet) => flatten(sheet));
@@ -29,6 +37,151 @@ const SHARED_CUSTOM_PROPS = new Set([
 // The one order reset.css declares; a top-level block may only open one of
 // these tiers.
 const DECLARED_LAYERS = new Set(["reset", "tokens", "primitives", "shell", "pages", "overrides"]);
+
+// S1 relationship steps: each name owns one gap between kinds of content and
+// resolves through the shared four-pixel scale. Keep the order from attached
+// details up to separate sections.
+const RELATION_TOKENS = [
+  { name: "--gap-detail", source: "--sp-1", px: 4 },
+  { name: "--gap-cluster", source: "--sp-2", px: 8 },
+  { name: "--gap-item", source: "--sp-3", px: 12 },
+  { name: "--gap-group", source: "--sp-4", px: 16 },
+  { name: "--gap-section", source: "--sp-6", px: 24 },
+] as const;
+
+const SPACING_PROPERTY =
+  /^(?:gap|row-gap|column-gap|margin(?:-(?:top|right|bottom|left|block|block-start|block-end|inline|inline-start|inline-end))?|padding(?:-(?:top|right|bottom|left|block|block-start|block-end|inline|inline-start|inline-end))?)$/;
+
+const RELATION_NAMES = new Set<string>(RELATION_TOKENS.map((relation) => relation.name));
+
+function spacingValueIsTokenized(value: string, property: string): boolean {
+  const parts = value.trim().split(/\s+/);
+  return (
+    parts.length > 0 &&
+    parts.every((part) => {
+      if (part === "0" || part === "0px") return true;
+      const reference = part.match(/^var\(\s*(--[\w-]+)\s*\)$/);
+      if (!reference) return false;
+      const name = reference[1] ?? "";
+      if (RELATION_NAMES.has(name)) return true;
+      return property.startsWith("padding") && /^--sp-\d+$/.test(name);
+    })
+  );
+}
+
+type TokenResolution = { ok: true; value: string } | { ok: false; reason: string };
+
+function resolveTokenValue(
+  value: string,
+  tokens: Record<string, string>,
+  trail: string[] = [],
+): TokenResolution {
+  const trimmed = value.trim();
+  const reference = trimmed.match(/^var\(\s*(--[\w-]+)\s*\)$/);
+  if (!reference) return { ok: true, value: trimmed };
+  const name = reference[1] ?? "";
+  if (trail.includes(name)) {
+    return { ok: false, reason: `alias cycle: ${[...trail, name].join(" → ")}` };
+  }
+  const next = tokens[name];
+  if (next === undefined) return { ok: false, reason: `unknown token ${name}` };
+  return resolveTokenValue(next, tokens, [...trail, name]);
+}
+
+function rootTokenContexts(
+  entries: FlatRule[],
+): { label: string; tokens: Record<string, string> }[] {
+  const scoped = entries.filter((entry) =>
+    entry.selectors.some((selector) => selector.trim() === ":root"),
+  );
+  const base: Record<string, string> = {};
+  for (const entry of scoped) {
+    if (entry.media.length > 0) continue;
+    for (const declaration of entry.declarations) {
+      if (declaration.prop.startsWith("--")) base[declaration.prop] = declaration.value;
+    }
+  }
+  const contexts = [{ label: "base", tokens: base }];
+  for (const query of new Set(scoped.flatMap((entry) => entry.media))) {
+    const tokens = { ...base };
+    for (const entry of scoped) {
+      if (!entry.media.includes(query)) continue;
+      for (const declaration of entry.declarations) {
+        if (declaration.prop.startsWith("--")) tokens[declaration.prop] = declaration.value;
+      }
+    }
+    contexts.push({ label: query, tokens });
+  }
+  return contexts;
+}
+
+function relationshipTokenFindings(entries: FlatRule[]): string[] {
+  const findings: string[] = [];
+  for (const { label, tokens } of rootTokenContexts(entries)) {
+    const values: number[] = [];
+    for (const relation of RELATION_TOKENS) {
+      const raw = tokens[relation.name];
+      if (raw === undefined) {
+        findings.push(`${label}: missing ${relation.name}`);
+        continue;
+      }
+      const resolution = resolveTokenValue(raw, tokens);
+      if (!resolution.ok) {
+        findings.push(`${label}: ${relation.name}: ${resolution.reason}`);
+        continue;
+      }
+      if (!new RegExp(`^var\\(\\s*${relation.source}\\s*\\)$`).test(raw.trim())) {
+        findings.push(`${label}: ${relation.name} must read ${relation.source}, got ${raw}`);
+      }
+      const px = resolution.value.match(/^(\d+(?:\.\d+)?)px$/);
+      if (!px) {
+        findings.push(`${label}: ${relation.name} resolves to ${resolution.value}, not px`);
+        continue;
+      }
+      const value = Number(px[1]);
+      if (value !== relation.px) {
+        findings.push(
+          `${label}: ${relation.name} must resolve to ${relation.px}px, got ${value}px`,
+        );
+      }
+      values.push(value);
+    }
+    for (let index = 1; index < values.length; index += 1) {
+      const current = values[index];
+      const previous = values[index - 1];
+      if (current !== undefined && previous !== undefined && current <= previous) {
+        findings.push(
+          `${label}: relationship steps must increase strictly (${values.join(" < ")})`,
+        );
+      }
+    }
+  }
+  return findings;
+}
+
+function fixtureEntries(css: string): FlatRule[] {
+  const sheet: Sheet = parseSheet("fixture.css", css);
+  return flatten(sheet);
+}
+
+function relationshipSpacingFindings(
+  entries: FlatRule[],
+  target: (selector: string, media: string[]) => boolean,
+): string[] {
+  const findings: string[] = [];
+  for (const entry of entries) {
+    if (!entry.selectors.some((selector) => target(selector, entry.media))) continue;
+    for (const declaration of entry.declarations) {
+      if (!SPACING_PROPERTY.test(declaration.prop)) continue;
+      if (!spacingValueIsTokenized(declaration.value, declaration.prop)) {
+        findings.push(
+          `${entry.path}: ${entry.selectors.join(", ")} ${declaration.prop}: ${declaration.value}`,
+        );
+      }
+    }
+  }
+  return findings;
+}
 
 function allDeclarations(): Declaration[] {
   const declarations: Declaration[] = [];
@@ -177,7 +330,187 @@ function isDotShape(declarations: Declaration[]): boolean {
   return small(width) && small(height) && !padded;
 }
 
+function normalizedSelector(selector: string): string {
+  return selector.trim().replace(/\s+/g, " ");
+}
+
+const S1_SPACING_TARGETS: {
+  label: string;
+  matches: (selector: string, media: string[]) => boolean;
+  props: RegExp;
+}[] = [
+  // Only the board and preferences roles migrated in S1 are protected here;
+  // untouched card padding and the legacy canceled spacing stay out of scope.
+  {
+    label: "board lane",
+    matches: (selector) => targetsClass(selector, "board-lanes__lane"),
+    props: /^gap$/,
+  },
+  {
+    label: "board lanes",
+    matches: (selector) => targetsClass(selector, "board-lanes__lanes"),
+    props: /^gap$/,
+  },
+  {
+    label: "board stack",
+    matches: (selector) =>
+      targetsClass(selector, "board-lanes__stack") &&
+      !normalizedSelector(selector).includes(".board-lanes__canceled"),
+    props: /^gap$/,
+  },
+  {
+    label: "board card copy",
+    matches: (selector) => targetsClass(selector, "board-lanes__card-copy"),
+    props: /^gap$/,
+  },
+  {
+    label: "board why and attachment margin",
+    matches: (selector) =>
+      targetsClass(selector, "board-lanes__why") ||
+      targetsClass(selector, "board-lanes__attachment"),
+    props: /^margin-top$/,
+  },
+  {
+    label: "board card meta",
+    matches: (selector) => targetsClass(selector, "board-lanes__card-meta"),
+    props: /^(?:gap|margin-top)$/,
+  },
+  {
+    label: "board lane title inset",
+    matches: (selector) => targetsClass(selector, "board-lanes__lane-title"),
+    props: /^padding(?:-.*)?$/,
+  },
+  {
+    label: "board jump",
+    matches: (selector) => targetsClass(selector, "board-lanes__jump"),
+    props: /^(?:gap|padding(?:-.*)?)$/,
+  },
+  {
+    label: "board jump button",
+    matches: (selector) => {
+      const normalized = normalizedSelector(selector);
+      return (
+        normalized.includes(".board-lanes__jump ") && /(?:^|\s)button(?::[^\s]+)?$/.test(normalized)
+      );
+    },
+    props: /^(?:gap|padding(?:-.*)?)$/,
+  },
+  {
+    label: "board stacked phone card gap",
+    matches: (selector, media) =>
+      normalizedSelector(selector).includes(".board-lanes--stacked") &&
+      targetsClass(selector, "board-lanes__card") &&
+      media.some((query) => /\(max-width:\s*900px\)/.test(query)),
+    props: /^(?:gap|row-gap|column-gap)$/,
+  },
+  {
+    label: "preferences stack",
+    matches: (selector) => targetsClass(selector, "settings-section--preferences"),
+    props: /^(?:gap|row-gap)$/,
+  },
+  {
+    label: "preferences group boundary",
+    matches: (selector) =>
+      normalizedSelector(selector).includes(".settings-section--preferences") &&
+      targetsClass(selector, "settings-group") &&
+      normalizedSelector(selector).includes("+"),
+    props: /^(?:margin-top|padding-top)$/,
+  },
+  {
+    label: "preferences group copy",
+    matches: (selector) =>
+      normalizedSelector(selector).includes(".settings-section--preferences") &&
+      (targetsClass(selector, "settings-group__title") ||
+        targetsClass(selector, "settings-group__note")),
+    props: /^margin(?:-(?:top|bottom))?$/,
+  },
+  {
+    label: "settings nav",
+    matches: (selector) => targetsClass(selector, "settings__nav"),
+    props: /^(?:gap|row-gap|column-gap)$/,
+  },
+  {
+    label: "settings nav group",
+    matches: (selector) => targetsClass(selector, "settings__group"),
+    props: /^(?:gap|margin-top)$/,
+  },
+  {
+    label: "settings item inset",
+    matches: (selector) => targetsClass(selector, "settings__item"),
+    props: /^padding(?:-.*)?$/,
+  },
+];
+
+function migratedSpacingFindings(entries: FlatRule[]): string[] {
+  const findings = new Set<string>();
+  for (const entry of entries) {
+    for (const target of S1_SPACING_TARGETS) {
+      if (!entry.selectors.some((selector) => target.matches(selector, entry.media))) continue;
+      for (const declaration of entry.declarations) {
+        if (!target.props.test(declaration.prop)) continue;
+        if (spacingValueIsTokenized(declaration.value, declaration.prop)) continue;
+        findings.add(
+          `${entry.path}: ${entry.selectors.join(", ")} ${declaration.prop}: ${declaration.value}`,
+        );
+      }
+    }
+  }
+  return [...findings];
+}
+
 describe("the stylesheet invariants", () => {
+  it("keeps the relationship spacing scale on the shared four-pixel tokens", () => {
+    expect(relationshipTokenFindings(flat)).toEqual([]);
+  });
+
+  it("rejects bare spacing, off-grid values, and relationship alias cycles", () => {
+    const tokens = `
+      @layer tokens {
+        :root {
+          --sp-1: 4px;
+          --sp-2: 8px;
+          --sp-3: 12px;
+          --sp-4: 16px;
+          --sp-6: 24px;
+          --gap-detail: var(--gap-cluster);
+          --gap-cluster: var(--gap-detail);
+          --gap-item: var(--sp-3);
+          --gap-group: var(--sp-4);
+          --gap-section: var(--sp-6);
+        }
+        @media (max-width: 900px) {
+          :root { --gap-section: 20px; }
+        }
+      }
+    `;
+    const tokenFindings = relationshipTokenFindings(fixtureEntries(tokens));
+    expect(tokenFindings.some((finding) => finding.includes("alias cycle"))).toBe(true);
+    expect(tokenFindings.some((finding) => finding.includes("(max-width: 900px)"))).toBe(true);
+
+    const spacing = `
+      @layer primitives {
+        .board-lanes__lane { gap: 6px; }
+        .board-lanes__card-copy { gap: 8px; }
+        .board-lanes__card-meta { gap: var(--sp-2); margin-top: var(--gap-cluster); }
+        .board-lanes__why { margin-top: var(--gap-bogus); }
+      }
+    `;
+    const matchesFixture = (selector: string) =>
+      /\.(?:board-lanes__lane|board-lanes__card-copy|board-lanes__card-meta|board-lanes__why)\b/.test(
+        selector,
+      );
+    expect(relationshipSpacingFindings(fixtureEntries(spacing), matchesFixture)).toEqual([
+      "fixture.css: .board-lanes__lane gap: 6px",
+      "fixture.css: .board-lanes__card-copy gap: 8px",
+      "fixture.css: .board-lanes__card-meta gap: var(--sp-2)",
+      "fixture.css: .board-lanes__why margin-top: var(--gap-bogus)",
+    ]);
+  });
+
+  it("keeps S1 spacing roles tokenized and assigns relationship steps to gaps and margins", () => {
+    expect(migratedSpacingFindings(flat)).toEqual([]);
+  });
+
   it("reads a custom property from the global table or the same file", () => {
     // A token is global only when it lives in a :root block; a component's
     // private property is readable only where it is declared, so a typo cannot
