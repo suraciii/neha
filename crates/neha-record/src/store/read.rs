@@ -1694,12 +1694,27 @@ pub struct RunActionTool {
     pub path: Option<String>,
     /// How the call ended.
     pub status: neha::record::ActionStatus,
+    /// The cleaned model intent the call carried, when it is a broad built-in
+    /// tool that accepts one or a `process_start` with a label.
+    pub intent: Option<String>,
+    /// The first four `screen_act` action kinds joined by `|`.
+    pub screen_kinds: Option<String>,
+    /// The most descriptive non-sensitive scalar argument an MCP call carried.
+    pub mcp_arg: Option<String>,
+    /// The skill name a `run_skill_script` or `skill` call named.
+    pub skill_arg: Option<String>,
+    /// The source and destination paths a `transfer_file` call named.
+    pub from_path: Option<String>,
+    pub to_path: Option<String>,
     /// A bounded prefix of a `shell` call's command, when it is a shell call.
     pub command: Option<String>,
     /// The process exit code a `shell` call recorded, when it recorded one.
     pub exit_code: Option<i32>,
     /// The script name a `run_skill_script` call invoked, when it did.
     pub script: Option<String>,
+    /// A complete listing result, loaded only for the listing tools so count
+    /// hints match the live view.
+    pub listing_output: Option<String>,
     /// Only built-in management calls contribute these identities. Neither
     /// the tool output nor the instructions travel in a summary.
     pub created_bot: Option<Id>,

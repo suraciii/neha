@@ -43,6 +43,7 @@ use crate::run::RunQueue;
 use crate::run::action::{self, HistoryScope, answer as answer_history};
 use crate::run::auto_review::ApprovalGate;
 use crate::run::prompt::HistoryCursor;
+use crate::run::redaction::{Scrubbed, sanitize_summary};
 use crate::runtime::SharedRuntime;
 use neha::config::LimitsConfig;
 use neha_record::conversation::drafts::MessageDraft;
@@ -1264,6 +1265,84 @@ pub trait ReasoningRedactor: Send + Sync {
         &'a self,
         texts: Vec<String>,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<Vec<String>>> + Send + 'a>>;
+
+    /// Returns the cleaned display summary, or `None` when it must be
+    /// dropped.
+    ///
+    /// `None` means the text matched a secret the Run must not record, or
+    /// nothing displayable remained, so the caller falls back to its
+    /// deterministic rule summary.
+    fn scrub_summary<'a>(
+        &'a self,
+        text: &'a str,
+        limit: usize,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>> + Send + 'a>>;
+}
+
+/// Sanitizes one free-text display field for the event copy of a call.
+///
+/// Only a built-in call's `summary` (on the tools that accept it) and
+/// `process_start.label` are touched. An MCP server owns its arguments, so
+/// they are returned unchanged. A value that cannot be kept is dropped from
+/// the copy so readers fall back to the deterministic rule summary; the
+/// loop's own call arguments keep their original semantics.
+async fn record_arguments<'a>(
+    redactor: Option<&dyn ReasoningRedactor>,
+    server: Option<Id>,
+    tool: &str,
+    arguments: &'a Value,
+) -> std::borrow::Cow<'a, Value> {
+    if server.is_some() {
+        return std::borrow::Cow::Borrowed(arguments);
+    }
+    let summary = neha_loop::tools::takes_summary(tool);
+    let label = tool == neha_loop::tools::PROCESS_START;
+    if !summary && !label {
+        return std::borrow::Cow::Borrowed(arguments);
+    }
+    let Value::Object(entries) = arguments else {
+        return std::borrow::Cow::Borrowed(arguments);
+    };
+    let mut cleaned = Vec::new();
+    if summary && let Some(text) = entries.get("summary").and_then(Value::as_str) {
+        cleaned.push((
+            "summary",
+            scrub_display_text(redactor, text, neha_loop::tools::MAX_SUMMARY_CHARS).await,
+        ));
+    }
+    if label && let Some(text) = entries.get("label").and_then(Value::as_str) {
+        cleaned.push((
+            "label",
+            scrub_display_text(redactor, text, neha_loop::tools::MAX_PROCESS_LABEL_CHARS).await,
+        ));
+    }
+    if cleaned.is_empty() {
+        return std::borrow::Cow::Borrowed(arguments);
+    }
+    let mut entries = entries.clone();
+    for (key, value) in cleaned {
+        match value {
+            Some(value) => {
+                entries.insert(key.to_owned(), Value::String(value));
+            }
+            None => {
+                entries.remove(key);
+            }
+        }
+    }
+    std::borrow::Cow::Owned(Value::Object(entries))
+}
+
+/// Cleans one display string through the Run's Vault redactor, if any.
+async fn scrub_display_text(
+    redactor: Option<&dyn ReasoningRedactor>,
+    text: &str,
+    limit: usize,
+) -> Option<String> {
+    match redactor {
+        Some(redactor) => redactor.scrub_summary(text, limit).await,
+        None => sanitize_summary(text, &Scrubbed::empty(), limit),
+    }
 }
 
 /// Adds the calls a step skipped before its card, and the handoff tag, to the
@@ -1995,9 +2074,9 @@ impl Recorder for RunRecorder<'_> {
             }
             None => None,
         };
-        let calls: Vec<Value> = calls
-            .iter()
-            .map(|call| match self.mcp.mcp_tool(&call.tool) {
+        let mut recorded_calls = Vec::with_capacity(calls.len());
+        for call in &calls {
+            let value = match self.mcp.mcp_tool(&call.tool) {
                 // A call that never runs keeps the name the Model used: its
                 // started and finished actions carry no server identity either.
                 Some(tool) if call.refused.is_none() => json!({
@@ -2008,19 +2087,35 @@ impl Recorder for RunRecorder<'_> {
                     "arguments": call.arguments,
                     "refused": call.refused,
                 }),
-                _ => json!({
+                Some(_) => json!({
                     "call": call.call,
                     "tool": call.tool,
                     "arguments": call.arguments,
                     "refused": call.refused,
                 }),
-            })
-            .collect();
+                None => {
+                    let arguments = record_arguments(
+                        self.reasoning_redactor,
+                        call.server,
+                        &call.tool,
+                        &call.arguments,
+                    )
+                    .await;
+                    json!({
+                        "call": call.call,
+                        "tool": call.tool,
+                        "arguments": arguments.as_ref(),
+                        "refused": call.refused,
+                    })
+                }
+            };
+            recorded_calls.push(value);
+        }
         let mut data = json!({
             "run": self.log.run,
             "step": step,
             "content": content,
-            "calls": calls,
+            "calls": recorded_calls,
             "usage": usage,
             "decision": self.log.decision(),
         });
@@ -2339,6 +2434,13 @@ impl Recorder for RunRecorder<'_> {
                 // while the card waits therefore cannot move the bytes to
                 // another host.
                 let transfer_from = card.transfer_from;
+                let recorded_arguments = record_arguments(
+                    self.reasoning_redactor,
+                    call.server,
+                    &call.tool,
+                    &call.arguments,
+                )
+                .await;
                 let mut data = json!({
                     "approval": approval,
                     "run": self.log.run,
@@ -2351,7 +2453,7 @@ impl Recorder for RunRecorder<'_> {
                     "step": step,
                     "call": call.call,
                     "tool": call.tool,
-                    "arguments": call.arguments,
+                    "arguments": recorded_arguments.as_ref(),
                     "summary": approval_summary(call, card.cwd.as_deref(), card.path_style),
                     "reason": card.reason,
                     "ambiguous": card.ambiguous,
@@ -2597,6 +2699,8 @@ impl Recorder for RunRecorder<'_> {
                 server,
             },
         );
+        let recorded_arguments =
+            record_arguments(self.reasoning_redactor, server, &tool, &arguments).await;
         self.log
             .append_action_started(vec![self.log.bot_draft(
                 EventKind::ActionStarted,
@@ -2607,7 +2711,7 @@ impl Recorder for RunRecorder<'_> {
                     "tool": tool,
                     "server": server,
                     "computer": dispatched.computer,
-                    "arguments": arguments,
+                    "arguments": recorded_arguments.as_ref(),
                     "skill": script.map(|script| script.skill),
                     "script": script.map(|script| script.name.as_str()),
                     "script_sha256": script.map(|script| script.sha256.as_str()),
@@ -3477,6 +3581,13 @@ impl RunRecorder<'_> {
         };
         let index = self.call_index(step, call)?;
         let approval = Id::new();
+        let recorded_arguments = record_arguments(
+            self.reasoning_redactor,
+            call.server,
+            &call.tool,
+            &call.arguments,
+        )
+        .await;
         let mut data = json!({
             "approval": approval,
             "run": self.log.run,
@@ -3489,7 +3600,7 @@ impl RunRecorder<'_> {
             "step": step,
             "call": call.call,
             "tool": call.tool,
-            "arguments": call.arguments,
+            "arguments": recorded_arguments.as_ref(),
             "summary": call.tool,
             "reason": neha::record::ApprovalReason::Review,
             "ambiguous": false,
@@ -3894,6 +4005,13 @@ impl RunRecorder<'_> {
         }
         let index = self.call_index(step, call)?;
         let approval = Id::new();
+        let recorded_arguments = record_arguments(
+            self.reasoning_redactor,
+            call.server,
+            &call.tool,
+            &call.arguments,
+        )
+        .await;
         let mut data = json!({
             "approval": approval,
             "run": self.log.run,
@@ -3906,7 +4024,7 @@ impl RunRecorder<'_> {
             "step": step,
             "call": call.call,
             "tool": call.tool,
-            "arguments": call.arguments,
+            "arguments": recorded_arguments.as_ref(),
             "summary": summary,
             // Every Space management write keeps this reason: the answerability
             // rule and the push audience identify a management card by it. A

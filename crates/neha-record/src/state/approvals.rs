@@ -372,10 +372,15 @@ where
                 text: DENIED_TOOL_RESULT.to_owned(),
                 index: Some(index),
             });
+        let denied_arguments =
+            match neha::tool::identity_arguments_for_tool(&tool, server, &arguments) {
+                std::borrow::Cow::Owned(cleaned) => cleaned,
+                std::borrow::Cow::Borrowed(_) => arguments,
+            };
         let denied = super::DeniedCallKey {
             tool,
             server,
-            arguments,
+            arguments: denied_arguments,
         };
         let calls = state.run_denied_call_entry(data.run);
         if !calls.contains(&denied) {
@@ -556,9 +561,14 @@ impl State {
         server: Option<Id>,
         arguments: &serde_json::Value,
     ) -> bool {
+        let arguments = neha::tool::identity_arguments_for_tool(tool, server, arguments);
         self.run_denied_calls.get(&run).is_some_and(|calls| {
             calls.iter().any(|call| {
-                call.tool == tool && call.server == server && &call.arguments == arguments
+                call.tool == tool
+                    && call.server == server
+                    && neha::tool::identity_arguments_for_tool(tool, call.server, &call.arguments)
+                        .as_ref()
+                        == arguments.as_ref()
             })
         })
     }

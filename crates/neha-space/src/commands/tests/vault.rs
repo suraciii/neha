@@ -7584,3 +7584,678 @@ async fn ssh_create_preflight_refuses_restricted_egress_before_any_card() {
         "a refused preflight raises no approval card"
     );
 }
+
+#[tokio::test]
+async fn a_summary_carrying_a_vault_secret_is_dropped_from_recorded_events() {
+    use neha::record::EventKind;
+    use neha_loop::model::ReasoningCapture;
+    use neha_loop::{Dispatched, McpIdentity, Recorder as _};
+
+    let (space, owner, bot, chat, run) = vault_recorder_space().await;
+    let secret = "sk-summary-secret";
+    save_runtime_entry(&space, owner, Id::new(), "summary-key", secret).await;
+    let computer = space.plane.state.read().unwrap().bots[&bot].computer;
+    let redactor = super::super::VaultReasoningRedactor::new(
+        None,
+        Vec::new(),
+        &space.plane.state,
+        space.plane.store.as_ref(),
+        Some(&space.plane.secrets),
+        computer,
+        bot,
+        owner,
+        run,
+    );
+    let model = crate::commands::bot_ports::BareModelClient(
+        crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
+    );
+    let mut recorder = vault_recorder(&space, &model, (owner, bot, chat, run), Vec::new());
+    recorder.reasoning_redactor = Some(&redactor);
+
+    // A summary that matches a Vault value is dropped, leaving the command.
+    let shell_action = Id::new();
+    recorder
+        .action_started(
+            1,
+            shell_action,
+            neha_loop::tools::SHELL.to_owned(),
+            json!({"command": "echo hi", "summary": format!("checking {secret}")}),
+            &Dispatched::default(),
+            &[],
+        )
+        .await
+        .unwrap();
+    // A process label that matches is dropped the same way.
+    let process_action = Id::new();
+    recorder
+        .action_started(
+            1,
+            process_action,
+            neha_loop::tools::PROCESS_START.to_owned(),
+            json!({
+                "command": "sleep 1",
+                "background": true,
+                "label": format!("waiting {secret}"),
+            }),
+            &Dispatched::default(),
+            &[],
+        )
+        .await
+        .unwrap();
+    // A summary with control/bidi text but no secret is cleaned and kept.
+    let cleaned_action = Id::new();
+    recorder
+        .action_started(
+            1,
+            cleaned_action,
+            neha_loop::tools::SHELL.to_owned(),
+            json!({"command": "echo clean", "summary": "  checking\n\u{202e}state  "}),
+            &Dispatched::default(),
+            &[],
+        )
+        .await
+        .unwrap();
+    // An MCP server's own `summary` argument is never rewritten.
+    let mcp_action = Id::new();
+    let server = Id::new();
+    recorder
+        .action_started(
+            1,
+            mcp_action,
+            "search".to_owned(),
+            json!({"query": "docs", "summary": "server\nsummary"}),
+            &Dispatched {
+                script: None,
+                mcp: Some(McpIdentity {
+                    server,
+                    tool: "search".to_owned(),
+                }),
+                computer: None,
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+
+    // The reply's recorded calls get the same cleaning on their event copy.
+    let shell_call = LoopCall {
+        call: "call-1".to_owned(),
+        tool: neha_loop::tools::SHELL.to_owned(),
+        arguments: json!({"command": "echo hi", "summary": format!("checking {secret}")}),
+        ..LoopCall::default()
+    };
+    let process_call = LoopCall {
+        call: "call-2".to_owned(),
+        tool: neha_loop::tools::PROCESS_START.to_owned(),
+        arguments: json!({
+            "command": "sleep 1",
+            "background": true,
+            "label": format!("waiting {secret}"),
+        }),
+        ..LoopCall::default()
+    };
+    let mcp_reply_call = LoopCall {
+        call: "call-3".to_owned(),
+        tool: "search".to_owned(),
+        server: Some(server),
+        arguments: json!({"query": "docs", "summary": "server\nsummary"}),
+        ..LoopCall::default()
+    };
+    recorder
+        .reply(
+            1,
+            Some("answer".to_owned()),
+            None::<ReasoningCapture>,
+            vec![
+                shell_call.clone(),
+                process_call.clone(),
+                mcp_reply_call.clone(),
+            ],
+            neha::usage::Usage::default(),
+            Vec::new(),
+            Vec::new(),
+            None,
+        )
+        .await
+        .unwrap();
+
+    // An approval card's recorded arguments drop the same secret summary.
+    let rule = Id::new();
+    space
+        .record(
+            Id::new(),
+            "ask-shell-rule",
+            vec![
+                EventDraft::new(
+                    EventKind::RuleAdded,
+                    Author::User(owner),
+                    json!({
+                        "rule": rule,
+                        "bot": bot,
+                        "user": owner,
+                        "effect": "ask",
+                        "tool": neha_loop::tools::SHELL,
+                    }),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+    recorder
+        .call_index
+        .remember(2, std::slice::from_ref(&shell_call));
+    assert!(matches!(
+        recorder
+            .approve(2, &shell_call, Id::new(), &[], false)
+            .await
+            .unwrap(),
+        neha_loop::Authorization::Wait(_)
+    ));
+
+    let events = space
+        .plane
+        .store
+        .events_from(neha::seq::Seq::ZERO, 1000)
+        .await
+        .unwrap()
+        .events;
+    let find_action = |action: Id| {
+        events
+            .iter()
+            .find(|event| {
+                event.kind == EventKind::ActionStarted && event.data["action"] == json!(action)
+            })
+            .expect("the action is recorded")
+    };
+    let shell = find_action(shell_action);
+    assert_eq!(shell.data["arguments"], json!({"command": "echo hi"}));
+    assert!(!shell.data.to_string().contains(secret));
+    let process = find_action(process_action);
+    assert_eq!(
+        process.data["arguments"],
+        json!({"command": "sleep 1", "background": true})
+    );
+    assert!(!process.data.to_string().contains(secret));
+    let cleaned = find_action(cleaned_action);
+    assert_eq!(
+        cleaned.data["arguments"],
+        json!({"command": "echo clean", "summary": "checking state"})
+    );
+    let mcp = find_action(mcp_action);
+    assert_eq!(mcp.data["server"], json!(server));
+    assert_eq!(
+        mcp.data["arguments"],
+        json!({"query": "docs", "summary": "server\nsummary"})
+    );
+
+    let reply = events
+        .iter()
+        .find(|event| event.kind == EventKind::RunReply)
+        .expect("the reply is recorded");
+    assert!(
+        !reply.data.to_string().contains(secret),
+        "the reply carries no secret summary or label"
+    );
+    let calls = reply.data["calls"].as_array().unwrap();
+    let call = |id: &str| {
+        calls
+            .iter()
+            .find(|call| call["call"] == json!(id))
+            .expect("the call is recorded")
+    };
+    assert_eq!(call("call-1")["arguments"], json!({"command": "echo hi"}));
+    assert_eq!(
+        call("call-2")["arguments"],
+        json!({"command": "sleep 1", "background": true})
+    );
+    assert_eq!(
+        call("call-3")["arguments"],
+        json!({"query": "docs", "summary": "server\nsummary"})
+    );
+
+    let approval = events
+        .iter()
+        .find(|event| event.kind == EventKind::ApprovalRequested)
+        .expect("the approval card is recorded");
+    assert_eq!(approval.data["arguments"], json!({"command": "echo hi"}));
+    assert!(
+        !approval.data.to_string().contains(secret),
+        "the waiting card carries no secret summary"
+    );
+
+    use neha::surface::{CommandCall, RunTrace};
+    let session = crate::identity::Session {
+        id: Id::new(),
+        kind: "cli".to_owned(),
+        name: String::new(),
+        created_at: 0,
+        last_seen: 0,
+        credential_source: None,
+    };
+    let owner_account = Account {
+        id: owner,
+        display_name: "Ada".to_owned(),
+        is_admin: true,
+        role: neha::role::Role::Owner,
+    };
+    let shown = super::super::execute(
+        &space.context(),
+        &owner_account,
+        &session,
+        Id::new(),
+        CommandCall::RunShow { run },
+    )
+    .await
+    .unwrap()
+    .result;
+    assert!(!shown.to_string().contains(secret));
+    let shown_action = |action: Id| {
+        shown["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["id"] == json!(action))
+            .unwrap_or_else(|| panic!("action {action} is shown"))
+    };
+    assert_eq!(shown_action(shell_action)["summary"], json!("echo hi"));
+    assert_eq!(
+        shown_action(cleaned_action)["summary"],
+        json!("checking state")
+    );
+    assert!(
+        shown_action(process_action).get("summary").is_none(),
+        "a dropped process label falls back to no summary, not the secret"
+    );
+
+    let trace = super::super::execute(
+        &space.context(),
+        &owner_account,
+        &session,
+        Id::new(),
+        CommandCall::RunTrace(RunTrace {
+            run,
+            step_cursor: None,
+            action_cursor: None,
+            direction: None,
+            limit: None,
+            include_internal: false,
+        }),
+    )
+    .await
+    .unwrap()
+    .result;
+    assert!(!trace.to_string().contains(secret));
+    let trace_actions = trace["steps"][0]["actions"].as_array().unwrap();
+    let traced = |action: Id| {
+        trace_actions
+            .iter()
+            .find(|item| item["action"] == json!(action))
+            .unwrap_or_else(|| panic!("action {action} is traced"))
+    };
+    assert_eq!(traced(shell_action)["summary"], json!("echo hi"));
+    assert_eq!(traced(cleaned_action)["summary"], json!("checking state"));
+}
+
+#[tokio::test]
+async fn a_process_start_label_with_a_vault_secret_is_scrubbed_before_dispatch() {
+    use neha::record::EventKind;
+    use neha::surface::{CommandCall, ProcessSessionList, ProcessSessionListResult, RunTrace};
+    use neha_loop::{Dispatched, Recorder as _};
+
+    let (space, owner, bot, chat, run) = vault_recorder_space().await;
+    let secret = "sk-process-label-secret";
+    save_runtime_entry(&space, owner, Id::new(), "process-label-key", secret).await;
+    let computer = space.plane.state.read().unwrap().bots[&bot].computer;
+    let workspace = tempfile::tempdir().unwrap();
+    let manager = crate::commands::bot_ports::local_process_manager(
+        &space.plane.process_sessions().manager(computer),
+    )
+    .expect("the test Space builds a real process manager");
+    let local = neha_computer::LocalRuntime::new(workspace.path())
+        .unwrap()
+        .with_process_manager(Arc::clone(&manager));
+    let mut runtime = vault_runtime(&space, (owner, bot, chat, run), workspace.path());
+    runtime.inner = Arc::new(crate::commands::runs::RunRuntime::Managed(local));
+    runtime.plane = Some(Arc::clone(&space.plane));
+    runtime.deps = Some(space.deps());
+
+    let redactor = super::super::VaultReasoningRedactor::new(
+        None,
+        Vec::new(),
+        &space.plane.state,
+        space.plane.store.as_ref(),
+        Some(&space.plane.secrets),
+        computer,
+        bot,
+        owner,
+        run,
+    );
+    let model = crate::commands::bot_ports::BareModelClient(
+        crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
+    );
+    let mut recorder = vault_recorder(&space, &model, (owner, bot, chat, run), Vec::new());
+    recorder.reasoning_redactor = Some(&redactor);
+
+    let secret_arguments = json!({
+        "command": "sleep 30",
+        "background": true,
+        "label": format!("waiting {secret}"),
+    });
+    let action = Id::new();
+    recorder
+        .action_started(
+            1,
+            action,
+            neha_loop::tools::PROCESS_START.to_owned(),
+            secret_arguments.clone(),
+            &Dispatched::default(),
+            &[],
+        )
+        .await
+        .unwrap();
+    recorder
+        .reply(
+            1,
+            Some("starting".to_owned()),
+            None,
+            vec![LoopCall {
+                call: "call-1".to_owned(),
+                tool: neha_loop::tools::PROCESS_START.to_owned(),
+                arguments: secret_arguments,
+                ..LoopCall::default()
+            }],
+            neha::usage::Usage::default(),
+            Vec::new(),
+            Vec::new(),
+            None,
+        )
+        .await
+        .unwrap();
+
+    // The real runtime receives the Model's raw ProcessCall, as the loop
+    // dispatches it, and must sanitize the label before the process manager.
+    let started = runtime
+        .run_process(
+            None,
+            neha_computer::ProcessCall::Start {
+                command: "sleep 30".to_owned(),
+                cwd: None,
+                pty: false,
+                wait_ms: 0,
+                background: true,
+                label: Some(format!("waiting {secret}")),
+                notify_on_exit: false,
+                watch_idle_secs: None,
+                watch_max_secs: None,
+            },
+        )
+        .await;
+    assert_eq!(
+        started.status,
+        neha_computer::ActionStatus::Succeeded,
+        "{started:?}"
+    );
+    let started_reply: neha_computer::ProcessReply =
+        serde_json::from_str(&started.output.text).expect("the manager start reply");
+    let row = space
+        .plane
+        .store
+        .background_process(computer, started_reply.session.clone())
+        .await
+        .unwrap()
+        .expect("the background row is recorded");
+    assert_eq!(row.label, "", "a secret label is dropped from the row");
+    assert!(!row.label.contains(secret));
+    let manager_list = manager
+        .list_for(
+            &bot.to_string(),
+            &run.to_string(),
+            Some(&row.owner_key),
+            false,
+        )
+        .await;
+    let manager_session = manager_list
+        .sessions
+        .iter()
+        .find(|session| session.session == started_reply.session)
+        .expect("the manager lists the session");
+    assert_eq!(
+        manager_session.label, None,
+        "the manager never receives the secret label"
+    );
+    assert!(
+        !serde_json::to_string(&manager_list)
+            .unwrap()
+            .contains(secret)
+    );
+
+    // A legal label is cleaned and preserved.
+    let cleaned = runtime
+        .run_process(
+            None,
+            neha_computer::ProcessCall::Start {
+                command: "sleep 30".to_owned(),
+                cwd: None,
+                pty: false,
+                wait_ms: 0,
+                background: true,
+                label: Some("  checking\nbuild\u{202e}  ".to_owned()),
+                notify_on_exit: false,
+                watch_idle_secs: None,
+                watch_max_secs: None,
+            },
+        )
+        .await;
+    assert_eq!(
+        cleaned.status,
+        neha_computer::ActionStatus::Succeeded,
+        "{cleaned:?}"
+    );
+    let cleaned_reply: neha_computer::ProcessReply =
+        serde_json::from_str(&cleaned.output.text).expect("the manager start reply");
+    let cleaned_row = space
+        .plane
+        .store
+        .background_process(computer, cleaned_reply.session.clone())
+        .await
+        .unwrap()
+        .expect("the second background row is recorded");
+    assert_eq!(cleaned_row.label, "checking build");
+    let cleaned_list = manager
+        .list_for(
+            &bot.to_string(),
+            &run.to_string(),
+            Some(&cleaned_row.owner_key),
+            false,
+        )
+        .await;
+    assert_eq!(
+        cleaned_list
+            .sessions
+            .iter()
+            .find(|session| session.session == cleaned_reply.session)
+            .unwrap()
+            .label
+            .as_deref(),
+        Some("checking build")
+    );
+    let listed_result = runtime
+        .run_process(None, neha_computer::ProcessCall::List)
+        .await;
+    assert_eq!(
+        listed_result.status,
+        neha_computer::ActionStatus::Succeeded,
+        "{listed_result:?}"
+    );
+    assert!(!listed_result.output.text.contains(secret));
+    assert!(listed_result.output.text.contains("checking build"));
+
+    // A foreground start is sanitized by the same path.
+    let foreground = runtime
+        .run_process(
+            None,
+            neha_computer::ProcessCall::Start {
+                command: "sleep 30".to_owned(),
+                cwd: None,
+                pty: false,
+                wait_ms: 0,
+                background: false,
+                label: Some(format!("job {secret}")),
+                notify_on_exit: false,
+                watch_idle_secs: None,
+                watch_max_secs: None,
+            },
+        )
+        .await;
+    assert_eq!(
+        foreground.status,
+        neha_computer::ActionStatus::Succeeded,
+        "{foreground:?}"
+    );
+    let foreground_reply: neha_computer::ProcessReply =
+        serde_json::from_str(&foreground.output.text).expect("the manager start reply");
+    let foreground_list = manager
+        .list_for(&bot.to_string(), &run.to_string(), None, false)
+        .await;
+    let foreground_session = foreground_list
+        .sessions
+        .iter()
+        .find(|session| session.session == foreground_reply.session)
+        .expect("the manager lists the foreground session");
+    assert_eq!(foreground_session.label, None);
+    assert!(
+        !serde_json::to_string(&foreground_list)
+            .unwrap()
+            .contains(secret)
+    );
+
+    // Recorded events, run_show, run_trace, and the process list carry no
+    // secret label and fall back cleanly.
+    let events = space
+        .plane
+        .store
+        .events_from(neha::seq::Seq::ZERO, 1000)
+        .await
+        .unwrap()
+        .events;
+    let recorded_action = events
+        .iter()
+        .find(|event| {
+            event.kind == EventKind::ActionStarted && event.data["action"] == json!(action)
+        })
+        .expect("the action is recorded");
+    assert_eq!(
+        recorded_action.data["arguments"],
+        json!({"command": "sleep 30", "background": true})
+    );
+    assert!(!recorded_action.data.to_string().contains(secret));
+    let recorded_reply = events
+        .iter()
+        .find(|event| event.kind == EventKind::RunReply)
+        .expect("the reply is recorded");
+    assert!(!recorded_reply.data.to_string().contains(secret));
+
+    let session = crate::identity::Session {
+        id: Id::new(),
+        kind: "cli".to_owned(),
+        name: String::new(),
+        created_at: 0,
+        last_seen: 0,
+        credential_source: None,
+    };
+    let owner_account = Account {
+        id: owner,
+        display_name: "Ada".to_owned(),
+        is_admin: true,
+        role: neha::role::Role::Owner,
+    };
+    let shown = super::super::execute(
+        &space.context(),
+        &owner_account,
+        &session,
+        Id::new(),
+        CommandCall::RunShow { run },
+    )
+    .await
+    .unwrap()
+    .result;
+    assert!(!shown.to_string().contains(secret));
+    assert!(
+        shown["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["id"] == json!(action))
+            .unwrap()
+            .get("summary")
+            .is_none(),
+        "the dropped process label yields no summary"
+    );
+    let trace = super::super::execute(
+        &space.context(),
+        &owner_account,
+        &session,
+        Id::new(),
+        CommandCall::RunTrace(RunTrace {
+            run,
+            step_cursor: None,
+            action_cursor: None,
+            direction: None,
+            limit: None,
+            include_internal: false,
+        }),
+    )
+    .await
+    .unwrap()
+    .result;
+    assert!(!trace.to_string().contains(secret));
+    let listed = super::super::execute(
+        &space.context(),
+        &owner_account,
+        &session,
+        Id::new(),
+        CommandCall::ProcessSessionList(ProcessSessionList {
+            computer: Some(computer),
+            ..Default::default()
+        }),
+    )
+    .await
+    .unwrap()
+    .result;
+    assert!(!listed.to_string().contains(secret));
+    let listed: ProcessSessionListResult = serde_json::from_value(listed).unwrap();
+    let item = |session_id: &str| {
+        listed
+            .sessions
+            .iter()
+            .find(|item| item.session_id == session_id)
+            .expect("the process list shows the background session")
+    };
+    assert!(item(&started_reply.session).label.is_none());
+    assert_eq!(
+        item(&cleaned_reply.session).label.as_deref(),
+        Some("checking build")
+    );
+
+    // Stop the started sessions so no child outlives the test.
+    for session_id in [
+        started_reply.session,
+        cleaned_reply.session,
+        foreground_reply.session,
+    ] {
+        let stopped = runtime
+            .run_process(
+                None,
+                neha_computer::ProcessCall::Stop {
+                    session: session_id,
+                },
+            )
+            .await;
+        assert_eq!(
+            stopped.status,
+            neha_computer::ActionStatus::Succeeded,
+            "{stopped:?}"
+        );
+    }
+}

@@ -3034,6 +3034,16 @@ script_sha256?: string,
  */
 status: ActionStatus,
 /**
+ * The one-line summary the Space derived for the action, when it has
+ * one.
+ */
+summary?: string,
+/**
+ * A short deterministic result cue, such as a non-zero shell exit code
+ * or a built-in count.
+ */
+result_hint?: string,
+/**
  * The text the Model reads; bounded answers may cut it.
  */
 output?: string | null,

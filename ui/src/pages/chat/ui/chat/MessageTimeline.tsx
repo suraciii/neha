@@ -306,9 +306,11 @@ function RunSummaryContent(props: {
     return items.length ? `${count} · ${items.join(", ")}` : count;
   };
   const actionDetail = (action: RunSummaryAction): string | null => {
-    if (action.path) return action.path;
-    if (action.summary) return action.summary;
-    return null;
+    const parts: string[] = [];
+    if (action.path) parts.push(action.path);
+    if (action.summary && action.summary !== action.path) parts.push(action.summary);
+    if (action.result_hint) parts.push(action.result_hint);
+    return parts.length > 0 ? parts.join(" · ") : null;
   };
   const actionFailed = (action: RunSummaryAction): boolean =>
     action.status === "failed" || action.status === "timed_out";

@@ -13,6 +13,7 @@ mod mcp;
 mod read;
 pub(crate) mod recovery;
 mod runtime;
+mod summary;
 
 // The surface this module offered before its split: `crate::commands` and the
 // command tests import these through `runs`.
@@ -571,9 +572,9 @@ fn compact_action(action: &Value) -> Value {
             text.chars().take(512).collect::<String>()
         }),
     });
-    // Keep the omitted-field rule: a null target or server is absent, not an
-    // explicit null.
-    for key in ["computer", "server"] {
+    // Keep the omitted-field rule: a null target, server, or optional display
+    // field is absent, not an explicit null.
+    for key in ["computer", "server", "summary", "result_hint"] {
         if !action[key].is_null() {
             compact[key] = action[key].clone();
         }
@@ -581,9 +582,17 @@ fn compact_action(action: &Value) -> Value {
     compact
 }
 
-fn bounded_run(run: &crate::state::RunView) -> Result<Value, ApiError> {
+fn bounded_run(run: &crate::state::RunView, charms: &[summary::Charms]) -> Result<Value, ApiError> {
     let mut value = serde_json::to_value(run).map_err(json_error)?;
     if let Some(actions) = value.get_mut("actions").and_then(Value::as_array_mut) {
+        for (action, charm) in actions.iter_mut().zip(charms) {
+            if let Some(summary) = &charm.summary {
+                action["summary"] = Value::String(summary.clone());
+            }
+            if let Some(result_hint) = &charm.result_hint {
+                action["result_hint"] = Value::String(result_hint.clone());
+            }
+        }
         for action in actions.iter_mut() {
             let Some(arguments) = action.get("arguments").cloned() else {
                 continue;
@@ -644,18 +653,24 @@ pub(crate) async fn run_show(
     if reread {
         projected = context.store.run_snapshot(run).await.map_err(store_error)?;
     }
-    let selected = {
+    let (selected, charms) = {
         let state = context
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        choose_run(
+        let selected = choose_run(
             projected.as_ref().map(|snapshot| &snapshot.run),
             state.runs.get(&run),
         )
         .filter(|selected| selected.acting == account.id)
         .cloned()
-        .ok_or_else(|| ApiError::not_found("no such run"))?
+        .ok_or_else(|| ApiError::not_found("no such run"))?;
+        let charms = selected
+            .actions
+            .iter()
+            .map(|action| summary::for_action(&state, action))
+            .collect::<Vec<_>>();
+        (selected, charms)
     };
     // Only a queued Run holds a place; the projection counts the earlier
     // active Runs of its Bot without scanning Hot.
@@ -674,7 +689,7 @@ pub(crate) async fn run_show(
     } else {
         None
     };
-    Ok(run_outcome(show_run_value(&selected, position)?))
+    Ok(run_outcome(show_run_value(&selected, position, &charms)?))
 }
 
 fn run_outcome(result: Value) -> Outcome {
@@ -686,8 +701,12 @@ fn run_outcome(result: Value) -> Outcome {
     }
 }
 
-fn show_run_value(run: &RunView, position: Option<u32>) -> Result<Value, ApiError> {
-    let mut value = bounded_run(run)?;
+fn show_run_value(
+    run: &RunView,
+    position: Option<u32>,
+    charms: &[summary::Charms],
+) -> Result<Value, ApiError> {
+    let mut value = bounded_run(run, charms)?;
     if let Some(position) = position {
         value["position"] = json!(position);
     }
@@ -914,6 +933,13 @@ mod tests {
                             "tool": "shell",
                             "status": "succeeded",
                             "output": "ok",
+                            "shell": {
+                                "exit_code": 9,
+                                "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                                "stdout": "ok",
+                                "stdout_truncated": false,
+                                "stdout_complete": true,
+                            },
                         }),
                     )
                     .acting(run.acting),
@@ -990,13 +1016,24 @@ mod tests {
         assert_eq!(shown["status"], json!("succeeded"));
         assert_eq!(shown["reply"], json!(reply));
         assert_eq!(shown["usage"], json!(usage));
-        assert_eq!(shown["actions"], json!(run.actions));
+        let shown_actions = shown["actions"].as_array().unwrap();
+        assert_eq!(shown_actions.len(), run.actions.len());
+        assert_eq!(shown_actions[0]["summary"], json!("true"));
+        assert_eq!(shown_actions[0]["result_hint"], json!("exit 9"));
+        let recorded = serde_json::to_value(&run.actions[0]).unwrap();
+        let mut shown_action = shown_actions[0].clone();
+        let shown_object = shown_action.as_object_mut().unwrap();
+        shown_object.remove("summary");
+        shown_object.remove("result_hint");
+        assert_eq!(shown_action, recorded);
         assert_eq!(shown["steps"], json!(run.steps));
         assert_eq!(shown["plan"], json!(run.plan));
         // The declared answer keeps the action's arguments the wire carries.
         let typed: crate::commands::responses::RunShowResult =
             serde_json::from_value(shown.clone()).expect("the run_show answer fits its type");
         assert_eq!(typed.actions[0].arguments, Some(json!({"command": "true"})));
+        assert_eq!(typed.actions[0].summary.as_deref(), Some("true"));
+        assert_eq!(typed.actions[0].result_hint.as_deref(), Some("exit 9"));
     }
 
     #[test]
@@ -1044,7 +1081,7 @@ mod tests {
             .collect();
 
         let projected = serde_json::to_value(&run).unwrap();
-        let value = bounded_run(&run).unwrap();
+        let value = bounded_run(&run, &[]).unwrap();
         assert_eq!(value["truncated"], true);
         assert_eq!(value["actions"], json!([]));
         assert_eq!(value["steps"], json!([]));
@@ -1068,5 +1105,37 @@ mod tests {
         assert_eq!(decoded.usage, run.usage);
         assert_eq!(decoded.quiet, run.quiet);
         assert_eq!(decoded.origin, run.origin);
+    }
+
+    #[test]
+    fn a_compact_action_keeps_its_summary_and_result_hint() {
+        let mut run = crate::commands::fixtures::run_view(None);
+        run.actions.push(ActionView {
+            id: Id::new(),
+            step: 1,
+            tool: "shell".to_owned(),
+            arguments: json!({"command": "false"}),
+            server: None,
+            computer: None,
+            skill: None,
+            script: None,
+            script_sha256: None,
+            finished: true,
+            status: neha::record::ActionStatus::Failed,
+            output: "x".repeat(RUN_SHOW_BYTES + 1),
+            shell: None,
+            truncated: false,
+            omitted_bytes: 0,
+            error: None,
+            image: None,
+        });
+        let charms = vec![summary::Charms {
+            summary: Some("run check".to_owned()),
+            result_hint: Some("exit 2".to_owned()),
+        }];
+        let value = bounded_run(&run, &charms).unwrap();
+        assert_eq!(value["truncated"], true);
+        assert_eq!(value["actions"][0]["summary"], json!("run check"));
+        assert_eq!(value["actions"][0]["result_hint"], json!("exit 2"));
     }
 }

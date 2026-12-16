@@ -10,7 +10,6 @@ use neha::surface::{
     TraceAction, TraceDirection, TraceReasoning, TraceStep, TraceText,
 };
 use neha_loop::tools;
-use serde_json::Value;
 
 use crate::commands::ensure_result_size;
 use crate::error::ApiError;
@@ -20,6 +19,7 @@ use crate::store::read::{RunListQuery, RunSnapshot, RunSnapshotBatch};
 use crate::store::{ReasoningSummary, StoredReasoning, StoredRunMetadata};
 
 use super::choose_run;
+use super::summary;
 use crate::commands::{
     CommandContext, Outcome, json_error, read as read_command_state, store_error,
 };
@@ -34,7 +34,6 @@ const INLINE_PAGE_BYTES: usize = 128 * 1024;
 /// The serialized size a trace page stays under, leaving room for the frame.
 const PAGE_TARGET_BYTES: usize = 900 * 1024;
 const TRACE_ERROR_BYTES: usize = 512;
-const SUMMARY_CHARS: usize = 180;
 /// The calls one reply's folded line carries. A longer Run still counts every
 /// call in `action_count`; this bounds the list a Message read returns.
 const MAX_SUMMARY_ACTIONS: usize = 24;
@@ -72,14 +71,25 @@ impl ResolvedRun {
     fn action_count(&self) -> u32 {
         match self {
             Self::Hot(run) => action_count(run),
-            Self::Projected(snapshot) => u32::try_from(
-                snapshot
-                    .action_tools
-                    .iter()
-                    .filter(|action| visible_tool(&action.tool, action.server))
-                    .count(),
-            )
-            .unwrap_or(u32::MAX),
+            // A one-Run detail snapshot carries the full actions instead of
+            // the digest the list and summary reads load.
+            Self::Projected(snapshot) => {
+                let count = if snapshot.action_tools.is_empty() {
+                    snapshot
+                        .run
+                        .actions
+                        .iter()
+                        .filter(|action| visible(action))
+                        .count()
+                } else {
+                    snapshot
+                        .action_tools
+                        .iter()
+                        .filter(|action| summary::visible_tool(&action.tool, action.server))
+                        .count()
+                };
+                u32::try_from(count).unwrap_or(u32::MAX)
+            }
         }
     }
 }
@@ -352,7 +362,8 @@ pub(crate) async fn fill_run_summaries(
             || metadata
                 .get(&run.run().id)
                 .is_some_and(|metadata| metadata.has_reasoning);
-        let (actions, action_counts, failed_count) = summary_actions(run);
+        let (actions, action_counts, failed_count) =
+            read_state(state, |state| Ok(summary_actions(state, run)))?;
         let duration_ms = (!actions.is_empty())
             .then(|| run_duration_ms(run.run()))
             .flatten();
@@ -417,6 +428,7 @@ fn created_bots(
 /// still says how many times it used a tool (and how many failed) even though
 /// the sample is short.
 fn summary_actions(
+    state: &State,
     run: &ResolvedRun,
 ) -> (
     Vec<neha::surface::RunSummaryAction>,
@@ -435,22 +447,14 @@ fn summary_actions(
             .iter()
             .filter(|action| visible(action))
             .map(|action| {
-                let summary = match (action.server, action.tool.as_str()) {
-                    (None, tools::SHELL) => shell_action_summary(
-                        action.arguments.get("command").and_then(Value::as_str),
-                        action.shell.as_ref().and_then(|shell| shell.exit_code),
-                    ),
-                    (None, tools::RUN_SKILL_SCRIPT) => {
-                        skill_script_summary(action.script.as_deref())
-                    }
-                    _ => None,
-                };
+                let charms = summary::for_action(state, action);
                 neha::surface::RunSummaryAction {
                     tool: action.tool.clone(),
                     server: action.server,
                     path: action_path(action),
                     status: Some(action.status),
-                    summary,
+                    summary: charms.summary,
+                    result_hint: charms.result_hint,
                     error: summary_error(action.error.as_deref()),
                 }
             })
@@ -458,23 +462,16 @@ fn summary_actions(
         ResolvedRun::Projected(snapshot) => snapshot
             .action_tools
             .iter()
-            .filter(|action| visible_tool(&action.tool, action.server))
+            .filter(|action| summary::visible_tool(&action.tool, action.server))
             .map(|action| {
-                let summary = match (action.server, action.tool.as_str()) {
-                    (None, tools::SHELL) => {
-                        shell_action_summary(action.command.as_deref(), action.exit_code)
-                    }
-                    (None, tools::RUN_SKILL_SCRIPT) => {
-                        skill_script_summary(action.script.as_deref())
-                    }
-                    _ => None,
-                };
+                let charms = summary::for_snapshot(state, action);
                 neha::surface::RunSummaryAction {
                     tool: action.tool.clone(),
                     server: action.server,
                     path: action.path.clone(),
                     status: Some(action.status),
-                    summary,
+                    summary: charms.summary,
+                    result_hint: charms.result_hint,
                     error: summary_error(action.error.as_deref()),
                 }
             })
@@ -512,40 +509,10 @@ fn summary_actions(
     )
 }
 
-/// Concise one-line summary for a `shell` action: first non-empty command line
-/// clipped to 120 characters, plus any non-zero exit code.
-fn shell_action_summary(command: Option<&str>, exit_code: Option<i32>) -> Option<String> {
-    let first_line = command
-        .and_then(|value| value.lines().find(|line| !line.trim().is_empty()))
-        .map(str::trim)
-        .unwrap_or_default();
-    let mut text = if first_line.is_empty() {
-        String::new()
-    } else {
-        clipped(&one_line(first_line), 120)
-    };
-    if let Some(code) = exit_code
-        && code != 0
-    {
-        if text.is_empty() {
-            text = format!("exit {code}");
-        } else {
-            text.push_str(&format!(" · exit {code}"));
-        }
-    }
-    (!text.is_empty()).then_some(text)
-}
-
-/// Concise one-line summary for a `run_skill_script` action.
-fn skill_script_summary(script: Option<&str>) -> Option<String> {
-    let script = script.map(str::trim).unwrap_or_default();
-    (!script.is_empty()).then(|| clipped(&one_line(script), 120))
-}
-
 /// Concise one-line error for a failed action on the folded summary line.
 fn summary_error(error: Option<&str>) -> Option<String> {
     let error = error.map(str::trim).unwrap_or_default();
-    (!error.is_empty()).then(|| clipped(&one_line(error), 140))
+    (!error.is_empty()).then(|| summary::clipped(&summary::one_line(error), 140))
 }
 
 /// The path a file tool named, as the folded line shows its last name.
@@ -791,11 +758,7 @@ fn list_plan(
 }
 
 fn visible(action: &ActionView) -> bool {
-    visible_tool(&action.tool, action.server)
-}
-
-fn visible_tool(tool: &str, server: Option<Id>) -> bool {
-    tools::is_computer(tool) || tool == tools::RUN_SKILL_SCRIPT || server.is_some()
+    summary::visible_tool(&action.tool, action.server)
 }
 
 fn action_count(run: &RunView) -> u32 {
@@ -854,7 +817,10 @@ fn run_list_item(
         cost_micro_usd: costs.map(|c| c.cost_micro_usd),
         unpriced_calls: costs.map(|c| c.unpriced_calls).filter(|n| *n > 0),
         provider_scope: costs.and_then(|c| c.provider_scope),
-        error: run.error.as_deref().map(|error| clipped(error, 200)),
+        error: run
+            .error
+            .as_deref()
+            .map(|error| summary::clipped(error, 200)),
     }
 }
 
@@ -1177,13 +1143,15 @@ fn trace_action(
     arguments: String,
     inline: &mut InlinePage,
 ) -> TraceAction {
+    let charms = summary::for_action(state, action);
     TraceAction {
         action: action.id,
         computer: action.computer,
         tool: action.tool.clone(),
         server: action.server,
         status: action.status,
-        summary: summary(state, action),
+        summary: charms.summary.unwrap_or_else(|| action.tool.clone()),
+        result_hint: charms.result_hint,
         arguments: inline.text(&arguments),
         output: inline.text(&action.output),
         error: action
@@ -1362,207 +1330,6 @@ impl InlinePage {
     }
 }
 
-fn summary(state: &State, action: &ActionView) -> String {
-    let arguments = &action.arguments;
-    let text = match action.tool.as_str() {
-        _ if action.server.is_some() => {
-            let server = action
-                .server
-                .and_then(|server| state.mcps.iter().find(|view| view.server == server))
-                .map_or_else(
-                    || {
-                        action
-                            .server
-                            .map_or_else(String::new, |server| server.to_string())
-                    },
-                    |server| server.name.clone(),
-                );
-            with_scalar(format!("{server} / {}", action.tool), arguments)
-        }
-        tools::SHELL => {
-            let command = argument(arguments, "command");
-            let command = command.lines().next().unwrap_or_default().trim_start();
-            let mut summary = clipped(command, 120);
-            if let Some(code) = action.shell.as_ref().and_then(|shell| shell.exit_code)
-                && code != 0
-            {
-                summary.push_str(&format!(" · exit {code}"));
-            }
-            summary
-        }
-        tools::READ_FILE => argument(arguments, "path"),
-        tools::WRITE_FILE => {
-            let bytes = arguments
-                .get("content")
-                .and_then(Value::as_str)
-                .map_or(0, str::len);
-            format!("{} · {bytes} bytes", argument(arguments, "path"))
-        }
-        tools::LIST_FILES => {
-            let path = argument(arguments, "path");
-            if path.is_empty() {
-                ".".to_owned()
-            } else {
-                path
-            }
-        }
-        tools::SCREENSHOT => "Screenshot".to_owned(),
-        tools::SCREEN_ACT => screen_act_summary(arguments),
-        tools::APP_TYPE_SECRET => {
-            let entry = argument(arguments, "entry");
-            let field = argument(arguments, "field");
-            if field.is_empty() {
-                format!("type secret {entry}")
-            } else {
-                format!("type secret {entry} ({field})")
-            }
-        }
-        tools::RUN_SKILL_SCRIPT => {
-            let skill = action
-                .skill
-                .and_then(|skill| state.skill(skill))
-                .map_or_else(
-                    || {
-                        action
-                            .skill
-                            .map_or_else(String::new, |skill| skill.to_string())
-                    },
-                    |skill| skill.name.clone(),
-                );
-            format!("{skill} / {}", action.script.as_deref().unwrap_or_default())
-        }
-        tool => with_scalar(tool.to_owned(), arguments),
-    };
-    clipped(&one_line(&text), SUMMARY_CHARS)
-}
-
-fn with_scalar(prefix: String, arguments: &Value) -> String {
-    match arguments.as_object().and_then(|object| {
-        object.values().find_map(|value| match value {
-            Value::String(_) | Value::Number(_) | Value::Bool(_) => Some(scalar(Some(value))),
-            _ => None,
-        })
-    }) {
-        Some(value) => format!("{prefix} · {}", clipped(&value, 60)),
-        None => prefix,
-    }
-}
-
-fn argument(arguments: &Value, name: &str) -> String {
-    arguments
-        .get(name)
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned()
-}
-
-fn scalar(value: Option<&Value>) -> String {
-    match value {
-        Some(Value::String(value)) => value.clone(),
-        Some(Value::Number(value)) => value.to_string(),
-        Some(Value::Bool(value)) => value.to_string(),
-        _ => String::new(),
-    }
-}
-
-/// Summarizes one `screen_act` batch by its first actions.
-///
-/// The model writes the batch; the reader needs the shape of what it did, not
-/// every coordinate. Three actions name the sequence and the rest stay a
-/// count.
-fn screen_act_summary(arguments: &Value) -> String {
-    let Some(actions) = arguments.get("actions").and_then(Value::as_array) else {
-        return "Screen".to_owned();
-    };
-    if actions.is_empty() {
-        return "Screen".to_owned();
-    }
-    let mut parts: Vec<String> = actions.iter().take(3).map(screen_action_summary).collect();
-    if actions.len() > parts.len() {
-        parts.push("…".to_owned());
-    }
-    parts.join(" → ")
-}
-
-/// Summarizes one action of a `screen_act` batch.
-fn screen_action_summary(action: &Value) -> String {
-    let kind = action
-        .get("kind")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let point = || format!("({}, {})", scalar(action.get("x")), scalar(action.get("y")));
-    match kind {
-        "left_click" => format!("click {}", point()),
-        "double_click" => format!("double click {}", point()),
-        "triple_click" => format!("triple click {}", point()),
-        "right_click" => format!("right click {}", point()),
-        "mouse_move" => format!("move pointer to {}", point()),
-        "left_click_drag" => format!(
-            "drag ({}, {}) → ({}, {})",
-            scalar(action.get("start_x")),
-            scalar(action.get("start_y")),
-            scalar(action.get("end_x")),
-            scalar(action.get("end_y")),
-        ),
-        "left_mouse_down" => "press left button".to_owned(),
-        "left_mouse_up" => "release left button".to_owned(),
-        "type" => {
-            let text = argument(action, "text");
-            format!(
-                "type \"{}\"",
-                clipped(text.lines().next().unwrap_or_default(), 60)
-            )
-        }
-        "type_secret" => {
-            let entry = argument(action, "entry");
-            let field = argument(action, "field");
-            if field.is_empty() {
-                format!("type secret {entry}")
-            } else {
-                format!("type secret {entry} ({field})")
-            }
-        }
-        "key" => format!("key {}", argument(action, "keys")),
-        "scroll" => {
-            let direction = argument(action, "direction");
-            let amount = action
-                .get("amount")
-                .map_or_else(|| "1".to_owned(), |amount| scalar(Some(amount)));
-            if direction.is_empty() {
-                "scroll".to_owned()
-            } else {
-                format!("scroll {direction} {amount}")
-            }
-        }
-        "cursor_position" => "cursor position".to_owned(),
-        "wait" => format!("wait {} ms", scalar(action.get("ms"))),
-        other => other.to_owned(),
-    }
-}
-
-fn one_line(text: &str) -> String {
-    text.chars()
-        .map(|character| {
-            if character.is_control() {
-                ' '
-            } else {
-                character
-            }
-        })
-        .collect()
-}
-
-fn clipped(text: &str, maximum: usize) -> String {
-    let mut result = String::new();
-    for character in text.chars().take(maximum.saturating_sub(1)) {
-        result.push(character);
-    }
-    if text.chars().count() >= maximum {
-        result.push('…');
-    }
-    result
-}
-
 fn truncate_bytes(text: &str, maximum: usize) -> String {
     if text.len() <= maximum {
         return text.to_owned();
@@ -1576,83 +1343,16 @@ fn truncate_bytes(text: &str, maximum: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use neha::record::ActionStatus;
-    use serde_json::{Value, json};
-
-    use super::{ActionView, State, clipped, one_line, summary, trace_cwd_for, truncate_bytes};
-
-    fn action(tool: &str, arguments: Value) -> ActionView {
-        ActionView {
-            id: neha::id::Id::new(),
-            step: 1,
-            tool: tool.to_owned(),
-            arguments,
-            server: None,
-            skill: None,
-            script: None,
-            script_sha256: None,
-            finished: true,
-            status: ActionStatus::Succeeded,
-            output: String::new(),
-            shell: None,
-            truncated: false,
-            omitted_bytes: 0,
-            error: None,
-            image: None,
-            computer: None,
-        }
-    }
+    use super::{State, trace_cwd_for, truncate_bytes};
 
     #[test]
-    fn clipping_and_truncation_keep_utf8_characters_whole() {
+    fn truncation_keeps_utf8_characters_whole() {
         let text = "é".repeat(500);
-        let folded = clipped(&text, 120);
-        assert_eq!(folded.chars().count(), 120, "{folded}");
-        assert!(folded.ends_with('…'), "{folded}");
         let cut = truncate_bytes(&text, 50);
         assert!(cut.len() <= 50, "{} bytes", cut.len());
         assert!(cut.ends_with('…'), "{cut}");
         assert!(cut.chars().count() <= 24, "{cut}");
         assert_eq!(truncate_bytes("short", 10), "short");
-        assert_eq!(one_line("a\nb\u{1b}c"), "a b c");
-    }
-
-    #[test]
-    fn a_screen_act_summary_names_its_first_actions() {
-        let state = State::default();
-        assert_eq!(
-            summary(
-                &state,
-                &action(
-                    "screen_act",
-                    json!({"actions": [
-                        {"kind": "left_click", "x": 12, "y": 34},
-                        {"kind": "type", "text": "hello\nworld"},
-                        {"kind": "key", "keys": "Return"},
-                        {"kind": "wait", "ms": 500},
-                    ]})
-                )
-            ),
-            "click (12, 34) → type \"hello\" → key Return → …"
-        );
-        assert_eq!(
-            summary(
-                &state,
-                &action(
-                    "screen_act",
-                    json!({"actions": [
-                        {"kind": "scroll", "x": 1, "y": 2, "direction": "down", "amount": 3},
-                        {"kind": "cursor_position"},
-                    ]})
-                )
-            ),
-            "scroll down 3 → cursor position"
-        );
-        assert_eq!(
-            summary(&state, &action("screen_act", json!({"actions": []}))),
-            "Screen"
-        );
-        assert_eq!(summary(&state, &action("screen_act", json!({}))), "Screen");
     }
 
     #[test]

@@ -6886,20 +6886,24 @@ mod read_details {
             .call(&details.owner, CommandCall::RunTrace(details.trace(run.id)))
             .await
             .unwrap();
-        let summaries = trace["steps"][0]["actions"]
-            .as_array()
-            .unwrap()
+        let actions = trace["steps"][0]["actions"].as_array().unwrap();
+        let summaries = actions
             .iter()
             .map(|action| action["summary"].as_str().unwrap().to_owned())
             .collect::<Vec<_>>();
+        let result_hints = actions
+            .iter()
+            .map(|action| {
+                action
+                    .get("result_hint")
+                    .and_then(serde_json::Value::as_str)
+            })
+            .collect::<Vec<_>>();
         assert_eq!(
             summaries,
-            vec![
-                "printf first · exit 7",
-                "notes.txt · 3 bytes",
-                "Docs / search · needle"
-            ]
+            vec!["printf first", "notes.txt", "Docs / search · needle"]
         );
+        assert_eq!(result_hints, vec![Some("exit 7"), None, None]);
         assert!(
             summaries
                 .iter()
@@ -6911,10 +6915,17 @@ mod read_details {
     async fn internal_tools_are_hidden_unless_the_raw_trace_asks_for_them() {
         let details = Details::open().await;
         let mut run = details.run.clone();
+        run.actions.push(action(
+            1,
+            "remember",
+            json!({"kind": "note", "text": "x"}),
+            "",
+        ));
         run.actions
             .push(action(1, "task_create", json!({"title": "task"}), ""));
         run.actions
             .push(action(1, "handoff_to_bot", json!({"text": "note"}), ""));
+        run.actions.push(action(1, "load_tools", json!({}), ""));
         run.actions
             .push(action(1, "shell", json!({"command": "true"}), "ok"));
         let mut skill = action(1, "run_skill_script", json!({}), "ok");
@@ -6936,8 +6947,17 @@ mod read_details {
             .iter()
             .map(|action| action["tool"].as_str().unwrap())
             .collect::<Vec<_>>();
-        assert_eq!(tools, vec!["shell", "run_skill_script", "search"]);
-        assert_eq!(external["run"]["action_count"], json!(3));
+        assert_eq!(
+            tools,
+            vec![
+                "task_create",
+                "handoff_to_bot",
+                "shell",
+                "run_skill_script",
+                "search"
+            ]
+        );
+        assert_eq!(external["run"]["action_count"], json!(5));
 
         let mut raw = details.trace(run.id);
         raw.include_internal = true;
@@ -6945,7 +6965,7 @@ mod read_details {
             .call(&details.owner, CommandCall::RunTrace(raw))
             .await
             .unwrap();
-        assert_eq!(raw["steps"][0]["actions"].as_array().unwrap().len(), 5);
+        assert_eq!(raw["steps"][0]["actions"].as_array().unwrap().len(), 7);
     }
 
     #[tokio::test]
@@ -7067,6 +7087,12 @@ mod read_details {
         run.chat = group;
         run.actions
             .push(action(1, "shell", json!({"command": "true"}), "ok"));
+        run.actions.push(action(
+            1,
+            "space_list_computers",
+            json!({"summary": "ignored"}),
+            r#"{"computers":[{"id":1},{"id":2}]}"#,
+        ));
         details.replace_run(&run);
         {
             let mut state = details.space.plane.state.write().unwrap();
@@ -7134,6 +7160,35 @@ mod read_details {
             spectator_read[0].get("run_summary"),
             None,
             "a group reader never reads another User's Run entry: {spectator_read}"
+        );
+        assert!(
+            !spectator_read.to_string().contains("space_list_computers"),
+            "a spectator learns no action or summary details: {spectator_read}"
+        );
+        for command in [
+            CommandCall::RunShow { run: run.id },
+            CommandCall::RunTrace(details.trace(run.id)),
+        ] {
+            assert_eq!(
+                refused(details.call(&outsider, command).await).code(),
+                ErrorCode::NotFound,
+                "a group spectator never reads another User's Run details"
+            );
+        }
+        let listed = details
+            .call(
+                &outsider,
+                CommandCall::RunList(RunList {
+                    chat: Some(group),
+                    ..RunList::default()
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            listed["runs"],
+            json!([]),
+            "a spectator learns no Run identifiers for the Group"
         );
     }
 
@@ -7435,6 +7490,7 @@ mod read_details {
         assert_eq!(summary["action_count"], json!(1));
         assert_eq!(summary["actions"][0]["tool"], json!("write_file"));
         assert_eq!(summary["actions"][0]["path"], json!("report.md"));
+        assert_eq!(summary["actions"][0]["summary"], json!("report.md"));
     }
 
     #[tokio::test]
@@ -7569,7 +7625,7 @@ mod read_details {
             .await
             .unwrap();
         let summary = &read[0]["run_summary"];
-        assert_eq!(summary["action_count"], json!(31));
+        assert_eq!(summary["action_count"], json!(34));
         assert_eq!(
             summary["created_bots"],
             json!([{"bot": created, "instructions_failed": true}])
@@ -7822,13 +7878,15 @@ mod read_details {
         assert_eq!(actions.len(), 6);
         assert_eq!(actions[0]["status"], json!("succeeded"));
         assert_eq!(actions[0]["summary"], json!("curl -s https://example.com"));
+        assert!(actions[0].get("result_hint").is_none());
         assert!(actions[0].get("error").is_none());
 
         assert_eq!(actions[1]["status"], json!("failed"));
         assert_eq!(
             actions[1]["summary"],
-            json!("python3 fetch.py --city cangzhou · exit 1")
+            json!("python3 fetch.py --city cangzhou")
         );
+        assert_eq!(actions[1]["result_hint"], json!("exit 1"));
         assert_eq!(
             actions[1]["error"],
             json!("the Computer could not be started second line")
@@ -7836,21 +7894,449 @@ mod read_details {
 
         assert_eq!(actions[2]["status"], json!("timed_out"));
         assert_eq!(actions[2]["summary"], json!("sleep 999"));
+        assert!(actions[2].get("result_hint").is_none());
         assert_eq!(actions[2]["error"], json!("command timed out"));
 
         assert_eq!(actions[3]["status"], json!("succeeded"));
         assert_eq!(actions[3]["summary"], json!("scripts/check.sh"));
+        assert!(actions[3].get("result_hint").is_none());
 
         assert_eq!(actions[4]["status"], json!("succeeded"));
         assert_eq!(actions[4]["path"], json!("notes/plan.md"));
-        assert!(actions[4].get("summary").is_none());
+        assert_eq!(actions[4]["summary"], json!("notes/plan.md"));
+        assert!(actions[4].get("result_hint").is_none());
 
         assert_eq!(actions[5]["status"], json!("succeeded"));
         assert_eq!(actions[5]["server"], json!(mcp_server));
-        assert!(
-            actions[5].get("summary").is_none(),
-            "MCP tool named shell must not extract raw command JSON: {actions:?}"
+        assert_eq!(
+            actions[5]["summary"],
+            json!(format!("{mcp_server} / shell"))
         );
+        let mcp_summary = actions[5]["summary"].as_str().unwrap();
+        assert!(
+            !mcp_summary.contains("secret") && !mcp_summary.contains("raw"),
+            "MCP tool named shell must not extract raw command JSON: {mcp_summary}"
+        );
+        assert!(actions[5].get("result_hint").is_none());
+    }
+
+    #[tokio::test]
+    async fn projected_run_summary_trace_and_show_share_intent_mcp_value_and_visible_actions() {
+        let details = Details::open().await;
+        let reply = Id::new();
+        let mut run = details.run.clone();
+        run.reply = Some(reply);
+        details.record_run(&run, true).await;
+
+        let mcp_server = Id::new();
+        let skill_id = Id::new();
+        details
+            .space
+            .plane
+            .state
+            .write()
+            .unwrap()
+            .mcps
+            .push(McpServerView {
+                server: mcp_server,
+                name: "Docs".to_owned(),
+                url: Some("https://example.com/mcp".to_owned()),
+                command: None,
+                args: Vec::new(),
+                env: Default::default(),
+                cwd: None,
+                data_cwd: false,
+                scope: neha::record::McpScope::Space,
+                user: None,
+                by: details.owner.id,
+                plugin: None,
+                headers: Default::default(),
+                oauth_client: None,
+                auth_required: false,
+                seq: Seq::ZERO,
+            });
+
+        let pair = |action: Id,
+                    tool: &str,
+                    start: serde_json::Value,
+                    finish: serde_json::Value|
+         -> Vec<EventDraft> {
+            let mut started = start;
+            started["run"] = json!(run.id);
+            started["step"] = json!(1);
+            started["action"] = json!(action);
+            started["tool"] = json!(tool);
+            let mut finished = finish;
+            finished["run"] = json!(run.id);
+            finished["step"] = json!(1);
+            finished["action"] = json!(action);
+            finished["tool"] = json!(tool);
+            vec![
+                EventDraft::new(EventKind::ActionStarted, Author::Bot(details.bot), started)
+                    .acting(details.owner.id),
+                EventDraft::new(
+                    EventKind::ActionFinished,
+                    Author::Bot(details.bot),
+                    finished,
+                )
+                .acting(details.owner.id),
+            ]
+        };
+        let shell_shell = |code: i32| {
+            json!({
+                "exit_code": code,
+                "stdout_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                "stdout": "",
+                "stdout_truncated": false,
+                "stdout_complete": true,
+            })
+        };
+        let large_listing = (0..1500)
+            .map(|index| format!("file-{index}.txt"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(large_listing.len() > 4096);
+
+        let mut drafts = Vec::new();
+        drafts.extend(pair(
+            Id::new(),
+            "shell",
+            json!({"arguments": {"command": "ls -la", "summary": "检查目录"}}),
+            json!({"status": "succeeded", "output": "total 0\n", "shell": shell_shell(0)}),
+        ));
+        drafts.extend(pair(
+            Id::new(),
+            "shell",
+            json!({"arguments": {"command": "false", "summary": "运行检查"}}),
+            json!({
+                "status": "failed",
+                "output": "",
+                "error": "boom",
+                "shell": shell_shell(2),
+            }),
+        ));
+        drafts.extend(pair(
+            Id::new(),
+            "process_start",
+            json!({"arguments": {
+                "command": format!("echo {}", "x".repeat(3000)),
+                "label": "启动本地服务",
+            }}),
+            json!({"status": "succeeded", "output": "started"}),
+        ));
+        drafts.extend(pair(
+            Id::new(),
+            "space_list_computers",
+            json!({"arguments": {"summary": "ignored"}}),
+            json!({
+                "status": "succeeded",
+                "output": json!({"computers": [{"id": 1}, {"id": 2}]}).to_string(),
+            }),
+        ));
+        drafts.extend(pair(
+            Id::new(),
+            "list_files",
+            json!({"arguments": {"path": "docs"}}),
+            json!({"status": "succeeded", "output": large_listing.clone()}),
+        ));
+        drafts.extend(pair(
+            Id::new(),
+            "read_file",
+            json!({"arguments": {"path": "docs/a.md"}}),
+            json!({"status": "succeeded", "output": "content"}),
+        ));
+        drafts.extend(pair(
+            Id::new(),
+            "transfer_file",
+            json!({"arguments": {"from_path": "/tmp/src.bin", "to_path": "/home/dst.bin"}}),
+            json!({"status": "succeeded", "output": "copied"}),
+        ));
+        drafts.extend(pair(
+            Id::new(),
+            "run_skill_script",
+            json!({
+                "skill": skill_id,
+                "script": "check.sh",
+                "arguments": {"skill": "deploy", "script": "check.sh"},
+            }),
+            json!({"status": "succeeded", "output": "ok"}),
+        ));
+        drafts.extend(pair(
+            Id::new(),
+            "search",
+            json!({
+                "server": mcp_server,
+                "arguments": {
+                    "url": "https://example.com",
+                    "query": "needle",
+                    "blob": "x".repeat(3000),
+                },
+            }),
+            json!({"status": "succeeded", "output": "results"}),
+        ));
+        drafts.extend(pair(
+            Id::new(),
+            "typed",
+            json!({
+                "server": mcp_server,
+                "arguments": {"limit": 5, "ok": true},
+            }),
+            json!({"status": "succeeded", "output": "ok"}),
+        ));
+        drafts.extend(pair(
+            Id::new(),
+            "lookup",
+            json!({
+                "server": mcp_server,
+                "arguments": {
+                    "api_key": "sk-projected-secret",
+                    "token": "tok-projected-secret",
+                    "note": "hello world",
+                    "padding": format!("hello\u{0}world{}", "x".repeat(3000)),
+                },
+            }),
+            json!({"status": "succeeded", "output": "ok"}),
+        ));
+        drafts.extend(pair(
+            Id::new(),
+            "space_list_bots",
+            json!({"arguments": {}}),
+            json!({
+                "status": "succeeded",
+                "output": json!({"bots": [{"id": 1}, {"id": 2}]}).to_string(),
+            }),
+        ));
+        drafts.extend(pair(
+            Id::new(),
+            "list_computers",
+            json!({"arguments": {}}),
+            json!({
+                "status": "succeeded",
+                "output": json!({"computers": [{"id": 1}]}).to_string(),
+            }),
+        ));
+        drafts.extend(pair(
+            Id::new(),
+            "screen_act",
+            json!({"arguments": {"actions": [
+                {"kind": "left_click", "x": 12, "y": 34},
+                {"kind": "type", "text": "hello world ".repeat(300)},
+                {"kind": "key", "keys": "Return"},
+                {"kind": "wait", "ms": 500},
+            ]}}),
+            json!({"status": "succeeded", "output": "done"}),
+        ));
+        drafts.extend(pair(
+            Id::new(),
+            "app_type_secret",
+            json!({
+                "arguments": {
+                    "target": "e1",
+                    "entry": "vault-entry",
+                    "field": "password",
+                },
+            }),
+            json!({"status": "succeeded", "output": "typed"}),
+        ));
+        drafts.push(
+            EventDraft::new(
+                EventKind::RunFinished,
+                Author::Bot(details.bot),
+                json!({
+                    "run": run.id,
+                    "status": "succeeded",
+                    "reply": reply,
+                    "usage": neha::usage::Usage::default(),
+                    "error": null,
+                }),
+            )
+            .acting(details.owner.id),
+        );
+        drafts.push(
+            EventDraft::new(
+                EventKind::MessageAdded,
+                Author::Bot(details.bot),
+                json!({"message": reply, "chat": details.chat, "text": "done", "run": run.id}),
+            )
+            .acting(details.owner.id),
+        );
+        details
+            .space
+            .record(Id::new(), "projected-summary-intent", drafts, json!({}))
+            .await;
+
+        let read = details
+            .call(
+                &details.owner,
+                CommandCall::ConversationRead {
+                    conversation: details.chat,
+                    from: None,
+                    thread: None,
+                },
+            )
+            .await
+            .unwrap();
+        let summary = &read[0]["run_summary"];
+        assert_eq!(summary["action_count"], json!(15));
+        assert_eq!(summary["failed_count"], json!(1));
+        let actions = summary["actions"].as_array().unwrap();
+        assert_eq!(actions.len(), 15);
+        let tools = actions
+            .iter()
+            .map(|action| action["tool"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            tools,
+            [
+                "shell",
+                "shell",
+                "process_start",
+                "space_list_computers",
+                "list_files",
+                "read_file",
+                "transfer_file",
+                "run_skill_script",
+                "search",
+                "typed",
+                "lookup",
+                "space_list_bots",
+                "list_computers",
+                "screen_act",
+                "app_type_secret",
+            ]
+        );
+        let projected_summaries: [Option<&str>; 15] = [
+            Some("检查目录"),
+            Some("运行检查"),
+            Some("启动本地服务"),
+            None,
+            Some("docs"),
+            Some("docs/a.md"),
+            Some("src.bin → dst.bin"),
+            Some("deploy / check.sh"),
+            Some("Docs / search · needle"),
+            Some("Docs / typed · 5"),
+            Some("Docs / lookup · hello world"),
+            None,
+            None,
+            Some("click → type → key → …"),
+            None,
+        ];
+        let hints: [Option<&str>; 15] = [
+            None,
+            Some("exit 2"),
+            None,
+            Some("2 computers"),
+            Some("1500 entries"),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some("2 bots"),
+            Some("1 computer"),
+            None,
+            None,
+        ];
+        let action_text = |action: &serde_json::Value, key: &str| {
+            action
+                .get(key)
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+        };
+        let assert_actions =
+            |actions: &[serde_json::Value], summaries: &[Option<&str>], context: &str| {
+                assert_eq!(actions.len(), summaries.len(), "{context}");
+                for (index, action) in actions.iter().enumerate() {
+                    assert_eq!(
+                        action_text(action, "summary"),
+                        summaries[index].map(str::to_owned),
+                        "{context} action {index} summary: {action}"
+                    );
+                    assert_eq!(
+                        action_text(action, "result_hint"),
+                        hints[index].map(str::to_owned),
+                        "{context} action {index} result hint: {action}"
+                    );
+                }
+            };
+        assert_actions(actions, &projected_summaries, "projected summary");
+        assert_eq!(actions[1]["error"], json!("boom"));
+        assert_eq!(
+            actions[2]["summary"],
+            json!("启动本地服务"),
+            "a large process command does not hide its label in the projection"
+        );
+        assert_eq!(actions[4]["path"], json!("docs"));
+        let serialized_actions = json!(actions).to_string();
+        for secret in [
+            "vault-entry",
+            "password",
+            "sk-projected-secret",
+            "tok-projected-secret",
+        ] {
+            assert!(
+                !serialized_actions.contains(secret),
+                "{secret} leaked into the projected summary: {serialized_actions}"
+            );
+        }
+        let screen_summary = actions[13]["summary"].as_str().unwrap();
+        for leaked in ["12", "34", "hello", "world", "Return", "500"] {
+            assert!(
+                !screen_summary.contains(leaked),
+                "{leaked} leaked into the screen_act summary: {screen_summary}"
+            );
+        }
+
+        let trace = details
+            .call(&details.owner, CommandCall::RunTrace(details.trace(run.id)))
+            .await
+            .unwrap();
+        assert_eq!(trace["run"]["action_count"], json!(15));
+        let trace_actions = trace["steps"][0]["actions"].as_array().unwrap();
+        let trace_tools = trace_actions
+            .iter()
+            .map(|action| action["tool"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            trace_tools, tools,
+            "a space action stays visible in both the projected summary and the trace"
+        );
+        let trace_summaries: [Option<&str>; 15] = [
+            Some("检查目录"),
+            Some("运行检查"),
+            Some("启动本地服务"),
+            Some("space_list_computers"),
+            Some("docs"),
+            Some("docs/a.md"),
+            Some("src.bin → dst.bin"),
+            Some("deploy / check.sh"),
+            Some("Docs / search · needle"),
+            Some("Docs / typed · 5"),
+            Some("Docs / lookup · hello world"),
+            Some("space_list_bots"),
+            Some("list_computers"),
+            Some("click → type → key → …"),
+            Some("app_type_secret"),
+        ];
+        assert_actions(trace_actions, &trace_summaries, "trace");
+        let secret_summary = trace_actions[14]["summary"].as_str().unwrap();
+        assert!(!secret_summary.contains("vault-entry"));
+        assert!(!secret_summary.contains("password"));
+        assert!(
+            !trace_actions[10]["summary"]
+                .as_str()
+                .unwrap()
+                .contains("sk-projected-secret")
+        );
+
+        let shown = details
+            .call(&details.owner, CommandCall::RunShow { run: run.id })
+            .await
+            .unwrap();
+        let shown_actions = shown["actions"].as_array().unwrap();
+        assert_actions(shown_actions, &projected_summaries, "run_show");
     }
 
     #[tokio::test]

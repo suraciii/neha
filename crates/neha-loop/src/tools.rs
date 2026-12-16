@@ -83,6 +83,9 @@ pub const MAX_SUBAGENT_PROMPT_BYTES: usize = 32 * 1024;
 /// The longest a `key` tool call's chord may be, in bytes.
 const MAX_KEY_CHARS: usize = 64;
 
+/// The longest intent summary a broad built-in tool accepts, in characters.
+pub const MAX_SUMMARY_CHARS: usize = 80;
+
 /// Every managed process tool, in the order they are offered.
 pub const PROCESS_NAMES: &[&str] = &[
     PROCESS_START,
@@ -279,6 +282,16 @@ pub fn is_builtin(name: &str) -> bool {
     NAMES.contains(&name)
 }
 
+/// Returns whether a tool accepts the optional `summary` argument for live
+/// progress.
+///
+/// Only the broad built-in tools take it; [`parse`] accepts and drops the
+/// field before execution, and the recording layer sanitizes the raw value.
+#[must_use]
+pub fn takes_summary(tool: &str) -> bool {
+    matches!(tool, SHELL | SCREEN_ACT | RUN_SKILL_SCRIPT)
+}
+
 /// Returns whether a tool is a Record tool the loop answers itself.
 ///
 /// A Record tool reaches no Computer, asks no approval, and is never covered
@@ -382,6 +395,19 @@ pub fn specs() -> Vec<ToolSpec> {
     specs_for(ShellTarget::Posix)
 }
 
+/// The optional `summary` property broad built-in tools advertise.
+///
+/// It carries a short intent phrase for live progress; [`parse`] accepts and
+/// drops it so it never enters an execution call.
+fn summary_schema() -> serde_json::Value {
+    json!({
+        "type": "string",
+        "minLength": 1,
+        "maxLength": MAX_SUMMARY_CHARS,
+        "description": "Optional short 2-8 word intent in the user's language (no raw commands or secrets), shown as live progress."
+    })
+}
+
 /// Returns the tools every Bot has, tailored to the Run's shell family.
 #[must_use]
 pub fn specs_for(shell: ShellTarget) -> Vec<ToolSpec> {
@@ -420,7 +446,8 @@ pub fn specs_for(shell: ShellTarget) -> Vec<ToolSpec> {
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "command": {"type": "string", "description": shell_command_description}
+                    "command": {"type": "string", "description": shell_command_description},
+                    "summary": summary_schema()
                 },
                 "required": ["command"],
                 "additionalProperties": false
@@ -496,7 +523,8 @@ pub fn specs_for(shell: ShellTarget) -> Vec<ToolSpec> {
                         "type": "array",
                         "items": {"type": "string"},
                         "description": "The arguments passed after the script."
-                    }
+                    },
+                    "summary": summary_schema()
                 },
                 "required": ["skill", "script"],
                 "additionalProperties": false
@@ -1484,7 +1512,8 @@ pub fn screen_specs() -> Vec<ToolSpec> {
                     "observe": {
                         "type": "boolean",
                         "description": "Capture and return a fresh screenshot after the last action (default true)."
-                    }
+                    },
+                    "summary": summary_schema()
                 },
                 "required": ["actions"],
                 "additionalProperties": false
@@ -2252,6 +2281,9 @@ struct ScriptArguments {
     script: String,
     #[serde(default)]
     arguments: Vec<String>,
+    /// Optional live-progress intent phrase; accepted and dropped on parse.
+    #[serde(default)]
+    summary: Option<String>,
 }
 
 /// Parses the arguments of a `request_takeover` call.
@@ -2473,6 +2505,8 @@ pub fn parse(name: &str, arguments: &str) -> Result<Call, String> {
             }
             let arguments: ScriptArguments =
                 serde_json::from_str(arguments).map_err(|error| error.to_string())?;
+            // `summary` only describes the call for live progress.
+            let _ = arguments.summary;
             if arguments.arguments.len() > 64 {
                 return Err("a script takes at most 64 arguments".to_owned());
             }
@@ -3063,6 +3097,8 @@ pub fn action(name: &str, arguments: &str) -> Result<Action, String> {
         SHELL => {
             let arguments: ShellArguments =
                 serde_json::from_str(arguments).map_err(|error| error.to_string())?;
+            // `summary` only describes the call for live progress.
+            let _ = arguments.summary;
             if arguments.command.trim().is_empty() {
                 return Err("the shell tool needs a command".to_owned());
             }
@@ -3138,6 +3174,8 @@ fn without_computer(arguments: &str) -> std::borrow::Cow<'_, str> {
 fn screen_batch(arguments: &str) -> Result<ScreenBatch, String> {
     let arguments: ScreenActArguments =
         serde_json::from_str(arguments).map_err(|error| error.to_string())?;
+    // `summary` only describes the call for live progress.
+    let _ = arguments.summary;
     let total = arguments.actions.len();
     if total == 0 {
         return Err("a screen_act call needs at least one action".to_owned());
@@ -3646,6 +3684,10 @@ fn check_path(path: &str) -> Result<(), String> {
 #[serde(deny_unknown_fields)]
 struct ShellArguments {
     command: String,
+    /// Optional live-progress intent phrase; accepted and dropped before the
+    /// action reaches the Computer.
+    #[serde(default)]
+    summary: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -3784,6 +3826,10 @@ struct DeleteCredentialArguments {
 struct ScreenActArguments {
     actions: Vec<serde_json::Value>,
     observe: Option<bool>,
+    /// Optional live-progress intent phrase; accepted and dropped before the
+    /// batch reaches the Space.
+    #[serde(default)]
+    summary: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -4641,6 +4687,184 @@ mod tests {
         assert!(action("unknown", "{}").is_err());
         let long = serde_json::json!({"path": "x".repeat(5000)});
         assert!(action("read_file", &long.to_string()).is_err());
+    }
+
+    #[test]
+    fn only_broad_tools_advertise_an_optional_summary() {
+        use super::{ShellTarget, specs_for};
+
+        for target in [
+            ShellTarget::Posix,
+            ShellTarget::PowerShell,
+            ShellTarget::Mixed,
+        ] {
+            for spec in specs_for(target)
+                .into_iter()
+                .chain(screen_specs())
+                .chain(super::subagent_specs())
+                .chain(multi_computer_specs())
+                .chain(space_management_specs())
+                .chain(super::app_specs())
+                .chain(std::iter::once(load_tools_spec()))
+                .chain(std::iter::once(takeover_spec()))
+            {
+                let summary = spec.parameters["properties"].get("summary");
+                assert_eq!(
+                    summary.is_some(),
+                    super::takes_summary(&spec.name),
+                    "only broad tools advertise summary: {}",
+                    spec.name
+                );
+                let Some(summary) = summary else {
+                    continue;
+                };
+                assert_eq!(summary["type"], "string", "{}", spec.name);
+                assert_eq!(summary["minLength"], 1, "{}", spec.name);
+                assert_eq!(
+                    summary["maxLength"],
+                    super::MAX_SUMMARY_CHARS,
+                    "{}",
+                    spec.name
+                );
+                assert!(
+                    !spec.parameters["required"]
+                        .as_array()
+                        .expect("a required list")
+                        .iter()
+                        .any(|field| field == "summary"),
+                    "summary is optional: {}",
+                    spec.name
+                );
+                assert_eq!(spec.parameters["additionalProperties"], false);
+            }
+        }
+        assert_eq!(super::MAX_SUMMARY_CHARS, 80);
+
+        let spec = |name: &str| {
+            specs()
+                .into_iter()
+                .chain(screen_specs())
+                .find(|spec| spec.name == name)
+                .expect("a built-in schema")
+        };
+        assert_eq!(
+            spec(SHELL).parameters["required"],
+            serde_json::json!(["command"])
+        );
+        assert_eq!(
+            spec(SCREEN_ACT).parameters["required"],
+            serde_json::json!(["actions"])
+        );
+        assert_eq!(
+            spec(RUN_SKILL_SCRIPT).parameters["required"],
+            serde_json::json!(["skill", "script"])
+        );
+        let start = spec(PROCESS_START);
+        assert!(
+            start.parameters["properties"].get("summary").is_none(),
+            "process_start reuses its label instead of a summary"
+        );
+        assert_eq!(
+            start.parameters["properties"]["label"],
+            serde_json::json!({"type": "string", "description": "Short name the user sees."})
+        );
+        assert_eq!(start.parameters["required"], serde_json::json!(["command"]));
+    }
+
+    #[test]
+    fn a_summary_is_accepted_and_dropped_before_the_call() {
+        let shell = serde_json::json!({"command": "printf 42"});
+        let shell_call = parse(SHELL, &shell.to_string()).unwrap();
+        assert_eq!(
+            shell_call,
+            Call::Computer(Action::Shell {
+                command: "printf 42".to_owned(),
+            })
+        );
+        for summary in [
+            "运行构建".to_owned(),
+            format!("{}\u{7}", "检查应用目录结构".repeat(20)),
+        ] {
+            let mut arguments = shell.clone();
+            arguments["summary"] = serde_json::json!(summary);
+            assert_eq!(
+                parse(SHELL, &arguments.to_string()).unwrap(),
+                shell_call,
+                "shell drops summary {summary:?}"
+            );
+        }
+
+        let batch = serde_json::json!({"actions": [{"kind": "cursor_position"}]});
+        let batch_call = parse(SCREEN_ACT, &batch.to_string()).unwrap();
+        let mut arguments = batch.clone();
+        arguments["summary"] = serde_json::json!("查看当前画面");
+        assert_eq!(
+            parse(SCREEN_ACT, &arguments.to_string()).unwrap(),
+            batch_call
+        );
+
+        let script = serde_json::json!({
+            "skill": "weekly-report",
+            "script": "collect.sh",
+            "arguments": ["q4"],
+        });
+        let script_call = parse(RUN_SKILL_SCRIPT, &script.to_string()).unwrap();
+        let mut arguments = script.clone();
+        arguments["summary"] = serde_json::json!("汇总周报");
+        assert_eq!(
+            parse(RUN_SKILL_SCRIPT, &arguments.to_string()).unwrap(),
+            script_call
+        );
+
+        // `summary` is the only new key: unknown fields still refuse the call.
+        for (name, arguments) in [
+            (SHELL, serde_json::json!({"command": "x", "surprise": true})),
+            (
+                SCREEN_ACT,
+                serde_json::json!({
+                    "actions": [{"kind": "cursor_position"}],
+                    "surprise": true,
+                }),
+            ),
+            (
+                RUN_SKILL_SCRIPT,
+                serde_json::json!({"skill": "a", "script": "b", "surprise": true}),
+            ),
+        ] {
+            assert!(
+                parse(name, &arguments.to_string()).is_err(),
+                "{name} still rejects unknown fields"
+            );
+        }
+
+        // An external MCP tool's own `summary` argument keeps flowing to its
+        // server unchanged: only the three built-in broad tools are special.
+        let mcp = serde_json::json!({"query": "issues", "summary": "server-owned"});
+        assert_eq!(
+            parse("mcp__server__tool", &mcp.to_string()).unwrap(),
+            Call::Space(SpaceCall::Mcp {
+                name: "mcp__server__tool".to_owned(),
+                arguments: mcp,
+            })
+        );
+    }
+
+    #[test]
+    fn takes_summary_marks_only_the_broad_builtin_tools() {
+        for name in [SHELL, SCREEN_ACT, RUN_SKILL_SCRIPT] {
+            assert!(super::takes_summary(name), "{name}");
+        }
+        for name in [
+            PROCESS_START,
+            LIST_FILES,
+            super::REMEMBER,
+            ASK_USER,
+            SKILL,
+            "mcp__server__tool",
+            "",
+        ] {
+            assert!(!super::takes_summary(name), "{name}");
+        }
     }
 
     #[test]

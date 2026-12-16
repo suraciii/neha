@@ -12,6 +12,10 @@ use neha::id::Id;
 use neha::record::{Author, EventKind, PageAccess, RunStatus};
 use neha::seq::Seq;
 use neha::time::Timestamp;
+use neha::tool::{
+    MCP_ARGUMENT_KEYS, MCP_FALLBACK_MAX_CHARS, SENSITIVE_ARGUMENT_KEY_EXACT,
+    SENSITIVE_ARGUMENT_KEY_PARTS, SENSITIVE_ARGUMENT_KEY_SUFFIXES,
+};
 
 use crate::db::{DbExec, Dialect, Sql, batch_chunks};
 use crate::entities::ApprovalCardDto;
@@ -97,6 +101,13 @@ const EVENTS: &str = "SELECT seq, kind, class, version, at, author, acting, comm
 
 /// File-path tools whose `arguments_json.path` is extracted for Run summaries.
 const FILE_PATH_ACTION_TOOLS: &str = "'read_file', 'write_file', 'list_files'";
+
+/// Broad built-in tools whose `arguments_json.summary` may carry intent.
+const WIDE_SUMMARY_TOOLS: &str = "'shell', 'screen_act', 'run_skill_script'";
+
+/// Listing tools whose complete output feeds count result hints.
+const LISTING_OUTPUT_TOOLS: &str =
+    "'list_files', 'list_computers', 'space_list_computers', 'space_list_bots'";
 
 /// `RUN_COLUMNS` with `actions_json` stubbed out (full actions load from `proj_run_actions`).
 const RUN_DETAIL_COLUMNS: &str = "run_id, chat_id, thread_id, bot_id, acting_id, command_id, \
@@ -1568,16 +1579,38 @@ async fn load_run_actions(
         let mut q = exec.sql();
         q.push("SELECT run_id, tool, server_id, status, CASE WHEN server_id IS NULL AND tool IN (")
             .push(FILE_PATH_ACTION_TOOLS)
-            .push(") THEN ")
-            .json_string_field("arguments_json", "path")
-            .push(" ELSE NULL END AS action_path, CASE WHEN server_id IS NULL AND tool = 'shell' THEN SUBSTR(")
-            .json_string_field("arguments_json", "command")
-            .push(", 1, 512) ELSE NULL END AS shell_command, CASE WHEN server_id IS NULL AND tool = 'shell' AND shell_json IS NOT NULL AND shell_json <> '' THEN CAST(")
+            .push(") THEN ");
+        push_safe_json_string(&mut q, "arguments_json", "path");
+        q.push(" ELSE NULL END AS action_path, CASE WHEN server_id IS NULL AND tool = 'shell' THEN SUBSTR(");
+        push_safe_json_string(&mut q, "arguments_json", "command");
+        q.push(", 1, 512) ELSE NULL END AS shell_command, CASE WHEN server_id IS NULL AND tool = 'shell' AND shell_json IS NOT NULL AND shell_json <> '' THEN CAST(")
             .json_text_field("shell_json", "exit_code")
-            .push(" AS TEXT) ELSE NULL END AS shell_exit_code, CASE WHEN server_id IS NULL AND tool = 'run_skill_script' THEN script ELSE NULL END AS skill_script, CASE WHEN error IS NOT NULL THEN SUBSTR(error, 1, 512) ELSE NULL END AS action_error, \
-                   CASE WHEN server_id IS NULL AND tool = 'space_create_bot' AND status = 'succeeded' AND truncated = 0 THEN output END AS create_result, \
-                   CASE WHEN server_id IS NULL AND tool = 'space_update_bot' THEN arguments_json END AS bot_update \
-                   FROM proj_run_actions WHERE ")
+            .push(" AS TEXT) ELSE NULL END AS shell_exit_code, CASE WHEN server_id IS NULL AND tool = 'run_skill_script' THEN script ELSE NULL END AS skill_script, CASE WHEN error IS NOT NULL THEN SUBSTR(error, 1, 512) ELSE NULL END AS action_error, SUBSTR(CASE WHEN server_id IS NULL AND tool = 'process_start' THEN ");
+        push_safe_json_string(&mut q, "arguments_json", "label");
+        q.push(" WHEN server_id IS NULL AND tool IN (")
+            .push(WIDE_SUMMARY_TOOLS)
+            .push(") THEN ");
+        push_safe_json_string(&mut q, "arguments_json", "summary");
+        q.push(" ELSE NULL END, 1, 4096) AS intent, ");
+        push_screen_kinds(&mut q);
+        q.push(" AS screen_kinds, ");
+        push_mcp_arg(&mut q);
+        q.push(
+            " AS mcp_arg, SUBSTR(CASE WHEN server_id IS NULL AND tool = 'run_skill_script' THEN ",
+        );
+        push_safe_json_string(&mut q, "arguments_json", "skill");
+        q.push(" WHEN server_id IS NULL AND tool = 'skill' THEN ");
+        push_safe_json_string(&mut q, "arguments_json", "name");
+        q.push(" ELSE NULL END, 1, 4096) AS skill_arg, SUBSTR(CASE WHEN server_id IS NULL AND tool = 'transfer_file' THEN ");
+        push_safe_json_string(&mut q, "arguments_json", "from_path");
+        q.push(" ELSE NULL END, 1, 4096) AS from_path, SUBSTR(CASE WHEN server_id IS NULL AND tool = 'transfer_file' THEN ");
+        push_safe_json_string(&mut q, "arguments_json", "to_path");
+        q.push(" ELSE NULL END, 1, 4096) AS to_path, CASE WHEN server_id IS NULL AND truncated = 0 AND omitted_bytes = 0 AND tool IN (")
+            .push(LISTING_OUTPUT_TOOLS)
+            .push(") THEN output ELSE NULL END AS listing_output, ")
+            .push("CASE WHEN server_id IS NULL AND tool = 'space_create_bot' AND status = 'succeeded' AND truncated = 0 THEN output END AS create_result, ")
+            .push("CASE WHEN server_id IS NULL AND tool = 'space_update_bot' THEN arguments_json END AS bot_update ")
+            .push("FROM proj_run_actions WHERE ")
             .where_space()
             .push("run_id ")
             .in_strings(&run_ids)
@@ -1608,9 +1641,16 @@ async fn load_run_actions(
                 server: optional_id(row.get_opt_str("server_id")?)?,
                 path: row.get_opt_str("action_path")?,
                 status,
+                intent: row.get_opt_str("intent")?,
+                screen_kinds: row.get_opt_str("screen_kinds")?,
+                mcp_arg: row.get_opt_str("mcp_arg")?,
+                skill_arg: row.get_opt_str("skill_arg")?,
+                from_path: row.get_opt_str("from_path")?,
+                to_path: row.get_opt_str("to_path")?,
                 command: row.get_opt_str("shell_command")?,
                 exit_code,
                 script: row.get_opt_str("skill_script")?,
+                listing_output: row.get_opt_str("listing_output")?,
                 created_bot,
                 instructions_bot,
                 error: row.get_opt_str("action_error")?,
@@ -1621,6 +1661,173 @@ async fn load_run_actions(
         snapshot.action_tools = actions.remove(&snapshot.run.id).unwrap_or_default();
     }
     Ok(())
+}
+
+/// Appends an expression extracting one JSON string field from `column`.
+///
+/// SQLite checks `json_valid` before touching JSON functions, and PostgreSQL
+/// skips the `jsonb` cast when the text carries an escaped NUL (`\u0000`)
+/// that `jsonb` cannot represent. Either guard makes a broken record yield
+/// NULL so summaries fall back to their other rules.
+fn push_safe_json_string(q: &mut Sql<'_>, column: &'static str, key: &'static str) {
+    match q.dialect() {
+        Dialect::Sqlite => {
+            q.push("(CASE WHEN json_valid(")
+                .push(column)
+                .push(") THEN (CASE WHEN json_type(")
+                .push(column)
+                .push(", '$.")
+                .push(key)
+                .push("') = 'text' THEN json_extract(")
+                .push(column)
+                .push(", '$.")
+                .push(key)
+                .push("') ELSE NULL END) ELSE NULL END)");
+        }
+        #[cfg(feature = "postgres")]
+        Dialect::Postgres => {
+            q.push("(CASE WHEN LENGTH(")
+                .push(column)
+                .push(") = LENGTH(REPLACE(")
+                .push(column)
+                .push(", '\\u0000', '')) THEN (CASE WHEN jsonb_typeof((")
+                .push(column)
+                .push("::jsonb) -> '")
+                .push(key)
+                .push("') = 'string' THEN (")
+                .push(column)
+                .push("::jsonb ->> '")
+                .push(key)
+                .push("') ELSE NULL END) ELSE NULL END)");
+        }
+    }
+}
+
+/// Appends an expression that extracts the first four `screen_act` action
+/// kinds, joined by `|`, for the shared summary rule.
+fn push_screen_kinds(q: &mut Sql<'_>) {
+    match q.dialect() {
+        Dialect::Sqlite => {
+            const PATHS: [&str; 4] = [
+                "$.actions[0].kind",
+                "$.actions[1].kind",
+                "$.actions[2].kind",
+                "$.actions[3].kind",
+            ];
+            q.push("(CASE WHEN server_id IS NULL AND tool = 'screen_act' AND json_valid(arguments_json) THEN (CASE WHEN json_type(arguments_json, '$.actions') = 'array' THEN NULLIF(SUBSTR(");
+            for (index, path) in PATHS.iter().enumerate() {
+                if index > 0 {
+                    q.push(" || '|' || ");
+                }
+                q.push("COALESCE(CASE WHEN json_type(arguments_json, '")
+                    .push(path)
+                    .push("') = 'text' THEN json_extract(arguments_json, '")
+                    .push(path)
+                    .push("') ELSE '' END, '')");
+            }
+            q.push(", 1, 4096), '|||') ELSE NULL END) ELSE NULL END)");
+        }
+        #[cfg(feature = "postgres")]
+        Dialect::Postgres => {
+            const PATHS: [&str; 4] = [
+                "{actions,0,kind}",
+                "{actions,1,kind}",
+                "{actions,2,kind}",
+                "{actions,3,kind}",
+            ];
+            const INDEXES: [&str; 4] = ["0", "1", "2", "3"];
+            q.push("(CASE WHEN server_id IS NULL AND tool = 'screen_act' AND LENGTH(arguments_json) = LENGTH(REPLACE(arguments_json, '\\u0000', '')) THEN (CASE WHEN jsonb_typeof((arguments_json::jsonb) -> 'actions') = 'array' THEN NULLIF(SUBSTR(");
+            for (index, (path, action)) in PATHS.iter().zip(INDEXES).enumerate() {
+                if index > 0 {
+                    q.push(" || '|' || ");
+                }
+                q.push(
+                    "COALESCE(CASE WHEN jsonb_typeof(((arguments_json::jsonb) -> 'actions') -> ",
+                )
+                .push(action)
+                .push(" -> 'kind') = 'string' THEN ((arguments_json::jsonb) #>> '")
+                .push(path)
+                .push("') ELSE '' END, '')");
+            }
+            q.push(", 1, 4096), '|||') ELSE NULL END) ELSE NULL END)");
+        }
+    }
+}
+
+/// Appends the expression extracting one MCP call's most descriptive scalar
+/// argument, skipping sensitive fallback keys and overlong fallback scalars.
+fn push_mcp_arg(q: &mut Sql<'_>) {
+    match q.dialect() {
+        Dialect::Sqlite => {
+            q.push("(CASE WHEN server_id IS NOT NULL AND json_valid(arguments_json) THEN (CASE WHEN json_type(arguments_json) = 'object' THEN (SELECT SUBSTR(mcp_scalar.scalar_text, 1, 4096) FROM (SELECT je.key AS key, CASE je.type WHEN 'text' THEN je.value WHEN 'true' THEN 'true' WHEN 'false' THEN 'false' ELSE CAST(je.value AS TEXT) END AS scalar_text, CASE je.key");
+            push_mcp_key_order(q);
+            q.push(" ELSE 9 END AS rank FROM json_each(arguments_json) AS je WHERE je.type IN ('text', 'integer', 'real', 'true', 'false')) AS mcp_scalar WHERE TRIM(mcp_scalar.scalar_text, ' ' || char(9) || char(10) || char(11) || char(12) || char(13)) <> '' AND (mcp_scalar.rank <= 8 OR (LENGTH(mcp_scalar.scalar_text) <= ");
+            q.bind(i32::try_from(MCP_FALLBACK_MAX_CHARS).unwrap_or(i32::MAX));
+            q.push(" AND NOT (");
+            push_sensitive_key_filter(q);
+            q.push("))) ORDER BY mcp_scalar.rank, mcp_scalar.key LIMIT 1) ELSE NULL END) ELSE NULL END)");
+        }
+        #[cfg(feature = "postgres")]
+        Dialect::Postgres => {
+            q.push("(CASE WHEN server_id IS NOT NULL AND LENGTH(arguments_json) = LENGTH(REPLACE(arguments_json, '\\u0000', '')) THEN (CASE WHEN jsonb_typeof(arguments_json::jsonb) = 'object' THEN (SELECT SUBSTR(mcp_scalar.scalar_text, 1, 4096) FROM (SELECT je.key AS key, CASE jsonb_typeof(je.value) WHEN 'string' THEN (je.value #>> '{}') WHEN 'number' THEN (je.value #>> '{}') WHEN 'boolean' THEN (je.value #>> '{}') ELSE NULL END AS scalar_text, CASE je.key");
+            push_mcp_key_order(q);
+            q.push(" ELSE 9 END AS rank FROM jsonb_each(arguments_json::jsonb) AS je(key, value) WHERE jsonb_typeof(je.value) IN ('string', 'number', 'boolean')) AS mcp_scalar WHERE BTRIM(mcp_scalar.scalar_text, ' ' || CHR(9) || CHR(10) || CHR(11) || CHR(12) || CHR(13)) <> '' AND (mcp_scalar.rank <= 8 OR (LENGTH(mcp_scalar.scalar_text) <= ");
+            q.bind(i32::try_from(MCP_FALLBACK_MAX_CHARS).unwrap_or(i32::MAX));
+            q.push(" AND NOT (");
+            push_sensitive_key_filter(q);
+            q.push("))) ORDER BY mcp_scalar.rank, mcp_scalar.key LIMIT 1) ELSE NULL END) ELSE NULL END)");
+        }
+    }
+}
+
+/// Appends the priority order of [`MCP_ARGUMENT_KEYS`] to the MCP argument
+/// subquery.
+fn push_mcp_key_order(q: &mut Sql<'_>) {
+    for (position, key) in MCP_ARGUMENT_KEYS.iter().enumerate() {
+        q.push(" WHEN ")
+            .bind(*key)
+            .push(" THEN CAST(")
+            .bind(i32::try_from(position + 1).unwrap_or(i32::MAX))
+            .push(" AS INTEGER)");
+    }
+}
+
+/// Appends the SQL predicate that matches a sensitive MCP argument key.
+fn push_sensitive_key_filter(q: &mut Sql<'_>) {
+    q.push("LOWER(mcp_scalar.key) = ")
+        .bind(SENSITIVE_ARGUMENT_KEY_EXACT);
+    for suffix in SENSITIVE_ARGUMENT_KEY_SUFFIXES {
+        q.push(" OR LOWER(mcp_scalar.key) LIKE ")
+            .bind(like_suffix_pattern(suffix))
+            .push(" ESCAPE '\\'");
+    }
+    for part in SENSITIVE_ARGUMENT_KEY_PARTS {
+        q.push(" OR LOWER(mcp_scalar.key) LIKE ")
+            .bind(like_contains_pattern(part))
+            .push(" ESCAPE '\\'");
+    }
+}
+
+/// Escapes the LIKE wildcard characters in one bound key fragment.
+fn escape_like(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len() + 2);
+    for character in text.chars() {
+        if matches!(character, '\\' | '%' | '_') {
+            escaped.push('\\');
+        }
+        escaped.push(character);
+    }
+    escaped
+}
+
+/// Returns the bound LIKE pattern matching any key containing `part`.
+fn like_contains_pattern(part: &str) -> String {
+    format!("%{}%", escape_like(part))
+}
+
+/// Returns the bound LIKE pattern matching any key ending with `suffix`.
+fn like_suffix_pattern(suffix: &str) -> String {
+    format!("%{}", escape_like(suffix))
 }
 
 async fn read_runs(

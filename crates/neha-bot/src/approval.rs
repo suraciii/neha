@@ -2221,6 +2221,54 @@ mod tests {
     }
 
     #[test]
+    fn a_display_summary_never_changes_rule_matching() {
+        let shell_rule = ask(neha_loop::tools::SHELL, Some("git"), None);
+        let without = call(neha_loop::tools::SHELL, json!({"command": "git status"}));
+        let with = call(
+            neha_loop::tools::SHELL,
+            json!({"command": "git status", "summary": "check the working tree"}),
+        );
+        assert!(super::rule_matches_at_for(
+            &shell_rule,
+            &without,
+            None,
+            None,
+            PathStyle::Posix
+        ));
+        assert!(super::rule_matches_at_for(
+            &shell_rule,
+            &with,
+            None,
+            None,
+            PathStyle::Posix
+        ));
+        let blocked_rule = ask(neha_loop::tools::SHELL, Some("rm"), None);
+        let blocked = call(
+            neha_loop::tools::SHELL,
+            json!({"command": "git status", "summary": "rm -rf"}),
+        );
+        assert!(
+            !super::rule_matches_at_for(&blocked_rule, &blocked, None, None, PathStyle::Posix),
+            "a summary is display text, not the command a rule judges"
+        );
+        let path_rule = ask(neha_loop::tools::READ_FILE, None, Some("notes"));
+        let read = call(
+            neha_loop::tools::READ_FILE,
+            json!({"path": "notes/a.txt", "summary": "other/path"}),
+        );
+        assert!(super::rule_matches_at_for(
+            &path_rule,
+            &read,
+            None,
+            None,
+            PathStyle::Posix
+        ));
+        assert!(
+            neha_loop::tools::parse(neha_loop::tools::SHELL, &with.arguments.to_string()).is_ok()
+        );
+    }
+
+    #[test]
     fn every_compound_shell_form_is_ambiguous_for_the_ssh_guard() {
         for command in [
             "ls /var/log && id",

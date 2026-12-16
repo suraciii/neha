@@ -5155,8 +5155,15 @@ async fn runs_subagents_tasks_notifications_and_prompt_source<F: ContractFixture
     let mcp_shell_act = Id::new();
     let skill_script_act = Id::new();
     let update_act = Id::new();
+    let nul_shell_act = Id::new();
+    let listed_act = Id::new();
     let mcp_server = Id::new();
     let skill_id = Id::new();
+    let large_listing = (0..1500)
+        .map(|index| format!("file-{index}.txt"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(large_listing.len() > 4096);
     fixture
         .store
         .append(
@@ -5218,7 +5225,7 @@ async fn runs_subagents_tasks_notifications_and_prompt_source<F: ContractFixture
                     EventDraft::new(
                         EventKind::ActionStarted,
                         Author::Bot(bot),
-                        json!({"run": summary_run, "step": 1, "action": mcp_shell_act, "tool": "shell", "server": mcp_server, "arguments": {"command": "mcp-arg"}}),
+                        json!({"run": summary_run, "step": 1, "action": mcp_shell_act, "tool": "shell", "server": mcp_server, "arguments": {"query": " \n\t ", "command": "mcp-arg"}}),
                     )
                     .acting(owner),
                     EventDraft::new(
@@ -5253,6 +5260,34 @@ async fn runs_subagents_tasks_notifications_and_prompt_source<F: ContractFixture
                         json!({"run": summary_run, "step": 2, "action": update_act, "tool": "space_update_bot", "status": "failed", "output": ""}),
                     )
                     .acting(owner),
+                    // The JSON extraction guard must keep a NUL-bearing
+                    // arguments_json readable on both backends.
+                    EventDraft::new(
+                        EventKind::ActionStarted,
+                        Author::Bot(bot),
+                        json!({"run": summary_run, "step": 3, "action": nul_shell_act, "tool": "shell", "arguments": {"command": "echo one\0two", "summary": "安全说明"}}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::ActionFinished,
+                        Author::Bot(bot),
+                        json!({"run": summary_run, "step": 3, "action": nul_shell_act, "tool": "shell", "status": "succeeded", "output": "ok"}),
+                    )
+                    .acting(owner),
+                    // A complete listing output above 4 KiB stays available
+                    // for result hints.
+                    EventDraft::new(
+                        EventKind::ActionStarted,
+                        Author::Bot(bot),
+                        json!({"run": summary_run, "step": 3, "action": listed_act, "tool": "list_files", "arguments": {"path": "docs"}}),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::ActionFinished,
+                        Author::Bot(bot),
+                        json!({"run": summary_run, "step": 3, "action": listed_act, "tool": "list_files", "status": "succeeded", "output": large_listing.clone()}),
+                    )
+                    .acting(owner),
                     EventDraft::new(
                         EventKind::RunFinished,
                         Author::Bot(bot),
@@ -5268,12 +5303,14 @@ async fn runs_subagents_tasks_notifications_and_prompt_source<F: ContractFixture
     fixture.store.rebuild_projections().await.unwrap();
     let summary_by_id = reader.runs_by_ids(&[summary_run]).await.unwrap();
     let summary_tools = &summary_by_id.runs[0].action_tools;
-    assert_eq!(summary_tools.len(), 5);
+    assert_eq!(summary_tools.len(), 7);
     assert_eq!(summary_tools[4].instructions_bot, Some(bot));
     assert_eq!(summary_tools[0].status, neha::record::ActionStatus::Failed);
     assert_eq!(summary_tools[0].command.as_deref(), Some("echo 沧州天气"));
     assert_eq!(summary_tools[0].exit_code, Some(2));
     assert_eq!(summary_tools[0].error.as_deref(), Some("exit status 2"));
+    assert_eq!(summary_tools[0].intent, None);
+    assert_eq!(summary_tools[0].mcp_arg, None);
 
     assert_eq!(
         summary_tools[1].command, None,
@@ -5284,7 +5321,42 @@ async fn runs_subagents_tasks_notifications_and_prompt_source<F: ContractFixture
         summary_tools[2].command, None,
         "MCP tool named shell must not extract built-in shell command"
     );
+    assert_eq!(
+        summary_tools[2].mcp_arg.as_deref(),
+        Some("mcp-arg"),
+        "an MCP call keeps its fallback scalar without casting NUL-bearing text to jsonb"
+    );
     assert_eq!(summary_tools[3].script.as_deref(), Some("scripts/run.sh"));
+    assert_eq!(summary_tools[3].skill_arg, None);
+    assert_eq!(
+        summary_tools[4].intent, None,
+        "a tool outside the summary extraction stays None even with NUL-bearing arguments"
+    );
+    assert_eq!(summary_tools[4].mcp_arg, None);
+    assert_eq!(summary_tools[4].screen_kinds, None);
+    assert_eq!(summary_tools[4].listing_output, None);
+    assert!(
+        summary_tools[..6]
+            .iter()
+            .all(|action| action.listing_output.is_none()),
+        "only listing tools carry complete output"
+    );
+    assert_eq!(summary_tools[5].tool, "shell");
+    assert_eq!(
+        summary_tools[5].status,
+        neha::record::ActionStatus::Succeeded
+    );
+    assert!(
+        summary_tools[5].intent.is_none() || summary_tools[5].intent.as_deref() == Some("安全说明"),
+        "a NUL-bearing arguments_json stays readable through the JSON guard"
+    );
+    assert_eq!(summary_tools[6].tool, "list_files");
+    assert_eq!(summary_tools[6].path.as_deref(), Some("docs"));
+    assert_eq!(
+        summary_tools[6].listing_output.as_deref(),
+        Some(large_listing.as_str()),
+        "a complete listing above 4 KiB keeps its whole output for count hints"
+    );
 }
 
 /// INT4-decoding projection reads, routing, preload, projection metadata,

@@ -392,7 +392,15 @@ pub(crate) async fn finish_quiet_run(
         }
         if approval.decided != Some(true)
             || approval.tool != neha_loop::tools::SHELL
-            || approval.arguments != call.arguments
+            || neha::tool::identity_arguments_for_tool(
+                &call.tool,
+                approval.server,
+                &approval.arguments,
+            ) != neha::tool::identity_arguments_for_tool(
+                &call.tool,
+                call.server,
+                &call.arguments,
+            )
         {
             return finish_quiet_cancelled(
                 store,
