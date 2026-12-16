@@ -49,13 +49,42 @@ const RELATION_TOKENS = [
   { name: "--gap-section", source: "--sp-6", px: 24 },
 ] as const;
 
+// S2 container insets: the menu's own padding and the one horizontal track
+// shared by a standard dialog's head, body, and foot. The dialog tightens at
+// the phone breakpoint without changing its base value on wider screens.
+const INSET_TOKENS: readonly { name: string; px: number; phonePx?: number }[] = [
+  { name: "--inset-menu", px: 4 },
+  { name: "--inset-dialog-inline", px: 20, phonePx: 16 },
+];
+
 const SPACING_PROPERTY =
   /^(?:gap|row-gap|column-gap|margin(?:-(?:top|right|bottom|left|block|block-start|block-end|inline|inline-start|inline-end))?|padding(?:-(?:top|right|bottom|left|block|block-start|block-end|inline|inline-start|inline-end))?)$/;
 
 const RELATION_NAMES = new Set<string>(RELATION_TOKENS.map((relation) => relation.name));
+const INSET_NAMES = new Set<string>(INSET_TOKENS.map((inset) => inset.name));
+
+// Split a shorthand on whitespace outside parentheses, so a safe-area calc()
+// stays one component instead of masquerading as three padding values.
+function cssValueParts(value: string): string[] {
+  const parts: string[] = [];
+  let current = "";
+  let depth = 0;
+  for (const char of value.trim()) {
+    if (char === "(") depth += 1;
+    if (char === ")") depth = Math.max(0, depth - 1);
+    if (/\s/.test(char) && depth === 0) {
+      if (current !== "") parts.push(current);
+      current = "";
+      continue;
+    }
+    current += char;
+  }
+  if (current !== "") parts.push(current);
+  return parts;
+}
 
 function spacingValueIsTokenized(value: string, property: string): boolean {
-  const parts = value.trim().split(/\s+/);
+  const parts = cssValueParts(value);
   return (
     parts.length > 0 &&
     parts.every((part) => {
@@ -64,7 +93,7 @@ function spacingValueIsTokenized(value: string, property: string): boolean {
       if (!reference) return false;
       const name = reference[1] ?? "";
       if (RELATION_NAMES.has(name)) return true;
-      return property.startsWith("padding") && /^--sp-\d+$/.test(name);
+      return property.startsWith("padding") && (INSET_NAMES.has(name) || /^--sp-\d+$/.test(name));
     })
   );
 }
@@ -118,6 +147,11 @@ function rootTokenContexts(
 function relationshipTokenFindings(entries: FlatRule[]): string[] {
   const findings: string[] = [];
   for (const { label, tokens } of rootTokenContexts(entries)) {
+    for (const name of Object.keys(tokens)) {
+      if (name.startsWith("--gap-") && !RELATION_NAMES.has(name)) {
+        findings.push(`${label}: unknown relationship token ${name}`);
+      }
+    }
     const values: number[] = [];
     for (const relation of RELATION_TOKENS) {
       const raw = tokens[relation.name];
@@ -153,6 +187,47 @@ function relationshipTokenFindings(entries: FlatRule[]): string[] {
         findings.push(
           `${label}: relationship steps must increase strictly (${values.join(" < ")})`,
         );
+      }
+    }
+  }
+  return findings;
+}
+
+function insetTokenFindings(entries: FlatRule[]): string[] {
+  const findings: string[] = [];
+  for (const { label, tokens } of rootTokenContexts(entries)) {
+    for (const name of Object.keys(tokens)) {
+      if (name.startsWith("--inset-") && !INSET_NAMES.has(name)) {
+        findings.push(`${label}: unknown inset token ${name}`);
+      }
+    }
+    for (const inset of INSET_TOKENS) {
+      const raw = tokens[inset.name];
+      if (raw === undefined) {
+        findings.push(`${label}: missing ${inset.name}`);
+        continue;
+      }
+      if (!/^var\(\s*--sp-\d+\s*\)$/.test(raw.trim())) {
+        findings.push(`${label}: ${inset.name} must read --sp-*, got ${raw}`);
+      }
+      const resolution = resolveTokenValue(raw, tokens);
+      if (!resolution.ok) {
+        findings.push(`${label}: ${inset.name}: ${resolution.reason}`);
+        continue;
+      }
+      const px = resolution.value.match(/^(\d+(?:\.\d+)?)px$/);
+      if (!px) {
+        findings.push(`${label}: ${inset.name} resolves to ${resolution.value}, not px`);
+        continue;
+      }
+      const value = Number(px[1]);
+      const phone = /max-width:\s*900px/.test(label);
+      const expected = phone && inset.phonePx !== undefined ? inset.phonePx : inset.px;
+      if (value !== expected) {
+        findings.push(`${label}: ${inset.name} must resolve to ${expected}px, got ${value}px`);
+      }
+      if (value <= 0 || value % 4 !== 0) {
+        findings.push(`${label}: ${inset.name} must stay on the four-pixel grid, got ${value}px`);
       }
     }
   }
@@ -441,10 +516,78 @@ const S1_SPACING_TARGETS: {
   },
 ];
 
+const S2_SPACING_TARGETS: {
+  label: string;
+  matches: (selector: string, media: string[]) => boolean;
+  props: RegExp;
+}[] = [
+  // S2 migrates the linear menu, standard fields/forms, and the dialog gaps.
+  // Special shells (the roster launcher, auth's compact form, settings' own
+  // dialog chrome, and the vault/approval dialogs) stay outside this list.
+  {
+    label: "action menu",
+    matches: (selector) => targetsClass(selector, "action-menu"),
+    props: /^(?:gap|padding(?:-.*)?)$/,
+  },
+  {
+    label: "action menu head",
+    matches: (selector) => targetsClass(selector, "action-menu__head"),
+    props: /^(?:gap|margin-bottom|padding(?:-.*)?)$/,
+  },
+  {
+    label: "action menu separator",
+    matches: (selector) => targetsClass(selector, "action-menu__sep"),
+    props: /^margin(?:-.*)?$/,
+  },
+  {
+    label: "action menu item",
+    matches: (selector) => targetsClass(selector, "action-menu__item"),
+    props: /^(?:gap|padding(?:-.*)?)$/,
+  },
+  {
+    label: "field",
+    matches: (selector) => targetsClass(selector, "field"),
+    props: /^gap$/,
+  },
+  {
+    label: "form",
+    matches: (selector) => normalizedSelector(selector) === ".form",
+    props: /^gap$/,
+  },
+  {
+    label: "panel form",
+    matches: (selector) => normalizedSelector(selector) === ".panel__form",
+    props: /^gap$/,
+  },
+  {
+    label: "field row",
+    matches: (selector) => targetsClass(selector, "field-row"),
+    props: /^(?:gap|row-gap|column-gap)$/,
+  },
+  {
+    label: "dialog body gap",
+    matches: (selector) => targetsClass(selector, "dialog__body"),
+    props: /^gap$/,
+  },
+  {
+    label: "dialog head gap",
+    matches: (selector) =>
+      targetsClass(selector, "dialog__head") && !selector.includes(".settings"),
+    props: /^gap$/,
+  },
+  {
+    label: "dialog foot gap",
+    matches: (selector) => targetsClass(selector, "dialog__foot"),
+    props: /^gap$/,
+  },
+];
+
+const MIGRATED_SPACING_TARGETS = [...S1_SPACING_TARGETS, ...S2_SPACING_TARGETS];
+
 function migratedSpacingFindings(entries: FlatRule[]): string[] {
   const findings = new Set<string>();
   for (const entry of entries) {
-    for (const target of S1_SPACING_TARGETS) {
+    for (const target of MIGRATED_SPACING_TARGETS) {
       if (!entry.selectors.some((selector) => target.matches(selector, entry.media))) continue;
       for (const declaration of entry.declarations) {
         if (!target.props.test(declaration.prop)) continue;
@@ -458,9 +601,93 @@ function migratedSpacingFindings(entries: FlatRule[]): string[] {
   return [...findings];
 }
 
+function paddingHorizontalValues(value: string): string[] {
+  const parts = cssValueParts(value);
+  if (parts.length === 1) return [parts[0] ?? ""];
+  if (parts.length === 2 || parts.length === 3) return [parts[1] ?? ""];
+  if (parts.length === 4) return [parts[1] ?? "", parts[3] ?? ""];
+  return [];
+}
+
+// The standard dialog shares one horizontal inset token across head, body,
+// and foot at both breakpoints; the roster create footer only tightens its
+// horizontal padding to the same track. Settings owns its own dialog chrome.
+function dialogInlineInsetFindings(entries: FlatRule[]): string[] {
+  const findings: string[] = [];
+  const exactInset = /^var\(\s*--inset-dialog-inline\s*\)$/;
+  const surface = (selector: string): boolean =>
+    !selector.includes(".settings") &&
+    (targetsClass(selector, "dialog__head") ||
+      targetsClass(selector, "dialog__body") ||
+      targetsClass(selector, "dialog__foot") ||
+      targetsClass(selector, "roster-create__foot"));
+  for (const entry of entries) {
+    if (!entry.selectors.some(surface)) continue;
+    for (const declaration of entry.declarations) {
+      let values: string[];
+      if (declaration.prop === "padding") {
+        values = paddingHorizontalValues(declaration.value);
+      } else if (
+        declaration.prop === "padding-inline" ||
+        declaration.prop === "padding-left" ||
+        declaration.prop === "padding-right"
+      ) {
+        values = declaration.value.trim().split(/\s+/);
+      } else {
+        continue;
+      }
+      for (const value of values) {
+        if (exactInset.test(value)) continue;
+        findings.push(
+          `${entry.path}: ${entry.selectors.join(", ")} ${declaration.prop}: ${declaration.value}`,
+        );
+        break;
+      }
+    }
+  }
+  return findings;
+}
+
 describe("the stylesheet invariants", () => {
   it("keeps the relationship spacing scale on the shared four-pixel tokens", () => {
     expect(relationshipTokenFindings(flat)).toEqual([]);
+  });
+
+  it("keeps the S2 inset tokens on the four-pixel scale with a phone dialog override", () => {
+    expect(insetTokenFindings(flat)).toEqual([]);
+    const tokens = `
+      @layer tokens {
+        :root {
+          --sp-1: 4px;
+          --sp-2: 8px;
+          --sp-4: 16px;
+          --sp-5: 20px;
+          --inset-menu: 6px;
+          --inset-dialog-inline: var(--sp-4);
+          --inset-bogus: var(--sp-2);
+        }
+        @media (max-width: 900px) {
+          :root { --inset-dialog-inline: var(--sp-5); }
+        }
+      }
+    `;
+    const findings = insetTokenFindings(fixtureEntries(tokens));
+    expect(findings.some((finding) => finding.includes("unknown inset token --inset-bogus"))).toBe(
+      true,
+    );
+    expect(findings.some((finding) => finding.includes("--inset-menu must read --sp-*"))).toBe(
+      true,
+    );
+    expect(
+      findings.some((finding) => finding.includes("--inset-menu must resolve to 4px, got 6px")),
+    ).toBe(true);
+    expect(
+      findings.some(
+        (finding) =>
+          finding.includes("(max-width: 900px)") &&
+          finding.includes("--inset-dialog-inline must resolve to 16px, got 20px"),
+      ),
+    ).toBe(true);
   });
 
   it("rejects bare spacing, off-grid values, and relationship alias cycles", () => {
@@ -472,6 +699,7 @@ describe("the stylesheet invariants", () => {
           --sp-3: 12px;
           --sp-4: 16px;
           --sp-6: 24px;
+          --gap-bogus: var(--sp-3);
           --gap-detail: var(--gap-cluster);
           --gap-cluster: var(--gap-detail);
           --gap-item: var(--sp-3);
@@ -486,6 +714,9 @@ describe("the stylesheet invariants", () => {
     const tokenFindings = relationshipTokenFindings(fixtureEntries(tokens));
     expect(tokenFindings.some((finding) => finding.includes("alias cycle"))).toBe(true);
     expect(tokenFindings.some((finding) => finding.includes("(max-width: 900px)"))).toBe(true);
+    expect(
+      tokenFindings.some((finding) => finding.includes("unknown relationship token --gap-bogus")),
+    ).toBe(true);
 
     const spacing = `
       @layer primitives {
@@ -507,8 +738,47 @@ describe("the stylesheet invariants", () => {
     ]);
   });
 
-  it("keeps S1 spacing roles tokenized and assigns relationship steps to gaps and margins", () => {
+  it("keeps migrated S1 and S2 spacing roles tokenized and rejects off-grid values", () => {
     expect(migratedSpacingFindings(flat)).toEqual([]);
+    const spacing = `
+      @layer primitives {
+        .action-menu { gap: 2px; padding: 5px; }
+        .action-menu__head { gap: var(--gap-detail); padding: 8px 10px; margin-bottom: 4px; }
+        .action-menu__item { gap: var(--gap-bogus); padding: var(--sp-1) var(--inset-menu); }
+        .field { gap: 6px; }
+        .field-row { gap: var(--gap-item); }
+        .dialog__head { gap: var(--sp-4); }
+        .auth .form { gap: var(--sp-3); }
+        .roster__launcher { gap: 4px; padding: 6px; }
+      }
+    `;
+    expect(migratedSpacingFindings(fixtureEntries(spacing))).toEqual([
+      "fixture.css: .action-menu gap: 2px",
+      "fixture.css: .action-menu padding: 5px",
+      "fixture.css: .action-menu__head padding: 8px 10px",
+      "fixture.css: .action-menu__head margin-bottom: 4px",
+      "fixture.css: .action-menu__item gap: var(--gap-bogus)",
+      "fixture.css: .field gap: 6px",
+      "fixture.css: .dialog__head gap: var(--sp-4)",
+    ]);
+  });
+
+  it("shares one inline dialog inset token across head, body, foot, and roster footer", () => {
+    expect(dialogInlineInsetFindings(flat)).toEqual([]);
+    const spacing = `
+      @layer primitives {
+        .dialog__head { padding: 8px var(--inset-dialog-inline); }
+        .dialog__body { padding: 12px 16px; }
+        .dialog__foot { padding-inline: 16px; }
+        .settings > .dialog__head { padding: 0 var(--sp-5); }
+        .roster-create__foot { padding: var(--sp-3) var(--sp-5) calc(var(--sp-4) + var(--safe-bottom)); }
+      }
+    `;
+    expect(dialogInlineInsetFindings(fixtureEntries(spacing))).toEqual([
+      "fixture.css: .dialog__body padding: 12px 16px",
+      "fixture.css: .dialog__foot padding-inline: 16px",
+      "fixture.css: .roster-create__foot padding: var(--sp-3) var(--sp-5) calc(var(--sp-4) + var(--safe-bottom))",
+    ]);
   });
 
   it("reads a custom property from the global table or the same file", () => {

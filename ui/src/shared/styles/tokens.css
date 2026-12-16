@@ -143,6 +143,12 @@
     --gap-group: var(--sp-4);
     --gap-section: var(--sp-6);
 
+    /* Container insets: how far content sits from the edge of the surface
+       that owns it. A menu keeps its rows tight; a standard dialog shares
+       one horizontal track across head, body, and foot. */
+    --inset-menu: var(--sp-1);
+    --inset-dialog-inline: var(--sp-5);
+
     --r-sm: 8px;
     --r-md: 10px;
     --r-lg: 12px;
@@ -297,6 +303,7 @@
        to the 40px / 44px touch target floor automatically. */
     :root {
       --gutter-page: 14px;
+      --inset-dialog-inline: var(--sp-4);
       --h-ctl-sm: 40px;
       --h-tab: 40px;
       --h-ctl-md: 40px;

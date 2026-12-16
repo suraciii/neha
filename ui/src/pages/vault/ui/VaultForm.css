@@ -99,7 +99,8 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
     grid-template-rows: auto auto auto;
     align-items: stretch;
-    gap: 6px var(--sp-3);
+    row-gap: var(--gap-detail);
+    column-gap: var(--gap-item);
   }
 
   .vault-form .field-row > .field {
@@ -307,7 +308,7 @@
     .vault-form .field-row {
       grid-template-columns: 1fr;
       grid-template-rows: none;
-      gap: var(--sp-3);
+      gap: var(--gap-item);
     }
 
     .vault-form .field-row > .field {
