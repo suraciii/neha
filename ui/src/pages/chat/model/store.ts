@@ -106,6 +106,15 @@ export interface ChatState {
   // puts its text back only while this count has not moved, so text the User
   // wrote since is never overwritten.
   draftEdits: Record<string, number>;
+  // Thread drafts are keyed by "groupId/threadId". A Thread's own composer
+  // keeps its text when the reader closes it or changes the panel layout, and
+  // never borrows the Group draft or another Thread's draft.
+  threadDrafts: Record<string, string>;
+  threadDraftEdits: Record<string, number>;
+  // Unsent answers to Questions, by Question id. Folding the dock or closing
+  // the Thread keeps the chosen option and typed text; they never borrow a
+  // Group or Thread draft.
+  questionDrafts: Record<string, QuestionDraft>;
   // The approvals that still wait for the User, by approval. Each one is its
   // own entry, so a Chat with two of them needs two answers.
   pending: Record<string, Approval>;
@@ -148,6 +157,11 @@ export interface TakeoverPending {
   takeControl: boolean;
 }
 
+export interface QuestionDraft {
+  option: number | null;
+  text: string;
+}
+
 export function emptyChatState(): ChatState {
   return {
     bots: [],
@@ -175,6 +189,9 @@ export function emptyChatState(): ChatState {
     unread: {},
     drafts: {},
     draftEdits: {},
+    threadDrafts: {},
+    threadDraftEdits: {},
+    questionDrafts: {},
     pending: {},
     requests: {},
     deciding: null,
@@ -203,6 +220,33 @@ export function setDraft(setChat: ChatSetter, chatId: string, text: string, edit
   setChat((draft) => {
     draft.drafts[chatId] = text;
     if (edited) draft.draftEdits[chatId] = (draft.draftEdits[chatId] ?? 0) + 1;
+  });
+}
+
+// Writes one Thread's reply draft. The Thread id belongs to one Group in this
+// Space, but the Group is part of the key so removing a Group can drop exactly
+// its drafts without reaching into another Conversation.
+export function threadDraftKey(group: string, thread: string): string {
+  return `${group}/${thread}`;
+}
+
+export function setThreadDraft(
+  setChat: ChatSetter,
+  group: string,
+  thread: string,
+  text: string,
+  edited = false,
+) {
+  const key = threadDraftKey(group, thread);
+  setChat((draft) => {
+    draft.threadDrafts[key] = text;
+    if (edited) draft.threadDraftEdits[key] = (draft.threadDraftEdits[key] ?? 0) + 1;
+  });
+}
+
+export function setQuestionDraft(setChat: ChatSetter, question: string, draft: QuestionDraft) {
+  setChat((state) => {
+    state.questionDrafts[question] = draft;
   });
 }
 

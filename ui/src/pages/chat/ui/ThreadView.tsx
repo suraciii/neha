@@ -14,9 +14,11 @@ import type {
 import { t } from "@/shared/i18n";
 import { botStateOf } from "@/shared/lib/botState";
 import { messageFor } from "@/shared/lib/errors";
+import { compareSeq } from "@/shared/lib/seq";
 import { BackgroundProcessesPill } from "@/shared/ui/BackgroundProcesses";
 import Icon from "@/shared/ui/Icon";
 import { appContextKey } from "../model/appContext";
+import { canPostGroup } from "../model/groupAuthority";
 import type { ActivityNavigation } from "./ActivityCard";
 import { SubagentPanel } from "./chat/ChatHeader";
 import Composer from "./chat/Composer";
@@ -24,8 +26,15 @@ import { createChatIdentity } from "./chat/identity";
 import MessageTimeline from "./chat/MessageTimeline";
 import type { ChatViewProps } from "./chat/props";
 import { createChatStatus } from "./chat/status";
-import { createComposer } from "./chat/useComposer";
+import {
+  type ComposerContext,
+  type ComposerContextAccepted,
+  type ComposerContextField,
+  type ComposerContextSlot,
+  createComposer,
+} from "./chat/useComposer";
 import { createMessageTimeline } from "./chat/useMessageTimeline";
+import QuestionDock from "./QuestionDock";
 import "./ThreadView.css";
 
 type ThreadViewProps = ChatViewProps & {
@@ -40,6 +49,21 @@ type ThreadViewProps = ChatViewProps & {
   onTaskChanged: () => void;
   onClose: () => void;
   onOpenPage: (page: string) => void;
+  // A request to put the keyboard in the composer, raised by the arrow the
+  // reader pressed or a notification. Opening a Thread to read never raises it.
+  focusRequest?: number;
+  // Desktop layout: false keeps the Thread beside the Group; true expands it
+  // over the conversation and leaves a narrow Group edge to return through.
+  wide?: boolean;
+  onToggleWide?: () => void;
+  // The visit-local reply parts this Thread carries, kept in the Group view so
+  // a replacement Thread view hears an older view's async send settle.
+  threadComposerState?: () => ComposerContextSlot | undefined;
+  onThreadComposerPublish?: <K extends ComposerContextField>(
+    field: K,
+    value: ComposerContext[K],
+    base: number,
+  ) => ComposerContextAccepted | null;
 };
 
 // One Group Thread, opened from Stream, Threads, or a new Thread send. It uses
@@ -48,18 +72,32 @@ type ThreadViewProps = ChatViewProps & {
 export default function ThreadView(props: ThreadViewProps) {
   const [messages, setMessages] = createSignal<Message[]>([]);
   const [loading, setLoading] = createSignal(true);
+  const [loaded, setLoaded] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
-  const [draft, setDraft] = createSignal("");
-  const [edits, setEdits] = createSignal(0);
+  const [fallbackDraft, setFallbackDraft] = createSignal("");
+  const [fallbackEdits, setFallbackEdits] = createSignal(0);
   const [sending, setSending] = createSignal(false);
   const [sendError, setSendError] = createSignal<string | null>(null);
+  let threadRoot: HTMLElement | undefined;
   let generation = 0;
+  let disposed = false;
   let reloadPending = false;
   const identity = createChatIdentity(props);
   const summary = createMemo(() =>
     props.summaries.find((known) => known.thread.id === props.thread),
   );
   const background = () => summary()?.background ?? [];
+  const draft = () => props.threadDrafts?.[props.thread] ?? fallbackDraft();
+  const edits = () => props.threadDraftEdits?.[props.thread] ?? fallbackEdits();
+  function writeDraft(text: string, edited = false) {
+    if (props.threadDrafts !== undefined) {
+      if (edited) props.onThreadEdit?.(props.thread, text);
+      else props.onThreadDraft?.(props.thread, text);
+      return;
+    }
+    setFallbackDraft(text);
+    if (edited) setFallbackEdits((count) => count + 1);
+  }
 
   const title = () =>
     summary()?.thread.preview ??
@@ -78,6 +116,7 @@ export default function ThreadView(props: ThreadViewProps) {
       });
       if (current !== generation) return;
       setMessages(Array.isArray(answer) ? answer : []);
+      setLoaded(true);
       settleLoad();
     } catch (reason) {
       if (current !== generation) return;
@@ -102,6 +141,7 @@ export default function ThreadView(props: ThreadViewProps) {
       const group = key.slice(0, split);
       const thread = key.slice(split + 1);
       setMessages([]);
+      setLoaded(false);
       void load(
         thread,
         group,
@@ -125,6 +165,7 @@ export default function ThreadView(props: ThreadViewProps) {
   );
   onCleanup(() => {
     generation += 1;
+    disposed = true;
   });
 
   const messageIds = createMemo(() => new Set(messages().map((message) => message.id)));
@@ -178,9 +219,65 @@ export default function ThreadView(props: ThreadViewProps) {
       // identifier still has only one possible root.
       return props.summaries.length === 1;
     });
-  const threadQuestions = (): Record<string, QuestionView> =>
-    Object.fromEntries(
-      Object.entries(props.questions).filter(([, question]) => messageIds().has(question.message)),
+  const threadQuestions = (): Record<string, QuestionView> => {
+    const known: Record<string, QuestionView> = {};
+    for (const question of Object.values(props.questions)) {
+      if (messageIds().has(question.message)) {
+        known[question.question] = question;
+        continue;
+      }
+      // The Group record may know the carrying Message before this Thread's
+      // read answers, or after that read fails. Keep the Question addressable
+      // so an ordinary reply can never slip past as its answer.
+      const message = props.messages.find((candidate) => candidate.id === question.message);
+      if (message && (message.id === props.thread || message.thread_id === props.thread)) {
+        known[question.question] = question;
+      }
+    }
+    return known;
+  };
+  const pendingQuestionList = createMemo(() =>
+    Object.values(threadQuestions())
+      .filter((question) => question.decision == null && !question.expired && !question.closed)
+      .sort((left, right) => compareSeq(left.seq, right.seq)),
+  );
+  const waitingQuestion = () => pendingQuestionList()[0] ?? null;
+  // A Question Card whose authoritative Question has not arrived (for example
+  // after a failed Question read) is unknown, not absent. Keep ordinary
+  // replies blocked until the Space answers or the reader retries.
+  const unknownQuestion = () => {
+    const seen = new Set<string>();
+    for (const message of [...props.messages, ...messages()]) {
+      if (message.card?.kind !== "question" || !message.card.question) continue;
+      if (message.id !== props.thread && message.thread_id !== props.thread) continue;
+      if (seen.has(message.card.question)) continue;
+      seen.add(message.card.question);
+      if (props.questions[message.card.question] === undefined) return true;
+    }
+    return false;
+  };
+  // Questions this reader may settle are shown one at a time at the foot of
+  // the Thread. Their Message stays in the history as a row, but its inline
+  // Card is withheld while the dock owns the answer controls.
+  const pendingQuestions = createMemo(() => {
+    if (!canPostGroup(props.group, props.account)) return [];
+    return pendingQuestionList().filter(
+      (question) =>
+        props.answerableQuestions === undefined ||
+        props.answerableQuestions[question.question] !== undefined,
+    );
+  });
+  const dockQuestion = () => pendingQuestions()[0] ?? null;
+  const blockedQuestion = createMemo(() => {
+    const waiting = waitingQuestion();
+    return waiting && dockQuestion() === null ? waiting : null;
+  });
+  const questionWait = () => waitingQuestion() !== null || unknownQuestion();
+  const threadReady = () => loaded() && error() === null;
+  const dockMessageIds = createMemo(() => new Set(pendingQuestions().map((q) => q.message)));
+  const visibleMessages = () =>
+    messages().filter(
+      (message) => !(message.card?.kind === "question" && dockMessageIds().has(message.id)),
     );
   // The credential request Cards of this Thread. A Vault request names the Run
   // that waits, not a Thread, so a Card belongs here the way an Approval does:
@@ -277,7 +374,7 @@ export default function ThreadView(props: ThreadViewProps) {
         return props.group;
       },
       get messages() {
-        return messages();
+        return visibleMessages();
       },
       get status() {
         return summary()?.status ?? "idle";
@@ -320,19 +417,24 @@ export default function ThreadView(props: ThreadViewProps) {
     inFlightMode?: InFlightMode,
     onSent?: (message: string) => void,
   ) {
+    // The dock owns the answer while a Question waits, and a Thread whose body
+    // has never been read cannot promise that no Question is waiting. An App
+    // Card must not post an ordinary reply the Space would record as an answer.
+    if (!threadReady() || questionWait()) return "failed";
+    const thread = props.thread;
     setSending(true);
     setSendError(null);
     try {
       const outcome = await props.onSend(
         text,
         file,
-        { ...route, replyTo: route?.replyTo ?? props.thread, thread: props.thread },
+        { ...route, replyTo: route?.replyTo ?? thread, thread },
         inFlightMode,
         onSent,
       );
       if (outcome === "failed") setSendError(t("group.threads.sendFailed"));
       if (outcome === "unknown") setSendError(t("group.threads.sendUnknown"));
-      if (outcome !== "failed") await load(props.thread);
+      if (outcome !== "failed" && !disposed) await load(thread);
       return outcome;
     } finally {
       setSending(false);
@@ -359,20 +461,38 @@ export default function ThreadView(props: ThreadViewProps) {
       get retiring() {
         return props.retiring;
       },
-      onDraft: setDraft,
+      onDraft: (text) => writeDraft(text),
       onEdit: (text) => {
-        setEdits((count) => count + 1);
-        setDraft(text);
+        writeDraft(text, true);
       },
       onSend: send,
     },
     identity,
     () => undefined,
+    send,
+    () => !threadReady(),
+    {
+      current: props.threadComposerState,
+      publish: props.onThreadComposerPublish,
+    },
   );
 
   createEffect(
-    () => props.thread,
-    () => queueMicrotask(() => composer.focus()),
+    () => props.focusRequest ?? 0,
+    (request) => {
+      if (request <= 0) return;
+      queueMicrotask(() => {
+        if (dockQuestion()) {
+          threadRoot
+            ?.querySelector<HTMLElement>(
+              ".question-dock .question__option, .question-dock .question__text, .question-dock__head",
+            )
+            ?.focus();
+          return;
+        }
+        composer.focus();
+      });
+    },
   );
 
   const messageProps = (): ChatViewProps => ({
@@ -380,7 +500,7 @@ export default function ThreadView(props: ThreadViewProps) {
     conversationId: appContextKey(props.group.id, props.thread),
     conversationLoaded: !loading() && error() === null,
     bot: null,
-    messages: messages(),
+    messages: visibleMessages(),
     groupApprovals: threadApprovals(),
     questions: threadQuestions(),
     credentials: threadCredentials(),
@@ -398,17 +518,31 @@ export default function ThreadView(props: ThreadViewProps) {
   });
 
   return (
-    <section class="thread-view" aria-label={title()}>
+    <section class="thread-view" aria-label={title()} ref={threadRoot}>
       <header class="thread-view__head">
-        <button
-          class="icon-btn page__back thread-view__back"
-          type="button"
-          aria-label={props.mobile ? t("chat.back") : t("group.thread.close")}
-          title={props.mobile ? t("chat.back") : t("group.thread.close")}
-          onClick={props.onClose}
-        >
-          <Icon name={props.mobile ? "chevron-left" : "x"} size="sm" />
-        </button>
+        <Show when={!props.mobile}>
+          <button
+            class="icon-btn thread-view__layout"
+            type="button"
+            aria-label={props.wide ? t("group.thread.besideAria") : t("group.thread.expand")}
+            title={props.wide ? t("group.thread.beside") : t("group.thread.expand")}
+            aria-pressed={props.wide ? "true" : "false"}
+            onClick={() => props.onToggleWide?.()}
+          >
+            <Icon name="columns" size="sm" />
+          </button>
+        </Show>
+        <Show when={props.mobile}>
+          <button
+            class="icon-btn page__back thread-view__back"
+            type="button"
+            aria-label={t("chat.back")}
+            title={t("chat.back")}
+            onClick={props.onClose}
+          >
+            <Icon name="chevron-left" size="sm" />
+          </button>
+        </Show>
         <h2>{title()}</h2>
         <Show when={summary()}>
           <span class={`thread-view__status thread-view__status--${statusTone()}`}>
@@ -429,6 +563,17 @@ export default function ThreadView(props: ThreadViewProps) {
             accountId={props.account.id}
             conversationKey={() => `${props.group.id}/${props.thread}`}
           />
+        </Show>
+        <Show when={!props.mobile}>
+          <button
+            class="icon-btn thread-view__close"
+            type="button"
+            aria-label={t("group.thread.close")}
+            title={t("group.thread.close")}
+            onClick={props.onClose}
+          >
+            <Icon name="x" size="sm" />
+          </button>
         </Show>
       </header>
       <Show when={error()}>
@@ -462,16 +607,71 @@ export default function ThreadView(props: ThreadViewProps) {
         onTaskChanged={props.onTaskChanged}
         onOpenPage={props.onOpenPage}
         onReply={composer.replyTo}
+        hideReply={questionWait()}
       />
-      <Composer
-        {...messageProps()}
-        draft={draft()}
-        submitting={sending()}
-        identity={identity}
-        status={status}
-        composer={composer}
-        placeholder={t("group.threads.reply")}
-      />
+      <div
+        class={`thread-view__composer${questionWait() ? " thread-view__composer--hidden" : ""}`}
+        inert={questionWait()}
+      >
+        <Composer
+          {...messageProps()}
+          draft={draft()}
+          submitting={sending()}
+          identity={identity}
+          status={status}
+          composer={composer}
+          placeholder={t("group.threads.reply")}
+        />
+      </div>
+      <Show when={blockedQuestion()} keyed>
+        {(question) => (
+          <div class="thread-view__question-wait" role="status">
+            <p>
+              {question.acting === props.account.id
+                ? t("chat.waiting.question")
+                : t("chat.question.waiting", { name: identity.userNameOf(question.acting) })}
+            </p>
+            <Show when={canPostGroup(props.group, props.account) && props.onRetryQuestions}>
+              <button
+                class="btn btn--quiet"
+                type="button"
+                onClick={() => props.onRetryQuestions?.()}
+              >
+                {t("group.threads.retry")}
+              </button>
+            </Show>
+          </div>
+        )}
+      </Show>
+      <Show when={unknownQuestion() && dockQuestion() === null && blockedQuestion() === null}>
+        <div class="thread-view__question-wait" role="status">
+          <p>{t("chat.waiting.question")}</p>
+          <Show when={canPostGroup(props.group, props.account) && props.onRetryQuestions}>
+            <button class="btn btn--quiet" type="button" onClick={() => props.onRetryQuestions?.()}>
+              {t("group.threads.retry")}
+            </button>
+          </Show>
+        </div>
+      </Show>
+      <Show when={dockQuestion()} keyed>
+        {(question) => (
+          <QuestionDock
+            question={question}
+            heading={
+              messages().find((message) => message.id === question.message)?.text ||
+              question.input.text
+            }
+            authorName={identity.botNameOf(question.bot)}
+            authorPicture={identity.botOf(question.bot)?.picture}
+            count={pendingQuestions().length}
+            pending={props.decidingQuestion !== null}
+            error={props.mobile || props.wide ? props.error : null}
+            onDecide={props.onDecideQuestion}
+            initialDraft={props.questionDrafts?.[question.question]}
+            onDraftChange={(draft) => props.onQuestionDraft?.(question.question, draft)}
+          />
+        )}
+      </Show>
     </section>
   );
 }

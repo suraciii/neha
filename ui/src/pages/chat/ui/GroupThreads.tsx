@@ -1,8 +1,12 @@
-import { For, Show } from "solid-js";
+import { createMemo, createSignal, For, Show } from "solid-js";
 import type { Author, Bot, Group, ThreadSummary, User } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { plainPreview } from "@/shared/lib/format";
 import Banner from "@/shared/ui/Banner";
+import FilterChip from "@/shared/ui/FilterChip";
+import Icon from "@/shared/ui/Icon";
+
+type DirectoryFilter = "all" | "mine" | "waiting" | "draft";
 
 interface GroupThreadsProps {
   group: Group;
@@ -16,11 +20,16 @@ interface GroupThreadsProps {
   error: string | null;
   onRetry: () => void;
   onOpen: (thread: string) => void;
+  onBack?: () => void;
+  accountId?: string;
+  // Draft text by Thread id, from the page's per-Thread composer drafts.
+  drafts?: Record<string, string>;
 }
 
 // The Group's first-class Threads view. The Space owns the order and the latest
 // reply projection; this view only presents those rows and opens one Thread.
 export default function GroupThreads(props: GroupThreadsProps) {
+  const [filter, setFilter] = createSignal<DirectoryFilter>("all");
   const statusLabel = (status: ThreadSummary["status"]) => {
     if (status === "working") return t("chat.working");
     if (status === "waiting") return t("chat.waiting.short");
@@ -38,11 +47,69 @@ export default function GroupThreads(props: GroupThreadsProps) {
       ? (props.bots.find((bot) => bot.id === author.id)?.name ?? t("group.member"))
       : (props.users.find((user) => user.id === author.id)?.display_name ?? t("group.member"));
 
+  const matching = createMemo(() => {
+    const active = filter();
+    if (active === "all") return props.threads;
+    if (active === "mine")
+      return props.threads.filter((summary) =>
+        summary.thread.participants.some((participant) => participant.id === props.accountId),
+      );
+    if (active === "waiting")
+      return props.threads.filter((summary) => summary.status === "waiting");
+    return props.threads.filter(
+      (summary) => (props.drafts?.[summary.thread.id] ?? "").trim() !== "",
+    );
+  });
+  const filters: DirectoryFilter[] = ["all", "mine", "waiting", "draft"];
+  const filterLabel = (kind: DirectoryFilter) => t(`group.directory.${kind}`);
+  const countFor = (kind: DirectoryFilter) => {
+    if (kind === "all") return props.threads.length;
+    if (kind === "mine")
+      return props.threads.filter((summary) =>
+        summary.thread.participants.some((participant) => participant.id === props.accountId),
+      ).length;
+    if (kind === "waiting")
+      return props.threads.filter((summary) => summary.status === "waiting").length;
+    return props.threads.filter(
+      (summary) => (props.drafts?.[summary.thread.id] ?? "").trim() !== "",
+    ).length;
+  };
+
   return (
     <section
       class="group-threads"
       aria-label={t("group.threads.title", { name: props.group.name })}
     >
+      <header class="group-threads__head">
+        <Show when={props.onBack}>
+          <button
+            class="icon-btn group-threads__back"
+            type="button"
+            aria-label={t("group.directory.back")}
+            title={t("group.directory.back")}
+            onClick={() => props.onBack?.()}
+          >
+            <Icon name="chevron-left" size="sm" />
+          </button>
+        </Show>
+        <h2>{t("group.directory.title")}</h2>
+        <span class="group-threads__count">{props.group.name}</span>
+      </header>
+      <Show when={!props.error && props.loaded}>
+        <div class="group-threads__filters">
+          <For each={filters}>
+            {(kind) => (
+              <FilterChip
+                active={filter() === kind}
+                count={countFor(kind)}
+                onClick={() => setFilter(kind)}
+              >
+                {filterLabel(kind)}
+              </FilterChip>
+            )}
+          </For>
+        </div>
+      </Show>
       <div class="group-threads__body">
         <Show when={props.error}>
           {(said) => (
@@ -61,12 +128,14 @@ export default function GroupThreads(props: GroupThreadsProps) {
             {t("common.loading")}
           </p>
         </Show>
-        <Show when={props.loaded && !props.error && props.threads.length === 0}>
-          <p class="group-threads__empty">{t("group.threads.empty")}</p>
+        <Show when={props.loaded && !props.error && matching().length === 0}>
+          <p class="group-threads__empty">
+            {filter() === "all" ? t("group.threads.empty") : t("group.directory.empty")}
+          </p>
         </Show>
-        <Show when={props.threads.length > 0}>
+        <Show when={matching().length > 0}>
           <ul class="group-threads__list">
-            <For each={props.threads}>
+            <For each={matching()}>
               {(summary) => (
                 <li>
                   <button

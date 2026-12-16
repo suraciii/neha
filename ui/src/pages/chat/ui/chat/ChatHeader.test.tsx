@@ -433,7 +433,7 @@ describe("ChatHeader Screen preload", () => {
   });
 });
 
-describe("ChatHeader Group Canvas tab", () => {
+describe("ChatHeader Group surface controls", () => {
   const group = (content?: string, present?: boolean): Group => ({
     id: "g1",
     owner: "u1",
@@ -455,17 +455,13 @@ describe("ChatHeader Group Canvas tab", () => {
     ...(present === undefined ? {} : { canvas_present: present }),
   });
 
-  it("adds the fourth tab with its panel, selection, and a dot only for a present Canvas", () => {
+  it("offers Canvas as a toggle with aria-pressed and a dot only for a present Canvas", () => {
     const plain = header({ group: group() });
-    const tab = element<HTMLButtonElement>(plain.container, "#group-view-canvas");
-    expect(tab.getAttribute("role")).toBe("tab");
-    // Only the selected tab points at a mounted panel; an inactive tab keeps
-    // its roving tabindex instead of a dangling id.
-    expect(tab.getAttribute("aria-controls")).toBeNull();
-    expect(tab.getAttribute("tabindex")).toBe("-1");
-    expect(tab.getAttribute("aria-selected")).toBe("false");
-    expect(tab.textContent).toBe("Canvas");
-    expect(tab.querySelector(".chat__group-view-dot")).toBeNull();
+    const control = element<HTMLButtonElement>(plain.container, "#group-view-canvas");
+    expect(control.getAttribute("role")).toBeNull();
+    expect(control.getAttribute("aria-pressed")).toBe("false");
+    expect(control.textContent).toBe("Canvas");
+    expect(control.querySelector(".chat__group-view-dot")).toBeNull();
 
     // A list names presence instead of carrying the body; a live Group may
     // still hold the body before its list entry catches up.
@@ -494,35 +490,31 @@ describe("ChatHeader Group Canvas tab", () => {
       onGroupView: vi.fn(),
     });
     const chosen = element<HTMLButtonElement>(selected.container, "#group-view-canvas");
-    expect(chosen.getAttribute("aria-selected")).toBe("true");
-    expect(chosen.getAttribute("aria-controls")).toBe("group-canvas-panel");
-    expect(chosen.getAttribute("tabindex")).toBe("0");
+    expect(chosen.getAttribute("aria-pressed")).toBe("true");
     flush(() => fireEvent.click(chosen));
-    expect(selected.onGroupView).toHaveBeenCalledWith("canvas");
+    expect(selected.onGroupView).toHaveBeenCalledWith("stream");
+
+    const closed = header({ group: group(), groupView: "stream", onGroupView: vi.fn() });
+    flush(() =>
+      fireEvent.click(element<HTMLButtonElement>(closed.container, "#group-view-canvas")),
+    );
+    expect(closed.onGroupView).toHaveBeenCalledWith("canvas");
   });
 
-  it("roves the four tabs with the arrow keys, Home, and End", () => {
-    const view = header({ group: group(), groupView: "stream" });
-    const stream = element<HTMLButtonElement>(view.container, "#group-view-stream");
-    stream.focus();
-
-    fireEvent.keyDown(stream, { key: "ArrowRight" });
-    expect(view.onGroupView).toHaveBeenLastCalledWith("threads");
-    expect(document.activeElement).toBe(element(view.container, "#group-view-threads"));
-
-    fireEvent.keyDown(document.activeElement as HTMLElement, { key: "End" });
-    expect(view.onGroupView).toHaveBeenLastCalledWith("canvas");
-    expect(document.activeElement).toBe(element(view.container, "#group-view-canvas"));
-
-    fireEvent.keyDown(document.activeElement as HTMLElement, { key: "ArrowRight" });
-    expect(view.onGroupView).toHaveBeenLastCalledWith("stream");
-
-    fireEvent.keyDown(document.activeElement as HTMLElement, { key: "ArrowLeft" });
-    expect(view.onGroupView).toHaveBeenLastCalledWith("canvas");
-
-    fireEvent.keyDown(document.activeElement as HTMLElement, { key: "Home" });
-    expect(view.onGroupView).toHaveBeenLastCalledWith("stream");
-    expect(document.activeElement).toBe(element(view.container, "#group-view-stream"));
+  it("opens the Thread directory from the Group menu", async () => {
+    const view = header({ group: group(), groupView: "stream", onGroupView: vi.fn() });
+    flush(() => fireEvent.click(element<HTMLButtonElement>(view.container, ".chat__group-more")));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        element(view.baseElement, '[data-group-action="threads"]'),
+      ),
+    );
+    flush(() =>
+      fireEvent.click(
+        element<HTMLButtonElement>(view.baseElement, '[data-group-action="threads"]'),
+      ),
+    );
+    expect(view.onGroupView).toHaveBeenCalledWith("threads");
   });
 });
 

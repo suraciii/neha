@@ -42,8 +42,6 @@ import {
   type GroupMainView,
   type GroupView,
   groupViewRequest,
-  readGroupView,
-  writeGroupView,
 } from "../model/groupView";
 import { createNotificationMuteToggle } from "../model/notifications";
 import type { ActivityNavigation, ActivityTarget } from "./ActivityCard";
@@ -56,7 +54,14 @@ import { createChatIdentity } from "./chat/identity";
 import MessageTimeline from "./chat/MessageTimeline";
 import type { ChatViewProps } from "./chat/props";
 import { createChatStatus } from "./chat/status";
-import { createComposer } from "./chat/useComposer";
+import {
+  type ComposerContext,
+  type ComposerContextAccepted,
+  type ComposerContextField,
+  type ComposerContextRevisions,
+  type ComposerContextSlot,
+  createComposer,
+} from "./chat/useComposer";
 import { createMessageTimeline } from "./chat/useMessageTimeline";
 import type { GroupAction } from "./GroupActionDialog";
 import GroupThreads from "./GroupThreads";
@@ -144,6 +149,61 @@ export default function ChatView(props: ChatViewProps) {
   // returns to on a narrow one. Canvas itself never replaces this choice.
   const [mainGroupView, setMainGroupView] = createSignal<GroupMainView>("stream");
   const [threadId, setThreadId] = createSignal<string | null>(null);
+  // Closing or switching a Thread disposes its view; keep the reply parts that
+  // belong to that Thread for this visit of the Group. Each field has its own
+  // revision so an older view's late send can reconcile a field nobody touched
+  // without rolling back a replacement view's newer reply, mention, or File.
+  const [threadComposerEpoch, setThreadComposerEpoch] = createSignal(0);
+  const threadComposerSlots = new Map<string, ComposerContextSlot>();
+  let threadComposerGeneration = 0;
+  let threadComposerFieldRevision = 0;
+  function threadComposerSlot(thread: string): ComposerContextSlot | undefined {
+    threadComposerEpoch();
+    return threadComposerSlots.get(thread);
+  }
+  function publishThreadComposer<K extends ComposerContextField>(
+    thread: string,
+    field: K,
+    value: ComposerContext[K],
+    base: number,
+  ): ComposerContextAccepted | null {
+    const current = threadComposerSlots.get(thread);
+    if ((current?.revisions[field] ?? 0) !== base) return null;
+    const generation = ++threadComposerGeneration;
+    const revision = ++threadComposerFieldRevision;
+    const revisions: ComposerContextRevisions = {
+      ...(current?.revisions ?? { attachment: 0, mentions: 0, allBots: 0, reply: 0 }),
+      [field]: revision,
+    };
+    const previous: ComposerContext = current?.context ?? {
+      attachment: null,
+      mentions: [],
+      allBots: false,
+      reply: null,
+    };
+    const context = {
+      ...previous,
+      [field]: field === "mentions" ? [...(value as string[])] : value,
+    } as ComposerContext;
+    threadComposerSlots.set(thread, {
+      context,
+      generation,
+      revisions,
+    });
+    setThreadComposerEpoch((value) => value + 1);
+    return { generation, revision };
+  }
+  // Desktop-only Thread layout. false keeps the Group and Thread side by side;
+  // true expands the Thread over the conversation with a narrow Group edge.
+  const [threadWide, setThreadWide] = createSignal(false);
+  // Whether the workspace left for this Chat is too narrow for two panes,
+  // independent of the window width. A phone is always compact.
+  const [chatNarrow, setChatNarrow] = createSignal(false);
+  const compactThread = () => props.mobile || chatNarrow();
+  // Each explicit "reply here" raises a request; reading never focuses the
+  // composer and opening a Thread on a phone never summons the keyboard.
+  let threadFocusSerial = 0;
+  const [threadFocusRequest, setThreadFocusRequest] = createSignal(0);
   const [summaries, setSummaries] = createSignal<ThreadSummary[]>([]);
   // Whether the Threads the view holds came from a successful read. A refresh
   // keeps the rows it shows; only this fact decides what an empty answer means.
@@ -153,9 +213,6 @@ export default function ChatView(props: ChatViewProps) {
   const [tasks, setTasks] = createSignal<TaskView[]>([]);
   const [tasksError, setTasksError] = createSignal<string | null>(null);
   const [taskForm, setTaskForm] = createSignal<TaskForm | null>(null);
-  // A deep link may name a reply the Stream otherwise keeps inside its Thread.
-  // Hold its id locally after the route clears its focus so the row stays put.
-  const [pinnedMessage, setPinnedMessage] = createSignal<string | null>(null);
   const [quotaStatus, setQuotaStatus] = createSignal<QuotaStatusResult | null>(null);
   const [computerCapability, setComputerCapability] = createSignal<ComputerCapability | null>(null);
   const [dismissedQuotaKey, setDismissedQuotaKey] = createSignal<string | null>(null);
@@ -225,7 +282,7 @@ export default function ChatView(props: ChatViewProps) {
     if (currentOverlay && !(isReader(overlay) && currentOverlay.kind === "thread")) {
       return;
     }
-    if (props.mobile) {
+    if (compactThread()) {
       history.pushState({ ...(history.state ?? {}), nehaOverlay: overlay }, "");
     }
     showOverlay(overlay);
@@ -248,6 +305,8 @@ export default function ChatView(props: ChatViewProps) {
   const closeMembersLayer = () => setMembersOpen(false);
   const closeThreadLayer = () => {
     setThreadId(null);
+    setThreadWide(false);
+    setThreadFocusRequest(0);
     queueMicrotask(() => {
       if (threadTrigger?.isConnected) threadTrigger.focus();
     });
@@ -375,21 +434,21 @@ export default function ChatView(props: ChatViewProps) {
         // A search result or another surface may have asked for a view by
         // group and view directly. It wins over the stored preference and does
         // not depend on that preference having reached localStorage.
-        const requested =
-          asked !== null && group !== undefined && asked.group === group ? asked.view : null;
-        const stored = requested ?? (group ? readGroupView(group) : "stream");
-        if (asked !== null) clearGroupViewRequest();
+        const matching = asked !== null && group !== undefined && asked.group === group;
+        const requested = matching ? asked.view : "stream";
+        if (matching) clearGroupViewRequest();
         // Canvas is a view of its own, but a wide window still needs one of
-        // the conversation views beside it; a stored Canvas opens over
-        // Stream until the reader picks another.
-        if (stored === "canvas") {
+        // the conversation views beside it; an explicit Canvas request opens
+        // over the message stream until the reader picks another.
+        if (requested === "canvas") {
           setMainGroupView("stream");
           setGroupView("canvas");
         } else {
-          setMainGroupView(stored);
-          setGroupView(stored);
+          setMainGroupView(requested === "threads" ? "stream" : requested);
+          setGroupView(requested);
         }
-        setPinnedMessage(null);
+        setThreadWide(false);
+        setThreadFocusRequest(0);
         // The Threads belong to the Group that left: a later answer about it
         // cannot make this Group's list empty, and a return to the same Group
         // starts from its own first read again.
@@ -452,7 +511,7 @@ export default function ChatView(props: ChatViewProps) {
         setGroupView("canvas");
         return;
       }
-      setMainGroupView(asked.asked.view);
+      setMainGroupView(asked.asked.view === "threads" ? "stream" : asked.asked.view);
       setGroupView(asked.asked.view);
     },
   );
@@ -672,22 +731,26 @@ export default function ChatView(props: ChatViewProps) {
     return null;
   });
 
+  // A Group reply named by a deep link belongs to its Thread. Open that Thread
+  // to read it instead of appending the reply to the root stream.
   createEffect(
-    () => [props.group?.id, props.focusMessage] as const,
-    ([, focus]) => {
-      if (focus) setPinnedMessage(focus);
+    () => {
+      const focus = props.focusMessage;
+      if (!props.group || !focus) return null;
+      const message = props.messages.find((candidate) => candidate.id === focus);
+      return message?.thread_id && message.thread_id !== message.id ? message.thread_id : null;
+    },
+    (thread) => {
+      if (!thread || props.retiring) return;
+      untrack(() => openThread(thread));
     },
   );
 
   const streamMessages = (): Message[] => {
     if (!props.group) return props.messages;
-    const roots = props.messages.filter(
+    return props.messages.filter(
       (message) => !message.thread_id || message.thread_id === message.id,
     );
-    const pinned = props.messages.find((message) => message.id === pinnedMessage());
-    return pinned && !roots.some((message) => message.id === pinned.id)
-      ? [...roots, pinned]
-      : roots;
   };
 
   const taskTitles = (): Record<string, string> => ({
@@ -714,11 +777,6 @@ export default function ChatView(props: ChatViewProps) {
   ) {
     return props.onSend(text, file, route, inFlightMode, (sent) => {
       if (props.group) {
-        const replied = route?.replyTo
-          ? props.messages.find((message) => message.id === route.replyTo)
-          : null;
-        const root = replied ? (replied.thread_id ?? replied.id) : sent;
-        if (root) openThread(root);
         void loadThreads(props.group.id);
       }
     });
@@ -776,6 +834,17 @@ export default function ChatView(props: ChatViewProps) {
   };
 
   let chatSection: HTMLElement | undefined;
+  onSettled(() => {
+    if (!chatSection || typeof ResizeObserver !== "function") return;
+    const measure = (width: number) => setChatNarrow(width < 840);
+    measure(chatSection.getBoundingClientRect().width);
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      if (entry) measure(entry.contentRect.width);
+    });
+    observer.observe(chatSection);
+    return () => observer.disconnect();
+  });
 
   function switchUnavailableModel() {
     const trigger = chatSection?.querySelector<HTMLButtonElement>(
@@ -876,19 +945,23 @@ export default function ChatView(props: ChatViewProps) {
     closeOverlay(closeMembersLayer);
   }
 
-  function openThread(thread: string) {
-    if (threadId() === thread) return;
+  function openThread(thread: string, focus = false) {
+    if (threadId() === thread) {
+      if (focus) setThreadFocusRequest(++threadFocusSerial);
+      return;
+    }
     if (currentOverlay !== null && currentOverlay.kind !== "thread") return;
     // A Canvas occupies the wide right panel and the narrow whole surface; a
     // Thread opened from the conversation takes that place instead.
     if (groupView() === "canvas") chooseGroupView(mainGroupView());
     threadTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setThreadFocusRequest(focus ? ++threadFocusSerial : 0);
     if (currentOverlay?.kind === "thread") {
       currentOverlay = { kind: "thread", thread };
       const at = overlayStack.length - 1;
       if (at >= 0) overlayStack[at] = { kind: "thread", thread };
       setThreadId(thread);
-      if (props.mobile && recordedOverlay(props.conversationId)?.kind === "thread") {
+      if (compactThread() && recordedOverlay(props.conversationId)?.kind === "thread") {
         history.replaceState(
           { ...(history.state ?? {}), nehaOverlay: { kind: "thread", thread } },
           "",
@@ -907,7 +980,6 @@ export default function ChatView(props: ChatViewProps) {
 
   function chooseGroupView(view: GroupView) {
     if (!props.group || view === groupView()) return;
-    writeGroupView(props.group.id, view);
     if (view !== "canvas") setMainGroupView(view);
     setGroupView(view);
     if (threadId() !== null) closeThread();
@@ -940,6 +1012,7 @@ export default function ChatView(props: ChatViewProps) {
         timeline={timeline}
         modelReadiness={modelReadiness()}
         justConnected={justConnected()}
+        activeThread={threadId()}
         privateOwnBot={privateOwnBot()}
         allowPersonalProviders={spaceDefault().allowPersonalProviders}
         canSwitchModel={canSwitchModel()}
@@ -952,7 +1025,10 @@ export default function ChatView(props: ChatViewProps) {
           composer.edit(text);
           composer.focus();
         }}
-        onReply={composer.replyTo}
+        onReply={(message) => {
+          if (props.group) openThread(message.thread_id ?? message.id, true);
+          else composer.replyTo(message);
+        }}
         onOpenThread={openThread}
         onPromoteTask={(root) => setTaskForm({ mode: "promote", root })}
         onEditTask={(task) => setTaskForm({ mode: "edit", task })}
@@ -972,6 +1048,35 @@ export default function ChatView(props: ChatViewProps) {
   function openThreadsFromMembers() {
     chooseGroupView("threads");
     closeMembers();
+  }
+
+  function backToGroupComposer() {
+    closeThread();
+    queueMicrotask(() => composer.focus());
+  }
+
+  // Resize the two panes through the browser's View Transition when it is
+  // available. The transition names live only on this Chat while the layout
+  // changes, so a second mounted Chat cannot collide with them. Reduced motion
+  // keeps the immediate switch.
+  function toggleThreadWide() {
+    const next = !threadWide();
+    const reduce =
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const chat = chatSection;
+    const animate =
+      typeof document.startViewTransition === "function" && !reduce && !compactThread() && chat;
+    if (!animate) {
+      setThreadWide(next);
+      return;
+    }
+    chat.classList.add("chat--layout-transition");
+    const transition = document.startViewTransition(async () => {
+      setThreadWide(next);
+      await Promise.resolve();
+    });
+    transition.finished.finally(() => chat.classList.remove("chat--layout-transition"));
   }
 
   function saveTask(result: TaskFormResult) {
@@ -999,6 +1104,33 @@ export default function ChatView(props: ChatViewProps) {
   createEffect(
     () => [props.conversationId, props.retiring === true] as const,
     ([conversationId, retiring]) => restoreRecordedOverlay(conversationId, retiring),
+  );
+
+  // The window can become a narrow workspace (or the reverse) while a Thread
+  // or reader is open. Give already-open overlays their own Back steps when
+  // the workspace becomes compact, in stack order, so Web Back visits each
+  // surface before the Chat closes. An earlier overlay may already have its
+  // step from the phone; only the missing suffix is pushed.
+  createEffect(
+    () => compactThread(),
+    (compact, previous) => {
+      if (previous === undefined || !compact || overlayClosing || overlayStack.length === 0) {
+        return;
+      }
+      const recorded = recordedOverlay(props.conversationId);
+      let recordedAt = -1;
+      if (recorded) {
+        for (let index = overlayStack.length - 1; index >= 0; index -= 1) {
+          if (sameOverlay(overlayStack[index] ?? null, recorded)) {
+            recordedAt = index;
+            break;
+          }
+        }
+      }
+      for (const overlay of overlayStack.slice(recordedAt + 1)) {
+        history.pushState({ ...(history.state ?? {}), nehaOverlay: overlay }, "");
+      }
+    },
   );
 
   onSettled(() => {
@@ -1065,14 +1197,22 @@ export default function ChatView(props: ChatViewProps) {
   return (
     <section
       ref={chatSection}
-      class={`chat${threadId() !== null ? " chat--thread" : ""}${props.group && groupView() === "canvas" ? " chat--canvas" : ""}`}
+      class={`chat${threadId() !== null ? " chat--thread" : ""}${
+        threadId() !== null && compactThread() ? " chat--thread-compact" : ""
+      }${
+        threadId() !== null && threadWide() && !compactThread() ? " chat--thread-wide" : ""
+      }${props.group && groupView() === "canvas" ? " chat--canvas" : ""}`}
       aria-label={
         props.group
           ? t("group.aria", { name: status.title() })
           : t("chat.aria", { name: status.title() })
       }
     >
-      <div class="chat__conversation">
+      <div
+        class="chat__conversation"
+        inert={threadId() !== null && threadWide() && !compactThread()}
+        aria-hidden={threadId() !== null && threadWide() && !compactThread() ? "true" : undefined}
+      >
         <ChatHeader
           {...props}
           status={status}
@@ -1147,23 +1287,21 @@ export default function ChatView(props: ChatViewProps) {
           when={props.group && shownGroupView() === "threads" ? props.group : null}
           fallback={
             <Show when={props.group} fallback={<div class="chat__view">{streamContent()}</div>}>
-              <div
+              <section
                 class="chat__view"
                 id={props.retiring ? undefined : "group-stream-panel"}
-                role="tabpanel"
-                aria-labelledby={props.retiring ? undefined : "group-view-stream"}
+                aria-label={t("group.view.region")}
               >
                 {streamContent()}
-              </div>
+              </section>
             </Show>
           }
         >
           {(group) => (
-            <div
+            <section
               class="chat__view"
               id={props.retiring ? undefined : "group-threads-panel"}
-              role="tabpanel"
-              aria-labelledby={props.retiring ? undefined : "group-view-threads"}
+              aria-label={t("group.threads.region")}
             >
               <GroupThreads
                 group={group()}
@@ -1175,27 +1313,66 @@ export default function ChatView(props: ChatViewProps) {
                 error={threadView().error}
                 onRetry={() => void loadThreads(group().id)}
                 onOpen={openThread}
+                onBack={() => chooseGroupView("stream")}
+                accountId={props.account.id}
+                drafts={props.threadDrafts}
               />
-            </div>
+            </section>
           )}
         </Show>
 
         {/* The composer follows the conversation view beside the Canvas: a
             wide window keeps Stream or Threads usable while the Canvas is
             open, while a narrow Canvas hides the whole conversation column. */}
-        <Show when={groupView() !== "canvas" || canvasWide()}>
+        <Show when={shownGroupView() !== "threads" && (groupView() !== "canvas" || canvasWide())}>
           <Show
             when={unavailable()}
             fallback={
-              <Composer
-                {...props}
-                identity={identity}
-                status={status}
-                composer={composer}
-                modelBlockedPlaceholder={modelBlockedPlaceholder()}
-                defaultThinking={spaceDefault().thinking}
-                defaultThinkingPreference={spaceDefault().preference}
-              />
+              <>
+                <div
+                  class={`chat__group-composer${
+                    threadId() !== null && props.group ? " chat__group-composer--hidden" : ""
+                  }`}
+                  inert={threadId() !== null && props.group !== null}
+                >
+                  <Composer
+                    {...props}
+                    identity={identity}
+                    status={status}
+                    composer={composer}
+                    modelBlockedPlaceholder={modelBlockedPlaceholder()}
+                    defaultThinking={spaceDefault().thinking}
+                    defaultThinkingPreference={spaceDefault().preference}
+                  />
+                </div>
+                <Show when={threadId() !== null && props.group}>
+                  <div class="chat__composer-stub" id="group-composer-stub">
+                    <button
+                      class="btn btn--ghost"
+                      type="button"
+                      aria-label={
+                        props.draft.trim() !== ""
+                          ? t("group.composer.groupDraftAria")
+                          : t("group.composer.groupAria")
+                      }
+                      onClick={backToGroupComposer}
+                    >
+                      <Icon name="edit" size="sm" />
+                      <span>
+                        {props.draft.trim() !== ""
+                          ? t("group.composer.groupDraft")
+                          : t("group.composer.writeGroup")}
+                      </span>
+                      <Show when={props.draft.trim() !== ""}>
+                        <span class="chat__composer-stub-preview">
+                          {props.draft.trim().split("\n")[0]}
+                        </span>
+                      </Show>
+                      <Icon name="chevron-right" size="sm" />
+                    </button>
+                  </div>
+                </Show>
+              </>
             }
           >
             <p class="chat__unavailable" role="status">
@@ -1229,6 +1406,16 @@ export default function ChatView(props: ChatViewProps) {
         )}
       </Show>
 
+      <Show when={openedThread() !== null && !compactThread() && threadWide()}>
+        <button
+          class="chat__thread-peek"
+          type="button"
+          aria-label={t("group.thread.besideAria")}
+          title={t("group.thread.beside")}
+          onClick={toggleThreadWide}
+        />
+      </Show>
+
       <Show when={openedThread()} keyed>
         {(thread) => (
           <Show when={props.group}>
@@ -1251,6 +1438,14 @@ export default function ChatView(props: ChatViewProps) {
                 }}
                 onClose={closeThread}
                 onOpenPage={showPage}
+                focusRequest={threadFocusRequest()}
+                threadComposerState={() => threadComposerSlot(thread)}
+                onThreadComposerPublish={(field, value, base) =>
+                  publishThreadComposer(thread, field, value, base)
+                }
+                mobile={compactThread()}
+                wide={threadWide() && !compactThread()}
+                onToggleWide={toggleThreadWide}
               />
             )}
           </Show>

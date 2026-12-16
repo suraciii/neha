@@ -1,4 +1,4 @@
-import { createSignal, For, Show } from "solid-js";
+import { createEffect, createSignal, For, Show } from "solid-js";
 import type { QuestionDecision, QuestionView } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import Icon from "@/shared/ui/Icon";
@@ -17,14 +17,29 @@ interface QuestionCardProps {
   // A retained Chat whose Bot is no longer available shows details only.
   readOnly?: boolean;
   onDecide: (question: QuestionView, decision: QuestionDecision) => void;
+  // A Group Thread renders the pending Question at its foot. The dock owns the
+  // heading and collapse control, while the shared Card keeps the same choice,
+  // answer and Skip semantics in a flatter body.
+  embedded?: boolean;
+  // Lets the dock show its draft marker and accessible label without lifting
+  // the Card's draft state out of this component.
+  onDraftChange?: (draft: { option: number | null; text: string }) => void;
+  initialOption?: number | null;
+  initialText?: string;
 }
 
 const optionLetter = (index: number) => "ABCDEFGHIJKLMNOPQRSTUVWXYZ"[index] ?? String(index + 1);
 
 export default function QuestionCard(props: QuestionCardProps) {
-  const [option, setOption] = createSignal<number | null>(null);
+  const [option, setOption] = createSignal<number | null>(
+    props.initialOption != null &&
+      props.initialOption >= 0 &&
+      props.initialOption < (props.question.input.options ?? []).length
+      ? props.initialOption
+      : null,
+  );
   const [draftOpen, setDraftOpen] = createSignal(false);
-  const [text, setText] = createSignal("");
+  const [text, setText] = createSignal(props.initialText ?? "");
   let textField: HTMLTextAreaElement | undefined;
   const options = () => props.question.input.options ?? [];
   const hasOptions = () => options().length > 0;
@@ -40,10 +55,10 @@ export default function QuestionCard(props: QuestionCardProps) {
   const heading = () => props.text.trim() || props.question.input.text.trim();
   // Choices are the fast path; a Question with no choices has no other way to
   // answer, so its field stays in view.
-  const showText = () => !hasOptions() || draftOpen();
+  const showText = () => !hasOptions() || draftOpen() || props.embedded === true;
   // A field with words never folds away: Send must not carry text the Card
   // stops showing. The control can fold the empty field the User just opened.
-  const showToggle = () => hasOptions() && text().trim() === "";
+  const showToggle = () => !props.embedded && hasOptions() && text().trim() === "";
   const toggleLabel = () => {
     if (draftOpen()) return t("chat.question.collapse");
     return option() === null ? t("chat.question.writeAnswer") : t("chat.question.addNote");
@@ -85,25 +100,39 @@ export default function QuestionCard(props: QuestionCardProps) {
     return Math.max(0, minutes);
   };
 
+  createEffect(
+    () => ({ option: option(), text: text() }),
+    (draft) => {
+      props.onDraftChange?.(draft);
+    },
+  );
+
   return (
     <article
-      class="approval question"
+      class={`approval question${props.embedded ? " question--embedded" : ""}`}
       aria-live="polite"
       data-question={props.question.question}
       tabindex={-1}
     >
-      <header class="approval__head">
-        <div class="approval__head-text">
-          <Show when={heading()}>
-            <h2>{heading()}</h2>
-          </Show>
-          {/* The supporting text explains how to answer; once the Question is
+      <Show when={!props.embedded}>
+        <header class="approval__head">
+          <div class="approval__head-text">
+            <Show when={heading()}>
+              <h2>{heading()}</h2>
+            </Show>
+            {/* The supporting text explains how to answer; once the Question is
               answered, skipped, or closed it is no longer an instruction. */}
-          <Show when={waiting() && props.question.input.detail}>
-            {(detail) => <p class="question__detail">{detail()}</p>}
-          </Show>
-        </div>
-      </header>
+            <Show when={waiting() && props.question.input.detail}>
+              {(detail) => <p class="question__detail">{detail()}</p>}
+            </Show>
+          </div>
+        </header>
+      </Show>
+      {/* An embedded dock keeps the Card's detail, which the dock heading does
+          not repeat, while its own header would duplicate the heading. */}
+      <Show when={props.embedded && waiting() && props.question.input.detail}>
+        {(detail) => <p class="question__detail">{detail()}</p>}
+      </Show>
       <Show when={waiting() && props.readOnly}>
         <p class="question__waiting" role="status">
           {t("roster.noLongerAvailable")}
@@ -215,7 +244,7 @@ export default function QuestionCard(props: QuestionCardProps) {
               type="submit"
               disabled={props.pending || (text().trim() === "" && option() === null)}
             >
-              {t("chat.question.send")}
+              {props.embedded ? t("group.question.submit") : t("chat.question.send")}
             </button>
           </div>
         </form>

@@ -340,7 +340,10 @@ describe("App Tasks and Boards", () => {
     expect(view.container.querySelector(".task-card__actions")).toBeNull();
     // The turn's bar exists, but a read-only reader gets no Task action in it.
     const turnActions = element(view, '[data-message="m2"] .chat__turn-actions');
-    expect(turnActions.textContent).toBe("Reply");
+    const reply = turnActions.querySelector<HTMLButtonElement>(".chat__reply");
+    expect(reply?.textContent).toBe("");
+    expect(reply?.getAttribute("aria-label")).toMatch(/^Reply to /);
+    expect(turnActions.querySelector("button:not(.chat__reply)")).toBeNull();
   });
 
   it("lists every readable Task in All Tasks and opens its Group Thread", async () => {

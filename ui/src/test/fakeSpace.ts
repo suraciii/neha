@@ -2809,7 +2809,13 @@ export class FakeCommands {
         const items: AttentionItem[] = [];
         for (const question of space.questions) {
           if (question.decision || question.expired || question.closed === true) continue;
-          if (question.acting !== account.id) continue;
+          // A Group Question belongs to any User who can post there, not only
+          // to the acting User; a Chat Question belongs to its acting User.
+          const group = space.groups.find((known) => known.id === question.chat);
+          if (group) {
+            const role = groupRole(group);
+            if (role !== "post" && role !== "manage") continue;
+          } else if (question.acting !== account.id) continue;
           items.push({
             kind: "question",
             conversation: question.chat,

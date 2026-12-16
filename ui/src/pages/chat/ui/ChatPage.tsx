@@ -5,7 +5,7 @@ import { t } from "@/shared/i18n";
 import { computerCanControl } from "../model/computer";
 import type { FrozenChat } from "../model/panes";
 import type { SubagentItem, SubagentListItem } from "../model/runtime";
-import { setDraft } from "../model/store";
+import { setDraft, setQuestionDraft, setThreadDraft } from "../model/store";
 import { type ChatPageDeps, type ChatShellPorts, createChatPageSurface } from "../model/surface";
 import ChatSidebar from "./ChatSidebar";
 import ChatView from "./ChatView";
@@ -56,6 +56,7 @@ export default function ChatPage(props: ChatPageProps) {
     shown: shownActivity,
     waiting: waitingOf,
     waitingRun: waitingRunOf,
+    attentionUnsupported,
     focus,
     focusMessage,
     setFocus,
@@ -86,6 +87,7 @@ export default function ChatPage(props: ChatPageProps) {
     allowAllApprovals,
     decideTakeover,
     cancelTakeover,
+    refreshQuestions,
   } = page.actions;
   const {
     busy: notificationBusy,
@@ -333,6 +335,24 @@ export default function ChatPage(props: ChatPageProps) {
               return values === null ? live() : fromFrozen(values);
             };
           };
+          // A Group's open Threads keep their drafts beside the Group draft;
+          // the map is scoped to this pane so a ThreadView names its own id.
+          const threadDrafts = () => {
+            const prefix = `${pane.id}/`;
+            return Object.fromEntries(
+              Object.entries(chat.threadDrafts)
+                .filter(([key]) => key.startsWith(prefix))
+                .map(([key, text]) => [key.slice(prefix.length), text]),
+            );
+          };
+          const threadDraftEdits = () => {
+            const prefix = `${pane.id}/`;
+            return Object.fromEntries(
+              Object.entries(chat.threadDraftEdits)
+                .filter(([key]) => key.startsWith(prefix))
+                .map(([key, count]) => [key.slice(prefix.length), count]),
+            );
+          };
           const bot = shown(
             () => chat.activeBot,
             (values) => values.bot,
@@ -470,6 +490,8 @@ export default function ChatPage(props: ChatPageProps) {
                 users={users()}
                 models={workspace() === "ready" ? models() : undefined}
                 providers={providers()}
+                answerableQuestions={attentionUnsupported() ? undefined : chat.attention.questions}
+                onRetryQuestions={refreshQuestions}
                 vendors={vendors()}
                 groups={groups()}
                 boards={boards()}
@@ -552,6 +574,14 @@ export default function ChatPage(props: ChatPageProps) {
                 edits={chat.draftEdits[pane.id] ?? 0}
                 onDraft={(text) => setDraft(setChat, pane.id, text)}
                 onEdit={(text) => setDraft(setChat, pane.id, text, true)}
+                threadDrafts={threadDrafts()}
+                threadDraftEdits={threadDraftEdits()}
+                onThreadDraft={(thread, text) => setThreadDraft(setChat, pane.id, thread, text)}
+                onThreadEdit={(thread, text) =>
+                  setThreadDraft(setChat, pane.id, thread, text, true)
+                }
+                questionDrafts={chat.questionDrafts}
+                onQuestionDraft={(question, draft) => setQuestionDraft(setChat, question, draft)}
                 inFlightMode={inFlightMode()}
                 onSend={(text, file, route, inFlightMode, onSent) =>
                   retiring()

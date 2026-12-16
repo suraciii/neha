@@ -18,7 +18,6 @@ import Icon from "@/shared/ui/Icon";
 import MemberPictures from "@/shared/ui/MemberPictures";
 import { MenuItem, MenuPanel } from "@/shared/ui/Menu";
 import Popover from "@/shared/ui/Popover";
-import TabBar from "@/shared/ui/TabBar";
 import { computerCanControl } from "../../model/computer";
 import type { GroupView } from "../../model/groupView";
 import type { createNotificationMuteToggle } from "../../model/notifications";
@@ -382,10 +381,6 @@ export default function ChatHeader(props: ChatHeaderProps) {
 
   const [groupMenu, setGroupMenu] = createSignal(false);
   let groupMenuTrigger: HTMLButtonElement | undefined;
-  const tabId = (view: GroupView) => (props.retiring ? undefined : `group-view-${view}`);
-  const panelIdFor = (view: GroupView) =>
-    props.retiring || props.groupView !== view ? undefined : `group-${view}-panel`;
-
   const available = () => props.chat?.bot_usable !== false;
   // The Space's projection of the Chat's Run state. A failed Run keeps its own
   // terminal pill, so it never reads as work in progress here.
@@ -553,56 +548,6 @@ export default function ChatHeader(props: ChatHeaderProps) {
         onChanged={processList.refresh}
       />
       <Show when={props.group}>
-        <TabBar class="segmented chat__group-view" label={t("group.view.label")}>
-          <button
-            id={tabId("stream")}
-            class="segmented__item chat__group-view-button"
-            type="button"
-            role="tab"
-            tabindex={props.groupView === "stream" ? 0 : -1}
-            aria-selected={props.groupView === "stream" ? "true" : "false"}
-            aria-controls={panelIdFor("stream")}
-            onClick={() => props.onGroupView("stream")}
-          >
-            {t("group.view.stream")}
-          </button>
-          <button
-            id={tabId("threads")}
-            class="segmented__item chat__group-view-button"
-            type="button"
-            role="tab"
-            tabindex={props.groupView === "threads" ? 0 : -1}
-            aria-selected={props.groupView === "threads" ? "true" : "false"}
-            aria-controls={panelIdFor("threads")}
-            onClick={() => props.onGroupView("threads")}
-          >
-            {t("group.view.threads")}
-          </button>
-          <button
-            id={tabId("canvas")}
-            class="segmented__item chat__group-view-button"
-            type="button"
-            role="tab"
-            tabindex={props.groupView === "canvas" ? 0 : -1}
-            aria-selected={props.groupView === "canvas" ? "true" : "false"}
-            aria-controls={panelIdFor("canvas")}
-            onClick={() => props.onGroupView("canvas")}
-          >
-            {t("group.view.canvas")}
-            {/* A list names presence, not the body; a live group may hold the
-                body itself before its list entry catches up. */}
-            <Show
-              when={
-                props.group?.canvas_present === true ||
-                (props.group?.canvas?.content.trim() ?? "") !== ""
-              }
-            >
-              <span class="chat__group-view-dot" aria-hidden="true" />
-            </Show>
-          </button>
-        </TabBar>
-      </Show>
-      <Show when={props.group}>
         {(group) => (
           <div class="chat__group-menu-wrap">
             <button
@@ -626,6 +571,12 @@ export default function ChatHeader(props: ChatHeaderProps) {
               label={t("group.more", { name: group().name })}
               class="chat__group-menu"
             >
+              <MenuItem
+                icon="message"
+                label={t("group.menu.threads")}
+                data-group-action="threads"
+                onSelect={() => props.onGroupView("threads")}
+              />
               <MenuItem
                 icon="bell"
                 label={
@@ -681,6 +632,28 @@ export default function ChatHeader(props: ChatHeaderProps) {
         </Show>
       </Show>
       <div class="chat__tools">
+        <Show when={available() && props.group}>
+          <button
+            class={`chat__canvas-entry${props.groupView === "canvas" ? " chat__canvas-entry--open" : ""}`}
+            id="group-view-canvas"
+            type="button"
+            aria-pressed={props.groupView === "canvas" ? "true" : "false"}
+            aria-label={t("group.view.canvas")}
+            title={t("group.view.canvas")}
+            onClick={() => props.onGroupView(props.groupView === "canvas" ? "stream" : "canvas")}
+          >
+            <Icon name="book" size="sm" />
+            <span class="chat__canvas-entry-label">{t("group.view.canvas")}</span>
+            <Show
+              when={
+                props.group?.canvas_present === true ||
+                (props.group?.canvas?.content.trim() ?? "") !== ""
+              }
+            >
+              <span class="chat__group-view-dot" aria-hidden="true" />
+            </Show>
+          </button>
+        </Show>
         <Show when={available() && props.bot && screenReady()}>
           <button
             class={props.screenOpen ? "chat__screen chat__screen--open" : "chat__screen"}

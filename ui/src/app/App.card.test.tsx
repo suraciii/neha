@@ -1895,7 +1895,7 @@ describe("App with an app Card", () => {
     expect(appContextFor(appContextKey("g1", "t1"))).toEqual([
       { message: "r1", text: "Still owned by stream" },
     ]);
-    flush(() => fireEvent.click(element(view, '[data-message="t2"] .group-thread-root')));
+    flush(() => fireEvent.click(element(view, '[data-message="t2"] .chat__reply')));
     const threadTwo = await waitFor(() => {
       const found = element<HTMLElement>(view, ".thread-view");
       expect(found.textContent).toContain("Other thread");
