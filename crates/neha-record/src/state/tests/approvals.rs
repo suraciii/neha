@@ -1974,3 +1974,129 @@ fn a_standalone_board_action_grants_no_private_first_run_consent() {
         "Allow once in a Standalone Board must not mint private-Chat MCP consent"
     );
 }
+
+#[test]
+fn a_denied_builtin_call_ignores_a_changed_display_summary() {
+    let (mut state, owner, bot, chat) = bot_state(1);
+    let computer = state.bots[&bot].computer;
+    let run = Id::new();
+    let approval = Id::new();
+    let seq = start_run(&mut state, bot, owner, chat, run, 10);
+    let mut asked = approval_requested(chat, bot, computer, owner, run, approval);
+    asked["arguments"] = serde_json::json!({
+        "command": "rm -rf build",
+        "summary": "removing build output",
+    });
+    state
+        .apply(&acted_event(
+            EventKind::ApprovalRequested,
+            Author::Bot(bot),
+            owner,
+            asked,
+            seq,
+        ))
+        .unwrap();
+    apply_decision(
+        &mut state,
+        owner,
+        approval_decided(run, approval, false, owner),
+        seq + 1,
+    );
+
+    // The built-in call is the same denied call whatever display summary the
+    // Model writes next time.
+    assert!(state.was_denied_in_run(
+        run,
+        "shell",
+        None,
+        &serde_json::json!({"command": "rm -rf build", "summary": "cleaning build"}),
+    ));
+    assert!(state.was_denied_in_run(
+        run,
+        "shell",
+        None,
+        &serde_json::json!({"command": "rm -rf build"}),
+    ));
+    // The target still decides, and the stored key drops the display field.
+    assert!(!state.was_denied_in_run(
+        run,
+        "shell",
+        None,
+        &serde_json::json!({"command": "rm -rf other", "summary": "removing build output"}),
+    ));
+    assert!(
+        !state.run_denied_calls[&run][0]
+            .arguments
+            .as_object()
+            .unwrap()
+            .contains_key("summary")
+    );
+}
+
+#[test]
+fn a_denied_mcp_call_keeps_its_complete_arguments() {
+    let (mut state, owner, bot, chat) = bot_state(1);
+    let server = Id::new();
+    state
+        .apply(&event(
+            EventKind::McpServerAdded,
+            Author::User(owner),
+            serde_json::json!({
+                "server": server,
+                "name": "docs",
+                "url": "https://example.com/mcp",
+                "scope": "space",
+                "by": owner,
+            }),
+            4,
+        ))
+        .unwrap();
+    let run = Id::new();
+    let approval = Id::new();
+    let seq = start_run(&mut state, bot, owner, chat, run, 5);
+    let mut asked = approval_requested(chat, bot, server, owner, run, approval);
+    asked["server"] = serde_json::json!(server);
+    asked["tool"] = serde_json::json!("search");
+    asked["summary"] = serde_json::json!("docs: search");
+    asked["arguments"] = serde_json::json!({
+        "query": "release notes",
+        "summary": "searching release notes",
+    });
+    state
+        .apply(&acted_event(
+            EventKind::ApprovalRequested,
+            Author::Bot(bot),
+            owner,
+            asked,
+            seq,
+        ))
+        .unwrap();
+    apply_decision(
+        &mut state,
+        owner,
+        approval_decided(run, approval, false, owner),
+        seq + 1,
+    );
+
+    // A server's `summary` is its own argument, not a display field: changing
+    // it is a different MCP call.
+    assert!(state.was_denied_in_run(
+        run,
+        "search",
+        Some(server),
+        &serde_json::json!({"query": "release notes", "summary": "searching release notes"}),
+    ));
+    assert!(!state.was_denied_in_run(
+        run,
+        "search",
+        Some(server),
+        &serde_json::json!({"query": "release notes", "summary": "another query"}),
+    ));
+    assert_eq!(
+        state.run_denied_calls[&run][0].arguments,
+        serde_json::json!({
+            "query": "release notes",
+            "summary": "searching release notes",
+        })
+    );
+}

@@ -1049,6 +1049,16 @@ pub struct RunShowAction {
     pub script_sha256: Option<String>,
     /// How it ended.
     pub status: neha::record::ActionStatus,
+    /// The one-line summary the Space derived for the action, when it has
+    /// one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub summary: Option<String>,
+    /// A short deterministic result cue, such as a non-zero shell exit code
+    /// or a built-in count.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub result_hint: Option<String>,
     /// The text the Model reads; bounded answers may cut it.
     #[serde(default)]
     #[ts(optional = nullable)]
@@ -4358,6 +4368,8 @@ mod tests {
             script: None,
             script_sha256: None,
             status: neha::record::ActionStatus::Succeeded,
+            summary: None,
+            result_hint: None,
             output: Some("ok".to_owned()),
             truncated: true,
             omitted_bytes: None,

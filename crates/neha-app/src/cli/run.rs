@@ -482,7 +482,10 @@ fn write_trace(out: &mut impl Write, trace: &Trace, raw: bool, reasoning: bool) 
         for action in &step.actions {
             let tool = visible_text(&action.tool);
             let status = action.status.as_str();
-            let summary = visible_text(&action.summary);
+            let summary = match action.result_hint.as_deref() {
+                Some(hint) => format!("{} · {}", visible_text(&action.summary), visible_text(hint)),
+                None => visible_text(&action.summary),
+            };
             // A Computer action recorded with a target only does so when that
             // target is not the Home Computer, so the label marks the extra
             // machine without repeating the default on every line.
@@ -673,6 +676,7 @@ mod tests {
             server: None,
             status,
             summary: summary.to_owned(),
+            result_hint: None,
             arguments: TraceText {
                 text: None,
                 inlined: false,
@@ -901,6 +905,7 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         let mut shell = action(Id::new(), "shell", ActionStatus::Failed, "printf bad");
+        shell.result_hint = Some("exit 2".to_owned());
         std::mem::swap(&mut shell.arguments, &mut arguments);
         shell.output = TraceText {
             text: Some(output),
@@ -944,7 +949,7 @@ mod tests {
             "{shown}"
         );
         assert!(
-            shown.contains("    shell (failed)  printf bad\n"),
+            shown.contains("    shell (failed)  printf bad · exit 2\n"),
             "{shown}"
         );
         assert!(

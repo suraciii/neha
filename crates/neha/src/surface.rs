@@ -3850,8 +3850,13 @@ pub struct TraceAction {
     pub server: Option<Id>,
     /// How it ended; unknown until it finishes.
     pub status: ActionStatus,
-    /// The one-line, deterministic summary of the call.
+    /// The one-line summary of the call: a scrubbed intent phrase when the
+    /// Model supplied one, otherwise a deterministic rule or the tool name.
     pub summary: String,
+    /// A short deterministic result cue, such as a non-zero shell exit code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub result_hint: Option<String>,
     /// The call's input.
     pub arguments: TraceText,
     /// The call's result.
@@ -4063,12 +4068,16 @@ pub struct RunSummaryAction {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub status: Option<ActionStatus>,
-    /// A concise one-line summary of the call (such as the first line of a
-    /// shell command and any non-zero exit code, or a skill script name),
-    /// never raw JSON arguments.
+    /// A concise one-line summary of the call, from its scrubbed intent
+    /// phrase or a deterministic rule; never raw JSON arguments.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub summary: Option<String>,
+    /// A short deterministic result cue, such as a non-zero shell exit code
+    /// or a built-in count.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub result_hint: Option<String>,
     /// A concise one-line error message when the call failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

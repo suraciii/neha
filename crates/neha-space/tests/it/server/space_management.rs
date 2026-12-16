@@ -840,7 +840,7 @@ async fn allowing_create_writes_the_bot_and_chat_once_without_making_it_primary(
             "bot": created["id"], "instructions_failed": false,
         }])
     );
-    assert_eq!(summary["action_count"], 0);
+    assert_eq!(summary["action_count"], 1);
     let events = fixture.events().await;
     assert_eq!(
         events

@@ -6,8 +6,12 @@
 //! them here gives both crates one authoritative definition without a
 //! dependency from the domain crate on the loop.
 
-use serde::Deserialize;
+use std::borrow::Cow;
 
+use serde::Deserialize;
+use serde_json::Value;
+
+use crate::id::Id;
 use crate::record::{MAX_PLAN_ENTRIES, PlanEntry, PlanState};
 
 /// The shell tool.
@@ -99,6 +103,102 @@ pub const SPACE_ADD_GROUP_MEMBER: &str = "space_add_group_member";
 /// The tool that asks the acting User a Question.
 pub const ASK_USER: &str = "ask_user";
 
+/// The MCP arguments a summary reads first, in priority order.
+pub const MCP_ARGUMENT_KEYS: &[&str] = &[
+    "query", "q", "keyword", "search", "url", "path", "title", "name",
+];
+/// The longest fallback scalar an MCP summary shows, in characters.
+pub const MCP_FALLBACK_MAX_CHARS: usize = 120;
+/// Case-insensitive fragments that make an MCP argument key sensitive.
+pub const SENSITIVE_ARGUMENT_KEY_PARTS: &[&str] = &[
+    "secret",
+    "password",
+    "passwd",
+    "token",
+    "apikey",
+    "api_key",
+    "api-key",
+    "authorization",
+    "auth",
+    "credential",
+    "cookie",
+    "private",
+    "bearer",
+    "signature",
+];
+/// The MCP argument key that is sensitive on its own.
+pub const SENSITIVE_ARGUMENT_KEY_EXACT: &str = "key";
+/// Suffixes that make an MCP argument key sensitive.
+pub const SENSITIVE_ARGUMENT_KEY_SUFFIXES: &[&str] = &["_key", "-key"];
+
+/// Returns whether an MCP argument key may carry a secret or credential and
+/// must therefore never feed a fallback summary value.
+#[must_use]
+pub fn sensitive_argument_key(key: &str) -> bool {
+    let key = key.to_ascii_lowercase();
+    key == SENSITIVE_ARGUMENT_KEY_EXACT
+        || SENSITIVE_ARGUMENT_KEY_SUFFIXES
+            .iter()
+            .any(|suffix| key.ends_with(suffix))
+        || SENSITIVE_ARGUMENT_KEY_PARTS
+            .iter()
+            .any(|part| key.contains(part))
+}
+
+/// Returns the arguments that identify one tool call, ignoring display-only
+/// text that Vault scrubbing may keep on one record and drop on another.
+///
+/// A built-in call (`server.is_none()`) may carry a top-level `summary`
+/// written for the User. The recorded copy is sanitized per event, so a
+/// transient scrub failure or a rotated Vault value can leave the field in one
+/// copy and omit it from another; identity comparisons project both copies
+/// through this rule so they still name the same call. An MCP server owns its
+/// arguments, so `server.is_some()` returns the complete value unchanged.
+#[must_use]
+pub fn identity_arguments<'a>(server: Option<Id>, arguments: &'a Value) -> Cow<'a, Value> {
+    if server.is_some() {
+        return Cow::Borrowed(arguments);
+    }
+    let Value::Object(entries) = arguments else {
+        return Cow::Borrowed(arguments);
+    };
+    if !entries.contains_key("summary") {
+        return Cow::Borrowed(arguments);
+    }
+    let mut entries = entries.clone();
+    entries.remove("summary");
+    Cow::Owned(Value::Object(entries))
+}
+
+/// Returns [`identity_arguments`] for one named tool, also omitting
+/// `process_start`'s display-only `label`.
+///
+/// `process_start` reuses `label` as its User-facing summary, so the same
+/// Vault-scrubbing rule applies to it. Other tools' `label` fields are
+/// semantic arguments and stay part of the identity.
+#[must_use]
+pub fn identity_arguments_for_tool<'a>(
+    tool: &str,
+    server: Option<Id>,
+    arguments: &'a Value,
+) -> Cow<'a, Value> {
+    if server.is_some() || tool != PROCESS_START {
+        return identity_arguments(server, arguments);
+    }
+    let Value::Object(entries) = arguments else {
+        return Cow::Borrowed(arguments);
+    };
+    let strip_label = entries.contains_key("label");
+    let strip_summary = entries.contains_key("summary");
+    if !strip_label && !strip_summary {
+        return Cow::Borrowed(arguments);
+    }
+    let mut entries = entries.clone();
+    entries.remove("label");
+    entries.remove("summary");
+    Cow::Owned(Value::Object(entries))
+}
+
 /// Returns whether a tool manages the Conversation's Subagents.
 #[must_use]
 pub fn is_subagent(name: &str) -> bool {
@@ -178,4 +278,119 @@ struct PlanArguments {
 struct PlanArgumentsEntry {
     title: String,
     state: PlanState,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        MCP_ARGUMENT_KEYS, PROCESS_START, identity_arguments, identity_arguments_for_tool,
+        sensitive_argument_key,
+    };
+    use crate::id::Id;
+    use serde_json::json;
+    use std::borrow::Cow;
+
+    #[test]
+    fn identity_arguments_ignores_a_builtin_display_summary_only() {
+        let bare = json!({"command": "true"});
+        assert!(matches!(
+            identity_arguments(None, &bare),
+            Cow::Borrowed(value) if value == &bare
+        ));
+        let with_summary = json!({"command": "true", "summary": "checking"});
+        assert_eq!(
+            identity_arguments(None, &with_summary).as_ref(),
+            &json!({"command": "true"})
+        );
+        // Every other field still decides identity.
+        assert_ne!(
+            identity_arguments(None, &with_summary).as_ref(),
+            &json!({"command": "false"})
+        );
+        // A non-object keeps its value and borrows it.
+        let list = json!(["summary"]);
+        assert!(matches!(
+            identity_arguments(None, &list),
+            Cow::Borrowed(value) if value == &list
+        ));
+    }
+
+    #[test]
+    fn an_mcp_calls_summary_is_part_of_its_identity() {
+        let server = Id::new();
+        let arguments = json!({"query": "docs", "summary": "searching"});
+        assert!(matches!(
+            identity_arguments(Some(server), &arguments),
+            Cow::Borrowed(value) if value == &arguments
+        ));
+        assert_eq!(
+            identity_arguments(Some(server), &arguments).as_ref(),
+            &arguments
+        );
+    }
+
+    #[test]
+    fn a_process_starts_display_label_is_ignored_but_other_labels_are_not() {
+        let start = json!({"command": "sleep 1", "label": "waiting"});
+        assert_eq!(
+            identity_arguments_for_tool(PROCESS_START, None, &start).as_ref(),
+            &json!({"command": "sleep 1"})
+        );
+        let credential = json!({"name": "api", "label": "Deploy key"});
+        assert_eq!(
+            identity_arguments_for_tool("request_credential", None, &credential).as_ref(),
+            &credential
+        );
+        let server = Id::new();
+        assert_eq!(
+            identity_arguments_for_tool(PROCESS_START, Some(server), &start).as_ref(),
+            &start,
+            "an MCP server's label and summary belong to the server"
+        );
+    }
+
+    #[test]
+    fn sensitive_mcp_keys_are_case_insensitive_and_keep_keyword_safe() {
+        assert_eq!(
+            MCP_ARGUMENT_KEYS,
+            &[
+                "query", "q", "keyword", "search", "url", "path", "title", "name"
+            ]
+        );
+        for key in [
+            "secret",
+            "client_secret",
+            "password",
+            "passwd",
+            "token",
+            "access_token",
+            "apikey",
+            "apiKey",
+            "api_key",
+            "api-key",
+            "authorization",
+            "Authorization",
+            "auth_header",
+            "credential",
+            "credentials",
+            "cookie",
+            "private",
+            "private_key",
+            "bearer",
+            "bearerToken",
+            "signature",
+            "key",
+            "KEY",
+            "my_key",
+            "my-key",
+        ] {
+            assert!(sensitive_argument_key(key), "{key} is sensitive");
+        }
+        for key in [
+            "query", "q", "keyword", "search", "url", "path", "title", "name", "value", "limit",
+            "zebra", "note",
+        ] {
+            assert!(!sensitive_argument_key(key), "{key} is safe");
+        }
+    }
 }

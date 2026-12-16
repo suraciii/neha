@@ -352,6 +352,83 @@ pub fn reasoning_row(capture: ReasoningCapture) -> ReasoningRow {
     reasoning_row_with(capture, &Scrubbed::empty())
 }
 
+/// Cleans one Model-written display summary for recording and presentation.
+///
+/// The text first passes through the Run's [`Scrubbed`] set. A summary that
+/// matched a secret, that still carries one after cleaning, or that would
+/// carry a redaction marker is discarded whole (`None`) so callers fall back
+/// to their deterministic rule summary instead of showing a marker or a
+/// partial secret. Control, NUL, and bidirectional/format characters are
+/// stripped, line breaks and other whitespace fold into single spaces, and
+/// the result is bounded to `limit` characters without splitting a
+/// character.
+pub fn sanitize_summary(text: &str, scrubbed: &Scrubbed, limit: usize) -> Option<String> {
+    let cleaned = scrubbed.text(text);
+    if cleaned != text
+        || scrubbed
+            .as_secret_set()
+            .contains_unredacted_in_text(&cleaned)
+    {
+        return None;
+    }
+    let folded = fold_summary_text(&cleaned, limit);
+    if folded.is_empty()
+        || folded.contains(neha_vault::REDACTED)
+        || scrubbed
+            .as_secret_set()
+            .contains_unredacted_in_text(&folded)
+    {
+        return None;
+    }
+    Some(folded)
+}
+
+/// Strips control and format characters, folds whitespace into one space,
+/// and keeps at most `limit` characters.
+fn fold_summary_text(text: &str, limit: usize) -> String {
+    let mut folded = String::with_capacity(text.len().min(limit.saturating_mul(4)));
+    let mut count = 0usize;
+    let mut space = false;
+    for character in text.chars() {
+        if character.is_whitespace() {
+            space = !folded.is_empty();
+            continue;
+        }
+        if character.is_control() || is_format_control(character) {
+            continue;
+        }
+        if space {
+            // The space needs room for the character that follows it.
+            if count + 2 > limit {
+                break;
+            }
+            folded.push(' ');
+            count += 1;
+            space = false;
+        }
+        if count >= limit {
+            break;
+        }
+        folded.push(character);
+        count += 1;
+    }
+    folded
+}
+
+/// Whether one character is an invisible bidirectional or format control.
+fn is_format_control(character: char) -> bool {
+    matches!(
+        character,
+        '\u{00ad}'
+            | '\u{061c}'
+            | '\u{180e}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{2069}'
+            | '\u{feff}'
+    )
+}
+
 /// Builds the bounded row stored for one Provider capture and its scrubber.
 ///
 /// NUL is replaced before any length is counted. Redaction runs before
@@ -558,12 +635,104 @@ pub fn scrubbed_app_card(
 mod tests {
     use super::{
         MAX_REASONING_BYTES, REASONING_HEAD_BYTES, REASONING_TAIL_BYTES, Scrubbed,
-        reasoning_preview, reasoning_row, reasoning_row_with, truncate_reasoning,
+        reasoning_preview, reasoning_row, reasoning_row_with, sanitize_summary, truncate_reasoning,
     };
     use crate::process_sessions::{MAX_WITHHELD_BYTES, ProcessSessions};
     use neha::computer::{Chunk as ProcessChunk, ProcessReply};
     use neha::id::Id;
     use neha_loop::model::ReasoningCapture;
+
+    #[test]
+    fn a_summary_folds_whitespace_control_and_bidi_text_to_one_line() {
+        let scrubbed = Scrubbed::empty();
+        assert_eq!(
+            sanitize_summary("  hello\n\tworld  ", &scrubbed, 80).as_deref(),
+            Some("hello world")
+        );
+        assert_eq!(
+            sanitize_summary("a\r\n  b\u{0007}c\u{202e}d\u{2066}e", &scrubbed, 80).as_deref(),
+            Some("a bcde")
+        );
+        let cleaned = sanitize_summary("safe\u{1b}[31m\u{202e}text\u{2066}\nnl", &scrubbed, 80)
+            .expect("the readable text stays");
+        assert_eq!(cleaned, "safe[31mtext nl");
+        assert!(!cleaned.chars().any(char::is_control));
+        assert!(!cleaned.contains(['\n', '\r', '\t', '\u{202e}', '\u{2066}']));
+        assert_eq!(
+            sanitize_summary("a\0b", &scrubbed, 80).as_deref(),
+            Some("ab"),
+            "NUL is stripped, not retained"
+        );
+    }
+
+    #[test]
+    fn a_summary_is_bounded_in_characters_without_splitting_one() {
+        let scrubbed = Scrubbed::empty();
+        assert_eq!(
+            sanitize_summary("short summary", &scrubbed, 80).as_deref(),
+            Some("short summary")
+        );
+        let exact = "x".repeat(80);
+        assert_eq!(
+            sanitize_summary(&exact, &scrubbed, 80).as_deref(),
+            Some(exact.as_str())
+        );
+        let long = "界".repeat(100);
+        let cleaned = sanitize_summary(&long, &scrubbed, 80).unwrap();
+        assert_eq!(cleaned.chars().count(), 80);
+        assert_eq!(cleaned, "界".repeat(80));
+        let mixed = "é界".repeat(60);
+        let cleaned = sanitize_summary(&mixed, &scrubbed, 5).unwrap();
+        assert_eq!(cleaned, "é界é界é");
+        assert_eq!(cleaned.chars().count(), 5);
+        // A space that would only precede the cut is not kept.
+        assert_eq!(
+            sanitize_summary("hello world", &scrubbed, 6).as_deref(),
+            Some("hello")
+        );
+        assert_eq!(
+            sanitize_summary("hello world", &scrubbed, 11).as_deref(),
+            Some("hello world")
+        );
+    }
+
+    #[test]
+    fn a_summary_that_matches_or_assembles_a_secret_is_discarded_whole() {
+        let secret = "sk-summary-secret";
+        let scrubbed = Scrubbed::new(None, &[secret.to_owned()]);
+        assert_eq!(
+            sanitize_summary("checking sk-summary-secret now", &scrubbed, 80),
+            None,
+            "a scrubbed summary never returns a marker or the text around it"
+        );
+        assert_eq!(sanitize_summary(secret, &scrubbed, 80), None);
+        let folded_secret = Scrubbed::new(None, &["folded secret".to_owned()]);
+        assert_eq!(
+            sanitize_summary("folded\tsecret", &folded_secret, 80),
+            None,
+            "folding whitespace cannot assemble a secret"
+        );
+        let bidi_secret = Scrubbed::new(None, &["secretvalue".to_owned()]);
+        assert_eq!(
+            sanitize_summary("sec\u{202e}retvalue", &bidi_secret, 80),
+            None,
+            "stripping bidi controls cannot assemble a secret"
+        );
+        assert_eq!(
+            sanitize_summary("kept [redacted] marker", &Scrubbed::empty(), 80),
+            None,
+            "no summary outputs a redaction marker"
+        );
+    }
+
+    #[test]
+    fn an_empty_or_invisible_only_summary_is_none() {
+        let scrubbed = Scrubbed::empty();
+        for text in ["", "   ", "\n\t \r\n", "\u{202e}\u{200b}\u{0007}\0"] {
+            assert_eq!(sanitize_summary(text, &scrubbed, 80), None, "{text:?}");
+        }
+        assert_eq!(sanitize_summary("anything", &scrubbed, 0), None);
+    }
 
     #[test]
     fn short_and_exact_limit_reasoning_is_kept_whole() {

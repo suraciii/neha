@@ -1,0 +1,1675 @@
+//! The single authority for what a recorded action shows in a Run's process
+//! view: its one-line summary and its short deterministic result cue.
+//!
+//! Every reader — live Run state, the projection snapshot used by list and
+//! Message summaries, and the trace a Run details view reads — goes through
+//! this module, so the same action reads the same way everywhere.
+
+use neha::id::Id;
+use neha::record::ActionStatus;
+use neha::tool::{MCP_ARGUMENT_KEYS, MCP_FALLBACK_MAX_CHARS, sensitive_argument_key};
+use neha_bot::run::redaction::{VAULT_WITHHELD_FAILURE, VAULT_WITHHELD_SUCCESS};
+use neha_loop::tools;
+use serde_json::Value;
+
+use crate::state::{ActionView, State};
+use crate::store::read::RunActionTool;
+
+/// The longest general action summary, in characters.
+const SUMMARY_CHARS: usize = 180;
+/// The longest first line of a `shell` command, in characters.
+const SHELL_SUMMARY_CHARS: usize = 80;
+/// The longest file path summary, in characters.
+const FILE_PATH_CHARS: usize = 120;
+/// The longest MCP argument value kept inside a summary, in characters.
+const MCP_VALUE_CHARS: usize = 60;
+
+/// The display strings derived for one action.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Charms {
+    pub summary: Option<String>,
+    pub result_hint: Option<String>,
+}
+
+/// Derives the visible summary and result cue of one live or detail action.
+pub(crate) fn for_action(state: &State, action: &ActionView) -> Charms {
+    let summary = match action.server {
+        Some(server) => mcp_summary(state, server, &action.tool, Some(&action.arguments)),
+        None => {
+            model_intent(&action.tool, &action.arguments).or_else(|| builtin_summary(state, action))
+        }
+    };
+    let complete_output = (action.status == ActionStatus::Succeeded
+        && !action.truncated
+        && action.omitted_bytes == 0)
+        .then_some(action.output.as_str());
+    let result_hint = result_hint_for(
+        action.server,
+        &action.tool,
+        action.status,
+        action.shell.as_ref().and_then(|shell| shell.exit_code),
+        complete_output,
+    );
+    Charms {
+        summary,
+        result_hint,
+    }
+}
+
+/// Derives the visible summary and result cue of one projected action.
+///
+/// The projection carries the small extracted summary fields plus the older
+/// path/command/script hints, so the same rules work without a size limit on
+/// the call's arguments or a complete listing.
+pub(crate) fn for_snapshot(state: &State, action: &RunActionTool) -> Charms {
+    let summary = match action.server {
+        Some(server) => mcp_summary_value(state, server, &action.tool, action.mcp_arg.as_deref()),
+        None => snapshot_intent(action).or_else(|| snapshot_builtin_summary(action)),
+    };
+    let result_hint = result_hint_for(
+        action.server,
+        &action.tool,
+        action.status,
+        action.exit_code,
+        action.listing_output.as_deref(),
+    );
+    Charms {
+        summary,
+        result_hint,
+    }
+}
+
+/// Returns whether an action's tool is part of a Run's visible process view.
+///
+/// Computer, screen, app, process, skill, Space management, Automation,
+/// transfer, handoff, task, takeover, and MCP work are all visible; internal
+/// Record mechanisms, loaders, subagents, credentials, and questions are not.
+pub(crate) fn visible_tool(tool: &str, server: Option<Id>) -> bool {
+    server.is_some()
+        || tools::is_computer(tool)
+        || tools::is_automation(tool)
+        || tools::is_space_management(tool)
+        || tools::is_task(tool)
+        || tools::is_takeover(tool)
+        || matches!(
+            tool,
+            tools::RUN_SKILL_SCRIPT
+                | tools::SKILL
+                | tools::LIST_COMPUTERS
+                | tools::TRANSFER_FILE
+                | tools::HANDOFF_TO_BOT
+        )
+}
+
+/// Returns the cleaned model intent a built-in call carried, if any.
+fn model_intent(tool: &str, arguments: &Value) -> Option<String> {
+    let key = if tool == tools::PROCESS_START {
+        "label"
+    } else if tools::takes_summary(tool) {
+        "summary"
+    } else {
+        return None;
+    };
+    intent_text(arguments.get(key).and_then(Value::as_str))
+}
+
+/// Returns the projected model intent a snapshot carried, if any.
+fn snapshot_intent(action: &RunActionTool) -> Option<String> {
+    if action.tool == tools::PROCESS_START || tools::takes_summary(&action.tool) {
+        intent_text(action.intent.as_deref())
+    } else {
+        None
+    }
+}
+
+/// Normalizes an already-scrubbed intent phrase into a bounded single line.
+fn intent_text(text: Option<&str>) -> Option<String> {
+    let text = text?.trim();
+    if text.is_empty() {
+        return None;
+    }
+    Some(clipped(&one_line(text), tools::MAX_SUMMARY_CHARS))
+}
+
+/// Applies the deterministic built-in rules to one live action.
+fn builtin_summary(state: &State, action: &ActionView) -> Option<String> {
+    let arguments = &action.arguments;
+    match action.tool.as_str() {
+        tools::READ_FILE | tools::WRITE_FILE | tools::LIST_FILES => {
+            file_path_summary(argument_str(arguments, "path"))
+        }
+        tools::TRANSFER_FILE => transfer_summary(
+            argument_str(arguments, "from_path"),
+            argument_str(arguments, "to_path"),
+        ),
+        tools::RUN_SKILL_SCRIPT => {
+            let skill = action
+                .skill
+                .and_then(|skill| state.skill(skill))
+                .map(|skill| skill.name.as_str())
+                .filter(|name| !name.trim().is_empty())
+                .or_else(|| argument_str(arguments, "skill"));
+            let script = argument_str(arguments, "script")
+                .map(str::trim)
+                .filter(|script| !script.is_empty())
+                .or_else(|| {
+                    action
+                        .script
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|script| !script.is_empty())
+                });
+            skill_script_summary(skill, script)
+        }
+        tools::SKILL => single_line_summary(argument_str(arguments, "name")),
+        tools::SHELL => shell_summary(argument_str(arguments, "command")),
+        tools::SCREEN_ACT => screen_act_summary(arguments),
+        // A secret-typing tool never names its Vault entry or field, and a
+        // process start without a label has no deterministic description.
+        tools::APP_TYPE_SECRET | tools::PROCESS_START => None,
+        _ => None,
+    }
+}
+
+/// Applies the deterministic built-in rules to one projected action.
+fn snapshot_builtin_summary(action: &RunActionTool) -> Option<String> {
+    match action.tool.as_str() {
+        tools::READ_FILE | tools::WRITE_FILE | tools::LIST_FILES => {
+            file_path_summary(action.path.as_deref())
+        }
+        tools::TRANSFER_FILE => {
+            transfer_summary(action.from_path.as_deref(), action.to_path.as_deref())
+        }
+        tools::RUN_SKILL_SCRIPT => {
+            skill_script_summary(action.skill_arg.as_deref(), action.script.as_deref())
+        }
+        tools::SKILL => single_line_summary(action.skill_arg.as_deref()),
+        tools::SHELL => shell_summary(action.command.as_deref()),
+        tools::SCREEN_ACT => screen_act_snapshot_summary(action.screen_kinds.as_deref()),
+        // A secret-typing tool never names its Vault entry or field, and a
+        // process start without a label has no deterministic description.
+        tools::APP_TYPE_SECRET | tools::PROCESS_START => None,
+        _ => None,
+    }
+}
+
+/// Formats an MCP call from its server name, tool name, and parsed arguments.
+fn mcp_summary(state: &State, server: Id, tool: &str, arguments: Option<&Value>) -> Option<String> {
+    let value = arguments.and_then(mcp_argument);
+    mcp_summary_value(state, server, tool, value.as_deref())
+}
+
+/// Formats an MCP call from its server name, tool name, and extracted value.
+fn mcp_summary_value(state: &State, server: Id, tool: &str, value: Option<&str>) -> Option<String> {
+    let server_name = state
+        .mcps
+        .iter()
+        .find(|view| view.server == server)
+        .map(|view| view.name.trim())
+        .filter(|name| !name.is_empty())
+        .map_or_else(|| server.to_string(), |name| name.to_owned());
+    let mut text = format!("{server_name} / {tool}");
+    if let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) {
+        text.push_str(" · ");
+        text.push_str(&clipped(&one_line(value), MCP_VALUE_CHARS));
+    }
+    Some(clipped(&one_line(&text), SUMMARY_CHARS))
+}
+
+/// Extracts the most descriptive non-sensitive scalar argument from an MCP
+/// call's arguments.
+///
+/// The semantic keys are tried first in priority order. Fallback scalars in
+/// key order must not come from a sensitive key and must be short enough to
+/// be a display phrase, so a long or secret-bearing field is skipped rather
+/// than shown or truncated.
+fn mcp_argument(arguments: &Value) -> Option<String> {
+    let object = arguments.as_object()?;
+    for &key in MCP_ARGUMENT_KEYS {
+        if let Some(value) = object.get(key).and_then(scalar_text) {
+            let value = value.trim();
+            if !value.is_empty() {
+                return Some(value.to_owned());
+            }
+        }
+    }
+    for (key, value) in object {
+        if sensitive_argument_key(key) {
+            continue;
+        }
+        let Some(value) = scalar_text(value) else {
+            continue;
+        };
+        if value.chars().count() > MCP_FALLBACK_MAX_CHARS {
+            continue;
+        }
+        let value = value.trim();
+        if !value.is_empty() {
+            return Some(value.to_owned());
+        }
+    }
+    None
+}
+
+/// Returns the text of one JSON string, number, or boolean scalar.
+fn scalar_text(value: &Value) -> Option<String> {
+    match value {
+        Value::String(value) => Some(value.clone()),
+        Value::Number(value) => Some(value.to_string()),
+        Value::Bool(value) => Some(value.to_string()),
+        _ => None,
+    }
+}
+
+/// Reads one string field of a tool's arguments.
+fn argument_str<'a>(arguments: &'a Value, key: &str) -> Option<&'a str> {
+    arguments.get(key).and_then(Value::as_str)
+}
+
+/// Summarizes a file tool by the path it named.
+fn file_path_summary(path: Option<&str>) -> Option<String> {
+    let path = path?.trim();
+    if path.is_empty() {
+        return None;
+    }
+    Some(clipped(&one_line(path), FILE_PATH_CHARS))
+}
+
+/// Summarizes a skill or other named call by its trimmed name.
+fn single_line_summary(value: Option<&str>) -> Option<String> {
+    let value = value?.trim();
+    if value.is_empty() {
+        return None;
+    }
+    Some(clipped(&one_line(value), SUMMARY_CHARS))
+}
+
+/// Summarizes a `transfer_file` call by the source and destination file names.
+fn transfer_summary(from: Option<&str>, to: Option<&str>) -> Option<String> {
+    let from = from.and_then(path_basename);
+    let to = to.and_then(path_basename);
+    let text = match (from, to) {
+        (Some(from), Some(to)) => format!("{from} → {to}"),
+        (Some(from), None) => from,
+        (None, Some(to)) => to,
+        (None, None) => return None,
+    };
+    Some(clipped(&one_line(&text), SUMMARY_CHARS))
+}
+
+/// Returns the last non-empty path component of either path separator family.
+fn path_basename(path: &str) -> Option<String> {
+    let path = path.trim().trim_end_matches(['/', '\\']);
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    if name.is_empty() {
+        return None;
+    }
+    Some(name.to_owned())
+}
+
+/// Summarizes a `run_skill_script` or `skill` call from its skill and script
+/// names.
+fn skill_script_summary(skill: Option<&str>, script: Option<&str>) -> Option<String> {
+    let skill = skill.map(str::trim).filter(|skill| !skill.is_empty());
+    let script = script.map(str::trim).filter(|script| !script.is_empty());
+    let text = match (skill, script) {
+        (Some(skill), Some(script)) => format!("{skill} / {script}"),
+        (Some(skill), None) => skill.to_owned(),
+        (None, Some(script)) => script.to_owned(),
+        (None, None) => return None,
+    };
+    Some(clipped(&one_line(&text), SUMMARY_CHARS))
+}
+
+/// Summarizes a `shell` call by the first non-empty command line.
+fn shell_summary(command: Option<&str>) -> Option<String> {
+    let line = command?
+        .lines()
+        .find(|line| !line.trim().is_empty())?
+        .trim();
+    if line.is_empty() {
+        return None;
+    }
+    Some(clipped(&one_line(line), SHELL_SUMMARY_CHARS))
+}
+
+/// Summarizes a `screen_act` batch by the kinds of its first actions only;
+/// coordinates and typed text never enter a summary.
+fn screen_act_summary(arguments: &Value) -> Option<String> {
+    let actions = arguments.get("actions")?.as_array()?;
+    if actions.is_empty() {
+        return None;
+    }
+    let kinds: Vec<&str> = actions
+        .iter()
+        .take(4)
+        .map(|action| {
+            action
+                .get("kind")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+        })
+        .collect();
+    screen_summary_from_kinds(&kinds)
+}
+
+/// Summarizes a projected `screen_act` call from its `|`-joined action kinds.
+fn screen_act_snapshot_summary(screen_kinds: Option<&str>) -> Option<String> {
+    let screen_kinds = screen_kinds?;
+    let kinds: Vec<&str> = screen_kinds.split('|').collect();
+    screen_summary_from_kinds(&kinds)
+}
+
+/// Builds the one `screen_act` summary from the first four action kinds.
+fn screen_summary_from_kinds(kinds: &[&str]) -> Option<String> {
+    let mut parts: Vec<String> = kinds
+        .iter()
+        .take(3)
+        .filter_map(|kind| {
+            let kind = kind.trim();
+            (!kind.is_empty()).then(|| screen_action_kind(kind).to_owned())
+        })
+        .collect();
+    if parts.is_empty() {
+        return None;
+    }
+    if kinds.get(3).is_some_and(|kind| !kind.trim().is_empty()) {
+        parts.push("…".to_owned());
+    }
+    Some(clipped(&one_line(&parts.join(" → ")), SUMMARY_CHARS))
+}
+
+/// Maps one `screen_act` action kind to its readable verb.
+fn screen_action_kind(kind: &str) -> &str {
+    match kind {
+        "left_click" => "click",
+        "double_click" => "double click",
+        "triple_click" => "triple click",
+        "right_click" => "right click",
+        "mouse_move" => "move",
+        "left_click_drag" => "drag",
+        "left_mouse_down" => "press",
+        "left_mouse_up" => "release",
+        "type" => "type",
+        "type_secret" => "type secret",
+        "key" => "key",
+        "scroll" => "scroll",
+        "cursor_position" => "cursor position",
+        "wait" => "wait",
+        other => other,
+    }
+}
+
+/// Returns the deterministic result cue of one built-in action.
+fn result_hint_for(
+    server: Option<Id>,
+    tool: &str,
+    status: ActionStatus,
+    exit_code: Option<i32>,
+    complete_output: Option<&str>,
+) -> Option<String> {
+    if server.is_some() {
+        return None;
+    }
+    if tool == tools::SHELL {
+        return exit_hint(exit_code);
+    }
+    if status != ActionStatus::Succeeded {
+        return None;
+    }
+    let output = complete_output?;
+    // Withheld results are a single neutral sentence, not a listing to count.
+    if output == VAULT_WITHHELD_SUCCESS || output == VAULT_WITHHELD_FAILURE {
+        return None;
+    }
+    match tool {
+        tools::LIST_FILES => Some(count_hint(
+            output
+                .lines()
+                .filter(|line| !line.trim().is_empty())
+                .count(),
+            "entry",
+            "entries",
+        )),
+        tools::LIST_COMPUTERS | tools::SPACE_LIST_COMPUTERS => {
+            json_array_count(output, "computers", "computer", "computers")
+        }
+        tools::SPACE_LIST_BOTS => json_array_count(output, "bots", "bot", "bots"),
+        _ => None,
+    }
+}
+
+/// Formats a non-zero process exit code as a short result cue.
+fn exit_hint(exit_code: Option<i32>) -> Option<String> {
+    exit_code
+        .filter(|code| *code != 0)
+        .map(|code| format!("exit {code}"))
+}
+
+/// Counts one complete JSON array result field (`computers` or `bots`).
+fn json_array_count(output: &str, field: &str, singular: &str, plural: &str) -> Option<String> {
+    let value: Value = serde_json::from_str(output).ok()?;
+    let count = value.get(field)?.as_array()?.len();
+    Some(count_hint(count, singular, plural))
+}
+
+/// Formats one counted result cue in the singular or plural.
+fn count_hint(count: usize, singular: &str, plural: &str) -> String {
+    format!("{count} {}", if count == 1 { singular } else { plural })
+}
+
+/// Folds control characters into single spaces so a summary stays one line.
+pub(crate) fn one_line(text: &str) -> String {
+    text.chars()
+        .map(|character| {
+            if character.is_control() {
+                ' '
+            } else {
+                character
+            }
+        })
+        .collect()
+}
+
+/// Clips text to at most `maximum` characters, marking a cut with an ellipsis.
+pub(crate) fn clipped(text: &str, maximum: usize) -> String {
+    let mut result = String::new();
+    for character in text.chars().take(maximum.saturating_sub(1)) {
+        result.push(character);
+    }
+    if text.chars().count() >= maximum {
+        result.push('…');
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use neha::id::Id;
+    use neha::record::{ActionStatus, McpScope, ShellOutput, SkillLibrary};
+    use neha::seq::Seq;
+    use serde_json::{Value, json};
+
+    use super::{clipped, for_action, for_snapshot, mcp_argument, one_line, visible_tool};
+    use crate::state::{ActionView, McpServerView, SkillView, State};
+    use crate::store::read::RunActionTool;
+    use neha::tool::sensitive_argument_key;
+    use neha_bot::run::redaction::{VAULT_WITHHELD_FAILURE, VAULT_WITHHELD_SUCCESS};
+
+    fn action(tool: &str, arguments: Value) -> ActionView {
+        ActionView {
+            id: Id::new(),
+            step: 1,
+            tool: tool.to_owned(),
+            arguments,
+            server: None,
+            computer: None,
+            skill: None,
+            script: None,
+            script_sha256: None,
+            finished: true,
+            status: ActionStatus::Succeeded,
+            output: String::new(),
+            shell: None,
+            truncated: false,
+            omitted_bytes: 0,
+            error: None,
+            image: None,
+        }
+    }
+
+    fn exited(mut action: ActionView, code: i32) -> ActionView {
+        action.shell = Some(Box::new(ShellOutput {
+            exit_code: Some(code),
+            stdout_sha256: String::new(),
+            stdout: action.output.clone(),
+            stdout_truncated: false,
+            stdout_complete: true,
+        }));
+        action
+    }
+
+    fn snapshot(tool: &str) -> RunActionTool {
+        RunActionTool {
+            tool: tool.to_owned(),
+            server: None,
+            path: None,
+            status: ActionStatus::Succeeded,
+            intent: None,
+            screen_kinds: None,
+            mcp_arg: None,
+            skill_arg: None,
+            from_path: None,
+            to_path: None,
+            command: None,
+            exit_code: None,
+            script: None,
+            listing_output: None,
+            created_bot: None,
+            instructions_bot: None,
+            error: None,
+        }
+    }
+
+    fn state_with_mcp(server: Id, name: &str) -> State {
+        let mut state = State::default();
+        state.mcps.push(McpServerView {
+            server,
+            name: name.to_owned(),
+            url: Some("https://example.com/mcp".to_owned()),
+            command: None,
+            args: Vec::new(),
+            env: Default::default(),
+            cwd: None,
+            data_cwd: false,
+            scope: McpScope::Space,
+            user: None,
+            by: Id::new(),
+            plugin: None,
+            headers: Default::default(),
+            oauth_client: None,
+            auth_required: false,
+            seq: Seq::ZERO,
+        });
+        state
+    }
+
+    fn state_with_skill(id: Id, name: &str) -> State {
+        let mut state = State::default();
+        state.skills.push(SkillView {
+            id,
+            library: SkillLibrary::Space,
+            bot: None,
+            name: name.to_owned(),
+            description: String::new(),
+            body: String::new(),
+            scripts: Vec::new(),
+            references: Vec::new(),
+            assets: Vec::new(),
+            by: Id::new(),
+            plugin: None,
+            seq: Seq::ZERO,
+        });
+        state
+    }
+
+    fn summary(state: &State, action: &ActionView) -> Option<String> {
+        for_action(state, action).summary
+    }
+
+    fn hint(state: &State, action: &ActionView) -> Option<String> {
+        for_action(state, action).result_hint
+    }
+
+    #[test]
+    fn model_intent_wins_over_rules_and_blank_or_non_string_values_are_ignored() {
+        let state = State::default();
+        let shell = action(
+            "shell",
+            json!({"command": "ls -la", "summary": "  检查目录  "}),
+        );
+        assert_eq!(summary(&state, &shell).as_deref(), Some("检查目录"));
+        assert_eq!(
+            summary(
+                &state,
+                &action("shell", json!({"command": "ls -la", "summary": " \n\t "}))
+            )
+            .as_deref(),
+            Some("ls -la")
+        );
+        assert_eq!(
+            summary(
+                &state,
+                &action("shell", json!({"command": "ls -la", "summary": 42}))
+            )
+            .as_deref(),
+            Some("ls -la")
+        );
+        // Only broad tools accept the argument, so another tool ignores it.
+        assert_eq!(
+            summary(
+                &state,
+                &action("read_file", json!({"path": "notes.md", "summary": "阅读"}))
+            )
+            .as_deref(),
+            Some("notes.md")
+        );
+        // A screen batch also prefers the model's intent phrase.
+        assert_eq!(
+            summary(
+                &state,
+                &action(
+                    "screen_act",
+                    json!({"summary": "点击登录按钮", "actions": [{"kind": "left_click", "x": 1, "y": 2}]})
+                )
+            )
+            .as_deref(),
+            Some("点击登录按钮")
+        );
+        // `process_start` uses its label, not a `summary` argument.
+        assert_eq!(
+            summary(
+                &state,
+                &action(
+                    "process_start",
+                    json!({"label": "启动服务", "summary": "ignored"})
+                )
+            )
+            .as_deref(),
+            Some("启动服务")
+        );
+        assert_eq!(
+            summary(
+                &state,
+                &action(
+                    "process_start",
+                    json!({"label": " \t ", "command": "sleep 9"})
+                )
+            ),
+            None
+        );
+        assert_eq!(
+            summary(
+                &state,
+                &action("process_start", json!({"label": 7, "command": "sleep 9"}))
+            ),
+            None
+        );
+        let large_process = action(
+            "process_start",
+            json!({"label": "启动服务", "command": "x".repeat(65_000)}),
+        );
+        assert_eq!(
+            summary(&state, &large_process).as_deref(),
+            Some("启动服务"),
+            "a large command does not hide the label"
+        );
+
+        let mut snap = snapshot("shell");
+        snap.intent = Some("  检查日志  ".to_owned());
+        snap.command = Some("tail -f app.log".to_owned());
+        assert_eq!(
+            for_snapshot(&state, &snap).summary.as_deref(),
+            Some("检查日志")
+        );
+        snap.intent = Some(" \n\t ".to_owned());
+        assert_eq!(
+            for_snapshot(&state, &snap).summary.as_deref(),
+            Some("tail -f app.log")
+        );
+        snap.intent = None;
+        assert_eq!(
+            for_snapshot(&state, &snap).summary.as_deref(),
+            Some("tail -f app.log")
+        );
+
+        let mut file = snapshot("read_file");
+        file.path = Some("notes.md".to_owned());
+        file.intent = Some("ignored".to_owned());
+        assert_eq!(
+            for_snapshot(&state, &file).summary.as_deref(),
+            Some("notes.md")
+        );
+
+        let mut process = snapshot("process_start");
+        process.intent = Some("  ".to_owned());
+        assert_eq!(for_snapshot(&state, &process).summary, None);
+        process.intent = Some("启动服务".to_owned());
+        process.command = Some("x".repeat(65_000));
+        assert_eq!(
+            for_snapshot(&state, &process).summary.as_deref(),
+            Some("启动服务")
+        );
+    }
+
+    #[test]
+    fn shell_summary_is_the_first_command_line_and_exit_is_a_result_hint() {
+        let state = State::default();
+        let shell = exited(
+            action(
+                "shell",
+                json!({"command": "\n  printf first  \nsecond line"}),
+            ),
+            7,
+        );
+        let charms = for_action(&state, &shell);
+        assert_eq!(charms.summary.as_deref(), Some("printf first"));
+        assert_eq!(charms.result_hint.as_deref(), Some("exit 7"));
+
+        let ok = exited(action("shell", json!({"command": "true"})), 0);
+        assert_eq!(hint(&state, &ok), None);
+        let no_code = action("shell", json!({"command": "true"}));
+        assert_eq!(hint(&state, &no_code), None);
+
+        let long = action("shell", json!({"command": "x".repeat(200)}));
+        let long_summary = summary(&state, &long).unwrap();
+        assert_eq!(long_summary.chars().count(), 80);
+        assert!(long_summary.ends_with('…'));
+
+        let empty = exited(action("shell", json!({"command": " \n "})), 2);
+        assert_eq!(summary(&state, &empty), None);
+        assert_eq!(hint(&state, &empty).as_deref(), Some("exit 2"));
+
+        let mut snap = snapshot("shell");
+        snap.command = Some("\n echo snapshot \nnext".to_owned());
+        snap.exit_code = Some(3);
+        let projected = for_snapshot(&state, &snap);
+        assert_eq!(projected.summary.as_deref(), Some("echo snapshot"));
+        assert_eq!(projected.result_hint.as_deref(), Some("exit 3"));
+        snap.intent = Some("检查日志".to_owned());
+        let projected = for_snapshot(&state, &snap);
+        assert_eq!(projected.summary.as_deref(), Some("检查日志"));
+        snap.intent = None;
+        assert_eq!(
+            for_snapshot(&state, &snap).summary.as_deref(),
+            Some("echo snapshot")
+        );
+        snap.exit_code = Some(0);
+        assert_eq!(for_snapshot(&state, &snap).result_hint, None);
+    }
+
+    #[test]
+    fn file_tools_summarize_their_path_and_transfer_names_both_ends() {
+        let state = State::default();
+        assert_eq!(
+            summary(
+                &state,
+                &action("read_file", json!({"path": " notes/a.md "}))
+            )
+            .as_deref(),
+            Some("notes/a.md")
+        );
+        assert_eq!(
+            summary(
+                &state,
+                &action("write_file", json!({"path": "notes.txt", "content": "hé"}))
+            ),
+            Some("notes.txt".to_owned()),
+            "a write summary names the path, not the content length"
+        );
+        assert_eq!(
+            summary(&state, &action("list_files", json!({"path": "."}))).as_deref(),
+            Some(".")
+        );
+        assert_eq!(
+            summary(&state, &action("read_file", json!({"path": "  "}))),
+            None
+        );
+        assert_eq!(summary(&state, &action("read_file", json!({}))), None);
+        let long_path = format!("dir/{}", "a".repeat(200));
+        let long_summary =
+            summary(&state, &action("read_file", json!({"path": long_path}))).unwrap();
+        assert_eq!(long_summary.chars().count(), 120);
+        assert!(long_summary.ends_with('…'));
+
+        let transfer = action(
+            "transfer_file",
+            json!({"from_path": "/tmp/src/a.bin", "to_path": "C:\\dest\\b.bin"}),
+        );
+        assert_eq!(summary(&state, &transfer).as_deref(), Some("a.bin → b.bin"));
+        assert_eq!(
+            summary(
+                &state,
+                &action("transfer_file", json!({"from_path": "/tmp/only.bin"}))
+            )
+            .as_deref(),
+            Some("only.bin")
+        );
+        assert_eq!(
+            summary(
+                &state,
+                &action("transfer_file", json!({"from_path": "/", "to_path": "\\"}))
+            ),
+            None
+        );
+
+        let mut snap = snapshot("read_file");
+        snap.path = Some("notes/plan.md".to_owned());
+        assert_eq!(
+            for_snapshot(&state, &snap).summary.as_deref(),
+            Some("notes/plan.md")
+        );
+        snap.path = None;
+        assert_eq!(for_snapshot(&state, &snap).summary, None);
+        let mut transfer = snapshot("transfer_file");
+        transfer.from_path = Some("/tmp/src/a.bin".to_owned());
+        transfer.to_path = Some("/tmp/dst/c.bin".to_owned());
+        assert_eq!(
+            for_snapshot(&state, &transfer).summary.as_deref(),
+            Some("a.bin → c.bin")
+        );
+        transfer.from_path = None;
+        transfer.to_path = None;
+        assert_eq!(for_snapshot(&state, &transfer).summary, None);
+    }
+
+    #[test]
+    fn skill_tools_name_their_skill_and_script() {
+        let skill_id = Id::new();
+        let state = state_with_skill(skill_id, "Deploy");
+        let mut script = action(
+            "run_skill_script",
+            json!({"skill": "ignored-name", "script": "check.sh"}),
+        );
+        script.skill = Some(skill_id);
+        script.script = Some("check.sh".to_owned());
+        assert_eq!(
+            summary(&state, &script).as_deref(),
+            Some("Deploy / check.sh"),
+            "a known Skill identity names the Skill"
+        );
+        assert_eq!(
+            summary(
+                &State::default(),
+                &action(
+                    "run_skill_script",
+                    json!({"skill": "Manual", "script": "run.sh"})
+                )
+            )
+            .as_deref(),
+            Some("Manual / run.sh")
+        );
+        let mut script_only = action("run_skill_script", json!({}));
+        script_only.script = Some("scripts/check.sh".to_owned());
+        assert_eq!(
+            summary(&State::default(), &script_only).as_deref(),
+            Some("scripts/check.sh")
+        );
+        let mut scripted = action("run_skill_script", json!({"script": "from-args.sh"}));
+        scripted.script = Some("from-column.sh".to_owned());
+        assert_eq!(
+            summary(&State::default(), &scripted).as_deref(),
+            Some("from-args.sh"),
+            "parsed arguments win when present, recorded fields are fallback"
+        );
+        assert_eq!(
+            summary(&State::default(), &action("run_skill_script", json!({}))),
+            None
+        );
+        assert_eq!(
+            summary(
+                &State::default(),
+                &action("skill", json!({"name": " review "}))
+            )
+            .as_deref(),
+            Some("review")
+        );
+        assert_eq!(
+            summary(
+                &State::default(),
+                &action("skill", json!({"name": "  ", "reference": "x"}))
+            ),
+            None
+        );
+
+        let mut snap = snapshot("run_skill_script");
+        snap.skill_arg = Some("Deploy".to_owned());
+        snap.script = Some("check.sh".to_owned());
+        assert_eq!(
+            for_snapshot(&State::default(), &snap).summary.as_deref(),
+            Some("Deploy / check.sh")
+        );
+        snap.intent = Some("部署脚本".to_owned());
+        assert_eq!(
+            for_snapshot(&State::default(), &snap).summary.as_deref(),
+            Some("部署脚本")
+        );
+        snap.intent = None;
+        snap.skill_arg = None;
+        snap.script = Some("scripts/check.sh".to_owned());
+        assert_eq!(
+            for_snapshot(&State::default(), &snap).summary.as_deref(),
+            Some("scripts/check.sh")
+        );
+        let mut skill = snapshot("skill");
+        skill.skill_arg = Some("review".to_owned());
+        assert_eq!(
+            for_snapshot(&State::default(), &skill).summary.as_deref(),
+            Some("review")
+        );
+        skill.skill_arg = Some("  ".to_owned());
+        assert_eq!(for_snapshot(&State::default(), &skill).summary, None);
+    }
+
+    #[test]
+    fn screen_act_summaries_only_name_action_kinds() {
+        let state = State::default();
+        let batch = action(
+            "screen_act",
+            json!({"actions": [
+                {"kind": "left_click", "x": 12, "y": 34},
+                {"kind": "type", "text": "hello\nworld"},
+                {"kind": "key", "keys": "Return"},
+                {"kind": "wait", "ms": 500},
+            ]}),
+        );
+        let text = summary(&state, &batch).unwrap();
+        assert_eq!(text, "click → type → key → …");
+        for leaked in ["12", "34", "hello", "world", "Return", "500"] {
+            assert!(!text.contains(leaked), "{leaked} leaked into {text}");
+        }
+
+        let mapped = action(
+            "screen_act",
+            json!({"actions": [
+                {"kind": "double_click", "x": 1, "y": 2},
+                {"kind": "type_secret", "entry": "vault-entry", "field": "password"},
+                {"kind": "left_click_drag", "start_x": 3, "start_y": 4, "end_x": 5, "end_y": 6},
+                {"kind": "mystery_kind"},
+            ]}),
+        );
+        let text = summary(&state, &mapped).unwrap();
+        assert_eq!(text, "double click → type secret → drag → …");
+        for leaked in ["vault-entry", "password", "1", "2", "3", "4"] {
+            assert!(!text.contains(leaked), "{leaked} leaked into {text}");
+        }
+
+        assert_eq!(
+            summary(
+                &state,
+                &action(
+                    "screen_act",
+                    json!({"actions": [
+                        {"kind": "triple_click"},
+                        {"kind": "right_click"},
+                        {"kind": "mouse_move"},
+                    ]})
+                )
+            )
+            .as_deref(),
+            Some("triple click → right click → move")
+        );
+        assert_eq!(
+            summary(
+                &state,
+                &action(
+                    "screen_act",
+                    json!({"actions": [
+                        {"kind": "left_mouse_down"},
+                        {"kind": "left_mouse_up"},
+                        {"kind": "scroll"},
+                    ]})
+                )
+            )
+            .as_deref(),
+            Some("press → release → scroll")
+        );
+        assert_eq!(
+            summary(
+                &state,
+                &action(
+                    "screen_act",
+                    json!({"actions": [
+                        {"kind": "cursor_position"},
+                        {"kind": "wait"},
+                        {"kind": "mystery"},
+                    ]})
+                )
+            )
+            .as_deref(),
+            Some("cursor position → wait → mystery")
+        );
+        assert_eq!(
+            summary(&state, &action("screen_act", json!({"actions": []}))),
+            None
+        );
+        assert_eq!(summary(&state, &action("screen_act", json!({}))), None);
+        assert_eq!(
+            summary(&state, &action("screen_act", json!({"actions": "x"}))),
+            None
+        );
+        let long_batch = action(
+            "screen_act",
+            json!({"actions": [
+                {"kind": "left_click", "x": 12, "y": 34},
+                {"kind": "type", "text": "hello world ".repeat(300)},
+                {"kind": "key", "keys": "Return"},
+                {"kind": "wait", "ms": 500},
+            ]}),
+        );
+        let long_text_summary = summary(&state, &long_batch).unwrap();
+        assert_eq!(long_text_summary, "click → type → key → …");
+        assert!(!long_text_summary.contains("hello"));
+
+        let mut snap = snapshot("screen_act");
+        assert_eq!(for_snapshot(&state, &snap).summary, None);
+        snap.screen_kinds = Some("left_click|type|key|wait".to_owned());
+        assert_eq!(
+            for_snapshot(&state, &snap).summary.as_deref(),
+            Some("click → type → key → …")
+        );
+        snap.screen_kinds = Some("left_click|type|key".to_owned());
+        assert_eq!(
+            for_snapshot(&state, &snap).summary.as_deref(),
+            Some("click → type → key")
+        );
+        snap.screen_kinds = Some("left_click|type|key|".to_owned());
+        assert_eq!(
+            for_snapshot(&state, &snap).summary.as_deref(),
+            Some("click → type → key")
+        );
+        snap.screen_kinds = Some("  |double_click|type_secret|mystery".to_owned());
+        assert_eq!(
+            for_snapshot(&state, &snap).summary.as_deref(),
+            Some("double click → type secret → …")
+        );
+        snap.screen_kinds = Some("|||".to_owned());
+        assert_eq!(for_snapshot(&state, &snap).summary, None);
+        snap.screen_kinds = Some("left_click".to_owned());
+        snap.intent = Some("点击登录".to_owned());
+        assert_eq!(
+            for_snapshot(&state, &snap).summary.as_deref(),
+            Some("点击登录")
+        );
+    }
+
+    #[test]
+    fn mcp_summaries_prefer_semantic_arguments_and_fall_back_to_scalar_values() {
+        let server = Id::new();
+        let state = state_with_mcp(server, "Docs");
+        let mcp = |tool: &str, arguments: Value| {
+            let mut action = action(tool, arguments);
+            action.server = Some(server);
+            action
+        };
+        assert_eq!(
+            summary(
+                &state,
+                &mcp(
+                    "search",
+                    json!({"query": "needle", "url": "https://example.com"})
+                )
+            )
+            .as_deref(),
+            Some("Docs / search · needle")
+        );
+        assert_eq!(
+            summary(
+                &state,
+                &mcp("search", json!({"q": "qval", "query": "queryval"}))
+            )
+            .as_deref(),
+            Some("Docs / search · queryval")
+        );
+        assert_eq!(
+            summary(
+                &state,
+                &mcp("search", json!({"keyword": "kval", "q": "qval"}))
+            )
+            .as_deref(),
+            Some("Docs / search · qval")
+        );
+        assert_eq!(
+            summary(
+                &state,
+                &mcp("search", json!({"path": "/p", "url": "https://x"}))
+            )
+            .as_deref(),
+            Some("Docs / search · https://x")
+        );
+        assert_eq!(
+            summary(
+                &state,
+                &mcp("search", json!({"title": "Title", "query": " "}))
+            )
+            .as_deref(),
+            Some("Docs / search · Title")
+        );
+        assert_eq!(
+            summary(&state, &mcp("search", json!({"limit": 5, "ok": false}))).as_deref(),
+            Some("Docs / search · 5")
+        );
+        assert_eq!(
+            summary(&state, &mcp("search", json!({"ok": true}))).as_deref(),
+            Some("Docs / search · true")
+        );
+        assert_eq!(
+            summary(
+                &state,
+                &mcp("search", json!({"command": {"secret": "raw"}}))
+            )
+            .as_deref(),
+            Some("Docs / search"),
+            "an object argument never leaks its JSON into a summary"
+        );
+        assert_eq!(
+            summary(&state, &mcp("search", json!({"query": ""}))).as_deref(),
+            Some("Docs / search")
+        );
+
+        let unknown = Id::new();
+        let mut foreign = action("echo", json!({"query": "hi"}));
+        foreign.server = Some(unknown);
+        let expected = format!("{unknown} / echo · hi");
+        assert_eq!(
+            summary(&state, &foreign).as_deref(),
+            Some(expected.as_str())
+        );
+
+        let mut long = action("search", json!({"query": "q".repeat(300)}));
+        long.server = Some(server);
+        let long_summary = summary(&state, &long).unwrap();
+        assert!(long_summary.chars().count() <= 180);
+        assert!(long_summary.starts_with("Docs / search · q"));
+        assert!(long_summary.ends_with('…'));
+        let long_server = state_with_mcp(Id::new(), &"S".repeat(300));
+        let long_server_id = long_server.mcps[0].server;
+        let mut named = action("search", json!({"query": "needle"}));
+        named.server = Some(long_server_id);
+        let named_summary = summary(&long_server, &named).unwrap();
+        assert_eq!(named_summary.chars().count(), 180);
+        assert!(named_summary.ends_with('…'));
+
+        let mut snap = snapshot("search");
+        snap.server = Some(server);
+        snap.mcp_arg = Some("needle".to_owned());
+        assert_eq!(
+            for_snapshot(&state, &snap).summary.as_deref(),
+            Some("Docs / search · needle")
+        );
+        snap.mcp_arg = None;
+        assert_eq!(
+            for_snapshot(&state, &snap).summary.as_deref(),
+            Some("Docs / search")
+        );
+        // An MCP tool that shares a built-in name never takes exit hints.
+        let mut remote_shell = exited(action("shell", json!({"command": "true"})), 4);
+        remote_shell.server = Some(server);
+        let charms = for_action(&state, &remote_shell);
+        assert_eq!(charms.summary.as_deref(), Some("Docs / shell · true"));
+        assert_eq!(charms.result_hint, None);
+    }
+
+    #[test]
+    fn mcp_fallback_skips_sensitive_keys_long_scalars_and_objects() {
+        for key in [
+            "secret",
+            "client_secret",
+            "password",
+            "passwd",
+            "token",
+            "access_token",
+            "apikey",
+            "apiKey",
+            "api_key",
+            "api-key",
+            "authorization",
+            "Authorization",
+            "auth_header",
+            "credential",
+            "credentials",
+            "cookie",
+            "private",
+            "private_key",
+            "bearer",
+            "bearerToken",
+            "signature",
+            "key",
+            "my_key",
+            "my-key",
+        ] {
+            assert!(sensitive_argument_key(key), "{key} is sensitive");
+        }
+        for key in [
+            "query", "q", "keyword", "search", "url", "path", "title", "name", "value", "limit",
+            "zebra", "note",
+        ] {
+            assert!(!sensitive_argument_key(key), "{key} is safe");
+        }
+
+        assert_eq!(
+            mcp_argument(&json!({"api_key": "sk-secret", "password": "pw", "token": "tk"})),
+            None,
+            "sensitive-only arguments produce no value"
+        );
+        assert_eq!(
+            mcp_argument(&json!({"api_key": "sk-secret", "zebra": "safe"})).as_deref(),
+            Some("safe")
+        );
+        assert_eq!(
+            mcp_argument(&json!({
+                "authorization": "Bearer x",
+                "token": "_t",
+                "cookie": "c",
+                "private_key": "pk",
+                "signature": "sig",
+                "zz": "safe",
+            }))
+            .as_deref(),
+            Some("safe")
+        );
+        assert_eq!(
+            mcp_argument(&json!({"key": "k", "my_key": "mk", "my-key": "mk2", "z": "safe"}))
+                .as_deref(),
+            Some("safe")
+        );
+        assert_eq!(
+            mcp_argument(&json!({"query": "needle", "api_key": "sk-secret"})).as_deref(),
+            Some("needle"),
+            "the semantic priority keys stay first"
+        );
+        assert_eq!(
+            mcp_argument(&json!({"query": {"nested": 1}, "zebra": "safe"})).as_deref(),
+            Some("safe")
+        );
+        assert_eq!(
+            mcp_argument(&json!({"query": "", "q": 7})).as_deref(),
+            Some("7")
+        );
+        assert_eq!(
+            mcp_argument(&json!({"query": " \n\t ", "q": "needle"})).as_deref(),
+            Some("needle"),
+            "ASCII whitespace-only queries are skipped, matching the SQL extraction"
+        );
+        let longest_safe = "x".repeat(120);
+        assert_eq!(
+            mcp_argument(&json!({"alpha": longest_safe.clone()})).as_deref(),
+            Some(longest_safe.as_str()),
+            "a scalar at the short bound is kept"
+        );
+        assert_eq!(
+            mcp_argument(&json!({"alpha": "x".repeat(121), "limit": 5})).as_deref(),
+            Some("5"),
+            "an overlong scalar is skipped for the next safe scalar"
+        );
+        assert_eq!(
+            mcp_argument(&json!({"alpha": "x".repeat(121)})),
+            None,
+            "an overlong only scalar is not shown"
+        );
+        assert_eq!(
+            mcp_argument(&json!({"flag": true})).as_deref(),
+            Some("true")
+        );
+        assert_eq!(mcp_argument(&json!([])), None);
+        assert_eq!(mcp_argument(&json!("text")), None);
+        assert_eq!(
+            mcp_argument(&json!({"query": "needle", "blob": "x".repeat(5000)})).as_deref(),
+            Some("needle"),
+            "a huge sibling argument does not hide the semantic value"
+        );
+        assert_eq!(
+            mcp_argument(&json!({
+                "api_key": "sk-secret",
+                "blob": "x".repeat(5000),
+                "note": "safe",
+            }))
+            .as_deref(),
+            Some("safe"),
+            "sensitive and overlong fallbacks are skipped for a safe scalar"
+        );
+
+        let server = Id::new();
+        let state = state_with_mcp(server, "Docs");
+        let mut action = action("search", json!({"api_key": "sk-secret", "token": "tk"}));
+        action.server = Some(server);
+        assert_eq!(summary(&state, &action).as_deref(), Some("Docs / search"));
+        let mut snap = snapshot("search");
+        snap.server = Some(server);
+        snap.mcp_arg = None;
+        assert_eq!(
+            for_snapshot(&state, &snap).summary.as_deref(),
+            Some("Docs / search")
+        );
+    }
+
+    #[test]
+    fn result_hints_report_shell_exit_and_builtin_counts_only() {
+        let state = State::default();
+        assert_eq!(
+            hint(
+                &state,
+                &exited(action("shell", json!({"command": "false"})), 1)
+            )
+            .as_deref(),
+            Some("exit 1")
+        );
+        let list = action("list_files", json!({"path": "."}));
+        let mut listed = list.clone();
+        listed.output = "a\n\n  b  \n".to_owned();
+        assert_eq!(hint(&state, &listed).as_deref(), Some("2 entries"));
+        listed.output = "a\n".to_owned();
+        assert_eq!(hint(&state, &listed).as_deref(), Some("1 entry"));
+        listed.output = String::new();
+        assert_eq!(hint(&state, &listed).as_deref(), Some("0 entries"));
+        listed.truncated = true;
+        assert_eq!(hint(&state, &listed), None);
+        listed.truncated = false;
+        listed.omitted_bytes = 1;
+        assert_eq!(hint(&state, &listed), None);
+        let mut failed = list.clone();
+        failed.status = ActionStatus::Failed;
+        failed.output = "a\nb\n".to_owned();
+        assert_eq!(hint(&state, &failed), None);
+
+        for tool in ["list_computers", "space_list_computers"] {
+            let mut found = action(tool, json!({}));
+            found.output = json!({"computers": [{"id": 1}, {"id": 2}, {"id": 3}]}).to_string();
+            assert_eq!(hint(&state, &found).as_deref(), Some("3 computers"));
+            found.output = "not json".to_owned();
+            assert_eq!(hint(&state, &found), None);
+            found.output = json!({"other": []}).to_string();
+            assert_eq!(hint(&state, &found), None);
+            found.output = json!({"computers": "not an array"}).to_string();
+            assert_eq!(hint(&state, &found), None);
+            found.output = json!({"computers": [1, 2]}).to_string();
+            found.truncated = true;
+            assert_eq!(hint(&state, &found), None);
+            found.truncated = false;
+            found.status = ActionStatus::Failed;
+            assert_eq!(hint(&state, &found), None);
+        }
+
+        let mut bots = action("space_list_bots", json!({}));
+        bots.output = json!({"bots": [{"id": 1}]}).to_string();
+        assert_eq!(hint(&state, &bots).as_deref(), Some("1 bot"));
+        bots.output = json!({"bots": [{"id": 1}, {"id": 2}]}).to_string();
+        assert_eq!(hint(&state, &bots).as_deref(), Some("2 bots"));
+        bots.output = json!({"computers": [1]}).to_string();
+        assert_eq!(hint(&state, &bots), None);
+        bots.output = "".to_owned();
+        assert_eq!(hint(&state, &bots), None);
+
+        // Other tools never derive a result cue from free text.
+        let mut read = action("read_file", json!({"path": "a"}));
+        read.output = json!({"computers": [1]}).to_string();
+        assert_eq!(hint(&state, &read), None);
+        let mut foreign = action("list_computers", json!({}));
+        foreign.server = Some(Id::new());
+        foreign.output = json!({"computers": [1]}).to_string();
+        assert_eq!(hint(&state, &foreign), None);
+
+        // A snapshot derives the same hints from its exit code and complete
+        // output preview.
+        let mut snap = snapshot("shell");
+        snap.exit_code = Some(2);
+        assert_eq!(
+            for_snapshot(&state, &snap).result_hint.as_deref(),
+            Some("exit 2")
+        );
+        snap.exit_code = Some(0);
+        assert_eq!(for_snapshot(&state, &snap).result_hint, None);
+
+        let mut files = snapshot("list_files");
+        files.path = Some(".".to_owned());
+        files.listing_output = Some("a\n\n b \n".to_owned());
+        assert_eq!(
+            for_snapshot(&state, &files).result_hint.as_deref(),
+            Some("2 entries")
+        );
+        files.listing_output = Some("a\n".to_owned());
+        assert_eq!(
+            for_snapshot(&state, &files).result_hint.as_deref(),
+            Some("1 entry")
+        );
+        files.listing_output = Some(String::new());
+        assert_eq!(
+            for_snapshot(&state, &files).result_hint.as_deref(),
+            Some("0 entries")
+        );
+        files.listing_output = None;
+        assert_eq!(
+            for_snapshot(&state, &files).result_hint,
+            None,
+            "a truncated listing has no complete output"
+        );
+        files.listing_output = Some("a\n".to_owned());
+        files.status = ActionStatus::Failed;
+        assert_eq!(for_snapshot(&state, &files).result_hint, None);
+        files.status = ActionStatus::Succeeded;
+
+        for tool in ["list_computers", "space_list_computers"] {
+            let mut snap = snapshot(tool);
+            snap.listing_output = Some(json!({"computers": []}).to_string());
+            assert_eq!(
+                for_snapshot(&state, &snap).result_hint.as_deref(),
+                Some("0 computers")
+            );
+            snap.listing_output = Some(json!({"computers": [{"id": 1}]}).to_string());
+            assert_eq!(
+                for_snapshot(&state, &snap).result_hint.as_deref(),
+                Some("1 computer")
+            );
+            snap.listing_output = Some(json!({"computers": [1, 2, 3]}).to_string());
+            assert_eq!(
+                for_snapshot(&state, &snap).result_hint.as_deref(),
+                Some("3 computers")
+            );
+            snap.listing_output = Some("not json".to_owned());
+            assert_eq!(for_snapshot(&state, &snap).result_hint, None);
+            snap.listing_output = Some(json!({"computers": "not an array"}).to_string());
+            assert_eq!(for_snapshot(&state, &snap).result_hint, None);
+            snap.listing_output = Some(json!({"other": []}).to_string());
+            assert_eq!(for_snapshot(&state, &snap).result_hint, None);
+            snap.listing_output = None;
+            assert_eq!(for_snapshot(&state, &snap).result_hint, None);
+            snap.listing_output = Some(json!({"computers": [1]}).to_string());
+            snap.status = ActionStatus::Failed;
+            assert_eq!(for_snapshot(&state, &snap).result_hint, None);
+        }
+
+        let mut bots = snapshot("space_list_bots");
+        bots.listing_output = Some(json!({"bots": [{"id": 1}]}).to_string());
+        assert_eq!(
+            for_snapshot(&state, &bots).result_hint.as_deref(),
+            Some("1 bot")
+        );
+        bots.listing_output = Some(json!({"bots": [1, 2]}).to_string());
+        assert_eq!(
+            for_snapshot(&state, &bots).result_hint.as_deref(),
+            Some("2 bots")
+        );
+        bots.listing_output = Some("not json".to_owned());
+        assert_eq!(for_snapshot(&state, &bots).result_hint, None);
+        bots.listing_output = Some(json!({"computers": [1]}).to_string());
+        assert_eq!(for_snapshot(&state, &bots).result_hint, None);
+        bots.listing_output = Some(json!({"bots": [1]}).to_string());
+        bots.status = ActionStatus::Failed;
+        assert_eq!(for_snapshot(&state, &bots).result_hint, None);
+
+        let mut remote = snapshot("list_files");
+        remote.server = Some(Id::new());
+        remote.listing_output = Some("a\nb\n".to_owned());
+        assert_eq!(for_snapshot(&state, &remote).result_hint, None);
+
+        // A complete listing larger than any preview bound still counts the
+        // same way live and projected.
+        let large_listing = (0..1500)
+            .map(|index| format!("file-{index}.txt"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(large_listing.len() > 4096);
+        let mut large_live = action("list_files", json!({"path": "."}));
+        large_live.output = large_listing.clone();
+        assert_eq!(hint(&state, &large_live).as_deref(), Some("1500 entries"));
+        let mut large_snap = snapshot("list_files");
+        large_snap.listing_output = Some(large_listing);
+        assert_eq!(
+            for_snapshot(&state, &large_snap).result_hint.as_deref(),
+            Some("1500 entries")
+        );
+    }
+
+    #[test]
+    fn withheld_outputs_never_count_as_listings() {
+        let state = State::default();
+        for tool in [
+            "list_files",
+            "list_computers",
+            "space_list_computers",
+            "space_list_bots",
+        ] {
+            for withheld in [VAULT_WITHHELD_SUCCESS, VAULT_WITHHELD_FAILURE] {
+                let mut live = action(tool, json!({}));
+                live.output = withheld.to_owned();
+                assert_eq!(hint(&state, &live), None, "{tool} live: {withheld}");
+                let mut snap = snapshot(tool);
+                snap.listing_output = Some(withheld.to_owned());
+                assert_eq!(
+                    for_snapshot(&state, &snap).result_hint,
+                    None,
+                    "{tool} projected: {withheld}"
+                );
+            }
+        }
+        // The shell's exit cue is structural and does not depend on output.
+        let mut shell = exited(action("shell", json!({"command": "true"})), 3);
+        shell.output = VAULT_WITHHELD_SUCCESS.to_owned();
+        assert_eq!(hint(&state, &shell).as_deref(), Some("exit 3"));
+    }
+
+    #[test]
+    fn tools_without_a_rule_or_with_secret_fields_keep_no_summary() {
+        let state = State::default();
+        for tool in [
+            "list_computers",
+            "space_list_computers",
+            "space_list_bots",
+            "automation_create",
+            "screenshot",
+            "process_read",
+            "handoff_to_bot",
+        ] {
+            assert_eq!(
+                summary(&state, &action(tool, json!({"query": "x", "name": "n"}))),
+                None,
+                "{tool} has no deterministic summary rule"
+            );
+        }
+        assert_eq!(
+            summary(
+                &state,
+                &action(
+                    "app_type_secret",
+                    json!({"entry": "vault-entry", "field": "password", "target": "e1"})
+                )
+            ),
+            None,
+            "a secret-typing call never names its entry or field"
+        );
+        let mut secret_snapshot = snapshot("app_type_secret");
+        secret_snapshot.intent = Some("ignored".to_owned());
+        secret_snapshot.mcp_arg = Some("password".to_owned());
+        secret_snapshot.skill_arg = Some("vault-entry".to_owned());
+        assert_eq!(for_snapshot(&state, &secret_snapshot).summary, None);
+    }
+
+    #[test]
+    fn visible_tools_cover_external_work_and_hide_internal_mechanisms() {
+        let visible = [
+            "shell",
+            "read_file",
+            "write_file",
+            "list_files",
+            "screenshot",
+            "screen_act",
+            "app_windows",
+            "app_snapshot",
+            "app_click",
+            "app_type",
+            "app_type_secret",
+            "app_set_value",
+            "app_scroll",
+            "process_start",
+            "process_read",
+            "process_write",
+            "process_stop",
+            "process_list",
+            "run_skill_script",
+            "skill",
+            "list_computers",
+            "transfer_file",
+            "handoff_to_bot",
+            "task_create",
+            "task_list",
+            "task_release",
+            "task_fail",
+            "request_takeover",
+            "automation_create",
+            "automation_list",
+            "automation_update",
+            "automation_pause",
+            "automation_delete",
+            "automation_run",
+            "space_list_computers",
+            "space_list_bots",
+            "space_list_groups",
+            "space_list_capabilities",
+            "space_create_bot",
+            "space_update_bot",
+            "space_delete_bot",
+            "space_create_group",
+            "space_add_group_member",
+            "space_remove_group_member",
+            "space_set_group_grant",
+            "space_revoke_group_grant",
+            "space_subscribe_group_bot",
+            "space_create_board",
+            "space_update_board",
+            "space_delete_board",
+            "space_route_to_board",
+            "space_list_boards",
+            "space_read_board",
+            "space_update_group",
+            "space_read_context",
+            "space_info",
+            "space_add_computer",
+            "space_add_ssh_computer",
+            "space_grant_computer",
+            "space_ungrant_computer",
+            "space_move_bot",
+        ];
+        for tool in visible {
+            assert!(
+                visible_tool(tool, None),
+                "{tool} is part of the visible process view"
+            );
+        }
+        assert!(visible_tool("anything", Some(Id::new())));
+        assert!(visible_tool("shell", Some(Id::new())));
+
+        let hidden = [
+            "remember",
+            "forget",
+            "list_memories",
+            "search_history",
+            "read_history",
+            "group_read",
+            "group_search",
+            "canvas_read",
+            "canvas_edit",
+            "plan",
+            "ask_user",
+            "request_credential",
+            "list_credentials",
+            "delete_credential",
+            "load_tools",
+            "load_mcp_tools",
+            "subagent_spawn",
+            "subagent_list",
+            "subagent_send",
+            "subagent_stop",
+            "mcp__docs__search",
+            "",
+        ];
+        for tool in hidden {
+            assert!(
+                !visible_tool(tool, None),
+                "{tool} is an internal mechanism, not a visible action"
+            );
+        }
+    }
+
+    #[test]
+    fn clipping_and_one_line_keep_characters_whole() {
+        let text = "é".repeat(500);
+        let folded = clipped(&text, 120);
+        assert_eq!(folded.chars().count(), 120, "{folded}");
+        assert!(folded.ends_with('…'), "{folded}");
+        assert_eq!(clipped("short", 12), "short");
+        assert_eq!(clipped("0123456789", 10), "012345678…");
+        assert_eq!(clipped("012345678", 10), "012345678");
+        assert_eq!(clipped("0123456789a", 10), "012345678…");
+        assert_eq!(one_line("a\nb\u{1b}c"), "a b c");
+    }
+}

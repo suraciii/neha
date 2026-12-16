@@ -3056,11 +3056,15 @@ path?: string,
  */
 status?: ActionStatus,
 /**
- * A concise one-line summary of the call (such as the first line of a
- * shell command and any non-zero exit code, or a skill script name),
- * never raw JSON arguments.
+ * A concise one-line summary of the call, from its scrubbed intent
+ * phrase or a deterministic rule; never raw JSON arguments.
  */
 summary?: string,
+/**
+ * A short deterministic result cue, such as a non-zero shell exit code
+ * or a built-in count.
+ */
+result_hint?: string,
 /**
  * A concise one-line error message when the call failed.
  */
@@ -3553,9 +3557,14 @@ server?: string,
  */
 status: ActionStatus,
 /**
- * The one-line, deterministic summary of the call.
+ * The one-line summary of the call: a scrubbed intent phrase when the
+ * Model supplied one, otherwise a deterministic rule or the tool name.
  */
 summary: string,
+/**
+ * A short deterministic result cue, such as a non-zero shell exit code.
+ */
+result_hint?: string,
 /**
  * The call's input.
  */

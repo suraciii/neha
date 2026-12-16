@@ -47,7 +47,7 @@ use crate::commands::pause_after_screen_check;
 use crate::bot::run::redaction::historical_values;
 use crate::bot::run::redaction::{
     Scrubbed, process_scrubber, reasoning_row, reasoning_row_with, redacted_result,
-    redaction_values, withheld_vault_result,
+    redaction_values, sanitize_summary, withheld_vault_result,
 };
 
 /// Why a direct SSH action is refused when the bound runtime's snapshot no
@@ -602,6 +602,17 @@ impl RedactingRuntime<'_> {
             let Some(values) = self.startup_redaction_values(target, &selection).await else {
                 return withheld_vault_result(ActionResult::failed(String::new()));
             };
+            // A start's display label is Model free text like a summary: it
+            // passes the same Vault erasure rule before the process manager,
+            // session registry, or durable row sees it. A label that matches a
+            // secret is dropped; the command still starts.
+            let scrubber = self.scrubbed(&values);
+            if let neha_computer::ProcessCall::Start { label, .. } = &mut call {
+                let cleaned = label.as_deref().and_then(|label| {
+                    sanitize_summary(label, &scrubber, neha_loop::tools::MAX_PROCESS_LABEL_CHARS)
+                });
+                *label = cleaned;
+            }
             Some(std::sync::Arc::new(LaunchSecrets {
                 token: self.secret.clone(),
                 values,
@@ -1147,6 +1158,12 @@ impl RedactingRuntime<'_> {
         let watch_idle_secs = watch_idle_secs.filter(|secs| *secs > 0);
         let watch_max_secs = watch_idle_secs
             .map(|_| watch_max_secs.unwrap_or(neha_computer::local::DEFAULT_WATCH_MAX_SECS));
+        let label = sanitize_summary(
+            label.as_deref().unwrap_or_default(),
+            scrubber,
+            neha_loop::tools::MAX_PROCESS_LABEL_CHARS,
+        )
+        .unwrap_or_default();
         let row = crate::store::background::BackgroundProcessRow {
             computer_id: computer,
             session_id: reply.session.clone(),
@@ -1157,7 +1174,7 @@ impl RedactingRuntime<'_> {
             acting_user_id: start.acting,
             owner_key: start.owner_key.clone(),
             label: crate::bot::process_events::clean_text(
-                label.as_deref().unwrap_or_default(),
+                &label,
                 crate::bot::process_events::MAX_LABEL_CHARS,
             ),
             command_summary: crate::bot::process_events::clean_text(
@@ -1849,6 +1866,40 @@ impl ReasoningRedactor for VaultReasoningRedactor<'_> {
             let scrubbed = Scrubbed::new(self.secret.as_deref(), &values);
 
             Some(texts.into_iter().map(|text| scrubbed.text(&text)).collect())
+        })
+    }
+
+    fn scrub_summary<'a>(
+        &'a self,
+        text: &'a str,
+        limit: usize,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>> + Send + 'a>> {
+        Box::pin(async move {
+            // Free-text display summaries fail closed: a Space that cannot
+            // name every value this Run must erase drops the summary so the
+            // caller falls back to its deterministic rule summary.
+            let selection = selected_vault_values(
+                self.state,
+                self.store,
+                self.secrets,
+                &self.system_env,
+                self.acting,
+                self.bot,
+                self.run,
+            )
+            .await
+            .ok()?;
+            let values = redaction_values(
+                self.state,
+                self.store,
+                bot_secrets(self.secrets),
+                self.acting,
+                self.computer,
+                &selection,
+            )
+            .await?;
+            let scrubbed = Scrubbed::new(self.secret.as_deref(), &values);
+            sanitize_summary(text, &scrubbed, limit)
         })
     }
 }

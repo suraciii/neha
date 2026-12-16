@@ -908,7 +908,9 @@ fn call_matches_action(
     call: &neha::record::RecordedCall,
     mcp: &dyn RecordedToolNames,
 ) -> bool {
-    if action.arguments != call.arguments {
+    if neha::tool::identity_arguments_for_tool(&call.tool, action.server, &action.arguments)
+        != neha::tool::identity_arguments_for_tool(&call.tool, call.server, &call.arguments)
+    {
         return false;
     }
     if action.server.is_some() {
@@ -1173,7 +1175,15 @@ pub fn prepare_resume(
                 if approval.decided == Some(true) {
                     if approval.tool != call.tool
                         || approval.server != call.server
-                        || approval.arguments != call.arguments
+                        || neha::tool::identity_arguments_for_tool(
+                            &call.tool,
+                            approval.server,
+                            &approval.arguments,
+                        ) != neha::tool::identity_arguments_for_tool(
+                            &call.tool,
+                            call.server,
+                            &call.arguments,
+                        )
                     {
                         return Err(BotError::internal(
                             "the approval does not name its position's call",
@@ -2200,5 +2210,152 @@ mod tests {
             Some("invalid ask_user arguments")
         );
         assert_eq!(plan.history[1].content.as_deref(), Some("finished output"));
+    }
+
+    #[test]
+    fn a_builtin_call_matches_its_action_when_only_the_display_summary_differs() {
+        let mcp = McpCatalog::build(Vec::new());
+        let mut shell_action = action("shell", true, ActionStatusRecorded::Succeeded, "ok");
+        shell_action.arguments = serde_json::json!({"command": "pwd", "summary": "checking"});
+        let mut call = recorded_call("call-0", "shell", None);
+        call.arguments = serde_json::json!({"command": "pwd"});
+        assert!(
+            call_matches_action(&shell_action, &call, &mcp),
+            "a summary dropped from one event copy still names the same call"
+        );
+        call.arguments = serde_json::json!({"command": "pwd", "summary": "another"});
+        assert!(call_matches_action(&shell_action, &call, &mcp));
+        call.arguments = serde_json::json!({"command": "ls", "summary": "checking"});
+        assert!(!call_matches_action(&shell_action, &call, &mcp));
+
+        // process_start's label is display-only like a summary.
+        let mut start_action = action("process_start", true, ActionStatusRecorded::Succeeded, "ok");
+        start_action.arguments = serde_json::json!({"command": "sleep 1", "label": "waiting"});
+        let mut call = recorded_call("call-0", "process_start", None);
+        call.arguments = serde_json::json!({"command": "sleep 1"});
+        assert!(call_matches_action(&start_action, &call, &mcp));
+
+        // An MCP server's summary is a semantic argument, not display text.
+        let server = Id::new();
+        start_action.server = Some(server);
+        start_action.tool = "search".to_owned();
+        start_action.arguments = serde_json::json!({"query": "docs", "summary": "one"});
+        call.server = Some(server);
+        call.tool = "search".to_owned();
+        call.arguments = serde_json::json!({"query": "docs", "summary": "two"});
+        assert!(!call_matches_action(&start_action, &call, &mcp));
+        call.arguments = serde_json::json!({"query": "docs", "summary": "one"});
+        assert!(call_matches_action(&start_action, &call, &mcp));
+    }
+
+    #[test]
+    fn a_resumed_approval_ignores_a_changed_builtin_summary_but_not_mcp_arguments() {
+        fn resume_with_approval(
+            tool: &str,
+            server: Option<Id>,
+            call_arguments: serde_json::Value,
+            approval_arguments: serde_json::Value,
+        ) -> Result<neha_loop::Resume, String> {
+            let mut run = run();
+            run.status = RunStatus::Waiting;
+            let approval_id = Id::new();
+            let action_id = Id::new();
+            run.approval = Some(approval_id);
+            let mut call = recorded_call("call-0", tool, None);
+            call.server = server;
+            call.arguments = call_arguments;
+            let id = run.id;
+            let mut state = state_with(run.clone(), vec![reply(id, 1, vec![call])]);
+            let approval: neha_record::state::ApprovalView =
+                serde_json::from_value(serde_json::json!({
+                    "approval": approval_id,
+                    "run": id,
+                    "bot": run.bot,
+                    "computer": Id::new(),
+                    "chat": run.chat,
+                    "acting": run.acting,
+                    "action": action_id,
+                    "index": 0,
+                    "step": 1,
+                    "call": "call-0",
+                    "tool": tool,
+                    "arguments": approval_arguments,
+                    "summary": "shell: pwd",
+                    "reason": "rule",
+                    "ambiguous": false,
+                    "rule": null,
+                    "lasting_scope": null,
+                    "server": server,
+                    "skill": null,
+                    "script": null,
+                    "script_sha256": null,
+                    "grant_folder": null,
+                    "cwd": null,
+                    "cautions": [],
+                    "decided": true,
+                    "seq": "0",
+                }))
+                .expect("a valid approval view");
+            state.approvals.push(approval);
+            let mcp = McpCatalog::build(Vec::new());
+            let snapshot = HistorySnapshot::from_state(
+                neha_record::store::read::HistoryRequest {
+                    run: id,
+                    chat: run.chat,
+                    thread: None,
+                    group: false,
+                    bot: run.bot,
+                    acting: run.acting,
+                    after: Seq::ZERO,
+                    cutoff: run.seq,
+                    run_seq: run.seq,
+                    subagent: None,
+                    message_ids: Vec::new(),
+                    run_ids: Vec::new(),
+                    include_subagent_catalog: false,
+                },
+                &state,
+            );
+            let input = RecoveryInput {
+                history: Vec::new(),
+                history_cursors: Vec::new(),
+                snapshot,
+                mcp: &mcp,
+            };
+            prepare_resume(&state, &run, input, &HashMap::new())
+                .map(|(_, _, resume, _)| resume)
+                .map_err(|error| error.to_string())
+        }
+
+        let resume = resume_with_approval(
+            "shell",
+            None,
+            serde_json::json!({"command": "pwd"}),
+            serde_json::json!({"command": "pwd", "summary": "checking pwd"}),
+        )
+        .expect("a changed built-in summary still names the approved call");
+        assert_eq!(resume.from, 0);
+        assert!(resume.approved_action.is_some());
+
+        assert!(
+            resume_with_approval(
+                "search",
+                Some(Id::new()),
+                serde_json::json!({"query": "docs", "summary": "same summary"}),
+                serde_json::json!({"query": "docs", "summary": "same summary"}),
+            )
+            .is_ok(),
+            "an MCP approval resumes when its arguments match exactly"
+        );
+        assert!(
+            resume_with_approval(
+                "search",
+                Some(Id::new()),
+                serde_json::json!({"query": "docs", "summary": "new summary"}),
+                serde_json::json!({"query": "docs", "summary": "old summary"}),
+            )
+            .is_err(),
+            "an MCP summary is part of the approved arguments"
+        );
     }
 }
