@@ -9,7 +9,6 @@ use axum::extract::{Form, State};
 use axum::response::{IntoResponse as _, Response};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use jsonwebtoken::{Algorithm, EncodingKey, Header as JwtHeader, encode};
 use neha::id::Id;
 use neha_space::config::{AuthConfig, ExternalProvider, ExternalProviderKind};
 use rsa::pkcs1::EncodeRsaPrivateKey as _;
@@ -675,7 +674,7 @@ async fn userinfo(State(state): State<SharedState>) -> Response {
 /// One signing key the fake provider publishes.
 struct TestKey {
     kid: &'static str,
-    encoding: EncodingKey,
+    der: Vec<u8>,
     jwk: Value,
 }
 
@@ -692,7 +691,7 @@ fn test_key() -> &'static TestKey {
 
         TestKey {
             kid: "rsa-1",
-            encoding: EncodingKey::from_rsa_der(der.as_bytes()),
+            der: der.as_bytes().to_vec(),
             jwk: json!({
                 "kty": "RSA",
                 "use": "sig",
@@ -725,9 +724,7 @@ fn identity_token(
     if let Some(email_verified) = email_verified {
         claims["email_verified"] = json!(email_verified);
     }
-    let mut header = JwtHeader::new(Algorithm::RS256);
-    header.kid = Some(test_key().kid.to_owned());
-    encode(&header, &claims, &test_key().encoding).expect("a signed identity token")
+    neha_host::test_support::sign_oidc_token(&test_key().der, test_key().kid, &claims)
 }
 
 #[tokio::test]

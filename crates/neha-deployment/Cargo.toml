@@ -63,7 +63,6 @@ tracing.workspace = true
 uuid = { workspace = true, features = ["v7"] }
 
 [dev-dependencies]
-jsonwebtoken.workspace = true
 neha-computer = { path = "../neha-computer" }
 neha-gateway = { path = "../neha-gateway", features = ["postgres", "test-support"] }
 neha-space = { path = "../neha-space", features = ["test-support"] }
@@ -76,7 +75,6 @@ tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"
 tokio-tungstenite.workspace = true
 tracing-subscriber.workspace = true
 webauthn-authenticator-rs = { version = "0.6.2", default-features = false, features = ["softpasskey"] }
-webauthn-rs = { version = "0.6.2", default-features = false, features = ["danger-allow-state-serialisation"] }
 
 # The Deployment integration tests, one binary.
 [[test]]

@@ -3101,7 +3101,6 @@ dependencies = [
  "data-encoding",
  "futures-util",
  "hmac",
- "jsonwebtoken",
  "neha",
  "neha-channel",
  "neha-computer",
@@ -3135,7 +3134,6 @@ dependencies = [
  "tracing-subscriber",
  "uuid",
  "webauthn-authenticator-rs",
- "webauthn-rs",
 ]
 
 [[package]]

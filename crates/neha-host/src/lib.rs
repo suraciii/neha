@@ -100,4 +100,14 @@ pub mod test_support {
     pub fn password_hash(password: &str) -> String {
         super::auth::password::hash_password(password).expect("the test password hash")
     }
+
+    /// Signs one OIDC identity token with an RSA private key for a fixture
+    /// Identity Provider; the Control Plane owns the JWT crate.
+    pub fn sign_oidc_token(private_der: &[u8], kid: &str, claims: &serde_json::Value) -> String {
+        use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
+        let mut header = Header::new(Algorithm::RS256);
+        header.kid = Some(kid.to_owned());
+        encode(&header, claims, &EncodingKey::from_rsa_der(private_der))
+            .expect("a signed identity token")
+    }
 }
