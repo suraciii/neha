@@ -89,7 +89,7 @@ pub use models::{
     DeploymentUsageDebit, HostedComputePricing,
 };
 pub(crate) use origin::{OriginKind, ResolvedOrigin};
-pub(crate) use origin::{browser_origin, resolve, resolve_headers};
+pub(crate) use origin::{browser_origin, request_origin, resolve, resolve_headers};
 #[cfg(any(test, feature = "test-support"))]
 use pairing::MAX_PAIRING_FIELD_BYTES;
 pub use pairing::PairingAttempts;
@@ -123,7 +123,7 @@ pub use startup::{
     start_with_ui_public,
 };
 #[cfg(any(test, feature = "test-support"))]
-pub use startup::{start_with_clock, start_with_worker_config};
+pub use startup::{start_with_clock, start_with_external_origin, start_with_worker_config};
 pub(crate) use viewer::{
     control_change_draft, control_moved_draft, control_released_draft, notify_control_change,
     notify_control_moved,
@@ -708,7 +708,7 @@ pub mod test_support {
     use crate::state::State;
     use crate::store::{Store, StoreError, StoreReader};
 
-    pub use super::{start_with_clock, start_with_presence_clock};
+    pub use super::{start_with_clock, start_with_external_origin, start_with_presence_clock};
 
     pub use super::directory::UnavailableSpaceDirectory as TestSpaceDirectory;
 

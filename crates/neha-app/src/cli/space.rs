@@ -30,6 +30,14 @@ pub(super) struct Serve {
     /// the unified single-Space runtime on one origin.
     #[arg(long)]
     multi_space: bool,
+    /// Connect this Local single-Space serve through a relay: "official" or
+    /// an https relay origin; defaults to NEHA_RELAY_URL.
+    #[arg(long, value_name = "OFFICIAL|URL")]
+    relay: Option<String>,
+    /// File holding the relay invite token; defaults to NEHA_RELAY_TOKEN.
+    /// There is deliberately no plaintext --relay-token flag.
+    #[arg(long, value_name = "PATH")]
+    relay_token_file: Option<std::path::PathBuf>,
 }
 
 /// The component selected by `neha serve --role`.
@@ -120,6 +128,8 @@ pub(super) async fn run(command: Serve) -> Result<()> {
         domain,
         multi_space,
         role,
+        relay,
+        relay_token_file,
     } = command;
     // Register before the home opens or the listener binds: a service manager
     // that reads readiness and stops at once must still reach this handler.
@@ -187,13 +197,60 @@ pub(super) async fn run(command: Serve) -> Result<()> {
     .context("the deployment configuration is invalid")?;
     let deployment = plan.deployment;
     validate_role_for_deployment(role, deployment)?;
+    let relay = relay.or_else(|| env_setting("NEHA_RELAY_URL"));
+    if relay_token_file.is_some() && relay.is_none() {
+        bail!("--relay-token-file needs --relay or NEHA_RELAY_URL");
+    }
+    let relay_setup = match relay.as_deref() {
+        Some(value) => {
+            if domain.is_some() || env_public_url.is_some() {
+                bail!("--relay cannot be combined with --domain or NEHA_PUBLIC_URL");
+            }
+            if multi_space || deployment != neha_space::DeploymentMode::Local {
+                bail!("--relay is only available to a Local single-Space deployment");
+            }
+            let relay_url = neha_relay::relay_url::parse_relay_url(value)
+                .map_err(|error| anyhow::anyhow!("{error}"))?;
+            let key_path = home.root().join("host").join("relay.key");
+            let identity = neha_relay::client::RelayIdentity::load_or_create(&key_path)
+                .with_context(|| {
+                    format!("the relay key {} cannot be loaded", key_path.display())
+                })?;
+            let external_origin =
+                neha_relay::relay_url::relay_external_origin(&relay_url, &identity.slug)
+                    .map_err(|error| anyhow::anyhow!("{error}"))?;
+            let token = match &relay_token_file {
+                Some(path) => {
+                    let text = std::fs::read_to_string(path).with_context(|| {
+                        format!("the relay token file {} cannot be read", path.display())
+                    })?;
+                    let token = text.trim().to_owned();
+                    if token.is_empty() {
+                        bail!("the relay token file {} is empty", path.display());
+                    }
+                    Some(token)
+                }
+                None => env_setting("NEHA_RELAY_TOKEN"),
+            };
+            Some(crate::relay::RelayRuntime {
+                relay_url,
+                token,
+                external_origin,
+                key_path,
+            })
+        }
+        None => None,
+    };
     let bind = std::env::var("NEHA_BIND").unwrap_or_else(|_| "127.0.0.1".to_owned());
     // A Local Space keeps its stable loopback origin and may gain one external
     // HTTPS origin in front of it; a Hosted deployment's public origin is the
     // one it serves.
-    let requested_external = match &env_public_url {
-        Some(value) => Some(value.clone()),
-        None => domain.as_ref().map(|raw| format!("https://{raw}")),
+    let requested_external = match &relay_setup {
+        Some(setup) => Some(setup.external_origin.clone()),
+        None => match &env_public_url {
+            Some(value) => Some(value.clone()),
+            None => domain.as_ref().map(|raw| format!("https://{raw}")),
+        },
     };
     // Only a Local deployment with one Space accepts a second browser origin.
     // A multi-Space deployment, including a Local development one, names its
@@ -300,6 +357,16 @@ pub(super) async fn run(command: Serve) -> Result<()> {
         println!("Files are stored in {}", running.storage());
         println!("Press Ctrl-C to stop.");
     }
+    let relay_task = match relay_setup {
+        Some(setup) => {
+            let Some(router) = running.external_router() else {
+                running.shutdown().await;
+                bail!("the relay needs a Local Space with an external origin");
+            };
+            Some(crate::relay::spawn(router, setup))
+        }
+        None => None,
+    };
     let reason = stop
         .wait()
         .await
@@ -311,6 +378,9 @@ pub(super) async fn run(command: Serve) -> Result<()> {
         uptime_s = running_since.elapsed().as_secs(),
         "the deployment is stopping"
     );
+    if let Some(task) = relay_task {
+        task.abort();
+    }
     if deployment == neha_space::DeploymentMode::Standalone {
         // A Hosted single-Space deployment drains for one Model attempt. A
         // user who presses Ctrl-C again during that wait means "stop now":
@@ -507,6 +577,26 @@ mod tests {
         };
         assert_eq!(serve.role, Role::All);
         assert!(!serve.multi_space);
+        assert!(serve.relay.is_none());
+        assert!(serve.relay_token_file.is_none());
+        let cli = Cli::try_parse_from([
+            "neha",
+            "serve",
+            "--relay",
+            "https://relay.example.com",
+            "--relay-token-file",
+            "/tmp/relay-token",
+        ])
+        .unwrap();
+        let Top::Serve(serve) = cli.command else {
+            panic!("serve parsed");
+        };
+        assert_eq!(serve.relay.as_deref(), Some("https://relay.example.com"));
+        assert_eq!(
+            serve.relay_token_file,
+            Some(std::path::PathBuf::from("/tmp/relay-token"))
+        );
+        assert!(Cli::try_parse_from(["neha", "serve", "--relay-token", "secret"]).is_err());
         assert!(Cli::try_parse_from(["neha", "serve", "--single-origin"]).is_err());
         for (name, expected) in [
             ("all", Role::All),

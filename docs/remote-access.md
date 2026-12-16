@@ -1,33 +1,95 @@
 # Reach a Local Space from a phone or another computer
 
-A Local Space runs on your computer. You can keep using it on that computer and also reach it from a phone over HTTPS. This guide covers one Space on one computer; a deployment with several Spaces uses [Serve a Space on a domain](deploying.md). Neha serves both addresses at the same time, and the phone reaches the Space through a TLS proxy that you run.
+A Local Space runs on your computer. You can keep using it on that computer and also reach it from a phone over HTTPS. This guide covers one Space on one computer; a deployment with several Spaces uses [Serve a Space on a domain](deploying.md). Neha serves both addresses at the same time, and the phone reaches the Space through one of three paths: Neha Relay, Tailscale Serve, or a reverse proxy you run.
 
-This guide covers the proxy options, the `NEHA_TRUSTED_PROXIES` setting, the QR connection ceremony, and the failures you are likely to meet.
+This guide compares the paths, covers the `NEHA_TRUSTED_PROXIES` setting, the QR connection ceremony, and the failures you are likely to meet.
 
 ## Before you start
 
 You need:
 
 - A built Neha and its browser client; [Quick start](quickstart.md) builds both.
-- A hostname for the phone to use, such as a Tailscale name or a domain whose DNS points at the proxy.
-- A TLS proxy that can forward the original `Host`, the `Origin`, and WebSocket upgrades to `http://127.0.0.1:7337`.
+- A hostname for the phone to use, such as a relay subdomain, a Tailscale name, or a domain whose DNS points at the proxy.
+- One way for the phone to reach the Space: a [Neha Relay](relay.md) you run or trust, Tailscale Serve, or a TLS proxy that forwards the original `Host`, the `Origin`, and WebSocket upgrades to `http://127.0.0.1:7337`.
 
-## Set it up in the desktop app
+## Choose a path
 
-The Neha desktop app configures the same two origins for you:
+1. **Neha Relay** (recommended). The computer opens an outbound tunnel to a relay you self-host, and the relay gives it `https://<slug>.<relay-domain>`. The computer needs no inbound port, port forward, or public IP address. [Run a Neha Relay](relay.md) covers the server and the certificate; [Neha Relay](#neha-relay) covers the client.
+2. **Tailscale Serve**. The phone and the computer join one tailnet, and Tailscale serves the Space on the computer's tailnet name. No public DNS or relay is needed.
+3. **Generic reverse proxy**. A Caddy or Nginx proxy you run listens on the public HTTPS port and forwards to the Space's loopback listener. Use it when you already terminate TLS for other sites.
 
-1. Open the Neha menu or tray menu and choose **Remote access settings…**. Only the app's trusted windows can change these settings; a Space page cannot.
-2. Turn on **Remote access** and enter the external HTTPS address, such as `https://my-pc.tailnet.ts.net`.
-3. Keep the port at `7337` unless another program uses it. Copy the reverse-proxy target and one of the tunnel commands from the dialog, then run the tunnel; the commands include the port you chose.
-4. Save. The Local Space restarts on the fixed port. If the port is already in use, the app says so and asks you to choose another one; it never falls back to a random port silently.
-5. Choose **Test connection**. A successful answer reports the latency. A failure names the cause: an invalid address, an invalid TLS certificate, a proxy that did not pass the original `Host` header, a timeout, or an address that does not answer.
-6. Keep **Keep this computer awake while Remote Access is on** enabled so the phone keeps reaching the Space while the screen is off.
+## Neha Relay
 
-The menu then shows the state, such as `Remote access: On (127.0.0.1:7337)`, and offers **Connect phone…**, which opens the Local Space's Account settings and its QR dialog, and **Turn off Remote Access**.
+Self-hosting is the supported path in this build. The official hosted relay is not configured in this build, so `neha serve --relay official` stops with `the official Neha relay is not configured in this build; pass the relay URL`. The desktop app does not prefill an official address; enter the relay URL you run.
 
-## Start the Space from the terminal
+Store the relay's invite token in an owner-only file:
 
-Run `neha serve` with the loopback port and the external host:
+```bash
+install -d -m 0700 ~/.config/neha
+read -rsp 'Relay invite token: ' RELAY_TOKEN; echo
+printf '%s\n' "$RELAY_TOKEN" > ~/.config/neha/relay-token
+chmod 0600 ~/.config/neha/relay-token
+unset RELAY_TOKEN
+```
+
+Start the Local Space with the relay origin and that token file:
+
+```bash
+NEHA_HOME=/srv/neha/home neha serve \
+  --relay https://relay.example.com \
+  --relay-token-file ~/.config/neha/relay-token \
+  --ui ui/dist
+```
+
+There is no `--relay-token` flag: on the command line pass the token's path with `--relay-token-file`. `NEHA_RELAY_URL` sets the relay origin and `NEHA_RELAY_TOKEN` supplies the token value directly through the environment, so the token stays out of shell history. The relay URL must be an `https://` origin; a bare host is treated as `https://relay.example.com`. `--relay` applies only to a Local single-Space and cannot be combined with `--domain` or `NEHA_PUBLIC_URL`. [Run a Neha Relay](relay.md) covers the relay server, the token file, and the trust boundary.
+
+The Space prints its relay state on standard output:
+
+```text
+Relay status: connected https://<slug>.<relay-domain>
+Relay status: disconnected
+Relay status: auth_failed
+```
+
+`connected` names the external origin the Space serves. `auth_failed` means the relay refused the token; the Space stops retrying. `disconnected` means the Space is retrying with backoff. The loopback address keeps working in every state, and the QR dialog and `neha connect-qr` print the full relay address.
+
+In the desktop app, open the menu or tray menu and choose **Remote access settings…**. Choose the relay connection (the default; no official address is prefilled), enter your relay URL and invite token, save, and choose **Test connection**. Only the app's trusted windows can change these settings; a Space page cannot.
+
+## Tailscale Serve
+
+Enable HTTPS certificates once in the Tailscale admin console, then start the Space with the machine's Tailscale name as `--domain` and run Tailscale Serve:
+
+```bash
+NEHA_HOME=/srv/neha/home neha serve --port 7337 --domain my-pc.my-tailnet.ts.net --ui ui/dist
+```
+
+```bash
+tailscale serve --bg --https=443 http://127.0.0.1:7337
+```
+
+Tailscale Funnel is not recommended: it publishes the Space to the whole internet, and the QR connection does not need that reach.
+
+## Generic reverse proxy
+
+Start the Space with the public host as `--domain` (or `NEHA_PUBLIC_URL` for a full HTTPS origin) and keep its listener on loopback. Then put a proxy in front of it that listens for that host on HTTPS.
+
+Caddy obtains the certificate, preserves `Host`, and passes WebSocket upgrades:
+
+```bash
+caddy reverse-proxy --from phone.example.com --to http://127.0.0.1:7337
+```
+
+Nginx must forward the original host, the WebSocket upgrade, and overwrite `X-Forwarded-For` with the connecting address:
+
+```nginx
+proxy_set_header Host $http_host;
+proxy_set_header X-Forwarded-For $remote_addr;
+proxy_http_version 1.1;
+proxy_set_header Upgrade $http_upgrade;
+proxy_set_header Connection "upgrade";
+```
+
+Start the Space:
 
 ```bash
 NEHA_HOME=/srv/neha/home neha serve --port 7337 --domain phone.example.com --ui ui/dist
@@ -51,50 +113,11 @@ Startup refuses a value that is not a canonical HTTPS origin. That includes a va
 
 The loopback address always stays served. The external address is added beside it, not instead of it, so `Local Computer` pairing and the desktop app keep working on the computer.
 
-## Put a TLS proxy in front
-
-The Space listens on loopback only. The proxy owns the public connection and forwards to `http://127.0.0.1:7337`. Choose one of these options.
-
-### Tailscale Serve
-
-Enable HTTPS certificates once in the Tailscale admin console, then run:
-
-```bash
-tailscale serve --bg --https=443 http://127.0.0.1:7337
-```
-
-Pass the machine's Tailscale name as `--domain`, such as `my-pc.my-tailnet.ts.net`. Tailscale Funnel is not recommended: it publishes the Space to the whole internet, and the QR connection does not need that reach.
-
-### Cloudflare Quick Tunnel
-
-```bash
-cloudflared tunnel --url http://127.0.0.1:7337
-```
-
-The command prints a random `https://….trycloudflare.com` address. Start the tunnel first, then start or restart the Space with that address as `NEHA_PUBLIC_URL`. A Quick Tunnel gets a new address each time it restarts, so use it for a temporary trial, not for an address a phone saves.
-
-### Caddy
-
-```bash
-caddy reverse-proxy --from phone.example.com --to http://127.0.0.1:7337
-```
-
-Caddy obtains the certificate, preserves `Host`, and passes WebSocket upgrades. This is the simplest choice when you control DNS for the host.
-
-### SSH reverse tunnel
-
-When the Space's computer cannot accept an inbound connection, forward its listener to a server you control:
-
-```bash
-ssh -N -T -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 \
-  -R 127.0.0.1:7337:127.0.0.1:7337 <user>@<host>
-```
-
-On that server, run a TLS proxy to its own `127.0.0.1:7337`, for example with the Caddy command above. The server's public host is the `--domain` the Space uses.
+To use Tailscale Serve or a proxy through the desktop app instead, open **Remote access settings…**, open the advanced proxy option, and enter the external HTTPS address, such as `https://my-pc.tailnet.ts.net`. Keep the local port at `7337` unless another program uses it. For a proxy, the app restarts the Local Space on that fixed port; if the port is already in use, the app says so and asks you to choose another one, and never falls back to a random port silently. For a relay, the app keeps a loopback port and connects out. Keep **Keep this computer awake while Remote Access is on** enabled so the phone keeps reaching the Space while the screen is off. The menu then shows the state and offers **Connect phone…**, which opens the Local Space's Account settings and its QR dialog, and **Turn off Remote Access**.
 
 ## Trust the proxy
 
-Set `NEHA_TRUSTED_PROXIES` to the proxy's address so the Space counts each phone by its own address. A proxy on this machine can be named as `127.0.0.1,::1`:
+Set `NEHA_TRUSTED_PROXIES` on a Space behind Tailscale Serve or a reverse proxy you run, so the Space counts each phone by its own address. A proxy on this machine can be named as `127.0.0.1,::1`:
 
 ```bash
 NEHA_HOME=/srv/neha/home NEHA_TRUSTED_PROXIES=127.0.0.1,::1 \
@@ -107,6 +130,8 @@ For a proxy on another machine, name its address or CIDR range instead of `127.0
 
 The proxy must overwrite `X-Forwarded-For` with the connecting client's address, not pass an upstream chain through. The Space counts a sign-in attempt by the final value only from a proxy named in `NEHA_TRUSTED_PROXIES`; a proxy that forwards a well-formed earlier header defeats that. [Terminate TLS](deploying.md#terminate-tls) shows the nginx headers that do this.
 
+A Space connected through a relay does not use `NEHA_TRUSTED_PROXIES`: the relay sends the visitor's address over the tunnel, and the Space accepts only its relay origin's `Host`. Leave `NEHA_TRUSTED_PROXIES` empty in relay mode.
+
 Name only a proxy you run. Never expose port 7337 to the network: the loopback listener is not a public endpoint, and every request that reaches it must arrive through the proxy.
 
 ## Two origins
@@ -116,7 +141,7 @@ A Local Space with remote access serves two browser origins:
 | Origin | Address | Use |
 | --- | --- | --- |
 | Loopback | `http://neha-<hash>.localhost:<port>` | The desktop app, `Local Computer` pairing, and the computer itself |
-| External | `https://<host>` | A phone or another computer through the proxy |
+| External | `https://<slug>.<relay-domain>` or `https://<host>` | A phone or another computer through the relay or proxy |
 
 Both origins serve the same Space and its APIs. Each origin keeps its own browser cookie, so signing in on one does not sign in the other. Ordinary sign-out ends only the browser that asked; sign out everywhere, change the password, or revoke the Session to end it at the other origin as well.
 
@@ -126,7 +151,7 @@ The external origin never replaces the loopback origin. Keep the computer's own 
 
 1. Sign in on the computer at the loopback address.
 2. In the Local Space, open Settings → Personal → **Account & security** and choose **Connect phone**, or run `neha connect-qr` in a terminal. On a Hosted Space, the same control is under the Console's **Account & security**.
-3. Scan the QR code with the phone's camera. The phone opens `https://<host>/connect?pair=<nonce>`.
+3. Scan the QR code with the phone's camera. The phone opens `https://<host>/connect?pair=<nonce>`, where `<host>` is your relay subdomain or proxy host.
 4. Choose **Request a connection to this device** on the phone. The phone shows an eight-character code.
 5. The computer shows the phone's name and the same code. Compare them, then choose **Approve**.
 6. The phone finishes signing in. The new Session appears in the Account's Sessions list and can be revoked like any other.
@@ -150,10 +175,14 @@ After a phone connects, add the Space to the home screen for a full-screen windo
 
 | Symptom | What to check |
 | --- | --- |
+| `Relay status: auth_failed` | The relay refused the invite token. Check the token against the relay's `NEHA_RELAY_TOKEN` or `tokens.toml` entry. |
+| `Relay status: disconnected` repeats | The computer cannot reach the relay origin. Check the URL, DNS, port 443, and `https://relay.example.com/healthz`. |
 | `403` that names the Host | The proxy changed or dropped `Host`. Forward the original host unchanged. |
 | `403` that names the Origin | The page's origin differs from the address the Space resolved. Open the external `https://` address and check that `--domain` names the same host. |
 | The page loads, but sign-in fails | The proxy forwards plain HTTP or rewrites `Host`, so the browser's `Origin` does not match. Use the external HTTPS address; [Two origins](#two-origins) states the rule. |
 | The browser warns about the certificate | The proxy serves a certificate for another host, or has no certificate yet. Request the certificate for the exact `--domain` host. |
-| `neha connect-qr` says the Space has no remote address | Start the Space with `--domain` or `NEHA_PUBLIC_URL`, and restart it after a tunnel address changes. |
+| A relay subdomain shows a certificate warning or `503` | The relay answered `403` to Caddy's on-demand ask because no tunnel is online, or DNS lacks the wildcard `A` record. See [Run a Neha Relay](relay.md#troubleshooting). |
+| `neha connect-qr` says the Space has no remote address | Start the Space with `--relay`, `--domain`, or `NEHA_PUBLIC_URL`, and restart it after a tunnel address changes. |
 | The phone says the computer may be offline or asleep | The Local Space is not running or the computer slept. Open the desktop app or start `neha serve` again, then retry. |
+| `--relay official` is refused | This build has no official relay. Pass your self-hosted relay URL. |
 | The phone's request never appears in the dialog | The QR link expired after five minutes, or the phone opened a link from an older run. Show a new QR code. |

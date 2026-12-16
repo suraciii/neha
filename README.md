@@ -31,8 +31,8 @@ Releases are published on the [GitHub Releases page](https://github.com/suraciii
 
 Each release publishes the same asset set:
 
-- **Linux:** `neha-v<version>-linux-x86_64.tar.gz` and its `.sha256` file, containing the `neha` binary and the built browser client.
-- **Containers:** `ghcr.io/suraciii/neha-space`, `neha-supervisor`, `neha-worker`, and `neha-supervisor-k8s`. A Stable release tags `:<version>` and moves `:latest` when it is the newest Stable; a Beta release tags `:<version>`. The channel tag `:beta` follows the newest published release, Beta or Stable, and never moves back to an older version.
+- **Linux:** `neha-v<version>-linux-x86_64.tar.gz` and its `.sha256` file, containing the `neha` binary and the built browser client; `neha-relay-v<version>-linux-x86_64.tar.gz` and `neha-relay-v<version>-linux-aarch64.tar.gz` with their `.sha256` files, containing the self-hosted `neha-relay` server.
+- **Containers:** `ghcr.io/suraciii/neha-space`, `neha-supervisor`, `neha-worker`, `neha-supervisor-k8s`, and `neha-relay`. A Stable release tags `:<version>` and moves `:latest` when it is the newest Stable; a Beta release tags `:<version>`. The channel tag `:beta` follows the newest published release, Beta or Stable, and never moves back to an older version.
 - **Android:** the signed `Neha-<version>-release.apk` and its `android-latest.json` update manifest.
 - **Windows, Experimental:** `Neha-Setup-<version>.exe`, its `.blockmap`, and `latest.yml`.
 

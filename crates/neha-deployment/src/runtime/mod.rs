@@ -953,6 +953,15 @@ pub fn validate_cluster_single_origin_origin(
     Ok(())
 }
 
+/// Returns the visitor address a relayed stream may claim.
+///
+/// A missing or loopback address becomes `0.0.0.0:0`: a tunnel must never be
+/// able to act as the local machine or as the loopback origin.
+fn relay_visitor(peer: Option<SocketAddr>) -> SocketAddr {
+    peer.filter(|address| !loopback_address(address.ip()))
+        .unwrap_or_else(|| SocketAddr::from(([0, 0, 0, 0], 0)))
+}
+
 impl RunningHosting {
     /// Returns the one-time setup URL for an uninitialized SingleOrigin deployment.
     #[must_use]
@@ -976,6 +985,49 @@ impl RunningHosting {
     #[must_use]
     pub fn external_origin(&self) -> Option<&str> {
         self.hosting.cp.external_origin()
+    }
+
+    /// Returns the router one relay tunnel stream serves.
+    ///
+    /// Only requests whose `Host` is exactly this deployment's external
+    /// origin pass; any other `Host` is refused before the normal dispatcher
+    /// sees it. The request's visitor address must not be loopback: a missing
+    /// or loopback address becomes `0.0.0.0:0`, so a tunnel can never act as
+    /// the local machine.
+    #[must_use]
+    pub fn external_router(&self) -> Option<Router> {
+        let external = self.hosting.cp.external_origin()?.to_owned();
+        let router = self.hosting.deployment_router();
+        Some(router.layer(axum::middleware::from_fn(
+            move |mut request: axum::http::Request<axum::body::Body>,
+                  next: axum::middleware::Next| {
+                let external = external.clone();
+                async move {
+                    let host_matches = request
+                        .headers()
+                        .get(axum::http::header::HOST)
+                        .and_then(|value| value.to_str().ok())
+                        .is_some_and(|host| {
+                            neha_space::server::same_authority(&external, host, "https")
+                        });
+                    if !host_matches {
+                        return axum::response::IntoResponse::into_response(
+                            axum::http::StatusCode::FORBIDDEN,
+                        );
+                    }
+                    let visitor = relay_visitor(
+                        request
+                            .extensions()
+                            .get::<axum::extract::ConnectInfo<SocketAddr>>()
+                            .map(|info| info.0),
+                    );
+                    request
+                        .extensions_mut()
+                        .insert(axum::extract::ConnectInfo(visitor));
+                    next.run(request).await
+                }
+            },
+        )))
     }
 
     /// Returns one open Space runtime for integration assertions.
@@ -2266,3 +2318,21 @@ pub(crate) async fn publish_direct_space_invitations_capability(
 mod pool_tests;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod relay_visitor_tests {
+    use super::relay_visitor;
+    use std::net::SocketAddr;
+
+    #[test]
+    fn a_relayed_stream_never_claims_a_loopback_visitor() {
+        let public: SocketAddr = "203.0.113.5:41000".parse().unwrap();
+        assert_eq!(relay_visitor(Some(public)), public);
+        let loopback: SocketAddr = "127.0.0.1:7337".parse().unwrap();
+        let mapped: SocketAddr = "[::ffff:127.0.0.1]:7337".parse().unwrap();
+        let zero: SocketAddr = "0.0.0.0:0".parse().unwrap();
+        assert_eq!(relay_visitor(Some(loopback)), zero);
+        assert_eq!(relay_visitor(Some(mapped)), zero);
+        assert_eq!(relay_visitor(None), zero);
+    }
+}

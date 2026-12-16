@@ -49,6 +49,7 @@ deny = [
   { crate = "opentelemetry-prometheus", wrappers = ["neha-telemetry"], reason = "Prometheus export must stay behind one telemetry wrapper crate" },
   { crate = "sad-web-push", wrappers = ["neha-space"], reason = "Web Push delivery must stay behind one delivery wrapper crate" },
   { crate = "eventsource-stream", wrappers = ["neha-model-client"], reason = "Model SSE streaming must stay behind one model wrapper crate" },
+  { crate = "yamux", wrappers = ["neha-relay"], reason = "Yamux multiplexing belongs only to the relay tunnel crate" },
 ]
 
 [sources]

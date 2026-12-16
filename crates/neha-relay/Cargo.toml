@@ -1,0 +1,73 @@
+[package]
+name = "neha-relay"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[package.metadata.arch]
+layer = "app"
+
+[features]
+# The laptop-side tunnel client is what `neha serve --relay` builds.
+default = ["client"]
+client = ["dep:tokio-tungstenite"]
+# The standalone `neha-relay` server binary.
+server = [
+  "dep:axum",
+  "dep:clap",
+  "dep:http-body",
+  "dep:hyper",
+  "dep:hyper-util",
+  "dep:toml",
+]
+# Integration tests drive both ends in one process.
+test-support = ["client", "server"]
+
+[[bin]]
+name = "neha-relay"
+path = "src/bin/neha-relay.rs"
+required-features = ["server"]
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+required-features = ["test-support"]
+
+[dependencies]
+axum = { workspace = true, features = ["http1", "json", "tokio", "ws"], optional = true }
+base64.workspace = true
+bytes.workspace = true
+clap = { workspace = true, optional = true }
+data-encoding.workspace = true
+ed25519-dalek.workspace = true
+futures-util.workspace = true
+http-body = { version = "1", optional = true }
+hyper = { version = "1", default-features = false, features = ["client", "http1"], optional = true }
+hyper-util = { version = "0.1", default-features = false, features = ["tokio"], optional = true }
+rand.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+sha2.workspace = true
+subtle.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "rt", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-tungstenite = { workspace = true, features = ["rustls-tls-native-roots"], optional = true }
+tokio-util.workspace = true
+toml = { workspace = true, optional = true }
+tracing.workspace = true
+url.workspace = true
+yamux.workspace = true
+
+[dev-dependencies]
+axum = { workspace = true, features = ["http1", "json", "tokio", "ws"] }
+hyper = { version = "1", features = ["client", "server", "http1"] }
+hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net", "time", "io-util", "sync"] }
+tokio-tungstenite = { workspace = true, features = ["rustls-tls-native-roots"] }
+tower = { workspace = true, features = ["util"] }
+
+[lints]
+workspace = true

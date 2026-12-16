@@ -1012,3 +1012,89 @@ fn a_schema_aware_reader_gets_a_builtin_requests_resolved_schema() {
         "the resolved shape answers the template"
     );
 }
+
+#[tokio::test]
+async fn request_origin_follows_each_served_origin_and_falls_back_to_browser_origin() {
+    use axum::http::{HeaderMap, header::HOST};
+
+    let host_headers = |host: &str| {
+        let mut headers = HeaderMap::new();
+        headers.insert(HOST, host.parse().unwrap());
+        headers
+    };
+    let open = |root: &std::path::Path,
+                public_url: Option<&str>,
+                external_origin: Option<&str>,
+                proxy: crate::proxy::ProxyConfig| {
+        let home = crate::home::Home::open(root).unwrap();
+        let mut options = super::SpaceOptions::from_env(home).expect("test options");
+        options.public_url = public_url.map(str::to_owned);
+        options.external_origin = external_origin.map(str::to_owned);
+        options.proxy = proxy;
+        options.workers = crate::config::WorkerPlan::LocalOnly;
+        options.database_plan = Some(crate::config::DatabasePlan::Sqlite);
+        options.delegated = None;
+        options
+    };
+
+    // A Local Space with one external HTTPS origin.
+    let local_dir = tempfile::tempdir().unwrap();
+    let local = crate::OpeningSpace::open(open(
+        local_dir.path(),
+        None,
+        Some("https://remote.neha.test"),
+        crate::proxy::ProxyConfig::local_for_test(),
+    ))
+    .await
+    .unwrap();
+    let server = local.server();
+    let browser_origin = server.browser_origin();
+    let browser_host = server.browser_host.clone();
+    assert!(
+        browser_origin.starts_with("http://"),
+        "a Local Space defaults to its loopback browser origin: {browser_origin}"
+    );
+
+    assert_eq!(
+        super::request_origin(server, &host_headers(&browser_host)),
+        browser_origin
+    );
+    assert_eq!(
+        super::request_origin(server, &host_headers("127.0.0.1")),
+        browser_origin,
+        "a bare loopback alias still addresses the browser origin"
+    );
+    assert_eq!(
+        super::request_origin(server, &host_headers("foreign.example.com")),
+        browser_origin,
+        "an unserved Host falls back to the browser origin"
+    );
+    assert_eq!(
+        super::request_origin(server, &host_headers("remote.neha.test")),
+        "https://remote.neha.test",
+        "the configured external HTTPS origin is the request's origin"
+    );
+    assert_eq!(
+        super::request_origin(server, &host_headers(&browser_host)),
+        browser_origin,
+        "the loopback browser host keeps its own origin"
+    );
+    drop(local);
+
+    // A Hosted Space whose Host names its public origin.
+    let hosted_dir = tempfile::tempdir().unwrap();
+    let hosted = crate::OpeningSpace::open(open(
+        hosted_dir.path(),
+        Some("https://hosted.example.com"),
+        None,
+        crate::proxy::ProxyConfig::standalone_for_test(),
+    ))
+    .await
+    .unwrap();
+    assert_eq!(
+        super::request_origin(hosted.server(), &host_headers("hosted.example.com")),
+        "https://hosted.example.com",
+        "a Hosted Space addresses its public origin"
+    );
+    drop(hosted);
+}

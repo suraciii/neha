@@ -158,3 +158,11 @@ pub(crate) fn resolve_headers(
         .and_then(|value| value.to_str().ok())?;
     resolve(server, host)
 }
+
+/// Returns the origin one request addresses, or the Space's browser origin
+/// when the request's Host names no origin this Space serves.
+pub(crate) fn request_origin(server: &SpaceServer, headers: &axum::http::HeaderMap) -> String {
+    resolve_headers(server, headers)
+        .map(|origin| origin.origin)
+        .unwrap_or_else(|| server.browser_origin())
+}

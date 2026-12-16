@@ -33,9 +33,12 @@ required-features = ["test-support", "postgres"]
 
 [dependencies]
 anyhow.workspace = true
+axum = { workspace = true, features = ["http1", "json", "tokio", "ws"] }
 base64.workspace = true
 clap.workspace = true
 futures-util.workspace = true
+hyper = { version = "1", default-features = false, features = ["http1", "server"] }
+hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
 jiff.workspace = true
 libc.workspace = true
 neha = { path = "../neha" }
@@ -44,6 +47,7 @@ neha-deployment = { path = "../neha-deployment" }
 neha-gateway = { path = "../neha-gateway", optional = true }
 neha-host = { path = "../neha-host" }
 neha-host-api = { path = "../neha-host-api" }
+neha-relay = { path = "../neha-relay" }
 neha-space = { path = "../neha-space" }
 neha-space-api = { path = "../neha-space-api" }
 neha-supervisor-docker = { path = "../neha-supervisor-docker", features = ["bin"] }
@@ -58,10 +62,11 @@ sha2.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal"] }
 tokio-tungstenite = { workspace = true, features = ["rustls-tls-native-roots"] }
+tower = { workspace = true, features = ["util"] }
 tracing.workspace = true
+url.workspace = true
 
 [dev-dependencies]
-axum = { workspace = true, features = ["http1", "tokio"] }
 data-encoding.workspace = true
 hmac.workspace = true
 sha1.workspace = true
