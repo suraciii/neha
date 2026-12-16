@@ -97,8 +97,9 @@ const PROBE_TIMEOUT: Duration = Duration::from_millis(1_500);
 /// How long a caller waits for the availability probe.
 const PROBE_WAIT: Duration = Duration::from_millis(1_700);
 /// How long a caller waits for one input event, including a pending consent
-/// dialog. A timeout raises the call's cancellation token: the bridge stops
-/// waiting and a later authorization is discarded instead of retained.
+/// dialog. A timeout cancels only the abandoned event's delivery: the bridge
+/// stops waiting, but a later authorization is retained so the viewer can
+/// retry without seeing the consent dialog again.
 const INPUT_WAIT: Duration = Duration::from_secs(10);
 /// How long the portal may take to answer the remote-control session request,
 /// including the user's consent dialog.
@@ -381,7 +382,12 @@ enum Command {
         owner: u64,
         sent_at: Instant,
         event: ControlEvent,
-        cancel: InjectCancel,
+        /// Cancelled when control ends or the owner closes; an authorization
+        /// approved after that is discarded instead of retained.
+        session_cancel: InjectCancel,
+        /// Cancelled when the caller stops waiting, including a timeout; the
+        /// abandoned event is not delivered, but the session grant stays.
+        call_cancel: InjectCancel,
         reply: Sender<(Result<InjectOutcome, InjectError>, Option<u64>)>,
     },
     CloseSession {
@@ -451,12 +457,20 @@ impl Bridge {
                                 owner,
                                 sent_at,
                                 event,
-                                cancel,
+                                session_cancel,
+                                call_cancel,
                                 reply,
                             } => {
                                 tokio::spawn(async move {
-                                    let result =
-                                        portal.inject(owner, sent_at, event, &cancel).await;
+                                    let result = portal
+                                        .inject(
+                                            owner,
+                                            sent_at,
+                                            event,
+                                            &session_cancel,
+                                            &call_cancel,
+                                        )
+                                        .await;
                                     let _ = reply.send(result);
                                 });
                             }
@@ -505,17 +519,30 @@ impl Bridge {
             return (Ok(InjectOutcome::Cancelled), None);
         }
         let wait = input_wait_for(&event);
+        self.inject_with_wait(event, cancel, owner, wait)
+    }
+
+    fn inject_with_wait(
+        &self,
+        event: ControlEvent,
+        cancel: &InjectCancel,
+        owner: u64,
+        wait: Duration,
+    ) -> (Result<InjectOutcome, InjectError>, Option<u64>) {
         let text = matches!(&event, ControlEvent::Text { .. });
         // The portal task gets its own cancellation token: a cancelled or
-        // timed-out wait must stop the task before it types or presses keys
-        // nobody will track or release.
+        // timed-out wait must stop it before the abandoned event types or
+        // presses keys nobody will track or release. The caller's token is
+        // carried separately so a timeout does not discard a consent grant
+        // approved after the bridge stopped waiting.
         let call_cancel = InjectCancel::new();
         let (reply, response) = mpsc::channel();
         if let Err(reason) = self.send(Command::Inject {
             owner,
             sent_at: Instant::now(),
             event,
-            cancel: call_cancel.clone(),
+            session_cancel: cancel.clone(),
+            call_cancel: call_cancel.clone(),
             reply,
         }) {
             return (Err(InjectError::Protected(reason)), None);
@@ -550,10 +577,11 @@ impl Bridge {
 
 /// Waits for one injected event's answer while honouring cancellation.
 ///
-/// The caller's token is polled so a cancelled wait returns promptly instead
-/// of sleeping through the whole event budget. A timeout or cancellation
-/// raises the task's own token, so an abandoned portal task stops before it
-/// executes more keys or pointer actions.
+/// The caller's session token is polled so a cancelled wait returns promptly
+/// instead of sleeping through the whole event budget. A timeout or
+/// cancellation raises only the delivery token, so an abandoned portal task
+/// stops before it executes more keys or pointer actions while a timeout
+/// leaves the caller's token live for a grant approved after the wait.
 fn await_inject(
     response: &mpsc::Receiver<(Result<InjectOutcome, InjectError>, Option<u64>)>,
     cancel: &InjectCancel,
@@ -743,7 +771,9 @@ impl<T: Clone> PortalState<T> {
     }
 
     /// Whether an open that started with `token` for `owner` still owns the
-    /// cache and did not see cancellation when the portal answered.
+    /// cache and did not see the caller's session cancellation when the portal
+    /// answered. A timed-out event cancels only its delivery token, so a grant
+    /// approved after that timeout is still retained.
     fn open_is_current(&self, token: u64, owner: u64, cancelled: bool) -> bool {
         !cancelled
             && self.close_requests == token
@@ -935,9 +965,10 @@ impl Portal {
         owner: u64,
         sent_at: Instant,
         event: ControlEvent,
+        session_cancel: &InjectCancel,
         cancel: &InjectCancel,
     ) -> (Result<InjectOutcome, InjectError>, Option<u64>) {
-        if cancel.is_cancelled() {
+        if cancel.is_cancelled() || session_cancel.is_cancelled() {
             return (Ok(InjectOutcome::Cancelled), None);
         }
         let synthetic_release = is_synthetic_release(&event);
@@ -1020,7 +1051,8 @@ impl Portal {
                 let mut state = self.state.lock().await;
                 match started {
                     Ok(Ok(mut new_session)) => {
-                        if !state.open_is_current(close_token, owner, cancel.is_cancelled()) {
+                        if !state.open_is_current(close_token, owner, session_cancel.is_cancelled())
+                        {
                             // A close arrived while the consent dialog was
                             // pending, control ended, or another session
                             // appeared: never keep a grant nobody asked for.
@@ -2076,13 +2108,15 @@ mod tests {
     #[tokio::test]
     async fn a_pending_close_refuses_new_input_without_touching_the_portal() {
         let portal = Arc::new(Portal::default());
+        let cancel = InjectCancel::new();
         portal.state.lock().await.session.cached.closing = true;
         let (error, epoch) = portal
             .inject(
                 0,
                 Instant::now(),
                 ControlEvent::Pointer { x: 1, y: 1 },
-                &InjectCancel::new(),
+                &cancel,
+                &cancel,
             )
             .await;
         assert_eq!(epoch, None);
@@ -2095,6 +2129,7 @@ mod tests {
     async fn a_synthetic_release_never_opens_the_portal_session() {
         let portal = Arc::new(Portal::default());
         let now = Instant::now();
+        let cancel = InjectCancel::new();
         for event in [
             ControlEvent::Key {
                 keysym: 0xffe1,
@@ -2105,7 +2140,7 @@ mod tests {
                 pressed: false,
             },
         ] {
-            let (result, epoch) = portal.inject(0, now, event, &InjectCancel::new()).await;
+            let (result, epoch) = portal.inject(0, now, event, &cancel, &cancel).await;
             assert_eq!(result, Ok(InjectOutcome::Applied));
             assert_eq!(epoch, None);
         }
@@ -2467,12 +2502,14 @@ mod tests {
         let first = {
             let portal = Arc::clone(&portal);
             tokio::spawn(async move {
+                let cancel = InjectCancel::new();
                 portal
                     .inject(
                         owner,
                         Instant::now(),
                         ControlEvent::Pointer { x: 1, y: 1 },
-                        &InjectCancel::new(),
+                        &cancel,
+                        &cancel,
                     )
                     .await
             })
@@ -2489,13 +2526,15 @@ mod tests {
 
         // The second input observes `opening` without waiting behind the
         // consent request on `inject_order`.
+        let second_cancel = InjectCancel::new();
         let second = tokio::time::timeout(
             Duration::from_secs(1),
             portal.inject(
                 owner,
                 Instant::now(),
                 ControlEvent::Pointer { x: 2, y: 2 },
-                &InjectCancel::new(),
+                &second_cancel,
+                &second_cancel,
             ),
         )
         .await
@@ -2543,8 +2582,12 @@ mod tests {
         let command = received
             .blocking_recv()
             .expect("the bridge queues the injection");
-        let per_call = match command {
-            Command::Inject { cancel, .. } => cancel,
+        let (session_cancel, call_cancel) = match command {
+            Command::Inject {
+                session_cancel,
+                call_cancel,
+                ..
+            } => (session_cancel, call_cancel),
             _ => panic!("expected an Inject command"),
         };
         let started = Instant::now();
@@ -2554,8 +2597,12 @@ mod tests {
             .expect("the cancelled wait returns promptly");
         assert_eq!(result, (Ok(InjectOutcome::Cancelled), None));
         assert!(
-            per_call.is_cancelled(),
-            "the abandoned portal task gets its own cancellation token"
+            session_cancel.is_cancelled(),
+            "caller cancellation also cancels the session/open token"
+        );
+        assert!(
+            call_cancel.is_cancelled(),
+            "the abandoned portal task gets its own delivery cancellation token"
         );
         assert!(started.elapsed() < Duration::from_secs(1));
         handle.join().expect("the bridge thread ends");
@@ -2587,6 +2634,70 @@ mod tests {
             call_cancel.is_cancelled(),
             "the abandoned portal task is cancelled on timeout"
         );
+        assert!(
+            !cancel.is_cancelled(),
+            "a timeout cancels delivery only, not the caller's session token"
+        );
+    }
+
+    #[test]
+    fn a_timed_out_bridge_wait_keeps_the_session_token_live_for_a_late_grant() {
+        let (commands, mut received) = tokio::sync::mpsc::unbounded_channel();
+        let bridge = Bridge { commands };
+        let (result_tx, result_rx) = mpsc::channel();
+        let cancel = InjectCancel::new();
+        let waiting = cancel.clone();
+        let handle = std::thread::spawn(move || {
+            let result = bridge.inject_with_wait(
+                ControlEvent::Pointer { x: 3, y: 4 },
+                &waiting,
+                7,
+                Duration::from_millis(5),
+            );
+            let _ = result_tx.send(result);
+        });
+        let command = received
+            .blocking_recv()
+            .expect("the bridge queues the injection");
+        let (session_cancel, call_cancel) = match command {
+            Command::Inject {
+                session_cancel,
+                call_cancel,
+                ..
+            } => (session_cancel, call_cancel),
+            _ => panic!("expected an Inject command"),
+        };
+        let result = result_rx
+            .recv_timeout(Duration::from_secs(1))
+            .expect("the timed-out wait returns");
+        assert_eq!(result, inject_timeout(false));
+        assert!(
+            call_cancel.is_cancelled(),
+            "the abandoned event is cancelled before delivery"
+        );
+        assert!(
+            !session_cancel.is_cancelled(),
+            "the consent wait still owns its live session token after the caller stops waiting"
+        );
+
+        // The portal answers after the caller's wait timed out. Its pending
+        // open is still current, so the grant is retained instead of closed
+        // and the viewer can retry without another consent dialog.
+        let mut state = PortalState::<u64>::default();
+        let token = state.begin_open(7);
+        assert!(
+            state.open_is_current(token, 7, session_cancel.is_cancelled()),
+            "a grant approved after the wait timeout is kept"
+        );
+
+        // Real control cancellation still discards a pending grant.
+        cancel.cancel();
+        assert!(session_cancel.is_cancelled());
+        assert!(
+            !state.open_is_current(token, 7, session_cancel.is_cancelled()),
+            "caller cancellation discards the pending open"
+        );
+        handle.join().expect("the bridge thread ends");
     }
 
     #[test]
