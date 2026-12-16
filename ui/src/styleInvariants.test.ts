@@ -609,7 +609,95 @@ const S2_SPACING_TARGETS: {
   },
 ];
 
-const MIGRATED_SPACING_TARGETS = [...S1_SPACING_TARGETS, ...S2_SPACING_TARGETS];
+const S3_SPACING_TARGETS: {
+  label: string;
+  matches: (selector: string, media: string[]) => boolean;
+  props: RegExp;
+}[] = [
+  // S3 owns the conversation stream, its time groups, bubbles, and the
+  // composer rows; card internals, author-line actions, Thread width, and
+  // Markdown typography stay outside these roles.
+  {
+    label: "chat row",
+    matches: (selector) => targetsRole(selector, "chat-row"),
+    props: /^margin-top$/,
+  },
+  {
+    label: "chat approval",
+    matches: (selector) => targetsRole(selector, "approval") && selector.includes(".chat__stream"),
+    props: /^margin-top$/,
+  },
+  {
+    label: "chat activity",
+    matches: (selector) =>
+      targetsRole(selector, "activity") &&
+      (selector.includes(".chat__stream") || selector.includes(".chat-row--bot")),
+    props: /^margin-top$/,
+  },
+  {
+    label: "chat turn",
+    matches: (selector) => targetsRole(selector, "chat__turn"),
+    props: S2_GAP_PROPS,
+  },
+  {
+    label: "chat body",
+    matches: (selector) => targetsRole(selector, "chat__body"),
+    props: S2_GAP_PROPS,
+  },
+  {
+    label: "chat bubble row",
+    matches: (selector) => targetsRole(selector, "chat__bubble-row"),
+    props: S2_GAP_PROPS,
+  },
+  {
+    label: "chat bubble",
+    matches: (selector) => targetsRole(selector, "chat__bubble"),
+    props: /^padding(?:-.*)?$/,
+  },
+  {
+    label: "chat day and time",
+    matches: (selector) =>
+      targetsRole(selector, "chat__day") || targetsRole(selector, "chat__time"),
+    props: /^margin(?:-.*)?$/,
+  },
+  {
+    label: "composer reply",
+    matches: (selector) => targetsRole(selector, "composer__reply"),
+    props: /^(?:gap|row-gap|column-gap|margin(?:-.*)?)$/,
+  },
+  {
+    label: "attachment",
+    matches: (selector) => targetsRole(selector, "attachment"),
+    props: /^(?:gap|row-gap|column-gap|margin(?:-.*)?)$/,
+  },
+  {
+    label: "composer status",
+    matches: (selector) => targetsRole(selector, "composer__status"),
+    props: /^(?:gap|row-gap|column-gap|margin(?:-.*)?)$/,
+  },
+  {
+    label: "composer queue and pending",
+    matches: (selector) =>
+      targetsRole(selector, "composer__queue") || targetsRole(selector, "composer__pending"),
+    props: /^margin(?:-.*)?$/,
+  },
+  {
+    label: "composer pill",
+    matches: (selector) => targetsRole(selector, "composer__pill"),
+    props: S2_GAP_PROPS,
+  },
+  {
+    label: "composer field",
+    matches: (selector) => targetsRole(selector, "composer__field"),
+    props: S2_GAP_PROPS,
+  },
+];
+
+const MIGRATED_SPACING_TARGETS = [
+  ...S1_SPACING_TARGETS,
+  ...S2_SPACING_TARGETS,
+  ...S3_SPACING_TARGETS,
+];
 
 function migratedSpacingFindings(entries: FlatRule[]): string[] {
   const findings = new Set<string>();
@@ -829,6 +917,61 @@ describe("the stylesheet invariants", () => {
       "fixture.css: .dialog__head padding-inline-start: 12px",
       "fixture.css: .dialog__foot padding-inline-end: 16px",
       "fixture.css: .roster-create__foot padding: var(--sp-3) var(--sp-5) calc(var(--sp-4) + var(--safe-bottom))",
+    ]);
+  });
+
+  it("keeps S3 chat and composer spacing roles tokenized and rejects off-grid values", () => {
+    expect(migratedSpacingFindings(flat)).toEqual([]);
+    const spacing = `
+      @layer primitives {
+        .chat-row, .chat__stream > .approval { margin-top: 16px; }
+        .chat__stream > .activity { margin-top: 12px; }
+        .chat-row--bot + .activity { margin-top: 4px; }
+        .chat-row--bot + .chat-row--bot { margin-top: 4px; }
+        .chat-row--bot.chat-row--card + .chat-row--bot { margin-top: 12px; }
+        .chat-row--bot + .chat-row--bot.chat-row--author-change { margin-top: var(--gap-group); }
+        .chat__day, .chat__time { margin: 8px 0 6px; }
+        .chat__bubble { padding: 10px 16px; }
+        .chat__bubble-row { gap: 6px; }
+        .chat__bubble-row { column-gap: 2px; }
+        .chat__turn { gap: 2px; }
+        .chat__body { gap: 8px; }
+        @media (max-width: 900px) {
+          .chat__bubble { padding: 9px 14px; }
+        }
+        .composer__reply { gap: var(--sp-2); margin: 0 var(--sp-1) var(--gap-cluster); }
+        .composer__reply { row-gap: 2px; }
+        .attachment { margin: 0 4px 6px; }
+        .composer__status { margin: 0 6px 6px; gap: 8px; }
+        .composer__status .composer__pending, .composer__queue { margin: 0 6px 6px; }
+        .composer__pill { gap: 6px; }
+        .composer__pill--wide { column-gap: 2px; }
+        .composer__field { gap: 4px; }
+      }
+    `;
+    expect(migratedSpacingFindings(fixtureEntries(spacing))).toEqual([
+      "fixture.css: .chat-row, .chat__stream > .approval margin-top: 16px",
+      "fixture.css: .chat__stream > .activity margin-top: 12px",
+      "fixture.css: .chat-row--bot + .activity margin-top: 4px",
+      "fixture.css: .chat-row--bot + .chat-row--bot margin-top: 4px",
+      "fixture.css: .chat-row--bot.chat-row--card + .chat-row--bot margin-top: 12px",
+      "fixture.css: .chat__day, .chat__time margin: 8px 0 6px",
+      "fixture.css: .chat__bubble padding: 10px 16px",
+      "fixture.css: .chat__bubble-row gap: 6px",
+      "fixture.css: .chat__bubble-row column-gap: 2px",
+      "fixture.css: .chat__turn gap: 2px",
+      "fixture.css: .chat__body gap: 8px",
+      "fixture.css: .chat__bubble padding: 9px 14px",
+      "fixture.css: .composer__reply gap: var(--sp-2)",
+      "fixture.css: .composer__reply margin: 0 var(--sp-1) var(--gap-cluster)",
+      "fixture.css: .composer__reply row-gap: 2px",
+      "fixture.css: .attachment margin: 0 4px 6px",
+      "fixture.css: .composer__status margin: 0 6px 6px",
+      "fixture.css: .composer__status gap: 8px",
+      "fixture.css: .composer__status .composer__pending, .composer__queue margin: 0 6px 6px",
+      "fixture.css: .composer__pill gap: 6px",
+      "fixture.css: .composer__pill--wide column-gap: 2px",
+      "fixture.css: .composer__field gap: 4px",
     ]);
   });
 
