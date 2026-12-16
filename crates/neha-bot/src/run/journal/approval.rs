@@ -244,27 +244,33 @@ async fn writes_another_runs_background_process(log: &RunLog<'_>, call: &LoopCal
 /// Local app call asks to blindly type.
 fn screen_secret_fills(call: &LoopCall) -> Vec<(String, Option<String>)> {
     match call.tool.as_str() {
-        neha_loop::tools::SCREEN_ACT => call
-            .arguments
-            .get("actions")
-            .and_then(Value::as_array)
-            .map(|actions| {
-                actions
-                    .iter()
-                    .filter(|action| {
-                        action.get("kind").and_then(Value::as_str) == Some("type_secret")
-                    })
-                    .filter_map(|action| {
-                        let entry = action.get("entry").and_then(Value::as_str)?.to_owned();
-                        let field = action
-                            .get("field")
-                            .and_then(Value::as_str)
-                            .map(ToOwned::to_owned);
-                        Some((entry, field))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default(),
+        neha_loop::tools::SCREEN_ACT | neha_loop::tools::BROWSER_ACT => {
+            let secret_kind = if call.tool == neha_loop::tools::BROWSER_ACT {
+                "fill_secret"
+            } else {
+                "type_secret"
+            };
+            call.arguments
+                .get("actions")
+                .and_then(Value::as_array)
+                .map(|actions| {
+                    actions
+                        .iter()
+                        .filter(|action| {
+                            action.get("kind").and_then(Value::as_str) == Some(secret_kind)
+                        })
+                        .filter_map(|action| {
+                            let entry = action.get("entry").and_then(Value::as_str)?.to_owned();
+                            let field = action
+                                .get("field")
+                                .and_then(Value::as_str)
+                                .map(ToOwned::to_owned);
+                            Some((entry, field))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default()
+        }
         neha_loop::tools::APP_ACT => call
             .arguments
             .get("actions")

@@ -48,12 +48,13 @@ pub use execute::{
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use execute::{
-    pause_recovered_final, pause_recovered_final_for_test, pause_wait_before_record_for_test,
-    verify_recovered_action,
+    browsers_offered_in, record_recovered_action, recorded_pictures, screens_offered_in,
+    unrecoverable_action_reply,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use execute::{
-    record_recovered_action, recorded_pictures, screens_offered_in, unrecoverable_action_reply,
+    pause_recovered_final, pause_recovered_final_for_test, pause_wait_before_record_for_test,
+    verify_recovered_action,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use journal::FlushedNote;

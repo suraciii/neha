@@ -1065,6 +1065,15 @@ pub enum AppToolsOffer {
     Current,
 }
 
+/// Whether one run offers the Hosted browser semantic tools.
+///
+/// The semantic browser tools return text, so a Model that cannot read images
+/// may use them whenever the Hosted Worker desktop is available. A
+/// process-local Hosted Computer has no desktop and offers neither.
+pub fn browsers_offered_in(computer: &ComputerView, links: &dyn BotLinksPort) -> bool {
+    links.offers_screen(computer.id, &computer.kind)
+}
+
 /// The model tool family permitted on the run's Computer.
 #[derive(Clone, Copy, Default)]
 pub enum ScreenOffer {
@@ -1072,6 +1081,10 @@ pub enum ScreenOffer {
     None,
     Hosted {
         takeover: bool,
+        /// Whether the Model reads images and receives `screenshot`/`screen_act`.
+        images: bool,
+        /// Whether the Hosted browser semantic tools are offered.
+        browser: bool,
     },
     Local {
         app_tools: AppToolsOffer,
@@ -1107,9 +1120,16 @@ pub fn screens_offered(
                     && links.supports_local_control(view.id),
             }
         }
-        Some(view) if screens_offered_in(&pending.model, view, links) => ScreenOffer::Hosted {
+        Some(view)
+            if screens_offered_in(&pending.model, view, links)
+                || browsers_offered_in(view, links) =>
+        {
+            ScreenOffer::Hosted {
             takeover: pending.bot.owner == pending.acting,
-        },
+            images: screens_offered_in(&pending.model, view, links),
+            browser: browsers_offered_in(view, links),
+            }
+        }
         _ => ScreenOffer::None,
     }
 }

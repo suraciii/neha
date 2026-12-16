@@ -919,6 +919,7 @@ fn runs_on_computer(call: &Result<tools::Call, String>) -> bool {
                 tools::SpaceCall::Script { .. }
                     | tools::SpaceCall::ScreenAct(_)
                     | tools::SpaceCall::AppAct(_)
+                    | tools::SpaceCall::BrowserAct(_)
                     | tools::SpaceCall::AppTypeSecret { .. }
             ))
     )
@@ -1409,7 +1410,11 @@ where
                     }
                     (None, false, Err(error)) => ActionResult::failed(error),
                 };
-                let observation = tools::observes_screen(&call.recorded.tool, picture.is_some());
+                let observation = tools::observes_screen_result(
+                    &call.recorded.tool,
+                    &call.recorded.arguments,
+                    picture.is_some(),
+                );
                 let clears_observation = tools::clears_observation(&call.recorded.tool);
                 recorder
                     .action_finished(

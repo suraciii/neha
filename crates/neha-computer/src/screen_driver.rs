@@ -660,12 +660,13 @@ impl ScreenDriver {
                 self.move_to(to.0, to.1)?;
                 self.button(1, false)
             }
-            Pointer::Scroll { x, y, delta } => {
+            Pointer::Scroll { x, y, delta, dx } => {
                 self.move_to(x, y)?;
-                let (button, steps) = scroll_steps(delta);
-                for _ in 0..steps {
-                    self.button(button, true)?;
-                    self.button(button, false)?;
+                for (button, steps) in [scroll_steps(delta), horizontal_scroll_steps(dx)] {
+                    for _ in 0..steps {
+                        self.button(button, true)?;
+                        self.button(button, false)?;
+                    }
                 }
                 Ok(())
             }

@@ -1967,7 +1967,7 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
         HostFrame::Action {
             id,
             bot,
-            action,
+            mut action,
             working_dir,
             working_dir_fallback,
             access,
@@ -1979,7 +1979,7 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
             let activity = ActionUse::start(&bot);
             // A screen action belongs to the daemon, which owns the desktops:
             // it never reaches a Bot's shell runtime.
-            if let crate::channel::WireAction::Screen { command } = &action {
+            if let crate::channel::WireAction::Screen { command } = &mut action {
                 let result = super::screen::execute_screen_action(
                     context,
                     id,
@@ -1988,6 +1988,7 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
                     screen_generation,
                 )
                 .await;
+                zeroize_screen_secret(command);
                 activity.finish(None);
                 return result;
             }
@@ -2268,6 +2269,23 @@ pub(super) fn socket_url_worker(space_url: &str) -> Result<String> {
     };
 
     Ok(format!("{socket}/api/computer/socket"))
+}
+
+/// Clears plaintext a secret-bearing screen command held after it ran.
+///
+/// The action frame owns the only copy the daemon keeps; the browser and
+/// screen backends copy what they need for the injection and return before the
+/// worker clears the frame.
+fn zeroize_screen_secret(command: &mut crate::screen_driver::ScreenCommand) {
+    use zeroize::Zeroize as _;
+    match command {
+        crate::screen_driver::ScreenCommand::TypeSecret { text }
+        | crate::screen_driver::ScreenCommand::AppTypeSecret { text, .. } => text.zeroize(),
+        crate::screen_driver::ScreenCommand::BrowserAct {
+            action: neha::computer::BrowserAction::FillSecret { text, .. },
+        } => text.zeroize(),
+        _ => {}
+    }
 }
 
 #[cfg(test)]

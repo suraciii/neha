@@ -242,7 +242,7 @@ fn memory_tool_prompt(group: bool, owner_chat: bool) -> String {
 }
 
 /// Vault and secure-form guidance for main Runs.
-const VAULT_PROMPT: &str = "\n\n         Vault & secure forms: before asking for a login, key, or contact, call `list_credentials` to check what you may already use. Never ask the User to send passwords, tokens, or verification codes as plain Chat messages—always call `request_credential`, pre-filling any known non-secret fields (such as site URL or email) in `defaults`. For one-time inputs like SMS or email verification codes (OTP) or single-step confirmations that must not be saved, set `ephemeral_only: true` and mark OTP fields with `\"format\": \"one_time_code\"` and `\"x-secret\": true`. To fill a secret field into a browser or screen input without seeing it, use `screen_act` with `{\"kind\": \"type_secret\", \"entry\": \"<name>\", \"field\": \"<key>\"}` (or `app_act` with a `type_secret` action on a Local Computer) rather than reading or printing it, and never reveal password inputs before a screenshot. Reserve `request_takeover` for CAPTCHAs, passkeys, QR sign-ins, or visual steps a secure form cannot complete.";
+const VAULT_PROMPT: &str = "\n\n         Vault & secure forms: before asking for a login, key, or contact, call `list_credentials` to check what you may already use. Never ask the User to send passwords, tokens, or verification codes as plain Chat messages—always call `request_credential`, pre-filling any known non-secret fields (such as site URL or email) in `defaults`. For one-time inputs like SMS or email verification codes (OTP) or single-step confirmations that must not be saved, set `ephemeral_only: true` and mark OTP fields with `\"format\": \"one_time_code\"` and `\"x-secret\": true`. To fill a secret field into a browser or screen input without seeing it, use `browser_act` with a `fill_secret` action naming the `target` control ref from `browser_snapshot`, `entry`, and optional `field` on an HTTPS page, or `screen_act` with `{\"kind\": \"type_secret\", \"entry\": \"<name>\", \"field\": \"<key>\"}` (or `app_act` with a `type_secret` action on a Local Computer) rather than reading or printing it, and never reveal password inputs before a screenshot. Reserve `request_takeover` for CAPTCHAs, passkeys, QR sign-ins, or visual steps a secure form cannot complete.";
 
 /// The management guidance added only when this Run may manage the Space.
 ///
@@ -1805,9 +1805,18 @@ pub fn run_tools_and_skills(
     // loads them on demand through `load_tools` (see `discover_tools`).
     let mut tools = neha_loop::tools::specs_for(shell_target);
     match screens {
-        super::ScreenOffer::Hosted { takeover } => {
-            tools.extend(neha_loop::tools::screen_specs());
-            if takeover {
+        super::ScreenOffer::Hosted {
+            takeover,
+            images,
+            browser,
+        } => {
+            if images {
+                tools.extend(neha_loop::tools::screen_specs());
+            }
+            if browser {
+                tools.extend(neha_loop::tools::browser_specs());
+            }
+            if takeover && (images || browser) {
                 tools.push(neha_loop::tools::takeover_spec());
             }
         }
@@ -2195,6 +2204,62 @@ mod tests {
                 .any(|tool| tool.name == neha_loop::tools::LOAD_TOOLS),
             "the static offer leaves the loader to discover_tools"
         );
+    }
+
+    #[test]
+    fn hosted_browser_tools_do_not_need_a_vision_model_while_screen_tools_do() {
+        let fixture = fixture(true, false);
+        let state = neha_record::state::SharedState::from_state(fixture.state.clone());
+        let offered = |images, browser| {
+            let (tools, _) = run_tools_and_skills(
+                &state,
+                fixture.bot,
+                fixture.owner,
+                false,
+                crate::run::ScreenOffer::Hosted {
+                    takeover: false,
+                    images,
+                    browser,
+                },
+                Some(fixture.run),
+                Some(fixture.chat),
+                None,
+            );
+            tools.into_iter().map(|tool| tool.name).collect::<Vec<_>>()
+        };
+        let browser_only = offered(false, true);
+        for name in neha_loop::tools::BROWSER_NAMES {
+            assert!(browser_only.iter().any(|tool| tool == name), "{name}");
+        }
+        assert!(
+            !browser_only
+                .iter()
+                .any(|tool| tool == neha_loop::tools::SCREENSHOT)
+        );
+        assert!(
+            !browser_only
+                .iter()
+                .any(|tool| tool == neha_loop::tools::SCREEN_ACT)
+        );
+        let both = offered(true, true);
+        for name in neha_loop::tools::BROWSER_NAMES
+            .iter()
+            .chain(neha_loop::tools::SCREEN_NAMES.iter())
+        {
+            assert!(both.iter().any(|tool| tool == name), "{name}");
+        }
+        let screen_only = offered(true, false);
+        assert!(
+            screen_only
+                .iter()
+                .any(|tool| tool == neha_loop::tools::SCREENSHOT)
+        );
+        for name in neha_loop::tools::BROWSER_NAMES {
+            assert!(
+                !screen_only.iter().any(|tool| tool == name),
+                "{name} is offered only when the browser channel is enabled"
+            );
+        }
     }
 
     #[test]

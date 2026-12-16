@@ -200,6 +200,37 @@ pub fn approval_summary(
                 .unwrap_or_default();
             (!secrets.is_empty()).then(|| secrets.join(", "))
         }
+        neha::tool::BROWSER_NAVIGATE => arguments
+            .get("url")
+            .and_then(Value::as_str)
+            .map(|url| url.trim().to_owned()),
+        neha::tool::BROWSER_ACT => {
+            arguments
+                .get("actions")
+                .and_then(Value::as_array)
+                .and_then(|actions| {
+                    let secrets: Vec<String> = actions
+                        .iter()
+                        .filter(|action| {
+                            action.get("kind").and_then(Value::as_str) == Some("fill_secret")
+                        })
+                        .filter_map(|action| {
+                            let entry = action.get("entry").and_then(Value::as_str)?;
+                            let field = action.get("field").and_then(Value::as_str);
+                            let target = action.get("target").and_then(Value::as_str);
+                            let secret = match field {
+                                Some(field) => format!("fill secret \"{entry}\" ({field})"),
+                                None => format!("fill secret \"{entry}\""),
+                            };
+                            Some(match target {
+                                Some(target) => format!("{secret} into {target}"),
+                                None => secret,
+                            })
+                        })
+                        .collect();
+                    (!secrets.is_empty()).then(|| secrets.join(", "))
+                })
+        }
         neha::tool::APP_TYPE_SECRET => {
             let entry = arguments
                 .get("entry")

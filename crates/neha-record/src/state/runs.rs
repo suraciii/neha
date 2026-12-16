@@ -456,7 +456,8 @@ where
     if !group && let (Some(server), Some(acting)) = (data.server, acting) {
         state.insert_mcp_call((bot, acting, server, data.tool.clone()));
     }
-    let screenshot = data.server.is_none() && neha::tool::observes_screen(&data.tool, true);
+    let screenshot = data.server.is_none()
+        && neha::tool::observes_screen_result(&data.tool, &data.arguments, false);
     state.insert_run_decision(data.run, data.decision);
     if screenshot && let Some(pair) = pair {
         let generation = state.screen_generation(pair.0, pair.1);
@@ -519,15 +520,16 @@ where
     action.omitted_bytes = data.omitted_bytes;
     action.error = data.error;
     let recorded_image = data.image.is_some();
+    let observed =
+        neha::tool::observes_screen_result(&data.tool, &action.arguments, recorded_image);
     action.image = data.image;
     // A fresh screenshot of the built-in tool, with the picture
     // the record keeps, is the observation a handoff resume asked
     // for: after it the run may act on what it sees. A failed
     // screenshot, and a server's tool that merely shares the name,
     // leave the guard on.
-    let screenshot = data.server.is_none()
-        && neha::tool::observes_screen(&data.tool, recorded_image)
-        && data.status == neha::record::ActionStatus::Succeeded;
+    let screenshot =
+        data.server.is_none() && observed && data.status == neha::record::ActionStatus::Succeeded;
     if screenshot
         && neha::tool::clears_observation(&data.tool)
         && state.handoff_run_contains(&data.run)

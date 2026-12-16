@@ -179,7 +179,7 @@ Saving an entry, or granting, changing, or replacing it, is your approval for de
 
 ### Blind screen and app typing
 
-A Bot controlling a Computer screen or Local desktop app can also type a single-line secret field directly into a focused form field (`screen_act` with `type_secret`, or `app_act` with `type_secret` on a Local Computer) without the plaintext ever entering the Bot's context, the Record, or action results. The Space resolves the secret from the Vault, sends it to the Computer daemon, records a `neha.vault.used` audit event, scrubs outputs, and returns `"done"` without leaking length.
+A Bot controlling a Computer screen or Local desktop app can also type a single-line secret field directly into a focused form field (`screen_act` with `type_secret`, or `app_act` with `type_secret` on a Local Computer), or fill one on a Hosted browser page through `browser_act` with `fill_secret` after a `browser_snapshot` (the page must be on HTTPS and its exact origin is verified before the fill), without the plaintext ever entering the Bot's context, the Record, or action results. The Space resolves the secret from the Vault, sends it to the Computer daemon, records a `neha.vault.used` audit event, scrubs outputs, and returns `"done"` without leaking length.
 
 - If you submitted or granted that entry during the current Run (including one-off passwords or verification codes), the Bot types it directly without asking a second time.
 - If the Bot autofills a pre-existing saved entry from an earlier Run into a screen or app, Neha shows a one-time Approval Card (`Allow once` / `Deny`) naming the entry and field before typing.

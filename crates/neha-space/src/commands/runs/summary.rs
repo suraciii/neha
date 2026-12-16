@@ -164,6 +164,9 @@ fn builtin_summary(state: &State, action: &ActionView) -> Option<String> {
         tools::SKILL => single_line_summary(argument_str(arguments, "name")),
         tools::SHELL => shell_summary(argument_str(arguments, "command")),
         tools::SCREEN_ACT => screen_act_summary(arguments),
+        tools::BROWSER_NAVIGATE => browser_navigate_summary(arguments),
+        tools::BROWSER_SNAPSHOT => browser_snapshot_summary(arguments),
+        tools::BROWSER_ACT => browser_act_summary(arguments),
         tools::APP_OBSERVE => app_observe_summary(arguments),
         tools::APP_ACT => app_act_summary(arguments),
         "app_snapshot" => app_snapshot_summary(arguments),
@@ -364,6 +367,91 @@ fn screen_act_summary(arguments: &Value) -> Option<String> {
         })
         .collect();
     screen_summary_from_kinds(&kinds)
+}
+
+/// Summarizes a `browser_navigate` call by its validated URL.
+fn browser_navigate_summary(arguments: &Value) -> Option<String> {
+    let url = argument_str(arguments, "url").unwrap_or_default().trim();
+    if url.is_empty() {
+        return Some("Open page".to_owned());
+    }
+    Some(clipped(
+        &one_line(&format!("open {}", clipped(url, 80))),
+        SUMMARY_CHARS,
+    ))
+}
+
+/// Summarizes a `browser_snapshot` call by its optional query.
+fn browser_snapshot_summary(arguments: &Value) -> Option<String> {
+    let query = argument_str(arguments, "query").unwrap_or_default().trim();
+    if query.is_empty() {
+        return Some("Browser snapshot".to_owned());
+    }
+    Some(clipped(
+        &one_line(&format!(
+            "browser snapshot matching \"{}\"",
+            clipped(query, 60)
+        )),
+        SUMMARY_CHARS,
+    ))
+}
+
+/// Summarizes one `browser_act` batch by its first action kinds.
+fn browser_act_summary(arguments: &Value) -> Option<String> {
+    let Some(actions) = arguments.get("actions").and_then(Value::as_array) else {
+        return Some("Browser action".to_owned());
+    };
+    if actions.is_empty() {
+        return Some("Browser action".to_owned());
+    }
+    let mut parts: Vec<String> = actions
+        .iter()
+        .take(3)
+        .map(|action| {
+            let kind = action
+                .get("kind")
+                .and_then(Value::as_str)
+                .unwrap_or("action");
+            match kind {
+                "fill_secret" => {
+                    let entry = argument_str(action, "entry").unwrap_or_default();
+                    if entry.is_empty() {
+                        "fill secret".to_owned()
+                    } else {
+                        format!("fill secret {entry}")
+                    }
+                }
+                "click" | "fill" | "type" | "select" | "upload" => {
+                    let target = argument_str(action, "target").unwrap_or_default();
+                    if target.is_empty() {
+                        kind.to_owned()
+                    } else {
+                        format!("{kind} {target}")
+                    }
+                }
+                "press" => format!("press {}", argument_str(action, "key").unwrap_or_default()),
+                "scroll" => format!(
+                    "scroll {}",
+                    argument_str(action, "direction").unwrap_or_default()
+                ),
+                "switch_tab" => format!(
+                    "switch tab {}",
+                    action
+                        .get("index")
+                        .and_then(scalar_text)
+                        .unwrap_or_default()
+                ),
+                other => other.to_owned(),
+            }
+        })
+        .collect();
+    if actions.len() > parts.len() {
+        parts.push("…".to_owned());
+    }
+    Some(clipped(
+        &one_line(&format!("Browser: {}", parts.join(" → "))),
+        SUMMARY_CHARS,
+    ))
 }
 
 /// Summarizes a projected `screen_act` call from its `|`-joined action kinds.
@@ -1158,6 +1246,50 @@ mod tests {
         assert_eq!(
             for_snapshot(&state, &snap).summary.as_deref(),
             Some("点击登录")
+        );
+    }
+
+    #[test]
+    fn a_browser_action_summary_names_controls_without_text_values() {
+        let state = State::default();
+        assert_eq!(
+            summary(
+                &state,
+                &action(
+                    "browser_navigate",
+                    json!({"url": "https://example.com/login"})
+                )
+            )
+            .as_deref(),
+            Some("open https://example.com/login")
+        );
+        assert_eq!(
+            summary(
+                &state,
+                &action("browser_snapshot", json!({"query": "Country"}))
+            )
+            .as_deref(),
+            Some("browser snapshot matching \"Country\"")
+        );
+        assert_eq!(
+            summary(
+                &state,
+                &action(
+                    "browser_act",
+                    json!({"actions": [
+                        {"kind": "click", "target": "@e1"},
+                        {"kind": "fill_secret", "target": "@e2", "entry": "site-login", "text": "do-not-show"},
+                        {"kind": "scroll", "direction": "right", "amount": 2},
+                        {"kind": "back"},
+                    ]})
+                )
+            )
+            .as_deref(),
+            Some("Browser: click @e1 → fill secret site-login → scroll right → …")
+        );
+        assert_eq!(
+            summary(&state, &action("browser_act", json!({}))).as_deref(),
+            Some("Browser action")
         );
     }
 

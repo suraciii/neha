@@ -19,13 +19,13 @@ use neha::folder::PathStyle;
 use neha::record::ScreenGeometry;
 
 pub use neha::computer::{
-    APP_OBSERVE_VERSION, AccessFrame, AppControlDriver, CANCEL_VERSION, CHANNEL_VERSION,
-    COMPUTER_MCP_VERSION, CONTROL_INPUT_VERSION, LOCAL_NATIVE_VERSION, MIN_CHANNEL_VERSION,
-    McpContentBlock, McpServerInfo, McpServerState, McpToolInfo, McpToolResult,
-    PERMISSION_REQUEST_VERSION, PROCESS_BACKGROUND_VERSION, PROCESS_CWD_WAIT_VERSION,
-    PROCESS_PEEK_VERSION, PROCESS_VERSION, ProcessReadView, ProcessSignal, ReadIsolationReport,
-    SCREEN_GEOMETRY_VERSION, SECRET_FILES_VERSION, SECRET_SCREEN_VERSION, SyncedProcessSession,
-    WRITE_WORKING_DIR_VERSION, WatchReason, WirePicture,
+    APP_OBSERVE_VERSION, AccessFrame, AppControlDriver, BROWSER_CDP_VERSION, CANCEL_VERSION,
+    CHANNEL_VERSION, COMPUTER_MCP_VERSION, CONTROL_INPUT_VERSION, HORIZONTAL_SCROLL_VERSION,
+    LOCAL_NATIVE_VERSION, MIN_CHANNEL_VERSION, McpContentBlock, McpServerInfo, McpServerState,
+    McpToolInfo, McpToolResult, PERMISSION_REQUEST_VERSION, PROCESS_BACKGROUND_VERSION,
+    PROCESS_CWD_WAIT_VERSION, PROCESS_PEEK_VERSION, PROCESS_VERSION, ProcessReadView, ProcessSignal,
+    ReadIsolationReport, SCREEN_GEOMETRY_VERSION, SECRET_FILES_VERSION, SECRET_SCREEN_VERSION,
+    SyncedProcessSession, WRITE_WORKING_DIR_VERSION, WatchReason, WirePicture,
 };
 
 /// Whether a cursor is at its default zero, so a frame omits it.
@@ -1096,14 +1096,14 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        APP_OBSERVE_VERSION, AppControlDriver, CANCEL_VERSION, CHANNEL_VERSION,
-        COMPUTER_MCP_VERSION, CONTROL_INPUT_VERSION, ControlEvent, DeviceFrame, HostFrame,
-        LOCAL_NATIVE_VERSION, MAX_CHANNEL_FRAME_BYTES, MAX_CONTROL_TEXT_BYTES,
-        MAX_CONTROL_TEXT_CHARS, MIN_CHANNEL_VERSION, PERMISSION_REQUEST_VERSION,
-        PROCESS_BACKGROUND_VERSION, PROCESS_CWD_WAIT_VERSION, PROCESS_PEEK_VERSION,
-        PROCESS_VERSION, PlatformOs, ProcessReadView, ProcessSignal, SCREEN_GEOMETRY_VERSION,
-        SECRET_SCREEN_VERSION, SyncedProcessSession, WRITE_WORKING_DIR_VERSION, WatchReason,
-        WireAction, WirePicture,
+        APP_OBSERVE_VERSION, AppControlDriver, BROWSER_CDP_VERSION, CANCEL_VERSION, CHANNEL_VERSION,
+        COMPUTER_MCP_VERSION, CONTROL_INPUT_VERSION, ControlEvent, DeviceFrame,
+        HORIZONTAL_SCROLL_VERSION, HostFrame, LOCAL_NATIVE_VERSION, MAX_CHANNEL_FRAME_BYTES,
+        MAX_CONTROL_TEXT_BYTES, MAX_CONTROL_TEXT_CHARS, MIN_CHANNEL_VERSION,
+        PERMISSION_REQUEST_VERSION, PROCESS_BACKGROUND_VERSION, PROCESS_CWD_WAIT_VERSION,
+        PROCESS_PEEK_VERSION, PROCESS_VERSION, PlatformOs, ProcessReadView, ProcessSignal,
+        SCREEN_GEOMETRY_VERSION, SECRET_SCREEN_VERSION, SyncedProcessSession,
+        WRITE_WORKING_DIR_VERSION, WatchReason, WireAction, WirePicture,
     };
     use crate::action::{Action, ActionResult, ActionStatus, ToolOutput};
     use neha::record::ScreenGeometry;
@@ -1113,9 +1113,11 @@ mod tests {
     }
 
     #[test]
-    fn the_channel_is_pinned_to_version_twenty_three_and_a_64_mib_frame() {
-        assert_eq!(CHANNEL_VERSION, 23);
+    fn the_channel_is_pinned_to_version_twenty_four_and_a_64_mib_frame() {
+        assert_eq!(CHANNEL_VERSION, 24);
         assert_eq!(COMPUTER_MCP_VERSION, 23);
+        assert_eq!(BROWSER_CDP_VERSION, 24);
+        assert_eq!(HORIZONTAL_SCROLL_VERSION, 24);
         assert_eq!(MIN_CHANNEL_VERSION, 18);
         assert_eq!(APP_OBSERVE_VERSION, 22);
         assert_eq!(PERMISSION_REQUEST_VERSION, 22);
@@ -1143,6 +1145,8 @@ mod tests {
         const { assert!(WRITE_WORKING_DIR_VERSION <= CHANNEL_VERSION) };
         const { assert!(APP_OBSERVE_VERSION <= CHANNEL_VERSION) };
         const { assert!(PERMISSION_REQUEST_VERSION <= CHANNEL_VERSION) };
+        const { assert!(BROWSER_CDP_VERSION <= CHANNEL_VERSION) };
+        const { assert!(HORIZONTAL_SCROLL_VERSION <= CHANNEL_VERSION) };
         assert_eq!(MAX_CHANNEL_FRAME_BYTES, 64 * 1024 * 1024);
         assert_eq!(MAX_CONTROL_TEXT_CHARS, 2_000);
         assert_eq!(MAX_CONTROL_TEXT_BYTES, 8 * 1024);
@@ -1245,6 +1249,74 @@ mod tests {
         assert!(!hosted.is_app());
         assert!(local.is_input());
         assert!(local.is_app());
+    }
+
+    #[test]
+    fn a_horizontal_scroll_axis_is_optional_on_the_wire() {
+        let vertical: crate::screen_driver::ScreenCommand = serde_json::from_value(json!({
+            "kind": "pointer",
+            "pointer": {"kind": "scroll", "x": 3, "y": 4, "delta": -2}
+        }))
+        .expect("an old vertical scroll still decodes");
+        assert_eq!(
+            vertical,
+            crate::screen_driver::ScreenCommand::Pointer {
+                pointer: crate::screen_driver::Pointer::Scroll {
+                    x: 3,
+                    y: 4,
+                    delta: -2,
+                    dx: 0
+                }
+            }
+        );
+        let wire = serde_json::to_value(&vertical).expect("a vertical scroll serializes");
+        assert!(
+            wire["pointer"].get("dx").is_none(),
+            "an old peer sees its exact wire shape: {wire}"
+        );
+        let horizontal = crate::screen_driver::ScreenCommand::Pointer {
+            pointer: crate::screen_driver::Pointer::Scroll {
+                x: 3,
+                y: 4,
+                delta: 0,
+                dx: 3,
+            },
+        };
+        assert!(horizontal.has_horizontal_scroll());
+        assert!(!vertical.has_horizontal_scroll());
+        let wire = serde_json::to_value(&horizontal).expect("a horizontal scroll serializes");
+        assert_eq!(wire["pointer"]["dx"], 3);
+        let parsed: crate::screen_driver::ScreenCommand =
+            serde_json::from_value(wire).expect("a horizontal scroll decodes");
+        assert_eq!(parsed, horizontal);
+    }
+
+    #[test]
+    fn browser_commands_redact_secret_text_and_report_their_kind() {
+        use neha::computer::{BrowserAction, ScreenCommand};
+
+        let secret = ScreenCommand::BrowserAct {
+            action: BrowserAction::FillSecret {
+                target: "@e2".to_owned(),
+                text: "top-secret-value".to_owned(),
+            },
+        };
+        let debug = format!("{secret:?}");
+        assert!(!debug.contains("top-secret-value"), "{debug}");
+        assert!(debug.contains("FillSecret"), "{debug}");
+        assert!(secret.is_browser());
+        assert!(secret.is_input());
+        assert!(!secret.has_horizontal_scroll());
+        assert!(
+            ScreenCommand::BrowserSnapshot { query: None }.is_browser()
+                && !ScreenCommand::BrowserSnapshot { query: None }.is_input()
+        );
+        assert!(
+            ScreenCommand::BrowserNavigate {
+                url: "https://example.com".to_owned()
+            }
+            .is_input()
+        );
     }
 
     #[test]

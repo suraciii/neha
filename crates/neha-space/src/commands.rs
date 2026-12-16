@@ -177,7 +177,8 @@ pub(crate) use crate::commands::runs::resume_run;
 pub(crate) use crate::commands::runs::stop_end_events;
 #[cfg(test)]
 use crate::commands::runs::{
-    MAX_MCP_DESCRIPTION_BYTES, MAX_MCP_SCHEMA_BYTES, mcp_declaration_fits, screens_offered_in,
+    MAX_MCP_DESCRIPTION_BYTES, MAX_MCP_SCHEMA_BYTES, browsers_offered_in, mcp_declaration_fits,
+    screens_offered_in,
 };
 #[cfg(test)]
 use crate::commands::runs::{McpCallClient, VaultSelection};

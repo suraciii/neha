@@ -156,6 +156,8 @@ pub struct ScreenAddress {
     pub display: u16,
     /// The private Unix socket its VNC server listens on.
     pub vnc_socket: PathBuf,
+    /// The loopback port its browser's CDP endpoint listens on.
+    pub cdp_port: u16,
 }
 
 impl ScreenAddress {
@@ -165,8 +167,19 @@ impl ScreenAddress {
         Self {
             display,
             vnc_socket: vnc_socket_path(display),
+            cdp_port: cdp_port(display),
         }
     }
+}
+
+/// Returns the loopback CDP port a Hosted browser listens on for one display.
+///
+/// Chromium binds only `127.0.0.1` inside the Worker container; deriving the
+/// port from the display lets a start, a repair, and the browser tools agree
+/// without a second lookup.
+#[must_use]
+pub const fn cdp_port(display: u16) -> u16 {
+    9220 + display
 }
 
 /// The private RFB socket of one display.
@@ -350,6 +363,11 @@ pub struct Desktops {
     ready_override: Option<ReadyProbe>,
     /// Resizes one display; `None` uses RandR on a Linux X server.
     resize_override: Option<ResizeProbe>,
+    /// Per-Bot logical CDP sessions, kept across browser tool calls so refs
+    /// and the isolated world survive one command to the next.
+    #[cfg(feature = "daemon")]
+    browser_sessions:
+        Mutex<HashMap<String, std::sync::Arc<tokio::sync::Mutex<crate::browser::BrowserSession>>>>,
 }
 
 impl Desktops {
@@ -366,6 +384,8 @@ impl Desktops {
             closed: std::sync::atomic::AtomicBool::new(false),
             ready_override: None,
             resize_override: None,
+            #[cfg(feature = "daemon")]
+            browser_sessions: Mutex::new(HashMap::new()),
         }
     }
 
@@ -689,7 +709,7 @@ impl Desktops {
             let mut browser = start(
                 browser_command(
                     &self.settings,
-                    &display,
+                    desktop.address.display,
                     &folder,
                     self.browser_proxy,
                     ibus_address.as_deref(),
@@ -892,6 +912,35 @@ impl Desktops {
             .map(|desktop| desktop.address.clone())
     }
 
+    /// Runs one Hosted browser semantic command through the Bot's CDP session.
+    ///
+    /// The session lives in the daemon so refs and the isolated world survive
+    /// one tool call to the next; it resets when the desktop's display moves or
+    /// the browser connection drops.
+    #[cfg(feature = "daemon")]
+    pub(crate) async fn perform_browser(
+        &self,
+        bot: &str,
+        display: u16,
+        command: &crate::screen_driver::ScreenCommand,
+    ) -> Result<crate::screen_backend::ScreenOutput, String> {
+        let session = {
+            let mut sessions = self
+                .browser_sessions
+                .lock()
+                .expect("the browser session table is not poisoned");
+            std::sync::Arc::clone(sessions.entry(bot.to_owned()).or_insert_with(|| {
+                std::sync::Arc::new(tokio::sync::Mutex::new(
+                    crate::browser::BrowserSession::new(cdp_port(display)),
+                ))
+            }))
+        };
+        let mut session = session.lock().await;
+        crate::browser::perform(&mut session, bot, &self.root, cdp_port(display), command)
+            .await
+            .map(crate::screen_backend::ScreenOutput::Text)
+    }
+
     /// Returns the Bots whose desktops are running now, without starting any.
     ///
     /// The channel that owns this manager decides how many it keeps; this is
@@ -998,6 +1047,10 @@ impl Desktops {
 
     /// Stops a Bot's desktop and everything it started.
     pub async fn stop(&self, bot: &str) {
+        #[cfg(feature = "daemon")]
+        if let Ok(mut sessions) = self.browser_sessions.lock() {
+            sessions.remove(bot);
+        }
         let desktop = self
             .inner
             .lock()
@@ -1041,6 +1094,10 @@ impl Desktops {
     /// and a start still in flight stops instead of entering the table.
     pub async fn shutdown(&self) {
         self.closed.store(true, std::sync::atomic::Ordering::SeqCst);
+        #[cfg(feature = "daemon")]
+        if let Ok(mut sessions) = self.browser_sessions.lock() {
+            sessions.clear();
+        }
         let desktops: Vec<Desktop> = self
             .inner
             .lock()
@@ -1187,7 +1244,7 @@ impl Desktops {
         let ibus_address: Option<String> = None;
         let browser = browser_command(
             &self.settings,
-            &display,
+            address.display,
             folder,
             self.browser_proxy,
             ibus_address.as_deref(),
@@ -1472,7 +1529,7 @@ fn manager_command(settings: &DesktopSettings, display: &str, number: u16) -> Co
 /// private engine registered.
 fn browser_command(
     settings: &DesktopSettings,
-    display: &str,
+    display: u16,
     folder: &Path,
     proxy: bool,
     ibus_address: Option<&str>,
@@ -1488,7 +1545,7 @@ fn browser_command(
     browser
         .env_clear()
         .env("PATH", DESKTOP_PATH)
-        .env("DISPLAY", display)
+        .env("DISPLAY", format!(":{display}"))
         .env("HOME", folder)
         // The browser formats and renders text through the container locale,
         // so it keeps the Worker image's `LANG`; nothing else of the Worker
@@ -1515,6 +1572,13 @@ fn browser_command(
         // Debian's chromium wrapper reorders unknown flags and their separate
         // values, so the profile must be one argument.
         .arg(format!("--user-data-dir={}", profile.display()))
+        // Chromium's DevTools endpoint stays on the Worker container's
+        // loopback. Both flags are one token for the same Debian wrapper
+        // reason as the profile: a separate value could be reordered or lost.
+        // The port is derived from the display so a repair or restart keeps
+        // the same endpoint.
+        .arg("--remote-debugging-address=127.0.0.1")
+        .arg(format!("--remote-debugging-port={}", cdp_port(display)))
         .args([
             "--no-sandbox",
             "--disable-dev-shm-usage",
@@ -2241,7 +2305,7 @@ mod tests {
     #[test]
     fn the_browser_keeps_its_profile_in_the_bot_folder() {
         let folder = std::path::Path::new("/workspace/bot-1");
-        let command = super::browser_command(&settings("x"), ":90", folder, false, None);
+        let command = super::browser_command(&settings("x"), 90, folder, false, None);
         let command = command.as_std();
         let args: Vec<String> = command
             .get_args()
@@ -2267,6 +2331,62 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_browser_exposes_cdp_on_its_display_loopback_port() {
+        let folder = std::path::Path::new("/workspace/bot-1");
+        for display in [10u16, 23, 90, 99] {
+            let command = super::browser_command(&settings("x"), display, folder, false, None);
+            let args: Vec<String> = command
+                .as_std()
+                .get_args()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect();
+            let port = 9220 + display;
+            assert_eq!(super::cdp_port(display), port);
+            assert_eq!(super::ScreenAddress::of(display).cdp_port, port);
+            assert!(
+                args.iter()
+                    .any(|arg| arg == &format!("--remote-debugging-port={port}")),
+                "display {display} must pass its port as one token: {args:?}"
+            );
+            assert!(
+                args.iter()
+                    .any(|arg| arg == "--remote-debugging-address=127.0.0.1"),
+                "the CDP listener must stay on loopback: {args:?}"
+            );
+            assert!(
+                !args.iter().any(|arg| arg.contains("0.0.0.0")),
+                "CDP must never bind a container-wide address: {args:?}"
+            );
+            assert!(
+                !args.iter().any(|arg| arg == "--remote-debugging-port"),
+                "the port must be one token, not a separate flag and value"
+            );
+            assert!(
+                !args.iter().any(|arg| arg == "--remote-debugging-address"),
+                "the address must be one token, not a separate flag and value"
+            );
+        }
+        assert_eq!(super::cdp_port(10), 9230);
+        assert_eq!(super::cdp_port(99), 9319);
+    }
+
+    #[test]
+    fn a_browser_repair_keeps_the_same_loopback_cdp_port() {
+        let folder = std::path::Path::new("/workspace/bot-1");
+        let first = super::browser_command(&settings("x"), 42, folder, true, None);
+        let repaired = super::browser_command(&settings("x"), 42, folder, true, None);
+        let arguments = |command: &tokio::process::Command| -> Vec<String> {
+            command
+                .as_std()
+                .get_args()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect()
+        };
+        assert_eq!(arguments(&first), arguments(&repaired));
+        assert!(arguments(&repaired).contains(&"--remote-debugging-port=9262".to_owned()));
+    }
+
     /// The browser reaches the private engine through its GTK IBus module;
     /// only this command gets the IBus environment, so a legacy XIM client
     /// started elsewhere keeps the bounded XTest path.
@@ -2274,7 +2394,7 @@ mod tests {
     fn the_browser_uses_the_private_ibus() {
         let command = super::browser_command(
             &settings("x"),
-            ":90",
+            90,
             std::path::Path::new("/workspace/bot-1"),
             false,
             Some("unix:path=/tmp/neha-ibus-90/bus.sock"),
@@ -2317,7 +2437,7 @@ mod tests {
         unsafe { std::env::set_var("LANG", "de_DE.UTF-8") };
         let command = super::browser_command(
             &settings("x"),
-            ":90",
+            90,
             std::path::Path::new("/workspace/bot-1"),
             true,
             None,
@@ -2332,7 +2452,7 @@ mod tests {
         unsafe { std::env::remove_var("LANG") };
         let command = super::browser_command(
             &settings("x"),
-            ":90",
+            90,
             std::path::Path::new("/workspace/bot-1"),
             true,
             None,
@@ -2402,7 +2522,7 @@ mod tests {
         }
         let command = super::browser_command(
             &settings("x"),
-            ":90",
+            90,
             std::path::Path::new("/workspace/bot-1"),
             true,
             None,
@@ -2460,7 +2580,7 @@ mod tests {
         // daemon process carries proxy variables.
         let local = super::browser_command(
             &settings("x"),
-            ":90",
+            90,
             std::path::Path::new("/workspace/bot-1"),
             false,
             None,
@@ -2515,7 +2635,7 @@ mod tests {
         unsafe { std::env::set_var("HTTP_PROXY", "") };
         let command = super::browser_command(
             &settings("x"),
-            ":90",
+            90,
             std::path::Path::new("/workspace/bot-1"),
             true,
             None,
@@ -2564,7 +2684,7 @@ mod tests {
             std::fs::write(profile.join(name), b"stale").expect("a stale lock");
         }
 
-        let _ = super::browser_command(&settings("x"), ":90", root.path(), false, None);
+        let _ = super::browser_command(&settings("x"), 90, root.path(), false, None);
 
         for name in ["SingletonLock", "SingletonSocket", "SingletonCookie"] {
             assert!(
@@ -2668,6 +2788,7 @@ mod tests {
         let address = ScreenAddress {
             display: 48,
             vnc_socket: directory.path().join("vnc.sock"),
+            cdp_port: super::cdp_port(48),
         };
         let _listener = tokio::net::UnixListener::bind(&address.vnc_socket).expect("a test socket");
         assert!(super::desktop_ready(std::process::id(), &address).await);

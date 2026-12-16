@@ -96,8 +96,8 @@ pub(crate) use neha_bot::run::run_access;
 pub(crate) use neha_bot::run::verify_recovered_action;
 #[cfg(test)]
 pub(crate) use neha_bot::run::{
-    compaction_span, history_messages, memory_prompt, model_message, recorded_pictures,
-    screens_offered_in, system_prompt, unrecoverable_action_reply,
+    browsers_offered_in, compaction_span, history_messages, memory_prompt, model_message,
+    recorded_pictures, screens_offered_in, system_prompt, unrecoverable_action_reply,
 };
 
 use neha::id::Id;

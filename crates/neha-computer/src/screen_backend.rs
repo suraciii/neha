@@ -315,7 +315,8 @@ impl ScreenBackend for Desktops {
         if command.is_app() {
             return Err("application refs require a Local Computer".into());
         }
-        let display = format!(":{}", self.display(bot).await.map_err(|e| e.to_string())?);
+        let display_number = self.display(bot).await.map_err(|e| e.to_string())?;
+        let display = format!(":{display_number}");
         let driver = || ScreenDriver::open(&display).map_err(|_| "the screen did not open");
         let text = match command {
             ScreenCommand::Screenshot => {
@@ -368,6 +369,18 @@ impl ScreenBackend for Desktops {
                 ))
                 .await;
                 Ok("done".into())
+            }
+            #[cfg(feature = "daemon")]
+            ScreenCommand::BrowserNavigate { .. }
+            | ScreenCommand::BrowserSnapshot { .. }
+            | ScreenCommand::BrowserAct { .. } => {
+                return self.perform_browser(bot, display_number, command).await;
+            }
+            #[cfg(not(feature = "daemon"))]
+            ScreenCommand::BrowserNavigate { .. }
+            | ScreenCommand::BrowserSnapshot { .. }
+            | ScreenCommand::BrowserAct { .. } => {
+                return Err("browser tools require a Hosted Worker daemon".into());
             }
             _ => return Err("unsupported Hosted screen action".into()),
         };

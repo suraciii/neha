@@ -1003,6 +1003,12 @@ async fn screen_action(
     bot: &str,
     command: &crate::screen_driver::ScreenCommand,
 ) -> (ActionResult, Option<WirePicture>) {
+    if command.is_browser() && !context.worker {
+        return (
+            ActionResult::failed("browser tools run only on a Hosted Computer's Worker desktop"),
+            None,
+        );
+    }
     let output = if context.worker {
         context.desktops.perform(bot, command).await
     } else {
