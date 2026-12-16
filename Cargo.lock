@@ -2926,10 +2926,12 @@ version = "2026.12.1"
 dependencies = [
  "aho-corasick",
  "base64 0.23.1",
+ "futures-util",
  "hmac",
  "jiff 1.0.3",
  "libc",
  "proptest",
+ "rand 0.10.4",
  "serde",
  "serde_json",
  "sha2",

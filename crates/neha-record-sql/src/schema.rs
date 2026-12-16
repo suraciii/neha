@@ -5,36 +5,19 @@
 //! the database and is upgraded in place.
 
 use sqlx::{Connection, SqliteConnection};
-use thiserror::Error;
 
 use neha::search::normalize_search_character;
 
-/// The schema version this build writes.
-pub const SCHEMA_VERSION: i64 = 46;
+pub use neha::schema::{
+    BACKGROUND_PROCESSES_SCHEMA_VERSION, COMPUTE_POOLS_SPACE_SCHEMA_VERSION, SCHEMA_VERSION,
+    SchemaError, WORKSPACE_ARCHIVES_SCHEMA_VERSION, build_schema_version, parse_schema_build_label,
+    schema_build_label,
+};
 
-/// Schema version that introduced the `background_processes` wakeup projection.
-///
-/// Online background-process persistence is gated on this fixed baseline, not
-/// on [`SCHEMA_VERSION`]: a rolling upgrade between newer schema baselines can
-/// still share the wakeup projection an N-1 schema 44 reader understands.
-pub const BACKGROUND_PROCESSES_SCHEMA_VERSION: i64 = 44;
-
-/// Schema version that introduced `computer_workspace_archives` and archive wakeups.
-///
-/// Online archive persistence is gated on this fixed baseline, not on
-/// [`SCHEMA_VERSION`]: a schema 45 reader already preserves archive wakeups,
-/// so an expanded 45/45 target stays safe during the v45 to v46 rollout.
-pub const WORKSPACE_ARCHIVES_SCHEMA_VERSION: i64 = 45;
-
-/// Space schema version that introduced `cluster_nodes.compute_pool` and pool isolation.
-///
-/// Cluster pool routing is gated on this fixed baseline, not on
-/// [`SCHEMA_VERSION`], so a later schema rollout keeps serving both pools.
-pub const COMPUTE_POOLS_SPACE_SCHEMA_VERSION: i64 = 46;
-
-const _: () = assert!(BACKGROUND_PROCESSES_SCHEMA_VERSION <= SCHEMA_VERSION);
-const _: () = assert!(WORKSPACE_ARCHIVES_SCHEMA_VERSION <= SCHEMA_VERSION);
-const _: () = assert!(COMPUTE_POOLS_SPACE_SCHEMA_VERSION <= SCHEMA_VERSION);
+/// Maps a SQL backend failure into the pure schema error.
+pub(crate) fn schema_database<E: std::fmt::Display>(error: E) -> SchemaError {
+    SchemaError::Database(error.to_string())
+}
 
 /// The dead Space-local identity tables retired by schema 39.
 ///
@@ -141,43 +124,6 @@ pub const V45_TABLES: [&str; 1] = ["computer_workspace_archives"];
 /// repeated `MessageAdded` for one ID at a later cursor stays addressable.
 #[doc(hidden)]
 pub const V38_PROJECTION_TABLES: [&str; 2] = ["proj_file_scopes", "proj_message_cursors"];
-
-/// Returns the PostgreSQL schema version this process presents during a
-/// mixed-version rollout. Production builds always present [`SCHEMA_VERSION`].
-/// The test-only override lets the chaos suite exercise an N-1 reader without
-/// maintaining a second binary.
-#[must_use]
-pub fn build_schema_version() -> i64 {
-    #[cfg(feature = "test-support")]
-    if let Ok(value) = std::env::var("NEHA_TEST_SCHEMA_BUILD_VERSION")
-        && let Ok(version) = value.trim().parse::<i64>()
-        && (1..=SCHEMA_VERSION).contains(&version)
-    {
-        return version;
-    }
-    SCHEMA_VERSION
-}
-
-/// Returns the build label stored in `cluster_nodes.app_version`.
-#[must_use]
-pub fn schema_build_label() -> String {
-    format!(
-        "{}-schema{}",
-        env!("CARGO_PKG_VERSION"),
-        build_schema_version()
-    )
-}
-
-/// Extracts the schema version from a `cluster_nodes.app_version` build label
-/// formatted by [`schema_build_label`] (`"<pkg>-schema<N>"`).
-#[must_use]
-pub fn parse_schema_build_label(label: &str) -> Option<i64> {
-    let (prefix, suffix) = label.rsplit_once("-schema")?;
-    if prefix.is_empty() || suffix.is_empty() || !suffix.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    suffix.parse::<i64>().ok().filter(|&v| v > 0)
-}
 
 /// The statements that create the tables of schema version 1.
 ///
@@ -934,7 +880,8 @@ const MIGRATIONS: [&[&str]; SCHEMA_VERSION as usize] = [
 pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaError> {
     let version: i64 = sqlx::query_scalar("PRAGMA user_version")
         .fetch_one(&mut *connection)
-        .await?;
+        .await
+        .map_err(crate::schema::schema_database)?;
     if version > SCHEMA_VERSION {
         return Err(SchemaError::TooNew {
             found: version,
@@ -950,7 +897,10 @@ pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaErro
         });
     }
     if version == SCHEMA_VERSION {
-        let mut transaction = connection.begin().await?;
+        let mut transaction = connection
+            .begin()
+            .await
+            .map_err(crate::schema::schema_database)?;
         ensure_v37_columns(&mut transaction).await?;
         if stored_min_reader_version.is_none() {
             sqlx::query(
@@ -959,13 +909,20 @@ pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaErro
             )
             .bind(SCHEMA_VERSION.to_string())
             .execute(&mut *transaction)
-            .await?;
+            .await
+            .map_err(crate::schema::schema_database)?;
         }
-        transaction.commit().await?;
+        transaction
+            .commit()
+            .await
+            .map_err(crate::schema::schema_database)?;
         return Ok(());
     }
 
-    let mut transaction = connection.begin().await?;
+    let mut transaction = connection
+        .begin()
+        .await
+        .map_err(crate::schema::schema_database)?;
     let start = usize::try_from(version).map_err(|_| SchemaError::TooNew {
         found: version,
         supported: SCHEMA_VERSION,
@@ -978,7 +935,8 @@ pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaErro
         for statement in *statements {
             sqlx::query(sqlx::AssertSqlSafe(*statement))
                 .execute(&mut *transaction)
-                .await?;
+                .await
+                .map_err(crate::schema::schema_database)?;
         }
     }
     if version < 18 {
@@ -994,13 +952,20 @@ pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaErro
              ORDER BY lower(display_name), display_name",
         )
         .fetch_all(&mut *transaction)
-        .await?;
+        .await
+        .map_err(crate::schema::schema_database)?;
         if !twins.is_empty() {
-            transaction.rollback().await?;
+            transaction
+                .rollback()
+                .await
+                .map_err(crate::schema::schema_database)?;
             return Err(SchemaError::CaseTwins(twins.join(", ")));
         }
         for statement in VERSION_EIGHTEEN_STATEMENTS {
-            sqlx::query(statement).execute(&mut *transaction).await?;
+            sqlx::query(statement)
+                .execute(&mut *transaction)
+                .await
+                .map_err(crate::schema::schema_database)?;
         }
     }
 
@@ -1009,7 +974,8 @@ pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaErro
         "PRAGMA user_version = {SCHEMA_VERSION}"
     )))
     .execute(&mut *transaction)
-    .await?;
+    .await
+    .map_err(crate::schema::schema_database)?;
     // SQLite has no mixed-process rollout. The supported direct upgrade window
     // is N-2: both N-2 and N-1 starts admit only this build. A database older
     // than that still upgrades, but keeps its existing reader gate, so an old
@@ -1021,9 +987,13 @@ pub async fn migrate(connection: &mut SqliteConnection) -> Result<(), SchemaErro
         )
         .bind(SCHEMA_VERSION.to_string())
         .execute(&mut *transaction)
-        .await?;
+        .await
+        .map_err(crate::schema::schema_database)?;
     }
-    transaction.commit().await?;
+    transaction
+        .commit()
+        .await
+        .map_err(crate::schema::schema_database)?;
 
     Ok(())
 }
@@ -1038,11 +1008,13 @@ async fn ensure_v37_columns(connection: &mut SqliteConnection) -> Result<(), Sch
     let event_columns: Vec<String> =
         sqlx::query_scalar("SELECT name FROM pragma_table_info('events')")
             .fetch_all(&mut *connection)
-            .await?;
+            .await
+            .map_err(crate::schema::schema_database)?;
     if event_columns.iter().any(|column| column == "kind") {
         sqlx::query(V37_EVENT_INDEX)
             .execute(&mut *connection)
-            .await?;
+            .await
+            .map_err(crate::schema::schema_database)?;
     }
     ensure_v37_search_index(connection).await?;
     ensure_v37_search_normalization(connection).await?;
@@ -1068,14 +1040,16 @@ async fn ensure_v37_columns(connection: &mut SqliteConnection) -> Result<(), Sch
         "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'proj_runs'",
     )
     .fetch_one(&mut *connection)
-    .await?;
+    .await
+    .map_err(crate::schema::schema_database)?;
     if present == 0 {
         return Ok(());
     }
     let mut columns: Vec<String> =
         sqlx::query_scalar("SELECT name FROM pragma_table_info('proj_runs')")
             .fetch_all(&mut *connection)
-            .await?;
+            .await
+            .map_err(crate::schema::schema_database)?;
     columns.sort();
     for (column, statement) in [
         ("subagent", V37_RUN_COLUMN_STATEMENTS[0]),
@@ -1089,7 +1063,10 @@ async fn ensure_v37_columns(connection: &mut SqliteConnection) -> Result<(), Sch
             .binary_search_by(|known| known.as_str().cmp(column))
             .is_err()
         {
-            sqlx::query(statement).execute(&mut *connection).await?;
+            sqlx::query(statement)
+                .execute(&mut *connection)
+                .await
+                .map_err(crate::schema::schema_database)?;
         }
     }
     for (column, statement) in [
@@ -1102,12 +1079,16 @@ async fn ensure_v37_columns(connection: &mut SqliteConnection) -> Result<(), Sch
             .binary_search_by(|known| known.as_str().cmp(column))
             .is_err()
         {
-            sqlx::query(statement).execute(&mut *connection).await?;
+            sqlx::query(statement)
+                .execute(&mut *connection)
+                .await
+                .map_err(crate::schema::schema_database)?;
         }
     }
     columns = sqlx::query_scalar("SELECT name FROM pragma_table_info('proj_runs')")
         .fetch_all(&mut *connection)
-        .await?;
+        .await
+        .map_err(crate::schema::schema_database)?;
     columns.sort();
     if [
         "standing_work_id",
@@ -1121,12 +1102,14 @@ async fn ensure_v37_columns(connection: &mut SqliteConnection) -> Result<(), Sch
     {
         sqlx::query(V38_STANDING_BASELINE_INDEX)
             .execute(&mut *connection)
-            .await?;
+            .await
+            .map_err(crate::schema::schema_database)?;
     }
     if columns.iter().any(|column| column == "seq") {
         sqlx::query(V38_RUN_SEQ_INDEX)
             .execute(&mut *connection)
-            .await?;
+            .await
+            .map_err(crate::schema::schema_database)?;
     }
     if ["chat_id", "bot_id", "acting_id", "seq"]
         .iter()
@@ -1134,7 +1117,8 @@ async fn ensure_v37_columns(connection: &mut SqliteConnection) -> Result<(), Sch
     {
         sqlx::query(V38_SUBAGENT_HISTORY_INDEX)
             .execute(&mut *connection)
-            .await?;
+            .await
+            .map_err(crate::schema::schema_database)?;
     }
     if ["acting_id", "subagent", "started_seq", "seq", "status"]
         .iter()
@@ -1142,7 +1126,8 @@ async fn ensure_v37_columns(connection: &mut SqliteConnection) -> Result<(), Sch
     {
         sqlx::query(V38_RUN_HISTORY_INDEX)
             .execute(&mut *connection)
-            .await?;
+            .await
+            .map_err(crate::schema::schema_database)?;
     }
     if [
         "chat_id",
@@ -1157,7 +1142,8 @@ async fn ensure_v37_columns(connection: &mut SqliteConnection) -> Result<(), Sch
     {
         sqlx::query(V38_SUBAGENT_THREAD_INDEX)
             .execute(&mut *connection)
-            .await?;
+            .await
+            .map_err(crate::schema::schema_database)?;
     }
     if ["bot_id", "seq", "subagent", "delivered", "status"]
         .iter()
@@ -1165,13 +1151,16 @@ async fn ensure_v37_columns(connection: &mut SqliteConnection) -> Result<(), Sch
     {
         sqlx::query(V38_ACTIVE_BOT_INDEX)
             .execute(&mut *connection)
-            .await?;
+            .await
+            .map_err(crate::schema::schema_database)?;
         sqlx::query(V38_PENDING_DELIVERY_INDEX)
             .execute(&mut *connection)
-            .await?;
+            .await
+            .map_err(crate::schema::schema_database)?;
         sqlx::query(V38_ACTIVE_SUBAGENT_INDEX)
             .execute(&mut *connection)
-            .await?;
+            .await
+            .map_err(crate::schema::schema_database)?;
     }
     if [
         "origin",
@@ -1186,10 +1175,12 @@ async fn ensure_v37_columns(connection: &mut SqliteConnection) -> Result<(), Sch
     {
         sqlx::query(V38_STANDING_ACTIVE_INDEX)
             .execute(&mut *connection)
-            .await?;
+            .await
+            .map_err(crate::schema::schema_database)?;
         sqlx::query(V38_STANDING_QUIET_INDEX)
             .execute(&mut *connection)
-            .await?;
+            .await
+            .map_err(crate::schema::schema_database)?;
     }
     Ok(())
 }
@@ -1200,18 +1191,21 @@ async fn ensure_v41_action_column(connection: &mut SqliteConnection) -> Result<(
         "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'proj_run_actions'",
     )
     .fetch_one(&mut *connection)
-    .await?;
+    .await
+    .map_err(crate::schema::schema_database)?;
     if present == 0 {
         return Ok(());
     }
     let columns: Vec<String> =
         sqlx::query_scalar("SELECT name FROM pragma_table_info('proj_run_actions')")
             .fetch_all(&mut *connection)
-            .await?;
+            .await
+            .map_err(crate::schema::schema_database)?;
     if !columns.iter().any(|column| column == "computer_id") {
         sqlx::query("ALTER TABLE proj_run_actions ADD COLUMN computer_id TEXT")
             .execute(&mut *connection)
-            .await?;
+            .await
+            .map_err(crate::schema::schema_database)?;
     }
     Ok(())
 }
@@ -1222,18 +1216,21 @@ async fn ensure_v43_tainted_column(connection: &mut SqliteConnection) -> Result<
         "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'proj_runs'",
     )
     .fetch_one(&mut *connection)
-    .await?;
+    .await
+    .map_err(crate::schema::schema_database)?;
     if present == 0 {
         return Ok(());
     }
     let columns: Vec<String> =
         sqlx::query_scalar("SELECT name FROM pragma_table_info('proj_runs')")
             .fetch_all(&mut *connection)
-            .await?;
+            .await
+            .map_err(crate::schema::schema_database)?;
     if !columns.iter().any(|column| column == "tainted") {
         sqlx::query("ALTER TABLE proj_runs ADD COLUMN tainted INTEGER")
             .execute(&mut *connection)
-            .await?;
+            .await
+            .map_err(crate::schema::schema_database)?;
     }
     Ok(())
 }
@@ -1274,14 +1271,16 @@ async fn ensure_v38_file_scopes(connection: &mut SqliteConnection) -> Result<(),
          WHERE type = 'table' AND name = 'proj_file_scopes'",
     )
     .fetch_one(&mut *connection)
-    .await?;
+    .await
+    .map_err(crate::schema::schema_database)?;
     if present != 0 {
         return Ok(());
     }
     for statement in VERSION_THIRTY_EIGHT_FILE_SCOPE_STATEMENTS {
         sqlx::query(sqlx::AssertSqlSafe(statement))
             .execute(&mut *connection)
-            .await?;
+            .await
+            .map_err(crate::schema::schema_database)?;
     }
     // A brand-new or legacy-restored database has no marker to drop; an
     // expanded schema 38 database whose marker already claims a manifest that
@@ -1290,7 +1289,8 @@ async fn ensure_v38_file_scopes(connection: &mut SqliteConnection) -> Result<(),
         3,
     )))
     .execute(&mut *connection)
-    .await?;
+    .await
+    .map_err(crate::schema::schema_database)?;
     Ok(())
 }
 
@@ -1310,18 +1310,21 @@ async fn ensure_v38_message_cursors(connection: &mut SqliteConnection) -> Result
          WHERE type = 'table' AND name = 'proj_message_cursors'",
     )
     .fetch_one(&mut *connection)
-    .await?;
+    .await
+    .map_err(crate::schema::schema_database)?;
     if present == 0 {
         for statement in VERSION_THIRTY_EIGHT_MESSAGE_CURSOR_STATEMENTS {
             sqlx::query(sqlx::AssertSqlSafe(statement))
                 .execute(&mut *connection)
-                .await?;
+                .await
+                .map_err(crate::schema::schema_database)?;
         }
         sqlx::query(sqlx::AssertSqlSafe(delete_promised_projection_marker_sql(
             4,
         )))
         .execute(&mut *connection)
-        .await?;
+        .await
+        .map_err(crate::schema::schema_database)?;
     } else {
         // An expanded database from the first schema 38 build has the table
         // without the Thread index; add it idempotently.
@@ -1329,7 +1332,8 @@ async fn ensure_v38_message_cursors(connection: &mut SqliteConnection) -> Result
             VERSION_THIRTY_EIGHT_MESSAGE_CURSOR_STATEMENTS[2],
         ))
         .execute(&mut *connection)
-        .await?;
+        .await
+        .map_err(crate::schema::schema_database)?;
     }
     Ok(())
 }
@@ -1340,14 +1344,16 @@ async fn ensure_v38_billing_tables(connection: &mut SqliteConnection) -> Result<
         "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'run_metadata'",
     )
     .fetch_one(&mut *connection)
-    .await?;
+    .await
+    .map_err(crate::schema::schema_database)?;
     if has_v38 == 0 {
         return Ok(());
     }
     for statement in VERSION_THIRTY_EIGHT_BILLING_STATEMENTS {
         sqlx::query(sqlx::AssertSqlSafe(statement))
             .execute(&mut *connection)
-            .await?;
+            .await
+            .map_err(crate::schema::schema_database)?;
     }
     Ok(())
 }
@@ -1363,14 +1369,16 @@ async fn ensure_v40_billing_tables(connection: &mut SqliteConnection) -> Result<
         "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'usage_records'",
     )
     .fetch_one(&mut *connection)
-    .await?;
+    .await
+    .map_err(crate::schema::schema_database)?;
     if has_billing == 0 {
         return Ok(());
     }
     for statement in VERSION_FORTY_STATEMENTS {
         sqlx::query(sqlx::AssertSqlSafe(statement))
             .execute(&mut *connection)
-            .await?;
+            .await
+            .map_err(crate::schema::schema_database)?;
     }
     Ok(())
 }
@@ -1387,14 +1395,16 @@ async fn ensure_v42_tables(connection: &mut SqliteConnection) -> Result<(), Sche
          WHERE type = 'table' AND name = 'compute_usage_records'",
     )
     .fetch_one(&mut *connection)
-    .await?;
+    .await
+    .map_err(crate::schema::schema_database)?;
     if has_v40 == 0 {
         return Ok(());
     }
     for statement in VERSION_FORTY_TWO_STATEMENTS {
         sqlx::query(sqlx::AssertSqlSafe(statement))
             .execute(&mut *connection)
-            .await?;
+            .await
+            .map_err(crate::schema::schema_database)?;
     }
     Ok(())
 }
@@ -1411,14 +1421,16 @@ async fn ensure_v44_tables(connection: &mut SqliteConnection) -> Result<(), Sche
          WHERE type = 'table' AND name = 'channel_connections'",
     )
     .fetch_one(&mut *connection)
-    .await?;
+    .await
+    .map_err(crate::schema::schema_database)?;
     if has_v42 == 0 {
         return Ok(());
     }
     for statement in VERSION_FORTY_FOUR_STATEMENTS {
         sqlx::query(sqlx::AssertSqlSafe(statement))
             .execute(&mut *connection)
-            .await?;
+            .await
+            .map_err(crate::schema::schema_database)?;
     }
     Ok(())
 }
@@ -1435,14 +1447,16 @@ async fn ensure_v45_tables(connection: &mut SqliteConnection) -> Result<(), Sche
          WHERE type = 'table' AND name = 'background_processes'",
     )
     .fetch_one(&mut *connection)
-    .await?;
+    .await
+    .map_err(crate::schema::schema_database)?;
     if has_v44 == 0 {
         return Ok(());
     }
     for statement in VERSION_FORTY_FIVE_STATEMENTS {
         sqlx::query(sqlx::AssertSqlSafe(statement))
             .execute(&mut *connection)
-            .await?;
+            .await
+            .map_err(crate::schema::schema_database)?;
     }
     Ok(())
 }
@@ -1455,18 +1469,20 @@ async fn ensure_v38_standing_history_column(
         "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'proj_standing_firings'",
     )
     .fetch_one(&mut *connection)
-    .await?;
+    .await.map_err(crate::schema::schema_database)?;
     if present == 0 {
         return Ok(());
     }
     let columns: Vec<String> =
         sqlx::query_scalar("SELECT name FROM pragma_table_info('proj_standing_firings')")
             .fetch_all(&mut *connection)
-            .await?;
+            .await
+            .map_err(crate::schema::schema_database)?;
     if !columns.iter().any(|column| column == "seq") {
         sqlx::query(V38_STANDING_HISTORY_COLUMN_STATEMENT)
             .execute(&mut *connection)
-            .await?;
+            .await
+            .map_err(crate::schema::schema_database)?;
     }
     Ok(())
 }
@@ -1479,18 +1495,21 @@ async fn ensure_message_automation_column(
         "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'proj_messages'",
     )
     .fetch_one(&mut *connection)
-    .await?;
+    .await
+    .map_err(crate::schema::schema_database)?;
     if present == 0 {
         return Ok(());
     }
     let columns: Vec<String> =
         sqlx::query_scalar("SELECT name FROM pragma_table_info('proj_messages')")
             .fetch_all(&mut *connection)
-            .await?;
+            .await
+            .map_err(crate::schema::schema_database)?;
     if !columns.iter().any(|column| column == "automation_json") {
         sqlx::query(MESSAGE_AUTOMATION_COLUMN_STATEMENT)
             .execute(&mut *connection)
-            .await?;
+            .await
+            .map_err(crate::schema::schema_database)?;
     }
     Ok(())
 }
@@ -1500,14 +1519,16 @@ async fn ensure_v38_task_index(connection: &mut SqliteConnection) -> Result<(), 
     let columns: Vec<String> =
         sqlx::query_scalar("SELECT name FROM pragma_table_info('proj_tasks')")
             .fetch_all(&mut *connection)
-            .await?;
+            .await
+            .map_err(crate::schema::schema_database)?;
     if ["group_id", "task_id", "state", "active_run_id"]
         .iter()
         .all(|column| columns.iter().any(|known| known == column))
     {
         sqlx::query(V38_TASK_READY_INDEX)
             .execute(&mut *connection)
-            .await?;
+            .await
+            .map_err(crate::schema::schema_database)?;
     }
     Ok(())
 }
@@ -1518,7 +1539,8 @@ async fn ensure_v37_search_index(connection: &mut SqliteConnection) -> Result<()
     let message_columns: Vec<String> =
         sqlx::query_scalar("SELECT name FROM pragma_table_info('proj_messages')")
             .fetch_all(&mut *connection)
-            .await?;
+            .await
+            .map_err(crate::schema::schema_database)?;
     if !["chat_id", "file_id", "seq"]
         .iter()
         .all(|column| message_columns.iter().any(|known| known == column))
@@ -1530,18 +1552,21 @@ async fn ensure_v37_search_index(connection: &mut SqliteConnection) -> Result<()
          WHERE type = 'index' AND name = 'proj_messages_chat_file_seq'",
     )
     .fetch_optional(&mut *connection)
-    .await?;
+    .await
+    .map_err(crate::schema::schema_database)?;
     if definition.is_some_and(|sql| {
         !sql.to_ascii_uppercase()
             .contains("WHERE FILE_ID IS NOT NULL")
     }) {
         sqlx::query("DROP INDEX proj_messages_chat_file_seq")
             .execute(&mut *connection)
-            .await?;
+            .await
+            .map_err(crate::schema::schema_database)?;
     }
     sqlx::query(V37_SEARCH_INDEX)
         .execute(&mut *connection)
-        .await?;
+        .await
+        .map_err(crate::schema::schema_database)?;
     Ok(())
 }
 
@@ -1553,7 +1578,8 @@ async fn ensure_v37_search_normalization(
     let marker: Option<i64> = sqlx::query_scalar("SELECT 1 FROM meta WHERE key = ?")
         .bind(SEARCH_FOLD_NUL_BACKFILL_MARKER)
         .fetch_optional(&mut *connection)
-        .await?;
+        .await
+        .map_err(crate::schema::schema_database)?;
     if marker.is_some() {
         return Ok(());
     }
@@ -1562,15 +1588,18 @@ async fn ensure_v37_search_normalization(
          WHERE type = 'table' AND name IN ('proj_messages', 'proj_files', 'proj_messages_fts')",
     )
     .fetch_all(&mut *connection)
-    .await?;
+    .await
+    .map_err(crate::schema::schema_database)?;
     let message_columns: Vec<String> =
         sqlx::query_scalar("SELECT name FROM pragma_table_info('proj_messages')")
             .fetch_all(&mut *connection)
-            .await?;
+            .await
+            .map_err(crate::schema::schema_database)?;
     let file_columns: Vec<String> =
         sqlx::query_scalar("SELECT name FROM pragma_table_info('proj_files')")
             .fetch_all(&mut *connection)
-            .await?;
+            .await
+            .map_err(crate::schema::schema_database)?;
     let messages_ready = tables.iter().any(|table| table == "proj_messages")
         && ["message_id", "chat_id", "text_folded"]
             .iter()
@@ -1587,7 +1616,8 @@ async fn ensure_v37_search_normalization(
              FROM proj_messages WHERE instr(text_folded, char(0)) > 0",
         )
         .fetch_all(&mut *connection)
-        .await?;
+        .await
+        .map_err(crate::schema::schema_database)?;
         if !affected.is_empty() {
             if tables.iter().any(|table| table == "proj_messages_fts") {
                 for (rowid, message, chat, folded) in affected {
@@ -1599,11 +1629,13 @@ async fn ensure_v37_search_normalization(
                         .bind(&normalized)
                         .bind(rowid)
                         .execute(&mut *connection)
-                        .await?;
+                        .await
+                        .map_err(crate::schema::schema_database)?;
                     sqlx::query("DELETE FROM proj_messages_fts WHERE rowid = ?")
                         .bind(rowid)
                         .execute(&mut *connection)
-                        .await?;
+                        .await
+                        .map_err(crate::schema::schema_database)?;
                     sqlx::query(
                         "INSERT INTO proj_messages_fts(rowid, message_id, chat_id, text_folded) \
                          VALUES (?, ?, ?, ?)",
@@ -1613,7 +1645,8 @@ async fn ensure_v37_search_normalization(
                     .bind(chat)
                     .bind(normalized)
                     .execute(&mut *connection)
-                    .await?;
+                    .await
+                    .map_err(crate::schema::schema_database)?;
                 }
             } else {
                 for (rowid, _, _, folded) in affected {
@@ -1625,7 +1658,8 @@ async fn ensure_v37_search_normalization(
                         .bind(normalized)
                         .bind(rowid)
                         .execute(&mut *connection)
-                        .await?;
+                        .await
+                        .map_err(crate::schema::schema_database)?;
                 }
             }
         }
@@ -1636,7 +1670,8 @@ async fn ensure_v37_search_normalization(
              WHERE instr(name_folded, char(0)) > 0",
         )
         .fetch_all(&mut *connection)
-        .await?;
+        .await
+        .map_err(crate::schema::schema_database)?;
         for (file, folded) in files {
             let normalized = folded
                 .chars()
@@ -1646,7 +1681,8 @@ async fn ensure_v37_search_normalization(
                 .bind(normalized)
                 .bind(file)
                 .execute(&mut *connection)
-                .await?;
+                .await
+                .map_err(crate::schema::schema_database)?;
         }
     }
     sqlx::query(
@@ -1655,7 +1691,8 @@ async fn ensure_v37_search_normalization(
     )
     .bind(SEARCH_FOLD_NUL_BACKFILL_MARKER)
     .execute(&mut *connection)
-    .await?;
+    .await
+    .map_err(crate::schema::schema_database)?;
     Ok(())
 }
 
@@ -1665,14 +1702,16 @@ async fn read_min_reader_version(
     let has_meta: Option<i64> =
         sqlx::query_scalar("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'")
             .fetch_optional(&mut *connection)
-            .await?;
+            .await
+            .map_err(crate::schema::schema_database)?;
     if has_meta.is_none() {
         return Ok(None);
     }
     let stored: Option<String> =
         sqlx::query_scalar("SELECT value FROM meta WHERE key = 'min_reader_version'")
             .fetch_optional(&mut *connection)
-            .await?;
+            .await
+            .map_err(crate::schema::schema_database)?;
     stored
         .map(|value| {
             value
@@ -1680,39 +1719,6 @@ async fn read_min_reader_version(
                 .map_err(|_| SchemaError::InvalidMinReaderVersion)
         })
         .transpose()
-}
-
-/// The database schema cannot be created.
-#[derive(Debug, Error)]
-pub enum SchemaError {
-    /// Accounts whose names differ only in case block the upgrade that keeps
-    /// one account per name. The value names them.
-    #[error(
-        "these accounts share a name in different ASCII cases: {0}; the database is left as it was and this build will not open it"
-    )]
-    CaseTwins(String),
-    /// SQLite failed.
-    #[error("database error: {0}")]
-    Database(#[from] sqlx::Error),
-    /// The database is newer than this build.
-    #[error("schema version {found} is newer than {supported}")]
-    TooNew {
-        /// The version found.
-        found: i64,
-        /// The version supported.
-        supported: i64,
-    },
-    /// The record declares a reader newer than this build.
-    #[error("minimum reader version {found} is newer than {supported}")]
-    ReaderTooNew {
-        /// The minimum reader version found.
-        found: i64,
-        /// The reader version supported by this build.
-        supported: i64,
-    },
-    /// The stored minimum reader version is not an integer.
-    #[error("min_reader_version is not an integer")]
-    InvalidMinReaderVersion,
 }
 
 #[cfg(test)]

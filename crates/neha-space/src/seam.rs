@@ -17,9 +17,6 @@ use crate::error::ApiError;
 /// The issuer name a Space writes beside a pairwise subject.
 pub const DELEGATED_ISSUER: &str = "neha-host";
 
-/// The default number of Accounts one Space invitation admits.
-pub const DEFAULT_SPACE_INVITATION_MAX_USES: u32 = 1;
-
 /// What the Control Plane knows about a signed-in Account.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DelegatedIdentity {
@@ -52,25 +49,6 @@ pub struct DelegatedSignIn {
     pub identity: DelegatedIdentity,
 }
 
-/// The client metadata a Control Plane Session records.
-#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct SessionClient {
-    /// The kind of client, such as `browser` or `cli`.
-    pub kind: String,
-    /// The name the client gave itself, or empty.
-    pub name: String,
-}
-
-impl SessionClient {
-    /// A client of a known kind and name.
-    pub fn new(kind: &str, name: &str) -> Self {
-        Self {
-            kind: kind.to_owned(),
-            name: name.to_owned(),
-        }
-    }
-}
-
 /// One signed-in client of an Account.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Session {
@@ -86,15 +64,6 @@ pub struct Session {
     pub last_seen: i64,
     /// The credential that admitted this Session.
     pub credential_source: Option<DelegatedCredentialSource>,
-}
-
-/// Which credential admitted a Space Session.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DelegatedCredentialSource {
-    /// The native Control Plane Bearer Session.
-    HostSession,
-    /// A browser credential derived by the one-time Space handoff.
-    SpaceSession,
 }
 
 /// A token's Account and the Session it belongs to.
@@ -312,9 +281,13 @@ impl SessionAuthority for UnavailableSessionAuthority {
     }
 }
 
+pub use neha::seam::{
+    ComputeUsageDebit, DEFAULT_SPACE_INVITATION_MAX_USES, DelegatedCredentialSource,
+    DeploymentUsageDebit, SessionClient, UsageDebit,
+};
 pub use neha_record::billing::{
-    BoxFuture, ComputeUsageDebit, DelegatedModels, DeploymentModelCatalog, DeploymentModelRuntime,
-    DeploymentUsageDebit, HostedComputePricing, UsageDebit,
+    BoxFuture, DelegatedModels, DeploymentModelCatalog, DeploymentModelRuntime,
+    HostedComputePricing,
 };
 
 /// A directory refusal translated to the Space API's status and error shape.

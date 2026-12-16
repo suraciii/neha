@@ -9,10 +9,7 @@ pub use neha_space_api::identity::Account;
 
 use crate::db::DbRow;
 
-use super::{Identity, IdentityError};
-
-/// The longest display name a Membership accepts.
-pub const MAX_DISPLAY_NAME_CHARS: usize = 64;
+use super::{Identity, IdentityError, MAX_DISPLAY_NAME_CHARS};
 
 impl Identity {
     /// Returns the Space Owner, once its Membership exists.
@@ -23,7 +20,10 @@ impl Identity {
         q.push("SELECT id, display_name, is_admin, role FROM accounts WHERE ")
             .where_space()
             .push("role = 'owner' LIMIT 1");
-        let row = exec.fetch_optional(q).await?;
+        let row = exec
+            .fetch_optional(q)
+            .await
+            .map_err(crate::identity::database)?;
         row.as_ref().map(account_from_row).transpose()
     }
 
@@ -37,7 +37,10 @@ impl Identity {
             .push("id = ")
             .bind(account)
             .push(" LIMIT 1");
-        let row = exec.fetch_optional(q).await?;
+        let row = exec
+            .fetch_optional(q)
+            .await
+            .map_err(crate::identity::database)?;
         row.as_ref().map(account_from_row).transpose()
     }
 
@@ -47,10 +50,11 @@ impl Identity {
         let mut exec = read.exec();
         let mut q = exec.sql();
         q.push("SELECT id FROM accounts").where_space_only();
-        let rows = exec.fetch_all(q).await?;
+        let rows = exec.fetch_all(q).await.map_err(crate::identity::database)?;
         rows.iter()
             .map(|row| {
-                row.get_str("id")?
+                row.get_str("id")
+                    .map_err(crate::identity::database)?
                     .parse()
                     .map_err(|_| IdentityError::Corrupt)
             })
@@ -63,15 +67,17 @@ impl Identity {
         let mut exec = read.exec();
         let mut q = exec.sql();
         q.push("SELECT id, role FROM accounts").where_space_only();
-        let rows = exec.fetch_all(q).await?;
+        let rows = exec.fetch_all(q).await.map_err(crate::identity::database)?;
         let mut roles = HashMap::with_capacity(rows.len());
         for row in rows {
             let id: Id = row
-                .get_str("id")?
+                .get_str("id")
+                .map_err(crate::identity::database)?
                 .parse()
                 .map_err(|_| IdentityError::Corrupt)?;
             let role: Role = row
-                .get_str("role")?
+                .get_str("role")
+                .map_err(crate::identity::database)?
                 .parse()
                 .map_err(|_| IdentityError::Corrupt)?;
             roles.insert(id, role);
@@ -98,9 +104,9 @@ impl Identity {
                 .push(" OR is_admin <> ")
                 .bind_flag(role.administers())
                 .push(")");
-            exec.execute(q).await?
+            exec.execute(q).await.map_err(crate::identity::database)?
         };
-        tx.commit().await?;
+        tx.commit().await.map_err(crate::identity::database)?;
         Ok(updated > 0)
     }
 
@@ -117,12 +123,14 @@ impl Identity {
 }
 
 pub(super) fn account_from_row(row: &DbRow) -> Result<Account, IdentityError> {
-    let id = row.get_str("id")?;
-    let role = row.get_str("role")?;
+    let id = row.get_str("id").map_err(crate::identity::database)?;
+    let role = row.get_str("role").map_err(crate::identity::database)?;
     let role: Role = role.parse().map_err(|_| IdentityError::Corrupt)?;
     Ok(Account {
         id: id.parse().map_err(|_| IdentityError::Corrupt)?,
-        display_name: row.get_str("display_name")?,
+        display_name: row
+            .get_str("display_name")
+            .map_err(crate::identity::database)?,
         is_admin: role.administers(),
         role,
     })

@@ -608,10 +608,10 @@ pub enum HostingError {
     Io(#[from] std::io::Error),
     /// The Space home could not be opened.
     #[error("{0}")]
-    Home(#[from] neha_space::home::HomeError),
+    Home(String),
     /// The Space record could not be read.
     #[error("{0}")]
-    Store(#[from] neha_space::store::StoreError),
+    Store(String),
     /// A background task could not start.
     #[error("{0}")]
     Task(String),
@@ -743,9 +743,21 @@ impl From<neha_space::error::ApiError> for HostingError {
     }
 }
 
+impl From<neha_space::home::HomeError> for HostingError {
+    fn from(error: neha_space::home::HomeError) -> Self {
+        Self::Home(error.to_string())
+    }
+}
+
+impl From<neha_space::store::StoreError> for HostingError {
+    fn from(error: neha_space::store::StoreError) -> Self {
+        Self::Store(error.to_string())
+    }
+}
+
 impl From<neha_space::store::SqlError> for HostingError {
     fn from(error: neha_space::store::SqlError) -> Self {
-        Self::Store(error.into())
+        Self::Store(neha_space::store::StoreError::from(error).to_string())
     }
 }
 
@@ -757,7 +769,7 @@ impl From<SpaceBackendError> for HostingError {
             SpaceBackendError::Store(error) => Self::Store(error),
             SpaceBackendError::Identity(error) => Self::Identity(error),
             SpaceBackendError::Database(error) => {
-                Self::Store(neha_space::store::StoreError::Database(error.to_string()))
+                Self::Store(neha_space::store::StoreError::Database(error).to_string())
             }
             SpaceBackendError::Io(error) => Self::Io(error),
         }

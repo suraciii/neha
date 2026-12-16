@@ -4,26 +4,7 @@ use neha::id::Id;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-/// Counts of a Member's Space-side resources that leaving or removal disposes.
-///
-/// The preview names no Bot, Page, Group, or Standing Work: the caller only
-/// learns how much will change.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export_to = "host.ts")]
-pub struct DepartureImpact {
-    /// Bots the Member owns.
-    pub owned_bots: usize,
-    /// Owned Bots other Members may use.
-    pub shared_bots: usize,
-    /// Standing Work other Members created on those Bots.
-    pub affected_other_standing_work: usize,
-    /// Shared Pages that move to the Space Owner as read-only.
-    pub shared_pages_to_archive: usize,
-    /// Private Pages that will be deleted.
-    pub private_pages_deleted: usize,
-    /// Groups whose owner must choose an in-Group successor.
-    pub groups_needing_successor: usize,
-}
+pub use neha::space_backend::DepartureImpact;
 
 /// One Space Member projected through the existing Account-to-local-id mapping.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]

@@ -175,10 +175,15 @@ impl PgSpaceBackend {
         if self.additive_projections_present.load(Ordering::Relaxed) {
             return Ok(true);
         }
-        let mut conn = self.pool.acquire().await?;
+        let mut conn = self
+            .pool
+            .acquire()
+            .await
+            .map_err(crate::space_backend::database)?;
         let present =
             check_additive_projections_present(&self.additive_projections_present, &mut conn)
-                .await?;
+                .await
+                .map_err(crate::space_backend::database)?;
         Ok(present)
     }
 
@@ -186,16 +191,19 @@ impl PgSpaceBackend {
         if !self.ensure_additive_projections_present().await? {
             return Ok(None);
         }
-        let mut tx = ScopedPgTx::begin_read(&self.pool, space_id).await?;
+        let mut tx = ScopedPgTx::begin_read(&self.pool, space_id)
+            .await
+            .map_err(crate::space_backend::database)?;
         let row = sqlx::query(ROSTER_WATERMARK_SQL)
             .bind(*space_id.as_uuid())
             .fetch_optional(tx.conn_mut())
-            .await?;
-        tx.commit().await?;
+            .await
+            .map_err(crate::space_backend::database)?;
+        tx.commit().await.map_err(crate::space_backend::database)?;
         let Some(row) = row else {
             return Ok(None);
         };
-        Ok(parse_roster_watermark_row(&row)?)
+        parse_roster_watermark_row(&row).map_err(crate::space_backend::database)
     }
 
     /// Reads certified roster watermarks for a batch of Spaces inside one
@@ -214,25 +222,37 @@ impl PgSpaceBackend {
                 unique.push(space_id);
             }
         }
-        let mut transaction = self.pool.begin().await?;
+        let mut transaction = self
+            .pool
+            .begin()
+            .await
+            .map_err(crate::space_backend::database)?;
         sqlx::query("SET TRANSACTION READ ONLY")
             .execute(&mut *transaction)
-            .await?;
+            .await
+            .map_err(crate::space_backend::database)?;
         let mut watermarks = HashMap::with_capacity(unique.len());
         for space_id in unique {
             let space_uuid = *space_id.as_uuid();
-            set_space_config(&mut transaction, space_uuid).await?;
+            set_space_config(&mut transaction, space_uuid)
+                .await
+                .map_err(crate::space_backend::database)?;
             let row = sqlx::query(ROSTER_WATERMARK_SQL)
                 .bind(space_uuid)
                 .fetch_optional(&mut *transaction)
-                .await?;
+                .await
+                .map_err(crate::space_backend::database)?;
             if let Some(row) = row
-                && let Some(seq) = parse_roster_watermark_row(&row)?
+                && let Some(seq) =
+                    parse_roster_watermark_row(&row).map_err(crate::space_backend::database)?
             {
                 watermarks.insert(space_id, seq);
             }
         }
-        transaction.commit().await?;
+        transaction
+            .commit()
+            .await
+            .map_err(crate::space_backend::database)?;
         Ok(watermarks)
     }
 
@@ -240,10 +260,12 @@ impl PgSpaceBackend {
         &self,
         space_id: Id,
     ) -> Result<Option<DirectDirectory>, SpaceBackendError> {
-        let mut tx = ScopedPgTx::begin_repeatable_read(&self.pool, space_id).await?;
+        let mut tx = ScopedPgTx::begin_repeatable_read(&self.pool, space_id)
+            .await
+            .map_err(crate::space_backend::database)?;
         let result: Result<Option<DirectDirectory>, SpaceBackendError> = async {
             let Some(metadata) =
-                read_marker(tx.conn_mut(), space_id, &self.additive_projections_present).await?
+                read_marker(tx.conn_mut(), space_id, &self.additive_projections_present).await.map_err(crate::space_backend::database)?
             else {
                 return Ok(None);
             };
@@ -257,7 +279,7 @@ impl PgSpaceBackend {
             .bind(*space_id.as_uuid())
             .bind(["user", "space_settings"])
             .fetch_all(tx.conn_mut())
-            .await?;
+            .await.map_err(crate::space_backend::database)?;
             let Some(entity_rows) = rows
                 .iter()
                 .map(pg_row_to_stored_entity)
@@ -299,7 +321,7 @@ impl PgSpaceBackend {
             }))
         }
         .await;
-        tx.commit().await?;
+        tx.commit().await.map_err(crate::space_backend::database)?;
         result
     }
 
@@ -308,10 +330,14 @@ impl PgSpaceBackend {
         space_id: Id,
         account: Id,
     ) -> Result<Option<DepartureImpact>, SpaceBackendError> {
-        let mut tx = ScopedPgTx::begin_repeatable_read(&self.pool, space_id).await?;
+        let mut tx = ScopedPgTx::begin_repeatable_read(&self.pool, space_id)
+            .await
+            .map_err(crate::space_backend::database)?;
         let result: Result<Option<DepartureImpact>, SpaceBackendError> = async {
             let Some(metadata) =
-                read_marker(tx.conn_mut(), space_id, &self.additive_projections_present).await?
+                read_marker(tx.conn_mut(), space_id, &self.additive_projections_present)
+                    .await
+                    .map_err(crate::space_backend::database)?
             else {
                 return Ok(None);
             };
@@ -328,7 +354,8 @@ impl PgSpaceBackend {
             .bind(*space_id.as_uuid())
             .bind(["bot", "standing_work", "group", "board"])
             .fetch_all(tx.conn_mut())
-            .await?;
+            .await
+            .map_err(crate::space_backend::database)?;
             let mut entities = Vec::new();
             for row in &rows {
                 let Some(payload) = decode_entity(row, projection_seq) else {
@@ -352,14 +379,21 @@ impl PgSpaceBackend {
             .bind(*space_id.as_uuid())
             .bind(account.to_string())
             .fetch_all(tx.conn_mut())
-            .await?;
+            .await
+            .map_err(crate::space_backend::database)?;
             let mut page_rows = Vec::with_capacity(pages.len());
             for page in pages {
-                let owner: String = page.try_get("owner_id")?;
+                let owner: String = page
+                    .try_get("owner_id")
+                    .map_err(crate::space_backend::database)?;
                 if owner.parse::<Id>().ok() != Some(account) {
                     return Ok(None);
                 }
-                let source_chat: Id = match page.try_get::<String, _>("chat_id")?.parse() {
+                let source_chat: Id = match page
+                    .try_get::<String, _>("chat_id")
+                    .map_err(crate::space_backend::database)?
+                    .parse()
+                {
                     Ok(chat) => chat,
                     Err(_) => return Ok(None),
                 };
@@ -370,7 +404,10 @@ impl PgSpaceBackend {
                     },
                     Err(_) => return Ok(None),
                 };
-                let read_only = match page.try_get::<i32, _>("read_only")? {
+                let read_only = match page
+                    .try_get::<i32, _>("read_only")
+                    .map_err(crate::space_backend::database)?
+                {
                     0 => false,
                     1 => true,
                     _ => return Ok(None),
@@ -422,7 +459,7 @@ impl PgSpaceBackend {
             )))
         }
         .await;
-        tx.commit().await?;
+        tx.commit().await.map_err(crate::space_backend::database)?;
         result
     }
 }
@@ -437,16 +474,20 @@ impl PgSpaceBackend {
         compute_pool: &str,
     ) -> Result<(), SpaceBackendError> {
         if !crate::config::valid_compute_pool(compute_pool) {
-            return Err(SpaceBackendError::Store(crate::store::StoreError::Corrupt(
-                format!("invalid compute pool name {compute_pool:?}"),
-            )));
+            return Err(SpaceBackendError::Store(
+                crate::store::StoreError::Corrupt(format!(
+                    "invalid compute pool name {compute_pool:?}"
+                ))
+                .to_string(),
+            ));
         }
         let node = ClusterNode::start_without_override(
             self.control_pool.clone(),
             String::new(),
             compute_pool,
         )
-        .await?;
+        .await
+        .map_err(crate::space_backend::sql)?;
         let mut store: Option<Arc<ProjectedStore>> = None;
         let result = async {
             let opened = Store::open_postgres_with_node(
@@ -455,10 +496,13 @@ impl PgSpaceBackend {
                 space_id,
                 Some(node.clone()),
             )
-            .await?;
+            .await
+            .map_err(crate::space_backend::store)?;
             #[cfg(any(test, feature = "test-support"))]
             cold_provision_pause::pause(space_id).await;
-            let opened = ProjectedStore::open(Arc::new(opened)).await?;
+            let opened = ProjectedStore::open(Arc::new(opened))
+                .await
+                .map_err(crate::space_backend::store)?;
             store = Some(Arc::clone(&opened));
             let lease = opened
                 .space_lease()
@@ -477,10 +521,11 @@ impl PgSpaceBackend {
                 return Ok(());
             }
             if directory.roles.iter().any(|(_, role)| role.owns()) {
-                return Err(crate::store::StoreError::Corrupt(
-                    "the cold Space already has a different Owner".to_owned(),
-                )
-                .into());
+                return Err(crate::space_backend::store(
+                    crate::store::StoreError::Corrupt(
+                        "the cold Space already has a different Owner".to_owned(),
+                    ),
+                ));
             }
             let account = match identity
                 .delegated_account(crate::seam::DELEGATED_ISSUER, subject)
@@ -513,7 +558,8 @@ impl PgSpaceBackend {
                     format!("join:{}", account.id),
                     vec![joined],
                 ))
-                .await?;
+                .await
+                .map_err(crate::space_backend::store)?;
             Ok::<(), SpaceBackendError>(())
         }
         .await;
@@ -539,17 +585,20 @@ impl SpaceBackend for PgSpaceBackend {
         Box::pin(async move {
             let mut tx = ScopedPgTx::begin_read(&pool, space_id)
                 .await
-                .map_err(|error| crate::store::StoreError::Database(error.to_string()))?;
+                .map_err(|error| crate::store::StoreError::Database(error.to_string()))
+                .map_err(crate::space_backend::store)?;
             let exists: bool = sqlx::query_scalar(
                 "SELECT EXISTS(SELECT 1 FROM space_cursors WHERE space_id = $1)",
             )
             .bind(*space_id.as_uuid())
             .fetch_one(tx.conn_mut())
             .await
-            .map_err(|error| crate::store::StoreError::Database(error.to_string()))?;
+            .map_err(|error| crate::store::StoreError::Database(error.to_string()))
+            .map_err(crate::space_backend::store)?;
             tx.commit()
                 .await
-                .map_err(|error| crate::store::StoreError::Database(error.to_string()))?;
+                .map_err(|error| crate::store::StoreError::Database(error.to_string()))
+                .map_err(crate::space_backend::store)?;
             Ok(exists)
         })
     }
@@ -564,7 +613,9 @@ impl SpaceBackend for PgSpaceBackend {
             let (roles, roster_seq) = match this.read_directory_direct(space_id).await? {
                 Some(direct) => (direct.roles, direct.roster_seq),
                 None => {
-                    let state = read_projection(&pool, space_id).await?;
+                    let state = read_projection(&pool, space_id)
+                        .await
+                        .map_err(crate::space_backend::sql)?;
                     let roles = state
                         .users
                         .values()
@@ -621,7 +672,9 @@ impl SpaceBackend for PgSpaceBackend {
             if let Some(impact) = this.departure_impact_direct(space_id, account.id).await? {
                 return Ok(impact);
             }
-            let state = read_projection(&pool, space_id).await?;
+            let state = read_projection(&pool, space_id)
+                .await
+                .map_err(crate::space_backend::sql)?;
             Ok(super::departure_impact_for_state(&state, account.id))
         })
     }
@@ -629,7 +682,9 @@ impl SpaceBackend for PgSpaceBackend {
     fn prepare_restore(&self, space_id: Id) -> BoxFuture<'static, Result<u64, SpaceBackendError>> {
         let pool = self.pool.clone();
         Box::pin(async move {
-            let mut tx = ScopedPgTx::begin_space_tx(&pool, space_id).await?;
+            let mut tx = ScopedPgTx::begin_space_tx(&pool, space_id)
+                .await
+                .map_err(crate::space_backend::database)?;
             let space_uuid = *space_id.as_uuid();
             let lease_sql = format!(
                 "SELECT fencing_token, owner_pod_id, \
@@ -641,11 +696,16 @@ impl SpaceBackend for PgSpaceBackend {
             let lease = sqlx::query(sqlx::AssertSqlSafe(lease_sql.as_str()))
                 .bind(space_uuid)
                 .fetch_optional(tx.conn_mut())
-                .await?;
+                .await
+                .map_err(crate::space_backend::database)?;
             let epoch: i64 = if let Some(lease) = lease {
-                let live: bool = lease.try_get("live")?;
+                let live: bool = lease
+                    .try_get("live")
+                    .map_err(crate::space_backend::database)?;
                 if live {
-                    return Err(crate::store::StoreError::AlreadyOwned.into());
+                    return Err(crate::space_backend::store(
+                        crate::store::StoreError::AlreadyOwned,
+                    ));
                 }
                 sqlx::query_scalar(
                     "UPDATE space_leases SET owner_id = NULL, owner_pod_id = NULL, \
@@ -656,7 +716,8 @@ impl SpaceBackend for PgSpaceBackend {
                 )
                 .bind(space_uuid)
                 .fetch_one(tx.conn_mut())
-                .await?
+                .await
+                .map_err(crate::space_backend::database)?
             } else {
                 sqlx::query_scalar(
                     "INSERT INTO space_leases (space_id, fencing_token, draining) \
@@ -664,7 +725,8 @@ impl SpaceBackend for PgSpaceBackend {
                 )
                 .bind(space_uuid)
                 .fetch_one(tx.conn_mut())
-                .await?
+                .await
+                .map_err(crate::space_backend::database)?
             };
             crate::postgres::cluster::record_worker_cleanup_in(
                 tx.conn_mut(),
@@ -672,9 +734,12 @@ impl SpaceBackend for PgSpaceBackend {
                 u64::try_from(epoch).unwrap_or(0),
                 true,
             )
-            .await?;
-            crate::store::auxiliary::invalidate_restored_credentials_in(&mut tx.exec()).await?;
-            tx.commit().await?;
+            .await
+            .map_err(crate::space_backend::sql)?;
+            crate::store::auxiliary::invalidate_restored_credentials_in(&mut tx.exec())
+                .await
+                .map_err(crate::space_backend::sql)?;
+            tx.commit().await.map_err(crate::space_backend::database)?;
             Ok(u64::try_from(epoch).unwrap_or(0))
         })
     }
@@ -682,7 +747,9 @@ impl SpaceBackend for PgSpaceBackend {
     fn purge(&self, space_id: Id) -> BoxFuture<'static, Result<(), SpaceBackendError>> {
         let pool = self.pool.clone();
         Box::pin(async move {
-            purge(&pool, space_id).await?;
+            purge(&pool, space_id)
+                .await
+                .map_err(crate::space_backend::sql)?;
             Ok(())
         })
     }
@@ -752,7 +819,7 @@ mod tests {
     use crate::projection::{
         HOT_STATE_MANIFEST_VERSION, MAX_AUTHORITY_KIND_VERSION, StoredEntityRow,
     };
-    use crate::store::{AppendRequest, StoreError};
+    use crate::store::AppendRequest;
     use serde_json::json;
 
     struct ScopedTestQuery {
@@ -1726,7 +1793,8 @@ mod tests {
             .unwrap_err();
         assert!(matches!(
             error,
-            SpaceBackendError::Store(StoreError::UpgradeRequired { .. })
+            SpaceBackendError::Store(message)
+                if message.starts_with("this version must understand the recorded event kind")
         ));
         assert_eq!(
             database_snapshot(&fixture.pool, fixture.space).await,
@@ -2161,7 +2229,7 @@ mod tests {
                 .await
                 .unwrap_err();
             assert!(
-                matches!(error, SpaceBackendError::Store(StoreError::Corrupt(_))),
+                matches!(&error, SpaceBackendError::Store(message) if message.starts_with("record is corrupt:")),
                 "{invalid:?}: {error}"
             );
         }

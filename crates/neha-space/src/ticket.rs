@@ -10,9 +10,9 @@
 //! start writes under `spaces/<home-key>` named by its Space's home. A start
 //! only ever clears and writes its own Space's file.
 
+pub use crate::identity::MAX_PAIR_ATTEMPTS;
 pub(crate) use crate::identity::ticket::configuration_directory;
 pub use crate::identity::ticket::{
-    MAX_PAIR_ATTEMPTS, MAX_PAIR_PEERS, PairLimiter, SPACES_DIR, StartTicket, TICKET_FILE,
-    TICKET_TTL, TicketError, claim, clear, issue, issue_for_start, path, remove_file, secret,
-    space_key,
+    MAX_PAIR_PEERS, PairLimiter, SPACES_DIR, StartTicket, TICKET_FILE, TICKET_TTL, TicketError,
+    claim, clear, issue, issue_for_start, path, remove_file, secret, space_key,
 };

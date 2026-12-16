@@ -7,6 +7,7 @@
 //! numbers, timestamps, stable error codes, event classification, and
 //! the bounds a File must fit.
 
+pub mod auth_state;
 pub mod billing;
 pub mod blob;
 pub mod catalog;
@@ -22,14 +23,18 @@ pub mod file;
 pub mod folder;
 pub mod guides;
 pub mod id;
+pub mod identity;
 pub mod memory;
 pub mod plugin;
 pub mod record;
 pub mod redact;
 pub mod role;
 pub mod routing;
+pub mod schema;
+pub mod seam;
 pub mod search;
 pub mod seq;
+pub mod space_backend;
 pub mod ssh;
 pub mod surface;
 pub mod time;

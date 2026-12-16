@@ -32,7 +32,10 @@ impl Identity {
         .bind(issuer)
         .push(" AND i.subject = ")
         .bind(subject);
-        let row = exec.fetch_optional(q).await?;
+        let row = exec
+            .fetch_optional(q)
+            .await
+            .map_err(crate::identity::database)?;
         row.as_ref().map(account_from_row).transpose()
     }
 
@@ -48,12 +51,13 @@ impl Identity {
             .where_space()
             .push("issuer = ")
             .bind(issuer);
-        let rows = exec.fetch_all(q).await?;
+        let rows = exec.fetch_all(q).await.map_err(crate::identity::database)?;
         rows.into_iter()
             .map(|row| {
-                let subject = row.get_str("subject")?;
+                let subject = row.get_str("subject").map_err(crate::identity::database)?;
                 let account = row
-                    .get_str("account_id")?
+                    .get_str("account_id")
+                    .map_err(crate::identity::database)?
                     .parse()
                     .map_err(|_| IdentityError::Corrupt)?;
                 Ok((subject, account))
@@ -81,7 +85,9 @@ impl Identity {
             {
                 // Under PostgreSQL READ COMMITTED, serialize first-Owner creation
                 // per Space so a concurrent caller sees the winner's committed row.
-                exec.lock(LockKey::SpaceOwnerCreate(&space_id)).await?;
+                exec.lock(LockKey::SpaceOwnerCreate(&space_id))
+                    .await
+                    .map_err(crate::identity::database)?;
             }
 
             let mut existing = exec.sql();
@@ -97,9 +103,13 @@ impl Identity {
                 .bind(issuer)
                 .push(" AND i.subject = ")
                 .bind(subject);
-            if let Some(row) = exec.fetch_optional(existing).await? {
+            if let Some(row) = exec
+                .fetch_optional(existing)
+                .await
+                .map_err(crate::identity::database)?
+            {
                 let account = account_from_row(&row)?;
-                tx.commit().await?;
+                tx.commit().await.map_err(crate::identity::database)?;
                 return Ok(account);
             }
 
@@ -140,7 +150,7 @@ impl Identity {
                 if is_unique_violation(&error) {
                     IdentityError::NameTaken
                 } else {
-                    error.into()
+                    crate::identity::database(error)
                 }
             })?;
             if inserted != 1 {
@@ -154,7 +164,9 @@ impl Identity {
                 .col("subject", subject)
                 .col("created_at", created_at)
                 .finish();
-            exec.execute(link).await?;
+            exec.execute(link)
+                .await
+                .map_err(crate::identity::database)?;
 
             Account {
                 id,
@@ -163,7 +175,7 @@ impl Identity {
                 role,
             }
         };
-        tx.commit().await?;
+        tx.commit().await.map_err(crate::identity::database)?;
         Ok(account)
     }
 
@@ -178,7 +190,9 @@ impl Identity {
                 .where_space()
                 .push("account_id = ")
                 .bind(account);
-            exec.execute(del_identity).await?;
+            exec.execute(del_identity)
+                .await
+                .map_err(crate::identity::database)?;
 
             let mut del_account = exec.sql();
             del_account
@@ -186,9 +200,11 @@ impl Identity {
                 .where_space()
                 .push("id = ")
                 .bind(account);
-            exec.execute(del_account).await?;
+            exec.execute(del_account)
+                .await
+                .map_err(crate::identity::database)?;
         }
-        tx.commit().await?;
+        tx.commit().await.map_err(crate::identity::database)?;
         Ok(())
     }
 
@@ -201,6 +217,8 @@ impl Identity {
             .where_space()
             .push("account_id = ")
             .bind(account);
-        Ok(exec.fetch_opt_str(q).await?)
+        exec.fetch_opt_str(q)
+            .await
+            .map_err(crate::identity::database)
     }
 }

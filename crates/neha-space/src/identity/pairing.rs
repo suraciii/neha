@@ -13,30 +13,12 @@ use subtle::ConstantTimeEq;
 
 use crate::db::{LockKey, is_unique_violation};
 use crate::identity::{
-    DEVICE_BYTES, Identity, IdentityError, digest, normalize_code, now, random_base64, random_code,
+    DEVICE_BYTES, Identity, IdentityError, MAX_PENDING_PAIRINGS, MAX_PENDING_PER_SOURCE,
+    PAIRING_TTL_SECS, digest, normalize_code, now, random_base64, random_code,
 };
-
-/// How long a pairing code stays valid, in seconds.
-pub const PAIRING_TTL_SECS: i64 = 900;
 
 /// How many tries a pairing code allows before it is void.
 pub const MAX_CODE_TRIES: i64 = 5;
-
-/// How many pairings may wait for a User at once.
-///
-/// A machine whose code nobody entered holds a slot until the code expires.
-/// A source that fills the cap is refused rather than evicting another
-/// source's waiting pairing, so one caller cannot lock a User out.
-pub const MAX_PENDING_PAIRINGS: i64 = 16;
-
-/// How many pairings one source address may wait with at once.
-///
-/// Starting is unauthenticated, so one machine must not fill the global
-/// queue. A refused start tells the caller to try later.
-pub const MAX_PENDING_PER_SOURCE: i64 = 2;
-
-/// The time between two pairing polls a machine should observe.
-pub const PAIRING_POLL_SECS: u64 = 2;
 
 const PAIRING_ATTEMPTS: usize = 10;
 /// The window pairing attempts are counted over.
@@ -271,9 +253,9 @@ impl Identity {
                 .bind(owner)
                 .push(" AND computer = ")
                 .bind(computer);
-            exec.execute(q).await?;
+            exec.execute(q).await.map_err(crate::identity::database)?;
         }
-        tx.commit().await?;
+        tx.commit().await.map_err(crate::identity::database)?;
         Ok(())
     }
 
@@ -296,18 +278,24 @@ impl Identity {
             )
             .where_space_of("c")
             .push("c.owner IS NOT NULL");
-        let rows = exec.fetch_all(q).await?;
+        let rows = exec.fetch_all(q).await.map_err(crate::identity::database)?;
         let mut claims = Vec::with_capacity(rows.len());
         for row in rows {
-            let owner = row.get_opt_str("owner")?;
-            let computer = row.get_opt_str("computer")?;
+            let owner = row
+                .get_opt_str("owner")
+                .map_err(crate::identity::database)?;
+            let computer = row
+                .get_opt_str("computer")
+                .map_err(crate::identity::database)?;
             let (Some(owner), Some(computer)) = (owner, computer) else {
                 return Err(IdentityError::Corrupt);
             };
             claims.push(PairingClaim {
                 owner: owner.parse().map_err(|_| IdentityError::Corrupt)?,
                 computer: computer.parse().map_err(|_| IdentityError::Corrupt)?,
-                finalized: row.get_bool("finalized")?,
+                finalized: row
+                    .get_bool("finalized")
+                    .map_err(crate::identity::database)?,
             });
         }
         Ok(claims)
@@ -338,12 +326,12 @@ impl Identity {
             // One JSON array binding on SQLite keeps a large roster far under
             // its placeholder limit; PostgreSQL binds the array as `ANY`.
             .in_json_or_array(&requested);
-        let rows = exec.fetch_all(q).await?;
+        let rows = exec.fetch_all(q).await.map_err(crate::identity::database)?;
         let mut finalized = HashSet::new();
         let mut reserved = HashSet::new();
         for row in rows {
-            let computer = row.col_id(0)?;
-            if row.col_i64(1)? == 1 {
+            let computer = row.col_id(0).map_err(crate::identity::database)?;
+            if row.col_i64(1).map_err(crate::identity::database)? == 1 {
                 finalized.insert(computer);
             } else {
                 reserved.insert(computer);
@@ -378,7 +366,9 @@ impl Identity {
         let code = {
             let mut exec = tx.exec();
             if let Some(space_id) = self.space_id_string() {
-                exec.lock(LockKey::SpacePairing(&space_id)).await?;
+                exec.lock(LockKey::SpacePairing(&space_id))
+                    .await
+                    .map_err(crate::identity::database)?;
             }
 
             let mut sweep = exec.sql();
@@ -388,7 +378,9 @@ impl Identity {
                 .push("expires_at <= ")
                 .bind(now)
                 .push(" AND owner IS NULL");
-            exec.execute(sweep).await?;
+            exec.execute(sweep)
+                .await
+                .map_err(crate::identity::database)?;
 
             let mut waiting_q = exec.sql();
             waiting_q
@@ -396,7 +388,10 @@ impl Identity {
                 .where_space()
                 .push("owner IS NULL AND expires_at > ")
                 .bind(now);
-            let waiting = exec.fetch_i64(waiting_q).await?;
+            let waiting = exec
+                .fetch_i64(waiting_q)
+                .await
+                .map_err(crate::identity::database)?;
             if waiting >= MAX_PENDING_PAIRINGS {
                 return Err(IdentityError::TooManyPending);
             }
@@ -409,7 +404,10 @@ impl Identity {
                 .bind(now)
                 .push(" AND source = ")
                 .bind(source);
-            let from_source = exec.fetch_i64(source_q).await?;
+            let from_source = exec
+                .fetch_i64(source_q)
+                .await
+                .map_err(crate::identity::database)?;
             if from_source >= MAX_PENDING_PER_SOURCE {
                 return Err(IdentityError::TooManyPending);
             }
@@ -424,7 +422,11 @@ impl Identity {
                     .push("code_hash = ")
                     .bind(&code_hash)
                     .push(")");
-                if !exec.fetch_bool(check).await? {
+                if !exec
+                    .fetch_bool(check)
+                    .await
+                    .map_err(crate::identity::database)?
+                {
                     break (code, code_hash);
                 }
             };
@@ -445,11 +447,13 @@ impl Identity {
                 .col("tries", 0_i64)
                 .col("source", source)
                 .finish();
-            exec.execute(insert).await?;
+            exec.execute(insert)
+                .await
+                .map_err(crate::identity::database)?;
 
             code
         };
-        tx.commit().await?;
+        tx.commit().await.map_err(crate::identity::database)?;
         Ok(PairingStart { device, code })
     }
 
@@ -468,11 +472,17 @@ impl Identity {
         .where_space()
         .push("device_id = ")
         .bind(device);
-        let Some(row) = exec.fetch_optional(q).await? else {
+        let Some(row) = exec
+            .fetch_optional(q)
+            .await
+            .map_err(crate::identity::database)?
+        else {
             return Ok(None);
         };
 
-        let poll_hash = row.get_bytes("poll_hash")?;
+        let poll_hash = row
+            .get_bytes("poll_hash")
+            .map_err(crate::identity::database)?;
         let matches: bool = digest(poll_secret)
             .as_slice()
             .ct_eq(poll_hash.as_slice())
@@ -481,13 +491,21 @@ impl Identity {
             return Ok(None);
         }
 
-        let expires_at = row.get_i64("expires_at")?;
+        let expires_at = row
+            .get_i64("expires_at")
+            .map_err(crate::identity::database)?;
         if now >= expires_at {
             return Ok(None);
         }
-        let token_hash = row.get_bytes("token_hash")?;
-        let owner = row.get_opt_str("owner")?;
-        let computer = row.get_opt_str("computer")?;
+        let token_hash = row
+            .get_bytes("token_hash")
+            .map_err(crate::identity::database)?;
+        let owner = row
+            .get_opt_str("owner")
+            .map_err(crate::identity::database)?;
+        let computer = row
+            .get_opt_str("computer")
+            .map_err(crate::identity::database)?;
         match (owner, computer) {
             (Some(_), Some(computer)) => {
                 let computer: Id = computer.parse().map_err(|_| IdentityError::Corrupt)?;
@@ -500,7 +518,10 @@ impl Identity {
                     .push(" AND computer_id = ")
                     .bind(computer)
                     .push(" AND finalized = 1)");
-                let finalized = exec.fetch_bool(finalized_q).await?;
+                let finalized = exec
+                    .fetch_bool(finalized_q)
+                    .await
+                    .map_err(crate::identity::database)?;
                 if finalized {
                     Ok(Some(PairingState::Approved { computer }))
                 } else {
@@ -531,8 +552,13 @@ impl Identity {
                 .bind(now)
                 .push(" AND tries < ")
                 .bind(MAX_CODE_TRIES);
-            if exec.execute(update).await? != 1 {
-                tx.rollback().await?;
+            if exec
+                .execute(update)
+                .await
+                .map_err(crate::identity::database)?
+                != 1
+            {
+                tx.rollback().await.map_err(crate::identity::database)?;
                 return Ok(None);
             }
             let mut select = exec.sql();
@@ -541,14 +567,21 @@ impl Identity {
                 .where_space()
                 .push("code_hash = ")
                 .bind(&code_hash);
-            let row = exec.fetch_one(select).await?;
+            let row = exec
+                .fetch_one(select)
+                .await
+                .map_err(crate::identity::database)?;
             PairingRequest {
-                device: row.get_str("device_id")?,
-                machine: row.get_str("machine")?,
-                workspace: row.get_str("workspace")?,
+                device: row
+                    .get_str("device_id")
+                    .map_err(crate::identity::database)?,
+                machine: row.get_str("machine").map_err(crate::identity::database)?,
+                workspace: row
+                    .get_str("workspace")
+                    .map_err(crate::identity::database)?,
             }
         };
-        tx.commit().await?;
+        tx.commit().await.map_err(crate::identity::database)?;
         Ok(Some(request))
     }
 
@@ -579,8 +612,13 @@ impl Identity {
                 .bind(now)
                 .push(" AND tries < ")
                 .bind(MAX_CODE_TRIES);
-            if exec.execute(update).await? != 1 {
-                tx.commit().await?;
+            if exec
+                .execute(update)
+                .await
+                .map_err(crate::identity::database)?
+                != 1
+            {
+                tx.commit().await.map_err(crate::identity::database)?;
                 return Ok(false);
             }
 
@@ -592,7 +630,10 @@ impl Identity {
                 .bind(owner_str.as_str())
                 .push(" AND computer = ")
                 .bind(computer_str.as_str());
-            let token_hash = exec.fetch_bytes(select).await?;
+            let token_hash = exec
+                .fetch_bytes(select)
+                .await
+                .map_err(crate::identity::database)?;
 
             let mut insert = exec.sql();
             insert
@@ -606,12 +647,12 @@ impl Identity {
                 if is_unique_violation(&error) {
                     IdentityError::TokenTaken
                 } else {
-                    error.into()
+                    crate::identity::database(error)
                 }
             })?;
             true
         };
-        tx.commit().await?;
+        tx.commit().await.map_err(crate::identity::database)?;
         Ok(reserved)
     }
 
@@ -634,8 +675,12 @@ impl Identity {
                 .bind(owner_str.as_str())
                 .push(" AND computer = ")
                 .bind(computer_str.as_str());
-            let Some(token_hash) = exec.fetch_opt_bytes(select).await? else {
-                tx.commit().await?;
+            let Some(token_hash) = exec
+                .fetch_opt_bytes(select)
+                .await
+                .map_err(crate::identity::database)?
+            else {
+                tx.commit().await.map_err(crate::identity::database)?;
                 return Ok(false);
             };
 
@@ -647,14 +692,22 @@ impl Identity {
                 .bind(&token_hash)
                 .push(" AND computer_id = ")
                 .bind(computer_str.as_str());
-            if exec.execute(update).await? == 0 {
+            if exec
+                .execute(update)
+                .await
+                .map_err(crate::identity::database)?
+                == 0
+            {
                 let mut bound_q = exec.sql();
                 bound_q
                     .push("SELECT computer_id FROM computer_tokens WHERE ")
                     .where_space()
                     .push("token_hash = ")
                     .bind(&token_hash);
-                let bound = exec.fetch_opt_str(bound_q).await?;
+                let bound = exec
+                    .fetch_opt_str(bound_q)
+                    .await
+                    .map_err(crate::identity::database)?;
                 match bound.as_deref() {
                     None => {
                         let mut recover = exec.sql();
@@ -666,7 +719,12 @@ impl Identity {
                             .col("finalized", 1_i64)
                             .finish()
                             .on_conflict_do_nothing();
-                        if exec.execute(recover).await? != 1 {
+                        if exec
+                            .execute(recover)
+                            .await
+                            .map_err(crate::identity::database)?
+                            != 1
+                        {
                             return Err(IdentityError::ClaimNotFinishable);
                         }
                     }
@@ -676,7 +734,7 @@ impl Identity {
             }
             true
         };
-        tx.commit().await?;
+        tx.commit().await.map_err(crate::identity::database)?;
         Ok(finalized)
     }
 
@@ -694,8 +752,12 @@ impl Identity {
                 .bind(owner_str.as_str())
                 .push(" AND computer = ")
                 .bind(computer_str.as_str());
-            let Some(token_hash) = exec.fetch_opt_bytes(select).await? else {
-                tx.commit().await?;
+            let Some(token_hash) = exec
+                .fetch_opt_bytes(select)
+                .await
+                .map_err(crate::identity::database)?
+            else {
+                tx.commit().await.map_err(crate::identity::database)?;
                 return Ok(false);
             };
 
@@ -707,7 +769,9 @@ impl Identity {
                 .bind(owner_str.as_str())
                 .push(" AND computer = ")
                 .bind(computer_str.as_str());
-            exec.execute(clear_claim).await?;
+            exec.execute(clear_claim)
+                .await
+                .map_err(crate::identity::database)?;
 
             let mut del_token = exec.sql();
             del_token
@@ -717,10 +781,12 @@ impl Identity {
                 .bind(&token_hash)
                 .push(" AND computer_id = ")
                 .bind(computer_str.as_str());
-            exec.execute(del_token).await?;
+            exec.execute(del_token)
+                .await
+                .map_err(crate::identity::database)?;
             true
         };
-        tx.commit().await?;
+        tx.commit().await.map_err(crate::identity::database)?;
         Ok(released)
     }
 }

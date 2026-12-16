@@ -22,7 +22,7 @@ use rand::Rng as _;
 use sha2::{Digest as _, Sha256};
 use thiserror::Error;
 
-use super::{Identity, IdentityError};
+use super::{Identity, IdentityError, MAX_PAIR_ATTEMPTS};
 use crate::home::Home;
 
 /// The file name of the local ticket inside a Space's configuration folder.
@@ -34,8 +34,6 @@ pub const SPACES_DIR: &str = "spaces";
 /// How long an issued ticket stays valid.
 pub const TICKET_TTL: Duration = Duration::from_secs(600);
 
-/// The most pairing attempts one address may make per minute.
-pub const MAX_PAIR_ATTEMPTS: usize = 10;
 /// One machine polls about thirty times a minute; allow several machines
 /// behind one forwarded address without making polls free.
 const MAX_POLL_ATTEMPTS: usize = 120;
