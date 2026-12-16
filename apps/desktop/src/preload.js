@@ -99,10 +99,12 @@ if (pageKind === "trusted" && window.location.protocol === "neha:") {
       };
       // An older page omits mode and relayUrl; leaving them off keeps the
       // legacy proxy payload. A new invite token is write-only and only
-      // crosses when the page passes a string.
+      // crosses when the page passes a string; clearing the saved token is a
+      // write-only boolean request that only crosses when explicitly true.
       if (typeof config?.mode === "string") payload.mode = config.mode;
       if (typeof config?.relayUrl === "string") payload.relayUrl = config.relayUrl;
       if (typeof config?.relayToken === "string") payload.relayToken = config.relayToken;
+      if (config?.clearRelayToken === true) payload.clearRelayToken = true;
       return ipcRenderer.invoke(CHANNELS.remoteAccessSet, payload);
     },
     testRemoteAccess: (origin) =>

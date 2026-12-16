@@ -36,6 +36,8 @@ pub(super) enum RegisterError {
     GlobalLimit,
     /// The invite token reached its `max_active_tunnels`.
     TokenLimit,
+    /// The relay has started shutting down.
+    ShuttingDown,
 }
 
 /// The live tunnels keyed by slug.
@@ -43,6 +45,7 @@ pub(super) enum RegisterError {
 pub(super) struct Registry {
     sessions: HashMap<String, SessionHandle>,
     next_id: u64,
+    shutting_down: bool,
 }
 
 impl Registry {
@@ -62,6 +65,9 @@ impl Registry {
         open: mpsc::Sender<OpenRequest>,
         cancel: watch::Sender<bool>,
     ) -> Result<(u64, Option<SessionHandle>), RegisterError> {
+        if self.shutting_down {
+            return Err(RegisterError::ShuttingDown);
+        }
         let token_key = token.as_ref().map(|(key, _)| key.clone());
         if let Some((key, max_active)) = &token {
             let active = self
@@ -114,11 +120,6 @@ impl Registry {
         self.sessions.contains_key(slug)
     }
 
-    /// Returns the number of live tunnels.
-    pub(super) fn len(&self) -> usize {
-        self.sessions.len()
-    }
-
     /// Signals every live tunnel to end and returns how many were signalled.
     pub(super) fn cancel_all(&mut self) -> usize {
         let sessions: Vec<SessionHandle> =
@@ -128,6 +129,16 @@ impl Registry {
             let _ = session.cancel.send(true);
         }
         count
+    }
+
+    /// Stops new tunnel registrations from replacing live sessions.
+    pub(super) fn begin_shutdown(&mut self) {
+        self.shutting_down = true;
+    }
+
+    /// Returns whether shutdown has begun.
+    pub(super) fn is_shutting_down(&self) -> bool {
+        self.shutting_down
     }
 }
 
@@ -170,10 +181,10 @@ mod tests {
             .unwrap();
         assert_ne!(id1, id2);
         assert_eq!(replaced.expect("the old session").id, id1);
-        assert_eq!(registry.len(), 1);
+        assert_eq!(registry.sessions.len(), 1);
         assert!(!registry.remove_if_current("abcdefghijklmnop", id1));
         assert!(registry.remove_if_current("abcdefghijklmnop", id2));
-        assert_eq!(registry.len(), 0);
+        assert_eq!(registry.sessions.len(), 0);
     }
 
     #[test]
@@ -226,9 +237,40 @@ mod tests {
             receivers.push(cancel_rx);
         }
         assert_eq!(registry.cancel_all(), 2);
-        assert_eq!(registry.len(), 0);
+        assert_eq!(registry.sessions.len(), 0);
         for receiver in receivers {
             assert!(*receiver.borrow());
         }
+    }
+
+    #[test]
+    fn shutdown_refuses_a_reconnect_without_replacing_the_live_session() {
+        let mut registry = Registry::default();
+        let (open, _open_rx) = open_pair();
+        let (cancel, cancel_rx) = watch::channel(false);
+        let (id, replaced) = registry
+            .register("aaaaaaaaaaaaaaaa".to_owned(), None, 8, 64, open, cancel)
+            .unwrap();
+        assert!(replaced.is_none());
+
+        registry.begin_shutdown();
+        assert!(registry.is_shutting_down());
+        let (open, _open_rx) = open_pair();
+        let (cancel, _cancel_rx) = watch::channel(false);
+        assert_eq!(
+            registry
+                .register("aaaaaaaaaaaaaaaa".to_owned(), None, 8, 64, open, cancel)
+                .err(),
+            Some(RegisterError::ShuttingDown)
+        );
+        assert_eq!(
+            registry
+                .sessions
+                .get("aaaaaaaaaaaaaaaa")
+                .map(|session| session.id),
+            Some(id)
+        );
+        assert!(!*cancel_rx.borrow(), "the live session is not cancelled");
+        assert_eq!(registry.cancel_all(), 1);
     }
 }

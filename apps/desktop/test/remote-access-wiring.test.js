@@ -8,7 +8,7 @@ const vm = require("node:vm");
 
 const { CHANNELS } = require("../src/ipc-channels");
 const { emptyModel, withLocal, withRemoteAccess } = require("../src/selection");
-const { fakePid, loadMain: loadMainHarness } = require("./support/main-harness");
+const { fakePid, flush, loadMain: loadMainHarness } = require("./support/main-harness");
 
 // Synthetic Space pids used by the fake children below. The harness keeps a
 // kill aimed at these numbers from reaching a real process on the runner.
@@ -30,10 +30,42 @@ const ENABLED = {
   preventSleep: true,
   trustedProxies: "127.0.0.1,::1",
 };
+const RELAY = {
+  enabled: true,
+  mode: "relay",
+  relayUrl: "https://relay.example.com",
+  externalOrigin: "",
+  port: 7337,
+  preventSleep: true,
+  trustedProxies: "127.0.0.1,::1",
+};
 
 function setModel(main, model) {
   main.context.__model = model;
   vm.runInContext("model = __model;", main.context);
+}
+
+/** A fake Tray that records the menus the shell installs. */
+function recordingTray() {
+  const trays = [];
+  class RecordingTray {
+    constructor(icon) {
+      this.icon = icon;
+      this.handlers = {};
+      trays.push(this);
+    }
+    setToolTip(value) {
+      this.tooltip = value;
+    }
+    setContextMenu(value) {
+      this.menu = value;
+    }
+    on(name, listener) {
+      this.handlers[name] = listener;
+    }
+    destroy() {}
+  }
+  return { trays, Tray: RecordingTray };
 }
 
 function remoteAccessMenu(main) {
@@ -586,7 +618,16 @@ test("setLocale IPC persists the user locale, refreshes the tray and menu, and f
     assert.equal(trays[0].tooltip, "Neha — 本地计算机：离线");
     assert.deepEqual(
       trays[0].menu.map((item) => item.label ?? item.type),
-      ["打开 Neha", "separator", "本地计算机：离线", "远程访问：未开启", "separator", "退出 Neha"],
+      [
+        "打开 Neha",
+        "separator",
+        "本地计算机：离线",
+        "远程访问：未开启",
+        "separator",
+        "关闭窗口时退出",
+        "separator",
+        "退出 Neha",
+      ],
     );
 
     // Initial bootstrap sync from another origin must not overwrite an explicit saved choice.
@@ -990,4 +1031,300 @@ test("the Quit when window closes menu item refreshes the trusted launcher both 
   } finally {
     main.context.process.platform = platform;
   }
+});
+
+test("enabling relay Remote Access starts a stopped Local Space in the same save", async (t) => {
+  const main = loadMain(t);
+  setModel(main, withLocal(emptyModel(), { localComputer: false }));
+  let ensured = 0;
+  let restarted = 0;
+  main.context.__ensured = () => {
+    ensured += 1;
+  };
+  main.context.__restarted = () => {
+    restarted += 1;
+  };
+  vm.runInContext(
+    `
+      server = undefined;
+      ensureLocalSpace = async () => {
+        __ensured();
+        server = {};
+        localUrl = "http://neha-abc.localhost:7337/";
+        localOrigin = "http://neha-abc.localhost:7337";
+        return localUrl;
+      };
+      restartLocalSpace = async () => { __restarted(); return true; };
+    `,
+    main.context,
+  );
+  main.context.__relay = { ...RELAY, relayToken: "invite-token" };
+  const result = JSON.parse(
+    JSON.stringify(await vm.runInContext("setRemoteAccess(__relay)", main.context)),
+  );
+  assert.equal(result.ok, true);
+  assert.equal(result.warning, undefined);
+  assert.equal(ensured, 1, "the first save starts the stopped Space");
+  assert.equal(restarted, 0);
+  assert.equal(result.view.running, true);
+  assert.equal(result.view.hasRelayToken, true);
+  assert.equal(
+    fs.readFileSync(path.join(main.home, "space", "host", "relay-token"), "utf8"),
+    "invite-token\n",
+  );
+
+  // The following identical save is a no-op while it runs.
+  main.context.__relay = RELAY;
+  await vm.runInContext("setRemoteAccess(__relay)", main.context);
+  assert.equal(ensured, 1);
+  assert.equal(restarted, 0);
+});
+
+test("Connect phone reports refusals and open failures instead of swallowing them", async (t) => {
+  const main = loadMain(t, {
+    fetch: async () => new Response("ok", { status: 200 }),
+  });
+  const launcherOpened = [];
+  main.context.__launcherOpened = launcherOpened;
+  vm.runInContext(
+    `
+      showMainWindow = () => {};
+      showLauncher = async () => { __launcherOpened.push("launcher"); };
+      showLocalStartFailure = () => {};
+      showSpace = async (...args) => { __launcherOpened.push(["space", ...args]); };
+    `,
+    main.context,
+  );
+
+  setModel(main, withLocal(emptyModel(), { localComputer: false }));
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(await vm.runInContext("connectPhoneFromMenu()", main.context))),
+    { ok: false, message: "Remote Access is off." },
+  );
+
+  // Enabled without a saved Local Space entry: guide to the launcher and say so.
+  setModel(main, withRemoteAccess(emptyModel(), ENABLED));
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(await vm.runInContext("connectPhoneFromMenu()", main.context))),
+    { ok: false, message: "Start This computer before connecting a phone." },
+  );
+  assert.equal(launcherOpened.length, 1);
+
+  // A relay that cannot serve a QR is refused before opening the Space.
+  setModel(
+    main,
+    withRemoteAccess(withLocal(emptyModel(), { localComputer: false }), RELAY),
+  );
+  vm.runInContext("server = {}; relayReporter.authFailed();", main.context);
+  const blocked = JSON.parse(
+    JSON.stringify(await vm.runInContext("connectPhoneFromMenu()", main.context)),
+  );
+  assert.equal(blocked.ok, false);
+  assert.match(blocked.message, /relay/i);
+  assert.equal(launcherOpened.length, 1, "no Space was opened for a dead relay");
+
+  // A page that fails to open reports the failure with its message.
+  vm.runInContext(
+    `
+      server = {};
+      relayReporter.connected("https://abc.relay.example.com");
+      showSpace = async () => { throw new Error("page failed to load"); };
+    `,
+    main.context,
+  );
+  await flush();
+  const failed = JSON.parse(
+    JSON.stringify(await vm.runInContext("connectPhoneFromMenu()", main.context)),
+  );
+  assert.deepEqual(failed, { ok: false, message: "page failed to load" });
+  assert.equal(launcherOpened.at(-1), "launcher", "the launcher is the recovery path");
+
+  // Once a Space page opens, the action reports success.
+  vm.runInContext(
+    `
+      showSpace = async () => { __launcherOpened.push("space"); };
+      localUrl = "http://neha-abc.localhost:7337/";
+    `,
+    main.context,
+  );
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(await vm.runInContext("connectPhoneFromMenu()", main.context))),
+    { ok: true },
+  );
+});
+
+test("the menu and tray disable Connect Phone while the relay is not connected", async (t) => {
+  const { trays, Tray } = recordingTray();
+  const main = loadMain(t, {
+    Tray,
+    fetch: async () => new Response("ok", { status: 200 }),
+  });
+  const platform = main.context.process.platform;
+  main.context.process.platform = "win32";
+  try {
+    setModel(
+      main,
+      withRemoteAccess(withLocal(emptyModel(), { localComputer: false }), RELAY),
+    );
+    vm.runInContext(
+      `
+        server = {};
+        showMainWindow = () => {};
+        installTray();
+      `,
+      main.context,
+    );
+    const phoneItems = () => {
+      vm.runInContext("installMenu()", main.context);
+      const menuPhone = remoteAccessMenu(main)
+        .submenu.find((item) => item.label === "Connect Phone…");
+      const trayRemote = trays[0].menu.find((item) => item.label?.startsWith("Remote Access:"));
+      const trayPhone = trayRemote.submenu.find((item) => item.label === "Connect Phone…");
+      return { menuPhone, trayPhone };
+    };
+
+    for (const state of ["authFailed", "disconnected"]) {
+      vm.runInContext(`relayReporter.${state}();`, main.context);
+      const { menuPhone, trayPhone } = phoneItems();
+      assert.equal(menuPhone.enabled, false, state);
+      assert.equal(trayPhone.enabled, false, state);
+      const status = JSON.parse(
+        JSON.stringify(vm.runInContext("remoteAccessStatus()", main.context)),
+      );
+      assert.equal(status.relayUrl, RELAY.relayUrl);
+      assert.equal(status.mode, "relay");
+      assert.equal(status.enabled, true);
+      assert.equal(
+        status.relayStatus,
+        state === "authFailed" ? "auth_failed" : "disconnected",
+      );
+    }
+
+    vm.runInContext(
+      "relayReporter.connected('https://abc.relay.example.com');",
+      main.context,
+    );
+    await flush();
+    await flush();
+    const connected = phoneItems();
+    assert.equal(connected.menuPhone.enabled, undefined, "a connected relay re-enables the action");
+    assert.equal(connected.trayPhone.enabled, undefined);
+    const status = JSON.parse(
+      JSON.stringify(vm.runInContext("remoteAccessStatus()", main.context)),
+    );
+    assert.equal(status.relayStatus, "connected");
+    assert.equal(status.relayProbeStatus, "ok");
+  } finally {
+    main.context.process.platform = platform;
+  }
+});
+
+test("the Windows tray's Quit when window closes checkbox syncs the saved preference", (t) => {
+  const { trays, Tray } = recordingTray();
+  const main = loadMain(t, { Tray });
+  const platform = main.context.process.platform;
+  main.context.process.platform = "win32";
+  const launcherSent = [];
+  main.context.__launcherSent = launcherSent;
+  try {
+    setModel(main, withLocal(emptyModel(), { localComputer: false }));
+    vm.runInContext(
+      `
+        showMainWindow = () => {};
+        launcherView = {
+          webContents: {
+            isDestroyed: () => false,
+            send: (...args) => __launcherSent.push(args),
+          },
+        };
+        installTray();
+        installMenu();
+      `,
+      main.context,
+    );
+    const checkbox = () =>
+      trays[0].menu.find((item) => item.label === "Quit when window closes");
+    assert.equal(checkbox().type, "checkbox");
+    assert.equal(checkbox().checked, false);
+
+    checkbox().click({ checked: true });
+    assert.equal(vm.runInContext("model.quitOnClose", main.context), true);
+    assert.equal(checkbox().checked, true, "the rebuilt tray menu shows the new state");
+    assert.equal(launcherSent.at(-1)[1].quitOnClose, true);
+
+    checkbox().click({ checked: false });
+    assert.equal(vm.runInContext("model.quitOnClose", main.context), false);
+    assert.equal(checkbox().checked, false);
+    assert.equal(launcherSent.at(-1)[1].quitOnClose, false);
+  } finally {
+    main.context.process.platform = platform;
+  }
+});
+
+test("a packaged Windows tray uses icon.ico and the package ships it", (t) => {
+  const main = loadMain(t);
+  const platform = main.context.process.platform;
+  const packaged = main.electron.app.isPackaged;
+  main.context.process.platform = "win32";
+  main.electron.app.isPackaged = true;
+  main.context.process.resourcesPath = "C:/Neha/resources";
+  let icon;
+  try {
+    icon = vm.runInContext("trayIconPath()", main.context);
+  } finally {
+    main.electron.app.isPackaged = packaged;
+    delete main.context.process.resourcesPath;
+    main.context.process.platform = platform;
+  }
+  assert.equal(icon.endsWith(path.join("resources", "icon.ico")), true, icon);
+
+  const pkg = JSON.parse(
+    fs.readFileSync(path.join(__dirname, "..", "package.json"), "utf8"),
+  );
+  const resources = [
+    ...(pkg.build.extraResources ?? []),
+    ...(pkg.build.win?.extraResources ?? []),
+  ];
+  const icons = resources.filter((entry) => entry.to === "icon.ico");
+  assert.equal(icons.length, 1, "icon.ico is listed once");
+  assert.equal(icons[0].from, "build/icon.ico");
+  assert.equal(
+    fs.existsSync(path.join(__dirname, "..", "build", "icon.ico")),
+    true,
+    "the packaged icon exists",
+  );
+});
+
+test("clearing the token while turning Remote Access off restarts a running relay Space", async (t) => {
+  const main = loadMain(t);
+  setModel(
+    main,
+    withRemoteAccess(withLocal(emptyModel(), { localComputer: false }), RELAY),
+  );
+  const token = path.join(main.home, "space", "host", "relay-token");
+  fs.mkdirSync(path.dirname(token), { recursive: true });
+  fs.writeFileSync(token, "saved-token\n", { mode: 0o600 });
+  let restarts = 0;
+  main.context.__restarts = () => {
+    restarts += 1;
+  };
+  vm.runInContext(
+    `
+      computerControllers = new Map();
+      spaces = new Map();
+      server = { pid: 4 };
+      activeKey = null;
+      restartLocalSpace = async () => { __restarts(); return true; };
+    `,
+    main.context,
+  );
+  main.context.__relay = { ...RELAY, enabled: false, clearRelayToken: true };
+  const result = JSON.parse(
+    JSON.stringify(await vm.runInContext("setRemoteAccess(__relay)", main.context)),
+  );
+  assert.equal(result.ok, true);
+  assert.equal(result.view.enabled, false);
+  assert.equal(result.view.hasRelayToken, false);
+  assert.equal(restarts, 1, "turning the relay off restarts the running child once");
+  assert.equal(fs.existsSync(token), false);
 });

@@ -298,8 +298,8 @@ function registerIpc() {
   // Local Space's pairing dialog through the same path as the native menu.
   ipcMain.handle(CHANNELS.remoteAccessShowPairing, async (event) => {
     if (!isTrustedUiSender(event)) return { ok: false };
-    await ctx.connectPhoneFromMenu();
-    return { ok: true };
+    const result = await ctx.connectPhoneFromMenu();
+    return result && typeof result.ok === "boolean" ? result : { ok: false };
   });
 
   // The trusted pages' list. A Space page never reaches these.
@@ -420,8 +420,13 @@ function registerIpc() {
   // the Local Space's main frame may navigate the launcher; a Hosted Space or
   // a subframe of the Local Space is refused.
   ipcMain.handle(CHANNELS.spaceOpenRemoteAccess, (event) => {
-    if (ctx.keyOf(event.sender) !== selection.LOCAL_KEY) return { ok: false };
     if (!isSpaceMainFrameSender(event)) return { ok: false };
+    if (ctx.keyOf(event.sender) !== selection.LOCAL_KEY) return { ok: false };
+    if (ctx.activeKey !== selection.LOCAL_KEY || ctx.rootActive) return { ok: false };
+    if (ctx.mainWindow && (ctx.mainWindow.isDestroyed() || !ctx.mainWindow.isVisible())) {
+      return { ok: false };
+    }
+    if (!senderFrameBelongsToSpace(event, selection.LOCAL_KEY)) return { ok: false };
     ctx.showRemoteAccessSettings();
     return { ok: true };
   });

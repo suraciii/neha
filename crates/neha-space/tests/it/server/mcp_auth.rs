@@ -758,6 +758,290 @@ async fn an_external_origin_sign_in_follows_the_socket_origin() {
     running.shutdown().await;
 }
 
+/// A browser flow belongs to the origin that started it: another served origin
+/// can neither bind it nor finish its callback, and a same-origin callback
+/// carrying no nonce cookie is refused without consuming the flow.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_browser_bind_and_callback_must_stay_on_the_origin_that_started_the_flow() {
+    const EXTERNAL_HOST: &str = "remote.neha.test";
+    const EXTERNAL_ORIGIN: &str = "https://remote.neha.test";
+    let (mcp_url, authorization_server, _tokens, forms, _calls, _registrations, mcp_task, as_task) =
+        fake_sign_in_landscape().await;
+    let directory = tempfile::tempdir().unwrap();
+    let home = test_home(directory.path());
+    let running =
+        neha_space::test_support::server::start_with_external_origin(home, 0, EXTERNAL_ORIGIN)
+            .await
+            .unwrap();
+    let signed_in = neha_space::test_support::server::sign_in(&running, "Ada").await;
+    let token = signed_in["token"].as_str().unwrap();
+
+    // The browser that starts the flow reached the external HTTPS origin, so
+    // the flow records that origin.
+    let mut request = format!("ws://{}/api/socket", running.addr)
+        .into_client_request()
+        .unwrap();
+    request
+        .headers_mut()
+        .insert("host", EXTERNAL_HOST.parse().unwrap());
+    request
+        .headers_mut()
+        .insert("origin", EXTERNAL_ORIGIN.parse().unwrap());
+    request
+        .headers_mut()
+        .insert("authorization", format!("Bearer {token}").parse().unwrap());
+    let (mut socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+    socket
+        .send(Message::Text(
+            serde_json::to_string(&ClientFrame::Hello {
+                version: PROTOCOL_VERSION,
+                capabilities: Vec::new(),
+                time_zone: None,
+                release: None,
+            })
+            .unwrap()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    let _hello = next_frame(&mut socket, None).await;
+    let started = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::McpSignInStart(neha::surface::McpSignInStart {
+            server: None,
+            name: Some("docs".to_owned()),
+            url: Some(mcp_url.clone()),
+            scope: None,
+            redirect_uri: None,
+        }),
+    )
+    .await;
+    let sign_in: Id = serde_json::from_value(started["sign_in"].clone()).unwrap();
+    assert_eq!(
+        started["url"],
+        json!(format!(
+            "{EXTERNAL_ORIGIN}/api/mcp/signin/bind?sign_in={sign_in}"
+        )),
+        "the bind URL names the origin that started the flow"
+    );
+
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let bind_path = format!("http://{}/api/mcp/signin/bind", running.addr);
+    let callback_path = format!(
+        "/api/mcp/signin/{}/callback",
+        neha_space::oauth::issuer_key(&authorization_server)
+    );
+    let local_callback = format!("{}{callback_path}", running.browser_url());
+    let external_callback = format!("http://{}{callback_path}", running.addr);
+    let local_session = browser_session(&running, "Ada").await;
+
+    // Another served origin cannot bind the flow, even with the initiating
+    // account's session cookie for that origin: it reads the generic failure,
+    // receives no binding cookie, and is not redirected to the provider.
+    let local_bind = client
+        .get(format!("{}/api/mcp/signin/bind", running.browser_url()))
+        .header("cookie", &local_session)
+        .query(&[("sign_in", sign_in.to_string())])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(local_bind.status(), reqwest::StatusCode::BAD_REQUEST);
+    assert!(
+        local_bind.headers().get("set-cookie").is_none(),
+        "a wrong-origin bind sets no binding cookie"
+    );
+    assert!(
+        local_bind.headers().get("location").is_none(),
+        "a wrong-origin bind is not redirected to the provider"
+    );
+    let body = local_bind.text().await.unwrap();
+    assert!(body.contains("failed"), "{body}");
+    assert!(
+        !body.contains(&sign_in.to_string()),
+        "the page echoes no sign-in id: {body}"
+    );
+    let pending = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::McpSignInStatus { sign_in },
+    )
+    .await;
+    assert_eq!(
+        pending["state"],
+        json!("pending"),
+        "a wrong-origin bind leaves the flow pending"
+    );
+
+    // The external origin's bind sets the flow's binding cookie and redirects.
+    let bind = client
+        .get(&bind_path)
+        .header(reqwest::header::HOST, EXTERNAL_HOST)
+        .header("cookie", format!("__Host-neha_host={token}"))
+        .query(&[("sign_in", sign_in.to_string())])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bind.status(), reqwest::StatusCode::FOUND);
+    let cookie = bind
+        .headers()
+        .get("set-cookie")
+        .and_then(|value| value.to_str().ok())
+        .expect("the external bind answer sets the flow's nonce cookie")
+        .split(';')
+        .next()
+        .expect("the cookie's name and value")
+        .to_owned();
+    let location = bind
+        .headers()
+        .get("location")
+        .and_then(|value| value.to_str().ok())
+        .expect("the bind answer redirects");
+    let state = query_parameter(location, "state").expect("the redirect carries a state");
+    let cursor = running.test_fields().store.last_seq().await.unwrap();
+
+    // A callback delivered to the local origin without the nonce cookie is
+    // refused before the flow is consumed: the former bug read the flow's
+    // nonce under the callback's origin, found none on both sides, and
+    // exchanged the code as if the browser had been bound.
+    let cross = client
+        .get(&local_callback)
+        .query(&[
+            ("code", "fake-code"),
+            ("state", state.as_str()),
+            ("iss", authorization_server.as_str()),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cross.status(), reqwest::StatusCode::BAD_REQUEST);
+    assert!(
+        cross.headers().get("set-cookie").is_none(),
+        "a cross-origin callback clears no binding"
+    );
+    let body = cross.text().await.unwrap();
+    assert!(body.contains("failed"), "{body}");
+    assert!(
+        !body.contains(&state) && !body.contains("fake-code"),
+        "the page echoes neither the state nor the code: {body}"
+    );
+
+    // Even with the flow's valid cookie, the other origin cannot complete it.
+    let cross_cookie = client
+        .get(&local_callback)
+        .query(&[("code", "fake-code"), ("state", state.as_str())])
+        .header("cookie", &cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cross_cookie.status(), reqwest::StatusCode::BAD_REQUEST);
+    assert!(cross_cookie.headers().get("set-cookie").is_none());
+
+    // A same-origin callback with no nonce cookie is refused, as is one with
+    // another nonce: a missing binding is never a match.
+    let no_nonce = client
+        .get(&external_callback)
+        .header(reqwest::header::HOST, EXTERNAL_HOST)
+        .query(&[
+            ("code", "fake-code"),
+            ("state", state.as_str()),
+            ("iss", authorization_server.as_str()),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(no_nonce.status(), reqwest::StatusCode::BAD_REQUEST);
+    assert!(
+        no_nonce.headers().get("set-cookie").is_none(),
+        "a missing nonce clears no binding"
+    );
+    let body = no_nonce.text().await.unwrap();
+    assert!(body.contains("failed"), "{body}");
+    assert!(
+        !body.contains(&state) && !body.contains("fake-code"),
+        "the page echoes neither the state nor the code: {body}"
+    );
+    let wrong_nonce = client
+        .get(&external_callback)
+        .header(reqwest::header::HOST, EXTERNAL_HOST)
+        .header(
+            "cookie",
+            format!(
+                "{}=a-different-nonce",
+                test_support::sign_in_cookie_name(sign_in)
+            ),
+        )
+        .query(&[("code", "fake-code"), ("state", state.as_str())])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(wrong_nonce.status(), reqwest::StatusCode::BAD_REQUEST);
+    assert!(wrong_nonce.headers().get("set-cookie").is_none());
+
+    // None of the refused callbacks consumed the flow, exchanged its code, or
+    // wrote the record.
+    assert!(
+        forms.lock().unwrap().is_empty(),
+        "a refused callback exchanges no code"
+    );
+    assert_eq!(
+        running.test_fields().store.last_seq().await.unwrap(),
+        cursor,
+        "a refused callback appends no event"
+    );
+    let still_pending = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::McpSignInStatus { sign_in },
+    )
+    .await;
+    assert_eq!(still_pending["state"], json!("pending"));
+
+    // The valid same-origin callback still finishes the flow and stores the
+    // credential.
+    let page = client
+        .get(&external_callback)
+        .header(reqwest::header::HOST, EXTERNAL_HOST)
+        .header("cookie", &cookie)
+        .query(&[
+            ("code", "fake-code"),
+            ("state", state.as_str()),
+            ("iss", authorization_server.as_str()),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(page.status(), reqwest::StatusCode::OK);
+    let body = page.text().await.unwrap();
+    assert!(body.contains("finished"), "{body}");
+    let finished = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::McpSignInStatus { sign_in },
+    )
+    .await;
+    assert_eq!(finished["state"], json!("finished"));
+    let server: Id = serde_json::from_value(finished["server"].clone()).unwrap();
+    assert_eq!(
+        stored_bearer(&running, server).await.as_deref(),
+        Some("token-1"),
+        "the finished flow stores the Space's credential"
+    );
+    assert_eq!(
+        forms.lock().unwrap().len(),
+        1,
+        "only the valid callback exchanged its code"
+    );
+
+    socket.close(None).await.unwrap();
+    mcp_task.abort();
+    as_task.abort();
+    running.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_command_line_sign_in_finishes_with_the_loopback_code() {
     let (mcp_url, authorization_server, _tokens, forms, _calls, _registrations, mcp_task, as_task) =

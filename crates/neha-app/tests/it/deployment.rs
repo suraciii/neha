@@ -79,7 +79,12 @@ async fn backup_and_restore_round_trip_data_permissions_and_invalidate_credentia
     assert_eq!(manifest["space_count"], 1);
     assert_eq!(
         manifest["skipped"],
-        json!(["host/relay.key", "service.pid", "service.sock"])
+        json!([
+            "host/relay-token",
+            "host/relay.key",
+            "service.pid",
+            "service.sock"
+        ])
     );
     manifest["created_at"]
         .as_str()
@@ -119,6 +124,8 @@ async fn backup_and_restore_round_trip_data_permissions_and_invalidate_credentia
     }
     assert!(!listed.contains_key("host/relay.key"));
     assert!(!fixture.snapshot.join("host/relay.key").exists());
+    assert!(!listed.contains_key("host/relay-token"));
+    assert!(!fixture.snapshot.join("host/relay-token").exists());
     assert_eq!(listed["scripts/run.sh"]["mode"], 0o755);
     assert_eq!(listed["config/secret.env"]["mode"], 0o600);
     assert!(listed.contains_key(&format!("spaces/{SPACE_ID}/db/neha.sqlite3")));
@@ -160,6 +167,7 @@ async fn backup_and_restore_round_trip_data_permissions_and_invalidate_credentia
     assert!(!restored.join("service.sock").exists());
     assert!(!restored.join("service.pid").exists());
     assert!(!restored.join("host/relay.key").exists());
+    assert!(!restored.join("host/relay-token").exists());
     assert_eq!(
         fs::read_to_string(restored.join("runtime.sock/keep.txt")).expect("socket directory data"),
         "socket directory"
@@ -606,6 +614,7 @@ async fn restore_requires_force_and_keeps_the_previous_data_beside_the_target() 
     fs::write(target.join("old.txt"), "old data").expect("old data");
     fs::create_dir(target.join("host")).expect("the target host directory");
     write_private(&target.join("host/relay.key"), b"device-kept-relay-key");
+    write_private(&target.join("host/relay-token"), b"device-kept-relay-token");
 
     assert_failure(&restore(&fixture.snapshot, &target, false));
     assert_eq!(
@@ -623,12 +632,82 @@ async fn restore_requires_force_and_keeps_the_previous_data_beside_the_target() 
         b"device-kept-relay-key"
     );
     assert_eq!(mode(&target.join("host/relay.key")), 0o600);
+    assert_eq!(
+        fs::read(target.join("host/relay-token")).expect("the existing relay token survives"),
+        b"device-kept-relay-token"
+    );
+    assert_eq!(mode(&target.join("host/relay-token")), 0o600);
     let previous = previous_data_directories(fixture._root.path(), &target);
     assert_eq!(previous.len(), 1);
     assert_eq!(
         fs::read_to_string(previous[0].join("old.txt")).expect("preserved old data"),
         "old data"
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restore_strips_snapshot_device_files_unless_the_target_has_its_own() {
+    let fixture = seeded_fixture().await;
+    assert_success(&backup(&fixture.data, &fixture.snapshot));
+    inject_snapshot_device_files(
+        &fixture.snapshot,
+        b"snapshot-relay-key",
+        b"snapshot-relay-token",
+    );
+
+    // A snapshot from an older backup may still carry the two device-owned
+    // files; restoring one must never adopt another computer's identity or
+    // invite token when the target has none.
+    let fresh = fixture._root.path().join("fresh");
+    assert_success(&restore(&fixture.snapshot, &fresh, false));
+    assert!(!fresh.join("host/relay.key").exists());
+    assert!(!fresh.join("host/relay-token").exists());
+
+    // A forced restore keeps the target's own key and token, not the snapshot's.
+    let target = fixture._root.path().join("existing");
+    fs::create_dir(&target).expect("a non-empty target");
+    fs::write(target.join("old.txt"), "old data").expect("old data");
+    fs::create_dir(target.join("host")).expect("the target host directory");
+    write_private(&target.join("host/relay.key"), b"target-relay-key");
+    write_private(&target.join("host/relay-token"), b"target-relay-token");
+    assert_success(&restore(&fixture.snapshot, &target, true));
+    assert_eq!(
+        fs::read(target.join("host/relay.key")).expect("the target relay key survives"),
+        b"target-relay-key"
+    );
+    assert_eq!(
+        fs::read(target.join("host/relay-token")).expect("the target relay token survives"),
+        b"target-relay-token"
+    );
+    assert_eq!(mode(&target.join("host/relay.key")), 0o600);
+    assert_eq!(mode(&target.join("host/relay-token")), 0o600);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restore_refuses_a_symlinked_existing_host_directory() {
+    let fixture = seeded_fixture().await;
+    assert_success(&backup(&fixture.data, &fixture.snapshot));
+    let outside = fixture._root.path().join("outside");
+    fs::create_dir(&outside).expect("an outside host directory");
+    write_private(&outside.join("relay.key"), b"outside-relay-key");
+    write_private(&outside.join("relay-token"), b"outside-relay-token");
+    let target = fixture._root.path().join("target");
+    fs::create_dir(&target).expect("a non-empty target");
+    std::os::unix::fs::symlink(&outside, target.join("host"))
+        .expect("a symlinked target host directory");
+
+    let output = restore(&fixture.snapshot, &target, true);
+    assert_failure(&output);
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("symbolic link"),
+        "the symlinked host directory is named: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        fs::read(outside.join("relay.key")).expect("the outside key is untouched"),
+        b"outside-relay-key"
+    );
+    assert_no_staging(fixture._root.path());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -764,6 +843,10 @@ async fn seeded_fixture() -> Fixture {
     );
     set_mode(&fixture.data.join("scripts/run.sh"), 0o755);
     write_private(&fixture.data.join("host/relay.key"), b"device-relay-key");
+    write_private(
+        &fixture.data.join("host/relay-token"),
+        b"device-relay-token",
+    );
     write_private(&fixture.data.join("service.sock"), b"socket");
     write_private(&fixture.data.join("service.pid"), b"1234");
     write_private(
@@ -1126,6 +1209,29 @@ fn change_manifest(snapshot: &Path, change: impl FnOnce(&mut Value)) {
         serde_json::to_vec_pretty(&manifest).expect("encode the manifest"),
     )
     .expect("write the manifest");
+}
+
+fn inject_snapshot_device_files(snapshot: &Path, key: &[u8], token: &[u8]) {
+    write_private(&snapshot.join("host/relay.key"), key);
+    write_private(&snapshot.join("host/relay-token"), token);
+    change_manifest(snapshot, |manifest| {
+        let skipped = manifest["skipped"]
+            .as_array_mut()
+            .expect("manifest skipped files");
+        skipped.retain(|path| {
+            path.as_str()
+                .is_some_and(|path| path != "host/relay.key" && path != "host/relay-token")
+        });
+        let files = manifest["files"].as_array_mut().expect("manifest files");
+        for (path, bytes) in [("host/relay.key", key), ("host/relay-token", token)] {
+            files.push(json!({
+                "path": path,
+                "size": bytes.len(),
+                "sha256": hex_digest(&Sha256::digest(bytes)),
+                "mode": 0o600,
+            }));
+        }
+    });
 }
 
 fn clone_directory(source: &Path, destination: &Path) {

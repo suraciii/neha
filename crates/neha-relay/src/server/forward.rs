@@ -4,11 +4,14 @@
 use std::collections::HashSet;
 use std::error::Error as StdError;
 use std::future::Future as _;
+use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll};
+use std::time::Duration;
 
 use axum::body::Body;
 use axum::http::header::{
@@ -26,15 +29,29 @@ use tokio::time::Instant;
 
 use super::limits::TrafficLimiter;
 use super::registry::OpenRequest;
-use super::{
-    IDLE_TIMEOUT, OPEN_STREAM_TIMEOUT, RESPONSE_HEADER_TIMEOUT, SLOW_WRITE_TIMEOUT, ServerState,
-    UPGRADE_TIMEOUT,
-};
+use super::{IDLE_TIMEOUT, OPEN_STREAM_TIMEOUT, SLOW_WRITE_TIMEOUT, ServerState, UPGRADE_TIMEOUT};
+use crate::protocol::{canonical_ip, is_loopback};
 use crate::tunnel::tunnel_stream;
 use crate::tunnel::write_stream_header;
 
 /// The maximum bytes copied in one read from an upgraded connection.
 const TUNNEL_BUFFER_BYTES: usize = 16 * 1024;
+
+/// Returns the request's single `Host` header.
+///
+/// A missing or non-ASCII value returns `Ok(None)`; two or more `Host` values
+/// return `Err(())`, because HTTP/1.1 allows exactly one and an ambiguous Host
+/// must never be routed.
+pub(super) fn single_host(headers: &HeaderMap) -> Result<Option<&HeaderValue>, ()> {
+    let mut values = headers.get_all(HOST).iter();
+    let Some(first) = values.next() else {
+        return Ok(None);
+    };
+    if values.next().is_some() || first.to_str().is_err() {
+        return Err(());
+    }
+    Ok(Some(first))
+}
 
 /// Routes one public request whose path is not a relay endpoint.
 pub(super) async fn proxy_request(
@@ -42,17 +59,16 @@ pub(super) async fn proxy_request(
     peer: SocketAddr,
     request: Request<Body>,
 ) -> Response {
-    let Some(host) = request
-        .headers()
-        .get(HOST)
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_owned)
-    else {
-        return StatusCode::BAD_REQUEST.into_response();
+    let host = match single_host(request.headers()) {
+        Ok(Some(value)) => value.to_str().expect("single_host checks ASCII").to_owned(),
+        Ok(None) | Err(()) => return StatusCode::BAD_REQUEST.into_response(),
     };
     let Some(slug) = state.config.domain.slug_from_authority(&host) else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    if state.is_shutting_down() {
+        return shutting_down();
+    }
     let (visitor_ip, visitor) = visitor_address(&state, peer, request.headers());
     let Some(session) = state
         .registry
@@ -71,7 +87,7 @@ pub(super) async fn proxy_request(
     let Some(yamux_stream) = open_stream(&session, &slug).await else {
         return StatusCode::BAD_GATEWAY.into_response();
     };
-    let mut stream = tunnel_stream(yamux_stream);
+    let mut stream = PermittedStream::new(tunnel_stream(yamux_stream), permit);
     if write_stream_header(&mut stream, Some(visitor))
         .await
         .is_err()
@@ -89,62 +105,61 @@ pub(super) async fn proxy_request(
     let (parts, body) = request.into_parts();
     let on_upgrade = parts.extensions.get::<OnUpgrade>().cloned();
     let websocket = is_websocket_upgrade(&parts.headers);
-    let Some(request_host) = parts
-        .headers
-        .get(HOST)
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_owned)
-    else {
-        connection_task.abort();
-        return StatusCode::BAD_REQUEST.into_response();
-    };
     let target = parts
         .uri
         .path_and_query()
         .map_or("/", |value| value.as_str());
-    let Ok(uri) = Uri::builder()
-        .scheme("http")
-        .authority(request_host.as_str())
-        .path_and_query(target)
-        .build()
-    else {
+    let Ok(uri) = Uri::builder().path_and_query(target).build() else {
         connection_task.abort();
         return StatusCode::BAD_REQUEST.into_response();
     };
     let headers = forwarded_request_headers(&parts.headers, websocket);
-    let counted_request_body =
-        CountedBody::new(body, state.limiter.clone(), visitor_ip, None, "request");
-    let mut outbound = Request::new(counted_request_body);
+    let start = Instant::now();
+    let progress = Arc::new(BodyProgress::new(start));
+    let counted_request_body = CountedBody::new(body, state.limiter.clone(), visitor_ip, "request");
+    let request_body = ProgressBody::new(counted_request_body, Arc::clone(&progress));
+    let mut outbound = Request::new(request_body);
     *outbound.method_mut() = parts.method;
     *outbound.uri_mut() = uri;
     *outbound.version_mut() = Version::HTTP_11;
     *outbound.headers_mut() = headers;
-    let response =
-        match tokio::time::timeout(RESPONSE_HEADER_TIMEOUT, sender.send_request(outbound)).await {
-            Ok(Ok(response)) => response,
-            Ok(Err(error)) => {
-                connection_task.abort();
-                tracing::debug!(
-                    target: "neha::relay",
-                    event = "relay.forward.failed",
-                    error = %error,
-                    "the tunneled request failed"
-                );
-                if !state.limiter.allow(visitor_ip) {
-                    return too_many_requests();
+    let header_timeout = state.response_header_timeout();
+    let mut deadline = start + header_timeout;
+    let mut response_future = std::pin::pin!(sender.send_request(outbound));
+    let response = loop {
+        tokio::select! {
+            result = &mut response_future => match result {
+                Ok(response) => break response,
+                Err(error) => {
+                    connection_task.abort();
+                    tracing::debug!(
+                        target: "neha::relay",
+                        event = "relay.forward.failed",
+                        error = %error,
+                        "the tunneled request failed"
+                    );
+                    if !state.limiter.allow(visitor_ip) {
+                        return too_many_requests();
+                    }
+                    return StatusCode::BAD_GATEWAY.into_response();
                 }
-                return StatusCode::BAD_GATEWAY.into_response();
-            }
-            Err(_) => {
+            },
+            () = tokio::time::sleep_until(deadline) => {
+                let latest = progress.deadline(header_timeout);
+                if Instant::now() < latest {
+                    deadline = latest;
+                    continue;
+                }
                 connection_task.abort();
                 return StatusCode::GATEWAY_TIMEOUT.into_response();
             }
-        };
+        }
+    };
     let mut response = response;
     let status = response.status();
     let backend_upgrade = hyper::upgrade::on(&mut response);
     if status == StatusCode::SWITCHING_PROTOCOLS {
-        let Some(public_upgrade) = on_upgrade else {
+        let (Some(public_upgrade), true) = (on_upgrade, websocket) else {
             connection_task.abort();
             return StatusCode::BAD_GATEWAY.into_response();
         };
@@ -152,8 +167,9 @@ pub(super) async fn proxy_request(
         headers.insert(CONNECTION, HeaderValue::from_static("Upgrade"));
         headers.insert(UPGRADE, HeaderValue::from_static("websocket"));
         let limiter = state.limiter.clone();
+        let active = state.track_tunnel();
         tokio::spawn(async move {
-            let _permit = permit;
+            let _active = active;
             let _connection_task = connection_task;
             if let Err(error) =
                 tunnel_upgrade(public_upgrade, backend_upgrade, limiter, visitor_ip).await
@@ -176,7 +192,6 @@ pub(super) async fn proxy_request(
         response.into_body(),
         state.limiter.clone(),
         visitor_ip,
-        Some(permit),
         "response",
     );
     let mut answer = Response::new(Body::new(counted_response_body));
@@ -217,7 +232,7 @@ pub(super) fn visitor_address(
     peer: SocketAddr,
     headers: &HeaderMap,
 ) -> (IpAddr, SocketAddr) {
-    let mut ip = peer.ip();
+    let mut ip = canonical_ip(peer.ip());
     if state.config.trust_proxy
         && let Some(forwarded) = headers
             .get_all("x-forwarded-for")
@@ -226,7 +241,8 @@ pub(super) fn visitor_address(
             .and_then(|value| value.to_str().ok())
             .and_then(|value| value.rsplit(',').next())
             .and_then(|value| value.trim().parse::<IpAddr>().ok())
-        && !forwarded.is_loopback()
+            .map(canonical_ip)
+        && !is_loopback(forwarded)
         && !forwarded.is_unspecified()
     {
         ip = forwarded;
@@ -293,6 +309,15 @@ fn too_many_requests() -> Response {
     response
 }
 
+fn shutting_down() -> Response {
+    let mut response = Response::new(Body::from("the relay is shutting down"));
+    *response.status_mut() = StatusCode::SERVICE_UNAVAILABLE;
+    response
+        .headers_mut()
+        .insert(RETRY_AFTER, HeaderValue::from_static("1"));
+    response
+}
+
 fn tunnel_busy() -> Response {
     let mut response = Response::new(Body::from(
         "this tunnel already has its maximum concurrent streams; try again shortly",
@@ -306,6 +331,11 @@ fn tunnel_busy() -> Response {
 
 fn forwarded_request_headers(headers: &HeaderMap, websocket: bool) -> HeaderMap {
     let mut forwarded = end_to_end_headers(headers);
+    // `Host` is end-to-end, so a hop-by-hop `Connection: host` token must not
+    // strip the authority this request was routed for.
+    if let Ok(Some(host)) = single_host(headers) {
+        forwarded.insert(HOST, host.clone());
+    }
     if websocket {
         forwarded.insert(CONNECTION, HeaderValue::from_static("Upgrade"));
         forwarded.insert(UPGRADE, HeaderValue::from_static("websocket"));
@@ -424,24 +454,16 @@ struct CountedBody<B> {
     inner: B,
     limiter: TrafficLimiter,
     ip: IpAddr,
-    _permit: Option<OwnedSemaphorePermit>,
     direction: &'static str,
     idle: Pin<Box<tokio::time::Sleep>>,
 }
 
 impl<B> CountedBody<B> {
-    fn new(
-        inner: B,
-        limiter: TrafficLimiter,
-        ip: IpAddr,
-        permit: Option<OwnedSemaphorePermit>,
-        direction: &'static str,
-    ) -> Self {
+    fn new(inner: B, limiter: TrafficLimiter, ip: IpAddr, direction: &'static str) -> Self {
         Self {
             inner,
             limiter,
             ip,
-            _permit: permit,
             direction,
             idle: Box::pin(tokio::time::sleep(IDLE_TIMEOUT)),
         }
@@ -483,6 +505,125 @@ where
                 })))),
                 Poll::Pending => Poll::Pending,
             },
+        }
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.inner.is_end_stream()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.inner.size_hint()
+    }
+}
+
+/// A tunnel stream that owns its concurrency permit until the stream drops.
+///
+/// The hyper client connection (and, after a WebSocket upgrade, the tunnel
+/// task) owns this value, so the stream permit cannot be returned while Yamux
+/// still counts the stream as open.
+struct PermittedStream {
+    inner: crate::tunnel::TunnelStream,
+    _permit: OwnedSemaphorePermit,
+}
+
+impl PermittedStream {
+    fn new(inner: crate::tunnel::TunnelStream, permit: OwnedSemaphorePermit) -> Self {
+        Self {
+            inner,
+            _permit: permit,
+        }
+    }
+}
+
+impl AsyncRead for PermittedStream {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for PermittedStream {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.inner).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
+/// Tracks the last request-body progress while waiting for response headers.
+struct BodyProgress {
+    start: Instant,
+    last_progress_ms: AtomicU64,
+}
+
+impl BodyProgress {
+    fn new(start: Instant) -> Self {
+        Self {
+            start,
+            last_progress_ms: AtomicU64::new(0),
+        }
+    }
+
+    fn record(&self) {
+        let elapsed = u64::try_from(self.start.elapsed().as_millis()).unwrap_or(u64::MAX);
+        self.last_progress_ms.fetch_max(elapsed, Ordering::Relaxed);
+    }
+
+    fn deadline(&self, timeout: Duration) -> Instant {
+        let elapsed = Duration::from_millis(self.last_progress_ms.load(Ordering::Relaxed));
+        self.start + elapsed + timeout
+    }
+}
+
+/// Renews [`BodyProgress`] whenever the wrapped request body yields data.
+struct ProgressBody<B> {
+    inner: B,
+    progress: Arc<BodyProgress>,
+}
+
+impl<B> ProgressBody<B> {
+    fn new(inner: B, progress: Arc<BodyProgress>) -> Self {
+        Self { inner, progress }
+    }
+}
+
+impl<B> HttpBody for ProgressBody<B>
+where
+    B: HttpBody<Data = Bytes> + Unpin,
+    B::Error: Into<BoxError>,
+{
+    type Data = Bytes;
+    type Error = BoxError;
+
+    fn poll_frame(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
+        let this = self.get_mut();
+        match Pin::new(&mut this.inner).poll_frame(cx) {
+            Poll::Ready(Some(Ok(frame))) => {
+                if frame.data_ref().is_some_and(|data| !data.is_empty()) {
+                    this.progress.record();
+                }
+                Poll::Ready(Some(Ok(frame)))
+            }
+            Poll::Ready(Some(Err(error))) => Poll::Ready(Some(Err(error.into()))),
+            Poll::Ready(None) => Poll::Ready(None),
+            Poll::Pending => Poll::Pending,
         }
     }
 
@@ -569,5 +710,27 @@ where
                     "a slow tunnel write timed out",
                 )
             })??;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_request_needs_exactly_one_host_header() {
+        let mut headers = HeaderMap::new();
+        assert!(matches!(single_host(&headers), Ok(None)));
+        headers.insert(HOST, HeaderValue::from_static("relay.test"));
+        assert_eq!(
+            single_host(&headers)
+                .expect("one host")
+                .expect("a host")
+                .to_str()
+                .expect("an ASCII host"),
+            "relay.test"
+        );
+        headers.append(HOST, HeaderValue::from_static("other.test"));
+        assert!(single_host(&headers).is_err());
     }
 }

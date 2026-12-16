@@ -20,6 +20,7 @@ const {
   migrationCandidate,
   pathsOverlap,
   pollRemotePairing,
+  prefetchPairings,
   randomSecret,
   readPairings,
   refreshPairing,
@@ -584,4 +585,54 @@ test("remove-if keeps a record that names another Computer", async (t) => {
     computer: other,
   }), true);
   assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).spaces.length, 0);
+});
+
+test("pairing CLI children never inherit relay settings", async (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "neha-pairing-env-"));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const log = path.join(home, "env.log");
+  const wrapper = path.join(home, "env-neha.js");
+  fs.writeFileSync(
+    wrapper,
+    [
+      "#!/usr/bin/env node",
+      `require("node:fs").appendFileSync(${JSON.stringify(log)}, JSON.stringify({`,
+      '  url: process.env.NEHA_RELAY_URL ?? null,',
+      '  token: process.env.NEHA_RELAY_TOKEN ?? null,',
+      '  home: process.env.NEHA_COMPUTER_HOME ?? null,',
+      '}) + "\\n");',
+      `require(${JSON.stringify(FAKE_CLI)});`,
+      "",
+    ].join("\n"),
+    { mode: 0o755 },
+  );
+  const configFile = path.join(home, "computer", "computer.json");
+  const saved = {
+    url: process.env.NEHA_RELAY_URL,
+    token: process.env.NEHA_RELAY_TOKEN,
+  };
+  process.env.NEHA_RELAY_URL = "https://relay.example.com";
+  process.env.NEHA_RELAY_TOKEN = "inherited-secret";
+  try {
+    // The synchronous read path (`computer pairings --json`) and the async
+    // writer path both start from the Desktop's environment.
+    assert.deepEqual(readPairings(wrapper, configFile), { version: 2, spaces: [] });
+    await prefetchPairings(wrapper, configFile);
+  } finally {
+    if (saved.url === undefined) delete process.env.NEHA_RELAY_URL;
+    else process.env.NEHA_RELAY_URL = saved.url;
+    if (saved.token === undefined) delete process.env.NEHA_RELAY_TOKEN;
+    else process.env.NEHA_RELAY_TOKEN = saved.token;
+  }
+  const runs = fs
+    .readFileSync(log, "utf8")
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  assert.equal(runs.length, 2);
+  for (const run of runs) {
+    assert.equal(run.url, null, "the pairing CLI child does not inherit NEHA_RELAY_URL");
+    assert.equal(run.token, null, "the pairing CLI child does not inherit NEHA_RELAY_TOKEN");
+    assert.equal(run.home, path.join(home, "computer"));
+  }
 });

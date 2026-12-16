@@ -72,14 +72,23 @@ neha.example.com {
 
 Caddy obtains a certificate, preserves `Host`, forwards WebSocket upgrades, and sets the client address in `X-Forwarded-For`. Name the loopback proxy explicitly with `NEHA_TRUSTED_PROXIES=127.0.0.1` (the `Environment` line above); an unnamed peer is never trusted, even on loopback.
 
-For nginx, set these headers on the same origin:
+For nginx, define the upgrade map in the `http` block and set these headers on the same origin:
 
 ```nginx
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      close;
+}
+
+# In the server or location block:
 proxy_set_header Host $http_host;
 proxy_set_header X-Forwarded-For $remote_addr;
 proxy_http_version 1.1;
 proxy_set_header Upgrade $http_upgrade;
-proxy_set_header Connection "upgrade";
+proxy_set_header Connection $connection_upgrade;
+client_max_body_size 36m;
+proxy_read_timeout 3600s;
+proxy_request_buffering off;
 ```
 
 Overwrite `X-Forwarded-For` with the client address at the proxy. The Space reads the final value only from a proxy named in `NEHA_TRUSTED_PROXIES`. Name the proxy as a comma-separated list of addresses, CIDR ranges, or hostnames; a hostname is resolved once at start, so give the proxy a stable address or restart the Space after replacing it. A proxy that connects over loopback must be named too — use `127.0.0.1` or `::1` — because a process on the Space's machine, including a sandboxed one, shares that peer address and must not choose the client address a sign-in attempt counts against. The forwarded chain is single-hop: the proxy must overwrite `X-Forwarded-For`, or write its final value from the request's TCP peer. The Space cannot tell who wrote a well-formed value, so a proxy that only passes an earlier header through defeats this check. The public origin declares that TLS proxy; keep the Space's own listener on loopback or a private network so nothing reaches it directly.

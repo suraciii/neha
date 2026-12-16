@@ -69,6 +69,10 @@
         {
           "from": "resources/neha.exe",
           "to": "neha.exe"
+        },
+        {
+          "from": "build/icon.ico",
+          "to": "icon.ico"
         }
       ],
       "verifyUpdateCodeSignature": false,

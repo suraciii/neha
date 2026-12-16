@@ -326,6 +326,29 @@ test("both platforms show Remote Access status and only actionable items", () =>
   );
 });
 
+test("the application menu disables Connect Phone while the relay is not connected", () => {
+  for (const relayStatus of ["auth_failed", "disconnected"]) {
+    const menu = buildMenuTemplate(
+      menuState({
+        remoteAccess: { enabled: true, mode: "relay", relayStatus, hasLocalSpace: true },
+      }),
+    );
+    const remote = menu.find((item) => item.label === "Remote Access");
+    const phone = remote.submenu.find((item) => item.label === "Connect Phone…");
+    assert.ok(phone);
+    assert.equal(phone.enabled, false, relayStatus);
+  }
+  const connected = buildMenuTemplate(
+    menuState({
+      remoteAccess: { enabled: true, mode: "relay", relayStatus: "connected", hasLocalSpace: true },
+    }),
+  );
+  const connectedPhone = connected
+    .find((item) => item.label === "Remote Access")
+    .submenu.find((item) => item.label === "Connect Phone…");
+  assert.equal(connectedPhone.enabled, undefined);
+});
+
 test("buildMenuTemplate localizes labels for zh-CN", () => {
   const menu = buildMenuTemplate(menuState({
     locale: "zh-CN",

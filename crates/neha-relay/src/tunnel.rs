@@ -14,6 +14,16 @@ pub const STREAM_WINDOW_BYTES: usize = 256 * 1024;
 /// The upper bound on streams a tunnel can configure.
 pub const MAX_STREAMS_CEILING: usize = 1024;
 
+/// The largest WebSocket message and frame either end accepts.
+pub const MAX_WS_MESSAGE_BYTES: usize = 1024 * 1024;
+
+/// The extra Yamux stream slots reserved for streams that are closing.
+///
+/// A response body can release its stream permit before Yamux has finished
+/// removing the closed stream; the headroom keeps that hand-over from making
+/// `poll_new_outbound` return the fatal `TooManyStreams` error.
+const STREAM_HEADROOM: usize = 16;
+
 /// The laptop side's view of one relay stream, implementing Tokio I/O.
 pub type TunnelStream = Compat<yamux::Stream>;
 
@@ -31,15 +41,15 @@ pub enum StreamReadError {
 /// Returns the Yamux configuration for one tunnel.
 ///
 /// Each stream keeps the Yamux 256 KiB receive window, and the connection's
-/// total window is capped at one window per allowed stream, so one tunnel's
-/// buffered bytes are bounded by its stream limit. The stream ceiling carries
-/// one extra slot: a response body can release its stream permit before Yamux
-/// removes the closed stream, and the headroom keeps that hand-over from
-/// making `poll_new_outbound` return the fatal `TooManyStreams` error.
+/// total window is capped at one window per stream slot, so one tunnel's
+/// buffered bytes stay bounded by its stream limit plus the closing-stream
+/// headroom.
 #[must_use]
 pub fn yamux_config(max_streams: usize) -> yamux::Config {
     let max_streams = max_streams.clamp(1, MAX_STREAMS_CEILING);
-    let yamux_streams = max_streams.saturating_add(1);
+    let yamux_streams = max_streams
+        .saturating_add(STREAM_HEADROOM)
+        .min(MAX_STREAMS_CEILING);
     let mut config = yamux::Config::default();
     config.set_max_num_streams(yamux_streams);
     config.set_max_connection_receive_window(Some(yamux_streams * STREAM_WINDOW_BYTES));

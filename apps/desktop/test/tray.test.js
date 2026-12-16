@@ -342,3 +342,87 @@ test("tray localizes its tooltip, statuses, and submenus when locale changes", (
   assert.equal(native.menu[2].label, "Local Computer: Online (2 Spaces)");
   assert.equal(native.menu[3].label, "Stop Local Computer");
 });
+
+test("Connect Phone is disabled while the relay cannot serve a QR", () => {
+  for (const relayStatus of ["auth_failed", "disconnected"]) {
+    const { options, instances } = fixture({
+      remoteAccess: { enabled: true, mode: "relay", port: 7337, hasLocalSpace: true, relayStatus },
+    });
+    createTray(options);
+    const remote = instances[0].menu.find((item) => item.label?.startsWith("Remote Access:"));
+    const phone = remote.submenu.find((item) => item.label === "Connect Phone…");
+    assert.ok(phone);
+    assert.equal(phone.enabled, false, relayStatus);
+  }
+
+  // A connected relay keeps the action, and a proxy's status is never gated
+  // by a stale relay field.
+  let phones = 0;
+  const connected = fixture({
+    remoteAccess: {
+      enabled: true,
+      mode: "relay",
+      port: 7337,
+      hasLocalSpace: true,
+      relayStatus: "connected",
+    },
+    connectPhone: () => phones++,
+  });
+  createTray(connected.options);
+  const connectedRemote = connected.instances[0].menu.find(
+    (item) => item.label?.startsWith("Remote Access:"),
+  );
+  const connectedPhone = connectedRemote.submenu.find(
+    (item) => item.label === "Connect Phone…",
+  );
+  assert.equal(connectedPhone.enabled, undefined);
+  connectedPhone.click();
+  assert.equal(phones, 1);
+
+  const proxy = fixture({
+    remoteAccess: {
+      enabled: true,
+      mode: "proxy",
+      port: 7337,
+      hasLocalSpace: true,
+      relayStatus: "auth_failed",
+    },
+  });
+  createTray(proxy.options);
+  const proxyRemote = proxy.instances[0].menu.find(
+    (item) => item.label?.startsWith("Remote Access:"),
+  );
+  assert.equal(
+    proxyRemote.submenu.find((item) => item.label === "Connect Phone…").enabled,
+    undefined,
+  );
+});
+
+test("the Windows status item offers a synced Quit when window closes checkbox", () => {
+  const toggled = [];
+  const { options, instances } = fixture({
+    platform: "win32",
+    quitOnClose: false,
+    onQuitOnClose: (checked) => toggled.push(checked),
+  });
+  const tray = createTray(options);
+  const native = instances[0];
+  const checkbox = () =>
+    native.menu.find((item) => item.label === "Quit when window closes");
+  assert.ok(checkbox());
+  assert.equal(checkbox().type, "checkbox");
+  assert.equal(checkbox().checked, false);
+  checkbox().click({ checked: true });
+  assert.deepEqual(toggled, [true]);
+  tray.update({ quitOnClose: true });
+  assert.equal(checkbox().checked, true);
+
+  // The preference stays in the application menu on macOS; the status item
+  // does not duplicate it.
+  const mac = fixture({ platform: "darwin", quitOnClose: true });
+  createTray(mac.options);
+  assert.equal(
+    mac.instances[0].menu.some((item) => item.label === "Quit when window closes"),
+    false,
+  );
+});

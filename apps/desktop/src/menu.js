@@ -3,6 +3,39 @@
 
 const { formatComputerStatus, messages, normalizeLocale } = require("./i18n");
 
+/**
+ * Whether the relay's live state makes the Connect Phone dialog a dead end.
+ *
+ * A relay that never authenticated or currently sees no connection cannot
+ * serve a QR a phone could reach, so the native menu and tray disable that
+ * action until it connects again.
+ *
+ * @param {{ enabled?: boolean, mode?: string, relayStatus?: string | null } | null | undefined} remoteAccess
+ */
+function relayBlocksPhonePairing(remoteAccess) {
+  return (
+    remoteAccess?.mode === "relay" &&
+    (remoteAccess.relayStatus === "auth_failed" || remoteAccess.relayStatus === "disconnected")
+  );
+}
+
+/**
+ * One Connect Phone menu item, disabled when the relay cannot serve it.
+ *
+ * The same item shape reaches the application menu and the status-item menu,
+ * so both surfaces agree about when the action is unavailable.
+ *
+ * @param {ReturnType<typeof messages>} copy
+ * @param {{ mode?: string, relayStatus?: string | null } | null | undefined} remoteAccess
+ * @param {(() => any) | undefined} onClick
+ */
+function connectPhoneItem(copy, remoteAccess, onClick) {
+  if (relayBlocksPhonePairing(remoteAccess)) {
+    return { label: copy.connectPhone, enabled: false, click: onClick };
+  }
+  return { label: copy.connectPhone, click: onClick };
+}
+
 function buildMenuTemplate({
   platform,
   locale = "en-US",
@@ -19,7 +52,7 @@ function buildMenuTemplate({
   canStopAllComputers = false,
   canStopComputer = false,
   showComputerSummary = false,
-  remoteAccess = /** @type {{ enabled?: boolean, mode?: string, port?: number, hasLocalSpace?: boolean }} */ ({
+  remoteAccess = /** @type {{ enabled?: boolean, mode?: string, port?: number, hasLocalSpace?: boolean, relayStatus?: string | null }} */ ({
     enabled: false,
     port: 7337,
   }),
@@ -122,7 +155,7 @@ function buildMenuTemplate({
             : copy.remoteAccessOn(remoteAccess.port),
         enabled: false,
       },
-      ...(hasLocalSpace ? [{ label: copy.connectPhone, click: onConnectPhone }] : []),
+      ...(hasLocalSpace ? [connectPhoneItem(copy, remoteAccess, onConnectPhone)] : []),
       { label: copy.remoteAccessSettings, click: onRemoteAccessSettings },
       { type: "separator" },
       { label: copy.turnOffRemoteAccess, click: onTurnOffRemoteAccess },
@@ -211,4 +244,4 @@ function buildMenuTemplate({
   ];
 }
 
-module.exports = { buildMenuTemplate };
+module.exports = { buildMenuTemplate, connectPhoneItem, relayBlocksPhonePairing };

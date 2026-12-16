@@ -260,4 +260,33 @@ test("setRemoteAccess passes mode, relayUrl, and a string relayToken only", asyn
   assert.equal("relayToken" in payload, false, "a non-string token never crosses");
   assert.equal(payload.mode, "proxy");
   assert.equal(payload.relayUrl, "");
+
+  // Clearing the saved token is a write-only boolean request that crosses
+  // only when explicitly true.
+  await page.exposed.nehaDesktop.setRemoteAccess({
+    enabled: false,
+    mode: "relay",
+    relayUrl: "https://relay.example.com",
+    externalOrigin: "",
+    port: 7337,
+    preventSleep: true,
+    trustedProxies: "127.0.0.1,::1",
+    clearRelayToken: true,
+  });
+  const cleared = page.calls.at(-1)[1];
+  assert.equal(cleared.clearRelayToken, true);
+  assert.equal("relayToken" in cleared, false);
+
+  await page.exposed.nehaDesktop.setRemoteAccess({
+    enabled: true,
+    mode: "relay",
+    relayUrl: "https://relay.example.com",
+    externalOrigin: "",
+    port: 7337,
+    preventSleep: true,
+    trustedProxies: "127.0.0.1,::1",
+    clearRelayToken: false,
+  });
+  const kept = page.calls.at(-1)[1];
+  assert.equal("clearRelayToken" in kept, false, "a false clear request never crosses");
 });

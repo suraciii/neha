@@ -61,6 +61,7 @@ fn pending_sign_in(account: Id, server: Option<Id>, url: &str) -> PendingSignIn 
         name: None,
         url: url.to_owned(),
         bind_url: String::new(),
+        origin: "http://neha-test.localhost:8080".to_owned(),
         scope: neha::record::McpScope::Space,
         plan: sign_in_plan(),
         cli: false,

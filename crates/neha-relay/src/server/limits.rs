@@ -11,6 +11,8 @@ use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::protocol::canonical_ip;
+
 /// The most visitor addresses one hour's map holds.
 const MAX_ADDRESS_BUCKETS: usize = 4096;
 
@@ -67,6 +69,7 @@ impl TrafficLimiter {
     /// Returns whether the address has any budget left in this hour.
     #[must_use]
     pub fn allow(&self, address: IpAddr) -> bool {
+        let address = canonical_ip(address);
         if self.limit_bytes == 0 {
             return true;
         }
@@ -88,6 +91,7 @@ impl TrafficLimiter {
     /// the address map is full, the oldest bucket makes room for a new address.
     #[must_use]
     pub fn charge(&self, address: IpAddr, bytes: u64) -> bool {
+        let address = canonical_ip(address);
         if self.limit_bytes == 0 {
             return true;
         }
@@ -179,5 +183,16 @@ mod tests {
         }
         assert!(limiter.allow(address));
         assert!(limiter.charge(address, 1024 * 1024));
+    }
+
+    #[test]
+    fn an_ipv4_mapped_address_shares_the_ipv4_bucket() {
+        let limiter = TrafficLimiter::new(1);
+        let v4 = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 5));
+        let mapped = IpAddr::V6(Ipv4Addr::new(203, 0, 113, 5).to_ipv6_mapped());
+        assert!(limiter.charge(mapped, 600 * 1024));
+        assert!(limiter.allow(v4));
+        assert!(!limiter.charge(v4, 600 * 1024));
+        assert!(!limiter.allow(mapped));
     }
 }

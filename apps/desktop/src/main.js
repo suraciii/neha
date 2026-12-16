@@ -64,7 +64,7 @@ const { ensureAgentDesktop, MANIFEST } = require("./agent-desktop");
 const logs = require("./logs");
 const updater = require("./updater");
 const { hidesOnClose, keepsRunningOnClose, quitsWhenAllWindowsClosed } = require("./lifecycle");
-const { buildMenuTemplate } = require("./menu");
+const { buildMenuTemplate, relayBlocksPhonePairing } = require("./menu");
 const { createTray } = require("./tray");
 const {
   detectSystemTimeZone,
@@ -1311,23 +1311,27 @@ function installMenu() {
     },
     onStopAllLocalComputers: ctx.stopAllLocalComputersFromMenu,
     onRetryDriver: ctx.retryDriverInstallation,
-    onQuitOnClose: (checked) => {
-      ctx.writeModel(selection.setQuitOnClose(ctx.model, checked));
-      ctx.installMenu();
-      // The launcher's warning about closing the window only holds while
-      // this preference's effective behavior keeps the shell running.
-      broadcastRemoteAccessChanged(ctx.remoteAccessView());
-    },
+    onQuitOnClose: setQuitOnClose,
   });
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
   ctx.tray?.update({
     locale,
     status: computerStatus,
     canStopComputer: stops.length > 0,
+    quitOnClose: ctx.model.quitOnClose === true,
     spaces: stops,
     stopAll: ctx.stopAllLocalComputersFromMenu,
     remoteAccess: ctx.remoteAccessStatus(),
   });
+}
+
+/** Saves the close-window preference shared by the menu and the Windows tray. */
+function setQuitOnClose(checked) {
+  ctx.writeModel(selection.setQuitOnClose(ctx.model, checked === true));
+  ctx.installMenu();
+  // The launcher's warning about closing the window only holds while
+  // this preference's effective behavior keeps the shell running.
+  broadcastRemoteAccessChanged(ctx.remoteAccessView());
 }
 
 /** The menu's retry reads the spaces this shell knows, not a stale singleton. */
@@ -1354,6 +1358,7 @@ function installTray() {
     canStopComputer: [...ctx.computerControllers.values()].some(
       (controller) => controller.key !== selection.LOCAL_KEY && ctx.controllerBusy(controller),
     ),
+    quitOnClose: ctx.model.quitOnClose === true,
     remoteAccess: ctx.remoteAccessStatus(),
     show: ctx.showMainWindow,
     stop: () => {
@@ -1367,6 +1372,7 @@ function installTray() {
     },
     connectPhone: () => void ctx.connectPhoneFromMenu(),
     turnOffRemoteAccess: () => void ctx.turnOffRemoteAccess(),
+    onQuitOnClose: setQuitOnClose,
     quit: () => app.quit(),
   });
 }
@@ -1378,51 +1384,53 @@ function trayIconPath() {
       ? path.join(process.resourcesPath, "trayTemplate.png")
       : path.join(ctx.REPO_ROOT, "apps", "desktop", "build", "trayTemplate.png");
   }
-  // Windows ships its application icon as a resource and uses the .ico in
-  // development. Linux has no status item.
+  // Windows uses its application icon in both builds: the packaged resource
+  // copies build/icon.ico, and development reads the same .ico from the tree.
+  // Linux has no status item.
   return app.isPackaged
-    ? path.join(process.resourcesPath, "icon.png")
+    ? path.join(process.resourcesPath, "icon.ico")
     : path.join(ctx.REPO_ROOT, "apps", "desktop", "build", "icon.ico");
 }
 
 // ------------------------------------------------------------- remote access ---
 
-/** The file holding the relay invite token; a page only learns whether it exists. */
-function relayTokenFile() {
+/** The old token location outside the Space fence; migrated then removed. */
+function legacyRelayTokenFile() {
   return path.join(ctx.userDataDir(), "relay-token");
 }
 
-/** Reads the saved relay token for its existence alone, never logging it. */
-function savedRelayToken() {
+/**
+ * The file holding the relay invite token, inside the NEHA_HOME fence.
+ *
+ * A page only ever learns whether one exists; the token itself never crosses
+ * back to a renderer or a log.
+ */
+function relayTokenFile() {
+  return path.join(ctx.spaceHome(), "host", "relay-token");
+}
+
+/** The longest relay invite token; a longer value is refused unread. */
+const RELAY_TOKEN_MAX = 512;
+
+/** Reads one token file, trimmed; a missing, empty, or unreadable file is no token. */
+function readRelayTokenFile(file) {
   try {
-    const token = fs.readFileSync(ctx.relayTokenFile(), "utf8").trim();
+    const token = fs.readFileSync(file, "utf8").trim();
     return token === "" ? null : token;
   } catch {
     return null;
   }
 }
 
-/** Whether one usable relay invite token is saved on this computer. */
-function hasRelayToken() {
-  return savedRelayToken() !== null;
-}
-
-/** Validates a write-only relay token from a trusted save. */
-function parseRelayToken(value) {
-  if (typeof value !== "string") {
-    return { ok: false, message: "The relay invite token must be text." };
+/** Removes one file, logging only its error code; `true` when it is gone. */
+function removeFileQuietly(file, message) {
+  try {
+    fs.rmSync(file, { force: true });
+    return true;
+  } catch (error) {
+    if (message) ctx.log(message, error?.code || "I/O error");
+    return false;
   }
-  if (/[\r\n\0]/.test(value)) {
-    return {
-      ok: false,
-      message: "The relay invite token must be a single line without control characters.",
-    };
-  }
-  const token = value.trim();
-  if (token === "") {
-    return { ok: false, message: "Enter the relay invite token." };
-  }
-  return { ok: true, token };
 }
 
 /**
@@ -1430,7 +1438,9 @@ function parseRelayToken(value) {
  *
  * The temporary file lives in the same directory as the target so the rename
  * replaces it in one step; a failed write removes the temporary file and
- * leaves any previous token untouched.
+ * leaves any previous token untouched. The file and its directory are synced
+ * so a crash cannot leave a visible empty token. The legacy file is never
+ * touched here: callers remove it only after the new state is committed.
  */
 function writeRelayToken(token) {
   const target = ctx.relayTokenFile();
@@ -1457,75 +1467,254 @@ function writeRelayToken(token) {
     } catch {}
     throw error;
   }
+  try {
+    fs.chmodSync(target, 0o600);
+  } catch {}
+  if (process.platform !== "win32") {
+    try {
+      const directory = fs.openSync(dir, "r");
+      try {
+        fs.fsyncSync(directory);
+      } finally {
+        fs.closeSync(directory);
+      }
+    } catch {}
+  }
+}
+
+/**
+ * Resolves the saved relay token at the fenced path, migrating a legacy copy.
+ *
+ * Migration counts as complete only when the fenced copy exists and the old
+ * userData copy is gone. A failed write or a failed removal of the old copy
+ * reports no token and keeps the old file, so a half-migrated secret is never
+ * used as the active token; every read retries the cleanup, so a fixed
+ * permission converges on the next read, save, or start.
+ *
+ * @returns {{ token: string | null, problem: "missing" | "unreadable" | "unmigratable" | "legacy-unremovable" | null }}
+ */
+function resolveRelayToken() {
+  const target = ctx.relayTokenFile();
+  const legacy = legacyRelayTokenFile();
+  const legacyExists = fs.existsSync(legacy);
+  if (fs.existsSync(target)) {
+    // Read the fenced copy before touching the legacy one: a damaged or
+    // momentarily unreadable target must not take the last usable copy with
+    // it. Once the fenced token is readable, removing the old copy can no
+    // longer lose the secret.
+    const token = readRelayTokenFile(target);
+    if (token === null) return { token: null, problem: "unreadable" };
+    if (
+      legacyExists &&
+      !removeFileQuietly(legacy, "the legacy relay invite token file could not be removed:")
+    ) {
+      return { token: null, problem: "legacy-unremovable" };
+    }
+    return { token, problem: null };
+  }
+  if (!legacyExists) return { token: null, problem: "missing" };
+  const legacyToken = readRelayTokenFile(legacy);
+  if (legacyToken === null) return { token: null, problem: "unreadable" };
+  const parsed = parseRelayToken(legacyToken);
+  if ("message" in parsed) return { token: null, problem: "unreadable" };
+  try {
+    writeRelayToken(parsed.token);
+  } catch (error) {
+    ctx.log("the legacy relay invite token could not be migrated:", error?.code || "I/O error");
+    return { token: null, problem: "unmigratable" };
+  }
+  if (!removeFileQuietly(legacy, "the legacy relay invite token file could not be removed:")) {
+    return { token: null, problem: "legacy-unremovable" };
+  }
+  return { token: parsed.token, problem: null };
+}
+
+/** One sentence for a token state that blocked a start or left cleanup pending. */
+function relayTokenProblemMessage(problem) {
+  if (problem === "unmigratable") {
+    return "The saved relay invite token could not be migrated into the Space folder; check its file permissions and try again.";
+  }
+  if (problem === "legacy-unremovable") {
+    return "The legacy relay invite token could not be removed from the old location; check its file permissions and try again.";
+  }
+  if (problem === "unreadable") {
+    return "The saved relay invite token could not be read; enter it again in Remote Access settings.";
+  }
+  return "Relay Remote Access needs a saved relay invite token; enter it in Remote Access settings.";
+}
+
+/** Reads the saved relay token for existence or rollback, never logging it. */
+function savedRelayToken() {
+  return resolveRelayToken().token;
+}
+
+/** Whether one usable relay invite token is saved on this computer. */
+function hasRelayToken() {
+  return savedRelayToken() !== null;
+}
+
+/**
+ * Makes sure one usable relay invite token is ready at the fenced path.
+ *
+ * A cold start can launch a saved relay Local Space before any Remote Access
+ * view or save runs. The start asks for this preparation explicitly: it runs
+ * the legacy migration and reports whether the relay child has a token file
+ * to read, so a missing or unmigratable token fails the start clearly instead
+ * of handing the CLI a path that does not exist.
+ */
+function prepareRelayToken() {
+  const { token, problem } = resolveRelayToken();
+  return token === null
+    ? { ok: false, message: relayTokenProblemMessage(problem) }
+    : { ok: true };
+}
+
+/**
+ * The visible warning for a save whose legacy token copy is still outside
+ * the fence. A save reports it instead of claiming success; the next read or
+ * retry removes the old copy once permissions allow.
+ */
+function legacyTokenCleanupWarning() {
+  const { problem } = resolveRelayToken();
+  return problem === "legacy-unremovable" || problem === "unmigratable"
+    ? relayTokenProblemMessage(problem)
+    : null;
+}
+
+/**
+ * Validates a write-only relay token from a trusted save.
+ *
+ * The token crosses into an HTTP header on the relay connection, so only
+ * visible ASCII is accepted: non-ASCII bytes and control characters are
+ * refused before trimming, and the trimmed value must be non-empty, contain
+ * no spaces, and fit the length limit. The refusal never echoes the value.
+ */
+function parseRelayToken(value) {
+  if (typeof value !== "string") {
+    return { ok: false, message: "The relay invite token must be text." };
+  }
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code < 0x20 || code > 0x7e) {
+      return {
+        ok: false,
+        message:
+          "The relay invite token must be one line of visible ASCII characters without control characters.",
+      };
+    }
+  }
+  const token = value.trim();
+  if (token === "") {
+    return { ok: false, message: "Enter the relay invite token." };
+  }
+  if (token.length > RELAY_TOKEN_MAX) {
+    return {
+      ok: false,
+      message: `The relay invite token must be at most ${RELAY_TOKEN_MAX} characters.`,
+    };
+  }
+  if (token.includes(" ")) {
+    return { ok: false, message: "The relay invite token must not contain spaces." };
+  }
+  return { ok: true, token };
+}
+
+/** Removes both token copies; the fenced file goes last so a failure cannot resurrect it. */
+function removeRelayToken() {
+  fs.rmSync(legacyRelayTokenFile(), { force: true });
+  fs.rmSync(ctx.relayTokenFile(), { force: true });
 }
 
 /** The relay connection state reported by the Local Space child. */
 let relayStatus = null;
 let relayOrigin = null;
 let relayLatencyMs = null;
+/** The health probe's own state; only meaningful while connected. */
+let relayProbeStatus = null;
+let relayProbeReason = null;
 let relayProbeGeneration = 0;
 
 /**
  * Records one relay state and tells the open trusted launcher when it changed.
  *
  * Every change advances the probe generation so a health check from an older
- * connection can never write its latency into a newer state.
+ * connection can never write its latency or failure into a newer state.
  */
-function setRelayState(status, origin = null, latency = null) {
+function setRelayState(
+  status,
+  origin = null,
+  latency = null,
+  probeStatus = null,
+  probeReason = null,
+) {
   const changed =
-    relayStatus !== status || relayOrigin !== origin || relayLatencyMs !== latency;
+    relayStatus !== status ||
+    relayOrigin !== origin ||
+    relayLatencyMs !== latency ||
+    relayProbeStatus !== probeStatus ||
+    relayProbeReason !== probeReason;
   relayStatus = status;
   relayOrigin = origin;
   relayLatencyMs = latency;
+  relayProbeStatus = probeStatus;
+  relayProbeReason = probeReason;
   relayProbeGeneration += 1;
   if (changed) broadcastRemoteAccessChanged(ctx.remoteAccessView());
+}
+
+/** The probe reason class the view may carry; `invalid` folds into unreachable. */
+function probeReasonClass(reason) {
+  return reason === "tls" || reason === "host" || reason === "timeout" ? reason : "unreachable";
 }
 
 /**
  * Reports the Local Space child's relay connection to the trusted launcher.
  *
  * `connected` broadcasts immediately and warms Caddy's on-demand certificate
- * through the origin's `/healthz`; a failed probe logs only its safe class and
- * keeps the QR action available. The token never reaches this state.
+ * through the origin's `/healthz` and reports the probe's own live state; a
+ * failed probe logs only its safe class. The token never reaches this state.
  */
 const relayReporter = {
   connecting() {
-    setRelayState("connecting", null, null);
+    setRelayState("connecting");
   },
   connected(origin) {
     const value = typeof origin === "string" ? origin : "";
-    setRelayState("connected", value === "" ? null : value, null);
     if (value === "") {
+      setRelayState("connected", null, null, null, null);
       ctx.log("the relay connected without an external origin");
       return;
     }
+    setRelayState("connected", value, null, "probing", null);
     const generation = relayProbeGeneration;
     void probeRemoteAccess(value, { timeoutMs: 15_000, fetch: lib.fetch }).then(
       (result) => {
         if (generation !== relayProbeGeneration) return;
         if (relayStatus !== "connected" || relayOrigin !== value) return;
         if ("reason" in result) {
-          ctx.log(`the relay health probe failed: ${result.reason}`);
+          const reason = probeReasonClass(result.reason);
+          ctx.log(`the relay health probe failed: ${reason}`);
+          setRelayState("connected", value, null, "failed", reason);
           return;
         }
-        relayLatencyMs = result.latencyMs;
-        broadcastRemoteAccessChanged(ctx.remoteAccessView());
+        setRelayState("connected", value, result.latencyMs, "ok", null);
       },
       () => {
         if (generation !== relayProbeGeneration) return;
         if (relayStatus !== "connected" || relayOrigin !== value) return;
         ctx.log("the relay health probe failed: unreachable");
+        setRelayState("connected", value, null, "failed", "unreachable");
       },
     );
   },
   disconnected() {
-    setRelayState("disconnected", null, null);
+    setRelayState("disconnected");
   },
   authFailed() {
-    setRelayState("auth_failed", null, null);
+    setRelayState("auth_failed");
   },
   reset() {
-    setRelayState(null, null, null);
+    setRelayState(null);
   },
 };
 ctx.relayReporter = relayReporter;
@@ -1533,13 +1722,19 @@ ctx.relayReporter = relayReporter;
 /** What the native menu and tray read to label Remote Access. */
 function remoteAccessStatus() {
   const config = selection.remoteAccessConfig(ctx.model);
+  const relayActive = config.enabled && config.mode === "relay" && Boolean(ctx.server);
   return {
     enabled: config.enabled,
     mode: config.mode,
+    relayUrl: config.relayUrl,
     port: config.port,
     // Connect phone is a Local Space action; without a saved entry there is
     // no Space to open and the launcher is the place to start one.
     hasLocalSpace: Boolean(ctx.model.local),
+    // The relay's live state lets the menu and tray disable a pairing action
+    // that could only show a QR no phone can reach.
+    relayStatus: relayActive ? relayStatus : null,
+    relayProbeStatus: relayActive && relayStatus === "connected" ? relayProbeStatus : null,
   };
 }
 
@@ -1565,6 +1760,11 @@ function remoteAccessView() {
     relayStatus: relayActive ? relayStatus : null,
     relayOrigin: relayActive && relayStatus === "connected" ? relayOrigin : null,
     relayLatencyMs: relayActive && relayStatus === "connected" ? relayLatencyMs : null,
+    relayProbeStatus: relayActive && relayStatus === "connected" ? relayProbeStatus : null,
+    relayProbeReason:
+      relayActive && relayStatus === "connected" && relayProbeStatus === "failed"
+        ? relayProbeReason
+        : null,
   };
 }
 
@@ -1612,44 +1812,67 @@ function setRemoteAccess(input) {
  * running Local Space restarts it once so the fixed port and injected
  * environment or relay arguments take effect. A write-only invite token is
  * stored atomically before the restart that needs it; a token change alone
- * restarts a running relay Space. A refusal keeps the saved model and token
- * untouched. A restart that fails still keeps the settings and returns a
- * warning, so the trusted page can offer Try again instead of pretending the
- * Space runs.
+ * restarts a running relay Space. A relay address change never reuses the old
+ * token: enabling requires a new token, and any other save drops the old one.
+ * A refusal keeps the saved model and token untouched. A restart that fails
+ * still keeps the settings and returns a warning, so the trusted page can
+ * offer Try again instead of pretending the Space runs.
  */
 async function applyRemoteAccess(input) {
   const previous = selection.remoteAccessConfig(ctx.model);
   const validated = selection.validateRemoteAccess(input, previous);
   if ("message" in validated) return { ok: false, message: validated.message };
   const next = validated.config;
-  const rawToken =
-    typeof input === "object" && input !== null
-      ? /** @type {Record<string, any>} */ (input).relayToken
-      : undefined;
+  const source =
+    typeof input === "object" && input !== null ? /** @type {Record<string, any>} */ (input) : {};
+  const rawToken = source.relayToken;
+  const clearRequested = source.clearRelayToken === true;
+  if (clearRequested && rawToken !== undefined) {
+    return {
+      ok: false,
+      message: "Choose either a new relay invite token or clearing the saved one, not both.",
+    };
+  }
   let token = null;
   if (rawToken !== undefined) {
     const parsed = parseRelayToken(rawToken);
     if ("message" in parsed) return { ok: false, message: parsed.message };
     token = parsed.token;
   }
-  if (next.enabled && next.mode === "relay" && token === null && !hasRelayToken()) {
-    return {
-      ok: false,
-      message: "Enter the relay invite token before enabling Relay Remote Access.",
-    };
+  const relayUrlChanged = next.relayUrl !== previous.relayUrl;
+  if (next.enabled && next.mode === "relay") {
+    if (token === null && clearRequested) {
+      return {
+        ok: false,
+        message: "An enabled relay needs an invite token; turn Remote Access off instead.",
+      };
+    }
+    if (token === null && relayUrlChanged) {
+      return {
+        ok: false,
+        message: "The relay address changed; enter the invite token for the new relay.",
+      };
+    }
+    if (token === null) {
+      const prepared = prepareRelayToken();
+      if (!prepared.ok) return { ok: false, message: prepared.message };
+    }
   }
   const sameConfig = selection.sameRemoteAccess(previous, next);
   const tokenChanged = token !== null;
-  const same = sameConfig && !tokenChanged;
+  // A relay address change without a new token invalidates the old token:
+  // the saved secret belongs to the previous relay and must never be reused.
+  // A clear applies whether or not the config also changed.
+  const tokenInvalidated = clearRequested || (relayUrlChanged && token === null);
+  const same = sameConfig && !tokenChanged && !tokenInvalidated;
   const hasLocalSpace = Boolean(ctx.model.local);
-  // Re-saving an enabled setting whose Local Space is not running is a retry:
-  // the page's Try again must actually start a process. A running Space may
-  // also be stopped because its last restart failed; then any save, including
-  // turning Remote Access off, must start it again. Both are Local Space
-  // actions, so neither happens without a saved Local Space entry.
-  const retryStopped = sameConfig && next.enabled && !ctx.server && hasLocalSpace;
+  // Enabling Remote Access starts a stopped Local Space as part of the same
+  // save: the first Save is the whole action. A running Space may also be
+  // stopped because its last restart failed; then any save, including turning
+  // Remote Access off, must start it again. Both are Local Space actions, so
+  // neither happens without a saved Local Space entry.
   const needsStart =
-    hasLocalSpace && !ctx.server && (retryStopped || Boolean(ctx.localSpaceNeedsStart));
+    hasLocalSpace && !ctx.server && (next.enabled || Boolean(ctx.localSpaceNeedsStart));
   // Only a change the child fixes at launch restarts a running Space:
   // preventSleep and drafts saved while Remote Access is off do not. A new
   // relay token changes what the running relay child reads, so it restarts it.
@@ -1657,13 +1880,20 @@ async function applyRemoteAccess(input) {
     selection.needsSpaceRestart(previous, next) ||
     (tokenChanged && next.enabled && next.mode === "relay");
   if (same && !needsStart) {
+    const cleanupWarning = legacyTokenCleanupWarning();
     ctx.updateSleepPrevention();
-    return { ok: true, view: ctx.remoteAccessView() };
+    const view = ctx.remoteAccessView();
+    return cleanupWarning === null
+      ? { ok: true, view }
+      : { ok: true, view, warning: cleanupWarning };
   }
   // The token and the saved list are two files. Write the token first, but
   // restore it when the list write is refused so a failed save leaves both
   // the model and the token exactly as they were.
-  const previousToken = tokenChanged ? savedRelayToken() : null;
+  // Capture the token currently at the fenced path for rollback. A legacy copy
+  // is left untouched until the new token is committed, so a failed model
+  // write never loses it.
+  const previousToken = tokenChanged ? readRelayTokenFile(ctx.relayTokenFile()) : null;
   if (tokenChanged) {
     try {
       writeRelayToken(token);
@@ -1688,6 +1918,35 @@ async function applyRemoteAccess(input) {
     }
     throw error;
   }
+  let warning;
+  if (tokenChanged) {
+    // The new token owns the fenced path; any legacy copy is stale now. A
+    // failed removal stays visible as a warning instead of silent success.
+    warning = legacyTokenCleanupWarning() ?? undefined;
+  }
+  if (tokenInvalidated) {
+    try {
+      removeRelayToken();
+    } catch (error) {
+      ctx.log("the relay invite token could not be removed:", error?.code || "I/O error");
+      // Keep the saved settings and the still-present token consistent: put
+      // the previous record back before reporting the refusal.
+      try {
+        ctx.writeModel(selection.withRemoteAccess(ctx.model, previous));
+      } catch (rollbackError) {
+        ctx.log(
+          "the saved Remote Access settings could not be restored:",
+          rollbackError?.code || "I/O error",
+        );
+      }
+      return {
+        ok: false,
+        message: fs.existsSync(legacyRelayTokenFile())
+          ? "The legacy relay invite token could not be removed from the old location; check its file permissions and try again."
+          : "The relay invite token could not be removed; check its file permissions and try again.",
+      };
+    }
+  }
   ctx.log(
     next.enabled
       ? next.mode === "relay"
@@ -1695,7 +1954,6 @@ async function applyRemoteAccess(input) {
         : `Remote Access is on at 127.0.0.1:${next.port} for ${next.externalOrigin}`
       : "Remote Access is off",
   );
-  let warning;
   try {
     if (needsStart) {
       await ctx.ensureLocalSpace();
@@ -1710,10 +1968,14 @@ async function applyRemoteAccess(input) {
   } catch (error) {
     ctx.log("the Local Space did not start for Remote Access:", error?.message || String(error));
     const copy = desktopMessages(ctx.effectiveLocale());
-    warning =
+    const startWarning =
       error?.portConflict === true
         ? copy.portInUseWarning(next.port)
         : error?.message || copy.startFailureDefault;
+    warning =
+      warning === undefined || warning === startWarning
+        ? startWarning
+        : `${startWarning} ${warning}`;
     // A taken port already showed its own, actionable dialog.
     if (error?.portConflict !== true) ctx.showLocalStartFailure(error);
     if (ctx.activeKey === selection.LOCAL_KEY) {
@@ -1766,15 +2028,30 @@ function turnOffRemoteAccess() {
  * is not open is loaded with the `#connect-phone` fragment on its first
  * navigation, which the web client reads at mount. A fresh Space's `/setup`
  * page keeps its own bootstrap token instead: setup comes first.
+ *
+ * Every refusal is reported as `{ ok: false, message }` so the trusted page
+ * can explain it instead of assuming the dialog opened.
  */
 async function connectPhoneFromMenu() {
-  if (!selection.remoteAccessConfig(ctx.model).enabled) return;
+  if (!selection.remoteAccessConfig(ctx.model).enabled) {
+    return { ok: false, message: "Remote Access is off." };
+  }
+  if (relayBlocksPhonePairing(remoteAccessStatus())) {
+    return {
+      ok: false,
+      message: "The relay is not connected. Check Remote Access settings before pairing a phone.",
+    };
+  }
   ctx.showMainWindow();
   // No Local Space entry means no Space this action may start; the launcher
   // is where the User chooses This computer first.
   if (!ctx.model.local) {
-    await ctx.showLauncher();
-    return;
+    try {
+      await ctx.showLauncher();
+    } catch (error) {
+      return { ok: false, message: error?.message || "the launcher could not open" };
+    }
+    return { ok: false, message: "Start This computer before connecting a phone." };
   }
   try {
     const entry = ctx.spaces.get(selection.LOCAL_KEY);
@@ -1787,7 +2064,9 @@ async function connectPhoneFromMenu() {
     if (alreadyOpen) {
       await ctx.showSpace(selection.LOCAL_KEY);
       const shown = ctx.spaces.get(selection.LOCAL_KEY);
-      if (!shown || shown.view.webContents.isDestroyed()) return;
+      if (!shown || shown.view.webContents.isDestroyed()) {
+        return { ok: false, message: "The Local Space page is not available." };
+      }
       // The cached startup URL keeps `/setup#token` for the child's lifetime;
       // a client that finished setup shows `/` in the live view. Only a page
       // still on setup must not receive the dialog request.
@@ -1795,13 +2074,20 @@ async function connectPhoneFromMenu() {
       if (!isSetupPath(liveUrl)) {
         shown.view.webContents.send(CHANNELS.spaceOpenPhoneConnect);
       }
-      return;
+      return { ok: true };
     }
     await ctx.showSpace(selection.LOCAL_KEY, null, false, { fragment: "connect-phone" });
+    return { ok: true };
   } catch (error) {
     ctx.logLoadError("the Connect phone dialog could not open", selection.LOCAL_KEY, error);
     ctx.showLocalStartFailure(error);
-    await ctx.showLauncher();
+    try {
+      await ctx.showLauncher();
+    } catch {}
+    return {
+      ok: false,
+      message: error?.message || "The Connect phone dialog could not open.",
+    };
   }
 }
 
@@ -1949,6 +2235,7 @@ const shellFunctions = {
   fetchHostConfig,
   fetchSpaceBootstrap,
   hasLocalServices,
+  hasRelayToken,
   healSavedModel,
   hostedComputerWorkspace,
   installMenu,
@@ -1967,6 +2254,7 @@ const shellFunctions = {
   openReleaseNotesFromMenu,
   openSavedSpace,
   preferencesView,
+  prepareRelayToken,
   quiesce,
   readLimited,
   readModel,

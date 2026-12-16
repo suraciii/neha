@@ -7,6 +7,10 @@
 #
 # Copy `.env.example` to `.env`, fill `NEHA_RELAY_DOMAIN` and
 # `NEHA_RELAY_TOKEN`, then run `docker compose up -d`.
+#
+# The template sets `NEHA_RELAY_IMAGE_TAG=beta`: Beta releases do not move
+# `:latest`, so use `beta` or an exact release version until a Stable release
+# is published.
 name: neha-relay
 
 services:
@@ -29,12 +33,14 @@ services:
       - relay
 
   relay:
+    # beta is the public preview channel. Beta releases do not move `:latest`;
+    # set NEHA_RELAY_IMAGE_TAG=beta in .env until a Stable release exists.
     image: ghcr.io/suraciii/neha-relay:${NEHA_RELAY_IMAGE_TAG:-latest}
     restart: unless-stopped
     environment:
       NEHA_RELAY_DOMAIN: ${NEHA_RELAY_DOMAIN:?set NEHA_RELAY_DOMAIN in .env}
       # One operator invite token, or leave NEHA_RELAY_TOKEN empty and set
-      # NEHA_RELAY_TOKENS_FILE to a mounted tokens.toml for several tokens.
+      # NEHA_RELAY_TOKENS_FILE=/etc/neha-relay/tokens.toml for several tokens.
       NEHA_RELAY_TOKEN: ${NEHA_RELAY_TOKEN:-}
       NEHA_RELAY_TOKENS_FILE: ${NEHA_RELAY_TOKENS_FILE:-}
       # Caddy is the only client of the public listener and writes
@@ -44,11 +50,21 @@ services:
       # published on the host.
       NEHA_RELAY_INTERNAL_LISTEN: 0.0.0.0:8081
     # Multi-user mode: leave NEHA_RELAY_TOKEN empty in .env, set
-    # NEHA_RELAY_TOKENS_FILE=/etc/neha-relay/tokens.toml, append entries from
-    # `neha-relay token generate --label <name>` to ./tokens.toml, and
-    # uncomment this mount:
+    # NEHA_RELAY_TOKENS_FILE=/etc/neha-relay/tokens.toml in .env, put
+    # tokens.toml in ./config beside compose.yml with entries from
+    # `neha-relay token generate --label <name>`, and uncomment this mount:
+    #
+    # Mount the directory, not the single file. The relay reloads tokens.toml
+    # when its modification time changes, and an atomic save replaces the
+    # inode; a single-file bind mount keeps the old file. Docker also creates
+    # a directory if a bind-mounted file does not exist yet.
+    #
+    # The container runs as UID 10001. That UID needs read and traverse access
+    # to the directory and read access to tokens.toml, for example
+    # `chown -R 10001:10001 ./config` with mode 0750 on ./config and 0640 on
+    # tokens.toml.
     # volumes:
-    #   - ./tokens.toml:/etc/neha-relay/tokens.toml:ro
+    #   - ./config:/etc/neha-relay:ro
     networks:
       - relay
 

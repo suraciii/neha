@@ -4,10 +4,8 @@
 //! origin-only shape accepted on the command line, and the external HTTPS
 //! origin a laptop publishes as `<slug>.<relay-domain>`.
 
-use std::net::IpAddr;
-
 use thiserror::Error;
-use url::Url;
+use url::{Host, Url};
 
 /// The official hosted relay origin, when this build names one.
 ///
@@ -82,18 +80,32 @@ pub fn parse_relay_url(value: &str) -> Result<Url, RelayUrlError> {
 /// non-default port from the relay URL so a local test relay on `:8443` works
 /// without a second rule.
 pub fn relay_external_origin(relay_url: &Url, slug: &str) -> Result<String, RelayUrlError> {
-    let host = relay_url
-        .host_str()
-        .ok_or_else(|| RelayUrlError::Invalid("no host".to_owned()))?;
-    if host.parse::<IpAddr>().is_ok() {
+    let Some(Host::Domain(host)) = relay_url.host() else {
         return Err(RelayUrlError::NotDnsHost);
-    }
+    };
     let host = host.trim_end_matches('.').to_ascii_lowercase();
     let port = relay_url
         .port()
         .map(|port| format!(":{port}"))
         .unwrap_or_default();
     Ok(format!("https://{slug}.{host}{port}"))
+}
+
+/// Returns the normalized `host[:port]` a relay must name in its challenge.
+///
+/// IP-literal URLs return `None`: they are test-only addresses with no DNS
+/// relay domain to compare against.
+#[must_use]
+pub fn relay_domain_authority(relay_url: &Url) -> Option<String> {
+    let Some(Host::Domain(host)) = relay_url.host() else {
+        return None;
+    };
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    let port = relay_url
+        .port()
+        .map(|port| format!(":{port}"))
+        .unwrap_or_default();
+    Some(format!("{host}{port}"))
 }
 
 #[cfg(test)]
@@ -155,5 +167,19 @@ mod tests {
         );
         let ip = parse_relay_url("https://127.0.0.1:8080").unwrap();
         assert!(relay_external_origin(&ip, "abcdefghijklmnop").is_err());
+        let ipv6 = parse_relay_url("https://[::1]:8443").unwrap();
+        assert_eq!(
+            relay_external_origin(&ipv6, "abcdefghijklmnop"),
+            Err(RelayUrlError::NotDnsHost)
+        );
+        assert_eq!(relay_domain_authority(&ipv6), None);
+        assert_eq!(
+            relay_domain_authority(&local).as_deref(),
+            Some("relay.localhost:8443")
+        );
+        assert_eq!(
+            relay_domain_authority(&url).as_deref(),
+            Some("relay.example.com")
+        );
     }
 }

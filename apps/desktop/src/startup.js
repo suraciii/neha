@@ -12,11 +12,18 @@
  * @returns {{ listening?: string, setup?: string, browser?: string, relay?: "connected" | "disconnected" | "auth_failed", relayOrigin?: string } | null}
  */
 function parseStartupLine(line) {
-  const relay = line.match(/Relay status: (connected|disconnected|auth_failed)(?:[ \t]+(\S+))?/);
+  // The whole line must be one relay status: a log line that merely mentions
+  // the phrase must never move the shell's relay state.
+  const relay = line.match(
+    /^Relay status: (connected|disconnected|auth_failed)(?:[ \t]+(\S+))?[ \t]*$/,
+  );
   if (relay) {
     if (relay[1] === "connected") {
       return relay[2] ? { relay: "connected", relayOrigin: relay[2] } : null;
     }
+    // Only the connected line names an origin; a trailing token on another
+    // status is not a status line the CLI prints.
+    if (relay[2]) return null;
     return { relay: /** @type {"disconnected" | "auth_failed"} */ (relay[1]) };
   }
 

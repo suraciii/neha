@@ -329,15 +329,15 @@ const core = {
   "desktop.remote.url": "Invitation link or Space address",
   "desktop.remoteAccess.advancedProxy": "Advanced: use your own HTTPS proxy",
   "desktop.remoteAccess.advancedProxyActive": "Advanced: using your own HTTPS proxy",
+  "desktop.remoteAccess.clearToken": "Clear saved invite token",
+  "desktop.remoteAccess.clearTokenHint":
+    "Removes the saved invite token from this computer. Relay Remote Access turns off if it was on.",
   "desktop.remoteAccess.enable": "Enable Remote Access",
   "desktop.remoteAccess.enableHint":
     "Adds an external HTTPS origin beside the loopback origin, so phones and other computers can reach this Local Space.",
   "desktop.remoteAccess.failed": "Remote access could not be saved.",
   "desktop.remoteAccess.loadFailed": "The current Remote Access settings could not be read.",
   "desktop.remoteAccess.loopback": "The loopback origin the Local Space answers on.",
-  "desktop.remoteAccess.mode": "Connection method",
-  "desktop.remoteAccess.mode.proxy": "Own HTTPS proxy",
-  "desktop.remoteAccess.mode.relay": "Neha Relay",
   "desktop.remoteAccess.origin": "External HTTPS address",
   "desktop.remoteAccess.originHint":
     "The address your reverse proxy or Tailscale Serve provides, with a valid certificate.",
@@ -356,26 +356,42 @@ const core = {
   "desktop.remoteAccess.quitNote": "Keep the Neha window open while a phone uses the Space.",
   "desktop.remoteAccess.relayAuthFailed":
     "The relay refused the invite token. Check the token and save again.",
+  "desktop.remoteAccess.relayChecking": "Checking your relay address…",
   "desktop.remoteAccess.relayConnected": "Connected to the relay",
   "desktop.remoteAccess.relayConnectedLatency": "Connected to the relay in {latency} ms",
   "desktop.remoteAccess.relayConnecting": "Connecting to the relay…",
   "desktop.remoteAccess.relayDisconnected": "The relay connection dropped. Reconnecting…",
+  "desktop.remoteAccess.relayGuide":
+    "Use a Neha Relay address and invite token you run yourself or receive from an administrator. No official relay is built in yet.",
   "desktop.remoteAccess.relayPending": "Saved. The relay has not connected yet.",
+  "desktop.remoteAccess.relayProbe.host":
+    "The phone address returned a redirect or host error instead of this Space. Check the wildcard *.relay DNS record and the 443 and 80 ports.",
+  "desktop.remoteAccess.relayProbe.timeout":
+    "The phone address did not answer in time. Check the 443 and 80 ports and Caddy's on-demand certificate.",
+  "desktop.remoteAccess.relayProbe.tls":
+    "The phone address's certificate is not valid. Check Caddy's certificate for the wildcard *.relay host, and turn off the Cloudflare proxy (grey cloud).",
+  "desktop.remoteAccess.relayProbe.unreachable":
+    "The phone address did not answer. Check the wildcard *.relay DNS record, the 443 and 80 ports, Caddy's on-demand certificate, and that Cloudflare is set to DNS only (grey cloud).",
+  "desktop.remoteAccess.relayProbeFailed":
+    "The relay is connected, but phones cannot reach this Space yet.",
   "desktop.remoteAccess.relayStopped": "Saved. The Local Space is not running.",
   "desktop.remoteAccess.relayToken": "Invite token",
+  "desktop.remoteAccess.relayTokenChanged":
+    "The saved invite token belongs to another relay. Enter the invite token for this address.",
   "desktop.remoteAccess.relayTokenError": "Enter the relay invite token.",
   "desktop.remoteAccess.relayTokenHint": "The invite token configured on the relay.",
   "desktop.remoteAccess.relayTokenPlaceholder": "Paste the invite token",
   "desktop.remoteAccess.relayTokenSaved": "Saved. Leave this blank to keep it.",
   "desktop.remoteAccess.relayUrl": "Relay address",
   "desktop.remoteAccess.relayUrlError":
-    "Enter an HTTPS relay address without a path, such as https://relay.example.com.",
-  "desktop.remoteAccess.relayUrlHint": "The HTTPS address of the relay you run or trust.",
-  "desktop.remoteAccess.relayUrlPlaceholder": "https://relay.example.com",
+    "Enter an HTTPS relay address without a path, such as relay.example.com or https://relay.example.com.",
+  "desktop.remoteAccess.relayUrlHint":
+    "The HTTPS address of the relay you run or trust. HTTPS is added when you leave it out.",
+  "desktop.remoteAccess.relayUrlPlaceholder": "relay.example.com",
   "desktop.remoteAccess.reset": "Reset",
   "desktop.remoteAccess.save": "Save Remote Access",
   "desktop.remoteAccess.saved": "Saved.",
-  "desktop.remoteAccess.savedRestart": "Applied; the Local Space is restarting.",
+  "desktop.remoteAccess.savedRestart": "Applied; the Local Space restarted.",
   "desktop.remoteAccess.security.text":
     "Confirm the account password is strong, and add an Authenticator or Passkey after the first phone connects.",
   "desktop.remoteAccess.security.title": "Before the first phone connects",
@@ -396,6 +412,9 @@ const core = {
   "desktop.remoteAccess.testOk": "Connected in {latency} ms",
   "desktop.remoteAccess.testing": "Testing…",
   "desktop.remoteAccess.title": "Remote access",
+  "desktop.remoteAccess.tokenCleared": "The saved invite token was cleared.",
+  "desktop.remoteAccess.tokenClearedDisabled":
+    "The saved invite token was cleared and Remote Access was turned off.",
   "desktop.remoteAccess.trustNote":
     "A relay or TLS proxy can see decrypted traffic and cookies. Use a relay you run or trust.",
   "desktop.spaces.title": "Your Spaces",
@@ -692,7 +711,7 @@ const core = {
   "settings.account.phone.note": "Scan the code with your phone to sign it in to this Space.",
   "settings.account.phone.disabled": "Remote access is off",
   "settings.account.phone.off":
-    "Enable remote access in the desktop app or start the Space with {command}.",
+    "Enable remote access in the desktop app or start the Space with {domainCommand} or {relayCommand}.",
   "settings.account.phone.offDesktop":
     "Open Remote Access settings and turn it on to connect a phone.",
   "settings.account.phone.opening": "Preparing the code…",

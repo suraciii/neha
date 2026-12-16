@@ -53,7 +53,7 @@ Relay status: auth_failed
 
 `connected` names the external origin the Space serves. `auth_failed` means the relay refused the token; the Space stops retrying. `disconnected` means the Space is retrying with backoff. The loopback address keeps working in every state, and the QR dialog and `neha connect-qr` print the full relay address.
 
-In the desktop app, open the menu or tray menu and choose **Remote access settings…**, enable Remote Access, keep **Neha Relay** (the default, with no official address prefilled), enter your relay URL and invite token, and save. The app stores the invite token in its user-data directory with owner-only permissions, starts the Local Space with `--port 0` and the relay flags, and shows whether the relay is connecting, connected, reconnecting, or refused the token. When connected, choose **Show phone pairing QR** to open the Local Space's pairing dialog. Only the app's trusted windows can change remote access settings; a Space page cannot.
+In the desktop app, open the menu or tray menu and choose **Remote access settings…**, enable Remote Access, keep **Neha Relay** (the default, with no official address prefilled), enter your relay URL (a bare hostname such as `relay.example.com` becomes `https://relay.example.com`) and invite token, and save. The app stores the invite token in `$NEHA_HOME/host/relay-token` with owner-only permissions, starts the Local Space with `--port 0` and the relay flags, and shows whether the relay is connecting, connected, reconnecting, or refused the token. After connected it probes the assigned relay address for up to 15 seconds; **Show phone pairing QR** appears only when that check succeeds, while a failure explains what to check instead of showing a dead QR code. Changing the relay address requires the new relay's invite token; a saved token can be cleared explicitly. Only the app's trusted windows can change remote access settings; a Space page cannot.
 
 ## Tailscale Serve
 
@@ -79,15 +79,29 @@ Caddy obtains the certificate, preserves `Host`, and passes WebSocket upgrades:
 caddy reverse-proxy --from phone.example.com --to http://127.0.0.1:7337
 ```
 
-Nginx must forward the original host, the WebSocket upgrade, and overwrite `X-Forwarded-For` with the connecting address:
+Nginx must forward the original host, the WebSocket upgrade, and overwrite `X-Forwarded-For` with the connecting address, and stream uploads. Define the upgrade map in the `http` block:
+
+```nginx
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      close;
+}
+```
+
+Then set these directives in the `server` or `location` block for the Space:
 
 ```nginx
 proxy_set_header Host $http_host;
 proxy_set_header X-Forwarded-For $remote_addr;
 proxy_http_version 1.1;
 proxy_set_header Upgrade $http_upgrade;
-proxy_set_header Connection "upgrade";
+proxy_set_header Connection $connection_upgrade;
+client_max_body_size 36m;
+proxy_read_timeout 3600s;
+proxy_request_buffering off;
 ```
+
+The 36m body limit leaves room for a 32 MiB upload. The one-hour timeout keeps long uploads and WebSockets open, and `proxy_request_buffering off` streams uploads to the Space instead of buffering them in Nginx.
 
 Start the Space:
 
@@ -113,7 +127,7 @@ Startup refuses a value that is not a canonical HTTPS origin. That includes a va
 
 The loopback address always stays served. The external address is added beside it, not instead of it, so `Local Computer` pairing and the desktop app keep working on the computer.
 
-To use a relay, keep **Neha Relay**, enter the relay URL and invite token, and save; the app keeps a loopback port and connects out, and a relay or TLS proxy sees decrypted traffic and cookies, so run your own or trust its operator. To use Tailscale Serve or a proxy instead, open **Remote access settings…**, enable Remote Access, expand **Advanced**, choose **Own HTTPS proxy**, and enter the external HTTPS address, such as `https://my-pc.tailnet.ts.net`. Keep the local port at `7337` unless another program uses it. For a proxy, the app restarts the Local Space on that fixed port; if the port is already in use, the app says so and asks you to choose another one, and never falls back to a random port silently. Keep **Keep this computer awake while Remote Access is on** enabled so the phone keeps reaching the Space while the screen is off. On macOS and Windows, closing the Neha window hides it to the menu bar or tray so the Local Space keeps running; quit Neha to stop it, or check **Quit when window closes**. The menu then shows the state and offers **Connect phone…**, which opens the Local Space's Account settings and its QR dialog, and **Turn off Remote Access**.
+To use a relay, keep **Neha Relay**, enter the relay URL and invite token, and save; the app keeps a loopback port and connects out, and a relay or TLS proxy sees decrypted traffic and cookies, so run your own or trust its operator. To use Tailscale Serve or a proxy instead, open **Remote access settings…**, enable Remote Access, expand **Advanced** (which switches to the own-proxy form), and enter the external HTTPS address, such as `https://my-pc.tailnet.ts.net`. Keep the local port at `7337` unless another program uses it. For a proxy, the app restarts the Local Space on that fixed port; if the port is already in use, the app says so and asks you to choose another one, and never falls back to a random port silently. Keep **Keep this computer awake while Remote Access is on** enabled so the phone keeps reaching the Space while the screen is off. On macOS and Windows, closing the Neha window hides it to the menu bar or tray so the Local Space keeps running; quit Neha to stop it, or check **Quit when window closes**. The menu then shows the state and offers **Connect phone…**, which opens the Local Space's Account settings and its QR dialog, and **Turn off Remote Access**.
 
 ## Trust the proxy
 

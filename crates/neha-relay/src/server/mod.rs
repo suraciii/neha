@@ -7,6 +7,7 @@ mod registry;
 mod timed_io;
 
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -23,7 +24,7 @@ use hyper::body::Incoming;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
 use thiserror::Error;
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
@@ -38,7 +39,7 @@ use crate::protocol::{
     encode_b64, fresh_nonce, verify_auth,
 };
 use crate::server::registry::RegisterError;
-use crate::tunnel::yamux_config;
+use crate::tunnel::{MAX_WS_MESSAGE_BYTES, yamux_config};
 
 /// How long the control handshake waits for the client's auth message.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -62,9 +63,6 @@ const HEARTBEAT_JITTER_SECS: u64 = 10;
 const READ_IDLE_TIMEOUT: Duration = Duration::from_secs(75);
 /// The buffer between one WebSocket and its Yamux multiplexer.
 const BRIDGE_BUFFER_BYTES: usize = 256 * 1024;
-/// The largest control message a tunnel may receive.
-const MAX_WS_MESSAGE_BYTES: usize = 1024 * 1024;
-
 /// The relay could not start.
 #[derive(Debug, Error)]
 pub enum RelayError {
@@ -118,36 +116,32 @@ impl RunningRelay {
             mut internal_task,
             ..
         } = self;
+        // Mark shutdown in the registry before waking tasks: a reconnect
+        // handshake racing this moment must refuse without replacing the live
+        // session whose active request is still draining.
+        state
+            .registry
+            .lock()
+            .expect("the registry lock is not poisoned")
+            .begin_shutdown();
         let _ = state.shutdown.send(true);
-        let sessions_closed = tokio::time::timeout(SHUTDOWN_GRACE, async {
-            loop {
-                if state
-                    .registry
-                    .lock()
-                    .expect("the registry lock is not poisoned")
-                    .len()
-                    == 0
-                {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(20)).await;
+        let drained = tokio::time::timeout(SHUTDOWN_GRACE, async {
+            let _ = tokio::join!(&mut public_task, &mut internal_task);
+            while state.active_tunnels.load(Ordering::Acquire) > 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
         .await;
-        if sessions_closed.is_err() {
-            state
-                .registry
-                .lock()
-                .expect("the registry lock is not poisoned")
-                .cancel_all();
-        }
-        for task in [&mut public_task, &mut internal_task] {
-            if tokio::time::timeout(SHUTDOWN_GRACE, &mut *task)
-                .await
-                .is_err()
-            {
-                task.abort();
-            }
+        // Tunnels stay connected while public connections drain so active
+        // streams finish; they are cancelled once drained or after the grace.
+        state
+            .registry
+            .lock()
+            .expect("the registry lock is not poisoned")
+            .cancel_all();
+        if drained.is_err() {
+            public_task.abort();
+            internal_task.abort();
         }
     }
 }
@@ -158,6 +152,42 @@ struct ServerState {
     registry: Mutex<registry::Registry>,
     limiter: limits::TrafficLimiter,
     shutdown: watch::Sender<bool>,
+    /// Upgraded public tunnels still streaming, drained during shutdown.
+    active_tunnels: AtomicUsize,
+}
+
+impl ServerState {
+    fn is_shutting_down(&self) -> bool {
+        *self.shutdown.borrow()
+            || self
+                .registry
+                .lock()
+                .expect("the registry lock is not poisoned")
+                .is_shutting_down()
+    }
+
+    fn response_header_timeout(&self) -> Duration {
+        self.config
+            .response_header_timeout()
+            .unwrap_or(RESPONSE_HEADER_TIMEOUT)
+    }
+
+    fn track_tunnel(self: &Arc<Self>) -> ActiveTunnelGuard {
+        self.active_tunnels.fetch_add(1, Ordering::AcqRel);
+        ActiveTunnelGuard {
+            state: Arc::clone(self),
+        }
+    }
+}
+
+struct ActiveTunnelGuard {
+    state: Arc<ServerState>,
+}
+
+impl Drop for ActiveTunnelGuard {
+    fn drop(&mut self) {
+        self.state.active_tunnels.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 /// Binds both listeners and starts serving.
@@ -196,6 +226,7 @@ pub async fn start(config: Config) -> Result<RunningRelay, RelayError> {
         registry: Mutex::new(registry::Registry::default()),
         limiter,
         shutdown,
+        active_tunnels: AtomicUsize::new(0),
     });
     let public_router = Router::new()
         .route("/healthz", get(healthz))
@@ -210,6 +241,7 @@ pub async fn start(config: Config) -> Result<RunningRelay, RelayError> {
     let public_task = tokio::spawn(serve_public(
         public_listener,
         public_router,
+        Arc::clone(&state),
         public_shutdown,
     ));
     let mut internal_shutdown = state.shutdown.subscribe();
@@ -235,7 +267,12 @@ pub async fn start(config: Config) -> Result<RunningRelay, RelayError> {
 /// so the slow-write and idle guards cover ordinary HTTP bodies as well as
 /// upgraded WebSockets. The visitor address reaches handlers through the
 /// same `ConnectInfo` extension axum's listener used to install.
-async fn serve_public(listener: TcpListener, router: Router, mut shutdown: watch::Receiver<bool>) {
+async fn serve_public(
+    listener: TcpListener,
+    router: Router,
+    state: Arc<ServerState>,
+    mut shutdown: watch::Receiver<bool>,
+) {
     let mut connections = tokio::task::JoinSet::new();
     loop {
         tokio::select! {
@@ -245,35 +282,14 @@ async fn serve_public(listener: TcpListener, router: Router, mut shutdown: watch
                 Ok((stream, peer)) => {
                     let _ = stream.set_nodelay(true);
                     let router = router.clone();
-                    connections.spawn(async move {
-                        let service = service_fn(move |request: axum::http::Request<Incoming>| {
-                            let router = router.clone();
-                            async move {
-                                let (mut parts, body) = request.into_parts();
-                                parts.extensions.insert(ConnectInfo(peer));
-                                let request = axum::http::Request::from_parts(
-                                    parts,
-                                    Body::new(body),
-                                );
-                                let response = router
-                                    .oneshot(request)
-                                    .await
-                                    .unwrap_or_else(|never| match never {});
-                                Ok::<_, std::convert::Infallible>(response)
-                            }
-                        });
-                        let connection = hyper::server::conn::http1::Builder::new()
-                            .serve_connection(TokioIo::new(TimedIo::new(stream)), service)
-                            .with_upgrades();
-                        if let Err(error) = connection.await {
-                            tracing::debug!(
-                                target: "neha::relay",
-                                event = "relay.public.connection_failed",
-                                error = %error,
-                                "a public connection ended with an error"
-                            );
-                        }
-                    });
+                    let connection_shutdown = shutdown.clone();
+                    connections.spawn(serve_connection(
+                        stream,
+                        peer,
+                        router,
+                        Arc::clone(&state),
+                        connection_shutdown,
+                    ));
                 }
                 Err(error) => {
                     tracing::warn!(
@@ -287,7 +303,79 @@ async fn serve_public(listener: TcpListener, router: Router, mut shutdown: watch
             }
         }
     }
+    drop(listener);
     while connections.join_next().await.is_some() {}
+}
+
+async fn serve_connection(
+    stream: TcpStream,
+    peer: SocketAddr,
+    router: Router,
+    state: Arc<ServerState>,
+    mut shutdown: watch::Receiver<bool>,
+) {
+    let service = service_fn(move |request: axum::http::Request<Incoming>| {
+        let router = router.clone();
+        let state = Arc::clone(&state);
+        async move {
+            let (mut parts, body) = request.into_parts();
+            parts.extensions.insert(ConnectInfo(peer));
+            let request = axum::http::Request::from_parts(parts, Body::new(body));
+            let response = dispatch_public(state, peer, router, request).await;
+            Ok::<_, std::convert::Infallible>(response)
+        }
+    });
+    let connection = hyper::server::conn::http1::Builder::new()
+        .serve_connection(TokioIo::new(TimedIo::new(stream)), service)
+        .with_upgrades();
+    tokio::pin!(connection);
+    tokio::select! {
+        result = &mut connection => log_public_connection(result),
+        () = wait_flag(&mut shutdown) => {
+            connection.as_mut().graceful_shutdown();
+            let result = (&mut connection).await;
+            log_public_connection(result);
+        }
+    }
+}
+
+fn log_public_connection(result: Result<(), hyper::Error>) {
+    if let Err(error) = result {
+        tracing::debug!(
+            target: "neha::relay",
+            event = "relay.public.connection_failed",
+            error = %error,
+            "a public connection ended with an error"
+        );
+    }
+}
+
+/// Dispatches by `Host` before any path routing.
+///
+/// Every path on a `<slug>.<domain>` authority belongs to that tunnel,
+/// including `/healthz` and `/v1/*`; only non-tunnel hosts reach the relay's
+/// own endpoints.
+async fn dispatch_public(
+    state: Arc<ServerState>,
+    peer: SocketAddr,
+    router: Router,
+    request: axum::http::Request<Body>,
+) -> Response {
+    let tunnel_host = match forward::single_host(request.headers()) {
+        Ok(Some(host)) => {
+            let host = host.to_str().expect("single_host checks ASCII");
+            state.config.domain.slug_from_authority(host).is_some()
+        }
+        Ok(None) => false,
+        Err(()) => return StatusCode::BAD_REQUEST.into_response(),
+    };
+    if tunnel_host {
+        return forward::proxy_request(state, peer, request).await;
+    }
+    router
+        .oneshot(request)
+        .await
+        .unwrap_or_else(|never| match never {})
 }
 
 async fn wait_flag(receiver: &mut watch::Receiver<bool>) {
@@ -301,11 +389,37 @@ async fn wait_flag(receiver: &mut watch::Receiver<bool>) {
     }
 }
 
-async fn healthz() -> &'static str {
-    "ok"
+async fn healthz(State(state): State<Arc<ServerState>>, headers: HeaderMap) -> Response {
+    match forward::single_host(&headers) {
+        Ok(Some(host)) => {
+            if host
+                .to_str()
+                .is_ok_and(|host| state.config.domain.is_relay_authority(host))
+            {
+                "ok".into_response()
+            } else {
+                StatusCode::NOT_FOUND.into_response()
+            }
+        }
+        Ok(None) => "ok".into_response(),
+        Err(()) => StatusCode::BAD_REQUEST.into_response(),
+    }
 }
 
-async fn auth_info(State(state): State<Arc<ServerState>>) -> Response {
+fn relay_authority_request(state: &ServerState, headers: &HeaderMap) -> bool {
+    matches!(
+        forward::single_host(headers),
+        Ok(Some(host))
+            if host
+                .to_str()
+                .is_ok_and(|host| state.config.domain.is_relay_authority(host))
+    )
+}
+
+async fn auth_info(State(state): State<Arc<ServerState>>, headers: HeaderMap) -> Response {
+    if !relay_authority_request(&state, &headers) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
     let body = serde_json::json!({
         "protocol": PROTOCOL_VERSION,
         "auth_mode": state.config.auth_mode.as_str(),
@@ -362,6 +476,9 @@ async fn tunnel(
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Response {
+    if !relay_authority_request(&state, &headers) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
     let presented = headers
         .get(AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
@@ -539,6 +656,17 @@ async fn session(mut socket: WebSocket, state: Arc<ServerState>, identity: Optio
             .await;
             return;
         }
+        Err(RegisterError::ShuttingDown) => {
+            refuse(
+                &mut socket,
+                &HandshakeMessage::Error {
+                    code: ERROR_CAPACITY.to_owned(),
+                    message: "the relay is shutting down".to_owned(),
+                },
+            )
+            .await;
+            return;
+        }
     };
     if let Some(old) = replaced {
         let _ = old.cancel.send(true);
@@ -567,10 +695,8 @@ async fn session(mut socket: WebSocket, state: Arc<ServerState>, identity: Optio
         yamux_config(max_streams),
         yamux::Mode::Server,
     );
-    let mut shutdown_rx = state.shutdown.subscribe();
     tokio::select! {
         () = wait_flag(&mut cancel_rx) => {}
-        () = wait_flag(&mut shutdown_rx) => {}
         () = drive_server(connection, open_rx) => {}
     }
     drop(guard);
@@ -599,26 +725,52 @@ enum DriverEvent {
     Ended,
 }
 
+/// The most inbound streams one batch may reclaim before servicing outbound
+/// requests, so a client flooding stream opens cannot starve new streams.
+const MAX_INBOUND_BURST: usize = 8;
+
 /// Drives Yamux and serves outbound stream requests until either side ends.
 ///
 /// At most one request waits for yamux's acknowledgement backlog, and the
 /// channel is bounded by the tunnel's stream limit, so slow or unresponsive
 /// tunnels cannot grow an unbounded queue of streams to open. A request whose
-/// caller gave up is dropped without opening a stream.
+/// caller gave up is dropped without opening a stream. Inbound streams are
+/// reclaimed in bounded batches so ongoing inbound opens cannot starve
+/// outbound stream requests.
 async fn drive_server(
     mut connection: yamux::Connection<tokio_util::compat::Compat<tokio::io::DuplexStream>>,
     mut open_rx: mpsc::Receiver<registry::OpenRequest>,
 ) {
     let mut pending: Option<registry::OpenRequest> = None;
+    let mut inbound_burst = 0_usize;
     loop {
         let event = std::future::poll_fn(|cx| -> std::task::Poll<DriverEvent> {
+            let mut polled_inbound = false;
             loop {
+                // Reclaim inbound and closed streams before opening a new one
+                // so Yamux frees their slots instead of reporting a fatal
+                // `TooManyStreams` during concurrent closes. The burst limit
+                // yields to outbound work after a bounded batch.
+                if inbound_burst < MAX_INBOUND_BURST {
+                    polled_inbound = true;
+                    match connection.poll_next_inbound(cx) {
+                        std::task::Poll::Ready(Some(Ok(stream))) => {
+                            inbound_burst += 1;
+                            return std::task::Poll::Ready(DriverEvent::Inbound(stream));
+                        }
+                        std::task::Poll::Ready(Some(Err(_))) | std::task::Poll::Ready(None) => {
+                            return std::task::Poll::Ready(DriverEvent::Ended);
+                        }
+                        std::task::Poll::Pending => {}
+                    }
+                }
                 if let Some(request) = pending.take() {
                     if request.reply.is_closed() {
                         continue;
                     }
                     match connection.poll_new_outbound(cx) {
                         std::task::Poll::Ready(result) => {
+                            inbound_burst = 0;
                             let _ = request
                                 .reply
                                 .send(result.map_err(|error| error.to_string()));
@@ -626,7 +778,22 @@ async fn drive_server(
                         }
                         std::task::Poll::Pending => {
                             pending = Some(request);
-                            break;
+                            if !polled_inbound {
+                                match connection.poll_next_inbound(cx) {
+                                    std::task::Poll::Ready(Some(Ok(stream))) => {
+                                        inbound_burst += 1;
+                                        return std::task::Poll::Ready(DriverEvent::Inbound(
+                                            stream,
+                                        ));
+                                    }
+                                    std::task::Poll::Ready(Some(Err(_)))
+                                    | std::task::Poll::Ready(None) => {
+                                        return std::task::Poll::Ready(DriverEvent::Ended);
+                                    }
+                                    std::task::Poll::Pending => {}
+                                }
+                            }
+                            return std::task::Poll::Pending;
                         }
                     }
                 }
@@ -635,21 +802,30 @@ async fn drive_server(
                         if !request.reply.is_closed() {
                             pending = Some(request);
                         }
+                        continue;
                     }
                     std::task::Poll::Ready(None) => {
                         return std::task::Poll::Ready(DriverEvent::OpenClosed);
                     }
-                    std::task::Poll::Pending => break,
+                    std::task::Poll::Pending => {
+                        // Register the inbound waker even after an exhausted
+                        // burst so a later inbound stream cannot be missed.
+                        if !polled_inbound {
+                            match connection.poll_next_inbound(cx) {
+                                std::task::Poll::Ready(Some(Ok(stream))) => {
+                                    inbound_burst += 1;
+                                    return std::task::Poll::Ready(DriverEvent::Inbound(stream));
+                                }
+                                std::task::Poll::Ready(Some(Err(_)))
+                                | std::task::Poll::Ready(None) => {
+                                    return std::task::Poll::Ready(DriverEvent::Ended);
+                                }
+                                std::task::Poll::Pending => {}
+                            }
+                        }
+                        return std::task::Poll::Pending;
+                    }
                 }
-            }
-            match connection.poll_next_inbound(cx) {
-                std::task::Poll::Ready(Some(Ok(stream))) => {
-                    std::task::Poll::Ready(DriverEvent::Inbound(stream))
-                }
-                std::task::Poll::Ready(Some(Err(_))) | std::task::Poll::Ready(None) => {
-                    std::task::Poll::Ready(DriverEvent::Ended)
-                }
-                std::task::Poll::Pending => std::task::Poll::Pending,
             }
         })
         .await;
@@ -759,5 +935,85 @@ mod tests {
         assert_eq!(bearer_token("Basic abc"), None);
         assert_eq!(bearer_token("Bearer "), None);
         assert_eq!(bearer_token("abc"), None);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn drive_server_services_outbound_during_an_inbound_stream_flood() {
+        let (client_io, server_io) = tokio::io::duplex(256 * 1024);
+        let client =
+            yamux::Connection::new(client_io.compat(), yamux_config(64), yamux::Mode::Client);
+        let server =
+            yamux::Connection::new(server_io.compat(), yamux_config(64), yamux::Mode::Server);
+        let (open_tx, open_rx) = mpsc::channel(8);
+        let server_task = tokio::spawn(drive_server(server, open_rx));
+        let (flood_tx, mut flood_rx) = mpsc::unbounded_channel::<()>();
+        let client_task = tokio::spawn(async move {
+            let mut client = client;
+            let mut opened = 0_usize;
+            let mut notified = false;
+            let _ = std::future::poll_fn(|cx| -> std::task::Poll<()> {
+                let mut opened_this_poll = 0_usize;
+                loop {
+                    let mut progressed = false;
+                    loop {
+                        match client.poll_next_inbound(cx) {
+                            std::task::Poll::Ready(Some(Ok(stream))) => {
+                                drop(stream);
+                                progressed = true;
+                            }
+                            std::task::Poll::Ready(Some(Err(_))) | std::task::Poll::Ready(None) => {
+                                return std::task::Poll::Ready(());
+                            }
+                            std::task::Poll::Pending => break,
+                        }
+                    }
+                    match client.poll_new_outbound(cx) {
+                        std::task::Poll::Ready(Ok(stream)) => {
+                            drop(stream);
+                            opened += 1;
+                            opened_this_poll += 1;
+                            if !notified && opened >= 16 {
+                                notified = true;
+                                let _ = flood_tx.send(());
+                            }
+                            progressed = true;
+                        }
+                        std::task::Poll::Ready(Err(_)) => {
+                            return std::task::Poll::Ready(());
+                        }
+                        std::task::Poll::Pending => {}
+                    }
+                    if !progressed {
+                        return std::task::Poll::Pending;
+                    }
+                    if opened_this_poll >= 32 {
+                        cx.waker().wake_by_ref();
+                        return std::task::Poll::Pending;
+                    }
+                }
+            })
+            .await;
+        });
+        tokio::time::timeout(Duration::from_secs(5), flood_rx.recv())
+            .await
+            .expect("the inbound flood starts")
+            .expect("the flood signal arrives");
+        for _ in 0..16 {
+            let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+            open_tx
+                .try_send(registry::OpenRequest { reply: reply_tx })
+                .expect("the open queue has room");
+            let result = tokio::time::timeout(Duration::from_secs(5), reply_rx)
+                .await
+                .expect("outbound is serviced during the inbound flood")
+                .expect("the reply channel stays open");
+            assert!(result.is_ok(), "the outbound stream opens: {result:?}");
+        }
+        assert!(
+            !client_task.is_finished(),
+            "the inbound flood is still active while outbound succeeds"
+        );
+        client_task.abort();
+        server_task.abort();
     }
 }

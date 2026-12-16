@@ -2,6 +2,7 @@
 // boundary so the tray's state transitions can be tested without a GUI.
 
 const { formatComputerStatus, messages, normalizeLocale } = require("./i18n");
+const { connectPhoneItem } = require("./menu");
 
 function createTray({
   Tray,
@@ -12,8 +13,9 @@ function createTray({
   locale = "en-US",
   status = "Offline",
   canStopComputer = false,
+  quitOnClose = false,
   spaces = [],
-  remoteAccess = /** @type {{ enabled?: boolean, mode?: string, port?: number, hasLocalSpace?: boolean }} */ ({
+  remoteAccess = /** @type {{ enabled?: boolean, mode?: string, port?: number, hasLocalSpace?: boolean, relayStatus?: string | null }} */ ({
     enabled: false,
     port: 7337,
   }),
@@ -23,6 +25,7 @@ function createTray({
   openRemoteAccessSettings,
   connectPhone,
   turnOffRemoteAccess,
+  onQuitOnClose,
   quit,
 }) {
   // macOS and Windows both keep a status item; Linux has no equivalent shell
@@ -36,6 +39,7 @@ function createTray({
   let currentLocale = normalizeLocale(locale);
   let currentStatus = status;
   let currentCanStop = canStopComputer === true;
+  let currentQuitOnClose = quitOnClose === true;
   let currentSpaces = spaces;
   let currentRemoteAccess = remoteAccess;
   // A Windows status item opens the window on a left click; macOS keeps the
@@ -49,6 +53,7 @@ function createTray({
     if (next.locale !== undefined) currentLocale = normalizeLocale(next.locale);
     if (next.status !== undefined) currentStatus = next.status;
     if (next.canStopComputer !== undefined) currentCanStop = next.canStopComputer === true;
+    if (next.quitOnClose !== undefined) currentQuitOnClose = next.quitOnClose === true;
     if (next.spaces !== undefined) currentSpaces = next.spaces;
     if (next.remoteAccess !== undefined) currentRemoteAccess = next.remoteAccess;
 
@@ -88,7 +93,7 @@ function createTray({
     const showRemoteAccess = remoteAccessOn || hasLocalSpace;
     const remoteAccessSubmenu = remoteAccessOn
       ? [
-        ...(hasLocalSpace ? [{ label: copy.connectPhone, click: connectPhone }] : []),
+        ...(hasLocalSpace ? [connectPhoneItem(copy, currentRemoteAccess, connectPhone)] : []),
         { label: copy.remoteAccessSettings, click: openRemoteAccessSettings },
         { type: "separator" },
         { label: copy.turnOffRemoteAccess, click: turnOffRemoteAccess },
@@ -114,6 +119,19 @@ function createTray({
       { label: copy.localComputerStatus(displayStatus), enabled: false },
       ...stops,
       ...remoteAccessItems,
+      // Windows closes to its status item by default, so the quit preference
+      // that controls that behavior sits on the status item's own menu too.
+      ...(platform === "win32"
+        ? [
+          { type: "separator" },
+          {
+            label: copy.menuQuitOnClose,
+            type: "checkbox",
+            checked: currentQuitOnClose === true,
+            click: (item) => onQuitOnClose?.(item.checked),
+          },
+        ]
+        : []),
       { type: "separator" },
       { label: copy.quitNeha, click: quit },
     ]));

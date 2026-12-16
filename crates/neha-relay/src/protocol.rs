@@ -375,4 +375,20 @@ mod tests {
             Err(StreamHeaderError::Truncated)
         );
     }
+
+    #[test]
+    fn an_ipv4_mapped_address_is_canonical_and_loopback() {
+        let mapped = IpAddr::V6(Ipv4Addr::new(127, 0, 0, 1).to_ipv6_mapped());
+        assert_eq!(
+            canonical_ip(mapped),
+            IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1))
+        );
+        assert!(is_loopback(mapped));
+        let mapped_public = IpAddr::V6(Ipv4Addr::new(203, 0, 113, 9).to_ipv6_mapped());
+        assert_eq!(
+            canonical_ip(mapped_public),
+            IpAddr::V4(Ipv4Addr::new(203, 0, 113, 9))
+        );
+        assert!(!is_loopback(mapped_public));
+    }
 }

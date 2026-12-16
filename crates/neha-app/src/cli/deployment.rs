@@ -28,6 +28,10 @@ use super::escape_text;
 
 const MANIFEST: &str = "MANIFEST.json";
 const FORMAT: &str = "neha-deployment-backup/1";
+/// The deployment's relay TLS-ask identity, kept per computer.
+const RELAY_KEY_PATH: &str = "host/relay.key";
+/// The desktop's saved relay invite token, kept per computer.
+const RELAY_TOKEN_PATH: &str = "host/relay-token";
 #[derive(Subcommand)]
 pub(super) enum DeploymentCommand {
     /// Copy a stopped deployment into a verified snapshot.
@@ -463,7 +467,6 @@ async fn restore(from: &Path, data: &Path, force: bool) -> Result<()> {
         .context("cannot create a private restore staging directory")?;
     let file_permissions = extract_snapshot(&snapshot, &scan, &manifest, staging.path())?;
     invalidate_restored_credentials(staging.path()).await?;
-    preserve_existing_relay_key(&target, staging.path())?;
     for (path, permissions) in file_permissions {
         match fs::set_permissions(&path, permissions) {
             Ok(()) => {}
@@ -479,6 +482,7 @@ async fn restore(from: &Path, data: &Path, force: bool) -> Result<()> {
             }
         }
     }
+    preserve_existing_device_files(&target, staging.path())?;
     for (relative, permissions) in scan.directories.iter().rev() {
         fs::set_permissions(staging.path().join(relative), permissions.clone())
             .context("cannot preserve a restored directory's permissions")?;
@@ -599,10 +603,11 @@ fn copy_tree(
             "data contains the reserved snapshot manifest name"
         );
         validate_relative_path(&relative_text)?;
-        if !metadata.is_dir() && relative_path == Path::new("host/relay.key") {
-            // The laptop's relay identity is device-kept, not deployment
-            // state: a restored backup must not overwrite or copy it, and a
-            // stopped deployment needs no --allow-running for this skip.
+        if !metadata.is_dir() && device_owned_file(&relative_path) {
+            // The relay identity and invite token are device-kept, not
+            // deployment state: a restored backup must not overwrite or copy
+            // them, and a stopped deployment needs no --allow-running for this
+            // skip.
             skipped.push(relative_text);
             continue;
         }
@@ -975,57 +980,123 @@ fn remove_worker_tokens(directory: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Keeps the target deployment's device-owned relay identity across a forced
-/// restore. Backups deliberately omit `host/relay.key`; replacing the target
-/// without carrying the existing key forward would silently change the
-/// computer's public relay subdomain on the next start.
-fn preserve_existing_relay_key(target: &Path, staging: &Path) -> Result<()> {
-    let source = target.join("host").join("relay.key");
-    let metadata = match fs::symlink_metadata(&source) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => {
-            return Err(error).with_context(|| {
-                format!("cannot inspect the existing relay key {}", shown(&source))
-            });
-        }
-    };
-    ensure!(
-        !metadata.file_type().is_symlink(),
-        "the existing relay key is a symbolic link: {}",
-        shown(&source)
-    );
-    ensure!(
-        metadata.is_file(),
-        "the existing relay key is not a regular file: {}",
-        shown(&source)
-    );
-    let host = staging.join("host");
-    match fs::symlink_metadata(&host) {
-        Ok(metadata) => ensure!(
-            metadata.is_dir() && !metadata.file_type().is_symlink(),
-            "the restored host path is not a directory"
-        ),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            create_private_directory(&host)?;
-        }
-        Err(error) => return Err(error).context("cannot inspect the restored host directory"),
-    }
-    let destination = host.join("relay.key");
-    match fs::symlink_metadata(&destination) {
+fn device_owned_file(path: &Path) -> bool {
+    path == Path::new(RELAY_KEY_PATH) || path == Path::new(RELAY_TOKEN_PATH)
+}
+
+/// Keeps the target deployment's device-owned relay key and invite token across
+/// a forced restore.
+///
+/// Backups deliberately omit both files; replacing the target without carrying
+/// the existing values forward would silently change the computer's public
+/// relay subdomain or lose its saved invite. When the target has no such file,
+/// a snapshot copy carried by an older backup is removed so the restored data
+/// never adopts another computer's identity or token.
+fn preserve_existing_device_files(target: &Path, staging: &Path) -> Result<()> {
+    let target_host = target.join("host");
+    let existing_host = match fs::symlink_metadata(&target_host) {
         Ok(metadata) => {
             ensure!(
-                metadata.is_file() && !metadata.file_type().is_symlink(),
-                "the restored relay key is not a regular file"
+                !metadata.file_type().is_symlink(),
+                "the existing host path is a symbolic link: {}",
+                shown(&target_host)
             );
-            fs::remove_file(&destination).context("cannot replace the restored relay key")?;
+            ensure!(
+                metadata.is_dir(),
+                "the existing host path is not a directory: {}",
+                shown(&target_host)
+            );
+            Some(target_host)
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error).context("cannot inspect the restored relay key"),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => {
+            return Err(error).with_context(|| format!("cannot inspect {}", shown(&target_host)));
+        }
+    };
+    for relative in [RELAY_KEY_PATH, RELAY_TOKEN_PATH] {
+        let name = Path::new(relative)
+            .file_name()
+            .expect("a device-owned file has a name");
+        let existing = existing_host.as_ref().map(|host| host.join(name));
+        let exists = match existing.as_deref() {
+            Some(source) => match fs::symlink_metadata(source) {
+                Ok(metadata) => {
+                    ensure!(
+                        !metadata.file_type().is_symlink(),
+                        "the existing {} is a symbolic link: {}",
+                        relative,
+                        shown(source)
+                    );
+                    ensure!(
+                        metadata.is_file(),
+                        "the existing {} is not a regular file: {}",
+                        relative,
+                        shown(source)
+                    );
+                    Some(source)
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(error) => {
+                    return Err(error).with_context(|| format!("cannot inspect {}", shown(source)));
+                }
+            },
+            None => None,
+        };
+        let destination = staging.join(relative);
+        match exists {
+            Some(source) => {
+                let host = staging.join("host");
+                match fs::symlink_metadata(&host) {
+                    Ok(metadata) => ensure!(
+                        metadata.is_dir() && !metadata.file_type().is_symlink(),
+                        "the restored host path is not a directory"
+                    ),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        create_private_directory(&host)?;
+                    }
+                    Err(error) => {
+                        return Err(error).context("cannot inspect the restored host directory");
+                    }
+                }
+                match fs::symlink_metadata(&destination) {
+                    Ok(metadata) => {
+                        ensure!(
+                            metadata.is_file() && !metadata.file_type().is_symlink(),
+                            "the restored {relative} is not a regular file"
+                        );
+                        fs::remove_file(&destination)
+                            .with_context(|| format!("cannot replace the restored {relative}"))?;
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => {
+                        return Err(error)
+                            .with_context(|| format!("cannot inspect the restored {relative}"));
+                    }
+                }
+                let metadata = fs::symlink_metadata(source).context("cannot inspect file")?;
+                let (_, _, mode) = copy_and_hash_file(source, &destination, None)?;
+                fs::set_permissions(&destination, permissions_for_mode(mode, &metadata))
+                    .with_context(|| {
+                        format!("cannot preserve the existing {relative} permissions")
+                    })?;
+            }
+            None => match fs::symlink_metadata(&destination) {
+                Ok(metadata) => {
+                    ensure!(
+                        metadata.is_file() && !metadata.file_type().is_symlink(),
+                        "the restored {relative} is not a regular file"
+                    );
+                    fs::remove_file(&destination)
+                        .with_context(|| format!("cannot remove the restored {relative}"))?;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(error)
+                        .with_context(|| format!("cannot inspect the restored {relative}"));
+                }
+            },
+        }
     }
-    let (_, _, mode) = copy_and_hash_file(&source, &destination, None)?;
-    fs::set_permissions(&destination, permissions_for_mode(mode, &metadata))
-        .context("cannot preserve the existing relay key permissions")?;
     Ok(())
 }
 

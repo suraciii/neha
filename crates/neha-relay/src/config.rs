@@ -6,10 +6,10 @@
 //! lazily when its modification time changes.
 
 use std::fmt;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -99,6 +99,11 @@ impl Domain {
         let (host, port) = split_host_port(raw)
             .ok_or_else(|| ConfigError::Invalid(format!("invalid relay domain {value:?}")))?;
         let host = host.to_ascii_lowercase();
+        if host.parse::<IpAddr>().is_ok() {
+            return Err(ConfigError::Invalid(format!(
+                "the relay domain {value:?} must name a DNS host, not an IP address"
+            )));
+        }
         if host.is_empty()
             || host.starts_with('.')
             || host.ends_with('.')
@@ -111,7 +116,10 @@ impl Domain {
                 "the relay domain {value:?} is not a DNS host name"
             )));
         }
-        Ok(Self { host, port })
+        Ok(Self {
+            host,
+            port: port.filter(|port| *port != 443),
+        })
     }
 
     /// The normalized host without its port.
@@ -147,15 +155,44 @@ impl Domain {
     #[must_use]
     pub fn slug_from_authority(&self, authority: &str) -> Option<String> {
         let (host, port) = split_host_port(authority.trim().trim_end_matches('.'))?;
-        let host = host.to_ascii_lowercase();
-        let acceptable_port = match self.port {
-            Some(expected) => port == Some(expected),
-            None => port.is_none() || port == Some(443),
-        };
-        if !acceptable_port {
+        if !self.port_acceptable(port) {
             return None;
         }
+        let host = host.to_ascii_lowercase();
         self.slug_from_hostname(&host)
+    }
+
+    /// Returns whether a `Host` header authority names the apex relay domain.
+    #[must_use]
+    pub fn is_apex_authority(&self, authority: &str) -> bool {
+        let Some((host, port)) = split_host_port(authority.trim().trim_end_matches('.')) else {
+            return false;
+        };
+        self.port_acceptable(port) && host.to_ascii_lowercase() == self.host
+    }
+
+    /// Returns whether an authority names the relay itself: the apex domain,
+    /// `localhost`, or an IP literal.
+    ///
+    /// Tunnel hosts (`<slug>.<domain>`) never match, so they cannot reach
+    /// `/healthz` or `/v1/*`. Local IP and `localhost` authorities stay
+    /// accepted so a test relay and local probes work without DNS.
+    #[must_use]
+    pub fn is_relay_authority(&self, authority: &str) -> bool {
+        if self.is_apex_authority(authority) {
+            return true;
+        }
+        let Some(host) = probe_host(authority) else {
+            return false;
+        };
+        host.eq_ignore_ascii_case("localhost") || host.parse::<IpAddr>().is_ok()
+    }
+
+    fn port_acceptable(&self, port: Option<u16>) -> bool {
+        match self.port {
+            Some(expected) => port == Some(expected),
+            None => port.is_none() || port == Some(443),
+        }
     }
 
     /// Extracts an online slug from a bare hostname, such as Caddy's TLS ask.
@@ -186,6 +223,19 @@ fn split_host_port(value: &str) -> Option<(&str, Option<u16>)> {
         }
         None => Some((value, None)),
     }
+}
+
+fn probe_host(authority: &str) -> Option<&str> {
+    let authority = authority.trim().trim_end_matches('.');
+    if let Some(rest) = authority.strip_prefix('[') {
+        let end = rest.find(']')?;
+        let after = &rest[end + 1..];
+        if !after.is_empty() && !after.starts_with(':') {
+            return None;
+        }
+        return Some(&rest[..end]);
+    }
+    authority.split(':').next()
 }
 
 /// The relay's resource caps.
@@ -229,6 +279,9 @@ pub struct Config {
     pub tokens_file: Option<PathBuf>,
     /// Resource caps.
     pub limits: Limits,
+    /// Test-only override of the response-header stall timeout.
+    #[cfg(feature = "test-support")]
+    response_header_timeout: Option<Duration>,
 }
 
 impl fmt::Debug for Config {
@@ -263,7 +316,28 @@ impl Config {
             token: None,
             tokens_file: None,
             limits: Limits::default(),
+            #[cfg(feature = "test-support")]
+            response_header_timeout: None,
         })
+    }
+
+    /// The response-header stall timeout override, when a test set one.
+    #[must_use]
+    pub fn response_header_timeout(&self) -> Option<Duration> {
+        #[cfg(feature = "test-support")]
+        {
+            self.response_header_timeout
+        }
+        #[cfg(not(feature = "test-support"))]
+        {
+            None
+        }
+    }
+
+    /// Overrides the response-header stall timeout for integration tests.
+    #[cfg(feature = "test-support")]
+    pub fn set_response_header_timeout_for_test(&mut self, timeout: Duration) {
+        self.response_header_timeout = Some(timeout);
     }
 }
 
@@ -416,6 +490,8 @@ pub fn load(explicit: Option<&Path>) -> Result<Config, ConfigError> {
         token,
         tokens_file,
         limits,
+        #[cfg(feature = "test-support")]
+        response_header_timeout: None,
     };
     validate(&config)?;
     Ok(config)
@@ -809,6 +885,16 @@ mod tests {
             domain.slug_from_authority("abcdefghijklmnop.relay.example.com:443"),
             Some("abcdefghijklmnop".to_owned())
         );
+        assert_eq!(domain.slug_from_authority("relay.example.com:443"), None);
+        assert!(domain.is_apex_authority("relay.example.com"));
+        assert!(domain.is_apex_authority("RELAY.example.com:443"));
+        assert!(!domain.is_apex_authority("abcdefghijklmnop.relay.example.com"));
+        assert!(domain.is_relay_authority("relay.example.com"));
+        assert!(domain.is_relay_authority("localhost:8080"));
+        assert!(domain.is_relay_authority("127.0.0.1:8080"));
+        assert!(domain.is_relay_authority("[::1]:8080"));
+        assert!(!domain.is_relay_authority("other.example.com"));
+        assert!(!domain.is_relay_authority("abcdefghijklmnop.relay.example.com"));
         assert_eq!(domain.slug_from_authority("a.b.relay.example.com"), None);
         assert_eq!(domain.slug_from_authority("relay.example.com"), None);
         let ported = Domain::parse("relay.localhost:8443").unwrap();
@@ -824,11 +910,26 @@ mod tests {
             ported.slug_from_ask_domain("abcdefghijklmnop.relay.localhost"),
             Some("abcdefghijklmnop".to_owned())
         );
+        assert_eq!(
+            Domain::parse("relay.example.com:443").unwrap().authority(),
+            "relay.example.com"
+        );
+        assert_eq!(
+            Domain::parse("relay.example.com:443")
+                .unwrap()
+                .external_origin("abcdefghijklmnop"),
+            "https://abcdefghijklmnop.relay.example.com"
+        );
         for bad in [
             "",
             "https://relay.example.com",
             "relay.example.com/x",
             "bad host",
+            "127.0.0.1",
+            "127.0.0.1:8443",
+            ":443",
+            "[::1]",
+            "[::1]:8443",
         ] {
             assert!(Domain::parse(bad).is_err(), "{bad:?} should be refused");
         }

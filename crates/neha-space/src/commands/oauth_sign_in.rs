@@ -72,6 +72,13 @@ pub(crate) struct PendingSignIn {
     pub url: String,
     /// The first-party bind URL the start command answered with.
     pub bind_url: String,
+    /// The browser origin that started the flow.
+    ///
+    /// A Space may serve more than one origin. The binding nonce is stored
+    /// under the origin that started the flow, and both browser routes check
+    /// this origin, so a request on another origin neither binds the flow nor
+    /// completes it.
+    pub origin: String,
     /// Where the credential belongs.
     pub scope: McpScope,
     /// The browser flow the OAuth client planned.
@@ -810,6 +817,7 @@ pub(super) async fn mcp_sign_in_start(
                 name,
                 url,
                 bind_url: bind_url.clone(),
+                origin: context.browser_origin.clone(),
                 scope,
                 plan,
                 cli,
