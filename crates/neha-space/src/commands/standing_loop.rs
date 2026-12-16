@@ -465,7 +465,7 @@ async fn wake_standing_bots(
         if startup_stopped(server, halt) {
             return Ok(());
         }
-        server.runs.enqueue(server, bot);
+        server.runs.enqueue_deps(&server.run_deps(), bot);
         #[cfg(feature = "test-support")]
         record_startup_wake(startup_space(server), bot);
     }

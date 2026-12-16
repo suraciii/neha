@@ -30,6 +30,11 @@ use crate::commands::plane::CommandPlane;
 use crate::local::LocalPluginRoot;
 use crate::remote::RemoteConnector;
 use crate::secrets::Secrets;
+
+/// Widens the Space's concrete secrets handle to the Bot port.
+fn bot_secrets(secrets: Option<&Secrets>) -> Option<&dyn crate::bot::ports::BotSecrets> {
+    secrets.map(|secrets| secrets as &dyn crate::bot::ports::BotSecrets)
+}
 use crate::state::StateAccess as _;
 #[cfg(test)]
 use crate::vault::VaultValueRef;
@@ -402,7 +407,7 @@ impl RedactingRuntime<'_> {
         let Some(values) = redaction_values(
             self.state,
             self.store,
-            self.secrets,
+            bot_secrets(self.secrets),
             self.acting,
             self.computer,
             selection,
@@ -832,7 +837,10 @@ impl RedactingRuntime<'_> {
         else {
             return ActionResult::failed("this is not a process start");
         };
-        let manager = self.process_sessions().manager(computer);
+        let manager = crate::commands::bot_ports::local_process_manager(
+            &self.process_sessions().manager(computer),
+        )
+        .expect("the Space injects its process manager factory");
         let request = neha_computer::local::ProcessStartRequest {
             bot: &self.bot.to_string(),
             run: &self.run.to_string(),
@@ -879,7 +887,10 @@ impl RedactingRuntime<'_> {
         owner_key: &str,
         cursors: neha_computer::local::ProcessCursors,
     ) -> ActionResult {
-        let manager = self.process_sessions().manager(computer);
+        let manager = crate::commands::bot_ports::local_process_manager(
+            &self.process_sessions().manager(computer),
+        )
+        .expect("the Space injects its process manager factory");
         let bot = self.bot.to_string();
         let owner = neha_computer::local::SessionOwner::Background {
             bot: &bot,
@@ -1027,7 +1038,7 @@ impl RedactingRuntime<'_> {
         let Some(values) = redaction_values(
             self.state,
             self.store,
-            self.secrets,
+            bot_secrets(self.secrets),
             self.acting,
             computer,
             selection,
@@ -1481,7 +1492,7 @@ impl RedactingRuntime<'_> {
         redaction_values(
             self.state,
             self.store,
-            self.secrets,
+            bot_secrets(self.secrets),
             self.acting,
             computer,
             selection,
@@ -1789,7 +1800,7 @@ impl ReasoningRedactor for VaultReasoningRedactor<'_> {
             let Some(values) = redaction_values(
                 self.state,
                 self.store,
-                self.secrets,
+                bot_secrets(self.secrets),
                 self.acting,
                 self.computer,
                 &selection,
@@ -1829,7 +1840,7 @@ impl ReasoningRedactor for VaultReasoningRedactor<'_> {
             let values = redaction_values(
                 self.state,
                 self.store,
-                self.secrets,
+                bot_secrets(self.secrets),
                 self.acting,
                 self.computer,
                 &selection,
@@ -2756,7 +2767,12 @@ impl RedactingRuntime<'_> {
             .with_timeout(self.deps.map(|deps| deps.tool_timeout).unwrap_or_default())
             // This Computer runs inside the Space, so its sessions are kept
             // across the Run's actions by the Space's own manager.
-            .with_process_manager(plane.process_sessions().manager(computer))
+            .with_process_manager(
+                crate::commands::bot_ports::local_process_manager(
+                    &plane.process_sessions().manager(computer),
+                )
+                .expect("the Space injects its process manager factory"),
+            )
             .with_env(self.system_env.clone());
             let runtime = Arc::new(RunRuntime::Managed(runtime));
             if let Ok(mut granted) = self.granted.lock() {

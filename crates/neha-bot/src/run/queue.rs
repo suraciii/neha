@@ -1,0 +1,4077 @@
+//! The queue of runs, one pump per Bot.
+//!
+//! The record is the queue: a run enters it as `neha.run.queued`, and a Bot's
+//! pump starts the waiting run with the smallest cursor. A pump wakes when a
+//! run is admitted, when the Space starts, and when a Computer connects or
+//! leaves, then drains everything its Bot has waiting before it sleeps again.
+//! Losing a wake-up or replacing a pump therefore never strands a run: the next
+//! wake, and the next start of the Space, read the backlog from the record.
+//!
+//! Only a reset, Local Standing Work whose machine is offline, or a Local
+//! resume that would verify an approved Computer Action or unfinished
+//! `write_file` holds the queue. An offline Home no longer blocks a textual
+//! Run; the first Computer tool answers with the lazy-bind refusal.
+//!
+//! One pump works the runs of one Bot at a time. A run it cannot prepare, or
+//! one it cannot finish, is recorded by the pump itself; a store failure ends
+//! the pump, and the next start of the Space recovers what it left.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use neha::id::Id;
+use neha::record::{Author, EventDraft, EventKind, RunOrigin, RunQueued};
+use tokio::sync::{Notify, watch};
+
+use tokio::task::JoinHandle;
+use tracing::Instrument as _;
+
+use super::lifecycle::{fail_denied_run, fail_queued_run, resume_pending_with_billing, start_run};
+
+use crate::error::BotError;
+use crate::ports::{BotDeliveryDecision, BotLinksPort, BotModelPort, PlaneHolder};
+use neha::diagnostics::scrub_error;
+use neha_record::state::{RunStatus, RunView};
+use neha_record::store::AppendRequest;
+use neha_record::store::read::{
+    DeliveryContext, DeliveryContextQuery, LaneRunQuery, LaneRuns, PendingDeliveryQuery,
+};
+
+/// How long a queued Run waits before retrying a failed start query.
+const START_RETRY_BACKOFF: Duration = Duration::from_secs(1);
+
+/// The capabilities one Run pump needs from its Space.
+///
+/// The queue owns clones of these handles, not the HTTP server that also holds
+/// them. A pump therefore does not keep the command surface or sockets alive;
+/// only the record, Model execution, and home-lock capabilities it uses remain.
+#[derive(Clone)]
+pub struct RunDeps {
+    /// Every shared domain handle and port a Run pump uses.
+    pub plane: Arc<PlaneHolder>,
+    /// Keeps the home exclusive until the last pump ends.
+    pub _home_lock: Arc<dyn std::any::Any + Send + Sync>,
+    /// The Model adapter a Run and its Auto review call.
+    pub model: Arc<dyn BotModelPort>,
+    /// The per-action Computer deadline.
+    pub tool_timeout: Duration,
+}
+
+impl RunDeps {
+    pub fn is_closed(&self) -> bool {
+        self.plane.is_closed()
+    }
+}
+
+/// The Bot, Acting User, and Computer one Local first-use claim names.
+type FirstUseKey = (Id, Id, Id);
+/// The claims in flight and the Run that owns each card.
+type FirstUseClaims = HashMap<FirstUseKey, (Id, u64, tokio::sync::watch::Sender<u64>)>;
+
+/// One held Local first-use claim. Dropping it releases the claim, so every
+/// error return between the claim and the card append wakes the next Lane.
+pub struct FirstUseClaim<'a> {
+    runs: &'a RunQueue,
+    key: FirstUseKey,
+    token: u64,
+    held: bool,
+}
+
+impl FirstUseClaim<'_> {
+    /// Keeps the claim after the card was recorded; its decision releases it.
+    pub fn keep(mut self) {
+        self.held = false;
+    }
+}
+
+impl Drop for FirstUseClaim<'_> {
+    fn drop(&mut self) {
+        if self.held {
+            self.runs.release_first_use_if_owned(self.key, self.token);
+        }
+    }
+}
+
+/// The child pump iterations a test can inspect.
+#[cfg(any(test, feature = "test-support"))]
+static CHILD_ITERATIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Resets the child-pump iteration counter.
+#[cfg(any(test, feature = "test-support"))]
+pub fn reset_child_iterations_for_test() {
+    CHILD_ITERATIONS.store(0, Ordering::SeqCst);
+}
+
+/// Returns the child-pump iteration counter.
+#[cfg(any(test, feature = "test-support"))]
+pub fn child_iterations_for_test() -> u64 {
+    CHILD_ITERATIONS.load(Ordering::SeqCst)
+}
+
+/// The delivery reconciliations the main-lane pumps started and finished,
+/// which a test waits for before it asserts that a finished Subagent woke no
+/// delivery.
+#[cfg(any(test, feature = "test-support"))]
+static RECONCILE_PASSES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[cfg(any(test, feature = "test-support"))]
+static RECONCILE_FINISHED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Resets the delivery reconciliation counter.
+#[cfg(any(test, feature = "test-support"))]
+pub fn reset_reconcile_passes_for_test() {
+    RECONCILE_PASSES.store(0, Ordering::SeqCst);
+    RECONCILE_FINISHED.store(0, Ordering::SeqCst);
+}
+
+/// Returns how many delivery reconciliations the main-lane pumps started and
+/// finished.
+#[cfg(any(test, feature = "test-support"))]
+pub fn reconcile_passes_for_test() -> (u64, u64) {
+    (
+        RECONCILE_PASSES.load(Ordering::SeqCst),
+        RECONCILE_FINISHED.load(Ordering::SeqCst),
+    )
+}
+
+/// The pumps that work the runs of each Bot.
+pub struct RunQueue {
+    bots: Mutex<HashMap<Id, Pump>>,
+    /// The pump of each active Subagent lane, by Bot and Subagent.
+    subagents: Mutex<HashMap<(Id, Id), Pump>>,
+    /// Short-lived projection lookups that spawn/wake active Subagent lanes.
+    /// Tracked so `stop()`/`shutdown()` cancel and join them cleanly.
+    wake_tasks: Mutex<Vec<JoinHandle<()>>>,
+    /// The Local Computer first-use claims in flight, by Bot, Acting User, and
+    /// Computer. The owner is the Run that holds the card; a second Lane waits
+    /// instead of showing a duplicate card.
+    first_use: Mutex<FirstUseClaims>,
+    /// Issues one token per accepted claim; a dropped guard only removes its
+    /// own token, never a later claimant's.
+    first_use_token: std::sync::atomic::AtomicU64,
+    /// Tells every pump that the Space stops.
+    stop: watch::Sender<bool>,
+    /// Set once the Pod begins handing this Space to another owner.
+    ///
+    /// A drain is not a close: the record and its in-flight work stay intact,
+    /// but no pump starts a new Run, Step, Model attempt, or Action. The flag
+    /// is never cleared; a new owner opens the same record elsewhere.
+    draining: AtomicBool,
+    /// Publishes the drain transition, so a waiting claimant or subscriber
+    /// can stop without polling.
+    drain: watch::Sender<bool>,
+    /// Serializes a drain start with a pump taking new work: no Run execution
+    /// begins after [`RunQueue::begin_drain`] returns.
+    drain_gate: Mutex<()>,
+    /// The Run executions in flight.
+    active_work: Mutex<usize>,
+    /// Wakes a drain waiter when the last execution ends.
+    drain_idle: Notify,
+}
+
+impl Default for RunQueue {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+struct Pump {
+    /// Serializes taking a place in the queue with recording it, so the place
+    /// a command confirms is the place the record holds.
+    admit: Arc<tokio::sync::Mutex<()>>,
+    /// Serializes a change to a run's life with the events that record it: a
+    /// stop, the run's own appends, and its end each hold this gate while they
+    /// read the run's status and write, so no event outlives the run's end.
+    gate: Arc<tokio::sync::Mutex<()>>,
+    /// Wakes the pump when the record may hold a run for its Bot.
+    wake: Arc<Notify>,
+    /// The Run this pump is executing, if any.
+    ///
+    /// A send reads it under the Bot's gate. Only one Run of a Bot executes at
+    /// a time, so the marker is the unique steer target; a Run whose approval
+    /// was allowed while another Run works is `Running` without holding it.
+    active_run: Option<Id>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl Pump {
+    fn new() -> Self {
+        Self {
+            admit: Arc::new(tokio::sync::Mutex::new(())),
+            gate: Arc::new(tokio::sync::Mutex::new(())),
+            wake: Arc::new(Notify::new()),
+            active_run: None,
+            worker: None,
+        }
+    }
+
+    fn with_locks(admit: Arc<tokio::sync::Mutex<()>>, gate: Arc<tokio::sync::Mutex<()>>) -> Self {
+        Self {
+            admit,
+            gate,
+            wake: Arc::new(Notify::new()),
+            active_run: None,
+            worker: None,
+        }
+    }
+}
+
+/// One in-flight Run execution, counted by [`RunQueue::wait_for_drain`].
+///
+/// The guard is taken immediately before a Run starts or resumes and dropped
+/// when its pump work returns, so a timed-out drain leaves the abort fallback
+/// to [`RunQueue::shutdown`].
+struct DrainWork<'a> {
+    runs: &'a RunQueue,
+}
+
+impl Drop for DrainWork<'_> {
+    fn drop(&mut self) {
+        self.runs.end_work();
+    }
+}
+
+/// One execution lane.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lane {
+    /// The Bot's main Conversation lane.
+    Main,
+    /// One Subagent's lane.
+    Subagent(Id),
+}
+
+impl Lane {
+    /// Whether the Run works in this lane.
+    fn holds(self, run: &RunView) -> bool {
+        match self {
+            Self::Main => run.subagent.is_none(),
+            Self::Subagent(subagent) => run.subagent == Some(subagent),
+        }
+    }
+
+    /// The Subagent this lane belongs to, or `None` for the Main lane.
+    fn subagent(self) -> Option<Id> {
+        match self {
+            Self::Main => None,
+            Self::Subagent(subagent) => Some(subagent),
+        }
+    }
+}
+
+impl RunQueue {
+    /// Builds an empty queue.
+    #[must_use]
+    pub fn new() -> Self {
+        let (stop, _) = watch::channel(false);
+        let (drain, _) = watch::channel(false);
+
+        Self {
+            bots: Mutex::new(HashMap::new()),
+            subagents: Mutex::new(HashMap::new()),
+            wake_tasks: Mutex::new(Vec::new()),
+            first_use: Mutex::new(HashMap::new()),
+            first_use_token: std::sync::atomic::AtomicU64::new(0),
+            stop,
+            draining: AtomicBool::new(false),
+            drain,
+            drain_gate: Mutex::new(()),
+            active_work: Mutex::new(0),
+            drain_idle: Notify::new(),
+        }
+    }
+
+    /// Starts the Pod drain: no new Run, Step, Model attempt, or Action starts.
+    ///
+    /// Unlike [`Self::stop`], a drain does not abort a pump or abandon the Run
+    /// it works: the current Model attempt or Action finishes, and the Run
+    /// stays `Running` in the record for its new owner to resume. A pump that
+    /// was waiting for the next queued Run stops at its next check.
+    pub fn begin_drain(&self) {
+        let _gate = self.drain_gate.lock().expect("drain gate");
+        self.draining.store(true, Ordering::SeqCst);
+        let _ = self.drain.send_replace(true);
+    }
+
+    /// Returns whether the Pod began draining.
+    pub fn draining(&self) -> bool {
+        self.draining.load(Ordering::SeqCst)
+    }
+
+    /// Takes one Run execution slot unless the Pod is draining.
+    ///
+    /// The caller holds the returned guard until the Run's pump work ends;
+    /// [`Self::wait_for_drain`] waits for the last guard to drop. The drain
+    /// gate makes the check and the count change atomic with
+    /// [`Self::begin_drain`], so no execution begins after a drain returns.
+    fn begin_work(&self) -> Option<DrainWork<'_>> {
+        let _gate = self.drain_gate.lock().expect("drain gate");
+        if self.draining.load(Ordering::SeqCst) {
+            return None;
+        }
+        *self.active_work.lock().expect("drain accounting") += 1;
+        Some(DrainWork { runs: self })
+    }
+
+    /// Subscribes to the Space stop signal.
+    ///
+    /// A lazy Computer wait ends when the Space stops, so it must observe the
+    /// same transition every pump observes.
+    pub fn stop_changes(&self) -> watch::Receiver<bool> {
+        self.stop.subscribe()
+    }
+
+    /// Subscribes to the Pod drain signal.
+    pub fn drain_changes(&self) -> watch::Receiver<bool> {
+        self.drain.subscribe()
+    }
+
+    /// Ends one Run execution and wakes a drain waiter when it was the last.
+    fn end_work(&self) {
+        let last = {
+            let mut active = self.active_work.lock().expect("drain accounting");
+            *active -= 1;
+            *active == 0
+        };
+        if last {
+            self.drain_idle.notify_waiters();
+        }
+    }
+
+    /// Waits until every Run pump reached a safe point, or the budget expires.
+    ///
+    /// Returns `true` when no Run execution is in flight: every active pump
+    /// either returned or parked, and the record is ready to hand off.
+    /// Returns `false` when `budget` elapsed; the caller then falls back to
+    /// [`Self::shutdown`], which aborts what is left. Call
+    /// [`Self::begin_drain`] first, or a pump may still take new work.
+    pub async fn wait_for_drain(&self, budget: Duration) -> bool {
+        let deadline = tokio::time::Instant::now() + budget;
+        loop {
+            if *self.active_work.lock().expect("drain accounting") == 0 {
+                return true;
+            }
+            let idle = self.drain_idle.notified();
+            tokio::pin!(idle);
+            idle.as_mut().enable();
+            if *self.active_work.lock().expect("drain accounting") == 0 {
+                return true;
+            }
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                return false;
+            }
+            if tokio::time::timeout(remaining, idle.as_mut())
+                .await
+                .is_err()
+            {
+                return *self.active_work.lock().expect("drain accounting") == 0;
+            }
+        }
+    }
+
+    /// Claims the first-use approval for one Local Computer.
+    ///
+    /// The first caller inserts a claim and returns; a later caller subscribes
+    /// to the claim's watch before releasing the lock, so a release that lands
+    /// between the check and the wait still wakes it.
+    #[cfg(test)]
+    pub async fn claim_first_use(&self, key: FirstUseKey, owner: Id) -> FirstUseClaim<'_> {
+        self.claim_first_use_inner(key, owner, None).await
+    }
+
+    /// Claims the first-use approval, clearing a claim whose owner is gone or
+    /// already terminal. A Group deletion or member removal can end the owner
+    /// without running its recorder cleanup.
+    pub async fn claim_first_use_with_state(
+        &self,
+        key: FirstUseKey,
+        owner: Id,
+        state: neha_record::state::StateRef<'_>,
+    ) -> FirstUseClaim<'_> {
+        self.claim_first_use_inner(key, owner, Some(state)).await
+    }
+
+    async fn claim_first_use_inner(
+        &self,
+        key: FirstUseKey,
+        owner: Id,
+        state: Option<neha_record::state::StateRef<'_>>,
+    ) -> FirstUseClaim<'_> {
+        loop {
+            // A draining Pod hands the Space to a new owner: a Lane waiting
+            // behind another Lane's first-use card stops waiting here instead
+            // of holding the drain open. The unowned claim releases nothing.
+            if self.draining() {
+                return FirstUseClaim {
+                    runs: self,
+                    key,
+                    token: 0,
+                    held: false,
+                };
+            }
+            let (token, wait) = {
+                let mut claims = self.first_use.lock().expect("first use lock");
+                let existing = claims.get(&key).map(|(existing_owner, token, sender)| {
+                    (*existing_owner, *token, sender.subscribe())
+                });
+                match existing {
+                    Some((existing_owner, existing_token, receiver)) => {
+                        let stale = state.is_some_and(|state| {
+                            state.read().is_ok_and(|state| {
+                                state
+                                    .runs
+                                    .get(&existing_owner)
+                                    .is_none_or(|run| !run.status.is_active())
+                            })
+                        });
+                        if stale {
+                            let notify = claims.remove(&key).map(|(_, _, notify)| notify);
+                            drop(claims);
+                            if let Some(notify) = notify {
+                                notify.send_replace(0);
+                            }
+                            continue;
+                        }
+                        (existing_token, Some(receiver))
+                    }
+                    None => {
+                        let (sender, _) = tokio::sync::watch::channel(0_u64);
+                        let token = self.first_use_token.fetch_add(1, Ordering::SeqCst) + 1;
+                        claims.insert(key, (owner, token, sender));
+                        (token, None)
+                    }
+                }
+            };
+            let Some(mut receiver) = wait else {
+                return FirstUseClaim {
+                    runs: self,
+                    key,
+                    token,
+                    held: true,
+                };
+            };
+            let mut drain = self.drain.subscribe();
+            if *drain.borrow_and_update() {
+                continue;
+            }
+            if state.is_some() {
+                // A cancellation can end the owner without running the
+                // recorder's cleanup (a Group member removal cancels the Run).
+                // Recheck the owner periodically instead of sleeping forever.
+                tokio::select! {
+                    _ = receiver.changed() => {}
+                    _ = drain.changed() => {}
+                    _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+                }
+            } else {
+                tokio::select! {
+                    _ = receiver.changed() => {}
+                    _ = drain.changed() => {}
+                }
+            }
+        }
+    }
+
+    /// Releases the claim only when the guard's token still owns the key.
+    fn release_first_use_if_owned(&self, key: FirstUseKey, token: u64) {
+        let notify = {
+            let mut claims = self.first_use.lock().expect("first use lock");
+            if claims.get(&key).is_some_and(|(_, held, _)| *held == token) {
+                claims.remove(&key).map(|(_, _, notify)| notify)
+            } else {
+                None
+            }
+        };
+        if let Some(notify) = notify {
+            notify.send_replace(0);
+        }
+    }
+
+    /// Releases the first-use claim after its decision or expiry.
+    pub fn release_first_use(&self, key: (Id, Id, Id)) {
+        let sender = self
+            .first_use
+            .lock()
+            .expect("first use lock")
+            .remove(&key)
+            .map(|(_, _, sender)| sender);
+        if let Some(sender) = sender {
+            sender.send_replace(0);
+        }
+    }
+
+    /// Releases every claim a terminal Run owned.
+    pub fn release_first_use_for_run(&self, run: Id) {
+        let mut senders = Vec::new();
+        {
+            let mut claims = self.first_use.lock().expect("first use lock");
+            let keys: Vec<_> = claims
+                .iter()
+                .filter(|(_, (owner, _, _))| *owner == run)
+                .map(|(key, _)| *key)
+                .collect();
+            for key in keys {
+                if let Some((_, _, sender)) = claims.remove(&key) {
+                    senders.push(sender);
+                }
+            }
+        }
+        for sender in senders {
+            sender.send_replace(0);
+        }
+    }
+
+    /// Waits until this Bot may take the next place in its queue.
+    ///
+    /// The caller holds the guard while it computes the place, records the
+    /// run, and wakes the pump, so two commands never read the same place.
+    ///
+    /// Global lock order: this Bot admit lock comes before the command plane's
+    /// computer-assignment lock.
+    pub async fn admit(&self, bot: Id) -> neha_record::locks::OwnedLockGuard<()> {
+        let admit = {
+            let mut bots = self.bots.lock().expect("run queue lock");
+            Arc::clone(&bots.entry(bot).or_insert_with(Pump::new).admit)
+        };
+        #[cfg(feature = "test-support")]
+        let waiting = AdmitWaiter::new(bot);
+        let admit = neha_record::locks::OwnedLockGuard::acquire(
+            neha_record::locks::LockKey::keyed(neha_record::locks::Rank::Admit, bot),
+            admit,
+        )
+        .await;
+        #[cfg(feature = "test-support")]
+        drop(waiting);
+
+        admit
+    }
+
+    /// Returns this Bot's gate over its runs' lives.
+    ///
+    /// Every writer of a run's events holds the gate while it reads the run's
+    /// status and records its events: the run's own loop, a stop, a start, and
+    /// a run's end. The record therefore never holds an event a run wrote after
+    /// it ended, and a stop is never overwritten by the step it interrupted.
+    pub async fn gate(&self, bot: Id) -> neha_record::locks::OwnedLockGuard<()> {
+        let gate = {
+            let mut bots = self.bots.lock().expect("run queue lock");
+            Arc::clone(&bots.entry(bot).or_insert_with(Pump::new).gate)
+        };
+
+        #[cfg(feature = "test-support")]
+        let waiting = GateWaiter::new(bot);
+        let gate = neha_record::locks::OwnedLockGuard::acquire(
+            neha_record::locks::LockKey::keyed(neha_record::locks::Rank::Gate, bot),
+            gate,
+        )
+        .await;
+        #[cfg(feature = "test-support")]
+        drop(waiting);
+
+        gate
+    }
+
+    /// Returns the Run this Bot's pump is executing, when one is.
+    ///
+    /// The caller holds the Bot's gate for the answer to be the one a steer
+    /// decision and a finish guard agree on.
+    #[must_use]
+    pub fn active_run(&self, bot: Id) -> Option<Id> {
+        self.bots
+            .lock()
+            .expect("run queue lock")
+            .get(&bot)
+            .and_then(|pump| pump.active_run)
+    }
+
+    /// Returns whether this exact run still has a live pump task. A marker left
+    /// by a finished task is not activity.
+    pub fn has_active_run(&self, run: Id) -> bool {
+        let live = |pump: &Pump| {
+            pump.active_run == Some(run)
+                && pump
+                    .worker
+                    .as_ref()
+                    .is_some_and(|worker| !worker.is_finished())
+        };
+        self.bots.lock().expect("run queue lock").values().any(live)
+            || self
+                .subagents
+                .lock()
+                .expect("subagent queue lock")
+                .values()
+                .any(live)
+    }
+
+    /// Marks one Run as the Bot's executing Run.
+    ///
+    /// The caller holds the Bot's gate: a send that reads the marker and
+    /// records a steer holds the same gate, so the marker it saw is the one
+    /// the pump set.
+    pub fn set_active(&self, bot: Id, lane: Lane, run: Id) {
+        match lane {
+            Lane::Main => {
+                let mut bots = self.bots.lock().expect("run queue lock");
+                bots.entry(bot).or_insert_with(Pump::new).active_run = Some(run);
+            }
+            Lane::Subagent(subagent) => {
+                if let Some(pump) = self
+                    .subagents
+                    .lock()
+                    .expect("subagent queue lock")
+                    .get_mut(&(bot, subagent))
+                {
+                    pump.active_run = Some(run);
+                }
+            }
+        }
+    }
+
+    /// Starts one Subagent lane for a test without a full command.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn enqueue_subagent_for_test(&self, deps: &RunDeps, bot: Id, subagent: Id) {
+        self.enqueue_subagent_deps(deps, bot, subagent);
+    }
+
+    /// Returns how many Subagent lanes the queue holds.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn subagent_lanes_for_test(&self) -> usize {
+        self.subagents.lock().expect("subagent queue lock").len()
+    }
+
+    /// Clears the Bot's executing Run when it is the one named.
+    ///
+    /// A later Run that already set the marker is left alone: the named Run
+    /// ended or went to wait, and the marker now describes the next one.
+    pub fn clear_active(&self, bot: Id, lane: Lane, run: Id) {
+        match lane {
+            Lane::Main => {
+                let mut bots = self.bots.lock().expect("run queue lock");
+                if let Some(pump) = bots.get_mut(&bot)
+                    && pump.active_run == Some(run)
+                {
+                    pump.active_run = None;
+                }
+            }
+            Lane::Subagent(subagent) => {
+                if let Some(pump) = self
+                    .subagents
+                    .lock()
+                    .expect("subagent queue lock")
+                    .get_mut(&(bot, subagent))
+                    && pump.active_run == Some(run)
+                {
+                    pump.active_run = None;
+                }
+            }
+        }
+    }
+
+    /// Clears the marker of a Run whatever lane it was in.
+    pub fn clear_active_run(&self, bot: Id, run: Id, subagent: Option<Id>) {
+        self.clear_active(bot, subagent.map_or(Lane::Main, Lane::Subagent), run);
+    }
+
+    /// Marks a Run's lane active, choosing the lane from its Subagent.
+    pub fn set_active_run(&self, bot: Id, run: Id, subagent: Option<Id>) {
+        self.set_active(bot, subagent.map_or(Lane::Main, Lane::Subagent), run);
+    }
+
+    /// Retires a Subagent lane that has drained, removing its pump and Task.
+    ///
+    /// The lane's pass read the projection before it decided there was no
+    /// work. A Run may still be recorded between that read and this removal;
+    /// the pump is removed first and the projection is read again, and work
+    /// that appeared starts a fresh pump instead of losing the wake that only
+    /// this lane could consume. Returns whether the lane is gone.
+    async fn retire_subagent_lane(
+        &self,
+        deps: &RunDeps,
+        bot: Id,
+        subagent: Id,
+        wake: &Arc<Notify>,
+        lane: &LaneRuns,
+    ) -> bool {
+        let hot_has_work = deps.plane.state.read().ok().is_some_and(|state| {
+            let queued_live = lane.queued.is_some_and(|id| {
+                state.runs.get(&id).is_some_and(|run| {
+                    run.bot == bot
+                        && run.subagent == Some(subagent)
+                        && run.status == RunStatus::Queued
+                })
+            });
+            let active_live = lane.active_run.is_some_and(|id| {
+                state.runs.get(&id).is_some_and(|run| {
+                    run.bot == bot
+                        && run.subagent == Some(subagent)
+                        && run.status.is_active()
+                        && run.status != RunStatus::Queued
+                })
+            });
+            queued_live || active_live
+        });
+        if hot_has_work {
+            return false;
+        }
+        {
+            let mut subagents = self.subagents.lock().expect("subagent queue lock");
+            let Some(pump) = subagents.get(&(bot, subagent)) else {
+                return true;
+            };
+            if !Arc::ptr_eq(&pump.wake, wake) {
+                return false;
+            }
+            subagents.remove(&(bot, subagent));
+        }
+        let read = deps
+            .plane
+            .store
+            .reader()
+            .lane_runs(LaneRunQuery {
+                bot,
+                subagent: Some(subagent),
+            })
+            .await;
+        match read {
+            Ok(lane) if lane.queued.is_none() && lane.active_run.is_none() => true,
+            _ => {
+                // Work appeared after this pass read the lane, or the read
+                // failed. Start the lane again so the Run keeps a pump; a
+                // shutdown refuses the start and leaves the record for the
+                // next Space start.
+                self.enqueue_subagent_deps(deps, bot, subagent);
+                true
+            }
+        }
+    }
+
+    /// Returns whether a Bot's admit lock is held, for lock-order tests.
+    #[cfg(feature = "test-support")]
+    pub fn admit_held_for_test(&self, bot: Id) -> bool {
+        self.bots
+            .lock()
+            .expect("run queue lock")
+            .get(&bot)
+            .is_some_and(|pump| pump.admit.try_lock().is_err())
+    }
+
+    /// Wakes the Bot's pump, starting one when it is not running.
+    ///
+    /// The record already holds the run, so a lost wake-up, or a pump that
+    /// ended after a store failure, is healed by the next wake or start.
+    pub fn enqueue_deps(&self, deps: &RunDeps, bot: Id) {
+        self.wake_main(deps, bot);
+        self.wake_subagents_from_projection(deps, bot, None, false);
+    }
+
+    /// Wakes only the Bot's main pump.
+    ///
+    /// A Subagent lane uses this for its parent, never for its own wake: a
+    /// broadcast here would leave a permit on the caller's Notify and turn a
+    /// lane that just parked into a busy loop.
+    pub fn wake_main(&self, deps: &RunDeps, bot: Id) {
+        {
+            let mut bots = self.bots.lock().expect("run queue lock");
+            // A shutdown that began before this call must not see a new pump.
+            if *self.stop.borrow() || deps.is_closed() || self.draining() {
+                return;
+            }
+            let pump = bots.entry(bot).or_insert_with(Pump::new);
+            if pump.worker.as_ref().is_some_and(JoinHandle::is_finished) {
+                pump.worker = None;
+            }
+            if pump.worker.is_none() {
+                let wake = Arc::clone(&pump.wake);
+                let stop = self.stop.subscribe();
+                pump.worker = Some(tokio::spawn(work(
+                    deps.clone(),
+                    bot,
+                    Lane::Main,
+                    wake,
+                    stop,
+                )));
+            }
+            pump.wake.notify_one();
+        }
+    }
+
+    /// Wakes the Subagent lanes that hold queued work, optionally excepting
+    /// the lane that just released a concurrency slot.
+    pub fn wake_queued_subagents(&self, deps: &RunDeps, bot: Id, except: Option<Id>) {
+        self.wake_subagents_from_projection(deps, bot, except, true);
+    }
+
+    /// Wakes active Subagent lanes of `bot` using the partial Subagent index,
+    /// without scanning every Hot Run.
+    ///
+    /// A short background task queries `proj_runs_active_subagent` and verifies
+    /// each candidate against Hot so only lanes matching `queued_only` are
+    /// started or woken.
+    fn wake_subagents_from_projection(
+        &self,
+        deps: &RunDeps,
+        bot: Id,
+        except: Option<Id>,
+        queued_only: bool,
+    ) {
+        let mut tasks = self.wake_tasks.lock().expect("wake tasks lock");
+        tasks.retain(|handle| !handle.is_finished());
+        if *self.stop.borrow() || deps.is_closed() || self.draining() {
+            return;
+        }
+        let deps = deps.clone();
+        tasks.push(tokio::spawn(async move {
+            if *deps.plane.runs.stop.borrow() || deps.is_closed() {
+                return;
+            }
+            let candidates = match deps.plane.store.reader().active_subagent_runs(bot).await {
+                Ok(rows) => rows,
+                Err(error) => {
+                    if *deps.plane.runs.stop.borrow() || deps.is_closed() {
+                        return;
+                    }
+                    deps.plane.host.store_error("active_subagent_runs");
+                    tracing::warn!(
+                        target: "neha::store",
+                        event = "store.fail",
+                        operation = "active_subagent_runs",
+                        bot_id = %bot,
+                        error_message = scrub_error(&error.to_string()).as_str(),
+                        "cannot read active Subagent lanes"
+                    );
+                    return;
+                }
+            };
+            if *deps.plane.runs.stop.borrow() || deps.is_closed() || candidates.is_empty() {
+                return;
+            }
+            let mut subagents = {
+                let Ok(state) = deps.plane.state.read() else {
+                    return;
+                };
+                candidates
+                    .into_iter()
+                    .filter(|entry| Some(entry.subagent) != except)
+                    .filter(|entry| {
+                        state.runs.get(&entry.run).is_some_and(|run| {
+                            run.bot == bot
+                                && run.subagent == Some(entry.subagent)
+                                && if queued_only {
+                                    run.status == RunStatus::Queued
+                                } else {
+                                    run.status.is_active()
+                                }
+                        })
+                    })
+                    .map(|entry| entry.subagent)
+                    .collect::<Vec<_>>()
+            };
+            subagents.sort_unstable();
+            subagents.dedup();
+            for subagent in subagents {
+                deps.plane.runs.enqueue_subagent_deps(&deps, bot, subagent);
+            }
+        }));
+    }
+
+    /// Wakes one Subagent lane, starting its pump when it is not running.
+    fn enqueue_subagent_deps(&self, deps: &RunDeps, bot: Id, subagent: Id) {
+        let (admit, gate) = {
+            let mut bots = self.bots.lock().expect("run queue lock");
+            if *self.stop.borrow() || deps.is_closed() || self.draining() {
+                return;
+            }
+            let pump = bots.entry(bot).or_insert_with(Pump::new);
+            (Arc::clone(&pump.admit), Arc::clone(&pump.gate))
+        };
+        let mut subagents = self.subagents.lock().expect("subagent queue lock");
+        if *self.stop.borrow() || deps.is_closed() || self.draining() {
+            return;
+        }
+        let pump = subagents
+            .entry((bot, subagent))
+            .or_insert_with(|| Pump::with_locks(admit, gate));
+        if pump.worker.as_ref().is_some_and(JoinHandle::is_finished) {
+            pump.worker = None;
+        }
+        if pump.worker.is_none() {
+            let wake = Arc::clone(&pump.wake);
+            let stop = self.stop.subscribe();
+            pump.worker = Some(tokio::spawn(work(
+                deps.clone(),
+                bot,
+                Lane::Subagent(subagent),
+                wake,
+                stop,
+            )));
+        }
+        pump.wake.notify_one();
+    }
+
+    /// Wakes every Bot that has a run waiting in the record.
+    ///
+    /// A start after a stop and a Computer connecting or leaving need it: the
+    /// pumps then work the record in its own order, so no wake-up has to be
+    /// remembered.
+    pub fn wake_all_deps(&self, deps: &RunDeps) {
+        if *self.stop.borrow() || deps.is_closed() || self.draining() {
+            return;
+        }
+        let (bots, check_bots): (Vec<Id>, Vec<Id>) = {
+            let Ok(state) = deps.plane.state.read() else {
+                return;
+            };
+            let mut bots: Vec<Id> = state
+                .runs
+                .values()
+                .filter(|run| {
+                    run.status == RunStatus::Queued
+                        || state.resume_kind(run).is_some()
+                        // A finished Subagent with no delivery Run is the
+                        // crash-recovery case: the main pump reconciles it.
+                        || (run.subagent.is_some()
+                            && run.status.is_terminal()
+                            && run.status != RunStatus::Cancelled
+                            && !run.delivered)
+                })
+                .map(|run| run.bot)
+                .collect();
+            bots.sort_unstable();
+            bots.dedup();
+            // Evicted terminal Subagent Runs live in `proj_runs`, not Hot
+            // `state.runs`; check the remaining Bots asynchronously through
+            // `wake_tasks` so a cold open or handoff still reconciles them.
+            let check_bots: Vec<Id> = state
+                .bots
+                .keys()
+                .copied()
+                .filter(|bot| bots.binary_search(bot).is_err())
+                .collect();
+            (bots, check_bots)
+        };
+        for bot in bots {
+            self.enqueue_deps(deps, bot);
+        }
+        if !check_bots.is_empty()
+            && let Ok(handle) = tokio::runtime::Handle::try_current()
+        {
+            let mut tasks = self.wake_tasks.lock().expect("wake tasks lock");
+            tasks.retain(|task| !task.is_finished());
+            if *self.stop.borrow() || deps.is_closed() || self.draining() {
+                return;
+            }
+            let deps = deps.clone();
+            tasks.push(handle.spawn(async move {
+                if *deps.plane.runs.stop.borrow() || deps.is_closed() || deps.plane.runs.draining()
+                {
+                    return;
+                }
+                for bot in check_bots {
+                    if *deps.plane.runs.stop.borrow()
+                        || deps.is_closed()
+                        || deps.plane.runs.draining()
+                    {
+                        return;
+                    }
+                    let pending = match deps
+                        .plane
+                        .store
+                        .reader()
+                        .pending_deliveries(PendingDeliveryQuery {
+                            bot,
+                            chat: None,
+                            acting: None,
+                            cancelled: false,
+                        })
+                        .await
+                    {
+                        Ok(rows) => rows,
+                        Err(_) => continue,
+                    };
+                    let has_pending = deps.plane.state.read().is_ok_and(|state| {
+                        pending.iter().any(|child| {
+                            // A child may have completed in a Board Thread before restart.
+                            state.bots.contains_key(&child.bot)
+                                && neha_record::state::StateAccess::container_kind(
+                                    &*state, child.chat,
+                                )
+                                .is_some()
+                        })
+                    });
+                    if has_pending {
+                        deps.plane.runs.enqueue_deps(&deps, bot);
+                    }
+                }
+            }));
+        }
+    }
+
+    /// Stops every pump without waiting for the run it works to finish.
+    pub async fn shutdown(&self) {
+        self.stop();
+        let workers: Vec<JoinHandle<()>> = {
+            let mut bots = self.bots.lock().expect("run queue lock");
+            let mut workers: Vec<JoinHandle<()>> =
+                bots.drain().filter_map(|(_, pump)| pump.worker).collect();
+            let mut subagents = self.subagents.lock().expect("subagent queue lock");
+            workers.extend(subagents.drain().filter_map(|(_, pump)| pump.worker));
+            let mut wake_tasks = self.wake_tasks.lock().expect("wake tasks lock");
+            workers.extend(wake_tasks.drain(..));
+            workers
+        };
+        for worker in workers {
+            worker.abort();
+            let _ = worker.await;
+        }
+    }
+
+    /// Stops admission and aborts every current pump without waiting.
+    ///
+    /// Fatal close calls this from a synchronous handler. The normal shutdown
+    /// path still joins the same handles after they have been aborted.
+    pub fn stop(&self) {
+        let _ = self.stop.send_replace(true);
+        let bots = self.bots.lock().expect("run queue lock");
+        for pump in bots.values() {
+            if let Some(worker) = &pump.worker {
+                worker.abort();
+            }
+        }
+        let subagents = self.subagents.lock().expect("subagent queue lock");
+        for pump in subagents.values() {
+            if let Some(worker) = &pump.worker {
+                worker.abort();
+            }
+        }
+        let wake_tasks = self.wake_tasks.lock().expect("wake tasks lock");
+        for task in wake_tasks.iter() {
+            task.abort();
+        }
+    }
+
+    /// Joins existing pumps without sending another stop, for fatal-path tests.
+    #[cfg(feature = "test-support")]
+    pub async fn join_pumps_for_test(&self) {
+        let workers: Vec<JoinHandle<()>> = {
+            let mut bots = self.bots.lock().expect("run queue lock");
+            let mut workers: Vec<JoinHandle<()>> = bots
+                .values_mut()
+                .filter_map(|pump| pump.worker.take())
+                .collect();
+            let mut subagents = self.subagents.lock().expect("subagent queue lock");
+            workers.extend(subagents.values_mut().filter_map(|pump| pump.worker.take()));
+            let mut wake_tasks = self.wake_tasks.lock().expect("wake tasks lock");
+            workers.extend(wake_tasks.drain(..));
+            workers
+        };
+        for worker in workers {
+            let _ = worker.await;
+        }
+    }
+}
+
+/// A test seam: counts the callers queued for one Bot's admit lock.
+///
+/// A command that takes the lock can be interleaved with a paused run start
+/// deterministically: a test waits until the command is queued on the lock
+/// instead of sleeping and hoping.
+#[cfg(feature = "test-support")]
+static ADMIT_WAITERS: Mutex<Option<HashMap<Id, usize>>> = Mutex::new(None);
+
+#[cfg(feature = "test-support")]
+struct AdmitWaiter(Id);
+
+#[cfg(feature = "test-support")]
+impl AdmitWaiter {
+    fn new(bot: Id) -> Self {
+        if let Ok(mut waiters) = ADMIT_WAITERS.lock() {
+            *waiters
+                .get_or_insert_with(HashMap::new)
+                .entry(bot)
+                .or_insert(0) += 1;
+        }
+        Self(bot)
+    }
+}
+
+#[cfg(feature = "test-support")]
+impl Drop for AdmitWaiter {
+    fn drop(&mut self) {
+        if let Ok(mut waiters) = ADMIT_WAITERS.lock()
+            && let Some(counts) = waiters.as_mut()
+            && let Some(count) = counts.get_mut(&self.0)
+        {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                counts.remove(&self.0);
+            }
+        }
+    }
+}
+
+/// Returns how many callers wait for one Bot's admit lock.
+#[cfg(feature = "test-support")]
+pub fn admit_waiters(bot: Id) -> usize {
+    ADMIT_WAITERS
+        .lock()
+        .ok()
+        .and_then(|waiters| {
+            waiters
+                .as_ref()
+                .and_then(|counts| counts.get(&bot).copied())
+        })
+        .unwrap_or(0)
+}
+/// A test seam: counts the callers queued for one Bot's gate.
+#[cfg(feature = "test-support")]
+static GATE_WAITERS: Mutex<Option<HashMap<Id, usize>>> = Mutex::new(None);
+
+#[cfg(feature = "test-support")]
+struct GateWaiter(Id);
+
+#[cfg(feature = "test-support")]
+impl GateWaiter {
+    fn new(bot: Id) -> Self {
+        if let Ok(mut waiters) = GATE_WAITERS.lock() {
+            *waiters
+                .get_or_insert_with(HashMap::new)
+                .entry(bot)
+                .or_insert(0) += 1;
+        }
+        Self(bot)
+    }
+}
+
+#[cfg(feature = "test-support")]
+impl Drop for GateWaiter {
+    fn drop(&mut self) {
+        if let Ok(mut waiters) = GATE_WAITERS.lock()
+            && let Some(counts) = waiters.as_mut()
+            && let Some(count) = counts.get_mut(&self.0)
+        {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                counts.remove(&self.0);
+            }
+        }
+    }
+}
+
+/// Returns how many callers wait for one Bot's gate.
+#[cfg(feature = "test-support")]
+pub fn gate_waiters(bot: Id) -> usize {
+    GATE_WAITERS
+        .lock()
+        .ok()
+        .and_then(|waiters| {
+            waiters
+                .as_ref()
+                .and_then(|counts| counts.get(&bot).copied())
+        })
+        .unwrap_or(0)
+}
+
+/// A test seam: when a test pauses a Bot, its pump waits between snapshotting
+/// the run's Computer and recording `RunStarted`, so a move can be
+/// interleaved deterministically.
+#[cfg(feature = "test-support")]
+type StartPause = (Arc<Notify>, Arc<Notify>);
+
+#[cfg(feature = "test-support")]
+static START_PAUSES: Mutex<Option<HashMap<Id, StartPause>>> = Mutex::new(None);
+
+/// Installs a pause for one Bot's next start; returns (reached, release).
+#[cfg(feature = "test-support")]
+pub fn pause_start_for_test(bot: Id) -> StartPause {
+    let pause = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    let mut pauses = START_PAUSES.lock().expect("start pause lock");
+    pauses
+        .get_or_insert_with(HashMap::new)
+        .insert(bot, pause.clone());
+
+    pause
+}
+
+#[cfg(feature = "test-support")]
+async fn pause_before_start(bot: Id) {
+    let pause = START_PAUSES
+        .lock()
+        .ok()
+        .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&bot)));
+    if let Some((reached, release)) = pause {
+        reached.notify_one();
+        release.notified().await;
+    }
+}
+
+/// A test seam: when a test pauses a Bot, its pump waits before taking the
+/// Bot's admit lock, so commands that take the same lock are still admitted
+/// and recorded while the pump waits.
+#[cfg(feature = "test-support")]
+type WorkPause = (Arc<Notify>, Arc<Notify>);
+
+#[cfg(feature = "test-support")]
+static WORK_PAUSES: Mutex<Option<HashMap<Id, WorkPause>>> = Mutex::new(None);
+
+/// Installs a pause for one Bot's pump before it takes the Bot's admit lock;
+/// returns (reached, release).
+#[cfg(feature = "test-support")]
+pub fn pause_work_for_test(bot: Id) -> WorkPause {
+    let pause = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    let mut pauses = WORK_PAUSES.lock().expect("work pause lock");
+    pauses
+        .get_or_insert_with(HashMap::new)
+        .insert(bot, pause.clone());
+
+    pause
+}
+
+#[cfg(feature = "test-support")]
+async fn pause_work(bot: Id) {
+    let pause = WORK_PAUSES
+        .lock()
+        .ok()
+        .and_then(|mut pauses| pauses.as_mut().and_then(|pauses| pauses.remove(&bot)));
+    if let Some((reached, release)) = pause {
+        reached.notify_one();
+        release.notified().await;
+    }
+}
+
+/// Fails the queued Runs of one Bot whose member or owner is gone.
+///
+/// The pump only reaches a queued Run it can start, and it skips one whose
+/// Computer is offline. A member who left took their Computer with them, so
+/// without this sweep their Run stays queued until that Computer returns,
+/// which is never. Returns whether it failed one, so the caller re-reads the
+/// queue instead of waiting for a wake that may not come.
+async fn fail_queued_runs_without_their_members(deps: &RunDeps, bot: Id) -> QueuedSweep {
+    let queued = {
+        let Ok(state) = deps.plane.state.read() else {
+            return QueuedSweep::default();
+        };
+        let mut runs = state
+            .runs
+            .values()
+            .filter(|run| run.bot == bot && run.status == RunStatus::Queued)
+            .cloned()
+            .collect::<Vec<_>>();
+        runs.sort_by_key(|run| run.seq);
+        runs
+    };
+    let mut sweep = QueuedSweep::default();
+    for run in queued {
+        let reason = match deps.plane.host.delegated_member_active(run.acting).await {
+            Ok(true) => {
+                let owner = deps
+                    .plane
+                    .state
+                    .read()
+                    .ok()
+                    .and_then(|state| state.bots.get(&bot).map(|bot| bot.owner));
+                let Some(owner) = owner.filter(|owner| *owner != run.acting) else {
+                    continue;
+                };
+                match deps.plane.host.delegated_member_active(owner).await {
+                    Ok(true) => continue,
+                    Ok(false) => "the Bot owner's Account is disabled or has left the Space",
+                    Err(error) => {
+                        tracing::warn!(
+                            target: "neha::runs",
+                            event = "run.owner_check.failed",
+                            run_id = %run.id,
+                            error_message = scrub_error(&error.to_string()).as_str(),
+                            "the Bot owner check failed; keeping the Run queued"
+                        );
+                        sweep.unresolved = true;
+                        continue;
+                    }
+                }
+            }
+            Ok(false) => "the acting User is no longer active in this Space",
+            Err(error) => {
+                tracing::warn!(
+                    target: "neha::runs",
+                    event = "run.membership_check.failed",
+                    run_id = %run.id,
+                    error_message = scrub_error(&error.to_string()).as_str(),
+                    "the Membership check failed; keeping the Run queued"
+                );
+                sweep.unresolved = true;
+                continue;
+            }
+        };
+        if let Err(error) = fail_queued_run(
+            &deps.plane.store,
+            &deps.plane.state,
+            &deps.plane.events,
+            &run,
+            reason,
+            &deps.plane.runs,
+        )
+        .await
+        {
+            deps.plane.host.store_error("fail_queued_run");
+            tracing::error!(
+                target: "neha::store",
+                event = "store.fail",
+                operation = "fail_queued_run",
+                run_id = %run.id,
+                error_message = scrub_error(&error.to_string()).as_str(),
+                "cannot fail a departed member's queued run"
+            );
+            return sweep;
+        }
+        sweep.failed = true;
+    }
+    sweep
+}
+
+/// What one idle sweep of a Bot's queued Runs found.
+#[derive(Default)]
+struct QueuedSweep {
+    /// It failed at least one Run.
+    failed: bool,
+    /// A membership check failed, so some Runs are undecided.
+    unresolved: bool,
+}
+
+/// The work one Bot's pump takes next, in the order the record decides.
+///
+/// A resumable or recovering run that can run now resumes first. One whose
+/// Computer is away is skipped instead of holding the Bot: a later move, a new
+/// run, or another run's denial must still make progress. It resumes when its
+/// Computer reconnects, because the run keeps the Computer it began with.
+fn next_work(
+    state: &neha_record::state::State,
+    links: &dyn BotLinksPort,
+    runtime: &crate::runtime::RuntimeEphemeralState,
+    bot: Id,
+    lane: Lane,
+    lane_runs: &LaneRuns,
+) -> Option<Work> {
+    if let Some(run) = next_resumable(state, links, runtime, bot, lane) {
+        return Some(Work::Resume(run));
+    }
+    if let Some(run) = state.denied_run_in(bot, |run| lane.holds(run)) {
+        return Some(Work::Deny(run.clone()));
+    }
+    next_queued(state, runtime, bot, links, lane, lane_runs).map(Work::Queued)
+}
+
+/// Why a Run cannot work in the directory it names, or `None` when it can.
+///
+/// The Computer decides whether it supports a run working directory at all;
+/// the directory itself is checked in the Computer's path style.
+fn working_directory_refusal(
+    state: neha_record::state::StateRef<'_>,
+    links: &dyn BotLinksPort,
+    computer: Id,
+    cwd: Option<&str>,
+) -> Option<String> {
+    let cwd = cwd?;
+    // An SSH Computer is dialed by this process, so its recorded view is the
+    // whole declaration; every channel-reached Computer keeps the capabilities
+    // its daemon reported.
+    let ssh = state
+        .read()
+        .ok()
+        .and_then(|state| state.computers.get(&computer).cloned())
+        .filter(|view| view.kind == "ssh");
+    let (supports_cwd, path_style) = match ssh {
+        Some(view) => (view.supports_cwd, view.path_style),
+        None => {
+            let access = links.access_capabilities(computer);
+            (access.supports_cwd, access.path_style)
+        }
+    };
+    if !supports_cwd {
+        return Some("this Computer does not support a run working directory".to_owned());
+    }
+    crate::run::admission::working_directory(cwd, path_style)
+        .err()
+        .map(|error| error.to_string())
+}
+
+/// Works the runs of one Bot, one at a time.
+/// Releases first-use claims once a Run has a recorded terminal state.
+///
+/// A Waiting Run keeps its claim: its first-use card is still unanswered.
+fn release_first_use_if_terminal(deps: &RunDeps, run: Id) {
+    let terminal = deps.plane.state.read().is_ok_and(|state| {
+        state
+            .runs
+            .get(&run)
+            .is_some_and(|view| view.status.is_terminal())
+    });
+    if terminal {
+        deps.plane.runs.release_first_use_for_run(run);
+    }
+}
+
+/// Wakes the queued Subagent lanes after a child terminal transition.
+fn wake_child_slot(deps: &RunDeps, bot: Id, lane: Lane) {
+    if lane != Lane::Main {
+        // The parent reconciles a failed child; the queued lanes take the
+        // released slot.
+        deps.plane.runs.wake_main(deps, bot);
+        deps.plane.runs.wake_queued_subagents(deps, bot, None);
+    }
+}
+
+async fn work(deps: RunDeps, bot: Id, lane: Lane, wake: Arc<Notify>, stop: watch::Receiver<bool>) {
+    // `tokio::spawn` does not inherit task-locals, so the pump enters its own
+    // lock-order root here before it can take an admit lock or a gate.
+    neha_record::locks::pump_root(work_inner(deps, bot, lane, wake, stop)).await;
+}
+
+async fn work_inner(
+    deps: RunDeps,
+    bot: Id,
+    lane: Lane,
+    wake: Arc<Notify>,
+    mut stop: watch::Receiver<bool>,
+) {
+    loop {
+        tokio::select! {
+            _ = stop.changed() => break,
+            _ = wake.notified() => {}
+        }
+        // A test can hold the pump here, before it takes the Bot's admit lock,
+        // so a command that takes the same lock still runs while it waits.
+        #[cfg(feature = "test-support")]
+        if lane == Lane::Main {
+            pause_work(bot).await;
+        }
+        // A wake stands for the whole backlog: keep working while the record
+        // holds work of this Bot. A waiting run does not hold the pump: it is
+        // skipped until the acting User answers.
+        let mut stale_projection_retries = 0u8;
+        loop {
+            // A draining Pod starts no new Run or Step; the current one was
+            // allowed to reach its safe point by the code that ran it.
+            if deps.is_closed() || *stop.borrow() || deps.plane.runs.draining() {
+                return;
+            }
+            #[cfg(any(test, feature = "test-support"))]
+            if lane != Lane::Main {
+                CHILD_ITERATIONS.fetch_add(1, Ordering::SeqCst);
+            }
+            if lane == Lane::Main {
+                #[cfg(any(test, feature = "test-support"))]
+                RECONCILE_PASSES.fetch_add(1, Ordering::SeqCst);
+                if let Err(error) = reconcile_deliveries(&deps, bot).await {
+                    tracing::warn!(
+                        target: "neha::runs",
+                        event = "subagent.deliveries.reconcile",
+                        bot_id = %bot,
+                        error = %error,
+                        "a finished Subagent could not be reconciled"
+                    );
+                }
+                #[cfg(any(test, feature = "test-support"))]
+                RECONCILE_FINISHED.fetch_add(1, Ordering::SeqCst);
+            }
+            // The Bot's admit lock covers choosing the work, snapshotting the
+            // Computer it starts on, and recording `RunStarted`. A `bot_moved`
+            // takes the same lock, so the record's order decides which Computer
+            // a run uses: a run started before the move keeps the old one, and
+            // one started after it uses the new one. The lock is released before
+            // any wait and before the run itself, so commands and the run never
+            // block each other.
+            let lane_runs = match deps
+                .plane
+                .store
+                .reader()
+                .lane_runs(LaneRunQuery {
+                    bot,
+                    subagent: lane.subagent(),
+                })
+                .await
+            {
+                Ok(lane) => lane,
+                Err(error) => {
+                    deps.plane.host.store_error("lane_runs");
+                    tracing::warn!(
+                        target: "neha::store",
+                        event = "store.fail",
+                        operation = "lane_runs",
+                        bot_id = %bot,
+                        error_message = scrub_error(&error.to_string()).as_str(),
+                        "cannot read a lane's queued Runs"
+                    );
+                    // The record decides which Run starts; parking keeps this
+                    // pass from inventing work Hot no longer holds. The next
+                    // wake retries, and a store failure closes the Space.
+                    break;
+                }
+            };
+            let admit = deps.plane.runs.admit(bot).await;
+            let work = deps.plane.state.read().ok().and_then(|state| {
+                let runtime = deps.plane.runtime.lock().ok()?;
+                next_work(
+                    &state,
+                    deps.plane.links.as_ref(),
+                    &runtime,
+                    bot,
+                    lane,
+                    &lane_runs,
+                )
+            });
+            let Some(work) = work else {
+                let stale_lane = deps.plane.state.read().ok().is_some_and(|state| {
+                    let stale_queued = lane_runs.queued.is_some_and(|projected| {
+                        state
+                            .runs
+                            .get(&projected)
+                            .is_none_or(|run| run.status != RunStatus::Queued)
+                    });
+                    let stale_active = lane_runs.active_run.is_some_and(|active_id| {
+                        state.runs.get(&active_id).is_none_or(|run| {
+                            !(run.status.is_active() && run.status != RunStatus::Queued)
+                        })
+                    });
+                    stale_queued || stale_active
+                });
+                drop(admit);
+                if stale_lane && stale_projection_retries < 4 {
+                    // The projected queued or active Run changed state
+                    // concurrently (e.g. cancelled); re-read so a later queued
+                    // Run is not stranded and an empty Subagent lane retires.
+                    stale_projection_retries += 1;
+                    continue;
+                }
+                if let Lane::Subagent(subagent) = lane {
+                    if deps
+                        .plane
+                        .runs
+                        .retire_subagent_lane(&deps, bot, subagent, &wake, &lane_runs)
+                        .await
+                    {
+                        return;
+                    }
+                    // The lane still has work it cannot start (waiting, at the
+                    // limit, or offline). Park until a real wake; the caller
+                    // that queued that work left a permit on this Notify.
+                    break;
+                }
+                // Nothing here can start: `next_queued` skips a Run whose
+                // Computer is offline, so a Run whose member left would stay
+                // queued until that Computer came back. Fail those here.
+                let sweep = fail_queued_runs_without_their_members(&deps, bot).await;
+                if sweep.failed {
+                    continue;
+                }
+                if sweep.unresolved {
+                    // A membership check failed this round. The departed
+                    // Computer will not wake the pump again, so ask once more
+                    // instead of waiting for a wake that may never come.
+                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                    continue;
+                }
+                break;
+            };
+            stale_projection_retries = 0;
+            match work {
+                Work::Deny(run) => {
+                    drop(admit);
+                    if let Err(error) = fail_denied_run(
+                        &deps.plane.store,
+                        &deps.plane.state,
+                        &run,
+                        &deps.plane.runs,
+                    )
+                    .await
+                    {
+                        deps.plane.host.store_error("fail_denied_run");
+                        tracing::error!(
+                            target: "neha::store",
+                            event = "store.fail",
+                            operation = "fail_denied_run",
+                            run_id = %run.id,
+                            error_message = scrub_error(&error.to_string()).as_str(),
+                            "cannot record a denied run"
+                        );
+                        return;
+                    }
+                    if lane != Lane::Main
+                        && let Err(error) = enqueue_delivery(&deps, bot, &run).await
+                    {
+                        tracing::warn!(
+                            target: "neha::runs",
+                            event = "subagent.delivery.fail",
+                            run_id = %run.id,
+                            error = %error,
+                            "a finished Subagent could not wake its parent"
+                        );
+                    }
+                }
+                Work::Resume(run) => {
+                    drop(admit);
+                    // A drain that began after the pump picked this Run keeps
+                    // it resumable in the record instead of starting it here.
+                    let Some(_drain_work) = deps.plane.runs.begin_work() else {
+                        continue;
+                    };
+                    // The target can leave between `next_resumable` and this
+                    // point. Re-read the newest state and runtime before the
+                    // Run holds the Bot's execution place, so an approval is
+                    // not spent on an Action that would answer offline.
+                    let can_start = {
+                        let state = deps.plane.state.read();
+                        let runtime = deps.plane.runtime.lock();
+                        match (state, runtime) {
+                            (Ok(state), Ok(runtime)) => {
+                                state.runs.get(&run.id).is_some_and(|current| {
+                                    state.ready_to_resume(current)
+                                        && resumable_can_start(
+                                            &state,
+                                            deps.plane.links.as_ref(),
+                                            &runtime,
+                                            current,
+                                        )
+                                })
+                            }
+                            _ => false,
+                        }
+                    };
+                    if !can_start {
+                        continue;
+                    }
+                    let recovering = deps
+                        .plane
+                        .state
+                        .read()
+                        .ok()
+                        .is_some_and(|state| state.is_recovering(&run));
+                    // The Run the pump is about to continue holds the Bot's
+                    // one execution place; a send that steers now joins this
+                    // Run and not the sibling whose approval merely made it
+                    // Running.
+                    {
+                        let _gate = deps.plane.runs.gate(bot).await;
+                        // The gate can wait behind a command; the target may
+                        // have left while it was held. Check once more before
+                        // this Run takes the execution place.
+                        let still_startable = {
+                            let state = deps.plane.state.read();
+                            let runtime = deps.plane.runtime.lock();
+                            match (state, runtime) {
+                                (Ok(state), Ok(runtime)) => {
+                                    state.runs.get(&run.id).is_some_and(|current| {
+                                        state.ready_to_resume(current)
+                                            && resumable_can_start(
+                                                &state,
+                                                deps.plane.links.as_ref(),
+                                                &runtime,
+                                                current,
+                                            )
+                                    })
+                                }
+                                _ => false,
+                            }
+                        };
+                        if !still_startable {
+                            continue;
+                        }
+                        deps.plane.runs.set_active(bot, lane, run.id);
+                        if recovering && let Ok(mut state) = deps.plane.state.write() {
+                            state.clear_recovered(run.id);
+                        }
+                    }
+                    let started_at = std::time::Instant::now();
+                    let run_span = tracing::info_span!(
+                        target: "neha::runs",
+                        "run",
+                        run_id = %run.id,
+                        bot_id = %run.bot,
+                        chat_id = %run.chat,
+                        resumed = true,
+                        otel.kind = "internal",
+                    );
+                    run_span.in_scope(|| {
+                        tracing::info!(
+                            target: "neha::runs",
+                            event = "run.start",
+                            run_id = %run.id,
+                            bot_id = %run.bot,
+                            chat_id = %run.chat,
+                            resumed = true,
+                            "a run resumed"
+                        );
+                    });
+                    // The resume's future holds a finished Run's record
+                    // reads; boxing it keeps the pump's poll frame small.
+                    match Box::pin(deps.plane.executor.resume_run(&deps, &run, recovering))
+                        .instrument(run_span.clone())
+                        .await
+                    {
+                        Ok(crate::run::Finished::Completed(_)) => {
+                            log_run_finish(&deps, &run, started_at, &run_span);
+                        }
+                        // The run may wait again on a later action. A screen
+                        // that was given back while the wait was recorded
+                        // resumes the run instead of stranding it.
+                        Ok(crate::run::Finished::Waiting) => {
+                            resume_if_free(&deps, run.id).await;
+                            log_run_finish(&deps, &run, started_at, &run_span);
+                        }
+                        // The stop command already recorded the end.
+                        Ok(crate::run::Finished::Cancelled) => {
+                            log_run_finish(&deps, &run, started_at, &run_span);
+                        }
+                        // The Pod is draining: the Run keeps its place in the
+                        // record, and its new owner resumes it.
+                        Ok(crate::run::Finished::Draining) => {
+                            log_run_finish(&deps, &run, started_at, &run_span);
+                        }
+                        // The execution loop continues a run that raced a
+                        // steer, so this never leaves it. If it does, the Run
+                        // must not be stranded: mark it recovered and wake the
+                        // pump so the next pass replans it and reads the steer.
+                        Ok(crate::run::Finished::SteersPending) => {
+                            run_span.in_scope(|| {
+                                tracing::error!(
+                                    target: "neha::runs",
+                                    event = "run.steer.stranded",
+                                    run_id = %run.id,
+                                    resumed = true,
+                                    "a resumed steered run returned without continuing"
+                                );
+                            });
+                            if let Ok(mut state) = deps.plane.state.write() {
+                                state.mark_recovered(run.id);
+                            }
+                            deps.plane.runs.enqueue_deps(&deps, bot);
+                        }
+                        Err(error) => {
+                            deps.plane.runs.clear_active(bot, lane, run.id);
+                            deps.plane.runs.release_first_use_for_run(run.id);
+                            if lane != Lane::Main {
+                                deps.plane.runs.wake_main(&deps, bot);
+                                deps.plane
+                                    .runs
+                                    .wake_queued_subagents(&deps, bot, run.subagent);
+                            }
+                            run_span.in_scope(|| {
+                                tracing::error!(
+                                    target: "neha::runs",
+                                    event = "run.fail",
+                                    run_id = %run.id,
+                                    resumed = true,
+                                    error_kind = ?error.code(),
+                                    duration_ms = u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX),
+                                    "a resumed run could not finish"
+                                );
+                            });
+                            return;
+                        }
+                    }
+                    release_first_use_if_terminal(&deps, run.id);
+                    deps.plane.runs.clear_active(bot, lane, run.id);
+                    if lane != Lane::Main
+                        && let Err(error) = enqueue_delivery(&deps, bot, &run).await
+                    {
+                        tracing::warn!(
+                            target: "neha::runs",
+                            event = "subagent.delivery.fail",
+                            run_id = %run.id,
+                            error = %error,
+                            "a finished Subagent could not wake its parent"
+                        );
+                    }
+                    // A resumed Run can unlock Tasks in either threaded container.
+                    if lane == Lane::Main {
+                        schedule_after_settlement(&deps, run.chat).await;
+                    }
+                }
+                Work::Queued(run) => {
+                    let active = match deps.plane.host.delegated_member_active(run.acting).await {
+                        Ok(active) => active,
+                        Err(error) => {
+                            drop(admit);
+                            tracing::warn!(
+                                target: "neha::runs",
+                                event = "run.membership_check.failed",
+                                run_id = %run.id,
+                                error_message = scrub_error(&error.to_string()).as_str(),
+                                "the Membership check failed; keeping the Run queued"
+                            );
+                            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                            continue;
+                        }
+                    };
+                    if !active {
+                        drop(admit);
+                        if let Err(failure) = fail_queued_run(
+                            &deps.plane.store,
+                            &deps.plane.state,
+                            &deps.plane.events,
+                            &run,
+                            "the acting User is no longer active in this Space",
+                            &deps.plane.runs,
+                        )
+                        .await
+                        {
+                            deps.plane.host.store_error("fail_queued_run");
+                            tracing::error!(
+                                target: "neha::store",
+                                event = "store.fail",
+                                operation = "fail_queued_run",
+                                run_id = %run.id,
+                                error_message = scrub_error(&failure.to_string()).as_str(),
+                                "cannot fail queued run"
+                            );
+                            return;
+                        }
+                        continue;
+                    }
+                    let owner = deps
+                        .plane
+                        .state
+                        .read()
+                        .ok()
+                        .and_then(|state| state.bots.get(&run.bot).map(|bot| bot.owner));
+                    if let Some(owner) = owner.filter(|owner| *owner != run.acting) {
+                        let active = match deps.plane.host.delegated_member_active(owner).await {
+                            Ok(active) => active,
+                            Err(error) => {
+                                drop(admit);
+                                tracing::warn!(
+                                    target: "neha::runs",
+                                    event = "run.owner_check.failed",
+                                    run_id = %run.id,
+                                    error_message = scrub_error(&error.to_string()).as_str(),
+                                    "the Bot owner check failed; keeping the Run queued"
+                                );
+                                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                                continue;
+                            }
+                        };
+                        if !active {
+                            drop(admit);
+                            if let Err(failure) = fail_queued_run(
+                                &deps.plane.store,
+                                &deps.plane.state,
+                                &deps.plane.events,
+                                &run,
+                                "the Bot owner's Account is disabled or has left the Space",
+                                &deps.plane.runs,
+                            )
+                            .await
+                            {
+                                deps.plane.host.store_error("fail_queued_run");
+                                tracing::error!(
+                                    target: "neha::store",
+                                    event = "store.fail",
+                                    operation = "fail_queued_run",
+                                    run_id = %run.id,
+                                    error_message = scrub_error(&failure.to_string()).as_str(),
+                                    "cannot fail queued run"
+                                );
+                                return;
+                            }
+                            wake_child_slot(&deps, bot, lane);
+                            continue;
+                        }
+                    }
+                    if lane != Lane::Main {
+                        let candidates =
+                            match deps.plane.store.reader().active_subagent_runs(bot).await {
+                                Ok(rows) => rows,
+                                Err(error) => {
+                                    deps.plane.host.store_error("active_subagent_runs");
+                                    tracing::warn!(
+                                        target: "neha::store",
+                                        event = "store.fail",
+                                        operation = "active_subagent_runs",
+                                        bot_id = %bot,
+                                        error_message = scrub_error(&error.to_string()).as_str(),
+                                        "cannot read active Subagent Runs for concurrency check"
+                                    );
+                                    drop(admit);
+                                    break;
+                                }
+                            };
+                        let at_limit = if let Ok(state) = deps.plane.state.read() {
+                            let active = candidates
+                                .iter()
+                                .filter(|entry| {
+                                    state.runs.get(&entry.run).is_some_and(|run| {
+                                        run.bot == bot
+                                            && run.subagent == Some(entry.subagent)
+                                            && run.status.is_active()
+                                            && run.status != RunStatus::Queued
+                                    })
+                                })
+                                .count();
+                            active >= deps.plane.standing.limits.max_concurrent_subagents as usize
+                        } else {
+                            false
+                        };
+                        if at_limit {
+                            // Another lane won the last slot while this one
+                            // waited for admit. Keep this Run queued; the next
+                            // child end wakes the lane.
+                            drop(admit);
+                            break;
+                        }
+                    }
+                    #[cfg(feature = "test-support")]
+                    pause_before_start(bot).await;
+                    // A Provider commit takes this lock too. The snapshot and
+                    // the recorded start therefore see one state, while a slow
+                    // Provider read holds only provider_writes.
+                    let commit = deps.plane.locks.provider_commit().await;
+                    let record = deps.plane.store.record();
+                    let pending = match resume_pending_with_billing(
+                        Some(record.as_ref()),
+                        &deps.plane.state,
+                        deps.model.as_ref(),
+                        deps.plane.quota.as_ref(),
+                        deps.plane.expiry.clock().now(),
+                        &run,
+                    )
+                    .await
+                    {
+                        Ok(pending) => pending,
+                        Err(error) => {
+                            drop(commit);
+                            drop(admit);
+                            let reason = error.to_string();
+                            if let Err(failure) = fail_queued_run(
+                                &deps.plane.store,
+                                &deps.plane.state,
+                                &deps.plane.events,
+                                &run,
+                                &reason,
+                                &deps.plane.runs,
+                            )
+                            .await
+                            {
+                                deps.plane.host.store_error("fail_queued_run");
+                                tracing::error!(
+                                    target: "neha::store",
+                                    event = "store.fail",
+                                    operation = "fail_queued_run",
+                                    run_id = %run.id,
+                                    error_message = scrub_error(&failure.to_string()).as_str(),
+                                    "cannot fail queued run"
+                                );
+                                return;
+                            }
+                            wake_child_slot(&deps, bot, lane);
+                            continue;
+                        }
+                    };
+                    // A revoke may land between selecting this run and
+                    // recording its start. Take the same gate the revoke
+                    // holds and re-check the channel under it: revocation wins
+                    // leaves the run queued instead of starting and failing it
+                    // after the owner already saw success.
+                    let revoking = deps.plane.links.lock_revocations().await;
+                    let still_online = deps.plane.state.read().is_ok_and(|state| {
+                        deps.plane.runtime.lock().is_ok_and(|runtime| {
+                            queued_run_can_start(
+                                &state,
+                                deps.plane.links.as_ref(),
+                                &runtime,
+                                &run,
+                                pending.bot.id,
+                            )
+                        })
+                    });
+                    if !still_online {
+                        drop(commit);
+                        drop(revoking);
+                        drop(admit);
+                        continue;
+                    }
+                    let active = match deps
+                        .plane
+                        .host
+                        .delegated_member_active(pending.acting)
+                        .await
+                    {
+                        Ok(active) => active,
+                        Err(error) => {
+                            drop(commit);
+                            drop(revoking);
+                            drop(admit);
+                            tracing::warn!(
+                                target: "neha::runs",
+                                event = "run.membership_check.failed",
+                                run_id = %run.id,
+                                error_message = scrub_error(&error.to_string()).as_str(),
+                                "the Membership check failed; keeping the Run queued"
+                            );
+                            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                            continue;
+                        }
+                    };
+                    if !active {
+                        drop(commit);
+                        drop(revoking);
+                        drop(admit);
+                        if let Err(_failure) = fail_queued_run(
+                            &deps.plane.store,
+                            &deps.plane.state,
+                            &deps.plane.events,
+                            &run,
+                            "the acting User is no longer active in this Space",
+                            &deps.plane.runs,
+                        )
+                        .await
+                        {
+                            deps.plane.host.store_error("fail_queued_run");
+                            return;
+                        }
+                        wake_child_slot(&deps, bot, lane);
+                        continue;
+                    }
+                    // A folder from configuration was checked when its owner
+                    // set it, and a missing folder is the Computer's fallback to
+                    // report; only the directory the User named for this Run is
+                    // refused here.
+                    let directory_refusal = if pending.cwd_configured {
+                        None
+                    } else {
+                        working_directory_refusal(
+                            &deps.plane.state,
+                            deps.plane.links.as_ref(),
+                            pending.computer,
+                            pending.cwd.as_deref(),
+                        )
+                    };
+                    if let Some(reason) = directory_refusal {
+                        drop(commit);
+                        drop(revoking);
+                        drop(admit);
+                        if let Err(_failure) = fail_queued_run(
+                            &deps.plane.store,
+                            &deps.plane.state,
+                            &deps.plane.events,
+                            &run,
+                            &reason,
+                            &deps.plane.runs,
+                        )
+                        .await
+                        {
+                            deps.plane.host.store_error("fail_queued_run");
+                            return;
+                        }
+                        wake_child_slot(&deps, bot, lane);
+                        continue;
+                    }
+                    // The drain gate makes this check and the execution count
+                    // atomic with `begin_drain`: no Run starts after it returns.
+                    let Some(_drain_work) = deps.plane.runs.begin_work() else {
+                        drop(commit);
+                        drop(revoking);
+                        drop(admit);
+                        continue;
+                    };
+                    match start_run(
+                        &deps.plane.store,
+                        &deps.plane.state,
+                        &deps.plane.events,
+                        &pending,
+                        &deps.plane.runs,
+                        &deps.plane.expiry,
+                        &deps.plane.standing,
+                    )
+                    .await
+                    {
+                        // The run was stopped before it could start; the pump
+                        // keeps working the queue behind it.
+                        Ok(false) => {
+                            drop(commit);
+                            drop(revoking);
+                            drop(admit);
+                            continue;
+                        }
+                        Ok(true) => {}
+                        Err(error) => {
+                            tracing::warn!(
+                                target: "neha::runs",
+                                event = "run.start_retry",
+                                run_id = %pending.run,
+                                error = %error,
+                                "a queued Run could not start; it stays queued for retry"
+                            );
+                            drop(commit);
+                            drop(revoking);
+                            drop(admit);
+                            tokio::time::sleep(START_RETRY_BACKOFF).await;
+                            continue;
+                        }
+                    }
+                    drop(commit);
+                    drop(revoking);
+                    drop(admit);
+                    let started_at = std::time::Instant::now();
+                    let run_span = tracing::info_span!(
+                        target: "neha::runs",
+                        "run",
+                        run_id = %pending.run,
+                        bot_id = %pending.bot.id,
+                        chat_id = %pending.chat.id(),
+                        resumed = false,
+                        otel.kind = "internal",
+                    );
+                    run_span.in_scope(|| {
+                        tracing::info!(
+                            target: "neha::runs",
+                            event = "run.start",
+                            run_id = %pending.run,
+                            bot_id = %pending.bot.id,
+                            chat_id = %pending.chat.id(),
+                            resumed = false,
+                            "a run started"
+                        );
+                    });
+                    let outcome = if pending.quiet {
+                        deps.plane
+                            .executor
+                            .finish_quiet_run(&deps, pending)
+                            .instrument(run_span.clone())
+                            .await
+                    } else {
+                        deps.plane
+                            .executor
+                            .finish_run(&deps, pending)
+                            .instrument(run_span.clone())
+                            .await
+                    };
+                    match outcome {
+                        Ok(crate::run::Finished::Completed(_)) => {
+                            log_run_finish(&deps, &run, started_at, &run_span);
+                        }
+                        Ok(crate::run::Finished::Waiting) => {
+                            resume_if_free(&deps, run.id).await;
+                            log_run_finish(&deps, &run, started_at, &run_span);
+                        }
+                        // The stop command already recorded the end.
+                        Ok(crate::run::Finished::Cancelled) => {
+                            log_run_finish(&deps, &run, started_at, &run_span);
+                        }
+                        // The Pod is draining: the Run keeps its place in the
+                        // record, and its new owner resumes it.
+                        Ok(crate::run::Finished::Draining) => {
+                            log_run_finish(&deps, &run, started_at, &run_span);
+                        }
+                        // The execution loop continues a steered run before
+                        // returning; recover it here rather than leave a live
+                        // Run with no pump working it.
+                        Ok(crate::run::Finished::SteersPending) => {
+                            run_span.in_scope(|| {
+                                tracing::error!(
+                                    target: "neha::runs",
+                                    event = "run.steer.stranded",
+                                    run_id = %run.id,
+                                    resumed = false,
+                                    "a steered run returned without continuing"
+                                );
+                            });
+                            if let Ok(mut state) = deps.plane.state.write() {
+                                state.mark_recovered(run.id);
+                            }
+                            deps.plane.runs.enqueue_deps(&deps, bot);
+                        }
+                        Err(error) => {
+                            deps.plane.runs.clear_active(bot, lane, run.id);
+                            deps.plane.runs.release_first_use_for_run(run.id);
+                            if lane != Lane::Main {
+                                deps.plane.runs.wake_main(&deps, bot);
+                                deps.plane
+                                    .runs
+                                    .wake_queued_subagents(&deps, bot, run.subagent);
+                            }
+                            // The run stays in the record; the next start reports it.
+                            run_span.in_scope(|| {
+                                tracing::error!(
+                                    target: "neha::runs",
+                                    event = "run.fail",
+                                    run_id = %run.id,
+                                    error_kind = ?error.code(),
+                                    duration_ms = u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX),
+                                    "a run could not finish"
+                                );
+                            });
+                            return;
+                        }
+                    }
+                    release_first_use_if_terminal(&deps, run.id);
+                    deps.plane.runs.clear_active(bot, lane, run.id);
+                    if lane != Lane::Main
+                        && let Err(error) = enqueue_delivery(&deps, bot, &run).await
+                    {
+                        tracing::warn!(
+                            target: "neha::runs",
+                            event = "subagent.delivery.fail",
+                            run_id = %run.id,
+                            error = %error,
+                            "a finished Subagent could not wake its parent"
+                        );
+                    }
+                    // A new Run releases the same container's scheduling slot.
+                    if lane == Lane::Main {
+                        schedule_after_settlement(&deps, run.chat).await;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Records the end of a run, with the usage the record now holds.
+fn log_run_finish(
+    deps: &RunDeps,
+    run: &RunView,
+    started: std::time::Instant,
+    span: &tracing::Span,
+) {
+    let (outcome, usage) = deps
+        .plane
+        .state
+        .read()
+        .ok()
+        .and_then(|state| state.runs.get(&run.id).cloned())
+        .map_or(("unknown", None), |record| {
+            let outcome = match record.status {
+                RunStatus::Succeeded => "succeeded",
+                RunStatus::Failed => "failed",
+                RunStatus::Waiting => "waiting",
+                RunStatus::Running => "running",
+                RunStatus::Queued => "queued",
+                RunStatus::Cancelled => "cancelled",
+            };
+            (outcome, record.usage)
+        });
+    let elapsed = started.elapsed();
+    let duration_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
+    span.in_scope(|| match usage {
+        Some(usage) => tracing::info!(
+            target: "neha::runs",
+            event = "run.finish",
+            run_id = %run.id,
+            bot_id = %run.bot,
+            chat_id = %run.chat,
+            outcome,
+            duration_ms,
+            input_tokens = usage.uncached_input,
+            cache_read_tokens = usage.cache_read,
+            output_tokens = usage.output,
+            reasoning_tokens = usage.reasoning,
+            "a run finished"
+        ),
+        None => tracing::info!(
+            target: "neha::runs",
+            event = "run.finish",
+            run_id = %run.id,
+            bot_id = %run.bot,
+            chat_id = %run.chat,
+            outcome,
+            duration_ms,
+            "a run finished"
+        ),
+    });
+}
+
+/// The work one turn of a pump does.
+enum Work {
+    /// Continue a run ready to resume after a settled wait or interruption.
+    Resume(RunView),
+    /// Fail a run whose approval was denied.
+    Deny(RunView),
+    /// Start the earliest queued run.
+    Queued(RunView),
+}
+
+/// Returns the earliest resumable or recovering run of a Bot whose Computer is
+/// online.
+fn next_resumable(
+    state: &neha_record::state::State,
+    links: &dyn BotLinksPort,
+    runtime: &crate::runtime::RuntimeEphemeralState,
+    bot: Id,
+    lane: Lane,
+) -> Option<RunView> {
+    state
+        .runs
+        .values()
+        .filter(|run| run.bot == bot && lane.holds(run) && state.ready_to_resume(run))
+        .filter(|run| resumable_can_start(state, links, runtime, run))
+        .min_by_key(|run| run.seq)
+        .cloned()
+}
+
+/// Whether one Computer is ready for a Computer Action.
+///
+/// A reset holds every Run. A Local Computer that is offline holds only the
+/// work that needs its channel; a purely textual Run never asks here.
+pub fn computer_ready(
+    state: &neha_record::state::State,
+    links: &dyn BotLinksPort,
+    runtime: &crate::runtime::RuntimeEphemeralState,
+    computer: Id,
+) -> bool {
+    if runtime.is_resetting(computer) {
+        return false;
+    }
+    !state
+        .computers
+        .get(&computer)
+        .is_some_and(|view| view.kind == "local")
+        || links.online(computer)
+}
+
+/// Whether the earliest queued Run of a Bot may start now.
+///
+/// Only a reset, Local Standing Work whose machine is offline, or a Local
+/// resume that would verify an approved Computer Action / unfinished
+/// `write_file` holds the queue. Every other interactive Run starts its Model
+/// turn without a Computer.
+fn queued_run_can_start(
+    state: &neha_record::state::State,
+    links: &dyn BotLinksPort,
+    runtime: &crate::runtime::RuntimeEphemeralState,
+    run: &RunView,
+    bot: Id,
+) -> bool {
+    let Some(home) = run
+        .computer
+        .or_else(|| state.bots.get(&bot).map(|bot| bot.computer))
+    else {
+        return false;
+    };
+    if runtime.is_resetting(home) {
+        return false;
+    }
+    run.origin != neha::record::RunOrigin::StandingWork
+        || computer_ready(state, links, runtime, home)
+}
+
+/// Whether a resumable Run must wait for its offline Local Computer.
+///
+/// The target is the Computer the recorded Approval or unfinished Action
+/// names, not the Run's Home: a granted Local action approved while the Home
+/// was online must still wait for its own machine. A transfer checks both
+/// ends. MCP tools are never Computer actions, even when a server names one
+/// `shell` or `write_file`.
+fn resumable_can_start(
+    state: &neha_record::state::State,
+    links: &dyn BotLinksPort,
+    runtime: &crate::runtime::RuntimeEphemeralState,
+    run: &RunView,
+) -> bool {
+    if state.is_final_recovered(run.id) {
+        return true;
+    }
+    let Some(bot) = state.bots.get(&run.bot) else {
+        return true;
+    };
+    let home = run.computer.unwrap_or(bot.computer);
+    if runtime.is_resetting(home) {
+        return false;
+    }
+    if run.origin == neha::record::RunOrigin::StandingWork
+        && state
+            .computers
+            .get(&home)
+            .is_some_and(|view| view.kind == "local")
+        && !links.online(home)
+    {
+        return false;
+    }
+    let mut targets: Vec<Id> = Vec::new();
+    match state.resume_kind(run) {
+        Some(neha_record::state::waits::ResumeKind::Resumable(
+            neha_record::state::waits::ResumableWait::Approval(approval),
+        )) => {
+            let Some(view) = state.approval(approval) else {
+                return true;
+            };
+            // A denied, expired, or skipped card never runs the action.
+            if view.expired || view.decided == Some(false) || view.handoff {
+                return true;
+            }
+            if view.server.is_some() || !crate::computer_access::is_computer_action_tool(&view.tool)
+            {
+                return true;
+            }
+            targets.push(view.computer);
+            if view.tool == neha_loop::tools::TRANSFER_FILE {
+                // The source is the Computer the card resolved, so a rename
+                // between the answer and the resume cannot swap it for another
+                // machine here and quiet a readiness check the dispatch will
+                // then act on. Only a card written before the source was
+                // recorded reads the name the call carries.
+                let source = match view.transfer_from {
+                    // A source the Run may no longer reach — a missing
+                    // Computer, a revoked Grant, a Group Chat, or a Bot that
+                    // changed hands — is answered by the resume path, so a
+                    // revoked source never holds the queue for a channel that
+                    // will not come back.
+                    Some(source) => {
+                        crate::computer_access::resolve_run_computer_use(state, run, bot, source)
+                            .ok()
+                            .map(|_| source)
+                    }
+                    None => {
+                        let named = view
+                            .arguments
+                            .get("from_computer")
+                            .and_then(|value| value.as_str());
+                        crate::computer_access::resolve_named_computer(state, run, bot, named).ok()
+                    }
+                };
+                match source {
+                    Some(source) => targets.push(source),
+                    // A revoked or missing source is refused by the normal
+                    // resume path with a readable answer, not held forever.
+                    None => return true,
+                }
+            }
+        }
+        Some(neha_record::state::waits::ResumeKind::Recovering) => {
+            let Some(action) = run.actions.iter().find(|action| {
+                !action.finished && action.tool == "write_file" && action.server.is_none()
+            }) else {
+                return true;
+            };
+            targets.push(action.computer.unwrap_or(home));
+        }
+        _ => return true,
+    }
+    targets
+        .into_iter()
+        .all(|target| computer_ready(state, links, runtime, target))
+}
+
+/// Returns whether the earliest queued run may start now.
+///
+/// Only a reset, Local Standing Work whose computer is offline, or a Local
+/// resume that would verify an approved Computer Action / unfinished
+/// `write_file` holds the queue. Every other interactive Run starts its Model
+/// turn without a Computer.
+///
+/// The projection names the lane's earliest queued Run; Hot stays the authority
+/// for its current fields, so a projection that races a commit can only make
+/// this pass skip work that the next wake heals.
+fn next_queued(
+    state: &neha_record::state::State,
+    runtime: &crate::runtime::RuntimeEphemeralState,
+    bot: Id,
+    links: &dyn BotLinksPort,
+    lane: Lane,
+    lane_runs: &LaneRuns,
+) -> Option<RunView> {
+    if let Lane::Subagent(subagent) = lane
+        && lane_runs.active_run.is_some_and(|active_id| {
+            state.runs.get(&active_id).is_some_and(|run| {
+                run.bot == bot
+                    && run.subagent == Some(subagent)
+                    && run.status.is_active()
+                    && run.status != RunStatus::Queued
+            })
+        })
+    {
+        // The follow-up waits for its own Subagent's earlier Run to end; the
+        // child never works two turns at once.
+        return None;
+    }
+    let projected = lane_runs.queued?;
+    let run = state.runs.get(&projected)?;
+    if run.bot != bot || run.status != RunStatus::Queued || !lane.holds(run) {
+        return None;
+    }
+    let run = run.clone();
+    if !queued_run_can_start(state, links, runtime, &run, bot) {
+        return None;
+    }
+
+    Some(run)
+}
+
+/// Decides once whether one ending Run must leave its Board Task `claimed`.
+///
+/// Only a Run bound to a Task can defer: the answer says whether the Task's
+/// current claim still has a live child or an undelivered child result. The
+/// claim decides which children count, so a Subagent of another Run of the same
+/// Thread never defers a Task, and a claimed Task cannot stay claimed because a
+/// child nobody owns still runs.
+pub async fn subagents_pending(
+    store: &neha_record::store::ProjectedStore,
+    state: neha_record::state::StateRef<'_>,
+    run: Id,
+) -> Result<bool, BotError> {
+    let task = {
+        let state = state.read().map_err(|_| BotError::internal("state lock"))?;
+        let Some(view) = state.runs.get(&run) else {
+            return Ok(false);
+        };
+        if view.subagent.is_some() {
+            return Ok(false);
+        }
+        state
+            .tasks
+            .values()
+            .find(|task| task.active_run == Some(run))
+            .cloned()
+    };
+    let Some(task) = task else {
+        return Ok(false);
+    };
+    let chain = neha_record::state::task_chain::resolve(&store.reader(), state, &task)
+        .await
+        .map_err(|error| BotError::internal(error.to_string()))?;
+    {
+        let state = state.read().map_err(|_| BotError::internal("state lock"))?;
+        if chain.children.iter().any(|child| {
+            state
+                .runs
+                .get(child)
+                .is_some_and(|child| child.status.is_active())
+        }) {
+            return Ok(true);
+        }
+    }
+    let (Some(bot), Some(acting)) = (task.claimed_by, chain.acting()) else {
+        return Ok(false);
+    };
+    let pending = store
+        .reader()
+        .pending_deliveries(PendingDeliveryQuery {
+            bot,
+            chat: Some(task.group),
+            acting: Some(acting),
+            cancelled: false,
+        })
+        .await
+        .map_err(BotError::from_store_error)?;
+    Ok(pending.iter().any(|child| {
+        !child.delivered
+            && child
+                .subagent_parent
+                .is_some_and(|parent| chain.is_claim(parent))
+    }))
+}
+
+/// Queues one delivery Run for a finished Subagent.
+///
+/// A main Run already working the same Conversation reads the finished
+/// Subagent at its next step, so no second Run is queued. Otherwise one
+/// `SubagentDelivery` Run wakes the parent once, and the next finished
+/// Subagent joins it instead of starting another.
+///
+/// The pump calls this on every main-lane pass; a crash between a child's end
+/// and its delivery append is healed by the next start's wake.
+async fn reconcile_deliveries(deps: &RunDeps, bot: Id) -> Result<(), BotError> {
+    let children = deps
+        .plane
+        .store
+        .reader()
+        .pending_deliveries(PendingDeliveryQuery {
+            bot,
+            chat: None,
+            acting: None,
+            cancelled: false,
+        })
+        .await
+        .map_err(BotError::from_store_error)?;
+    let mut candidates = Vec::new();
+    for child in children {
+        // Prefer Hot if resident; terminal Subagent Runs leave Hot on eviction
+        // and keep their projected row while their Bot and Conversation exist.
+        let (child, thread) = {
+            let state = deps
+                .plane
+                .state
+                .read()
+                .map_err(|_| BotError::internal("state lock"))?;
+            let child = match state.runs.get(&child.id) {
+                Some(hot) => hot.clone(),
+                None => {
+                    // Historical deliveries require their original container to survive.
+                    if !state.bots.contains_key(&child.bot)
+                        || neha_record::state::StateAccess::container_kind(&*state, child.chat)
+                            .is_none()
+                    {
+                        continue;
+                    }
+                    child
+                }
+            };
+            if child.bot != bot
+                || child.subagent.is_none()
+                || child.delivered
+                || !child.status.is_terminal()
+            {
+                continue;
+            }
+            if child.status == RunStatus::Cancelled {
+                continue;
+            }
+            let thread = state.run_thread_id(&child);
+            (child, thread)
+        };
+        candidates.push((child, thread));
+    }
+    for child in waking_deliveries(candidates) {
+        enqueue_delivery(deps, bot, &child).await?;
+    }
+    Ok(())
+}
+
+/// Returns the children that can wake a delivery.
+///
+/// A stopped child carries no result. The queue asks the claim about each
+/// remaining child instead of letting the first child of a scope stand for the
+/// whole scope: a stale result of an earlier claim must not suppress the result
+/// of the claim that lives now.
+fn waking_deliveries(children: impl IntoIterator<Item = (RunView, Option<Id>)>) -> Vec<RunView> {
+    children
+        .into_iter()
+        .filter(|(child, _)| {
+            !child.delivered && child.status.is_terminal() && child.status != RunStatus::Cancelled
+        })
+        .map(|(child, _)| child)
+        .collect()
+}
+
+async fn load_delivery_child_raw(deps: &RunDeps, run_id: Id) -> Result<Option<RunView>, BotError> {
+    if let Some(hot) = deps
+        .plane
+        .state
+        .read()
+        .map_err(|_| BotError::internal("state lock"))?
+        .runs
+        .get(&run_id)
+        .cloned()
+    {
+        return Ok(Some(hot));
+    }
+    deps.plane
+        .store
+        .reader()
+        .run_by_id(run_id)
+        .await
+        .map_err(BotError::from_store_error)
+}
+
+async fn load_delivery_child(deps: &RunDeps, run_id: Id) -> Result<Option<RunView>, BotError> {
+    let Some(run) = load_delivery_child_raw(deps, run_id).await? else {
+        return Ok(None);
+    };
+    let state = deps
+        .plane
+        .state
+        .read()
+        .map_err(|_| BotError::internal("state lock"))?;
+    // A delivery targets only a live, unarchived Container whose Bot still exists.
+    if !state.bots.contains_key(&run.bot)
+        || neha_record::state::StateAccess::container_kind(&*state, run.chat).is_none()
+        || neha_record::state::StateAccess::container_archived(&*state, run.chat)
+    {
+        return Ok(None);
+    }
+    Ok(Some(run))
+}
+
+async fn enqueue_delivery(deps: &RunDeps, bot: Id, child: &RunView) -> Result<(), BotError> {
+    // The pump selected this Run before it worked it, so its local view still
+    // says what it said then. The record holds how it ended.
+    let Some(child) = load_delivery_child_raw(deps, child.id).await? else {
+        return Ok(());
+    };
+    let child = &child;
+    if child.subagent.is_none() || !child.status.is_terminal() {
+        return Ok(());
+    }
+    // A child end frees a concurrency slot even when no delivery Run is
+    // created (parent working, cancelled child, archived/deleted container, or
+    // exhausted budget). Wake the lanes waiting on that slot before any early
+    // return below.
+    deps.plane
+        .runs
+        .wake_queued_subagents(deps, bot, child.subagent);
+    let _admit = deps.plane.runs.admit(bot).await;
+    let _gate = deps.plane.runs.gate(bot).await;
+    let Some(current) = load_delivery_child(deps, child.id).await? else {
+        return Ok(());
+    };
+    // The Board owns the decision for a Task's claim; an ordinary Chat or
+    // Group Thread keeps the queue's own rule. The decision is asked under the
+    // Bot's gate, so the claim it reads cannot move before the write below.
+    let parent = match deps.plane.host.board_delivery(bot, &current).await? {
+        BotDeliveryDecision::Wait => return Ok(()),
+        BotDeliveryDecision::Settled { chat } => {
+            drop(_gate);
+            drop(_admit);
+            schedule_after_settlement(deps, chat).await;
+            return Ok(());
+        }
+        BotDeliveryDecision::Continue { parent } => Some(parent),
+        BotDeliveryDecision::Ordinary => {
+            let context = delivery_context(deps, bot, &current, true).await?;
+            let needs = {
+                let state = deps
+                    .plane
+                    .state
+                    .read()
+                    .map_err(|_| BotError::internal("state lock"))?;
+                delivery_needed(&state, bot, &current, &context.active_runs)
+            };
+            if !needs {
+                // A Run that already reads the Thread consumes it; a stopped
+                // child carries no result.
+                return Ok(());
+            }
+            // A Chat or Group Thread delivers automatically only so many
+            // times between two User Messages.
+            if delivery_budget_exhausted(&context, deps) {
+                return Ok(());
+            }
+            None
+        }
+    };
+    let run = Id::new();
+    let data = RunQueued {
+        run,
+        chat: current.chat,
+        bot,
+        command: run,
+        message: current.message,
+        settles_command: false,
+        allow_silent: true,
+        origin: RunOrigin::SubagentDelivery,
+        standing_work: None,
+        quiet: false,
+        standing_command: None,
+        standing_interval: None,
+        standing_generation: None,
+        standing_scheduled_at: None,
+        standing_manual: false,
+        standing_instruction: None,
+        session_time_zone: None,
+        subagent: None,
+        subagent_title: None,
+        // A Board Task's delivery continues the binding Run it was queued for:
+        // the record's claim chain follows this link. An ordinary delivery
+        // continues nothing, so its field stays empty.
+        subagent_parent: parent,
+        input: None,
+    };
+    let data = serde_json::to_value(data).map_err(|error| BotError::internal(error.to_string()))?;
+    let draft =
+        EventDraft::new(EventKind::RunQueued, Author::Bot(bot), data).acting(current.acting);
+    // The commit reactor binds the Task to this Run in the same transaction,
+    // so the Task and the Run that settles it never disagree.
+    deps.plane
+        .store
+        .append(AppendRequest::new(
+            Id::new(),
+            format!("subagent.delivery:{run}"),
+            vec![draft],
+        ))
+        .await
+        .map_err(|error| BotError::internal(error.to_string()))?;
+    deps.plane.runs.wake_main(deps, bot);
+    deps.plane.runs.wake_queued_subagents(deps, bot, None);
+    Ok(())
+}
+
+/// Reads the Runs and cursors one ordinary delivery decides with from the
+/// projection.
+///
+/// The caller holds the Bot's gate and re-reads the child from Hot before it
+/// asks, and the anchor Message's current row decides the Thread, so a Run
+/// queued before its Message existed still follows the Thread that Message
+/// joined later.
+async fn delivery_context(
+    deps: &RunDeps,
+    bot: Id,
+    child: &RunView,
+    include_budget: bool,
+) -> Result<DeliveryContext, BotError> {
+    let thread = {
+        let state = deps
+            .plane
+            .state
+            .read()
+            .map_err(|_| BotError::internal("state lock"))?;
+        state.run_thread_id(child)
+    };
+    deps.plane
+        .store
+        .reader()
+        .delivery_context(DeliveryContextQuery {
+            bot,
+            chat: child.chat,
+            acting: child.acting,
+            thread,
+            since: None,
+            include_budget,
+            // A Chat or Group delivery spends the Thread's budget; the claim
+            // filter belongs to the Board Task caller.
+            claim_deliveries_only: false,
+        })
+        .await
+        .map_err(BotError::from_store_error)
+}
+
+/// Whether this Conversation has used its automatic wake-ups since the last
+/// User Message.
+///
+/// The budget counts the delivery Runs recorded after the Thread's latest
+/// human cursor. The cursor log keeps a repeated Message ID's earlier writes,
+/// so a later rewrite cannot hide the User Message the budget resets on.
+fn delivery_budget_exhausted(context: &DeliveryContext, deps: &RunDeps) -> bool {
+    context.deliveries_since_user >= u64::from(deps.plane.standing.limits.max_subagent_deliveries)
+}
+
+/// Claims the ready Tasks one settlement unlocks, once its gate is released.
+async fn schedule_after_settlement(deps: &RunDeps, chat: Id) {
+    // Tasks share the Thread index across Groups and standalone Boards.
+    let threaded =
+        deps.plane.state.read().is_ok_and(|state| {
+            neha_record::state::StateAccess::is_threaded_container(&*state, chat)
+        });
+    if !threaded {
+        return;
+    }
+    match deps.plane.host.schedule_container(chat).await {
+        Ok(queued) => {
+            for bot in queued {
+                deps.plane.runs.enqueue_deps(deps, bot);
+            }
+        }
+        Err(error) => tracing::warn!(
+            target: "neha::runs",
+            event = "board.schedule.fail",
+            chat_id = %chat,
+            error = %error,
+            "the Board scheduler could not claim a ready Task"
+        ),
+    }
+}
+
+/// Whether a delivery Run should wake the parent for this finished Subagent.
+///
+/// The projection narrows `active_runs` to `(bot, chat, acting)` active main
+/// Runs; Hot stays the authority for each candidate's live status, origin, and
+/// anchor Message Thread.
+fn delivery_needed(
+    state: &neha_record::state::State,
+    bot: Id,
+    child: &RunView,
+    active_runs: &[Id],
+) -> bool {
+    if child.delivered {
+        return false;
+    }
+    // A stopped Subagent carries no result worth waking its parent for.
+    if child.status == RunStatus::Cancelled {
+        return false;
+    }
+    let thread = state.run_thread_id(child);
+    // Which Run may read this result decides who suppresses its delivery: the
+    // claim reads what its claim spawned, and an ordinary result belongs to a
+    // Run outside that claim. Reading it the other way round would let a bound
+    // Task swallow ordinary work, or an ordinary Run starve the claim.
+    let (chain, claim_child) = match state.task_for_thread(child.chat, state.run_thread(child)) {
+        Some(task) => {
+            let chain = state.task_chain(task);
+            let claim_child = child
+                .subagent_parent
+                .is_some_and(|parent| chain.is_claim(parent))
+                || chain.is_child(child.id);
+            (Some(chain), claim_child)
+        }
+        None => (None, false),
+    };
+    // A delivery queued for the claim reads it before the queue binds it, so
+    // its recorded predecessor counts as membership too.
+    let in_claim = |run: &neha_record::state::RunView| -> bool {
+        chain.as_ref().is_some_and(|chain| {
+            chain.is_claim(run.id) || run.subagent_parent.is_some_and(|p| chain.is_claim(p))
+        })
+    };
+    let may_read = |run: &neha_record::state::RunView| -> bool {
+        match &chain {
+            Some(_) if claim_child => in_claim(run),
+            Some(_) => !in_claim(run) && run.origin != RunOrigin::BoardTask,
+            None => state.may_consume_deliveries(run),
+        }
+    };
+    let working = active_runs.iter().any(|id| {
+        state.runs.get(id).is_some_and(|run| {
+            run.bot == bot
+                && run.chat == child.chat
+                && run.acting == child.acting
+                && run.subagent.is_none()
+                && run.status == RunStatus::Running
+                && state.run_thread_id(run) == thread
+                && may_read(run)
+        })
+    });
+    let queued = active_runs.iter().any(|id| {
+        state.runs.get(id).is_some_and(|run| {
+            run.origin == RunOrigin::SubagentDelivery
+                && run.bot == bot
+                && run.chat == child.chat
+                && run.acting == child.acting
+                && run.status.is_active()
+                && run.status != RunStatus::Waiting
+                && state.run_thread_id(run) == thread
+                && may_read(run)
+        })
+    });
+    // A User Run already queued behind the parent reads the finished child
+    // when it starts; a separate delivery Run would only duplicate it. Whether
+    // it may read the child is the same question the other two branches ask,
+    // so a Task's claim never suppresses an ordinary result and an ordinary Run
+    // never suppresses the claim's.
+    let user_queued = active_runs.iter().any(|id| {
+        state.runs.get(id).is_some_and(|run| {
+            run.origin == RunOrigin::User
+                && run.bot == bot
+                && run.chat == child.chat
+                && run.acting == child.acting
+                && run.status == RunStatus::Queued
+                && state.run_thread_id(run) == thread
+                && may_read(run)
+        })
+    });
+    !working && !queued && !user_queued
+}
+
+/// Resumes the runs whose wait for control ended because their screen was
+/// already free, and wakes the Bot when the record holds its resume.
+///
+/// The run may wait again on a later action. A screen that was given back
+/// while the wait was recorded resumes the run instead of stranding it. The
+/// screen control owns the settlement; the pump only wakes what it settled.
+async fn resume_if_free(deps: &RunDeps, run: Id) {
+    for bot in deps.plane.host.resume_if_free(run).await {
+        deps.plane.runs.enqueue_deps(deps, bot);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{computer_ready, resumable_can_start};
+    use neha_record::state::RunStatus;
+
+    /// A Bot boundary whose live Computers a test connects explicitly.
+    struct FakeLinks {
+        online: std::sync::Mutex<std::collections::HashSet<neha::id::Id>>,
+    }
+
+    impl FakeLinks {
+        fn new() -> Self {
+            Self {
+                online: std::sync::Mutex::new(std::collections::HashSet::new()),
+            }
+        }
+
+        fn connect(&self, computer: neha::id::Id) {
+            self.online.lock().unwrap().insert(computer);
+        }
+    }
+
+    impl crate::ports::BotLinksPort for FakeLinks {
+        fn online(&self, computer: neha::id::Id) -> bool {
+            self.online.lock().unwrap().contains(&computer)
+        }
+
+        fn path_style(&self, _computer: neha::id::Id) -> neha::folder::PathStyle {
+            neha::folder::PathStyle::Posix
+        }
+
+        fn hosted_workers(&self) -> bool {
+            false
+        }
+
+        fn channel_version(&self, _computer: neha::id::Id) -> Option<u32> {
+            None
+        }
+
+        fn access_capabilities(&self, _computer: neha::id::Id) -> crate::ports::BotComputerAccess {
+            Default::default()
+        }
+
+        fn read_isolation(
+            &self,
+            _computer: neha::id::Id,
+        ) -> Option<neha::computer::ReadIsolationReport> {
+            None
+        }
+
+        fn lock_revocations(
+            &self,
+        ) -> futures_util::future::BoxFuture<'_, neha_record::locks::LockGuard<'_>> {
+            Box::pin(async { std::future::pending().await })
+        }
+
+        fn notify_background_changed(
+            &self,
+            _computer: neha::id::Id,
+            _acting: Option<neha::id::Id>,
+        ) {
+        }
+
+        fn stop_background_scope(
+            &self,
+            _computer: neha::id::Id,
+            _bot: &str,
+            _owner_key: Option<&str>,
+            _session: Option<&str>,
+        ) {
+        }
+
+        fn origin(&self, _computer: neha::id::Id) -> Option<String> {
+            None
+        }
+
+        fn public_host(&self) -> Option<String> {
+            None
+        }
+
+        fn offers_screen(&self, _computer: neha::id::Id, _kind: &str) -> bool {
+            false
+        }
+
+        fn offers_apps(
+            &self,
+            _computer: &neha_record::state::ComputerView,
+            _acting: neha::id::Id,
+        ) -> bool {
+            false
+        }
+
+        fn supports_local_control(&self, _computer: neha::id::Id) -> bool {
+            false
+        }
+    }
+
+    fn private_chat(bot: &neha_record::state::BotView) -> neha_record::state::ChatView {
+        serde_json::from_value(serde_json::json!({
+            "id": bot.chat,
+            "owner": bot.owner,
+            "bot": bot.id,
+        }))
+        .unwrap()
+    }
+
+    fn run_view() -> neha_record::state::RunView {
+        let mut run: neha_record::state::RunView = serde_json::from_value(serde_json::json!({
+            "id": neha::id::Id::new(),
+            "chat": neha::id::Id::new(),
+            "bot": neha::id::Id::new(),
+            "acting": neha::id::Id::new(),
+            "command": neha::id::Id::new(),
+            "message": neha::id::Id::new(),
+            "seq": "1",
+            "status": "running",
+            "reply": null,
+            "usage": null,
+            "error": null,
+            "approval": null,
+            "vault_request": null,
+            "question": null,
+            "cwd": null,
+            "cwd_writable": false,
+            "once_grant": null,
+            "steps": [],
+            "actions": [],
+            "plan": [],
+        }))
+        .unwrap();
+        run.settles_command = true;
+        run.started = Some(neha::seq::Seq::from_i64(2).unwrap());
+        run.started_at = Some(neha::time::Timestamp::UNIX_EPOCH);
+        run
+    }
+
+    fn delivery_child(
+        chat: neha::id::Id,
+        bot: neha::id::Id,
+        acting: neha::id::Id,
+        status: RunStatus,
+        seq: &str,
+    ) -> neha_record::state::RunView {
+        serde_json::from_value(serde_json::json!({
+            "id": neha::id::Id::new(),
+            "chat": chat,
+            "bot": bot,
+            "acting": acting,
+            "command": neha::id::Id::new(),
+            "message": neha::id::Id::new(),
+            "seq": seq,
+            "status": status,
+            "reply": null,
+            "usage": null,
+            "error": null,
+            "approval": null,
+            "vault_request": null,
+            "question": null,
+            "cwd": null,
+            "cwd_writable": false,
+            "once_grant": null,
+            "steps": [],
+            "actions": [],
+            "plan": [],
+            "subagent": neha::id::Id::new(),
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn an_earlier_cancelled_child_does_not_claim_its_scope_from_a_later_success() {
+        let (chat, bot, acting, thread) = (
+            neha::id::Id::new(),
+            neha::id::Id::new(),
+            neha::id::Id::new(),
+            neha::id::Id::new(),
+        );
+        let cancelled = delivery_child(chat, bot, acting, RunStatus::Cancelled, "1");
+        let succeeded = delivery_child(chat, bot, acting, RunStatus::Succeeded, "2");
+        let woken = super::waking_deliveries([
+            (cancelled, Some(thread)),
+            (succeeded.clone(), Some(thread)),
+        ]);
+        assert_eq!(
+            woken.iter().map(|run| run.id).collect::<Vec<_>>(),
+            [succeeded.id],
+            "a stopped child must not take the one wake its scope has"
+        );
+    }
+
+    #[test]
+    fn a_cancelled_child_alone_never_wakes() {
+        let (chat, bot, acting, thread) = (
+            neha::id::Id::new(),
+            neha::id::Id::new(),
+            neha::id::Id::new(),
+            neha::id::Id::new(),
+        );
+        let cancelled = delivery_child(chat, bot, acting, RunStatus::Cancelled, "1");
+        assert!(super::waking_deliveries([(cancelled, Some(thread))]).is_empty());
+    }
+
+    #[test]
+    fn a_tracked_reset_keeps_queued_work_off_the_computer() {
+        let computer = neha::id::Id::new();
+        let bot = neha::id::Id::new();
+        let mut state = neha_record::state::State::default();
+        state.computers.insert(
+            computer,
+            serde_json::from_value(serde_json::json!({
+                "id": computer,
+                "owner": bot,
+                "kind": "hosted",
+                "online": false,
+                "workspace": "workspaces/test",
+                "name": "Test",
+                "sharing": "exclusive",
+                "space": false,
+            }))
+            .unwrap(),
+        );
+        state.bots.insert(
+            bot,
+            serde_json::from_value(serde_json::json!({
+                "id": bot,
+                "owner": bot,
+                "name": "Test",
+                "computer": computer,
+                "chat": bot,
+            }))
+            .unwrap(),
+        );
+        let links = FakeLinks::new();
+        let runtime = crate::runtime::SharedRuntime::default();
+        let mut process = runtime.lock().unwrap();
+
+        process.begin_reset(computer);
+        let computer = state.bots[&bot].computer;
+        assert!(!computer_ready(&state, &links, &process, computer));
+        process.end_reset(computer);
+        assert!(computer_ready(&state, &links, &process, computer));
+    }
+
+    #[test]
+    fn a_resumable_target_gate_reads_the_actual_approval_target() {
+        let home = neha::id::Id::new();
+        let granted = neha::id::Id::new();
+        let owner = neha::id::Id::new();
+        let bot_id = neha::id::Id::new();
+        let mut state = neha_record::state::State::default();
+        state.computers.insert(
+            home,
+            serde_json::from_value(serde_json::json!({
+                "id": home, "owner": owner, "kind": "hosted", "online": true,
+                "workspace": "workspaces/home", "name": "Home",
+                "sharing": "exclusive", "space": false,
+            }))
+            .unwrap(),
+        );
+        state.computers.insert(
+            granted,
+            serde_json::from_value(serde_json::json!({
+                "id": granted, "owner": owner, "kind": "local", "online": false,
+                "workspace": "workspaces/granted", "name": "Laptop",
+                "sharing": "exclusive", "space": false,
+            }))
+            .unwrap(),
+        );
+        state.bots.insert(
+            bot_id,
+            serde_json::from_value(serde_json::json!({
+                "id": bot_id, "owner": owner, "name": "Scout",
+                "computer": home, "chat": neha::id::Id::new(),
+            }))
+            .unwrap(),
+        );
+        let mut run = run_view();
+        run.bot = bot_id;
+        run.acting = owner;
+        let chat = private_chat(&state.bots[&bot_id]);
+        run.chat = chat.id;
+        state.chats.insert(chat.id, chat);
+        run.computer = Some(home);
+        run.status = RunStatus::Running;
+        let approval = neha::id::Id::new();
+        run.approval = Some(approval);
+        state.runs.insert(run.id, run.clone());
+        let approval_view = neha_record::state::ApprovalView {
+            approval,
+            run: run.id,
+            bot: bot_id,
+            computer: granted,
+            transfer_from: None,
+            chat: run.chat,
+            thread: None,
+            subagent_title: None,
+            acting: owner,
+            action: neha::id::Id::new(),
+            index: 0,
+            step: 1,
+            call: "c1".to_owned(),
+            tool: "shell".to_owned(),
+            arguments: serde_json::json!({"command": "pwd"}),
+            summary: "run".to_owned(),
+            reason: neha::record::ApprovalReason::Rule,
+            ambiguous: false,
+            rule: None,
+            lasting_scope: None,
+            lasting_scope_display: None,
+            server: None,
+            skill: None,
+            script: None,
+            script_sha256: None,
+            grant_folder: None,
+            read_grant_folder: None,
+            cwd: None,
+            path_style: None,
+            ssh_settings: None,
+            transfer_from_settings: None,
+            ssh_host_key_fingerprint: None,
+            cautions: Vec::new(),
+            decided: Some(true),
+            expires_at: None,
+            review_reason: None,
+            expired: false,
+            handoff: false,
+            seq: neha::seq::Seq::from_i64(2).unwrap(),
+        };
+        state.approvals.push(approval_view.clone());
+        let links = FakeLinks::new();
+        let runtime = crate::runtime::SharedRuntime::default();
+        let runtime = runtime.lock().unwrap();
+        assert!(
+            !resumable_can_start(&state, &links, &runtime, &run),
+            "a granted Local target is offline even though Home is online"
+        );
+        for skip in [
+            neha_record::state::ApprovalView {
+                decided: Some(false),
+                ..approval_view.clone()
+            },
+            neha_record::state::ApprovalView {
+                expired: true,
+                ..approval_view.clone()
+            },
+            neha_record::state::ApprovalView {
+                handoff: true,
+                ..approval_view.clone()
+            },
+            neha_record::state::ApprovalView {
+                server: Some(neha::id::Id::new()),
+                ..approval_view.clone()
+            },
+        ] {
+            state.approvals[0] = skip;
+            assert!(
+                resumable_can_start(&state, &links, &runtime, &run),
+                "a skipped card or an MCP call never waits for a Computer"
+            );
+        }
+    }
+
+    #[test]
+    fn a_mixed_question_then_approval_waits_for_an_offline_local_computer() {
+        let computer = neha::id::Id::new();
+        let owner = neha::id::Id::new();
+        let bot_id = neha::id::Id::new();
+        let mut state = neha_record::state::State::default();
+        state.computers.insert(
+            computer,
+            serde_json::from_value(serde_json::json!({
+                "id": computer, "owner": owner, "kind": "local", "online": false,
+                "workspace": "workspaces/local", "name": "Laptop",
+                "sharing": "exclusive", "space": false,
+            }))
+            .unwrap(),
+        );
+        state.bots.insert(
+            bot_id,
+            serde_json::from_value(serde_json::json!({
+                "id": bot_id, "owner": owner, "name": "Scout",
+                "computer": computer, "chat": neha::id::Id::new(),
+            }))
+            .unwrap(),
+        );
+        let mut run = run_view();
+        run.bot = bot_id;
+        run.acting = owner;
+        run.computer = Some(computer);
+        run.status = RunStatus::Running;
+        state.runs.insert(run.id, run.clone());
+
+        let question = neha::id::Id::new();
+        state.questions.insert(
+            question,
+            neha_record::state::QuestionView {
+                question,
+                message: neha::id::Id::new(),
+                run: run.id,
+                chat: run.chat,
+                bot: bot_id,
+                acting: owner,
+                step: 1,
+                index: 0,
+                call: "c0".to_owned(),
+                input: neha::record::QuestionInput {
+                    text: "Continue?".to_owned(),
+                    options: None,
+                    detail: None,
+                },
+                decision: Some(neha::record::QuestionDecision::Answered {
+                    text: "Yes".to_owned(),
+                    option: None,
+                }),
+                answer: None,
+                expired: false,
+                closed: false,
+                expires_at: None,
+                seq: neha::seq::Seq::from_i64(2).unwrap(),
+            },
+        );
+        state.approvals.push(neha_record::state::ApprovalView {
+            approval: neha::id::Id::new(),
+            run: run.id,
+            bot: bot_id,
+            computer,
+            transfer_from: None,
+            chat: run.chat,
+            thread: None,
+            subagent_title: None,
+            acting: owner,
+            action: neha::id::Id::new(),
+            index: 1,
+            step: 1,
+            call: "c1".to_owned(),
+            tool: "shell".to_owned(),
+            arguments: serde_json::json!({"command": "run-once"}),
+            summary: "run".to_owned(),
+            reason: neha::record::ApprovalReason::Rule,
+            ambiguous: false,
+            rule: None,
+            lasting_scope: None,
+            lasting_scope_display: None,
+            server: None,
+            skill: None,
+            script: None,
+            script_sha256: None,
+            grant_folder: None,
+            read_grant_folder: None,
+            cwd: None,
+            path_style: None,
+            ssh_settings: None,
+            transfer_from_settings: None,
+            ssh_host_key_fingerprint: None,
+            cautions: Vec::new(),
+            decided: Some(true),
+            expires_at: None,
+            review_reason: None,
+            expired: false,
+            handoff: false,
+            seq: neha::seq::Seq::from_i64(3).unwrap(),
+        });
+
+        let links = FakeLinks::new();
+        let runtime = crate::runtime::SharedRuntime::default();
+        let runtime = runtime.lock().unwrap();
+        assert!(
+            !resumable_can_start(&state, &links, &runtime, &run),
+            "an approved shell call after an answered Question still waits for its offline Local Computer"
+        );
+
+        links.connect(computer);
+        assert!(
+            resumable_can_start(&state, &links, &runtime, &run),
+            "once the Local Computer is online the mixed step may resume"
+        );
+    }
+
+    /// Builds a Space holding the named Computers, one Bot on `home`, and the
+    /// Grants given, for the resumable-transfer readiness tests.
+    fn transfer_gate_state(
+        computers: &[(neha::id::Id, &str, &str, bool)],
+        home: neha::id::Id,
+        grants: &[neha::id::Id],
+    ) -> (
+        neha_record::state::State,
+        neha_record::state::RunView,
+        neha::id::Id,
+        neha::id::Id,
+    ) {
+        let owner = neha::id::Id::new();
+        let bot_id = neha::id::Id::new();
+        let mut state = neha_record::state::State::default();
+        for (id, kind, name, online) in computers {
+            state.computers.insert(
+                *id,
+                serde_json::from_value(serde_json::json!({
+                    "id": id, "owner": owner, "kind": kind, "online": online,
+                    "workspace": "/srv/work", "name": name,
+                    "sharing": "shared", "space": false,
+                }))
+                .unwrap(),
+            );
+            state.computer_order.push(*id);
+        }
+        state.bots.insert(
+            bot_id,
+            serde_json::from_value(serde_json::json!({
+                "id": bot_id, "owner": owner, "name": "Scout",
+                "computer": home, "chat": neha::id::Id::new(),
+            }))
+            .unwrap(),
+        );
+        for computer in grants {
+            state.computer_grants.insert((*computer, bot_id));
+        }
+        let mut run = run_view();
+        run.bot = bot_id;
+        run.acting = owner;
+        let chat = private_chat(&state.bots[&bot_id]);
+        run.chat = chat.id;
+        state.chats.insert(chat.id, chat);
+        run.computer = Some(home);
+        run.status = RunStatus::Running;
+        let approval = neha::id::Id::new();
+        run.approval = Some(approval);
+        state.runs.insert(run.id, run.clone());
+        (state, run, approval, bot_id)
+    }
+
+    /// The transfer card one resumable Run waits on.
+    fn transfer_card(
+        approval: neha::id::Id,
+        run: &neha_record::state::RunView,
+        bot: neha::id::Id,
+        destination: neha::id::Id,
+        source: Option<neha::id::Id>,
+        named_source: &str,
+    ) -> neha_record::state::ApprovalView {
+        neha_record::state::ApprovalView {
+            approval,
+            run: run.id,
+            bot,
+            computer: destination,
+            transfer_from: source,
+            chat: run.chat,
+            thread: None,
+            subagent_title: None,
+            acting: run.acting,
+            action: neha::id::Id::new(),
+            index: 0,
+            step: 1,
+            call: "c1".to_owned(),
+            tool: neha_loop::tools::TRANSFER_FILE.to_owned(),
+            arguments: serde_json::json!({
+                "from_computer": named_source,
+                "from_path": "/srv/work/report.txt",
+                "to_computer": "Beta",
+                "to_path": "/srv/work/report.txt",
+            }),
+            summary: "copy".to_owned(),
+            reason: neha::record::ApprovalReason::CrossComputerPivot,
+            ambiguous: false,
+            rule: None,
+            lasting_scope: None,
+            lasting_scope_display: None,
+            server: None,
+            skill: None,
+            script: None,
+            script_sha256: None,
+            grant_folder: None,
+            read_grant_folder: None,
+            cwd: None,
+            path_style: None,
+            ssh_settings: None,
+            transfer_from_settings: None,
+            ssh_host_key_fingerprint: None,
+            cautions: Vec::new(),
+            // The User answered the card; the Run is waiting for its Machine.
+            decided: Some(true),
+            expires_at: None,
+            review_reason: None,
+            expired: false,
+            handoff: false,
+            seq: neha::seq::Seq::from_i64(2).unwrap(),
+        }
+    }
+
+    #[test]
+    fn a_resumable_transfer_waits_for_both_recorded_computers() {
+        let remote = neha::id::Id::new();
+        let beta = neha::id::Id::new();
+        let laptop = neha::id::Id::new();
+        let (mut state, run, approval, bot) = transfer_gate_state(
+            &[
+                (remote, "ssh", "Remote", true),
+                (beta, "ssh", "Beta", true),
+                (laptop, "local", "Laptop", false),
+            ],
+            remote,
+            &[beta],
+        );
+        // The source is renamed away, so the name the card was planned with
+        // no longer resolves. The destination is offline, and the Run must
+        // still wait for it rather than resume into a dead channel.
+        state.approvals.push(transfer_card(
+            approval,
+            &run,
+            bot,
+            laptop,
+            Some(remote),
+            "Remote (old name)",
+        ));
+        let links = FakeLinks::new();
+        let runtime = crate::runtime::SharedRuntime::default();
+        let runtime = runtime.lock().unwrap();
+        assert!(
+            !resumable_can_start(&state, &links, &runtime, &run),
+            "an offline destination waits even when the source name is gone"
+        );
+
+        // A card written before the source was recorded keeps the legacy
+        // answer: an unresolvable name is left to the resume path.
+        state.approvals[0] = transfer_card(approval, &run, bot, beta, None, "Remote (old name)");
+        assert!(
+            resumable_can_start(&state, &links, &runtime, &run),
+            "a legacy card leaves an unknown source to the resume path"
+        );
+
+        // A source the record no longer names is answered there too.
+        state.approvals[0] = transfer_card(
+            approval,
+            &run,
+            bot,
+            beta,
+            Some(neha::id::Id::new()),
+            "Remote",
+        );
+        assert!(
+            resumable_can_start(&state, &links, &runtime, &run),
+            "a vanished source is answered, not waited for"
+        );
+    }
+
+    #[test]
+    fn a_resumable_transfer_waits_on_the_recorded_source_not_the_name() {
+        let remote = neha::id::Id::new();
+        let beta = neha::id::Id::new();
+        let laptop = neha::id::Id::new();
+        let (mut state, run, approval, bot) = transfer_gate_state(
+            &[
+                // The SSH source was renamed; the old name now belongs to a
+                // granted Local Computer that is offline.
+                (remote, "ssh", "Alpha Box", true),
+                (beta, "ssh", "Beta", true),
+                (laptop, "local", "Alpha", false),
+            ],
+            remote,
+            &[beta, laptop],
+        );
+        // The name really does resolve to the offline Local now.
+        let named = crate::computer_access::resolve_named_computer(
+            &state,
+            &run,
+            state.bots.get(&bot).unwrap(),
+            Some("Alpha"),
+        );
+        assert_eq!(
+            named.ok(),
+            Some(laptop),
+            "the fixture makes the name point at another Computer"
+        );
+
+        state.approvals.push(transfer_card(
+            approval,
+            &run,
+            bot,
+            beta,
+            Some(remote),
+            "Alpha",
+        ));
+        let links = FakeLinks::new();
+        let runtime = crate::runtime::SharedRuntime::default();
+        let runtime = runtime.lock().unwrap();
+        assert!(
+            resumable_can_start(&state, &links, &runtime, &run),
+            "an offline Computer that took the old name must not stall the copy"
+        );
+    }
+
+    #[test]
+    fn a_revoked_transfer_source_does_not_hold_the_queue() {
+        let remote = neha::id::Id::new();
+        let beta = neha::id::Id::new();
+        let laptop = neha::id::Id::new();
+        let (mut state, run, approval, bot) = transfer_gate_state(
+            &[
+                (remote, "ssh", "Remote", true),
+                (beta, "ssh", "Beta", true),
+                (laptop, "local", "Laptop", false),
+            ],
+            remote,
+            &[beta, laptop],
+        );
+        state.approvals.push(transfer_card(
+            approval,
+            &run,
+            bot,
+            beta,
+            Some(laptop),
+            "Laptop",
+        ));
+        let links = FakeLinks::new();
+        let runtime = crate::runtime::SharedRuntime::default();
+        let runtime = runtime.lock().unwrap();
+        assert!(
+            !resumable_can_start(&state, &links, &runtime, &run),
+            "a granted Local source waits for its channel"
+        );
+
+        // The Grant goes while the Local is offline. The Run must resume so the
+        // answer can say the source is out of reach, not wait for a channel
+        // that will never come back.
+        state.computer_grants.remove(&(laptop, bot));
+        assert!(
+            resumable_can_start(&state, &links, &runtime, &run),
+            "a revoked source is answered by the resume path"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_first_use_claim_serializes_its_lanes() {
+        use std::sync::Arc;
+
+        let queue = Arc::new(super::RunQueue::new());
+        let key = (
+            neha::id::Id::new(),
+            neha::id::Id::new(),
+            neha::id::Id::new(),
+        );
+        queue.claim_first_use(key, neha::id::Id::new()).await.keep();
+        let waiting = Arc::clone(&queue);
+        let second = tokio::spawn(async move {
+            waiting
+                .claim_first_use(key, neha::id::Id::new())
+                .await
+                .keep();
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        assert!(
+            !second.is_finished(),
+            "a second lane waits for the decision"
+        );
+        queue.release_first_use(key);
+        tokio::time::timeout(std::time::Duration::from_secs(1), second)
+            .await
+            .expect("the released claim wakes the second lane")
+            .expect("the waiter does not panic");
+    }
+
+    #[tokio::test]
+    async fn a_terminal_run_releases_its_first_use_claim() {
+        use std::sync::Arc;
+
+        let queue = Arc::new(super::RunQueue::new());
+        let run = neha::id::Id::new();
+        let key = (
+            neha::id::Id::new(),
+            neha::id::Id::new(),
+            neha::id::Id::new(),
+        );
+        queue.claim_first_use(key, run).await.keep();
+        let waiting = Arc::clone(&queue);
+        let second = tokio::spawn(async move {
+            waiting
+                .claim_first_use(key, neha::id::Id::new())
+                .await
+                .keep();
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        assert!(!second.is_finished());
+        queue.release_first_use_for_run(run);
+        tokio::time::timeout(std::time::Duration::from_secs(1), second)
+            .await
+            .expect("a terminal Run releases its claim")
+            .expect("the waiter does not panic");
+    }
+
+    #[tokio::test]
+    async fn draining_interrupts_a_blocked_first_use_claim() {
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        let queue = Arc::new(super::RunQueue::new());
+        let key = (
+            neha::id::Id::new(),
+            neha::id::Id::new(),
+            neha::id::Id::new(),
+        );
+        queue.claim_first_use(key, neha::id::Id::new()).await.keep();
+        let waiting = Arc::clone(&queue);
+        let second = tokio::spawn(async move {
+            waiting
+                .claim_first_use(key, neha::id::Id::new())
+                .await
+                .keep();
+        });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(!second.is_finished(), "the second lane waits");
+
+        queue.begin_drain();
+
+        tokio::time::timeout(Duration::from_secs(1), second)
+            .await
+            .expect("a drain wakes the blocked claim instead of holding the handoff")
+            .expect("the waiter does not panic");
+    }
+
+    #[tokio::test]
+    async fn a_drain_refuses_new_work_and_waits_for_the_active_one() {
+        use std::time::Duration;
+
+        let queue = super::RunQueue::new();
+        let work = queue.begin_work().expect("a clean queue admits work");
+        queue.begin_drain();
+        assert!(
+            queue.begin_work().is_none(),
+            "a draining Pod starts no new Run"
+        );
+        assert!(
+            !queue.wait_for_drain(Duration::from_millis(20)).await,
+            "an active Run keeps the drain from finishing"
+        );
+        drop(work);
+        assert!(
+            queue.wait_for_drain(Duration::from_secs(1)).await,
+            "the last safe point completes the drain"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_idle_drain_reaches_its_safe_point_at_once() {
+        use std::time::Duration;
+
+        let queue = super::RunQueue::new();
+        queue.begin_drain();
+        assert!(queue.draining());
+        assert!(queue.wait_for_drain(Duration::from_millis(1)).await);
+    }
+
+    #[tokio::test]
+    async fn dropping_a_first_use_claim_releases_it() {
+        use std::sync::Arc;
+
+        let queue = Arc::new(super::RunQueue::new());
+        let key = (
+            neha::id::Id::new(),
+            neha::id::Id::new(),
+            neha::id::Id::new(),
+        );
+        let claim = queue.claim_first_use(key, neha::id::Id::new()).await;
+        drop(claim);
+        let waiting = Arc::clone(&queue);
+        tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            waiting.claim_first_use(key, neha::id::Id::new()),
+        )
+        .await
+        .expect("dropping an unkept claim releases the next lane")
+        .keep();
+    }
+
+    fn delivery_view(
+        run: neha::id::Id,
+        subagent: Option<neha::id::Id>,
+        status: RunStatus,
+    ) -> neha_record::state::RunView {
+        serde_json::from_value(serde_json::json!({
+            "id": run,
+            "chat": neha::id::Id::new(),
+            "bot": neha::id::Id::new(),
+            "acting": neha::id::Id::new(),
+            "command": run,
+            "message": neha::id::Id::new(),
+            "seq": "1",
+            "status": status,
+            "reply": null,
+            "usage": null,
+            "error": null,
+            "approval": null,
+            "vault_request": null,
+            "question": null,
+            "cwd": null,
+            "cwd_writable": false,
+            "once_grant": null,
+            "steps": [],
+            "actions": [],
+            "plan": [],
+            "subagent": subagent,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_cancelled_queued_user_run_no_longer_suppresses_delivery() {
+        let bot = neha::id::Id::new();
+        let child = delivery_view(
+            neha::id::Id::new(),
+            Some(neha::id::Id::new()),
+            RunStatus::Succeeded,
+        );
+        let mut user = delivery_view(neha::id::Id::new(), None, RunStatus::Queued);
+        user.bot = bot;
+        user.chat = child.chat;
+        user.acting = child.acting;
+        let mut state = neha_record::state::State::default();
+        state.runs.insert(child.id, child.clone());
+        state.runs.insert(user.id, user.clone());
+        assert!(
+            !super::delivery_needed(&state, bot, &child, &[user.id]),
+            "a queued User Run reads the child when it starts"
+        );
+        user.status = RunStatus::Cancelled;
+        state.runs.insert(user.id, user.clone());
+        assert!(
+            super::delivery_needed(&state, bot, &child, &[user.id]),
+            "a cancelled queued Run must not suppress the fallback delivery"
+        );
+        let mut delivered = child.clone();
+        delivered.delivered = true;
+        assert!(!super::delivery_needed(&state, bot, &delivered, &[]));
+        let mut cancelled = child;
+        cancelled.status = RunStatus::Cancelled;
+        assert!(!super::delivery_needed(&state, bot, &cancelled, &[]));
+    }
+    #[tokio::test]
+    async fn an_old_guard_does_not_release_a_new_claim() {
+        let queue = super::RunQueue::new();
+        let key = (
+            neha::id::Id::new(),
+            neha::id::Id::new(),
+            neha::id::Id::new(),
+        );
+        let owner_a = neha::id::Id::new();
+        let first = queue.claim_first_use(key, owner_a).await;
+        queue.release_first_use_for_run(owner_a);
+        let second = queue.claim_first_use(key, neha::id::Id::new()).await;
+        drop(first);
+        let third = tokio::time::timeout(
+            std::time::Duration::from_millis(100),
+            queue.claim_first_use(key, neha::id::Id::new()),
+        )
+        .await;
+        assert!(
+            third.is_err(),
+            "dropping an old guard must not release the current claim"
+        );
+        drop(second);
+        tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            queue.claim_first_use(key, neha::id::Id::new()),
+        )
+        .await
+        .expect("dropping the current guard releases the next lane")
+        .keep();
+    }
+
+    #[tokio::test]
+    async fn a_stale_owner_claim_is_replaced() {
+        let queue = super::RunQueue::new();
+        let state = neha_record::state::SharedState::new(
+            neha_record::state::HotControlState::default(),
+            std::sync::Arc::new(neha_record::state::FatalHandlers::default()),
+        );
+        let key = (
+            neha::id::Id::new(),
+            neha::id::Id::new(),
+            neha::id::Id::new(),
+        );
+        let first = queue
+            .claim_first_use_with_state(key, neha::id::Id::new(), &state)
+            .await;
+        let second = queue
+            .claim_first_use_with_state(key, neha::id::Id::new(), &state)
+            .await;
+        drop(first);
+        drop(second);
+    }
+    #[tokio::test]
+    async fn a_waiting_lane_recovers_when_its_owner_is_cancelled_without_release() {
+        use std::sync::Arc;
+
+        let queue = Arc::new(super::RunQueue::new());
+        let state = neha_record::state::SharedState::new(
+            neha_record::state::HotControlState::default(),
+            std::sync::Arc::new(neha_record::state::FatalHandlers::default()),
+        );
+        let owner_a = neha::id::Id::new();
+        let owner_b = neha::id::Id::new();
+        let key = (
+            neha::id::Id::new(),
+            neha::id::Id::new(),
+            neha::id::Id::new(),
+        );
+        state
+            .write()
+            .unwrap()
+            .runs
+            .insert(owner_a, delivery_view(owner_a, None, RunStatus::Running));
+        let first = queue.claim_first_use_with_state(key, owner_a, &state).await;
+        let waiter = {
+            let queue = Arc::clone(&queue);
+            let state = state.clone();
+            tokio::spawn(async move {
+                queue
+                    .claim_first_use_with_state(key, owner_b, &state)
+                    .await
+                    .keep();
+            })
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert!(!waiter.is_finished(), "the waiter subscribes behind A");
+        state
+            .write()
+            .unwrap()
+            .runs
+            .get_mut(&owner_a)
+            .unwrap()
+            .status = RunStatus::Cancelled;
+        tokio::time::timeout(std::time::Duration::from_secs(3), waiter)
+            .await
+            .expect("a cancelled owner wakes the waiting lane")
+            .expect("the waiter does not panic");
+        drop(first);
+    }
+}
+
+#[cfg(test)]
+mod delivery_guard_tests {
+    use super::*;
+
+    /// A minimal Run row for the delivery guard.
+    fn view(run: Id, subagent: Option<Id>, status: RunStatus) -> RunView {
+        serde_json::from_value(serde_json::json!({
+            "id": run,
+            "chat": Id::new(),
+            "bot": Id::new(),
+            "acting": Id::new(),
+            "command": run,
+            "message": Id::new(),
+            "seq": "1",
+            "status": status,
+            "reply": null,
+            "usage": null,
+            "error": null,
+            "approval": null,
+            "vault_request": null,
+            "question": null,
+            "cwd": null,
+            "cwd_writable": false,
+            "once_grant": null,
+            "steps": [],
+            "actions": [],
+            "plan": [],
+            "subagent": subagent,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_working_main_run_suppresses_its_thread_delivery() {
+        let bot = Id::new();
+        let child = view(Id::new(), Some(Id::new()), RunStatus::Succeeded);
+        let mut working = view(Id::new(), None, RunStatus::Running);
+        working.bot = bot;
+        working.chat = child.chat;
+        working.acting = child.acting;
+        let mut state = neha_record::state::State::default();
+        state.runs.insert(child.id, child.clone());
+        state.runs.insert(working.id, working.clone());
+        assert!(
+            !delivery_needed(&state, bot, &child, &[working.id]),
+            "a working main Run consumes the result at its next step"
+        );
+
+        // A delivery Run already queued for the same scope suppresses a second
+        // one even when no main Run works it.
+        let mut queued = view(Id::new(), None, RunStatus::Queued);
+        queued.bot = bot;
+        queued.chat = child.chat;
+        queued.acting = child.acting;
+        queued.origin = RunOrigin::SubagentDelivery;
+        state.runs.insert(queued.id, queued.clone());
+        assert!(
+            !delivery_needed(&state, bot, &child, &[queued.id]),
+            "one queued delivery Run owns the scope"
+        );
+
+        // A queued User Run reads it when it starts: no second lane is needed.
+        let mut user = view(Id::new(), None, RunStatus::Queued);
+        user.bot = bot;
+        user.chat = child.chat;
+        user.acting = child.acting;
+        state.runs.insert(user.id, user.clone());
+        state.runs.remove(&queued.id);
+        assert!(!delivery_needed(&state, bot, &child, &[user.id]));
+        user.status = RunStatus::Cancelled;
+        state.runs.insert(user.id, user.clone());
+        assert!(
+            delivery_needed(&state, bot, &child, &[user.id]),
+            "a cancelled queued Run must not starve the fallback delivery"
+        );
+    }
+}

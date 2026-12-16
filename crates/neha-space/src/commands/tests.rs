@@ -3,7 +3,10 @@
 mod admission;
 mod approvals;
 mod board_chain;
+mod bot_approval_tests;
 mod bot_error;
+mod bot_process_tests;
+mod bot_run_tests;
 mod canvas;
 mod computer_grants;
 mod computer_pairing;

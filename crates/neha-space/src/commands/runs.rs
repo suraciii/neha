@@ -50,9 +50,14 @@ pub(crate) use crate::bot::run::redaction::reasoning_row;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use crate::bot::run::redaction::redacted_result;
 #[cfg(test)]
-pub(crate) use crate::bot::run::redaction::{
-    content_carries_vault, scrubbed_app_card, serialized_redacted,
-};
+pub(crate) use crate::bot::run::redaction::{scrubbed_app_card, serialized_redacted};
+#[cfg(test)]
+pub(crate) fn content_carries_vault(
+    content: &crate::mcp::McpContent,
+    secrets: &crate::vault::SecretSet,
+) -> bool {
+    content.carries_credential(secrets)
+}
 #[cfg(test)]
 pub(crate) use crate::vault::{distinct_forms, percent_encoded, redaction_spans};
 

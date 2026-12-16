@@ -4,6 +4,7 @@ members = [
     "crates/neha",
     "crates/neha-app",
     "crates/neha-blob",
+    "crates/neha-bot",
     "crates/neha-channel",
     "crates/neha-computer",
     "crates/neha-crypto",

@@ -793,6 +793,87 @@ def test_cli_entry_passes_on_real_repo() -> None:
     assert "architecture checks passed" in result.stdout
 
 
+def test_bot_domain_dependency_boundaries() -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        clean_repo(root)
+        for crate, layer in (
+            ("neha-record", "domain"),
+            ("neha-vault", "domain"),
+            ("neha-computer", "infra"),
+            ("neha-app", "app"),
+        ):
+            write(
+                root,
+                f"crates/{crate}/Cargo.toml",
+                f'[package]\nname = "{crate}"\n'
+                f'[package.metadata.arch]\nlayer = "{layer}"\n',
+            )
+        write(
+            root,
+            "crates/neha-loop/Cargo.toml",
+            '[package]\nname = "neha-loop"\n'
+            '[package.metadata.arch]\nlayer = "domain"\n'
+            "[dependencies]\n"
+            'neha-bot = { path = "../neha-bot" }\n',
+        )
+        write(
+            root,
+            "crates/neha-bot/Cargo.toml",
+            '[package]\nname = "neha-bot"\n'
+            '[package.metadata.arch]\nlayer = "domain"\n'
+            "[dependencies]\n"
+            'neha = { path = "../neha" }\n'
+            'neha-loop = { path = "../neha-loop" }\n'
+            'neha-record = { path = "../neha-record" }\n'
+            'neha-vault = { path = "../neha-vault" }\n'
+            'neha-space = { path = "../neha-space" }\n'
+            'neha-computer = { path = "../neha-computer" }\n'
+            'neha-app = { path = "../neha-app" }\n'
+            'sqlx = "1"\n',
+        )
+        write(
+            root,
+            "crates/neha-space/Cargo.toml",
+            '[package]\nname = "neha-space"\n'
+            '[package.metadata.arch]\nlayer = "app"\n'
+            "[dependencies]\n"
+            'neha = { path = "../neha" }\n'
+            'neha-bot = { path = "../neha-bot" }\n',
+        )
+        write(root, "crates/neha-bot/src/lib.rs", "pub fn ok() {}\n")
+        problems = check_arch.run_checks(root, frozenset(), frozenset())
+        joined = "\n".join(problems)
+        assert (
+            "crates/neha-loop/Cargo.toml: forbidden dependency `neha-bot`" in joined
+        ), joined
+        for crate in ("neha-space", "neha-computer", "neha-app"):
+            assert (
+                f"crates/neha-bot/Cargo.toml: forbidden dependency `{crate}`" in joined
+            ), joined
+        assert (
+            "`domain` crate `neha-bot` must not depend on `app` crate `neha-space`"
+            in joined
+        ), joined
+        assert (
+            "`domain` crate `neha-bot` must not depend on `infra` crate `neha-computer`"
+            in joined
+        ), joined
+        assert (
+            "`domain` crate `neha-bot` must not depend on heavy I/O crate `sqlx`"
+            in joined
+        ), joined
+        for crate in ("neha", "neha-loop", "neha-record", "neha-vault"):
+            assert (
+                f"crates/neha-bot/Cargo.toml: forbidden dependency `{crate}`"
+                not in joined
+            ), joined
+        assert (
+            "crates/neha-space/Cargo.toml: forbidden dependency `neha-bot`"
+            not in joined
+        ), joined
+
+
 def main() -> int:
     tests = (
         test_clean_repo_and_ignores_tests_comments_strings,
@@ -808,6 +889,7 @@ def main() -> int:
         test_workspace_layer_ratchet_and_transitive_metadata_graph,
         test_record_domain_and_sql_adapter_dependency_boundaries,
         test_vault_domain_and_space_external_import_boundaries,
+        test_bot_domain_dependency_boundaries,
         test_cli_entry_passes_on_real_repo,
     )
     for test in tests:

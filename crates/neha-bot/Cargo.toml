@@ -1,0 +1,37 @@
+[package]
+name = "neha-bot"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[package.metadata.arch]
+layer = "domain"
+
+[features]
+# Exposes the deterministic test hooks the Space's integration tests drive.
+test-support = ["neha-record/test-support"]
+
+[dependencies]
+base64.workspace = true
+futures-util.workspace = true
+neha = { path = "../neha" }
+neha-loop = { path = "../neha-loop" }
+neha-record = { path = "../neha-record" }
+neha-vault = { path = "../neha-vault" }
+rand.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+sha2.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+tracing.workspace = true
+
+[dev-dependencies]
+neha-record = { path = "../neha-record", features = ["test-support"] }
+proptest.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
+
+[lints]
+workspace = true

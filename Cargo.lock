@@ -2994,6 +2994,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "neha-bot"
+version = "2026.12.1"
+dependencies = [
+ "base64 0.23.1",
+ "futures-util",
+ "neha",
+ "neha-loop",
+ "neha-record",
+ "neha-vault",
+ "proptest",
+ "rand 0.10.4",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "neha-channel"
 version = "2026.12.1"
 dependencies = [
@@ -3286,6 +3306,7 @@ dependencies = [
  "libc",
  "neha",
  "neha-blob",
+ "neha-bot",
  "neha-channel",
  "neha-computer",
  "neha-crypto",

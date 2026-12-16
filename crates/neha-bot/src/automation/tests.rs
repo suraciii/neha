@@ -1,0 +1,565 @@
+use super::*;
+use neha::record::{
+    StandingDaily, StandingMonthly, StandingSchedule, StandingWeekday, StandingWeekly,
+};
+use neha::seq::Seq;
+use neha_record::state::schedule::{next_unhandled, next_wakeup_at};
+use neha_record::state::{StandingWorkFireView, State};
+use std::time::Duration;
+
+fn at(text: &str) -> Timestamp {
+    text.parse().unwrap()
+}
+
+fn daily(time: &str) -> StandingTrigger {
+    StandingTrigger::Schedule(StandingSchedule {
+        daily: Some(StandingDaily {
+            time: time.to_owned(),
+        }),
+        ..StandingSchedule::default()
+    })
+}
+
+fn work(trigger: StandingTrigger, next_due: Option<Timestamp>) -> StandingWorkView {
+    StandingWorkView {
+        work: Id::new(),
+        bot: Id::new(),
+        conversation: Id::new(),
+        creator: Id::new(),
+        name: "test".to_owned(),
+        trigger,
+        prompt: "do the work".to_owned(),
+        prompt_author: Some(Id::new()),
+        time_zone: "UTC".to_owned(),
+        paused: false,
+        done: false,
+        next_due,
+        failures: 0,
+        seq: Seq::ZERO,
+        fingerprint: None,
+        trigger_generation: 0,
+        last_failed_run: None,
+        can_manage: None,
+    }
+}
+
+fn base_state() -> (neha_record::state::SharedState, Id, Id, Id) {
+    let user = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let mut state = State::default();
+    state.users.insert(
+        user,
+        neha_record::state::UserView {
+            id: user,
+            display_name: "Ada".to_owned(),
+            role: neha::role::Role::Member,
+            authenticator: false,
+        },
+    );
+    state.bots.insert(
+        bot,
+        neha_record::state::BotView {
+            working_dir: None,
+            description: None,
+            id: bot,
+            owner: user,
+            access: neha::record::BotAccess::OwnerOnly,
+            manage_bots: false,
+            name: "Scout".to_owned(),
+            computer: Id::new(),
+            chat,
+            created: Timestamp::UNIX_EPOCH,
+            full_access: false,
+            grants: Vec::new(),
+            read_grants: Vec::new(),
+            thinking: None,
+            model: None,
+            model_name: None,
+            skills: Vec::new(),
+            mcps: Vec::new(),
+            picture: None,
+            response_mode: neha::surface::BotResponseMode::Mentions,
+            usage: Default::default(),
+
+            instructions: None,
+            computer_access: Default::default(),
+            granted_computers: Vec::new(),
+        },
+    );
+    state.chats.insert(
+        chat,
+        neha_record::state::ChatView {
+            id: chat,
+            owner: user,
+            bot,
+            status: neha_record::state::ChatStatus::Idle,
+            active_run: None,
+            plan: None,
+            waiting: None,
+            background: None,
+        },
+    );
+    (
+        neha_record::state::SharedState::from_state(state),
+        user,
+        bot,
+        chat,
+    )
+}
+
+fn run_view(
+    work: Id,
+    bot: Id,
+    chat: Id,
+    user: Id,
+    status: RunStatus,
+) -> neha_record::state::RunView {
+    neha_record::state::RunView {
+        cwd_configured: false,
+        result: None,
+        delivered: false,
+        tainted: None,
+        subagent: None,
+        subagent_title: None,
+        subagent_parent: None,
+        input: None,
+        id: Id::new(),
+        chat,
+        bot,
+        acting: user,
+        command: Id::new(),
+        settles_command: false,
+        allow_silent: false,
+        origin: RunOrigin::StandingWork,
+        standing_work: Some(work),
+        quiet: false,
+        standing_command: None,
+        standing_interval: None,
+        standing_generation: None,
+        standing_scheduled_at: None,
+        standing_manual: false,
+        standing_instruction: None,
+        session_time_zone: None,
+        budget_deadline: None,
+        message: Id::new(),
+        thread_id: None,
+        seq: Seq::from_i64(1).unwrap(),
+        started: None,
+        started_at: None,
+        finished_at: None,
+        status,
+        reply: None,
+        usage: None,
+        usage_seq: neha::seq::Seq::ZERO,
+        error: None,
+        approval: None,
+        vault_request: None,
+        question: None,
+        cwd: None,
+        cwd_writable: false,
+        once_grant: None,
+        once_read_grant: None,
+        computer: None,
+        access: None,
+        steps: Vec::new(),
+        actions: Vec::new(),
+        plan: Vec::new(),
+        waiting: None,
+    }
+}
+
+fn quiet_shell_run(
+    work: Id,
+    bot: Id,
+    chat: Id,
+    user: Id,
+    at: Timestamp,
+    seq: i64,
+    stdout: &str,
+) -> neha_record::state::RunView {
+    let mut run = run_view(work, bot, chat, user, RunStatus::Succeeded);
+    run.quiet = true;
+    run.standing_command = Some("check".to_owned());
+    run.standing_interval = Some(300);
+    run.standing_generation = Some(0);
+    run.standing_scheduled_at = Some(at);
+    run.seq = Seq::from_i64(seq).unwrap();
+    run.actions.push(neha_record::state::ActionView {
+        id: Id::new(),
+        step: 1,
+        tool: "shell".to_owned(),
+        arguments: json!({"command": "check"}),
+        server: None,
+        skill: None,
+        script: None,
+        script_sha256: None,
+        finished: true,
+        status: neha::record::ActionStatus::Succeeded,
+        output: stdout.to_owned(),
+        shell: Some(Box::new(neha::record::ShellOutput {
+            exit_code: Some(0),
+            stdout_sha256: neha::blob::digest(stdout.as_bytes()),
+            stdout: stdout.to_owned(),
+            stdout_truncated: false,
+            stdout_complete: true,
+        })),
+        truncated: false,
+        omitted_bytes: 0,
+        error: None,
+        image: None,
+        computer: None,
+    });
+    run
+}
+
+#[test]
+fn daily_weekly_and_monthly_due_times_follow_the_local_calendar() {
+    assert_eq!(
+        next_due(&daily("09:00"), at("2025-01-01T08:00:00Z"), "UTC"),
+        Some(at("2025-01-01T09:00:00Z"))
+    );
+    assert_eq!(
+        next_due(&daily("09:00"), at("2025-01-01T09:00:00Z"), "UTC"),
+        Some(at("2025-01-02T09:00:00Z"))
+    );
+    let weekly = StandingTrigger::Schedule(StandingSchedule {
+        weekly: Some(StandingWeekly {
+            weekdays: vec![StandingWeekday::Mon, StandingWeekday::Wed],
+            time: "09:00".to_owned(),
+        }),
+        ..StandingSchedule::default()
+    });
+    assert_eq!(
+        next_due(&weekly, at("2025-01-07T10:00:00Z"), "UTC"),
+        Some(at("2025-01-08T09:00:00Z"))
+    );
+    let monthly = StandingTrigger::Schedule(StandingSchedule {
+        monthly: Some(StandingMonthly {
+            day: 31,
+            time: "09:00".to_owned(),
+        }),
+        ..StandingSchedule::default()
+    });
+    assert_eq!(
+        next_due(&monthly, at("2025-01-31T09:00:00Z"), "UTC"),
+        Some(at("2025-02-28T09:00:00Z"))
+    );
+    assert_eq!(
+        next_due(&monthly, at("2025-02-28T09:00:00Z"), "UTC"),
+        Some(at("2025-03-31T09:00:00Z"))
+    );
+    assert_eq!(
+        next_due(&monthly, at("2024-02-28T09:00:00Z"), "UTC"),
+        Some(at("2024-02-29T09:00:00Z"))
+    );
+}
+
+#[test]
+fn a_daily_time_keeps_its_wall_hour_across_dst() {
+    let trigger = daily("09:00");
+    assert_eq!(
+        next_due(&trigger, at("2025-03-08T14:00:00Z"), "America/New_York"),
+        Some(at("2025-03-09T13:00:00Z"))
+    );
+    assert_eq!(
+        next_due(&trigger, at("2025-03-09T13:00:00Z"), "America/New_York"),
+        Some(at("2025-03-10T13:00:00Z"))
+    );
+}
+
+#[test]
+fn a_daily_time_skips_a_nonexistent_dst_wall_time() {
+    let trigger = daily("02:30");
+    assert_eq!(
+        next_due(&trigger, at("2025-03-09T00:00:00Z"), "America/New_York"),
+        Some(at("2025-03-10T06:30:00Z"))
+    );
+}
+
+#[test]
+fn a_fixed_interval_is_exact_and_the_firing_key_is_stable() {
+    let trigger = StandingTrigger::Schedule(StandingSchedule {
+        every_seconds: Some(300),
+        ..StandingSchedule::default()
+    });
+    let start = at("2025-01-01T00:00:00Z");
+    assert_eq!(
+        next_due(&trigger, start, "UTC"),
+        Some(at("2025-01-01T00:05:00Z"))
+    );
+    let work = Id::new();
+    assert_eq!(fire_command(work, start), fire_command(work, start));
+    assert_ne!(
+        fire_command(work, start),
+        fire_command(work, at("2025-01-01T00:05:00Z"))
+    );
+    assert_ne!(fire_command(work, start), fire_command(Id::new(), start));
+}
+
+/// The no-op Computer channels a pure Standing Work test needs.
+#[derive(Default)]
+struct TestLinks {
+    revocations: tokio::sync::Mutex<()>,
+}
+
+impl crate::ports::BotLinksPort for TestLinks {
+    fn online(&self, _computer: Id) -> bool {
+        false
+    }
+
+    fn path_style(&self, _computer: Id) -> neha::folder::PathStyle {
+        neha::folder::PathStyle::Posix
+    }
+
+    fn hosted_workers(&self) -> bool {
+        false
+    }
+
+    fn channel_version(&self, _computer: Id) -> Option<u32> {
+        None
+    }
+
+    fn access_capabilities(&self, _computer: Id) -> crate::ports::BotComputerAccess {
+        crate::ports::BotComputerAccess::default()
+    }
+
+    fn read_isolation(&self, _computer: Id) -> Option<neha::computer::ReadIsolationReport> {
+        None
+    }
+
+    fn lock_revocations(&self) -> BoxFuture<'_, neha_record::locks::LockGuard<'_>> {
+        use neha_record::locks::{LockGuard, Rank};
+        Box::pin(async move { LockGuard::single(&self.revocations, Rank::Revocations).await })
+    }
+
+    fn notify_background_changed(&self, _computer: Id, _acting: Option<Id>) {}
+
+    fn stop_background_scope(
+        &self,
+        _computer: Id,
+        _bot: &str,
+        _owner_key: Option<&str>,
+        _session: Option<&str>,
+    ) {
+    }
+
+    fn origin(&self, _computer: Id) -> Option<String> {
+        None
+    }
+
+    fn public_host(&self) -> Option<String> {
+        None
+    }
+
+    fn offers_screen(&self, _computer: Id, _kind: &str) -> bool {
+        false
+    }
+
+    fn offers_apps(&self, _computer: &neha_record::state::ComputerView, _acting: Id) -> bool {
+        false
+    }
+
+    fn supports_local_control(&self, _computer: Id) -> bool {
+        false
+    }
+}
+
+struct FailingBaselineStore;
+
+impl StandingAppend for FailingBaselineStore {
+    fn append_for_standing(
+        &self,
+        _request: AppendRequest,
+    ) -> BoxFuture<'_, Result<(AppendResult, bool), StoreError>> {
+        panic!("a baseline read failure must not append a firing")
+    }
+
+    fn standing_baseline(
+        &self,
+        _request: StandingBaselineRequest,
+    ) -> BoxFuture<'_, Result<Option<neha::computer::ShellOutput>, StoreError>> {
+        Box::pin(async {
+            Err(StoreError::Corrupt(
+                "injected baseline read failure".to_owned(),
+            ))
+        })
+    }
+}
+
+#[tokio::test]
+async fn complete_check_propagates_projection_read_errors_without_writing() {
+    let (state, user, bot, chat) = base_state();
+    let mut work = work(
+        StandingTrigger::Watch(neha::record::StandingWatch {
+            command: "check".to_owned(),
+            every_seconds: 300,
+        }),
+        None,
+    );
+    work.bot = bot;
+    work.conversation = chat;
+    work.creator = user;
+    let scheduled_at = Timestamp::from_microseconds(1_700_000_000_000_000).unwrap();
+    let current = quiet_shell_run(work.work, bot, chat, user, scheduled_at, 1, "new");
+    state
+        .write()
+        .unwrap()
+        .standing_work
+        .insert(work.work, work.clone());
+    state
+        .write()
+        .unwrap()
+        .runs
+        .insert(current.id, current.clone());
+    let (events, _) = tokio::sync::broadcast::channel(64);
+    let runs = crate::run::RunQueue::new();
+    let links = TestLinks::default();
+    let expiry = Expiry::with_clock(
+        Arc::new(neha_record::clock::ManualClock::default()),
+        Duration::from_secs(30 * 60),
+    );
+    let control = StandingControl::new(LimitsConfig::default());
+    let store = FailingBaselineStore;
+    let ops = StandingOps {
+        store: &store,
+        state: &state,
+        events: &events,
+        runs: &runs,
+        links: &links,
+        expiry: &expiry,
+        control: &control,
+        server: None,
+        quota: None,
+    };
+
+    assert!(ops.complete_check(current.id).await.is_err());
+    assert!(
+        state
+            .read()
+            .unwrap()
+            .standing_history(work.work, 20)
+            .is_empty()
+    );
+}
+
+#[test]
+fn the_stale_cutoff_includes_exactly_twenty_four_hours() {
+    let start = at("2025-01-01T00:00:00Z");
+    assert!(!is_stale(at("2025-01-01T23:59:59Z"), start));
+    assert!(is_stale(at("2025-01-02T00:00:00Z"), start));
+    assert!(is_stale(at("2025-01-02T00:00:01Z"), start));
+}
+
+#[test]
+fn a_one_time_due_is_not_lost_when_it_has_no_successor() {
+    let at = at("2025-01-01T00:00:00Z");
+    let trigger = StandingTrigger::Schedule(StandingSchedule {
+        at: Some(at),
+        ..StandingSchedule::default()
+    });
+    let view = work(trigger, Some(at));
+    let state = State::default();
+    assert_eq!(latest_due(&state, &view, at), Some(at));
+}
+
+#[test]
+fn latest_only_catchup_skips_handled_occurrences_and_throttling_rearms() {
+    let trigger = StandingTrigger::Schedule(StandingSchedule {
+        every_seconds: Some(300),
+        ..StandingSchedule::default()
+    });
+    let first = at("2025-01-01T00:00:00Z");
+    let second = at("2025-01-01T00:05:00Z");
+    let third = at("2025-01-01T00:10:00Z");
+    let mut view = work(trigger, Some(first));
+    let mut state = State::default();
+    state.standing_work.insert(view.work, view.clone());
+    assert_eq!(latest_due(&state, &view, third), Some(third));
+
+    state.standing_firings.insert(
+        view.work,
+        vec![
+            StandingWorkFireView {
+                scheduled_at: first,
+                fired_at: first,
+                outcome: StandingOutcome::Skipped {
+                    reason: StandingSkipReason::Throttled,
+                    detail: None,
+                },
+                run_status: None,
+                run_error: None,
+            },
+            StandingWorkFireView {
+                scheduled_at: second,
+                fired_at: second,
+                outcome: StandingOutcome::Skipped {
+                    reason: StandingSkipReason::Throttled,
+                    detail: None,
+                },
+                run_status: None,
+                run_error: None,
+            },
+        ],
+    );
+    view.next_due = Some(first);
+    assert_eq!(latest_due(&state, &view, third), Some(third));
+    assert_eq!(next_unhandled(&state, &view), Some(third));
+}
+
+#[test]
+fn the_durable_wakeup_includes_a_waiting_requests_expiry() {
+    let (state, user, bot, chat) = base_state();
+    let mut state = state.into_inner().unwrap();
+    let due = at("2025-01-01T00:05:00Z");
+    let approval_id = Id::new();
+    let mut run = run_view(Id::new(), bot, chat, user, RunStatus::Waiting);
+    run.approval = Some(approval_id);
+    let run_id = run.id;
+    state.runs.insert(run.id, run);
+    state.approvals.push(neha_record::state::ApprovalView {
+        approval: approval_id,
+        run: run_id,
+        bot,
+        computer: Id::new(),
+        transfer_from: None,
+        chat,
+        thread: None,
+        acting: user,
+        action: Id::new(),
+        index: 0,
+        step: 0,
+        call: "call".to_owned(),
+        tool: "shell".to_owned(),
+        arguments: json!({}),
+        summary: "run".to_owned(),
+        reason: neha::record::ApprovalReason::FirstUseLocal,
+        ambiguous: false,
+        rule: None,
+        lasting_scope: None,
+        lasting_scope_display: None,
+        server: None,
+        skill: None,
+        script: None,
+        script_sha256: None,
+        grant_folder: None,
+        read_grant_folder: None,
+        cwd: None,
+        path_style: None,
+        ssh_settings: None,
+        transfer_from_settings: None,
+        ssh_host_key_fingerprint: None,
+        cautions: Vec::new(),
+        decided: None,
+        expires_at: Some(due),
+        review_reason: None,
+        expired: false,
+        handoff: false,
+        seq: Seq::from_i64(1).unwrap(),
+        subagent_title: None,
+    });
+    assert_eq!(
+        next_wakeup_at(&state, at("2025-01-01T00:00:00Z")),
+        Some(due)
+    );
+}

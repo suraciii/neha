@@ -15,6 +15,7 @@ layer = "app"
 test-support = [
     "neha/test-support",
     "neha-blob/test-support",
+    "neha-bot/test-support",
     "neha-channel/test-support",
     "neha-mcp/test-support",
     "neha-model-client/test-support",
@@ -40,6 +41,7 @@ futures-util.workspace = true
 libc.workspace = true
 neha = { path = "../neha", features = ["cluster"] }
 neha-blob = { path = "../neha-blob" }
+neha-bot = { path = "../neha-bot" }
 neha-computer = { path = "../neha-computer" }
 neha-channel = { path = "../neha-channel" }
 neha-crypto = { path = "../neha-crypto" }
@@ -74,6 +76,7 @@ sad-web-push = { version = "0.12", default-features = false }
 p256 = { version = "0.14", features = ["ecdh", "ecdsa"] }
 
 [dev-dependencies]
+neha-bot = { path = "../neha-bot", features = ["test-support"] }
 neha-record = { path = "../neha-record", features = ["test-support"] }
 neha-record-sql = { path = "../neha-record-sql", features = ["test-support"] }
 aes-gcm.workspace = true

@@ -1,0 +1,1722 @@
+//! Turning background process events into durable state and wakes.
+//!
+//! A background process outlives the Run and the channel that started it. The
+//! Computer reports its exit and its one-shot silence watches on the channel or,
+//! for a Computer this Space runs in its own process, on the manager's event
+//! stream. Both arrive here, and every answer runs outside the WebSocket read
+//! loop: the loop only queues one bounded event per Computer, so a slow record
+//! or Vault write can never stall a heartbeat or an action result.
+//!
+//! The durable row is the authority. The in-memory [`ProcessSessions`] registry
+//! carries the read windows a fresh Space needs to resume a stream, and the
+//! sealed named secret carries the launch-time redaction rules. A restart
+//! rehydrates both and then reconciles them against the Computer's
+//! `DeviceFrame::ProcessSync`, which names the cursors the old Space stopped
+//! reading at.
+//!
+//! [`ProcessSessions`]: crate::process_sessions::ProcessSessions
+
+use std::collections::{BTreeMap, HashSet};
+use std::sync::{Arc, Weak};
+use std::time::Duration;
+
+use neha::computer::PROCESS_BACKGROUND_VERSION;
+use neha::computer::ProcessInfo;
+use neha::computer::{SessionEnded, SessionEvent, SyncedProcessSession};
+use neha::id::Id;
+use neha::time::Timestamp;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use tokio::sync::mpsc::Receiver;
+use tokio::sync::mpsc::UnboundedReceiver;
+
+use crate::ports::{BotLinksPort, BotSecrets, PlaneHolder};
+use crate::process_sessions::{LaunchSecrets, ProcessSessions};
+use crate::run::process_wake::{EndStage, WakeOutcome, has_final_output};
+use neha_record::store::background::{BackgroundProcessRow, BackgroundProcessStatus};
+
+/// The most writes one Computer's event worker may have queued.
+///
+/// The read loop must never await a database write: a full queue drops soft
+/// observations (a watch, a sync) and keeps the terminal exits that carry the
+/// final state. Sixty-four events is far more than a healthy channel produces
+/// between two reads of one Computer.
+pub const EVENT_QUEUE: usize = 64;
+
+/// The named-secret prefix one background process's launch rules use.
+const LAUNCH_SECRET_PREFIX: &str = "bg_proc:";
+
+/// Why a wake reports a background process a person stopped from a client.
+///
+/// The stop command marks the session before telling the Computer to end it;
+/// the exit, reconnect sync, and calibration paths turn that mark into this
+/// stop reason instead of reporting the Computer's kill signal as the cause.
+pub const USER_STOPPED_REASON: &str = "stopped_by_user";
+
+/// How long a reconciling end waits for the Computer's own exit notice before
+/// it records an end the Computer could no longer report.
+///
+/// The calibration sweep and a reconnect sync can notice a session before its
+/// `ProcessEnded` arrives, especially right after a scope stop removed it from
+/// the Computer's registry. The Computer drains an exited session's streams
+/// for two seconds (`DRAIN_GRACE`) before publishing its exit notice, and a
+/// stop waits up to its own stop grace first, so the production grace covers
+/// the ordinary drain and lets that notice win with its final snapshot and
+/// user-stop reason. A truly lost notice still wakes shortly after. Tests may
+/// shorten the wait through `ProcessSessions::set_reconcile_exit_grace`.
+pub const RECONCILE_EXIT_GRACE: Duration = Duration::from_millis(3_000);
+
+/// The most characters one stored command summary keeps.
+pub const MAX_SUMMARY_CHARS: usize = 512;
+
+/// The longest label the Space stores, matching the tool's own bound.
+pub const MAX_LABEL_CHARS: usize = 64;
+
+/// One event the WebSocket read loop hands its per-Computer worker.
+pub enum PendingEvent {
+    /// A session's process ended.
+    Ended(SessionEnded),
+    /// A one-shot silence watch fired.
+    WatchFired(neha::computer::WatchFired),
+    /// A reconnecting Computer listed the background sessions it holds.
+    Sync(Vec<SyncedProcessSession>),
+}
+
+impl From<SessionEvent> for PendingEvent {
+    fn from(event: SessionEvent) -> Self {
+        match event {
+            SessionEvent::Ended(ended) => Self::Ended(ended),
+            SessionEvent::WatchFired(fired) => Self::WatchFired(fired),
+        }
+    }
+}
+
+/// Everything one event consumer needs to build the Run dependencies a wake
+/// requires, held weakly so a consumer can never pin a closed Space.
+///
+/// A `RunDeps` owns the plane, the home lock, and the Model client. Storing one
+/// in the session registry would make `sessions -> deps -> plane -> sessions`
+/// a reference cycle that keeps the home lock forever; the weak parts upgrade
+/// only while the Space is alive and fail closed after it closes.
+#[derive(Clone)]
+pub struct EventScope {
+    plane: Weak<PlaneHolder>,
+    home_lock: Weak<dyn std::any::Any + Send + Sync>,
+    model: Weak<dyn crate::ports::BotModelPort>,
+    tool_timeout: std::time::Duration,
+}
+
+impl EventScope {
+    /// Captures the weak parts of one Run dependency bundle.
+    pub fn from_deps(deps: &crate::run::RunDeps) -> Self {
+        Self {
+            plane: Arc::downgrade(&deps.plane),
+            home_lock: Arc::downgrade(&deps._home_lock),
+            model: Arc::downgrade(&deps.model),
+            tool_timeout: deps.tool_timeout,
+        }
+    }
+
+    /// Rebuilds the Run dependencies, when the Space they belong to still
+    /// exists.
+    pub fn upgrade(&self) -> Option<crate::run::RunDeps> {
+        Some(crate::run::RunDeps {
+            plane: self.plane.upgrade()?,
+            _home_lock: self.home_lock.upgrade()?,
+            model: self.model.upgrade()?,
+            tool_timeout: self.tool_timeout,
+        })
+    }
+}
+
+/// The name one background process's launch rules are sealed under.
+///
+/// The name is derived from the Space-minted Computer and session ids only, so
+/// a model cannot choose it, and it shares the Vault's master key, KEK
+/// rotation, PostgreSQL RLS, and SQLite-to-PostgreSQL migration instead of
+/// introducing a second encryption domain.
+pub fn launch_secret_name(computer: Id, session: &str) -> String {
+    format!("{LAUNCH_SECRET_PREFIX}{computer}:{session}")
+}
+
+/// Derives the deterministic ownership key of a background process.
+///
+/// The fields are the Conversation, the Group Thread it runs in (empty for a
+/// Chat or a standalone Board), and the acting User. The model cannot choose
+/// any of them, so it cannot address another User's background process even
+/// when the same Bot serves both.
+pub fn owner_key(chat: Id, thread: Option<Id>, acting: Id) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"neha-bg-proc\0");
+    hasher.update(chat.to_string().as_bytes());
+    hasher.update(b"\0");
+    if let Some(thread) = thread {
+        hasher.update(thread.to_string().as_bytes());
+    }
+    hasher.update(b"\0");
+    hasher.update(acting.to_string().as_bytes());
+    hex(&hasher.finalize())
+}
+
+/// Encodes bytes as lowercase hexadecimal.
+fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let mut text = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        let _ = write!(text, "{byte:02x}");
+    }
+    text
+}
+
+/// Strips control and bidirectional-formatting characters from one stored
+/// string.
+///
+/// A command line or label reaches other Users' clients in listings, so a
+/// terminal escape or a bidi override must never travel with it. The bound is
+/// measured in characters after cleaning, so a multi-byte label cannot exceed
+/// what the tool documented. Surrounding whitespace is trimmed first: a label
+/// of only spaces is empty, not a 64-character blank.
+pub fn clean_text(text: &str, max_chars: usize) -> String {
+    let text = text.trim();
+    let mut cleaned = String::with_capacity(text.len().min(MAX_SUMMARY_CHARS));
+    let mut count = 0;
+    for character in text.chars() {
+        if character.is_control() || is_bidi_control(character) {
+            continue;
+        }
+        if count >= max_chars {
+            break;
+        }
+        cleaned.push(character);
+        count += 1;
+    }
+    cleaned
+}
+
+/// Whether one character is a Unicode bidirectional formatting control.
+fn is_bidi_control(character: char) -> bool {
+    matches!(
+        character,
+        '\u{061c}'
+            | '\u{200e}'
+            | '\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2066}'..='\u{2069}'
+    )
+}
+
+/// Returns the current Unix time in milliseconds, the record's column unit.
+fn now_millis() -> i64 {
+    Timestamp::now().as_microseconds() / 1_000
+}
+
+/// The launch rules as they are sealed at rest.
+///
+/// The fields are exactly [`LaunchSecrets`]'s; a separate wire shape keeps the
+/// stored format from following an in-memory refactor.
+#[derive(Serialize, Deserialize)]
+struct StoredLaunchSecrets {
+    #[serde(default)]
+    token: Option<String>,
+    #[serde(default)]
+    values: Vec<String>,
+}
+
+/// Seals one session's launch rules under its named secret.
+pub async fn store_launch_secrets(
+    secrets: &dyn BotSecrets,
+    computer: Id,
+    session: &str,
+    launch: &LaunchSecrets,
+) -> Result<(), String> {
+    let stored = StoredLaunchSecrets {
+        token: launch.token.clone(),
+        values: launch.values.clone(),
+    };
+    let bytes = serde_json::to_vec(&stored).map_err(|error| error.to_string())?;
+    secrets
+        .put_named_secret(&launch_secret_name(computer, session), &bytes)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// Loads one session's launch rules, when they can still be read.
+///
+/// `None` is a fail-closed answer: the Space cannot name every value the
+/// process holds, so its output must be withheld instead of answered.
+pub async fn load_launch_secrets(
+    secrets: &dyn BotSecrets,
+    computer: Id,
+    session: &str,
+) -> Option<Arc<LaunchSecrets>> {
+    let text = secrets
+        .get_named_secret(&launch_secret_name(computer, session))
+        .await
+        .ok()
+        .flatten()?;
+    let stored: StoredLaunchSecrets = serde_json::from_str(&text).ok()?;
+    Some(Arc::new(LaunchSecrets {
+        token: stored.token,
+        values: stored.values,
+    }))
+}
+
+/// Removes one session's sealed launch rules.
+pub async fn delete_launch_secrets(secrets: &dyn BotSecrets, computer: Id, session: &str) {
+    if let Err(error) = secrets
+        .delete_named_secret(&launch_secret_name(computer, session))
+        .await
+    {
+        tracing::warn!(
+            target: "neha::process",
+            event = "process.secret_delete_failed",
+            computer = %computer,
+            error = %error,
+            "a background process's sealed launch rules could not be removed"
+        );
+    }
+}
+
+/// Starts one in-process manager's event consumer.
+///
+/// The manager belongs to a Computer this Space runs itself, so its events
+/// have no channel to travel: this task is the channel. It ends when the
+/// manager's hub is dropped (the Space is closing) or when the plane is gone.
+pub fn spawn_in_process(
+    scope: EventScope,
+    computer: Id,
+    mut events: UnboundedReceiver<SessionEvent>,
+) {
+    tokio::spawn(async move {
+        while let Some(event) = events.recv().await {
+            handle(&scope, computer, event.into()).await;
+        }
+    });
+}
+
+/// Runs one Computer's serial event worker.
+///
+/// The WebSocket read loop owns this queue: it never awaits a database write,
+/// only a bounded `try_send`. A queued event that belongs to a replaced
+/// connection is dropped here, because its successor's `ProcessSync` has
+/// already refreshed the durable state it would overwrite.
+pub async fn run_computer_worker(
+    scope: EventScope,
+    computer: Id,
+    generation: String,
+    mut events: Receiver<PendingEvent>,
+) {
+    while let Some(event) = events.recv().await {
+        let Some(deps) = scope.upgrade() else {
+            return;
+        };
+        if !deps
+            .plane
+            .process_sessions()
+            .is_current_generation(computer, &generation)
+        {
+            continue;
+        }
+        handle(&scope, computer, event).await;
+    }
+}
+
+/// Applies one terminal exit the read loop could not queue.
+///
+/// The bounded queue keeps a slow record or Vault write from stalling the
+/// Computer's socket. An exit is the one event whose loss would leave a
+/// durable row running forever, so the read loop hands it here in a spawned
+/// task instead of awaiting the write inline. The serial worker's ordering is
+/// lost for this one event, which the durable row makes harmless: a duplicate
+/// wake is deduplicated by its deterministic command id.
+pub async fn apply_exit_off_queue(scope: EventScope, computer: Id, ended: SessionEnded) {
+    if scope.upgrade().is_none() {
+        return;
+    }
+    handle(&scope, computer, PendingEvent::Ended(ended)).await;
+}
+
+/// Applies one queued event.
+///
+/// Every branch is safe to repeat: the exit write keeps the first exit instant,
+/// the watch update is idempotent, and the wake's command id is deterministic,
+/// so a reconnect replay or a second worker cannot double-wake a Conversation.
+pub async fn handle(scope: &EventScope, computer: Id, event: PendingEvent) {
+    let Some(deps) = scope.upgrade() else {
+        return;
+    };
+    match event {
+        PendingEvent::Ended(ended) => on_ended(&deps, computer, ended).await,
+        PendingEvent::WatchFired(fired) => on_watch_fired(&deps, computer, fired).await,
+        PendingEvent::Sync(sessions) => on_sync(&deps, computer, sessions).await,
+    }
+}
+
+/// Applies one session's exit: durable state, wake append, and cause settle
+/// all under the per-session terminal gate.
+pub async fn on_ended(deps: &crate::run::RunDeps, computer: Id, ended: SessionEnded) {
+    let plane = &deps.plane;
+    // A Run-bound session's exit is answered by the Run's own read path; only
+    // a background session outlives the Run that started it.
+    let Some(owner_key) = ended.owner_key.as_deref() else {
+        return;
+    };
+    let session = ended.session;
+    let sessions = plane.process_sessions();
+    let _gate = sessions.terminal_gate(computer, &session).await;
+    if plane.is_closed() {
+        return;
+    }
+    let row = match plane
+        .store
+        .background_process(computer, session.clone())
+        .await
+    {
+        Ok(row) => row,
+        Err(error) => {
+            tracing::warn!(
+                target: "neha::process",
+                event = "process.exit_read_failed",
+                computer = %computer,
+                error = %error,
+                "a background process's durable row could not be read"
+            );
+            return;
+        }
+    };
+    let Some(row) = row else {
+        // The start answer has not registered the row yet. The registry
+        // keeps the early exit, and the answer writes the row as already
+        // exited.
+        sessions.background_ended(computer, &session);
+        return;
+    };
+    if row.owner_key != owner_key {
+        // A frame naming another owner cannot address this row.
+        return;
+    }
+    let already_exited = row.status == BackgroundProcessStatus::Exited;
+    let mut backfilled = false;
+    if row.status == BackgroundProcessStatus::Running {
+        if let Err(error) = plane
+            .store
+            .mark_background_process_exited(
+                computer,
+                session.clone(),
+                ended.exit_code,
+                now_millis(),
+            )
+            .await
+        {
+            tracing::warn!(
+                target: "neha::process",
+                event = "process.exit_write_failed",
+                computer = %computer,
+                error = %error,
+                "a background process's exit could not be recorded"
+            );
+        }
+    } else if row.exit_code.is_none() && ended.exit_code.is_some() {
+        // A reconciled end tombstoned the row without its exit code. The
+        // Computer's late notice still fills it in (the update COALESCEs
+        // the original exit instant) so clients and details stop showing
+        // an unknown code.
+        match plane
+            .store
+            .mark_background_process_exited(
+                computer,
+                session.clone(),
+                ended.exit_code,
+                now_millis(),
+            )
+            .await
+        {
+            Ok(()) => backfilled = true,
+            Err(error) => {
+                tracing::warn!(
+                    target: "neha::process",
+                    event = "process.exit_write_failed",
+                    computer = %computer,
+                    error = %error,
+                    "a late background process exit code could not be recorded"
+                );
+            }
+        }
+    }
+    sessions.background_ended(computer, &session);
+    let acting_user_id = row.acting_user_id;
+    let user_stopped = sessions.peek_user_stopped(computer, &session);
+    let stop_reason = if user_stopped && ended.stop_reason.is_none() {
+        Some(USER_STOPPED_REASON)
+    } else {
+        ended.stop_reason.as_deref()
+    };
+    if !already_exited || backfilled {
+        plane
+            .links
+            .notify_background_changed(computer, Some(acting_user_id));
+    }
+    // A confirmed notice that arrives after the reconciler recorded the end
+    // only earns another wake when it carries final output the reconciled
+    // wake could not include. An empty or whitespace snapshot adds nothing
+    // once a terminal wake is actually recorded: its exit code was backfilled
+    // above and a second wake would repeat the end notice. If no terminal
+    // wake was ever appended (for example the earlier append failed
+    // transiently), or a recorded generic wake never reported a user-stop
+    // mark that arrived after it, record the confirmed wake now instead of
+    // consuming the stop mark with nothing reporting the cause.
+    let settled = if already_exited && !has_final_output(ended.snapshot.as_deref()) {
+        match crate::run::process_wake::terminal_wake_recorded(plane, computer, &session).await {
+            Ok(true) => {
+                if user_stopped && !sessions.user_stop_reported(computer, &session) {
+                    wake_ended(
+                        deps,
+                        computer,
+                        &session,
+                        ended.exit_code,
+                        ended.signal.as_deref(),
+                        stop_reason,
+                        ended.snapshot.as_deref(),
+                        EndStage::Confirmed,
+                    )
+                    .await
+                } else {
+                    true
+                }
+            }
+            Ok(false) => {
+                wake_ended(
+                    deps,
+                    computer,
+                    &session,
+                    ended.exit_code,
+                    ended.signal.as_deref(),
+                    stop_reason,
+                    ended.snapshot.as_deref(),
+                    EndStage::Confirmed,
+                )
+                .await
+            }
+            Err(_) => false,
+        }
+    } else {
+        let stage = if already_exited {
+            EndStage::LateOutput
+        } else {
+            EndStage::Confirmed
+        };
+        wake_ended(
+            deps,
+            computer,
+            &session,
+            ended.exit_code,
+            ended.signal.as_deref(),
+            stop_reason,
+            ended.snapshot.as_deref(),
+            stage,
+        )
+        .await
+    };
+    // Consume the mark only after the wake append settled: duplicate exit
+    // notices that race this one wait on the gate and then see the cause the
+    // first append used. A transient append failure keeps the mark so a replay
+    // still reports the user stop instead of falling back to the Computer's
+    // kill signal.
+    if settled {
+        sessions.take_user_stopped(computer, &session);
+    }
+}
+
+/// Applies one fired silence watch.
+async fn on_watch_fired(
+    deps: &crate::run::RunDeps,
+    computer: Id,
+    fired: neha::computer::WatchFired,
+) {
+    let plane = &deps.plane;
+    let session = fired.session;
+    let row = match plane
+        .store
+        .background_process(computer, session.clone())
+        .await
+    {
+        Ok(Some(row)) => row,
+        // A start's watch is armed before its answer writes the row, so a
+        // short watch can fire while the answer is still in flight. Keep it
+        // until the row exists; the start path flushes it.
+        Ok(None) => {
+            plane.process_sessions().note_early_watch(
+                computer,
+                &session,
+                fired.watch_id,
+                fired.reason,
+                Some(fired.snapshot.as_str()),
+            );
+            // The start may have written its row between this query and the
+            // buffering above: deliver now, or leave the notice for the
+            // start's own flush. `take_early_watch` consumes it once.
+            flush_early_watch_if_recorded(plane, computer, &session).await;
+            return;
+        }
+        // An unknown session after a cascade is a duplicate.
+        Err(_) => return,
+    };
+    if row.owner_key != fired.owner_key {
+        return;
+    }
+    if let Some(bot) = crate::run::process_wake::enqueue(
+        plane,
+        computer,
+        &session,
+        crate::run::process_wake::WakeKind::WatchFired {
+            watch_id: fired.watch_id,
+            reason: fired.reason,
+            snapshot: &fired.snapshot,
+        },
+    )
+    .await
+    .queued_bot()
+    {
+        wake_bot(deps, bot);
+    }
+    // The wake text was built from the row while its watch was still recorded,
+    // so it can name the window that fired. The Computer spent the watch
+    // before sending the frame, but a late frame can arrive after the Run
+    // re-armed the session: clear only this exact generation so the newer
+    // watch is never silently disarmed.
+    if let Err(error) = plane
+        .store
+        .clear_background_process_watch(computer, session.clone(), fired.watch_id)
+        .await
+    {
+        tracing::warn!(
+            target: "neha::process",
+            event = "process.watch_write_failed",
+            computer = %computer,
+            error = %error,
+            "a fired background watch could not be recorded"
+        );
+    }
+    plane
+        .links
+        .notify_background_changed(computer, Some(row.acting_user_id));
+}
+
+/// Delivers a watch that fired before its start answer wrote the row.
+///
+/// Called once the background row exists. Clearing is conditional on the
+/// recorded generation, then the wake is enqueued exactly as a live frame's
+/// would be. A fired watch with no live Run dependencies stays spent: the
+/// Computer disarmed it, and leaving the row armed would be a lie.
+pub async fn flush_early_watch(plane: &PlaneHolder, computer: Id, session: &str) {
+    let Some((watch_id, reason, snapshot)) =
+        plane.process_sessions().take_early_watch(computer, session)
+    else {
+        return;
+    };
+    deliver_early_watch(plane, computer, session, watch_id, reason, snapshot).await;
+}
+
+/// Flushes a buffered watch only once its start answer has written the row.
+///
+/// The lookup and the buffering in `on_watch_fired` are not atomic, so a start
+/// can insert and flush in between. This second look closes that window: when
+/// the row exists the notice is delivered now; when it does not, the notice
+/// stays for the start's flush.
+pub async fn flush_early_watch_if_recorded(plane: &PlaneHolder, computer: Id, session: &str) {
+    if let Ok(Some(_)) = plane
+        .store
+        .background_process(computer, session.to_owned())
+        .await
+    {
+        flush_early_watch(plane, computer, session).await;
+    }
+}
+
+/// Delivers one taken early watch and clears its spent generation.
+async fn deliver_early_watch(
+    plane: &PlaneHolder,
+    computer: Id,
+    session: &str,
+    watch_id: u64,
+    reason: neha::computer::WatchReason,
+    snapshot: Option<String>,
+) {
+    let deps = plane
+        .process_sessions()
+        .event_scope()
+        .and_then(|scope| scope.upgrade());
+    if let Some(deps) = &deps
+        && let Some(bot) = crate::run::process_wake::enqueue(
+            plane,
+            computer,
+            session,
+            crate::run::process_wake::WakeKind::WatchFired {
+                watch_id,
+                reason,
+                snapshot: snapshot.as_deref().unwrap_or_default(),
+            },
+        )
+        .await
+        .queued_bot()
+    {
+        wake_bot(deps, bot);
+    }
+    // The wake text was built while the row still named its window; now the
+    // spent generation is cleared, conditionally so a re-arm survives.
+    if let Err(error) = plane
+        .store
+        .clear_background_process_watch(computer, session.to_owned(), watch_id)
+        .await
+    {
+        tracing::warn!(
+            target: "neha::process",
+            event = "process.watch_write_failed",
+            computer = %computer,
+            error = %error,
+            "an early background watch could not be cleared"
+        );
+    }
+    if let Ok(Some(row)) = plane
+        .store
+        .background_process(computer, session.to_owned())
+        .await
+    {
+        plane
+            .links
+            .notify_background_changed(computer, Some(row.acting_user_id));
+    }
+}
+
+/// Wakes one Bot's queue after a wake record was appended.
+fn wake_bot(deps: &crate::run::RunDeps, bot: Id) {
+    deps.plane.runs.enqueue_deps(deps, bot);
+}
+
+/// Enqueues one terminal wake, when the process asked for one.
+///
+/// Returns whether the wake settled: recorded, already present, or
+/// deliberately refused. A transient failure returns `false` so the caller
+/// keeps a user-stop mark for a later notice to report.
+#[allow(clippy::too_many_arguments)]
+async fn wake_ended(
+    deps: &crate::run::RunDeps,
+    computer: Id,
+    session: &str,
+    exit_code: Option<i32>,
+    signal: Option<&str>,
+    stop_reason: Option<&str>,
+    snapshot: Option<&str>,
+    stage: EndStage,
+) -> bool {
+    let plane = &deps.plane;
+    let outcome = crate::run::process_wake::enqueue(
+        plane,
+        computer,
+        session,
+        crate::run::process_wake::WakeKind::Ended {
+            exit_code,
+            signal,
+            stop_reason,
+            snapshot,
+            stage,
+        },
+    )
+    .await;
+    if let Some(bot) = outcome.queued_bot() {
+        wake_bot(deps, bot);
+    }
+    if stop_reason == Some(USER_STOPPED_REASON) && matches!(outcome, WakeOutcome::Queued(_)) {
+        plane
+            .process_sessions()
+            .note_user_stop_reported(computer, session);
+    }
+    outcome.settled()
+}
+
+/// Reconciles the Space's background sessions with a reconnect sync.
+pub async fn on_sync(deps: &crate::run::RunDeps, computer: Id, synced: Vec<SyncedProcessSession>) {
+    let plane = &deps.plane;
+    if plane.is_closed() {
+        return;
+    }
+    let sessions = plane.process_sessions();
+    // A running sync cancels any pending reconciling end before the session is
+    // counted active again. The per-session gate serializes this with a
+    // deferred finish that may already be checking its token.
+    for sync in synced.iter().filter(|sync| sync.running) {
+        let _gate = sessions.terminal_gate(computer, &sync.session).await;
+        if plane.is_closed() {
+            return;
+        }
+        sessions.invalidate_reconcile(computer, &sync.session);
+    }
+    if plane.is_closed() {
+        return;
+    }
+    // Windows first: the Computer's cursors are the boundary the next read
+    // continues from, and an unread tail the old process held is unrecoverable.
+    let missing = sessions.sync_background(computer, &synced);
+    for sync in &synced {
+        let row = match plane
+            .store
+            .background_process(computer, sync.session.clone())
+            .await
+        {
+            Ok(row) => row,
+            Err(_) => continue,
+        };
+        let Some(row) = row else {
+            // The Computer holds a session this Space has no metadata for.
+            // It cannot be attributed to a Conversation, so it must not keep
+            // running (and billing) as an orphan.
+            stop_orphan(plane, computer, sync);
+            continue;
+        };
+        if row.owner_key != sync.owner_key || row.bot_id.to_string() != sync.bot {
+            stop_orphan(plane, computer, sync);
+            continue;
+        }
+        if sync.running {
+            // The window was reconciled by `sync_background`, which keeps a
+            // live window's withheld tail across a transient reconnect, and
+            // any pending reconciling end was cancelled above.
+            continue;
+        }
+        if sync.has_pending_exit_event {
+            // The Computer buffered this session's `ProcessEnded` and flushes
+            // it right after this sync. Recording the exit here would claim
+            // the deterministic wake command id with an empty snapshot, so
+            // the real stop reason and final output could never be recorded.
+            // The exit frame's own handler records the end.
+            continue;
+        }
+        if row.status == BackgroundProcessStatus::Running {
+            let _gate = sessions.terminal_gate(computer, &sync.session).await;
+            if plane.is_closed() {
+                return;
+            }
+            let current = plane
+                .store
+                .background_process(computer, sync.session.clone())
+                .await
+                .ok()
+                .flatten();
+            let Some(current) =
+                current.filter(|current| current.status == BackgroundProcessStatus::Running)
+            else {
+                // Another exit path already recorded and woke this end.
+                continue;
+            };
+            let _ = plane
+                .store
+                .mark_background_process_exited(
+                    computer,
+                    sync.session.clone(),
+                    sync.exit_code,
+                    now_millis(),
+                )
+                .await;
+            sessions.background_ended(computer, &sync.session);
+            let acting_user_id = current.acting_user_id;
+            let user_stopped = sessions.peek_user_stopped(computer, &sync.session);
+            let stop_reason = if user_stopped {
+                USER_STOPPED_REASON
+            } else {
+                "the Computer reconnected after the process ended"
+            };
+            plane
+                .links
+                .notify_background_changed(computer, Some(acting_user_id));
+            // A reconnect sync that records the end before the Computer's
+            // exit notice arrived is a reconciled end: the mark stays for the
+            // late confirmed exit notice to consume (and expires on its own if
+            // none comes), and the late notice can append final output under
+            // the ordinary wake id.
+            wake_ended(
+                deps,
+                computer,
+                &sync.session,
+                sync.exit_code,
+                None,
+                Some(stop_reason),
+                None,
+                EndStage::Reconciled,
+            )
+            .await;
+        }
+    }
+    // A session the Space counted as running but the Computer no longer
+    // holds ended while no event could reach the old Space: record the end and
+    // wake once, exactly as a lost `ProcessEnded` would have.
+    for session in missing {
+        ended_elsewhere(
+            deps,
+            computer,
+            session,
+            "the Computer no longer holds this process",
+        )
+        .await;
+    }
+}
+
+/// Records that a session ended without its own exit event reaching this
+/// Space, and wakes its Conversation once after a short grace.
+///
+/// The calibration sweep and a reconnect sync are the two places a lost
+/// `ProcessEnded` is noticed. They can also notice a session whose exit notice
+/// is merely in flight, so the end waits [`RECONCILE_EXIT_GRACE`] first: a real
+/// notice that lands in time wakes with its final snapshot and stop reason,
+/// and the deferred task then finds the row ended and does nothing. If the
+/// notice arrives later still with final output, it appends one late-output
+/// wake under the ordinary id; an empty or whitespace notice is recorded
+/// without a second wake. The reconciled wake never claims output it does not
+/// carry.
+///
+/// Each schedule takes a fresh reconcile token. A running reconnect sync
+/// invalidates it before reactivating the session (and a finish re-checks the
+/// token and active state under the terminal gate), so an obsolete deferred
+/// end can never tombstone a process that is still running.
+pub async fn ended_elsewhere(
+    deps: &crate::run::RunDeps,
+    computer: Id,
+    session: String,
+    reason: &str,
+) {
+    let plane = &deps.plane;
+    if plane.is_closed() {
+        return;
+    }
+    let sessions = plane.process_sessions();
+    let token = sessions.begin_reconcile(computer, &session);
+    if sessions.is_active_background(computer, &session) {
+        // A running sync counted the session again after the missing
+        // observation; there is no end to reconcile.
+        sessions.cancel_reconcile(computer, &session, token);
+        return;
+    }
+    let row = plane
+        .store
+        .background_process(computer, session.clone())
+        .await
+        .ok()
+        .flatten();
+    if plane.is_closed() {
+        sessions.cancel_reconcile(computer, &session, token);
+        return;
+    }
+    let Some(row) = row else {
+        sessions.forget_background(computer, &session);
+        return;
+    };
+    if row.status == BackgroundProcessStatus::Exited {
+        // The Computer's own exit notice already recorded and woke this end.
+        sessions.cancel_reconcile(computer, &session, token);
+        return;
+    }
+    let scope = EventScope::from_deps(deps);
+    let reason = reason.to_owned();
+    let grace = sessions.reconcile_exit_grace();
+    tokio::spawn(async move {
+        tokio::time::sleep(grace).await;
+        let Some(deps) = scope.upgrade() else {
+            return;
+        };
+        finish_reconciled_end(&deps, computer, session, &reason, token).await;
+    });
+}
+
+/// Wakes one end that arrived before the start answer wrote its row.
+///
+/// The early `ProcessEnded` could not wake a Conversation because no row
+/// named the process yet; the start answer wrote a row already ended, so this
+/// records the wake it still owes. There is no later exit notice to merge.
+pub async fn wake_unregistered_exit(
+    deps: &crate::run::RunDeps,
+    computer: Id,
+    session: String,
+    reason: &str,
+) {
+    let plane = &deps.plane;
+    let sessions = plane.process_sessions();
+    let _gate = sessions.terminal_gate(computer, &session).await;
+    if plane.is_closed() {
+        return;
+    }
+    let row = plane
+        .store
+        .background_process(computer, session.clone())
+        .await
+        .ok()
+        .flatten();
+    let Some(row) = row else {
+        sessions.forget_background(computer, &session);
+        return;
+    };
+    if row.status == BackgroundProcessStatus::Running {
+        let _ = plane
+            .store
+            .mark_background_process_exited(computer, session.clone(), None, now_millis())
+            .await;
+    }
+    sessions.background_ended(computer, &session);
+    let acting_user_id = row.acting_user_id;
+    let user_stopped = sessions.peek_user_stopped(computer, &session);
+    plane
+        .links
+        .notify_background_changed(computer, Some(acting_user_id));
+    let reason = if user_stopped {
+        USER_STOPPED_REASON
+    } else {
+        reason
+    };
+    let settled = wake_ended(
+        deps,
+        computer,
+        &session,
+        None,
+        None,
+        Some(reason),
+        None,
+        EndStage::Confirmed,
+    )
+    .await;
+    if settled {
+        sessions.take_user_stopped(computer, &session);
+    }
+}
+
+/// Records the end the reconciling grace did not see replaced by the
+/// Computer's own exit notice.
+///
+/// The terminal gate covers the token/active check, the durable transition,
+/// and the wake append, so a race with a confirmed exit notice or a running
+/// sync is serialized and the reconciled wake is appended before any late
+/// output wake.
+pub async fn finish_reconciled_end(
+    deps: &crate::run::RunDeps,
+    computer: Id,
+    session: String,
+    reason: &str,
+    token: u64,
+) {
+    let plane = &deps.plane;
+    let sessions = plane.process_sessions();
+    #[cfg(any(test, feature = "test-support"))]
+    let _finish_guard = sessions.reconcile_finish_guard();
+    let _gate = sessions.terminal_gate(computer, &session).await;
+    if plane.is_closed() {
+        return;
+    }
+    if !sessions.reconcile_current(computer, &session, token) {
+        // A later running sync or another schedule superseded this end.
+        return;
+    }
+    if sessions.is_active_background(computer, &session) {
+        // The Computer still runs the session, so this end is obsolete.
+        sessions.cancel_reconcile(computer, &session, token);
+        return;
+    }
+    let row = plane
+        .store
+        .background_process(computer, session.clone())
+        .await
+        .ok()
+        .flatten();
+    let Some(row) = row else {
+        sessions.forget_background(computer, &session);
+        return;
+    };
+    if row.status == BackgroundProcessStatus::Exited {
+        // The Computer's exit notice landed during the grace and woke with
+        // its final snapshot; nothing is left to reconcile.
+        sessions.cancel_reconcile(computer, &session, token);
+        return;
+    }
+    // The gate orders this read against a confirmed exit's transition; the
+    // mark stays until that exit's wake append, so both wakes tell the same
+    // user-stop story.
+    let user_stopped = sessions.peek_user_stopped(computer, &session);
+    let _ = plane
+        .store
+        .mark_background_process_exited(computer, session.clone(), None, now_millis())
+        .await;
+    sessions.background_ended(computer, &session);
+    let acting_user_id = row.acting_user_id;
+    plane
+        .links
+        .notify_background_changed(computer, Some(acting_user_id));
+    // Leave the mark for a late confirmed exit to consume, so its supplemental
+    // wake still reports the user stop; the mark expires if no notice comes.
+    let reason = if user_stopped {
+        USER_STOPPED_REASON
+    } else {
+        reason
+    };
+    wake_ended(
+        deps,
+        computer,
+        &session,
+        None,
+        None,
+        Some(reason),
+        None,
+        EndStage::Reconciled,
+    )
+    .await;
+    // The reconciled transition and wake append are complete; release this
+    // token only if it is still the latest schedule (a newer schedule began
+    // during the append must keep its own token).
+    sessions.cancel_reconcile(computer, &session, token);
+}
+
+/// Forgets a background session a successful stop already ended.
+///
+/// The stop's answer carried its final output, so the row and the sealed
+/// launch rules have no further reader: keeping them would only leave a
+/// tombstone a later restart could mistake for a resumable session.
+pub async fn stop_background(
+    plane: &PlaneHolder,
+    computer: Id,
+    session: &str,
+    owner_key: Option<&str>,
+) {
+    let Some(owner_key) = owner_key else {
+        return;
+    };
+    match plane
+        .store
+        .background_process(computer, session.to_owned())
+        .await
+    {
+        Ok(Some(row)) if row.owner_key == owner_key => {
+            let _ = plane
+                .store
+                .delete_background_process(computer, row.session_id.clone())
+                .await;
+            delete_launch_secrets(plane.secrets.as_ref(), computer, &row.session_id).await;
+            plane
+                .process_sessions()
+                .forget_background(computer, &row.session_id);
+            plane
+                .links
+                .notify_background_changed(computer, Some(row.acting_user_id));
+        }
+        Ok(Some(_)) | Ok(None) => {}
+        Err(error) => log_failure("stop", error),
+    }
+}
+
+/// Ends one synced session the Space cannot attribute to a recorded owner.
+fn stop_orphan(plane: &PlaneHolder, computer: Id, sync: &SyncedProcessSession) {
+    if plane
+        .links
+        .channel_version(computer)
+        .is_none_or(|version| version < PROCESS_BACKGROUND_VERSION)
+    {
+        return;
+    }
+    plane.links.stop_background_scope(
+        computer,
+        &sync.bot,
+        Some(&sync.owner_key),
+        Some(&sync.session),
+    );
+}
+
+/// Rehydrates every running background process from the record at startup.
+///
+/// A row belongs to a process-local Hosted Computer only when this Space runs
+/// Hosted sandboxes itself: those processes died with the previous Space
+/// process, so their rows are tombstoned here instead of waiting for a
+/// `ProcessSync` that can never come. A row on a channel Computer stays for the
+/// reconnect's sync to reconcile.
+pub async fn startup_reconcile(
+    plane: &Arc<PlaneHolder>,
+) -> Result<(), neha_record::store::StoreError> {
+    let rows = plane.store.background_processes_all().await?;
+    let local_hosted = plane.local_hosted && !plane.workers;
+    let sessions = plane.process_sessions();
+    for row in rows {
+        if row.status == BackgroundProcessStatus::Exited {
+            // An exited tombstone inside its retention window still answers
+            // reads and wakes, so its launch rules must survive the restart
+            // exactly like a running session's. The retention sweep deletes
+            // the row and its sealed secret together.
+            let launch =
+                load_launch_secrets(plane.secrets.as_ref(), row.computer_id, &row.session_id).await;
+            sessions.hydrate_background(&row, launch);
+            continue;
+        }
+        let stale_in_process = local_hosted
+            && plane
+                .state
+                .read()
+                .ok()
+                .and_then(|state| {
+                    state
+                        .computers
+                        .get(&row.computer_id)
+                        .map(|view| view.kind.clone())
+                })
+                .is_some_and(|kind| kind == "hosted");
+        if stale_in_process {
+            // The old Space process owned the sandbox and its children; both
+            // are gone, and no channel will ever report their exit.
+            let _ = plane
+                .store
+                .mark_background_process_exited(
+                    row.computer_id,
+                    row.session_id.clone(),
+                    None,
+                    now_millis(),
+                )
+                .await;
+            delete_launch_secrets(plane.secrets.as_ref(), row.computer_id, &row.session_id).await;
+            sessions.forget_background(row.computer_id, &row.session_id);
+            continue;
+        }
+        let launch =
+            load_launch_secrets(plane.secrets.as_ref(), row.computer_id, &row.session_id).await;
+        sessions.hydrate_background(&row, launch);
+    }
+    Ok(())
+}
+
+/// The cleanup handles a command cascade needs.
+///
+/// Command handlers hold no `CommandPlane`, and a plane-backed wake is not
+/// wanted from a cascade: the process is ending, so its Conversation learns
+/// about it from the recorded end only when the process asked for a notice.
+pub struct Cleanup<'a> {
+    store: &'a dyn neha_record::store::RecordBackend,
+    secrets: &'a dyn BotSecrets,
+    links: &'a dyn BotLinksPort,
+    sessions: Arc<ProcessSessions>,
+}
+
+impl<'a> Cleanup<'a> {
+    /// Builds the cleanup handles from the parts a command context owns.
+    pub fn from_parts(
+        store: &'a dyn neha_record::store::RecordBackend,
+        secrets: &'a dyn BotSecrets,
+        links: &'a dyn BotLinksPort,
+        sessions: Arc<ProcessSessions>,
+    ) -> Self {
+        Self {
+            store,
+            secrets,
+            links,
+            sessions,
+        }
+    }
+
+    /// Ends every background process one Bot started.
+    pub async fn bot(&self, bot: Id) {
+        match self.store.background_processes_for_bot(bot).await {
+            Ok(rows) => self.cascade(rows).await,
+            Err(error) => log_failure("bot", error),
+        }
+    }
+
+    /// Ends one Bot's background processes on one Computer only.
+    pub async fn bot_on_computer(&self, bot: Id, computer: Id) {
+        match self.store.background_processes_for_bot(bot).await {
+            Ok(rows) => {
+                let rows = rows
+                    .into_iter()
+                    .filter(|row| row.computer_id == computer)
+                    .collect();
+                self.cascade(rows).await;
+            }
+            Err(error) => log_failure("bot", error),
+        }
+    }
+
+    /// Ends every background process on one Computer.
+    pub async fn computer(&self, computer: Id) {
+        match self.store.background_processes_for_computer(computer).await {
+            Ok(rows) => self.cascade(rows).await,
+            Err(error) => log_failure("computer", error),
+        }
+    }
+
+    /// Ends every background process of one Conversation.
+    pub async fn chat(&self, chat: Id) {
+        match self.store.background_processes_all().await {
+            Ok(rows) => {
+                let rows: Vec<BackgroundProcessRow> =
+                    rows.into_iter().filter(|row| row.chat_id == chat).collect();
+                self.cascade(rows).await;
+            }
+            Err(error) => log_failure("chat", error),
+        }
+    }
+
+    /// Ends the background processes one acting User started in one
+    /// Conversation.
+    ///
+    /// A Group removal or role revocation withdraws exactly one User's
+    /// authority in exactly one Conversation, so another User's process in
+    /// the same Group keeps running.
+    pub async fn chat_acting(&self, chat: Id, acting: Id) {
+        match self.store.background_processes_all().await {
+            Ok(rows) => {
+                let rows: Vec<BackgroundProcessRow> = rows
+                    .into_iter()
+                    .filter(|row| row.chat_id == chat && row.acting_user_id == acting)
+                    .collect();
+                self.cascade(rows).await;
+            }
+            Err(error) => log_failure("chat", error),
+        }
+    }
+
+    /// Ends the background processes one Bot holds in one Conversation.
+    ///
+    /// Removing a Bot from a Group withdraws the Bot from that Conversation
+    /// for every User, so each of its processes there ends.
+    pub async fn chat_bot(&self, chat: Id, bot: Id) {
+        match self.store.background_processes_all().await {
+            Ok(rows) => {
+                let rows: Vec<BackgroundProcessRow> = rows
+                    .into_iter()
+                    .filter(|row| row.chat_id == chat && row.bot_id == bot)
+                    .collect();
+                self.cascade(rows).await;
+            }
+            Err(error) => log_failure("chat", error),
+        }
+    }
+
+    /// Ends the Conversation's background processes whose acting User a
+    /// retained-role set does not name.
+    ///
+    /// Revoking an Everyone Grant lowers every User who held only that Grant,
+    /// so the processes they started in the Conversation end while the
+    /// Owner's and explicitly retained Users' processes stay.
+    pub async fn chat_except(&self, chat: Id, keep: &HashSet<Id>) {
+        match self.store.background_processes_all().await {
+            Ok(rows) => {
+                let rows: Vec<BackgroundProcessRow> = rows
+                    .into_iter()
+                    .filter(|row| row.chat_id == chat && !keep.contains(&row.acting_user_id))
+                    .collect();
+                self.cascade(rows).await;
+            }
+            Err(error) => log_failure("chat", error),
+        }
+    }
+
+    /// Ends every background process one User's access authorized.
+    ///
+    /// A departing Member's processes can live on Bots and Computers that
+    /// survive them; the acting User is the one field every such row shares.
+    pub async fn acting_user(&self, acting: Id) {
+        match self.store.background_processes_all().await {
+            Ok(rows) => {
+                let rows: Vec<BackgroundProcessRow> = rows
+                    .into_iter()
+                    .filter(|row| row.acting_user_id == acting)
+                    .collect();
+                self.cascade(rows).await;
+            }
+            Err(error) => log_failure("user", error),
+        }
+    }
+
+    /// Ends the listed background processes, then deletes their rows and
+    /// sealed launch rules.
+    ///
+    /// One `ProcessStopScope` per `(Computer, Bot, owner)` reaches the Computer
+    /// before any row disappears: a daemon that speaks channel version 18 ends
+    /// the sessions, and an older one silently drops the frame (the writer gate
+    /// never lets it reach the wire). The owner is part of the scope on
+    /// purpose: a cascade for one Conversation, one departing Member, or one
+    /// expired process must never stop another User's process on the same Bot
+    /// and Computer. The deletion is what keeps a later hydration from
+    /// resurrecting a process the Space no longer owns.
+    pub async fn cascade(&self, rows: Vec<BackgroundProcessRow>) {
+        if rows.is_empty() {
+            return;
+        }
+        let mut scopes: BTreeMap<(Id, Id, String), ()> = BTreeMap::new();
+        for row in &rows {
+            scopes.insert((row.computer_id, row.bot_id, row.owner_key.clone()), ());
+        }
+        for ((computer, bot, owner_key), ()) in scopes {
+            self.stop_scope(computer, bot, Some(&owner_key), None);
+        }
+        for row in rows {
+            if let Err(error) = self
+                .store
+                .delete_background_process(row.computer_id, row.session_id.clone())
+                .await
+            {
+                log_failure("row", error);
+            }
+            delete_launch_secrets(self.secrets, row.computer_id, &row.session_id).await;
+            self.sessions
+                .forget_background(row.computer_id, &row.session_id);
+            self.links
+                .notify_background_changed(row.computer_id, Some(row.acting_user_id));
+        }
+    }
+
+    /// Tells one Computer to end one owner's background sessions, or one
+    /// session when `session` names it.
+    ///
+    /// `owner_key: None` is the deliberate bot-wide scope of a Bot deletion or
+    /// move; every scoped cleanup passes the owner key of the rows it removes.
+    fn stop_scope(&self, computer: Id, bot: Id, owner_key: Option<&str>, session: Option<&str>) {
+        if let Some(manager) = self.sessions.manager_if_any(computer) {
+            manager.stop_scope(&bot.to_string(), owner_key, session);
+            return;
+        }
+        if self
+            .links
+            .channel_version(computer)
+            .is_none_or(|version| version < PROCESS_BACKGROUND_VERSION)
+        {
+            return;
+        }
+        self.links
+            .stop_background_scope(computer, &bot.to_string(), owner_key, session);
+    }
+}
+
+/// Logs one cleanup failure without failing the command that already
+/// committed.
+fn log_failure(scope: &'static str, error: neha_record::store::StoreError) {
+    tracing::warn!(
+        target: "neha::process",
+        event = "process.cascade_failed",
+        scope,
+        error = %error,
+        "a background process cascade step failed"
+    );
+}
+
+/// Ends every running background process of one Computer after its Worker is
+/// gone, and reaps exited tombstones past their retention.
+///
+/// A Worker drain or a Hosted Compute refusal stops the machine the processes
+/// run on, so their rows cannot be resumed by any reconnect. Each process that
+/// asked for a notice gets exactly one terminal wake; the row then leaves
+/// before a retry could wake an already stopped Worker again.
+pub async fn reap_computer(deps: &crate::run::RunDeps, computer: Id, reason: &str) {
+    let plane = &deps.plane;
+    let rows = match plane
+        .store
+        .background_processes_for_computer(computer)
+        .await
+    {
+        Ok(rows) => rows,
+        Err(error) => {
+            log_failure("computer", error);
+            return;
+        }
+    };
+    stop_and_forget(Some(deps), &deps.plane, rows, Some(reason)).await;
+}
+
+/// Sweeps expired Hosted lifetimes and retention-expired tombstones.
+///
+/// The Computer enforces the same two limits locally even while disconnected;
+/// this Space-side sweep is the belt to that brace. A row whose Space-side
+/// deadline passed is stopped and forgotten, and a wake is sent once when the
+/// process asked for one. An exited tombstone is removed after the same
+/// retention the Computer gives its own record.
+pub async fn sweep(plane: Arc<PlaneHolder>) {
+    // A Space that never installed Run dependencies (a unit test) still reaps
+    // expired rows; it just cannot append the terminal wake.
+    let deps = plane
+        .process_sessions()
+        .event_scope()
+        .and_then(|scope| scope.upgrade());
+    let rows = match plane.store.background_processes_all().await {
+        Ok(rows) => rows,
+        Err(error) => {
+            log_failure("sweep", error);
+            return;
+        }
+    };
+    let now = now_millis();
+    let retention =
+        i64::try_from(neha::computer::EXITED_BACKGROUND_RETENTION.as_millis()).unwrap_or(i64::MAX);
+    let mut expired = Vec::new();
+    let mut reaped = Vec::new();
+    for row in rows {
+        match row.status {
+            BackgroundProcessStatus::Running => {
+                if row.expires_at.is_some_and(|deadline| deadline <= now) {
+                    expired.push(row);
+                }
+            }
+            BackgroundProcessStatus::Exited => {
+                if row
+                    .exited_at
+                    .or(Some(row.updated_at))
+                    .is_some_and(|exited| exited.saturating_add(retention) <= now)
+                {
+                    reaped.push(row);
+                }
+            }
+        }
+    }
+    if !expired.is_empty() {
+        stop_and_forget(
+            deps.as_ref(),
+            &plane,
+            expired,
+            Some("the Hosted Computer's background-process lifetime limit was reached"),
+        )
+        .await;
+    }
+    if !reaped.is_empty() {
+        stop_and_forget(deps.as_ref(), &plane, reaped, None).await;
+    }
+}
+
+/// Stops, optionally wakes, and forgets the listed running processes.
+///
+/// `reason` is the terminal stop reason a wake reports, or `None` for a
+/// retention reap that needs no wake. Exited rows that were already reported
+/// are deleted without another wake.
+async fn stop_and_forget(
+    deps: Option<&crate::run::RunDeps>,
+    plane: &PlaneHolder,
+    rows: Vec<BackgroundProcessRow>,
+    reason: Option<&str>,
+) {
+    if rows.is_empty() {
+        return;
+    }
+    let cleanup = Cleanup {
+        store: plane.store.as_ref(),
+        secrets: plane.secrets.as_ref(),
+        links: plane.links.as_ref(),
+        sessions: plane.process_sessions(),
+    };
+    // Stop the computers first; the rows are still readable for the wake text.
+    // Every scope names its own session: this list is a selected subset (one
+    // expired lifetime, or one drained Computer), so a bot-wide stop would end
+    // sessions this sweep never selected.
+    // Every row is named by its own session: a running one is stopped, and an
+    // exited tombstone past its retention is reclaimed so the Computer does not
+    // keep its output buffer until an unrelated start happens to arrive.
+    for row in rows.iter() {
+        cleanup.stop_scope(
+            row.computer_id,
+            row.bot_id,
+            Some(&row.owner_key),
+            Some(&row.session_id),
+        );
+    }
+    for row in &rows {
+        let running = row.status == BackgroundProcessStatus::Running;
+        if running {
+            let _ = plane
+                .store
+                .mark_background_process_exited(
+                    row.computer_id,
+                    row.session_id.clone(),
+                    None,
+                    now_millis(),
+                )
+                .await;
+            plane
+                .links
+                .notify_background_changed(row.computer_id, Some(row.acting_user_id));
+        }
+        if running
+            && row.notify_on_exit
+            && let (Some(deps), Some(reason)) = (deps, reason)
+        {
+            let _ = wake_ended(
+                deps,
+                row.computer_id,
+                &row.session_id,
+                None,
+                None,
+                Some(reason),
+                None,
+                EndStage::Confirmed,
+            )
+            .await;
+        }
+        if let Err(error) = plane
+            .store
+            .delete_background_process(row.computer_id, row.session_id.clone())
+            .await
+        {
+            log_failure("row", error);
+        }
+        delete_launch_secrets(plane.secrets.as_ref(), row.computer_id, &row.session_id).await;
+        plane
+            .process_sessions()
+            .forget_background(row.computer_id, &row.session_id);
+        plane
+            .links
+            .notify_background_changed(row.computer_id, Some(row.acting_user_id));
+    }
+}
+
+/// Corrects the stored watch state after one read or write armed or spent it.
+///
+/// The Computer echoes the generation it armed on the start/read/write answer;
+/// the Space stores it so a late fired frame can only clear its own watch.
+pub async fn record_watch_request(
+    plane: &PlaneHolder,
+    computer: Id,
+    session: &str,
+    watch_id: Option<u64>,
+    watch: Option<u32>,
+    max_secs: Option<u32>,
+) {
+    let idle = watch.filter(|secs| *secs > 0);
+    let max = idle.map(|_| max_secs.unwrap_or(neha::computer::DEFAULT_WATCH_MAX_SECS));
+    let watch_id = idle.and(watch_id);
+    if let Err(error) = plane
+        .store
+        .update_background_process_watch(computer, session.to_owned(), watch_id, idle, max)
+        .await
+    {
+        tracing::warn!(
+            target: "neha::process",
+            event = "process.watch_record_failed",
+            computer = %computer,
+            error = %error,
+            "a background watch request could not be recorded"
+        );
+    }
+    if let Ok(Some(row)) = plane
+        .store
+        .background_process(computer, session.to_owned())
+        .await
+    {
+        plane
+            .links
+            .notify_background_changed(computer, Some(row.acting_user_id));
+    }
+}
+
+/// Resets the automatic-wake budget of one ownership domain.
+///
+/// A new User Message is the human's answer to a process loop: from then on
+/// the Bot may arm silence watches again. Only the domain's own rows are
+/// touched, so a chatty process in another Conversation keeps its spent
+/// budget. The counter is reset with one targeted UPDATE: a concurrent exit or
+/// cascade must not be overwritten by a stale full-row snapshot, and an UPDATE
+/// against a row that is already gone changes nothing instead of recreating a
+/// live process from a tombstone.
+pub async fn clear_auto_wakes(
+    store: &dyn neha_record::store::RecordBackend,
+    chat: Id,
+    thread: Option<Id>,
+    acting: Id,
+) {
+    let owner = owner_key(chat, thread, acting);
+    if let Err(error) = store.reset_background_process_auto_wakes(owner).await {
+        log_failure("wake-budget", error);
+    }
+}
+
+/// Returns the durable metadata one owner's background sessions carry.
+pub async fn owner_rows(
+    store: &dyn neha_record::store::RecordBackend,
+    bot: Id,
+    owner_key: &str,
+) -> Vec<BackgroundProcessRow> {
+    store
+        .background_processes_for_owner(bot, owner_key.to_owned())
+        .await
+        .unwrap_or_default()
+}
+
+/// Merges one Computer listing with the Space's durable background metadata.
+///
+/// The Computer names what it really runs and its own cursors; the row names
+/// the label, working directory, start time, watch state, and recorded exit.
+/// `sessions` is the Space's own listing, already filtered to the current Run
+/// and the acting owner's background sessions.
+pub fn listing_entry(
+    info: &ProcessInfo,
+    row: Option<&BackgroundProcessRow>,
+    model_cursors: Option<(u64, u64)>,
+    last_output_age_secs: Option<u64>,
+) -> serde_json::Value {
+    let mut entry = serde_json::json!({
+        "session_id": info.session,
+        "command": info.command,
+        "label": info.label,
+        "background": info.background,
+        "owner_key": info.owner_key,
+        "pty": info.pty,
+        "watch_armed": info.watch_armed,
+        "notify_on_exit": info.notify_on_exit,
+        "running": !info.exited,
+        "exit_code": null,
+        "started_at": null,
+        "last_output_age_secs": last_output_age_secs,
+        "stdout_cursor": model_cursors.map_or(info.stdout_cursor, |cursors| cursors.0),
+        "stderr_cursor": model_cursors.map_or(info.stderr_cursor, |cursors| cursors.1),
+        "cwd": null,
+    });
+    if let Some(row) = row {
+        entry["label"] = serde_json::json!(if row.label.is_empty() {
+            None::<String>
+        } else {
+            Some(row.label.clone())
+        });
+        entry["cwd"] = serde_json::json!(row.cwd);
+        entry["pty"] = serde_json::json!(row.pty);
+        entry["notify_on_exit"] = serde_json::json!(row.notify_on_exit);
+        // A start-armed watch names no generation until it fires, so the
+        // requested idle window is the durable evidence that one is armed.
+        entry["watch_armed"] =
+            serde_json::json!(row.watch_id.is_some() || row.watch_idle_secs.is_some());
+        entry["running"] = serde_json::json!(row.status == BackgroundProcessStatus::Running);
+        entry["exit_code"] = serde_json::json!(row.exit_code);
+        entry["started_at"] = serde_json::json!(row.created_at);
+    }
+    entry
+}
+
+#[cfg(test)]
+mod tests {
+    use neha::id::Id;
+
+    use super::{clean_text, owner_key};
+
+    #[test]
+    fn the_owner_key_names_the_whole_ownership_domain() {
+        let chat = Id::new();
+        let thread = Id::new();
+        let acting = Id::new();
+        let key = owner_key(chat, None, acting);
+        assert_eq!(key, owner_key(chat, None, acting), "derivation is stable");
+        assert_eq!(key.len(), 64, "the key is sha256 rendered as hex");
+        assert!(
+            key.chars().all(|character| character.is_ascii_hexdigit()),
+            "the key is hex"
+        );
+        assert_ne!(
+            key,
+            owner_key(chat, Some(thread), acting),
+            "a Group Thread is a different domain"
+        );
+        assert_ne!(key, owner_key(chat, None, Id::new()), "the acting User");
+        assert_ne!(key, owner_key(Id::new(), None, acting), "the Conversation");
+    }
+
+    #[test]
+    fn a_stored_label_and_command_lose_control_and_bidi_characters() {
+        let text = format!("safe\u{1b}[31m\u{202e}text\u{2066}\nnl{}", "x".repeat(80));
+        let cleaned = clean_text(&text, 64);
+        assert!(!cleaned.contains('\u{1b}'), "{cleaned:?}");
+        assert!(!cleaned.chars().any(super::is_bidi_control));
+        assert!(!cleaned.contains('\n'));
+        assert_eq!(cleaned.chars().count(), 64, "the bound is in characters");
+    }
+}

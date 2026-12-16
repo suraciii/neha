@@ -34,9 +34,7 @@ pub(crate) fn owner_of(state: &State, model: &ModelView) -> Option<Id> {
 
 /// Returns whether the Bot's selected Model uses a Personal Provider.
 pub(crate) fn uses(state: &State, bot: &BotView) -> bool {
-    bot.model
-        .and_then(|model_id| state.models.get(&model_id))
-        .is_some_and(|model| owner_of(state, model).is_some())
+    state.bot_uses_personal_model(bot)
 }
 
 /// Returns whether this Model and Provider are Personal.

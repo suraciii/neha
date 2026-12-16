@@ -40,6 +40,8 @@ use sha2::{Digest, Sha256};
 use crate::blobs::Blobs;
 use crate::bot::error::BotError;
 pub(crate) use crate::bot::memory::{memory_entry_json, memory_limits_json, memory_used_json};
+#[cfg(feature = "test-support")]
+pub(crate) use crate::bot::run::memory_pause;
 #[cfg(test)]
 use crate::bot::run::{MAX_TOOL_NAME_BYTES, mcp_call_identity_matches, plan_credential_request};
 use crate::catalog::CatalogStore;
@@ -50,11 +52,6 @@ use crate::dispatch::send::message_send;
 pub(crate) use crate::dispatch::send::{HandoffDeps, HandoffRequest, bot_handoff_message};
 use crate::identity::{Account, Identity};
 use crate::local::{LocalPluginRoot, LocalSandboxRoot};
-#[cfg(test)]
-use crate::model::ModelClient;
-
-#[cfg(feature = "test-support")]
-pub(crate) use crate::bot::run::memory_pause;
 
 use crate::error::ApiError;
 use crate::secrets::Secrets;
@@ -192,6 +189,7 @@ pub(crate) use crate::commands::runs::prepare_recovery;
 use crate::commands::runs::prepare_resume;
 #[cfg(test)]
 pub(crate) use crate::commands::runs::reasoning_row;
+#[allow(unused_imports)]
 pub(crate) use crate::commands::runs::resume_run;
 pub(crate) use crate::commands::runs::stop_end_events;
 #[cfg(test)]

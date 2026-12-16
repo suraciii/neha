@@ -565,6 +565,58 @@ impl ReadIsolationReport {
     }
 }
 
+/// The file access a Bot has on its Computer.
+///
+/// `write_roots` are extra folders the owner granted for reading and writing,
+/// and `read_roots` are folders granted for reading alone; the Bot's own folder
+/// is always writable. A granted Bot reads only its Workspace, those folders,
+/// a selected toolchain, and the system's runtime environment. A full-access
+/// Bot runs without either fence.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccessFrame {
+    /// Writes anything the machine user can write; the shell is not fenced.
+    #[serde(default)]
+    pub full_access: bool,
+    /// Extra folders the owner granted for reading and writing, as absolute
+    /// paths.
+    #[serde(default)]
+    pub write_roots: Vec<String>,
+    /// Extra folders the owner granted for reading only, as absolute paths.
+    ///
+    /// A read-only grant lets a Bot list and read a folder without letting it
+    /// write there. The Computer refuses one that names its own configuration
+    /// or a user-sensitive path. A Space that predates the field sends none.
+    #[serde(default)]
+    pub read_roots: Vec<String>,
+    /// The Bot's current persistent folder grants on this Computer. Every
+    /// Local Action carries the complete list, including an empty list after
+    /// revocation, so the daemon can tell a standing grant from a one-off
+    /// answer. An absent list makes no statement about persistent grants.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_grants: Option<Vec<String>>,
+    /// The Bot's current persistent read-only grants on this Computer.
+    ///
+    /// Every Local Action carries the complete list so a revoked read-only
+    /// folder loses its shell mount and its access-control entry. An absent
+    /// list makes no statement about persistent read-only grants.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_read_grants: Option<Vec<String>>,
+}
+
+impl AccessFrame {
+    /// Whether this frame grants nothing beyond a Bot's own Workspace.
+    ///
+    /// A frame that carries no grants is omitted from a serialized request.
+    #[must_use]
+    pub fn is_default(&self) -> bool {
+        !self.full_access
+            && self.write_roots.is_empty()
+            && self.read_roots.is_empty()
+            && self.current_grants.is_none()
+            && self.current_read_grants.is_none()
+    }
+}
+
 /// One managed process tool call, as the loop parses it.
 ///
 /// A Space turns this into the matching Computer channel frame; a Computer
@@ -709,6 +761,481 @@ pub struct ProcessReply {
 
 fn is_zero(value: &usize) -> bool {
     *value == 0
+}
+
+/// How long an exited background session is kept so its wake can be read.
+///
+/// The record is reclaimed after this even if its output was never read: the
+/// wake names the session, and the Space keeps its own copy of the tail.
+pub const EXITED_BACKGROUND_RETENTION: Duration = Duration::from_secs(30 * 60);
+/// The default longest a one-shot watch may stay armed, in seconds.
+pub const DEFAULT_WATCH_MAX_SECS: u32 = 600;
+/// The most output one process read returns across both streams.
+pub const MAX_PROCESS_READ_BYTES: usize = 16 * 1024;
+
+/// Why a one-shot silence watch fired.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WatchReason {
+    /// The session stayed silent for the watch's idle window after activity.
+    Idle,
+    /// The watch reached its maximum wait before the session settled.
+    Timeout,
+}
+
+/// One background session as a Computer lists it after a reconnect.
+///
+/// The Space keys its sessions by the Computer's own id and keeps a withheld
+/// output tail per stream. Without the cursors it stopped reading at, a Space
+/// restart could not continue the same session without a cursor mismatch, so
+/// the synchronization frame carries them instead of the output itself.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncedProcessSession {
+    /// The Bot whose folder and access the session uses.
+    pub bot: String,
+    /// The deterministic ownership key the session belongs to.
+    pub owner_key: String,
+    /// The session id.
+    pub session: String,
+    /// Whether the session runs on a terminal.
+    pub pty: bool,
+    /// Whether the process is still running.
+    pub running: bool,
+    /// The exit code, when the process exited normally.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    /// Whether a `ProcessEnded` for this session is still waiting in the
+    /// Computer's offline queue and follows this list.
+    ///
+    /// The Space must not synthesize an empty wake from `running == false` for
+    /// such a session: the replayed exit event carries the real snapshot and
+    /// stop reason, and answering first would spend the wake on nothing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub has_pending_exit_event: bool,
+    /// The first stdout byte the Space has not read.
+    pub stdout_cursor: u64,
+    /// The first stderr byte the Space has not read.
+    pub stderr_cursor: u64,
+}
+
+/// One session whose process ended, as a channel reports it to the Space.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionEnded {
+    /// The Bot whose session ended.
+    pub bot: String,
+    /// The Run that started the session.
+    pub run: String,
+    /// The session that ended.
+    pub session: String,
+    /// The owner of a background session; absent for a Run-bound one.
+    pub owner_key: Option<String>,
+    /// The exit code, when the process exited normally.
+    pub exit_code: Option<i32>,
+    /// The name of the signal that ended the process, if one did.
+    pub signal: Option<String>,
+    /// Why the Computer ended the session, when it was not the process
+    /// itself.
+    pub stop_reason: Option<String>,
+    /// The session's last output, for the Space to scrub.
+    pub snapshot: Option<String>,
+}
+
+/// One armed watch that fired.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WatchFired {
+    /// The Bot whose session the watch belongs to.
+    pub bot: String,
+    /// The owner of the background session.
+    pub owner_key: String,
+    /// The session that went quiet.
+    pub session: String,
+    /// The watch's generation, so a late duplicate is ignored.
+    pub watch_id: u64,
+    /// Whether the session went quiet or the watch ran out of time.
+    pub reason: WatchReason,
+    /// The session's current output, for the Space to scrub.
+    pub snapshot: String,
+}
+
+/// One event a Computer publishes about a session.
+///
+/// The events outlive one channel: while no Space reads them they wait in a
+/// small offline queue and are flushed after the next reconnect's
+/// [`SyncedProcessSession`] list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SessionEvent {
+    /// A session's process ended.
+    Ended(SessionEnded),
+    /// A one-shot silence watch fired.
+    WatchFired(WatchFired),
+}
+
+impl SessionEvent {
+    /// Whether this is a watch event, which offline retention may drop first.
+    #[must_use]
+    pub fn is_watch(&self) -> bool {
+        matches!(self, Self::WatchFired(_))
+    }
+
+    /// Whether this event belongs to a background session.
+    ///
+    /// Only a background session outlives the channel that started it, so only
+    /// its events are worth keeping for the next channel. A Run-bound session
+    /// ends with its Run and the channel: a Space that reconnects has already
+    /// given up on it, and its notice would crowd out a real wake.
+    #[must_use]
+    pub fn is_background(&self) -> bool {
+        match self {
+            Self::Ended(ended) => ended.owner_key.is_some(),
+            Self::WatchFired(_) => true,
+        }
+    }
+}
+
+/// One session as a listing describes it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProcessInfo {
+    /// The session id.
+    pub session: String,
+    /// The command line the session runs.
+    pub command: String,
+    /// A short human-readable label a background session carries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// Whether this session outlives its Run.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub background: bool,
+    /// The owner key of a background session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_key: Option<String>,
+    /// Whether the session runs on a terminal.
+    pub pty: bool,
+    /// Whether a one-shot watch is armed on this session.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub watch_armed: bool,
+    /// Whether the Space is woken when this background session exits.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub notify_on_exit: bool,
+    /// Whether the process has ended.
+    pub exited: bool,
+    /// The first stdout byte an unread session would return.
+    pub stdout_cursor: u64,
+    /// The first stderr byte an unread session would return.
+    pub stderr_cursor: u64,
+}
+
+/// The protocol version both ends speak.
+///
+/// Version 6 is the first version with screen actions. Version 7 is the first
+/// with a viewer's control of a screen: the Space tells the Computer which
+/// session holds the keyboard and mouse, and forwards that session's input.
+/// Version 8 adds the screen's held lease: a screen inside its reconnect grace
+/// keeps its desktop up and its Bot's screen actions paused. Version 9 adds the
+/// screen's control generation: the Space states it with every control notice,
+/// and a screen-input action carries the decision it was chosen from so the
+/// Computer refuses one the screen moved past. Version 10 declares the target
+/// Computer's path style and whether it serves a named working directory.
+/// Version 11 declares screen capability and platform permission observations.
+/// Version 12 adds `HostFrame::Cancel` so the Space can end a queued or
+/// running action or file transfer when a caller stops waiting instead of
+/// blocking later requests. Version 13 adds `HostFrame::Action::secret_files`
+/// so a multi-line credential travels to the action's sandbox as a private
+/// file: the Computer writes each pair to a `0600` file and sets its variable
+/// to that path. A Space accepts version 13 and version 12 during a rolling
+/// upgrade, sends no `Cancel` frame to a version 11 Computer, and sends no
+/// secret file to one either. Version 14 adds the managed process and PTY
+/// session frames: the Space starts one, reads its output by cursor, writes its
+/// input, stops it, lists the sessions of a Run, and ends a whole Run's
+/// sessions. A Space accepts version 14 and version 13 during a rolling
+/// upgrade and never sends a process frame to a version 13 Computer.
+/// Version 16 adds `ScreenCommand::TypeSecret` and
+/// `ScreenCommand::AppTypeSecret` so a Space can blindly type a sealed Vault
+/// value into a Hosted screen or Local application control without returning
+/// its text or length.
+/// Version 17 adds optional `cwd` on `HostFrame::ProcessStart` and
+/// `wait_for_exit` (plus waits up to five minutes) on `HostFrame::ProcessRead`,
+/// and retires `AccessFrame::cli_bridges`. A Space accepts version 17 and
+/// version 16 during a rolling upgrade and refuses `cwd` or `wait_for_exit` on
+/// a version 16 Computer instead of silently dropping them. Version 18 adds
+/// persistent background sessions, the rendered terminal screen, the one-shot
+/// silence watch, and the reconnect synchronization frames. A Space accepts
+/// version 18 and version 17 during a rolling upgrade; it refuses a background
+/// start, a screen read, or a watch on a version 17 Computer instead of
+/// silently dropping the request, and drops a `HostFrame::ProcessStopScope` it
+/// cannot send instead of closing the channel. Version 18 also carries
+/// `HostFrame::ProcessPeek`, the cursor-free read a person watching a terminal
+/// uses; a Space sends it only to a version 18 Computer and refuses the client
+/// inspect command on a version 17 one.
+/// Version 19 makes a Local Computer's native execution explicit: a Local
+/// daemon reports `sandbox: false` and `read_isolation: None`, accepts a run
+/// directory, and ignores the access fields for its file decisions, while a
+/// Hosted worker keeps reporting its container as the sandbox. The access
+/// fields stay on the wire so the pre-19 fence path remains decodable.
+///
+/// Version 20 adds unified control input: `ControlEvent::Text` for a text
+/// submission, an optional horizontal axis on `ControlEvent::Wheel`, the
+/// text and horizontal-wheel capability bits and platform name on
+/// `DeviceFrame::Hello`, and `DeviceFrame::ControlRejected` for one event the
+/// screen cannot take without ending its session. A Space sends no text event
+/// or horizontal wheel to a Computer that does not declare the new
+/// capabilities.
+///
+/// Version 21 adds the Run's working directory to `HostFrame::Write` so a
+/// relative File delivery resolves inside that folder instead of the Bot's own
+/// folder, and carries the configured-folder fallback marker with it. It also
+/// adds the Hosted Computer screen size: the one-way
+/// `HostFrame::ScreenGeometry` restatement and the acknowledged
+/// `HostFrame::SetScreenGeometry` request, answered by
+/// `DeviceFrame::ScreenGeometryApplied`. A Space accepts versions 18 through
+/// 21 during a rolling upgrade. It sends no geometry frame to a version 20
+/// Computer, refuses a resolution change while a version 20 Computer is
+/// connected or offline, and refuses a version 20 Worker whose Computer has a
+/// non-standard recorded size. It sends neither Write field to a version 20 or
+/// older Computer: a relative write that needs the working folder is refused
+/// with an upgrade message before serialization instead of landing in the
+/// Bot's folder.
+pub const CHANNEL_VERSION: u32 = 21;
+
+/// The oldest Computer channel version this Space still accepts.
+///
+/// A version 17 daemon is refused before it can claim the Computer, so it never
+/// receives an action it cannot serve.
+pub const MIN_CHANNEL_VERSION: u32 = 18;
+
+/// The channel version that first carries the Run's working directory on
+/// `HostFrame::Write`.
+///
+/// A File delivery is a write rather than an action: an older daemon ignores
+/// the new fields and resolves a relative path in the Bot's folder, which is a
+/// different file when the Run works in a configured folder. A Space refuses
+/// that relative write on an older daemon, and omits the fields when the path
+/// is absolute or no working directory applies.
+pub const WRITE_WORKING_DIR_VERSION: u32 = 21;
+
+/// The channel version that first carries `HostFrame::Cancel`.
+///
+/// Cancel was introduced in channel version 12, so a version 12 Computer must
+/// still receive it: a Space's frame gate uses this number, not
+/// [`CHANNEL_VERSION`], so the next bump does not start dropping a
+/// cancellation the peer already understands.
+pub const CANCEL_VERSION: u32 = 12;
+
+/// The channel version that first carries `HostFrame::Action::secret_files`.
+///
+/// A Space sends none to a Computer that speaks an older version. This stays
+/// its own number so the next bump does not start stripping a credential from
+/// a Computer that already understands it.
+pub const SECRET_FILES_VERSION: u32 = 13;
+
+/// The channel version that first carries the managed process session frames.
+///
+/// A Space sends no `Process*` frame to a Computer that speaks an older
+/// version: that daemon would refuse the unknown frame and drop the whole
+/// channel. This stays its own number so the next bump does not start dropping
+/// a process frame a Computer already understands.
+pub const PROCESS_VERSION: u32 = 14;
+
+/// The channel version that first carries `ScreenCommand::TypeSecret` and
+/// `ScreenCommand::AppTypeSecret`.
+///
+/// A Space sends neither to a Computer that speaks an older version: that
+/// daemon would reject the unknown screen command variant.
+pub const SECRET_SCREEN_VERSION: u32 = 16;
+
+/// The channel version that first carries `HostFrame::ProcessStart::cwd` and
+/// `HostFrame::ProcessRead::wait_for_exit` (and long reads up to five minutes).
+///
+/// A Space refuses those options on an older Computer so a session never runs
+/// silently in the wrong directory or ignores `wait_for_exit`.
+pub const PROCESS_CWD_WAIT_VERSION: u32 = 17;
+
+/// The channel version that first carries persistent background sessions.
+///
+/// A background start, a rendered screen read, a one-shot watch, a reconnect
+/// synchronization frame, and the ownership fields on the process frames all
+/// arrive with this version. A Space refuses those options on an older
+/// Computer instead of silently dropping the request, and never sends a
+/// `HostFrame::ProcessStopScope` to one: an older daemon would reject the
+/// unknown frame and drop the whole channel.
+pub const PROCESS_BACKGROUND_VERSION: u32 = 18;
+
+/// The channel version that first carries `HostFrame::ProcessPeek`.
+///
+/// A person inspecting a terminal must not move the Bot's shared read cursor,
+/// so the peek has its own frame. It arrived with the background channel, so
+/// the same version 17 Computer that refuses a background read also refuses
+/// this one.
+pub const PROCESS_PEEK_VERSION: u32 = 18;
+
+/// The channel version that first carries unified control input.
+///
+/// Text submissions, the horizontal wheel axis, the matching greeting
+/// capability bits, and `DeviceFrame::ControlRejected` arrive together in
+/// version 20. A Space sends none of them to a Computer that speaks an older
+/// version: an old daemon would refuse the unknown event or field and drop the
+/// channel. This stays its own number so the next bump does not start dropping
+/// input a Computer already understands.
+pub const CONTROL_INPUT_VERSION: u32 = 20;
+
+/// The channel version that first carries the Hosted screen size frames.
+///
+/// A Space sends no geometry frame to a Computer that speaks an older version:
+/// an old daemon would refuse the unknown frame and drop the whole channel.
+/// This stays its own number so the next bump does not start dropping
+/// resolution changes a Computer already understands.
+pub const SCREEN_GEOMETRY_VERSION: u32 = 21;
+
+/// The channel version that first carries a Local Computer's native execution.
+///
+/// A version 19 Local daemon reports `sandbox: false` and `read_isolation:
+/// None`, accepts a run directory, and stops fencing its file tools, while a
+/// Hosted worker keeps reporting its container as the sandbox. This is kept
+/// separate from [`CHANNEL_VERSION`]: the Space still asks a version 19 Local
+/// daemon for full access on execution frames and keeps the old fence on its
+/// file frames.
+pub const LOCAL_NATIVE_VERSION: u32 = 19;
+
+/// Returns why a Computer of one channel version cannot run a process session.
+///
+/// A daemon that predates the process frames would drop the whole channel on
+/// one it does not know, so the Space refuses the call before sending it.
+#[must_use]
+pub fn process_version_refusal(version: u32) -> Option<String> {
+    if version >= PROCESS_VERSION {
+        return None;
+    }
+    Some(format!(
+        "this Computer speaks channel version {version}, which cannot run managed process sessions; update the Computer to channel version {PROCESS_VERSION} and reconnect it, then try again"
+    ))
+}
+
+/// Returns why a Computer of one channel version cannot serve `process_start`
+/// with an explicit `cwd`.
+#[must_use]
+pub fn process_cwd_version_refusal(version: u32) -> Option<String> {
+    if version >= PROCESS_CWD_WAIT_VERSION {
+        return None;
+    }
+    Some(format!(
+        "this Computer speaks channel version {version}, which does not support process_start with cwd; update the Computer to channel version {PROCESS_CWD_WAIT_VERSION} and reconnect it, then try again"
+    ))
+}
+
+/// Returns why a Computer of one channel version cannot serve `process_read`
+/// with `wait_for_exit`.
+#[must_use]
+pub fn process_wait_for_exit_version_refusal(version: u32) -> Option<String> {
+    if version >= PROCESS_CWD_WAIT_VERSION {
+        return None;
+    }
+    Some(format!(
+        "this Computer speaks channel version {version}, which does not support process_read with wait_for_exit; update the Computer to channel version {PROCESS_CWD_WAIT_VERSION} and reconnect it, then try again"
+    ))
+}
+
+/// Returns why a Computer of one channel version cannot serve one managed
+/// process call.
+///
+/// A daemon older than [`PROCESS_VERSION`] would drop the whole channel on any
+/// process frame, and a daemon older than [`PROCESS_CWD_WAIT_VERSION`] would
+/// silently ignore `cwd` or `wait_for_exit`.
+#[must_use]
+pub fn process_call_version_refusal(
+    version: u32,
+    call: &ProcessCall,
+    owner_key: Option<&str>,
+) -> Option<String> {
+    if let Some(reason) = process_version_refusal(version) {
+        return Some(reason);
+    }
+    // A background session, a rendered screen, and a silence watch arrived
+    // with `PROCESS_BACKGROUND_VERSION`. An older daemon ignores the fields
+    // and would run a very different request than the Model asked for.
+    let background = owner_key.is_some()
+        || match call {
+            ProcessCall::Start {
+                background,
+                label,
+                notify_on_exit,
+                watch_idle_secs,
+                ..
+            } => *background || label.is_some() || *notify_on_exit || watch_idle_secs.is_some(),
+            ProcessCall::Read {
+                view,
+                watch_idle_secs,
+                ..
+            } => !view.is_stream() || watch_idle_secs.is_some(),
+            ProcessCall::Write {
+                watch_idle_secs, ..
+            } => watch_idle_secs.is_some(),
+            ProcessCall::Stop { .. } | ProcessCall::List => false,
+        };
+    if background {
+        return process_background_version_refusal(version);
+    }
+    match call {
+        ProcessCall::Start { cwd: Some(_), .. } => process_cwd_version_refusal(version),
+        ProcessCall::Read {
+            wait_for_exit: true,
+            ..
+        } => process_wait_for_exit_version_refusal(version),
+        _ => None,
+    }
+}
+
+/// Returns why a Computer of one channel version cannot serve a persistent
+/// background feature.
+#[must_use]
+pub fn process_background_version_refusal(version: u32) -> Option<String> {
+    if version >= PROCESS_BACKGROUND_VERSION {
+        return None;
+    }
+    Some(format!(
+        "this Computer speaks channel version {version}, which does not support persistent background process sessions, terminal screen reads, or silence watches; update the Computer to channel version {PROCESS_BACKGROUND_VERSION} and reconnect it, then try again"
+    ))
+}
+
+/// Returns why a Computer of one channel version cannot serve a cursor-free
+/// terminal inspect.
+///
+/// A version 17 daemon would reject the unknown frame and close the whole
+/// channel, so the refusal happens before serialization.
+#[must_use]
+pub fn process_peek_version_refusal(version: u32) -> Option<String> {
+    if version >= PROCESS_PEEK_VERSION {
+        return None;
+    }
+    Some(format!(
+        "this Computer speaks channel version {version}, which cannot inspect a background terminal without moving the Bot's read cursor; update the Computer to channel version {PROCESS_PEEK_VERSION} and reconnect it, then try again"
+    ))
+}
+
+/// Returns why a Computer of one channel version cannot blindly type a Vault
+/// secret into a Screen or desktop app.
+///
+/// A daemon that predates `ScreenCommand::TypeSecret` and
+/// `ScreenCommand::AppTypeSecret` would reject the unknown variant, so the
+/// Space refuses before Approval and again after binding the channel.
+#[must_use]
+pub fn secret_screen_version_refusal(version: u32) -> Option<String> {
+    if version >= SECRET_SCREEN_VERSION {
+        return None;
+    }
+    Some(format!(
+        "this Computer speaks channel version {version}, which cannot blindly type Vault secrets; update the Computer to channel version {SECRET_SCREEN_VERSION} and reconnect it, then try again"
+    ))
+}
+
+/// Returns why a Computer of one channel version cannot resolve a relative
+/// File delivery inside the Run's working directory.
+#[must_use]
+pub fn write_working_dir_version_refusal(version: u32) -> Option<String> {
+    if version >= WRITE_WORKING_DIR_VERSION {
+        return None;
+    }
+    Some(format!(
+        "this Computer speaks channel version {version}, which cannot write a relative File path inside the Run's working folder; update the Local Computer daemon to channel version {WRITE_WORKING_DIR_VERSION} and reconnect it, then try again"
+    ))
 }
 
 /// How many bytes of the beginning an output keeps.

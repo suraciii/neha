@@ -63,6 +63,8 @@ pub(crate) async fn resume_run(
     let store: &ProjectedStore = plane.store.as_ref();
     let state: crate::state::StateRef<'_> = &plane.state;
     let blobs: &Blobs = &plane.blobs;
+    let blobs_port: &dyn crate::bot::ports::BotBlobPort = deps.plane.blobs.as_ref();
+    let picture_computer: &dyn crate::bot::ports::BotComputerPort = deps.plane.computer.as_ref();
     let local_plugins: Option<&LocalPluginRoot> = plane.local_plugins.as_ref();
     let instructions_only: bool = plane.config.skills.instructions_only;
     let secrets: &Secrets = &plane.secrets;
@@ -93,7 +95,6 @@ pub(crate) async fn resume_run(
         let pending = match resume_pending_with_billing(
             Some(record.as_ref()),
             state,
-            secrets,
             deps.model.as_ref(),
             deps.plane.quota.as_ref(),
             deps.plane.expiry.clock().now(),
@@ -134,7 +135,6 @@ pub(crate) async fn resume_run(
             resume_pending_with_billing(
                 Some(record.as_ref()),
                 state,
-                secrets,
                 deps.model.as_ref(),
                 deps.plane.quota.as_ref(),
                 deps.plane.expiry.clock().now(),
@@ -181,7 +181,7 @@ pub(crate) async fn resume_run(
         restore_loaded_tools(state, run.id, &offered.mcp, &mut offered.tools);
         // The Model adapter decides whether a replayed picture may reach the
         // Provider, for live and recovered results alike.
-        let pictures = replay_pictures(blobs, run).await;
+        let pictures = replay_pictures(blobs_port, picture_computer, run).await;
         let (history, history_cursors, resume, base_usage) =
             match prepare_resume(store, state, run, &offered.mcp, &pictures).await {
                 Ok(plan) => plan,
@@ -233,7 +233,6 @@ pub(crate) async fn resume_run(
         resume_pending_with_billing(
             Some(record.as_ref()),
             state,
-            secrets,
             deps.model.as_ref(),
             deps.plane.quota.as_ref(),
             deps.plane.expiry.clock().now(),
@@ -270,7 +269,7 @@ pub(crate) async fn resume_run(
         &recovered_offered.mcp,
         &mut recovered_offered.tools,
     );
-    let pictures = replay_pictures(blobs, run).await;
+    let pictures = replay_pictures(blobs_port, picture_computer, run).await;
     let mut recovery =
         match prepare_recovery(store, state, run, &recovered_offered.mcp, &pictures).await {
             Ok(plan) => plan,
@@ -329,7 +328,8 @@ pub(crate) async fn resume_run(
                             .get(&run.id)
                             .cloned()
                             .ok_or_else(|| ApiError::internal("the run is gone"))?;
-                        let pictures = replay_pictures(blobs, &current).await;
+                        let pictures =
+                            replay_pictures(blobs_port, picture_computer, &current).await;
                         recovery = match prepare_recovery(
                             store,
                             state,

@@ -4268,7 +4268,9 @@ async fn add_bot_to_fixture_computer(space: &TestSpace, owner: Id) -> (Id, Id, I
 #[tokio::test]
 async fn a_credential_request_waits_and_answers_after_the_user_saves() {
     let (space, owner, bot, chat, run) = vault_recorder_space().await;
-    let model = crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap();
+    let model = crate::commands::bot_ports::BareModelClient(
+        crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
+    );
     let arguments = json!({
         "label": "Deploy key",
         "purpose": "Push the release",
@@ -4405,7 +4407,9 @@ async fn a_vault_listing_and_a_forget_see_only_the_bots_entries() {
             json!({}),
         )
         .await;
-    let model = crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap();
+    let model = crate::commands::bot_ports::BareModelClient(
+        crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
+    );
     let mut recorder = vault_recorder(&space, &model, (owner, bot, chat, run), Vec::new());
 
     let list = LoopCall {
@@ -4590,7 +4594,9 @@ async fn reasoning_redaction_erases_current_and_historical_values_before_reads()
         owner.id,
         run,
     );
-    let model = crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap();
+    let model = crate::commands::bot_ports::BareModelClient(
+        crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
+    );
     let mut recorder = vault_recorder(&space, &model, (owner.id, bot, chat, run), Vec::new());
     recorder.model_name = "reasoning-model".to_owned();
     recorder.thinking_level = Some(ThinkingLevel::High);
@@ -4721,7 +4727,9 @@ async fn reasoning_that_reassembles_a_vault_value_is_hidden_before_reads() {
         owner.id,
         run,
     );
-    let model = crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap();
+    let model = crate::commands::bot_ports::BareModelClient(
+        crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
+    );
     let mut recorder = vault_recorder(&space, &model, (owner.id, bot, chat, run), Vec::new());
     recorder.reasoning_redactor = Some(&redactor);
     let seam = format!(
@@ -4858,7 +4866,9 @@ async fn unreadable_historical_reasoning_is_hidden_without_losing_the_reply() {
         owner,
         run,
     );
-    let model = crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap();
+    let model = crate::commands::bot_ports::BareModelClient(
+        crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
+    );
     let mut recorder = vault_recorder(&space, &model, (owner, bot, chat, run), Vec::new());
     recorder.reasoning_redactor = Some(&redactor);
     recorder
@@ -4905,7 +4915,9 @@ async fn reasoning_truncates_after_redaction_and_a_retry_removes_stale_text() {
         owner,
         run,
     );
-    let model = crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap();
+    let model = crate::commands::bot_ports::BareModelClient(
+        crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
+    );
     let mut recorder = vault_recorder(&space, &model, (owner, bot, chat, run), Vec::new());
     recorder.model_name = "model-a".to_owned();
     recorder.thinking_level = Some(ThinkingLevel::High);
@@ -6534,7 +6546,9 @@ async fn a_one_off_grant_does_not_let_the_bot_forget_the_entry() {
             json!({}),
         )
         .await;
-    let model = crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap();
+    let model = crate::commands::bot_ports::BareModelClient(
+        crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
+    );
     let mut recorder = vault_recorder(&space, &model, (owner, bot, chat, run), Vec::new());
     let forget = LoopCall {
         call: "call-delete".to_owned(),

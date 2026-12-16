@@ -448,7 +448,9 @@ async fn read_reply(
     view: ProcessSessionView,
 ) -> Result<neha_computer::ProcessReply, InspectError> {
     let bot = row.bot_id.to_string();
-    if let Some(manager) = context.processes.manager_if_any(row.computer_id) {
+    if let Some(manager) = context.processes.manager_if_any(row.computer_id)
+        && let Some(manager) = crate::commands::bot_ports::local_process_manager(&manager)
+    {
         return manager
             .peek(
                 neha_computer::SessionOwner::Background {

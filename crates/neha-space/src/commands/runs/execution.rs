@@ -234,7 +234,12 @@ pub(crate) async fn finish_quiet_run(
                     .with_timeout(tool_timeout)
                     // This Computer runs inside the Space, so its managed
                     // sessions live in the Space's own registry.
-                    .with_process_manager(plane.process_sessions().manager(pending.computer))
+                    .with_process_manager(
+                        crate::commands::bot_ports::local_process_manager(
+                            &plane.process_sessions().manager(pending.computer),
+                        )
+                        .expect("the Space injects its process manager factory"),
+                    )
                     .with_env(system_env.clone()),
             )
         }
@@ -962,7 +967,12 @@ pub(crate) async fn finish_run_with(
                 Ok(runtime) => RunRuntime::Managed(
                     runtime
                         .with_timeout(tool_timeout)
-                        .with_process_manager(plane.process_sessions().manager(pending.computer))
+                        .with_process_manager(
+                            crate::commands::bot_ports::local_process_manager(
+                                &plane.process_sessions().manager(pending.computer),
+                            )
+                            .expect("the Space injects its process manager factory"),
+                        )
                         .with_env(system_env.clone()),
                 ),
                 Err(error) => {
@@ -1048,7 +1058,8 @@ pub(crate) async fn finish_run_with(
         state,
         model,
         events,
-        blobs,
+        blobs: deps.plane.blobs.as_ref(),
+        computer: deps.plane.computer.as_ref(),
         pending,
         history,
         continuation,

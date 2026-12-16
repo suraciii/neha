@@ -2013,7 +2013,9 @@ async fn local_app_actions_require_the_computer_owner_at_approval_and_dispatch()
     let (space, owner, bot, chat, run) = vault_recorder_space().await;
     // App control is offered only while the owner watches the Run.
     space.plane.state.write().unwrap().attended_runs.insert(run);
-    let model = crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap();
+    let model = crate::commands::bot_ports::BareModelClient(
+        crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
+    );
     let workspace = tempfile::tempdir().unwrap();
     let runtime = vault_runtime(&space, (owner, bot, chat, run), workspace.path());
     let call = LoopCall {
@@ -2160,7 +2162,12 @@ async fn a_replayed_screenshot_carries_the_picture_its_record_names() {
     let digest = space.plane.blobs.put_slice(&bytes).await.unwrap();
     let (state, run, approved_action) = screenshot_waiting_state(Some(&digest));
 
-    let pictures = super::super::recorded_pictures(&space.plane.blobs, &run).await;
+    let pictures = super::super::recorded_pictures(
+        space.deps().plane.blobs.as_ref(),
+        space.deps().plane.computer.as_ref(),
+        &run,
+    )
+    .await;
     let (messages, _history_cursors, resume, _usage) = prepare_resume(
         &crate::state::SharedState::from_state(state),
         &run,
@@ -2200,7 +2207,12 @@ async fn a_replayed_picture_that_does_not_decode_is_not_forwarded() {
     let digest = space.plane.blobs.put_slice(&bytes).await.unwrap();
     let (state, run, _approved_action) = screenshot_waiting_state(Some(&digest));
 
-    let pictures = super::super::recorded_pictures(&space.plane.blobs, &run).await;
+    let pictures = super::super::recorded_pictures(
+        space.deps().plane.blobs.as_ref(),
+        space.deps().plane.computer.as_ref(),
+        &run,
+    )
+    .await;
     assert!(
         pictures.is_empty(),
         "bytes that do not decode are no picture"
@@ -2236,7 +2248,12 @@ async fn a_replayed_picture_that_does_not_match_its_digest_is_not_forwarded() {
         .unwrap();
     let (state, run, _approved_action) = screenshot_waiting_state(Some(&digest));
 
-    let pictures = super::super::recorded_pictures(&space.plane.blobs, &run).await;
+    let pictures = super::super::recorded_pictures(
+        space.deps().plane.blobs.as_ref(),
+        space.deps().plane.computer.as_ref(),
+        &run,
+    )
+    .await;
     assert!(
         pictures.is_empty(),
         "bytes that do not hash to the recorded digest are no picture"
@@ -3854,7 +3871,9 @@ async fn a_finished_actions_picture_is_stored_and_named_by_its_digest() {
         },
         history_cursors: Vec::new(),
     };
-    let model = super::super::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap();
+    let model = crate::commands::bot_ports::BareModelClient(
+        crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
+    );
     let mut recorder = super::super::RunRecorder {
         log,
         model_name: "test-model".to_owned(),
@@ -4000,7 +4019,9 @@ async fn a_tainted_run_skips_silent_compaction_flush_and_keeps_summary() {
             view.seq = after;
         }
     }
-    let model = super::super::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap();
+    let model = crate::commands::bot_ports::BareModelClient(
+        crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
+    );
     let mut recorder = vault_recorder(&space, &model, (owner, bot, chat, run), Vec::new());
     recorder.log.history_cursors = cursors;
     recorder.compactor.base_url = base_url;
@@ -4046,7 +4067,9 @@ async fn a_subagent_spawn_records_one_child_run_and_replays_once() {
     use neha_loop::Recorder as _;
 
     let (space, owner, bot, chat, run) = vault_recorder_space().await;
-    let model = crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap();
+    let model = crate::commands::bot_ports::BareModelClient(
+        crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
+    );
     let call = LoopCall {
         call: "spawn-1".into(),
         tool: neha_loop::tools::SUBAGENT_SPAWN.into(),
@@ -4527,7 +4550,9 @@ async fn a_spawn_over_the_concurrency_limit_still_records_a_queued_subagent() {
     use neha_loop::Recorder as _;
 
     let (space, owner, bot, chat, run) = vault_recorder_space().await;
-    let model = crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap();
+    let model = crate::commands::bot_ports::BareModelClient(
+        crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
+    );
     let mut recorder = vault_recorder(&space, &model, (owner, bot, chat, run), Vec::new());
     for index in 0..5 {
         let call = LoopCall {
@@ -4564,7 +4589,9 @@ async fn a_subagent_send_queues_a_turn_and_rebuilds_the_private_history() {
     use neha_loop::Recorder as _;
 
     let (space, owner, bot, chat, parent) = vault_recorder_space().await;
-    let model = crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap();
+    let model = crate::commands::bot_ports::BareModelClient(
+        crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
+    );
     let mut recorder = vault_recorder(&space, &model, (owner, bot, chat, parent), Vec::new());
     let spawn = LoopCall {
         call: "spawn".into(),
@@ -4686,7 +4713,9 @@ async fn a_stop_with_an_unknown_subagent_is_a_tool_refusal() {
     use neha_loop::Recorder as _;
 
     let (space, owner, bot, chat, parent) = vault_recorder_space().await;
-    let model = crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap();
+    let model = crate::commands::bot_ports::BareModelClient(
+        crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
+    );
     let mut recorder = vault_recorder(&space, &model, (owner, bot, chat, parent), Vec::new());
     let call = LoopCall {
         call: "stop".into(),
@@ -4717,7 +4746,9 @@ async fn stopping_a_subagent_ends_every_active_and_queued_turn() {
     use neha_loop::Recorder as _;
 
     let (space, owner, bot, chat, parent) = vault_recorder_space().await;
-    let model = crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap();
+    let model = crate::commands::bot_ports::BareModelClient(
+        crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
+    );
     let mut recorder = vault_recorder(&space, &model, (owner, bot, chat, parent), Vec::new());
     let spawn = LoopCall {
         call: "spawn".into(),
@@ -4799,7 +4830,9 @@ async fn subagent_list_show_and_tool_prefer_waiting_over_queued_continuation() {
     use neha_loop::Recorder as _;
 
     let (space, owner, bot, chat, parent) = vault_recorder_space().await;
-    let model = crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap();
+    let model = crate::commands::bot_ports::BareModelClient(
+        crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
+    );
     let mut recorder = vault_recorder(&space, &model, (owner, bot, chat, parent), Vec::new());
     let spawn = LoopCall {
         call: "spawn".into(),
@@ -5120,7 +5153,9 @@ async fn a_failed_subagent_delivery_names_the_id_and_reason() {
     use neha_loop::Recorder as _;
 
     let (space, owner, bot, chat, parent) = vault_recorder_space().await;
-    let model = crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap();
+    let model = crate::commands::bot_ports::BareModelClient(
+        crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
+    );
     let mut recorder = vault_recorder(&space, &model, (owner, bot, chat, parent), Vec::new());
     let spawn = LoopCall {
         call: "spawn".into(),
@@ -5250,7 +5285,9 @@ async fn recorder_deliveries_match_the_hot_pending_subagents() {
         )
         .await;
 
-    let model = crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap();
+    let model = crate::commands::bot_ports::BareModelClient(
+        crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
+    );
     let mut recorder = vault_recorder(&space, &model, (owner, bot, chat, parent), Vec::new());
     let read = recorder.deliveries().await.unwrap();
     let mut replayed = State::default();
@@ -5972,7 +6009,9 @@ async fn recorder_steers_point_reads_projected_message_and_file_after_hot_evicti
         )
         .await;
 
-    let model = crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap();
+    let model = crate::commands::bot_ports::BareModelClient(
+        crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
+    );
     let mut recorder = vault_recorder(&space, &model, (owner, bot, chat, parent), Vec::new());
 
     // First read with Hot intact.
@@ -6000,7 +6039,9 @@ async fn stopping_a_waiting_subagent_releases_its_first_use_claim() {
     use neha_loop::Recorder as _;
 
     let (space, owner, bot, chat, parent) = vault_recorder_space().await;
-    let model = crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap();
+    let model = crate::commands::bot_ports::BareModelClient(
+        crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
+    );
     let mut recorder = vault_recorder(&space, &model, (owner, bot, chat, parent), Vec::new());
     let spawn = LoopCall {
         call: "spawn".into(),
@@ -6031,11 +6072,19 @@ async fn stopping_a_waiting_subagent_releases_its_first_use_claim() {
         (state.runs[&child].subagent.unwrap(), child)
     };
     let key = (bot, owner, chat);
-    space.plane.runs.claim_first_use(key, child).await.keep();
+    space
+        .plane
+        .runs
+        .claim_first_use_with_state(key, child, &space.plane.state)
+        .await
+        .keep();
     assert!(
         tokio::time::timeout(
             std::time::Duration::from_millis(50),
-            space.plane.runs.claim_first_use(key, Id::new()),
+            space
+                .plane
+                .runs
+                .claim_first_use_with_state(key, Id::new(), &space.plane.state),
         )
         .await
         .is_err(),
@@ -6053,7 +6102,10 @@ async fn stopping_a_waiting_subagent_releases_its_first_use_claim() {
         .unwrap();
     let claimed = tokio::time::timeout(
         std::time::Duration::from_millis(200),
-        space.plane.runs.claim_first_use(key, Id::new()),
+        space
+            .plane
+            .runs
+            .claim_first_use_with_state(key, Id::new(), &space.plane.state),
     )
     .await;
     assert!(
@@ -8582,7 +8634,9 @@ async fn a_run_freezes_its_instruction_until_a_compaction_refreshes_it() {
     use neha::record::{PlanEntry, PlanState};
 
     let (space, owner, bot, chat, run) = vault_recorder_space().await;
-    let model = crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap();
+    let model = crate::commands::bot_ports::BareModelClient(
+        crate::model::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
+    );
     let mut recorder = vault_recorder(&space, &model, (owner, bot, chat, run), Vec::new());
 
     let frozen = recorder.start_instruction();
