@@ -1788,6 +1788,7 @@ async fn wake_round_scans_only_due_spaces_in_this_compute_pool() {
         .cluster_round(true, &mut crate::runtime::ClusterRejoin::default())
         .await
         .unwrap();
+    hosting.wait_for_background_wakes_for_test().await;
     let calls = gateway.calls();
     assert_eq!(calls.len(), 1, "only the due pool-a Space is woken");
     assert_eq!(calls[0].path, format!("/internal/spaces/{pool_a}/wake"));
@@ -1798,6 +1799,60 @@ async fn wake_round_scans_only_due_spaces_in_this_compute_pool() {
             .unwrap(),
         Some(neha::time::Timestamp::from_microseconds(1).unwrap()),
         "the pool-b wakeup is left for the pool-b scanner"
+    );
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn a_slow_cold_wake_does_not_block_cluster_round_or_get_cancelled() {
+    let Some(fixture) = PgFixture::open().await else {
+        return;
+    };
+    let space = Id::new();
+    fixture
+        .seed_space(space, "slow-wake", "pool-a", "active")
+        .await;
+    {
+        let mut tx = neha_space::db::ScopedPgTx::begin_space_tx(&fixture.pool, space)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO space_next_wakeups (space_id, next_due_at) VALUES ($1, 1) \
+             ON CONFLICT(space_id) DO UPDATE SET next_due_at = 1",
+        )
+        .bind(*space.as_uuid())
+        .execute(tx.conn_mut())
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    }
+    let node = neha_space::postgres::cluster::ClusterNode::start(
+        fixture.control.clone(),
+        "127.0.0.1:1".to_owned(),
+        "pool-a",
+    )
+    .await
+    .unwrap();
+    let mut hosting = fixture.hosting;
+    crate::runtime::with_runtime_mut(&mut hosting, |runtime| {
+        runtime.placement = SpacePlacement::cluster_with_node_for_test(Role::Space, node);
+        runtime.directory_drift.lock().unwrap().last_cluster_run = Some(std::time::Instant::now());
+    });
+    let (reached, release) = crate::runtime::test_support::pause_open_for_test(space);
+    let mut rejoin = crate::runtime::ClusterRejoin::default();
+    let scan = hosting.cluster_round(true, &mut rejoin);
+    tokio::time::timeout(Duration::from_secs(1), scan)
+        .await
+        .expect("wake scanning never waits for a cold open")
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(2), reached.notified())
+        .await
+        .expect("the cold wake activation started");
+    release.notify_one();
+    hosting.wait_for_background_wakes_for_test().await;
+    assert!(
+        hosting.spaces.lock().await.contains_key(&space),
+        "the slow wake still activates its Space"
     );
 }
 

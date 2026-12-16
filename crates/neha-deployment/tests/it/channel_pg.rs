@@ -385,6 +385,9 @@ struct MockIlink {
     base: std::sync::Mutex<String>,
     updates: AtomicU64,
     sends: AtomicU64,
+    /// When non-zero, an empty long poll waits this long before answering so
+    /// a test can fence the poller while its request is in flight.
+    longpoll_ms: AtomicU64,
 }
 
 impl MockIlink {
@@ -459,7 +462,9 @@ async fn mock_ilink(
                 .pop_front()
                 .unwrap_or_default();
             if batch.is_empty() {
-                tokio::time::sleep(Duration::from_millis(100)).await;
+                let configured = state.longpoll_ms.load(Ordering::SeqCst);
+                let delay = if configured == 0 { 100 } else { configured };
+                tokio::time::sleep(Duration::from_millis(delay)).await;
             }
             Json(json!({
                 "ret": 0,
@@ -1182,5 +1187,101 @@ async fn postgres_draining_or_fenced_pod_hands_the_channel_lease_to_another_pod(
     third.shutdown().await;
     second.shutdown().await;
     first.shutdown().await;
+    host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn postgres_a_rejoined_space_pod_stops_polling_under_the_old_identity() {
+    let _channel = CHANNEL_TEST_LOCK.lock().await;
+    let _globals = ChannelGlobals::install();
+    hosting_test::set_channel_reconcile_interval_for_test(neha_space::channel::RECONCILE_INTERVAL);
+    init_test_tracing();
+    let Some(database_url) = pg_test::test_database_url() else {
+        eprintln!("skipping PostgreSQL channel rejoin test: NEHA_TEST_DATABASE_URL is not set");
+        return;
+    };
+    hosting_test::set_channel_manager_for_test(true);
+    let (ilink, mock_server) = start_mock_ilink().await;
+    ilink.longpoll_ms.store(2_500, Ordering::SeqCst);
+    let kek = test_kek();
+    let (pool, schema) = pg_test::test_pool(&database_url).await.unwrap();
+    let admin = pg_test::test_admin_pool(&database_url, &schema)
+        .await
+        .unwrap();
+    let control = pg_test::control_pool_from(&pool).await.unwrap();
+
+    let host = Pod::start(
+        tempfile::tempdir().unwrap(),
+        &pool,
+        &control,
+        Role::Host,
+        &kek,
+    )
+    .await;
+    let owner = Pod::start(
+        tempfile::tempdir().unwrap(),
+        &pool,
+        &control,
+        Role::Space,
+        &kek,
+    )
+    .await;
+    let host_cookie = setup_host(&host).await;
+    let space = create_space(&host, &host_cookie).await;
+    let server = owner
+        .running
+        .open_runtime_for_test(&space.address)
+        .await
+        .expect("the owner Pod opens the Space");
+    create_primary_bot(&server).await;
+    drop(server);
+    let cookie = enter_space(&host, &owner, &space, &host_cookie).await;
+    let connection = bind_channel(&owner, &space, &cookie).await;
+    let old_pod = owner.pod_id().expect("the owner Pod id");
+    wait_for_updates(&ilink, 0, WAIT).await;
+    let row = wait_for(
+        || async {
+            connection_row(&admin, connection)
+                .await
+                .ok()
+                .flatten()
+                .filter(|row| row.poller_pod_id.as_deref() == Some(old_pod.as_str()))
+        },
+        WAIT,
+    )
+    .await
+    .expect("the first identity claims the channel");
+    assert!(row.poller_lease_until.is_some_and(|until| until > 0));
+
+    // The manager's next production-cadence reconcile is five seconds away:
+    // fence now so the Pod rejoins before the manager sees a fenced state.
+    hosting_test::fence_pod_for_test(&owner.running);
+    wait_for(
+        || async {
+            match owner.pod_id() {
+                Some(current) if current != old_pod => Some(current),
+                _ => None,
+            }
+        },
+        Duration::from_secs(10),
+    )
+    .await
+    .expect("the fenced Pod rejoins under a new identity");
+    let in_flight = ilink.updates.load(Ordering::SeqCst);
+    assert_eq!(
+        in_flight, 1,
+        "the old identity issued one long poll before fencing"
+    );
+    // The in-flight long poll returns after the rejoin; the dead identity must
+    // not issue another request even though the current Pod is healthy.
+    tokio::time::sleep(Duration::from_millis(2_500)).await;
+    assert_eq!(
+        ilink.updates.load(Ordering::SeqCst),
+        in_flight,
+        "the old Pod identity stops polling after its replacement is published"
+    );
+
+    mock_server.abort();
+    owner.shutdown().await;
     host.shutdown().await;
 }

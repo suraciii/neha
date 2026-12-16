@@ -94,6 +94,9 @@ pub struct DeploymentRuntime {
     /// unload wedges; `/healthz` then fails so the supervisor restarts the Pod.
     pub(crate) internal_fatal: std::sync::atomic::AtomicBool,
     pub(crate) spaces: tokio::sync::Mutex<HashMap<Id, Arc<SpaceRuntime>>>,
+    /// Per-Space wake activations the cluster task spawned instead of blocking
+    /// fencing and maintenance behind a slow cold open.
+    pub(crate) background_wakes: tokio::sync::Mutex<HashMap<Id, JoinHandle<()>>>,
     pub(crate) opening: tokio::sync::Mutex<Opening>,
     pub(crate) shutdowns: tokio::sync::Mutex<HashMap<Id, Arc<tokio::sync::Mutex<()>>>>,
     pub(crate) member_cleanups: MemberCleanupLocks,
@@ -1200,6 +1203,14 @@ impl RunningHosting {
         // serving the Spaces still held below until they are released.
         self.hosting.cp.begin_shutdown();
         self.maintenance.abort();
+        let wakes = {
+            let mut wakes = self.hosting.background_wakes.lock().await;
+            wakes.drain().map(|(_, handle)| handle).collect::<Vec<_>>()
+        };
+        for handle in wakes {
+            handle.abort();
+            let _ = handle.await;
+        }
         #[cfg(feature = "postgres")]
         if let Some(node) = self.hosting.placement.cluster_node()
             && let Err(error) = node.drain().await
@@ -1346,6 +1357,28 @@ impl DeploymentRuntime {
             .load(std::sync::atomic::Ordering::SeqCst)
     }
 
+    /// Waits for every wake activation spawned by `wake_round` to settle.
+    #[cfg(all(test, feature = "postgres"))]
+    pub(crate) async fn wait_for_background_wakes_for_test(&self) {
+        let handles = {
+            let mut wakes = self.background_wakes.lock().await;
+            wakes.drain().map(|(_, handle)| handle).collect::<Vec<_>>()
+        };
+        for handle in handles {
+            let _ = handle.await;
+        }
+    }
+
+    /// Installs a Cluster placement pinned to `node` for unit tests outside
+    /// this module.
+    #[cfg(all(test, feature = "postgres"))]
+    pub(crate) fn install_cluster_node_for_test(
+        &mut self,
+        node: Arc<neha_space::postgres::cluster::ClusterNode>,
+    ) {
+        self.placement = SpacePlacement::cluster(Role::All, Some(node));
+    }
+
     /// Returns whether this cluster's Pod IPs can reach `pool` directly.
     ///
     /// A process that hosts Spaces (Space Pod, `Role::All`, in-process)
@@ -1363,12 +1396,12 @@ impl DeploymentRuntime {
         &self,
         space_id: Id,
     ) -> Result<Option<String>, HostingError> {
-        Ok(self
-            .cp
-            .store
-            .space(space_id)
-            .await?
-            .map(|space| space.compute_pool))
+        let space = tokio::time::timeout(BACKGROUND_STEP_TIMEOUT, self.cp.store.space(space_id))
+            .await
+            .map_err(|_| {
+                HostingError::Message("the Space compute pool lookup timed out".to_owned())
+            })??;
+        Ok(space.map(|space| space.compute_pool))
     }
 
     /// Returns one Space's compute pool, failing closed when it cannot be known.
@@ -1470,6 +1503,7 @@ impl DeploymentRuntime {
             placement: SpacePlacement::in_process(),
             internal_fatal: std::sync::atomic::AtomicBool::new(false),
             spaces: tokio::sync::Mutex::new(HashMap::new()),
+            background_wakes: tokio::sync::Mutex::new(HashMap::new()),
             opening: tokio::sync::Mutex::new(HashMap::new()),
             shutdowns: tokio::sync::Mutex::new(HashMap::new()),
             member_cleanups: tokio::sync::Mutex::new(HashMap::new()),
@@ -1936,6 +1970,7 @@ impl DeploymentRuntime {
             placement,
             internal_fatal: std::sync::atomic::AtomicBool::new(false),
             spaces: tokio::sync::Mutex::new(HashMap::new()),
+            background_wakes: tokio::sync::Mutex::new(HashMap::new()),
             opening: tokio::sync::Mutex::new(HashMap::new()),
             shutdowns: tokio::sync::Mutex::new(HashMap::new()),
             member_cleanups: tokio::sync::Mutex::new(HashMap::new()),
@@ -2286,6 +2321,7 @@ impl DeploymentRuntime {
             placement: SpacePlacement::cluster(role, node),
             internal_fatal: std::sync::atomic::AtomicBool::new(false),
             spaces: tokio::sync::Mutex::new(HashMap::new()),
+            background_wakes: tokio::sync::Mutex::new(HashMap::new()),
             opening: tokio::sync::Mutex::new(HashMap::new()),
             shutdowns: tokio::sync::Mutex::new(HashMap::new()),
             member_cleanups: tokio::sync::Mutex::new(HashMap::new()),

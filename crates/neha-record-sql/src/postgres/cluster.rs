@@ -28,6 +28,8 @@ pub const WATCHDOG: Duration = Duration::from_secs(8);
 const WATCHDOG_TICK: Duration = Duration::from_millis(250);
 /// How long one Pod renewal may wait for PostgreSQL before failing.
 const RENEW_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long one Pod registration may wait for PostgreSQL before failing.
+const REGISTER_TIMEOUT: Duration = Duration::from_secs(5);
 /// The transaction-scoped advisory lock that elects one wakeup scanner.
 pub const WAKE_SCANNER_LOCK: i32 = 734_220_004;
 
@@ -88,34 +90,45 @@ impl ClusterNode {
         }
         let compute_pool = compute_pool.to_owned();
         let pod_id = Uuid::new_v4();
-        let started_at = tokio::time::Instant::now();
         if crate::schema::build_schema_version() == crate::schema::SCHEMA_VERSION {
-            sqlx::query(
-                "INSERT INTO cluster_nodes \
-                 (pod_id, pod_addr, last_heartbeat, draining, app_version, compute_pool) \
-                 VALUES ($1, $2, now(), false, $3, $4) \
-                 ON CONFLICT(pod_id) DO UPDATE SET pod_addr = excluded.pod_addr, \
-                 last_heartbeat = now(), draining = false, app_version = excluded.app_version, \
-                 compute_pool = excluded.compute_pool",
+            tokio::time::timeout(
+                REGISTER_TIMEOUT,
+                sqlx::query(
+                    "INSERT INTO cluster_nodes \
+                     (pod_id, pod_addr, last_heartbeat, draining, app_version, compute_pool) \
+                     VALUES ($1, $2, now(), false, $3, $4) \
+                     ON CONFLICT(pod_id) DO UPDATE SET pod_addr = excluded.pod_addr, \
+                     last_heartbeat = now(), draining = false, \
+                     app_version = excluded.app_version, \
+                     compute_pool = excluded.compute_pool",
+                )
+                .bind(pod_id)
+                .bind(&pod_addr)
+                .bind(crate::schema::schema_build_label())
+                .bind(&compute_pool)
+                .execute(&pool),
             )
-            .bind(pod_id)
-            .bind(&pod_addr)
-            .bind(crate::schema::schema_build_label())
-            .bind(&compute_pool)
-            .execute(&pool)
-            .await?;
+            .await
+            .map_err(|_| StoreError::Database(sqlx::Error::PoolTimedOut))??;
         } else {
-            sqlx::query(
-                "INSERT INTO cluster_nodes (pod_id, pod_addr, last_heartbeat, draining) \
-                 VALUES ($1, $2, now(), false) \
-                 ON CONFLICT(pod_id) DO UPDATE SET pod_addr = excluded.pod_addr, \
-                 last_heartbeat = now(), draining = false",
+            tokio::time::timeout(
+                REGISTER_TIMEOUT,
+                sqlx::query(
+                    "INSERT INTO cluster_nodes (pod_id, pod_addr, last_heartbeat, draining) \
+                     VALUES ($1, $2, now(), false) \
+                     ON CONFLICT(pod_id) DO UPDATE SET pod_addr = excluded.pod_addr, \
+                     last_heartbeat = now(), draining = false",
+                )
+                .bind(pod_id)
+                .bind(&pod_addr)
+                .execute(&pool),
             )
-            .bind(pod_id)
-            .bind(&pod_addr)
-            .execute(&pool)
-            .await?;
+            .await
+            .map_err(|_| StoreError::Database(sqlx::Error::PoolTimedOut))??;
         }
+        // Start the watchdog window only after the row exists: a slow but
+        // successful registration must not make the new identity born expired.
+        let started_at = tokio::time::Instant::now();
         let node = Arc::new(Self {
             pool,
             pod_id,
@@ -244,10 +257,14 @@ impl ClusterNode {
 
     /// Marks this Pod unavailable for new work before any Space is released.
     pub async fn drain(&self) -> Result<(), StoreError> {
-        sqlx::query("UPDATE cluster_nodes SET draining = true WHERE pod_id = $1")
-            .bind(self.pod_id)
-            .execute(&self.pool)
-            .await?;
+        tokio::time::timeout(
+            RENEW_TIMEOUT,
+            sqlx::query("UPDATE cluster_nodes SET draining = true WHERE pod_id = $1")
+                .bind(self.pod_id)
+                .execute(&self.pool),
+        )
+        .await
+        .map_err(|_| StoreError::Database(sqlx::Error::PoolTimedOut))??;
         self.draining.store(true, Ordering::SeqCst);
         Ok(())
     }

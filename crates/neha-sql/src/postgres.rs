@@ -276,6 +276,7 @@ async fn build_runtime_pool(
     acquire_timeout: Duration,
     statement_timeout_ms: u32,
 ) -> Result<PgPool, PgError> {
+    validate_max_connections(max_connections)?;
     let options = options.options([("statement_timeout", statement_timeout_ms.to_string())]);
     Ok(PgPoolOptions::new()
         .max_connections(max_connections)
@@ -323,11 +324,7 @@ pub async fn build_pool_with(
     max_connections: u32,
     statement_cache_capacity: usize,
 ) -> Result<PgPool, PgError> {
-    if max_connections < 2 {
-        return Err(PgError::Config(
-            "NEHA_PG_MAX_CONNECTIONS must be at least 2".to_owned(),
-        ));
-    }
+    validate_max_connections(max_connections)?;
     let parsed = url.parse::<PgConnectOptions>()?;
     let mut options = options.unwrap_or(parsed);
     options = options.statement_cache_capacity(statement_cache_capacity);
@@ -335,6 +332,16 @@ pub async fn build_pool_with(
         .max_connections(max_connections)
         .connect_with(options)
         .await?)
+}
+
+/// Refuses pool sizes that cannot serve both a query and its bookkeeping.
+fn validate_max_connections(max_connections: u32) -> Result<(), PgError> {
+    if max_connections < 2 {
+        return Err(PgError::Config(
+            "NEHA_PG_MAX_CONNECTIONS must be at least 2".to_owned(),
+        ));
+    }
+    Ok(())
 }
 
 /// Returns the PostgreSQL test database URL, or `None` when none is configured.
@@ -599,6 +606,27 @@ mod tests {
         assert_eq!(
             first.available_permits(),
             super::pool_max_connections().saturating_sub(2).max(1) as usize
+        );
+    }
+
+    #[tokio::test]
+    async fn runtime_pool_construction_refuses_less_than_two_connections() {
+        let err = super::shared_pool_with("postgres://127.0.0.1:1/unused", 1, 0)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err, super::PgError::Config(message) if message.contains("at least 2")),
+            "{err}"
+        );
+        let options = "postgres://127.0.0.1:1/unused"
+            .parse::<PgConnectOptions>()
+            .unwrap();
+        let err = super::build_runtime_pool(options, 0, std::time::Duration::from_secs(1), 30_000)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err, super::PgError::Config(message) if message.contains("at least 2")),
+            "{err}"
         );
     }
 

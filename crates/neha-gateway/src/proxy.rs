@@ -142,7 +142,8 @@ impl RunningGateway {
     /// directory refresh task stops unexpectedly.
     ///
     /// Both `Ok` and panic outcomes are fatal: a healthy task runs until
-    /// [`RunningGateway::shutdown`] sets draining and stops it.
+    /// [`RunningGateway::shutdown`] sets draining and stops it. Observe this
+    /// once; the consumed task handle is skipped by `shutdown`.
     pub async fn wait_fatal(&mut self) -> &'static str {
         enum Exited {
             Server,

@@ -1968,3 +1968,137 @@ async fn shutdown_after_a_fatal_cluster_task_does_not_repoll_the_consumed_handle
     listener_done.notify_one();
     running.shutdown().await;
 }
+
+#[cfg(all(feature = "postgres", feature = "test-support"))]
+#[tokio::test]
+async fn a_fenced_unload_budget_starts_before_waiting_for_the_spaces_lock() {
+    let Some(url) = neha_space::postgres::test_database_url() else {
+        eprintln!("skipping PostgreSQL lock-budget test: NEHA_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let (pool, _schema) = crate::postgres::test_pool(&url).await.unwrap();
+    let node = neha_space::postgres::cluster::ClusterNode::start(
+        neha_space::postgres::heartbeat_pool_from(&pool)
+            .await
+            .unwrap(),
+        "127.0.0.1:7337".to_owned(),
+        "default",
+    )
+    .await
+    .unwrap();
+    let (_directory, mut hosting, _space) = deployment_with_space("blocked-unload").await;
+    crate::runtime::with_runtime_mut(&mut hosting, |runtime| {
+        runtime.placement =
+            SpacePlacement::cluster_with_node_for_test(Role::All, Arc::clone(&node));
+    });
+    node.expire_watchdog_for_test();
+    let guard = hosting.spaces.lock().await;
+    tokio::time::pause();
+    let hosting_task = Arc::clone(&hosting);
+    let task = tokio::spawn(async move {
+        let mut rejoin = ClusterRejoin::default();
+        hosting_task.cluster_round(false, &mut rejoin).await
+    });
+    for _ in 0..8 {
+        tokio::task::yield_now().await;
+    }
+    assert!(
+        !task.is_finished(),
+        "the unload waits on the held spaces lock"
+    );
+    tokio::time::advance(crate::runtime::lifecycle::FENCED_UNLOAD_TIMEOUT).await;
+    let result = task.await.expect("the cluster round task");
+    assert!(
+        result.is_err(),
+        "the fenced unload budget fires even while the lock is held"
+    );
+    assert!(hosting.is_internally_fatal());
+    drop(guard);
+}
+
+#[cfg(all(feature = "postgres", feature = "test-support"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_rejoin_that_races_shutdown_is_not_published() {
+    let Some(url) = neha_space::postgres::test_database_url() else {
+        eprintln!(
+            "skipping PostgreSQL rejoin/shutdown race test: NEHA_TEST_DATABASE_URL is not set"
+        );
+        return;
+    };
+    let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+    let admin = crate::postgres::test_admin_pool(&url, &schema)
+        .await
+        .unwrap();
+    let observer = crate::postgres::test_admin_pool(&url, &schema)
+        .await
+        .unwrap();
+    let old = neha_space::postgres::cluster::ClusterNode::start(
+        neha_space::postgres::heartbeat_pool_from(&pool)
+            .await
+            .unwrap(),
+        "127.0.0.1:7337".to_owned(),
+        "default",
+    )
+    .await
+    .unwrap();
+    let (_directory, mut hosting, _space) = deployment_with_space("rejoin-shutdown").await;
+    crate::runtime::with_runtime_mut(&mut hosting, |runtime| {
+        runtime.placement = SpacePlacement::cluster_with_node_for_test(Role::All, Arc::clone(&old));
+    });
+    old.expire_watchdog_for_test();
+    let mut block = admin.begin().await.unwrap();
+    sqlx::query("LOCK TABLE cluster_nodes IN EXCLUSIVE MODE")
+        .execute(&mut *block)
+        .await
+        .unwrap();
+    let hosting_task = Arc::clone(&hosting);
+    let task = tokio::spawn(async move {
+        let mut rejoin = ClusterRejoin::default();
+        hosting_task.cluster_round(false, &mut rejoin).await
+    });
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let blocked: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM pg_stat_activity \
+                 WHERE wait_event_type = 'Lock' \
+                   AND query LIKE '%INSERT INTO cluster_nodes%')",
+            )
+            .fetch_one(&observer)
+            .await
+            .unwrap();
+            if blocked {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the rejoin registration is blocked on the table lock");
+    hosting.cp.begin_shutdown();
+    block.commit().await.unwrap();
+    let result = tokio::time::timeout(Duration::from_secs(6), task)
+        .await
+        .expect("the rejoin finishes")
+        .expect("the cluster round task");
+    assert!(result.is_ok());
+    let current = hosting.placement.cluster_node().expect("a placement node");
+    assert_eq!(
+        current.pod_id(),
+        old.pod_id(),
+        "a registration that lost the shutdown race is not published"
+    );
+    assert!(old.is_fenced());
+    let new_rows: Vec<(uuid::Uuid, bool)> =
+        sqlx::query_as("SELECT pod_id, draining FROM cluster_nodes WHERE pod_id <> $1")
+            .bind(old.pod_id())
+            .fetch_all(&observer)
+            .await
+            .unwrap();
+    assert_eq!(new_rows.len(), 1);
+    assert!(
+        new_rows[0].1,
+        "the rejected rejoining identity is persisted draining"
+    );
+    admin.close().await;
+    observer.close().await;
+}
