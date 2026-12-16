@@ -21,6 +21,8 @@ const BUILT_IN_TOOLS: Record<string, MessageKey> = {
   read_file: "tool.readFile",
   write_file: "tool.writeFile",
   list_files: "tool.listFiles",
+  list_computers: "tool.listComputers",
+  transfer_file: "tool.transferFile",
   run_skill_script: "tool.runSkillScript",
   screenshot: "tool.screenshot",
   screen_act: "tool.screenAct",

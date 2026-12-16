@@ -96,7 +96,6 @@ import {
   dismissBrowserConnectHint,
   takeBrowserConnectHint,
 } from "@/shared/lib/pwa";
-import { runDetailsEnabled } from "@/shared/lib/runDetails";
 import { failureLooksLikeOfflineComputer } from "@/shared/lib/runFailure";
 import { isSoloOwnerBoard, isSoloOwnerContainer } from "@/shared/lib/soloContainer";
 
@@ -447,12 +446,6 @@ export default function App() {
   // of the tree, so both keep their tab, draft, and scroll while it is open.
   const runDetails = createRunDetailsOverlay({ isMobile });
   const paneWidths = createPaneWidths();
-  createEffect(
-    () => !runDetailsEnabled() && runDetails.run() !== null,
-    (shouldClose) => {
-      if (shouldClose) runDetails.close();
-    },
-  );
   // A Task's Card names the machine it runs on, and a machine owner may
   // answer its first-use card on the Boards page, so that page reads the
   // Computer list.
@@ -1955,10 +1948,11 @@ export default function App() {
                               />
                             </Show>
                             <ChatSurface deps={chatPageDeps} account={account} />
-                            <Show when={runDetailsEnabled() && runDetails.run()} keyed>
+                            <Show when={runDetails.run()} keyed>
                               {(run) => (
                                 <RunDetailsView
                                   run={run}
+                                  focusAction={runDetails.focusAction()}
                                   commands={commands}
                                   computers={chatState.computers}
                                   onClose={runDetails.close}

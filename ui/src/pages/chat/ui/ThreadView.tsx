@@ -19,7 +19,6 @@ import { BackgroundProcessesPill } from "@/shared/ui/BackgroundProcesses";
 import Icon from "@/shared/ui/Icon";
 import { appContextKey } from "../model/appContext";
 import { canPostGroup } from "../model/groupAuthority";
-import type { ActivityNavigation } from "./ActivityCard";
 import { SubagentPanel } from "./chat/ChatHeader";
 import Composer from "./chat/Composer";
 import { createChatIdentity } from "./chat/identity";
@@ -39,7 +38,6 @@ import "./ThreadView.css";
 
 type ThreadViewProps = ChatViewProps & {
   group: Group;
-  activityNavigation?: ActivityNavigation;
   thread: string;
   summaries: ThreadSummary[];
   tasks: TaskView[];
@@ -595,7 +593,6 @@ export default function ThreadView(props: ThreadViewProps) {
       </Show>
       <MessageTimeline
         {...messageProps()}
-        activityNavigation={props.activityNavigation}
         thread={props.thread}
         identity={identity}
         status={status}

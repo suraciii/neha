@@ -1071,12 +1071,18 @@ describe("ChatView", () => {
       usage: null,
     };
     const working = view({ busy: true, status: "working", activity });
-    const focus = working.getByText("整理马克思政治经济学知识");
+    const focus = working.getByText("整理马克思政治经济学知识 · 0/1");
     expect(focus.closest(".chat__stream")).toBeNull();
     expect(focus.closest(".chat__live")).toBeTruthy();
-    const disclosure = working.getByRole("button", { name: /整理马克思政治经济学知识/ });
-    expect(disclosure.getAttribute("aria-haspopup")).toBe("dialog");
+    const disclosure = element<HTMLButtonElement>(working.container, ".activity__head");
+    expect(disclosure.getAttribute("aria-expanded")).toBe("false");
+    expect(disclosure.getAttribute("aria-controls")).toBeTruthy();
     expect(disclosure.querySelector(".bav")).toBeTruthy();
+    flush(() => fireEvent.click(disclosure));
+    const panel = working.container.querySelector(".chat__live .activity__panel");
+    expect(panel).toBeTruthy();
+    expect(panel?.textContent).toContain("整理马克思政治经济学知识");
+    expect(working.queryByRole("dialog", { name: "Run details" })).toBeNull();
   });
 
   it("keeps a burst of turns under one centred time group", () => {
@@ -1520,7 +1526,7 @@ describe("ChatView", () => {
     expect(screen.container.querySelectorAll(".approval__actions")).toHaveLength(0);
   });
 
-  it("keeps a finished action in details, not in the live status", () => {
+  it("keeps a finished action in the inline panel, not in the live line", () => {
     const screen = view({
       messages: [message("please work", "user", "2026-01-01T09:00:00.000Z", "m1")],
       status: "working",
@@ -1549,12 +1555,19 @@ describe("ChatView", () => {
     // The Chat header names the Bot; the row names the Run's state instead of
     // repeating the Bot's identity.
     expect(row.textContent).not.toContain("Scout");
-    const disclosure = screen.getByRole("button", { name: "Working · Step 2" });
-    expect(row.textContent).not.toContain("Shell command");
+    expect(element(screen.container, ".activity__title").textContent).toBe(
+      "Shell command · Thinking next…",
+    );
+    expect(screen.container.querySelector(".activity__panel")).toBeNull();
+    const disclosure = element<HTMLButtonElement>(screen.container, ".activity__head");
+    expect(disclosure.getAttribute("aria-expanded")).toBe("false");
     flush(() => fireEvent.click(disclosure));
-    const page = screen.getByRole("dialog", { name: "Run details" });
-    expect(page.textContent).toContain("Shell command");
-    expect(page.textContent).toContain("Succeeded");
+    expect(screen.container.querySelector(".activity__panel")).toBeTruthy();
+    expect(screen.queryByRole("dialog", { name: "Run details" })).toBeNull();
+    expect(row.textContent).toContain("Shell command");
+    expect(element(screen.container, ".activity__mark").getAttribute("aria-label")).toBe(
+      "Succeeded",
+    );
   });
 
   it("offers prompts only before drafting and focuses the suggested text without sending", () => {

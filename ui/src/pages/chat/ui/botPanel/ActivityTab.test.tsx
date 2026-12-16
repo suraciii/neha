@@ -2,7 +2,6 @@ import { cleanup, render, waitFor } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Bot, Commands, RunActivity, RunListItem } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
-import { setRunDetailsEnabled } from "@/shared/lib/runDetails";
 import ActivityTab from "./ActivityTab";
 
 const usage = {
@@ -52,13 +51,9 @@ function renderTab(runs: RunListItem[], activity: RunActivity | null = null) {
   ));
 }
 
-beforeEach(() => {
-  setLocale("en-US");
-  setRunDetailsEnabled(true);
-});
+beforeEach(() => setLocale("en-US"));
 afterEach(() => {
   cleanup();
-  setRunDetailsEnabled(false);
 });
 
 describe("ActivityTab tool names", () => {

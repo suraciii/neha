@@ -365,7 +365,7 @@ export function SubagentPanel(props: {
 }
 
 // The Chat header: one identity control, Group controls, the waiting pill, and
-// the Run's working, stop, screen, and failed marks.
+// the Run's stop, screen, and failed marks.
 export default function ChatHeader(props: ChatHeaderProps) {
   const { status, groupNotifications } = props;
   const background = () => props.group?.background ?? props.chat?.background ?? [];
@@ -679,17 +679,6 @@ export default function ChatHeader(props: ChatHeaderProps) {
           >
             <Icon name="gear" size="sm" />
           </button>
-        </Show>
-        <Show when={available() && state().tone === "running"}>
-          <span
-            class="chat__state"
-            role="status"
-            aria-label={t("chat.working")}
-            title={t("chat.working")}
-          >
-            <Icon name="clock" size="sm" />
-            <span class="chat__state-long">{t("chat.working")}</span>
-          </span>
         </Show>
         <Show when={available() && props.canStop}>
           <button

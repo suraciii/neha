@@ -436,7 +436,7 @@ describe("App with a Chat the Space already knows", () => {
     // The page follows r2: the Run that works, not the one queued behind it.
     space.releaseRunShow("r1");
     await waitFor(() => expect(view.container.querySelector(".activity")).toBeTruthy());
-    await waitFor(() => expect(element(view, ".chat__state").textContent).toBe("Working"));
+    await waitFor(() => expect(element(view, ".activity__title").textContent).toBe("Thinking…"));
     await waitFor(() => expect(space.runShows).toContain("r2"));
     expect(space.runShows).not.toContain("r3");
     expect(view.container.querySelector(".composer__queue")).toBeNull();
@@ -444,16 +444,15 @@ describe("App with a Chat the Space already knows", () => {
 
     // The events of the Run the page follows show on its card.
     record("neha.action.started", { run: "r2", step: 1, action: "a9", tool: "read_file" });
-    await waitFor(() => expect(element(view, ".activity__title").textContent).toBe("Read file"));
+    await waitFor(() => expect(element(view, ".activity__title").textContent).toBe("Read file…"));
     // The events of the Run queued behind it do not.
     record("neha.action.started", { run: "r3", step: 1, action: "a8", tool: "list_dir" });
-    expect(element(view, ".activity__title").textContent).toBe("Read file");
+    expect(element(view, ".activity__title").textContent).toBe("Read file…");
 
     // The late answer about r1 did not take the page back to its wait.
     await drain();
-    expect(element(view, ".chat__state").textContent).toBe("Working");
+    expect(element(view, ".activity__title").textContent).toBe("Read file…");
     expect(view.container.querySelector(".chat__state--failed")).toBeNull();
-    expect(element(view, ".activity__title").textContent).toBe("Read file");
     expect(view.container.querySelector(".chat__attention")).toBeNull();
   });
 
@@ -596,7 +595,7 @@ describe("App with a Chat the Space already knows", () => {
     expect(view.container.querySelector(".chat__loading")).toBeTruthy();
     space.releaseRunShow("r2");
     await waitFor(() => expect(view.container.querySelector(".chat__loading")).toBeNull());
-    expect(element(view, ".activity__title").textContent).toBe("Working");
+    expect(element(view, ".activity__title").textContent).toBe("Thinking…");
     expect(view.container.querySelector(".activity button")).toBeNull();
   });
 

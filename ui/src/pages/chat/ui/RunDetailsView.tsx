@@ -17,20 +17,21 @@ import type {
   Commands,
   Computer,
   RunStatus,
+  RunTrace,
   RunTraceResult,
   StepReasoningDetail,
   TraceAction,
   TraceDirection,
   TraceStep,
 } from "@/shared/api";
-import { t } from "@/shared/i18n";
+import { type MessageKey, t } from "@/shared/i18n";
 import { computerNameOf } from "@/shared/lib/computerIdentity";
 import { holdFocusIn } from "@/shared/lib/focusTrap";
-import { dateTimeLabel, durationLabel, tokenCount } from "@/shared/lib/format";
+import { dateTimeLabel, durationLabel, escapeControls, tokenCount } from "@/shared/lib/format";
 import { failureLooksLikeModel } from "@/shared/lib/runFailure";
 import { openCoveredLayer } from "@/shared/lib/shortcuts";
 import { actionSummary, toolDisplayName } from "@/shared/lib/toolNames";
-import { formatRunCost } from "@/shared/lib/usage";
+import { formatRunCost, USAGE_COUNTERS, type UsageCounter } from "@/shared/lib/usage";
 import { createNarrowViewport } from "@/shared/lib/viewport";
 import FileLightbox from "@/shared/ui/FileLightbox";
 import Icon from "@/shared/ui/Icon";
@@ -39,9 +40,12 @@ import "./RunDetailsView.css";
 
 interface RunDetailsViewProps {
   run: string;
+  // The action a live row asked to land on. Absent when the reader opens the
+  // Run from its start.
+  focusAction?: string | null;
   commands: Commands;
   onClose: () => void;
-  onOpenRun?: (run: string, trigger: HTMLElement) => void;
+  onOpenRun?: (run: string, trigger: HTMLElement, focusAction?: string) => void;
   // Opens Settings → Models. A Run that failed on a Model or Provider uses it
   // to reach the place its Provider is repaired.
   onOpenSettingsModels?: () => void;
@@ -68,6 +72,10 @@ interface ReasoningRowProps {
 interface ActionRowProps {
   action: TraceAction;
   actionRun: string;
+  step: number;
+  // Show the call's Step only inside its opened details: a reader looking at
+  // one call still knows where it sits, while the flow keeps no numbered heads.
+  showStep: boolean;
   // The name of the Computer the action ran on, when it ran on one.
   computer?: string | null;
   expanded: boolean;
@@ -80,6 +88,14 @@ interface ActionRowProps {
 }
 
 const PAGE_SIZE = 20;
+
+const USAGE_LABELS: Record<UsageCounter, MessageKey> = {
+  uncached_input: "usage.counter.uncachedInput",
+  cache_read: "usage.counter.cacheRead",
+  cache_write: "usage.counter.cacheWrite",
+  output: "usage.counter.output",
+  reasoning: "usage.counter.reasoning",
+};
 
 function runStatusLabel(status: RunStatus): string {
   if (status === "queued") return t("runDetails.status.queued");
@@ -126,6 +142,15 @@ function uniqueActions(actions: TraceAction[]): TraceAction[] {
   });
 }
 
+function findAction(trace: RunTraceResult, action: string): TraceAction | undefined {
+  for (const step of trace.steps) {
+    for (const candidate of step.actions) {
+      if (candidate.action === action) return candidate;
+    }
+  }
+  return undefined;
+}
+
 // A closing Step that only wrote the reply's text holds no call and no
 // reasoning; a Space that still sends one keeps its row out of the reader.
 function stepHasContent(step: TraceStep): boolean {
@@ -134,13 +159,51 @@ function stepHasContent(step: TraceStep): boolean {
   );
 }
 
+type ActionOrderRequest = Pick<RunTrace, "step_cursor" | "action_cursor">;
+
+function actionOrderKey(step: number, action: string): string {
+  return `${step}\u0000${action}`;
+}
+
+// Records where each loaded call sits inside its Step. A page that re-reads a
+// Step from the other edge can overlap calls the trace already holds; the
+// ordinal lets the merge put both slices back in the server's order.
+function recordActionOrder(
+  order: Map<string, number>,
+  result: RunTraceResult,
+  direction: TraceDirection,
+  request: ActionOrderRequest,
+): void {
+  for (const step of result.steps) {
+    if (step.actions.length === 0) continue;
+    let start: number;
+    if (direction === "forward") {
+      start =
+        request.step_cursor !== undefined && step.step === request.step_cursor
+          ? (request.action_cursor ?? 0)
+          : 0;
+    } else if (request.action_cursor !== undefined && step.step === request.step_cursor) {
+      start = Math.max(0, request.action_cursor - step.actions.length);
+    } else {
+      // A backward page that cuts a Step keeps its newest calls, so the Step's
+      // omitted count is where the loaded slice begins.
+      start = step.omitted_actions;
+    }
+    step.actions.forEach((entry, offset) => {
+      const key = actionOrderKey(step.step, entry.action);
+      if (!order.has(key)) order.set(key, start + offset);
+    });
+  }
+}
+
 // A page may repeat the Step whose action cursor it continued. Keep one Step,
-// put its calls in chronological order, and take the server's newer omitted
-// count rather than adding counts that describe the same remaining suffix.
+// put its calls in chronological order, and count only the calls neither page
+// loaded as omitted.
 function mergeSteps(
   current: TraceStep[],
   incoming: TraceStep[],
   direction: TraceDirection,
+  order: ReadonlyMap<string, number>,
 ): TraceStep[] {
   const merged = new Map<number, TraceStep>();
   for (const step of current) merged.set(step.step, step);
@@ -150,14 +213,31 @@ function mergeSteps(
       merged.set(step.step, step);
       continue;
     }
-    const actions =
+    const deduped =
       direction === "backward"
         ? uniqueActions([...step.actions, ...existing.actions])
         : uniqueActions([...existing.actions, ...step.actions]);
+    const allOrdered =
+      order.size > 0 &&
+      deduped.every((entry) => order.has(actionOrderKey(step.step, entry.action)));
+    const actions = allOrdered
+      ? [...deduped].sort(
+          (left, right) =>
+            (order.get(actionOrderKey(step.step, left.action)) ?? 0) -
+            (order.get(actionOrderKey(step.step, right.action)) ?? 0),
+        )
+      : deduped;
+    // The Step's full call count is knowable from either page: the calls the
+    // page included plus those it omitted. A merged Step omits only the calls
+    // neither side loaded.
+    const total = Math.max(
+      existing.actions.length + existing.omitted_actions,
+      step.actions.length + step.omitted_actions,
+    );
     merged.set(step.step, {
       ...existing,
       actions,
-      omitted_actions: step.omitted_actions,
+      omitted_actions: Math.max(0, total - actions.length),
       usage: step.usage ?? existing.usage,
       reasoning: step.reasoning ?? existing.reasoning,
     });
@@ -169,15 +249,19 @@ function mergeTrace(
   current: RunTraceResult,
   incoming: RunTraceResult,
   direction: TraceDirection,
+  order: ReadonlyMap<string, number>,
 ): RunTraceResult {
   // A page read toward one edge still reports work on the other edge. That
   // work is already loaded, so only the edge the page extended decides its
   // button; otherwise the two buttons recreate each other forever.
   return {
     ...incoming,
-    steps: mergeSteps(current.steps, incoming.steps, direction),
+    steps: mergeSteps(current.steps, incoming.steps, direction, order),
     has_earlier: direction === "backward" ? incoming.has_earlier : current.has_earlier,
-    has_later: direction === "forward" ? incoming.has_later : current.has_later,
+    has_later:
+      direction === "forward"
+        ? incoming.has_later || incoming.next_action_cursor !== undefined
+        : current.has_later,
   };
 }
 
@@ -208,6 +292,44 @@ function argumentText(action: TraceAction, detail?: ActionDetail): string {
   return JSON.stringify(value, null, 2);
 }
 
+// One call's readable line: the tool's name, its human summary, and a short
+// result cue, with the duplicate shapes an older Space wrote folded away.
+function actionHeadline(action: TraceAction): {
+  lead: string | null;
+  body: string | null;
+  hint: string | null;
+} {
+  const external = action.server != null;
+  const tool = toolDisplayName(action.tool, external);
+  const raw = action.summary?.trim() ?? "";
+  const summary = actionSummary(action.tool, raw, external).trim();
+  let lead: string | null = null;
+  let body: string | null = null;
+  if (summary === "" || summary === tool || summary === action.tool) {
+    lead = tool;
+  } else if (external) {
+    // An MCP summary already names its server and tool; prefixing the tool
+    // again would repeat the same call.
+    body = summary;
+  } else if (summary.startsWith(`${tool}:`) || summary.startsWith(`${tool}：`)) {
+    // A localized summary shape uses the catalog's colon (`终端命令：…`) while
+    // an English or older one keeps ASCII `:`.
+    lead = tool;
+    body = summary.slice(tool.length + 1).trim() || null;
+  } else if (summary === t("tool.summary.computer", { tool }) || summary.startsWith(`${tool} `)) {
+    body = summary;
+  } else {
+    lead = tool;
+    body = summary;
+  }
+  const rawHint = action.result_hint?.trim() ?? "";
+  const hint =
+    rawHint !== "" && !summary.includes(rawHint) && !raw.includes(rawHint)
+      ? escapeControls(rawHint)
+      : null;
+  return { lead, body, hint };
+}
+
 function ReasoningRow(props: ReasoningRowProps) {
   const reasoning = () => props.step.reasoning;
   const provided = () => {
@@ -218,14 +340,7 @@ function ReasoningRow(props: ReasoningRowProps) {
   const omitted = () => props.detail?.omitted_bytes ?? reasoning()?.omitted_bytes ?? 0;
 
   return (
-    <Show
-      when={provided()}
-      fallback={
-        <p class="run-details__missing" role="note">
-          {t("runDetails.reasoningMissing")}
-        </p>
-      }
-    >
+    <>
       <button
         class="run-details__toggle run-details__toggle--reasoning"
         type="button"
@@ -239,31 +354,40 @@ function ReasoningRow(props: ReasoningRowProps) {
       <Show when={props.expanded}>
         <div class="run-details__reasoning-body">
           <Show
-            when={reasoningText(props.step, props.detail) !== undefined}
+            when={provided()}
             fallback={
-              <Show
-                when={props.error}
-                fallback={
-                  <p class="run-details__state" role="status">
-                    {t("common.loading")}
-                  </p>
-                }
-              >
-                <div class="run-details__detail-error" role="alert">
-                  <span>{t("runDetails.loadFailed")}</span>
-                  <button
-                    class="run-details__retry"
-                    type="button"
-                    disabled={props.loading}
-                    onClick={props.onRetry}
-                  >
-                    {t("runDetails.retry")}
-                  </button>
-                </div>
-              </Show>
+              <p class="run-details__missing" role="note">
+                {t("runDetails.reasoningMissing")}
+              </p>
             }
           >
-            <p class="run-details__prose">{reasoningText(props.step, props.detail)}</p>
+            <Show
+              when={reasoningText(props.step, props.detail) !== undefined}
+              fallback={
+                <Show
+                  when={props.error}
+                  fallback={
+                    <p class="run-details__state" role="status">
+                      {t("common.loading")}
+                    </p>
+                  }
+                >
+                  <div class="run-details__detail-error" role="alert">
+                    <span>{t("runDetails.loadFailed")}</span>
+                    <button
+                      class="run-details__retry"
+                      type="button"
+                      disabled={props.loading}
+                      onClick={props.onRetry}
+                    >
+                      {t("runDetails.retry")}
+                    </button>
+                  </div>
+                </Show>
+              }
+            >
+              <p class="run-details__prose">{reasoningText(props.step, props.detail)}</p>
+            </Show>
           </Show>
           <Show when={omitted() > 0}>
             <p class="run-details__omitted">
@@ -272,12 +396,13 @@ function ReasoningRow(props: ReasoningRowProps) {
           </Show>
         </div>
       </Show>
-    </Show>
+    </>
   );
 }
 
 function ActionRow(props: ActionRowProps) {
   const action = () => props.action;
+  const headline = () => actionHeadline(action());
   const detail = () => props.detail;
   const needsDetail = () => !action().arguments.inlined || !action().output.inlined;
   const output = () => detail()?.output ?? action().output.text ?? "";
@@ -297,9 +422,35 @@ function ActionRow(props: ActionRowProps) {
         aria-expanded={props.expanded ? "true" : "false"}
         onClick={props.onToggle}
       >
-        <span class="run-details__action-name">
-          <span class="run-details__tool">
-            {toolDisplayName(action().tool, action().server != null)}
+        <span class="run-details__action-main">
+          <span class="run-details__action-text">
+            <Show when={headline().lead}>
+              {(lead) => <span class="run-details__tool">{lead()}</span>}
+            </Show>
+            <Show when={headline().body}>
+              {(body) => (
+                <>
+                  <Show when={headline().lead}>
+                    <span class="run-details__dot" aria-hidden="true">
+                      ·
+                    </span>
+                  </Show>
+                  <span class="run-details__summary">{body()}</span>
+                </>
+              )}
+            </Show>
+            <Show when={headline().hint}>
+              {(hint) => (
+                <>
+                  <Show when={headline().lead || headline().body}>
+                    <span class="run-details__dot" aria-hidden="true">
+                      ·
+                    </span>
+                  </Show>
+                  <span class="run-details__hint">{hint()}</span>
+                </>
+              )}
+            </Show>
           </span>
           {/* The target Computer is a label on the call itself, not a step
               title: a step may reach several machines. */}
@@ -311,9 +462,6 @@ function ActionRow(props: ActionRowProps) {
             )}
           </Show>
         </span>
-        <span class="run-details__summary">
-          {actionSummary(action().tool, action().summary, action().server != null)}
-        </span>
         <span class={`run-details__status ${statusClass()}`}>
           {actionStatusLabel(action().status)}
         </span>
@@ -321,6 +469,9 @@ function ActionRow(props: ActionRowProps) {
       </button>
       <Show when={props.expanded}>
         <div class="run-details__action-body">
+          <Show when={props.showStep}>
+            <p class="run-details__step-note">{t("runDetails.step", { count: props.step })}</p>
+          </Show>
           <Show
             when={!needsDetail() || detail() !== undefined}
             fallback={
@@ -396,6 +547,7 @@ function ActionRow(props: ActionRowProps) {
 
 export default function RunDetailsView(props: RunDetailsViewProps) {
   const titleId = createUniqueId();
+  const usageId = createUniqueId();
   const [trace, setTrace] = createSignal<RunTraceResult | null>(null);
   const [loading, setLoading] = createSignal(true);
   const [pageError, setPageError] = createSignal(false);
@@ -413,6 +565,9 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
   const [reasoningErrors, setReasoningErrors] = createSignal<Record<number, boolean>>({});
   const [actionErrors, setActionErrors] = createSignal<Record<string, boolean>>({});
   const [lightbox, setLightbox] = createSignal<{ src: string; name: string } | null>(null);
+  const [usageOpen, setUsageOpen] = createSignal(false);
+  const [stopping, setStopping] = createSignal(false);
+  const [stopError, setStopError] = createSignal(false);
 
   let root: HTMLDivElement | undefined;
   let body: HTMLDivElement | undefined;
@@ -420,6 +575,13 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
   let generation = 0;
   const reasoningPending = new Set<number>();
   const actionPending = new Set<string>();
+  const actionOrder = new Map<string, number>();
+  // The last loaded Step whose newer calls may still be unloaded: a backward
+  // tail that cut the Step leaves omitted_actions > 0, so the next forward
+  // read starts from that Step instead of jumping past it.
+  let laterProbeStep: number | null = null;
+  // The Step a forward action cursor continues inside.
+  let laterCursorStep: number | null = null;
 
   function resetForRun() {
     setTrace(null);
@@ -436,12 +598,74 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
     setReasoningErrors({});
     setActionErrors({});
     setLightbox(null);
+    setUsageOpen(false);
+    setStopping(false);
+    setStopError(false);
     reasoningPending.clear();
     actionPending.clear();
+    actionOrder.clear();
+    laterProbeStep = null;
+    laterCursorStep = null;
   }
 
-  async function loadInitial() {
-    const run = props.run;
+  // A live row that asked for one action: read back as far as the action
+  // lives, open it, fetch its details, and bring it into view once.
+  async function locateFocus(gen: number, focus: string, initial: RunTraceResult) {
+    let current = initial;
+    let earlierCursor = initial.next_action_cursor;
+    const seen = new Set<string>();
+    while (findAction(current, focus) === undefined) {
+      if (gen !== generation) return;
+      const edge = firstStep(current.steps);
+      if (edge === undefined) break;
+      if (earlierCursor === undefined && !current.has_earlier) break;
+      const stepCursor = earlierCursor === undefined ? edge - 1 : edge;
+      const key = `${stepCursor}:${earlierCursor ?? ""}`;
+      if (seen.has(key)) break;
+      seen.add(key);
+      const requestActionCursor = earlierCursor;
+      setPaging("earlier");
+      try {
+        const next = await props.commands.command("run_trace", {
+          run: props.run,
+          step_cursor: stepCursor,
+          ...(requestActionCursor === undefined ? {} : { action_cursor: requestActionCursor }),
+          direction: "backward",
+          limit: PAGE_SIZE,
+        });
+        if (gen !== generation) return;
+        recordActionOrder(actionOrder, next, "backward", {
+          step_cursor: stepCursor,
+          ...(requestActionCursor === undefined ? {} : { action_cursor: requestActionCursor }),
+        });
+        current = mergeTrace(current, next, "backward", actionOrder);
+        earlierCursor = next.next_action_cursor;
+        setTrace(current);
+        setEarlierActionCursor(next.next_action_cursor);
+      } catch {
+        if (gen === generation) setPageError(true);
+        break;
+      } finally {
+        if (gen === generation) setPaging(null);
+      }
+    }
+    if (gen !== generation) return;
+    const found = findAction(current, focus);
+    if (found === undefined) return;
+    setActionExpanded((expanded) => ({ ...expanded, [focus]: true }));
+    void loadAction(found);
+    queueMicrotask(() => {
+      if (gen !== generation) return;
+      const row = [...(body?.querySelectorAll<HTMLElement>("[data-action]") ?? [])].find(
+        (element) => element.dataset.action === focus,
+      );
+      if (!row) return;
+      if (typeof row.scrollIntoView === "function") row.scrollIntoView({ block: "nearest" });
+      else if (body) body.scrollTop = Math.max(0, row.offsetTop - body.offsetTop);
+    });
+  }
+
+  async function loadInitial(run = props.run, focus = props.focusAction?.trim() || null) {
     const gen = ++generation;
     resetForRun();
     setLoading(true);
@@ -452,9 +676,20 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
         limit: PAGE_SIZE,
       });
       if (gen !== generation) return;
+      recordActionOrder(actionOrder, next, "backward", {});
       setTrace(next);
       setEarlierActionCursor(next.next_action_cursor);
       setLaterActionCursor(undefined);
+      laterCursorStep = null;
+      const edgeStep = next.steps.reduce<TraceStep | undefined>(
+        (last, item) => (last === undefined || item.step > last.step ? item : last),
+        undefined,
+      );
+      laterProbeStep =
+        next.has_later && edgeStep !== undefined && edgeStep.omitted_actions > 0
+          ? edgeStep.step
+          : null;
+      if (focus !== null) await locateFocus(gen, focus, next);
     } catch {
       if (gen !== generation) return;
     } finally {
@@ -463,9 +698,13 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
   }
 
   createEffect(
-    () => ({ run: props.run, commands: props.commands }),
-    () => {
-      void loadInitial();
+    () => ({
+      run: props.run,
+      focusAction: props.focusAction?.trim() || null,
+      commands: props.commands,
+    }),
+    ({ run, focusAction }) => {
+      void loadInitial(run, focusAction);
     },
   );
 
@@ -567,7 +806,7 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
   function toggleReasoning(step: TraceStep) {
     const open = !reasoningOpen(step);
     setReasoningExpanded((current) => ({ ...current, [step.step]: open }));
-    if (open) void loadReasoning(step);
+    if (open && step.reasoning?.provided === true) void loadReasoning(step);
   }
 
   function toggleAction(action: TraceAction) {
@@ -582,9 +821,9 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
     const bounds = panel.getBoundingClientRect();
     // A Step contains its actions, so its wrapper's top starts above the
     // viewport even when a visible action is what the reader looks at. Anchor
-    // on a Step's title or on an action, whichever is the first on screen.
+    // on a Step's separator or on an action, whichever is the first on screen.
     const candidates = [
-      ...panel.querySelectorAll<HTMLElement>("[data-action], .run-details__step-title"),
+      ...panel.querySelectorAll<HTMLElement>("[data-action], .run-details__step-sep"),
     ].map((element) => ({
       element,
       selector:
@@ -618,13 +857,30 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
     const current = trace();
     if (!current || paging() !== null) return;
     const earlier = direction === "backward";
-    const actionCursor = earlier ? earlierActionCursor() : laterActionCursor();
     const edge = earlier ? firstStep(current.steps) : lastStep(current.steps);
     if (edge === undefined) return;
-    // A wire page includes its step cursor. After the edge Step's calls are
-    // complete, the next page starts beyond it, not on it again.
-    const stepCursor = actionCursor === undefined ? (earlier ? edge - 1 : edge + 1) : edge;
-    if (actionCursor === undefined && !(earlier ? current.has_earlier : current.has_later)) return;
+    let stepCursor: number;
+    let actionCursor: number | undefined;
+    if (earlier) {
+      actionCursor = earlierActionCursor();
+      if (actionCursor === undefined && !current.has_earlier) return;
+      // A wire page includes its step cursor. After the edge Step's calls are
+      // complete, the next page starts beyond it, not on it again.
+      stepCursor = actionCursor === undefined ? edge - 1 : edge;
+    } else {
+      const laterCursor = laterActionCursor();
+      if (laterCursor !== undefined) {
+        actionCursor = laterCursor;
+        stepCursor = laterCursorStep ?? edge;
+      } else if (laterProbeStep !== null && current.has_later) {
+        // A backward tail that cut the newest Step still has newer calls in
+        // that Step: read it from its first call before moving past it.
+        stepCursor = laterProbeStep;
+      } else {
+        if (!current.has_later) return;
+        stepCursor = edge + 1;
+      }
+    }
 
     const gen = generation;
     const anchor = earlier ? captureAnchor() : null;
@@ -639,10 +895,23 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
         limit: PAGE_SIZE,
       });
       if (gen !== generation) return;
-      setTrace((known) => (known ? mergeTrace(known, next, direction) : next));
-      if (earlier) setEarlierActionCursor(next.next_action_cursor);
-      else setLaterActionCursor(next.next_action_cursor);
-      if (earlier) restoreAnchor(anchor);
+      recordActionOrder(actionOrder, next, direction, {
+        step_cursor: stepCursor,
+        ...(actionCursor === undefined ? {} : { action_cursor: actionCursor }),
+      });
+      setTrace((known) => (known ? mergeTrace(known, next, direction, actionOrder) : next));
+      if (earlier) {
+        setEarlierActionCursor(next.next_action_cursor);
+        restoreAnchor(anchor);
+      } else if (next.next_action_cursor !== undefined) {
+        setLaterActionCursor(next.next_action_cursor);
+        laterCursorStep = lastStep(next.steps) ?? stepCursor;
+        laterProbeStep = null;
+      } else {
+        setLaterActionCursor(undefined);
+        laterCursorStep = null;
+        laterProbeStep = null;
+      }
     } catch {
       if (gen === generation) setPageError(true);
     } finally {
@@ -650,11 +919,36 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
     }
   }
 
+  async function stopRun() {
+    if (stopping()) return;
+    const run = props.run;
+    const gen = generation;
+    setStopping(true);
+    setStopError(false);
+    try {
+      const answer = await props.commands.command("run_stop", { run });
+      if (gen !== generation) return;
+      setTrace((current) =>
+        current ? { ...current, run: { ...current.run, status: answer.status } } : current,
+      );
+    } catch {
+      if (gen === generation) setStopError(true);
+    } finally {
+      if (gen === generation) setStopping(false);
+    }
+  }
+
   const run = () => trace()?.run;
+  const usage = () => trace()?.usage ?? null;
+  const contentSteps = () => (trace()?.steps ?? []).filter(stepHasContent);
+  const runActive = () => {
+    const status = run()?.status;
+    return status === "running" || status === "waiting" || status === "queued";
+  };
   const canLoadEarlier = () => trace()?.has_earlier === true || earlierActionCursor() !== undefined;
   const canLoadLater = () => trace()?.has_later === true || laterActionCursor() !== undefined;
 
-  const meta = (): string[] => {
+  const metaLead = (): string[] => {
     const current = run();
     if (!current) return [];
     const parts = [runStatusLabel(current.status)];
@@ -669,16 +963,21 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
       parts.push(thinkingLabel);
     }
     parts.push(durationLabel(current.duration_ms));
-    parts.push(tokenCount(current.total_tokens));
+    return parts;
+  };
+
+  const costLabel = (): string | null => {
+    const current = run();
+    if (!current) return null;
     if (
       current.cost_micro_usd !== undefined &&
       (current.cost_micro_usd > 0 ||
         (current.unpriced_calls ?? 0) > 0 ||
         current.provider_scope !== undefined)
     ) {
-      parts.push(formatRunCost(current.cost_micro_usd, current.unpriced_calls ?? 0));
+      return formatRunCost(current.cost_micro_usd, current.unpriced_calls ?? 0);
     }
-    return parts;
+    return null;
   };
 
   onSettled(() => {
@@ -736,25 +1035,112 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
         title={t("runDetails.title")}
         titleId={titleId}
         titleClass="run-details__title"
+        actions={
+          <Show when={runActive()}>
+            <button
+              class="btn btn--quiet run-details__stop"
+              type="button"
+              disabled={stopping()}
+              onClick={() => void stopRun()}
+            >
+              <Icon name={stopping() ? "clock" : "stop"} size="sm" />
+              <span>{stopping() ? t("chat.stopping") : t("chat.stop")}</span>
+            </button>
+          </Show>
+        }
         sub={
-          <Show when={meta().length > 0}>
-            <span class="run-details__meta">
-              <For each={meta()}>
-                {(part, index) => (
-                  <>
-                    <Show when={index() > 0}>
+          <Show when={run()}>
+            {(current) => (
+              <span class="run-details__meta">
+                <For each={metaLead()}>
+                  {(part, index) => (
+                    <>
+                      <Show when={index() > 0}>
+                        <span class="run-details__dot" aria-hidden="true">
+                          ·
+                        </span>
+                      </Show>
+                      <span>{part}</span>
+                    </>
+                  )}
+                </For>
+                <Show when={metaLead().length > 0}>
+                  <span class="run-details__dot" aria-hidden="true">
+                    ·
+                  </span>
+                </Show>
+                <Show
+                  when={usage()}
+                  fallback={
+                    <span class="run-details__tokens run-details__tokens--static">
+                      {tokenCount(current().total_tokens)}
+                    </span>
+                  }
+                >
+                  <button
+                    class="run-details__tokens"
+                    type="button"
+                    aria-expanded={usageOpen() ? "true" : "false"}
+                    aria-controls={usageId}
+                    title={t("runDetails.tokenBreakdown")}
+                    onClick={() => setUsageOpen((open) => !open)}
+                  >
+                    <span>{tokenCount(current().total_tokens)}</span>
+                    <Icon
+                      name={usageOpen() ? "chevron-up" : "chevron-down"}
+                      size="sm"
+                      class="run-details__tokens-chev"
+                    />
+                  </button>
+                </Show>
+                <Show when={costLabel()}>
+                  {(cost) => (
+                    <>
                       <span class="run-details__dot" aria-hidden="true">
                         ·
                       </span>
-                    </Show>
-                    <span>{part}</span>
-                  </>
-                )}
-              </For>
-            </span>
+                      <span>{cost()}</span>
+                    </>
+                  )}
+                </Show>
+              </span>
+            )}
           </Show>
         }
-      />
+      >
+        <Show when={usage()}>
+          {(current) => (
+            <div
+              class="run-details__usage"
+              id={usageId}
+              data-open={usageOpen() ? "true" : undefined}
+            >
+              <Show when={usageOpen()}>
+                <h2 class="run-details__usage-title">{t("runDetails.tokenBreakdown")}</h2>
+                <dl class="run-details__usage-rows">
+                  <For each={USAGE_COUNTERS}>
+                    {(counter) => (
+                      <div
+                        class="run-details__usage-row"
+                        data-counter={counter}
+                        data-zero={current()[counter] === 0 ? "true" : undefined}
+                      >
+                        <dt>{t(USAGE_LABELS[counter])}</dt>
+                        <dd>{tokenCount(current()[counter])}</dd>
+                      </div>
+                    )}
+                  </For>
+                </dl>
+              </Show>
+            </div>
+          )}
+        </Show>
+        <Show when={stopError()}>
+          <p class="run-details__stop-error" role="alert">
+            {t("runDetails.stopFailed")}
+          </p>
+        </Show>
+      </PageHeader>
 
       <div class="run-details__body" ref={body}>
         <div class="run-details__column">
@@ -849,16 +1235,18 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
                     </button>
                   </Show>
                   <Show
-                    when={shown().steps.some(stepHasContent)}
+                    when={contentSteps().length > 0}
                     fallback={<p class="run-details__state">{t("runDetails.empty")}</p>}
                   >
                     <ol class="run-details__steps">
-                      <For each={shown().steps.filter(stepHasContent)}>
+                      <For each={contentSteps()}>
                         {(step) => (
                           <li class="run-details__step" data-step={step.step}>
-                            <h2 class="run-details__step-title" data-step-title={step.step}>
-                              {t("runDetails.step", { count: step.step })}
-                            </h2>
+                            <span
+                              class="run-details__step-sep"
+                              data-step-title={step.step}
+                              aria-hidden="true"
+                            />
                             <Show
                               when={
                                 step.reasoning !== undefined || (step.usage?.reasoning ?? 0) > 0
@@ -881,6 +1269,8 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
                                     <ActionRow
                                       action={action}
                                       actionRun={shown().run.run}
+                                      step={step.step}
+                                      showStep={contentSteps().length > 1}
                                       computer={
                                         action.computer && action.computer !== props.homeComputer
                                           ? computerNameOf(

@@ -7926,6 +7926,13 @@ mod read_details {
         let reply = Id::new();
         let mut run = details.run.clone();
         run.reply = Some(reply);
+        run.usage = Some(neha::usage::Usage {
+            uncached_input: 10,
+            cache_read: 20,
+            cache_write: 30,
+            output: 40,
+            reasoning: 50,
+        });
         details.record_run(&run, true).await;
 
         let mcp_server = Id::new();
@@ -8146,7 +8153,13 @@ mod read_details {
                     "run": run.id,
                     "status": "succeeded",
                     "reply": reply,
-                    "usage": neha::usage::Usage::default(),
+                    "usage": neha::usage::Usage {
+                        uncached_input: 10,
+                        cache_read: 20,
+                        cache_write: 30,
+                        output: 40,
+                        reasoning: 50,
+                    },
                     "error": null,
                 }),
             )
@@ -8294,6 +8307,17 @@ mod read_details {
             .await
             .unwrap();
         assert_eq!(trace["run"]["action_count"], json!(15));
+        assert_eq!(
+            trace["usage"],
+            json!({
+                "uncached_input": 10,
+                "cache_read": 20,
+                "cache_write": 30,
+                "output": 40,
+                "reasoning": 50,
+            }),
+            "the trace carries the Run's usage breakdown for the header's token detail"
+        );
         let trace_actions = trace["steps"][0]["actions"].as_array().unwrap();
         let trace_tools = trace_actions
             .iter()

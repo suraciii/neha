@@ -4,14 +4,16 @@ import { createRecordFeed } from "@/app/model/record";
 import type {
   Account,
   Approval,
+  Chat,
   Commands,
   Group,
   GroupApproval,
   RecordEvent,
+  RunView,
   SubscriptionHandlers,
 } from "@/shared/api";
 import { createChatRuntime } from "./runtime";
-import { emptyChatState } from "./store";
+import { type ChatState, emptyChatState } from "./store";
 
 const account = { id: "u1", display_name: "Ada", is_admin: true, role: "owner" } as Account;
 const disposers: (() => void)[] = [];
@@ -27,6 +29,7 @@ function runtime(
     groups?: Group[];
     boards?: string[];
     groupFails?: boolean;
+    runShow?: RunView;
   } = {},
 ) {
   const command = vi.fn(async (name: string) => {
@@ -40,6 +43,10 @@ function runtime(
     if (name === "conversation_read" || name === "chat_read" || name === "file_list") {
       return [];
     }
+    if (name === "bot_show") return { bot: null, computer: null };
+    if (name === "question_list") return [];
+    if (name === "vault_list") return { entries: [], requests: [] };
+    if (name === "run_show" && options.runShow) return options.runShow;
     throw new Error(`unexpected command ${name}`);
   });
   let handlers!: SubscriptionHandlers;
@@ -56,6 +63,13 @@ function runtime(
   const [chatState, setChatState] = createStore({
     ...emptyChatState(),
     ...options.state,
+  });
+  const updateChat = vi.fn((patch: Partial<ChatState>) => {
+    setChatState((draft) => {
+      for (const [key, value] of Object.entries(patch)) {
+        (draft as Record<string, unknown>)[key] = value;
+      }
+    });
   });
   let value!: ReturnType<typeof createChatRuntime>;
   let record!: ReturnType<typeof createRecordFeed>;
@@ -83,7 +97,7 @@ function runtime(
       setView: vi.fn(),
       settingsOpen: () => false,
       searchOpen: () => false,
-      updateChat: vi.fn(),
+      updateChat,
       updateSettings: vi.fn(),
       updateShell: vi.fn(),
       view: () => "chats",
@@ -374,5 +388,151 @@ describe("the runtime's bounded deferred unread", () => {
     // The oldest Conversations fell out of the bounded set; the newest remain.
     expect(chatState.unread.g0).not.toBe(true);
     expect(chatState.unread.g299).toBe(true);
+  });
+});
+
+describe("the runtime's run_show restore", () => {
+  it("restores live summaries, result hints, the start clock, and Subagent key nodes", async () => {
+    const chat = {
+      id: "h1",
+      owner: "u1",
+      bot: "b1",
+      status: "working",
+      active_run: "r1",
+      plan: null,
+      full_access: false,
+      grants: [],
+      read_grants: [],
+    } as unknown as Chat;
+    const runShow = {
+      id: "r1",
+      chat: "h1",
+      bot: "b1",
+      acting: "u1",
+      command: "c1",
+      origin: "user",
+      quiet: false,
+      message: "m1",
+      delivered: true,
+      seq: "1",
+      status: "running",
+      reply: null,
+      usage: null,
+      usage_seq: "1",
+      error: null,
+      approval: null,
+      vault_request: null,
+      question: null,
+      cwd: null,
+      once_grant: null,
+      steps: [],
+      actions: [
+        {
+          id: "a1",
+          step: 1,
+          tool: "shell",
+          status: "succeeded",
+          arguments: { command: "ls" },
+          summary: "检查配置",
+          result_hint: "exit 1",
+          output: "",
+          truncated: false,
+          omitted_bytes: 0,
+          error: null,
+          image: null,
+        },
+        {
+          id: "a2",
+          step: 2,
+          tool: "read_file",
+          status: "succeeded",
+          arguments: { path: "notes.md" },
+          output: "",
+          truncated: false,
+          omitted_bytes: 0,
+          error: null,
+          image: null,
+        },
+        {
+          id: "a3",
+          step: 3,
+          tool: "list_files",
+          status: "succeeded",
+          arguments: { path: "/tmp" },
+          output: "a.txt\nb.txt\n",
+          truncated: false,
+          omitted_bytes: 0,
+          error: null,
+          image: null,
+        },
+      ],
+      plan: [{ title: "整理结果", state: "doing" }],
+    } as unknown as RunView;
+    const { value, record } = runtime({ state: { chats: [chat] }, runShow });
+    await value.selectChat(chat);
+    await vi.waitFor(() => expect(value.shownActivity()).not.toBeNull());
+    const restored = value.shownActivity();
+    expect(restored?.run).toBe("r1");
+    expect(Number.isFinite(Date.parse(restored?.startedAt ?? ""))).toBe(true);
+    expect(restored?.actions[0]).toMatchObject({
+      action: "a1",
+      summary: "检查配置",
+      resultHint: "exit 1",
+    });
+    expect(restored?.actions[1]).toMatchObject({ action: "a2", summary: "notes.md" });
+    expect(restored?.actions[1]?.resultHint ?? null).toBeNull();
+    expect(restored?.actions[2]).toMatchObject({
+      action: "a3",
+      summary: "/tmp",
+      resultHint: "2 entries",
+    });
+
+    record().handleRecordEvent(
+      event(
+        "neha.run.queued",
+        {
+          chat: "h1",
+          run: "child-1",
+          bot: "b1",
+          origin: "subagent",
+          subagent: "s1",
+          subagent_title: "Research",
+          subagent_parent: "r1",
+        },
+        "5",
+      ),
+    );
+    flush();
+    expect(value.shownActivity()?.subagents).toEqual([
+      {
+        run: "child-1",
+        title: "Research",
+        status: "running",
+        at: "2026-01-01T00:00:00.000Z",
+        bot: "b1",
+      },
+    ]);
+
+    record().handleRecordEvent(
+      event(
+        "neha.run.started",
+        {
+          chat: "h1",
+          run: "child-1",
+          bot: "b1",
+          subagent: "s1",
+          subagent_title: "Research",
+        },
+        "6",
+      ),
+    );
+    flush();
+    expect(value.shownActivity()?.subagents?.[0]?.status).toBe("running");
+
+    record().handleRecordEvent(
+      event("neha.run.finished", { run: "child-1", status: "cancelled", error: null }, "7"),
+    );
+    flush();
+    expect(value.shownActivity()?.subagents?.[0]?.status).toBe("stopped");
   });
 });

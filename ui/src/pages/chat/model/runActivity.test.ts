@@ -1,7 +1,8 @@
 import { flush } from "solid-js";
 import { describe, expect, it } from "vitest";
-import type { RunActivity } from "@/shared/api";
+import type { RunActivity, ToolAction, Usage } from "@/shared/api";
 import { createRunActivity } from "./runActivity";
+import { failActivity, stopActivity } from "./runs";
 import { screenIntentOf } from "./screenIntent";
 
 function runtime() {
@@ -13,7 +14,7 @@ function runtime() {
   });
 }
 
-function emptyActivity(): RunActivity {
+function emptyActivity(overrides: Partial<RunActivity> = {}): RunActivity {
   return {
     run: "r1",
     bot: "bot-1",
@@ -23,6 +24,21 @@ function emptyActivity(): RunActivity {
     files: [],
     error: null,
     usage: null,
+    ...overrides,
+  };
+}
+
+function shellAction(overrides: Partial<ToolAction> = {}): ToolAction {
+  return {
+    action: "a1",
+    step: 1,
+    tool: "shell",
+    server: null,
+    computer: null,
+    status: "running",
+    error: null,
+    image: null,
+    ...overrides,
   };
 }
 
@@ -160,5 +176,269 @@ describe("screen intents in Run activity", () => {
     for (const forbidden of ["amazon-login", "password", "hunter2"]) {
       expect(serialized).not.toContain(forbidden);
     }
+  });
+});
+
+describe("live action evidence and Run state", () => {
+  it("stores live summary and at, keeps them through updates, and records the result cue", () => {
+    const run = runtime();
+    const usage: Usage = {
+      uncached_input: 1,
+      cache_read: 0,
+      cache_write: 0,
+      output: 2,
+      reasoning: 0,
+    };
+    const initial = emptyActivity({
+      completed: true,
+      startedAt: "2026-01-01T00:00:00.000Z",
+    });
+    run.setActivity(initial);
+    run.setGroupActivities({ r1: initial });
+    flush();
+    run.startAction(
+      "r1",
+      1,
+      "a1",
+      "shell",
+      null,
+      "c1",
+      null,
+      "检查部署",
+      "2026-01-01T00:00:01.000Z",
+    );
+    flush();
+    expect(run.activity()?.actions[0]).toMatchObject({
+      summary: "检查部署",
+      at: "2026-01-01T00:00:01.000Z",
+    });
+    expect(run.groupActivities().r1?.actions[0]).toMatchObject({
+      summary: "检查部署",
+      at: "2026-01-01T00:00:01.000Z",
+    });
+
+    run.noteStep("r1", 2);
+    run.notePlan("r1", [{ title: "整理结果", state: "doing" }]);
+    run.noteFile("r1", "f1");
+    run.adoptUsage("r1", usage);
+    flush();
+    for (const row of [run.activity(), run.groupActivities().r1]) {
+      expect(row).toMatchObject({
+        step: 2,
+        files: ["f1"],
+        usage,
+        completed: true,
+        startedAt: "2026-01-01T00:00:00.000Z",
+      });
+      expect(row?.actions[0]).toMatchObject({
+        summary: "检查部署",
+        at: "2026-01-01T00:00:01.000Z",
+      });
+    }
+
+    run.finishAction("r1", 2, "a1", "succeeded", null, null, "exit 1");
+    flush();
+    for (const row of [run.activity(), run.groupActivities().r1]) {
+      expect(row?.actions[0]).toMatchObject({
+        action: "a1",
+        status: "succeeded",
+        summary: "检查部署",
+        at: "2026-01-01T00:00:01.000Z",
+        resultHint: "exit 1",
+      });
+      expect(row).toMatchObject({ completed: true, startedAt: "2026-01-01T00:00:00.000Z" });
+    }
+  });
+
+  it("enriches a restored running action with a replayed summary and event time", () => {
+    const run = runtime();
+    const restored = emptyActivity({
+      actions: [
+        shellAction({
+          action: "a1",
+          status: "unknown",
+          summary: undefined,
+          at: undefined,
+        }),
+      ],
+    });
+    run.setActivity(restored);
+    flush();
+    run.startAction(
+      "r1",
+      1,
+      "a1",
+      "shell",
+      null,
+      null,
+      null,
+      "检查配置",
+      "2026-01-01T00:00:02.000Z",
+    );
+    flush();
+    expect(run.activity()?.actions).toHaveLength(1);
+    expect(run.activity()?.actions[0]).toMatchObject({
+      summary: "检查配置",
+      at: "2026-01-01T00:00:02.000Z",
+    });
+    // A later replay never overwrites a summary the page already knows.
+    run.startAction("r1", 1, "a1", "shell", null, null, null, "另一件事", null);
+    flush();
+    expect(run.activity()?.actions[0]?.summary).toBe("检查配置");
+  });
+
+  it("preserves the Run's new fields when a failure or stop freezes its work", () => {
+    const value = emptyActivity({
+      step: 3,
+      startedAt: "2026-01-01T00:00:00.000Z",
+      subagents: [
+        { run: "sub-1", title: "Research", status: "succeeded", at: "2026-01-01T00:00:01.000Z" },
+      ],
+      actions: [
+        shellAction({
+          action: "a1",
+          step: 3,
+          status: "failed",
+          error: "boom",
+          summary: "检查配置",
+          at: "2026-01-01T00:00:02.000Z",
+          resultHint: "exit 2",
+        }),
+      ],
+      files: ["f1"],
+      plan: [{ title: "整理结果", state: "doing" }],
+    });
+    const failed = failActivity(value, "r1", "boom");
+    expect(failed).toMatchObject({
+      failed: true,
+      error: "boom",
+      startedAt: "2026-01-01T00:00:00.000Z",
+      subagents: value.subagents,
+      files: ["f1"],
+    });
+    expect(failed.actions[0]).toMatchObject({
+      summary: "检查配置",
+      at: "2026-01-01T00:00:02.000Z",
+      resultHint: "exit 2",
+    });
+
+    const stopped = stopActivity(value, "r1");
+    expect(stopped).toMatchObject({
+      stopped: true,
+      error: null,
+      startedAt: "2026-01-01T00:00:00.000Z",
+      subagents: value.subagents,
+    });
+    expect(stopped.actions[0]).toMatchObject({
+      summary: "检查配置",
+      at: "2026-01-01T00:00:02.000Z",
+      resultHint: "exit 2",
+    });
+  });
+
+  it("registers Subagent key nodes on the parent Run and tracks their state", () => {
+    const run = runtime();
+    run.setActivity(emptyActivity());
+    run.setGroupActivities({ r1: emptyActivity() });
+    flush();
+    run.registerSubagent("r1", {
+      run: "sub-1",
+      title: "Research",
+      status: "running",
+      at: "2026-01-01T00:00:01.000Z",
+      bot: "b2",
+    });
+    run.registerSubagent("r1", {
+      run: "sub-2",
+      title: "Builder",
+      status: "running",
+      at: "2026-01-01T00:00:02.000Z",
+    });
+    flush();
+    for (const row of [run.activity(), run.groupActivities().r1]) {
+      expect(row?.subagents).toEqual([
+        {
+          run: "sub-1",
+          title: "Research",
+          status: "running",
+          at: "2026-01-01T00:00:01.000Z",
+          bot: "b2",
+        },
+        {
+          run: "sub-2",
+          title: "Builder",
+          status: "running",
+          at: "2026-01-01T00:00:02.000Z",
+        },
+      ]);
+    }
+
+    run.noteSubagentStatus("sub-1", "succeeded");
+    flush();
+    for (const row of [run.activity(), run.groupActivities().r1]) {
+      expect(row?.subagents?.[0]).toMatchObject({
+        run: "sub-1",
+        status: "succeeded",
+        at: "2026-01-01T00:00:01.000Z",
+        bot: "b2",
+      });
+      expect(row?.subagents).toHaveLength(2);
+    }
+
+    // A status for an unknown child, or the same state again, changes nothing.
+    run.noteSubagentStatus("missing", "failed");
+    run.noteSubagentStatus("sub-1", "succeeded");
+    flush();
+    expect(run.subagentsOf("r1")).toHaveLength(2);
+  });
+
+  it("stamps and attaches the Run's start clock and subagents on a later card", () => {
+    const run = runtime();
+    run.noteStartedAt("r2", "2026-01-01T00:00:00.000Z");
+    run.noteStartedAt("r2", "2026-01-01T00:00:09.000Z");
+    run.registerSubagent("r2", {
+      run: "sub-9",
+      title: "Later",
+      status: "succeeded",
+      at: "2026-01-01T00:00:03.000Z",
+    });
+    expect(run.startedAtOf("r2")).toBe("2026-01-01T00:00:00.000Z");
+    const attached = run.attachRunState(emptyActivity({ run: "r2" }));
+    expect(attached).toMatchObject({
+      run: "r2",
+      startedAt: "2026-01-01T00:00:00.000Z",
+      subagents: [
+        { run: "sub-9", title: "Later", status: "succeeded", at: "2026-01-01T00:00:03.000Z" },
+      ],
+    });
+
+    run.startAction("r2", 1, "a1", "shell", null, null);
+    flush();
+    expect(run.groupActivities().r2).toMatchObject({
+      startedAt: "2026-01-01T00:00:00.000Z",
+      subagents: [
+        { run: "sub-9", title: "Later", status: "succeeded", at: "2026-01-01T00:00:03.000Z" },
+      ],
+    });
+  });
+
+  it("clears its internal mappings on reset and when a Conversation lets its Runs go", () => {
+    const run = runtime();
+    run.setActivity(emptyActivity());
+    flush();
+    run.registerSubagent("r1", { run: "sub-1", title: "Research", status: "running", at: null });
+    run.noteStartedAt("r1", "2026-01-01T00:00:00.000Z");
+    flush();
+    run.clearGroupActivities(["r1"]);
+    flush();
+    expect(run.subagentsOf("r1")).toEqual([]);
+    expect(run.startedAtOf("r1")).toBeNull();
+
+    run.registerSubagent("r1", { run: "sub-2", title: "Builder", status: "running", at: null });
+    run.noteStartedAt("r1", "2026-01-01T00:00:05.000Z");
+    run.reset();
+    flush();
+    expect(run.subagentsOf("r1")).toEqual([]);
+    expect(run.startedAtOf("r1")).toBeNull();
   });
 });

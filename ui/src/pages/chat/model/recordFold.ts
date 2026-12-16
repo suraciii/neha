@@ -4,6 +4,7 @@
 import type { Bot, RecordEvent, RunWait } from "@/shared/api";
 import { approvalAudience, approvalRequested } from "@/shared/lib/approvals";
 import { usageFrom } from "@/shared/lib/usage";
+import { liveActionResultHint, liveActionSummary } from "./actionIntent";
 import { readCard } from "./cards";
 import { vaultRequested } from "./credentials";
 import { applyGroupBoardEvent } from "./groupEvents";
@@ -487,13 +488,31 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     }
     if (run && chat) {
       const bot = typeof event.data.bot === "string" ? event.data.bot : null;
+      const subagentTitle =
+        typeof event.data.subagent_title === "string" ? event.data.subagent_title : "";
+      const subagent = typeof event.data.subagent === "string" || event.data.origin === "subagent";
       host.registry.noteRun(run, chat, bot, event.data.subagent_title);
       // A Subagent's turn is its parent's work in the background: it is
       // recorded here so every later event about the Run is recognized, but
       // it holds no place in the Chat's own projection.
-      if (typeof event.data.subagent === "string" || event.data.origin === "subagent") {
+      if (subagent) {
         host.registry.noteSubagent(run, chat, event.data.subagent_title, bot);
+        const parent =
+          typeof event.data.subagent_parent === "string" && event.data.subagent_parent !== ""
+            ? event.data.subagent_parent
+            : null;
+        // The parent Run's inline stream keeps a key node for this child.
+        if (parent && parent !== run) {
+          host.activity.registerSubagent(parent, {
+            run,
+            title: subagentTitle,
+            status: "running",
+            ...(event.at ? { at: event.at } : {}),
+            ...(bot ? { bot } : {}),
+          });
+        }
       }
+      host.activity.noteStartedAt(run, event.at);
       host.background.holdChatRun(chat, run, "queued");
       // The command result may hold an older place than the record does.
       if (host.activeId() === chat && host.run.isFollowing(run)) void host.run.refreshRunPlace(run);
@@ -511,7 +530,11 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
       host.registry.noteSubagent(run, chat, subagentTitle, bot);
     // A started Subagent Run updates its background line (the caller already
     // did) and nothing else: no wait, no Activity card, no follow.
-    if (host.registry.isSubagent(run)) return;
+    if (host.registry.isSubagent(run)) {
+      host.activity.noteSubagentStatus(run, "running");
+      return;
+    }
+    host.activity.noteStartedAt(run, event.at);
     setWait(host.setChatState, run, null);
     host.background.holdChatRun(chat, run, "running");
     if (host.activeId() !== chat) return;
@@ -521,18 +544,18 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     if (!host.chat.activeGroup) {
       host.background.updateGroupActivity(
         run,
-        (current) => current ?? host.run.initialActivity(run),
+        (current) => current ?? host.run.initialActivity(run, event.at),
       );
     }
     if (host.run.isFollowing(run)) {
-      host.run.advanceRun(run, "running");
+      host.run.advanceRun(run, "running", undefined, event.at);
     } else if (host.run.followed()) {
       // Another Run of this Bot left the queue; read the place we hold now.
       const followed = host.run.followed();
       if (followed?.step === "queued") void host.run.refreshRunPlace(followed.run);
     } else {
       // Another client started this Run; follow it from the record.
-      host.run.followRun(run, "running");
+      host.run.followRun(run, "running", undefined, event.at);
     }
     return;
   }
@@ -571,6 +594,7 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     const action = actionOf(event.data);
     const target = typeof event.data.computer === "string" ? event.data.computer : null;
     const intent = screenIntentOf(tool, server, event.data.arguments);
+    const summary = liveActionSummary(tool, server, event.data.arguments);
     // A reopened Chat can replay this start before its Run is followed, so
     // remember the safe intent before the keepsRun gate. A later ActionFinished
     // or RunFinished forgets it; an Unknown action with this evidence is the
@@ -585,6 +609,8 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
         server,
         target,
         intent ?? host.activity.cachedActionIntent(run, action),
+        summary,
+        event.at,
       );
       // Remember which actions ran on an SSH Computer: a granted one may be
       // shown while the Chat's Home is Local or Hosted.
@@ -597,6 +623,16 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     const error = typeof event.data.error === "string" ? event.data.error : null;
     const image = typeof event.data.image === "string" ? event.data.image : null;
     const status = actionStatusOf(event.data.status);
+    const shell = event.data.shell;
+    const resultHint = liveActionResultHint({
+      tool: toolOf(event.data),
+      server: serverOf(event.data),
+      status: typeof event.data.status === "string" ? event.data.status : null,
+      output: typeof event.data.output === "string" ? event.data.output : null,
+      truncated: event.data.truncated === true,
+      omittedBytes: typeof event.data.omitted_bytes === "number" ? event.data.omitted_bytes : null,
+      exitCode: shell?.exit_code ?? null,
+    });
     // A Run a stop settled is no longer active, so its interrupted action's
     // end belongs to the stopped row that already holds the tool.
     if (host.run.keepsRun(run)) {
@@ -607,6 +643,7 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
         status,
         error,
         image,
+        resultHint,
       );
     } else {
       host.activity.finishStoppedAction(
@@ -616,6 +653,7 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
         status,
         error,
         image,
+        resultHint,
       );
     }
     // An SSH Computer's connection state changes in the pool, not on the
@@ -635,6 +673,14 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     // caller already removed the line; the title and ownership it kept must
     // not outlive the Run, and no Chat state may settle from a child's end.
     if (host.registry.isSubagent(run)) {
+      host.activity.noteSubagentStatus(
+        run,
+        event.data.status === "failed"
+          ? "failed"
+          : event.data.status === "cancelled"
+            ? "stopped"
+            : "succeeded",
+      );
       host.run.settle(run);
       // A Subagent's end takes the waits it asked for with it: its Card and
       // its identity leave before the background line does.

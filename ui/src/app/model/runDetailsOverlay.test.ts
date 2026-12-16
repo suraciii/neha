@@ -52,3 +52,81 @@ it("a reset keeps an older history entry from reopening the previous session", a
   dispose();
   trigger.remove();
 });
+
+it("reopening the open Run with a new action moves the reader without stacking a layer", () => {
+  const first = document.createElement("button");
+  const second = document.createElement("button");
+  document.body.append(first, second);
+  let overlay!: ReturnType<typeof createRunDetailsOverlay>;
+  let dispose!: () => void;
+  createRoot((stop) => {
+    dispose = stop;
+    overlay = createRunDetailsOverlay({ isMobile: () => false });
+  });
+  flush(() => overlay.open("run-1", first, "act-1"));
+  expect(overlay.run()).toBe("run-1");
+  expect(overlay.focusAction()).toBe("act-1");
+  flush(() => overlay.open("run-1", second, "act-2"));
+  expect(overlay.run()).toBe("run-1");
+  expect(overlay.focusAction()).toBe("act-2");
+  // One layer remains, so one Back leaves the reader entirely.
+  flush(() => overlay.close());
+  expect(overlay.run()).toBeNull();
+  expect(overlay.focusAction()).toBeNull();
+  dispose();
+  first.remove();
+  second.remove();
+});
+
+it("returns from a child Run to the parent's Run and its action", () => {
+  const trigger = document.createElement("button");
+  document.body.append(trigger);
+  let overlay!: ReturnType<typeof createRunDetailsOverlay>;
+  let dispose!: () => void;
+  createRoot((stop) => {
+    dispose = stop;
+    overlay = createRunDetailsOverlay({ isMobile: () => false });
+  });
+  flush(() => overlay.open("parent", trigger, "act-parent"));
+  flush(() => overlay.open("child", trigger));
+  expect(overlay.run()).toBe("child");
+  expect(overlay.focusAction()).toBeNull();
+  flush(() => overlay.close());
+  expect(overlay.run()).toBe("parent");
+  expect(overlay.focusAction()).toBe("act-parent");
+  flush(() => overlay.close());
+  expect(overlay.run()).toBeNull();
+  expect(overlay.focusAction()).toBeNull();
+  dispose();
+  trigger.remove();
+});
+
+it("restores only the Run from history, without its action", async () => {
+  history.replaceState({}, "");
+  const trigger = document.createElement("button");
+  document.body.append(trigger);
+  let overlay!: ReturnType<typeof createRunDetailsOverlay>;
+  let dispose!: () => void;
+  createRoot((stop) => {
+    dispose = stop;
+    overlay = createRunDetailsOverlay({ isMobile: () => true });
+  });
+  flush(() => overlay.open("run-1", trigger, "act-1"));
+  const back = new Promise<void>((resolve) => {
+    window.addEventListener("popstate", () => resolve(), { once: true });
+  });
+  history.back();
+  await back;
+  expect(overlay.run()).toBeNull();
+  expect(overlay.focusAction()).toBeNull();
+  const forward = new Promise<void>((resolve) => {
+    window.addEventListener("popstate", () => resolve(), { once: true });
+  });
+  history.forward();
+  await forward;
+  expect(overlay.run()).toBe("run-1");
+  // The history marker keeps only the Run, so Forward opens at the start.
+  expect(overlay.focusAction()).toBeNull();
+  dispose();
+  trigger.remove();
+});

@@ -113,6 +113,7 @@ export function failActivity(
 ): RunActivity {
   const mine = current && current.run === run ? current : null;
   return {
+    ...(mine ?? {}),
     run,
     step: mine?.step ?? 0,
     actions: mine ? mine.actions.map((action) => ({ ...action })) : [],
@@ -134,6 +135,7 @@ export function stopActivity(
 ): RunActivity {
   const mine = current && current.run === run ? current : null;
   return {
+    ...(mine ?? {}),
     run,
     step: mine?.step ?? 0,
     actions: mine ? mine.actions.map((action) => ({ ...action })) : [],

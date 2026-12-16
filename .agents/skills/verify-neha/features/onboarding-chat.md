@@ -4,7 +4,7 @@
 
 - `setup-owner`: First-run Owner registration through the one-time `#token` setup URL printed by `neha serve`.
 - `provider-connect`: Connecting a catalog or custom OpenAI-compatible Provider, diagnosing a missing `/v1` suffix, and selecting Models.
-- `first-bot-chat`: Creating the first Bot, sending a Chat Message, executing a tool call (`write_file`), and opening the Run summary beside the reply.
+- `first-bot-chat`: Creating the first Bot, sending a Chat Message, executing a tool call (`write_file`), and opening the Run process beside the reply.
 - `bot-overview`: The Chat title toggles Activity and Library. The gear opens Bot settings separately.
 - `background-processes`: The Chat header pill and **Activity → Computer** list background processes, with a tool badge for `dsh`/`pi`/`codex`/`claude`, copyable working directory, session identifier, and output, a live read-only terminal preview, a wide terminal dialog, and a two-step Stop on every surface.
 - `chat-persistence`: Restarting `neha serve` and confirming Chat history and workspace files survive.
@@ -15,7 +15,7 @@
 - Submitting `input[name="identifier"]` and `input[name="password"]` lands in the Provider connection flow (**Custom endpoint** opens `input[name="base_url"]`, `input[name="api_key"]`, **Test connection**, and **Fetch available models**).
 - Once a Provider and default Model exist, the roster's **New** -> **New Bot** (`input[name="bot_name"]` -> **Create Bot**) opens the Bot's Chat with `textarea[name="message"]` and `button[aria-label="Send Message"]`.
 - At 1440px in a fresh browser, confirm the overview starts closed. Leave a draft in Chat, select the Bot's name, choose **Library**, open **Bot settings**, edit **Working instructions**, blur, then **Undo**. Back must restore the selected Library and the draft. Resize the two vertical separators; reload to check their widths, then double-click each to reset. Close the overview and reload to verify it stays closed. At 390px, open the overview from the Bot's name; Back from settings must return through the overview to the Chat.
-- With a management-enabled Bot and a Provider that calls `space_create_bot`, check that the reply links to the newly created Bot even with Run details off. Follow **Open Chat**, choose an example without sending it, and preview the Primary Bot without leaving the draft.
+- With a management-enabled Bot and a Provider that calls `space_create_bot`, check that the reply links to the newly created Bot from the reply actions. Follow **Open Chat**, choose an example without sending it, and preview the Primary Bot without leaving the draft.
 - With a background process running (for example a Bot that called `process_start` with `background: true`), the Chat header shows **1 background process**. Open it to check the tool badge, working directory copy, session copy or resume command copy, and the inline terminal that refreshes while the process runs. Expand it (`.process-dialog-open`) to check the wide read-only dialog closes the Popover, keeps its final frame after a two-step Stop, and shows **Output is no longer kept for this process.** when the Computer drops the ended session; closing the dialog returns focus to `.chat__processes`. At 390px confirm the toolbar does not overflow.
 - CLI entry points: `neha bot create <name>`, `neha chat list`, `neha chat send --bot <name> "<text>" --follow`.
 
@@ -37,7 +37,7 @@ just smoke-browser
 node .agents/skills/verify-neha/control-neha.mjs teardown --state "$STATE"
 ```
 
-Observed success: `proof.json` reports `checks.ownerSession.status === 200`, `checks.bundledUi.status === 200`, and `checks.mockModel.models` contains `smoke-model`. For browser runs, `control-neha.mjs smoke --browser` captures an HTTP-OK entry-page screenshot (`browser-entry.png`) with zero page errors. `just smoke-browser` (`scripts/e2e/smoke.mjs`) exercises the full walkthrough: hover reveals **Copy message**, the phone's **Message actions** menu opens **Run details**, and `smoke.txt` survives a restart and restore on disk.
+Observed success: `proof.json` reports `checks.ownerSession.status === 200`, `checks.bundledUi.status === 200`, and `checks.mockModel.models` contains `smoke-model`. For browser runs, `control-neha.mjs smoke --browser` captures an HTTP-OK entry-page screenshot (`browser-entry.png`) with zero page errors. `just smoke-browser` (`scripts/e2e/smoke.mjs`) exercises the full walkthrough: hover reveals **Copy message**, the phone's **Message actions** menu opens **View process**, and `smoke.txt` survives a restart and restore on disk.
 
 ## Gotchas
 

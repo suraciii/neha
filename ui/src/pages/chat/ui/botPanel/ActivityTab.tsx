@@ -1,16 +1,7 @@
 import { type Accessor, createEffect, createSignal, For, onCleanup, Show } from "solid-js";
-import type {
-  Bot,
-  ChatStatus,
-  Commands,
-  Computer,
-  RunActivity,
-  RunListItem,
-  RunListResult,
-} from "@/shared/api";
+import type { Bot, ChatStatus, Commands, Computer, RunActivity, RunListItem } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
 import { dateTimeLabel, durationLabel } from "@/shared/lib/format";
-import { runDetailsEnabled } from "@/shared/lib/runDetails";
 import { toolDisplayName } from "@/shared/lib/toolNames";
 import { formatRunCost } from "@/shared/lib/usage";
 import Row from "@/shared/ui/DetailRow";
@@ -28,7 +19,7 @@ interface ActivityTabProps {
   activity: Accessor<RunActivity | null>;
   // BotPanel's Show callback: bot().usage, the Bot's retained Usage totals.
   usage: Accessor<Bot["usage"]>;
-  // Recent runs reads only while this tab is visible and the reader opted in.
+  // Recent runs reads only while this tab is visible.
   active: boolean;
   botId: Accessor<string>;
   groupIds: string[];
@@ -104,13 +95,13 @@ export default function ActivityTab(props: ActivityTabProps) {
   }
 
   createEffect(
-    () => [props.active, runDetailsEnabled(), props.botId()] as const,
-    ([active, enabled, bot]) => {
+    () => [props.active, props.botId()] as const,
+    ([active, bot]) => {
       recentGeneration += 1;
       setRecentRuns([]);
       setRecentCursor(null);
       setRecentState("idle");
-      if (active && enabled && bot !== "") void readRecentRuns(bot, null);
+      if (active && bot !== "") void readRecentRuns(bot, null);
     },
   );
   onCleanup(() => {
@@ -233,7 +224,7 @@ export default function ActivityTab(props: ActivityTabProps) {
         </div>
       </Show>
 
-      <Show when={props.active && runDetailsEnabled()}>
+      <Show when={props.active}>
         <section class="bot-section bot-recent-runs" aria-labelledby="bot-recent-runs-title">
           <h2 class="bot-section__title" id="bot-recent-runs-title">
             {t("runDetails.recentRuns")}

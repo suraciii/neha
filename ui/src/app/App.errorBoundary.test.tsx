@@ -5,7 +5,6 @@ import { fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Message } from "@/shared/api";
-import { setRunDetailsEnabled } from "@/shared/lib/runDetails";
 import { runListItem, runTraceResult, space } from "@/test/fakeSpace";
 import { button, drain, element, openChat, renderApp, useView } from "@/test/view";
 
@@ -63,7 +62,6 @@ describe("App fault isolation", () => {
   afterEach(() => {
     fault.boards = false;
     fault.runReader = false;
-    flush(() => setRunDetailsEnabled(false));
   });
 
   it("keeps the shell mounted when a surface throws and Retry brings it back", async () => {
@@ -95,12 +93,11 @@ describe("App fault isolation", () => {
 
   it("closes a persistently failing Run reader instead of reopening it", async () => {
     fault.runReader = true;
-    flush(() => setRunDetailsEnabled(true));
     space.messages = [reply()];
     space.runTraces.r1 = runTraceResult(runListItem());
     const view = await openChat();
     try {
-      flush(() => fireEvent.click(element(view, ".chat__run-entry")));
+      flush(() => fireEvent.click(element(view, ".chat__run-action")));
       await waitFor(() =>
         expect(view.container.textContent).toContain("This part could not be shown"),
       );

@@ -532,13 +532,13 @@ async function withBrowser(options, mock, home, username, password) {
     }
     await menu.click();
     await page.getByRole("menuitem", { name: "Copy message" }).waitFor();
-    await page.getByRole("menuitem", { name: /Run details.*1 action\b/i }).click();
+    await page.getByRole("menuitem", { name: /View process.*1 action\b/i }).click();
     await reader.getByText(/smoke\.txt/i).first().waitFor();
     await reader.getByRole("button", { name: "Back" }).click();
     await reader.waitFor({ state: "hidden" });
     if (desktop) await page.setViewportSize(desktop);
     assertSmokeFile(home, "before the restart");
-    log("hover revealed Copy; the phone menu opened Run details and returned to Chat");
+    log("hover revealed Copy; the phone menu opened View process and returned to Chat");
     await page.waitForTimeout(500);
     const chatUrl = page.url();
 

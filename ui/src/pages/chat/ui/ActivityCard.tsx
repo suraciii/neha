@@ -1,12 +1,11 @@
-import type { JSX } from "@solidjs/web";
 import {
   createEffect,
   createMemo,
   createSignal,
   createUniqueId,
   For,
-  onSettled,
   Show,
+  untrack,
 } from "solid-js";
 import type {
   BotPicture,
@@ -14,46 +13,32 @@ import type {
   FileSummary,
   PlanState,
   RunActivity,
+  SubagentActivity,
   ToolAction,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { computerNameOf } from "@/shared/lib/computerIdentity";
 import { hostedWorkerState } from "@/shared/lib/computerState";
-import { holdFocusIn } from "@/shared/lib/focusTrap";
 import {
   failureLooksLikeModel,
   failureLooksLikeOfflineComputer,
   offlineFailureBelongsToComputer,
 } from "@/shared/lib/runFailure";
-import { openCoveredLayer } from "@/shared/lib/shortcuts";
 import { toolDisplayName } from "@/shared/lib/toolNames";
-import { hasUsage } from "@/shared/lib/usage";
 import { createNarrowViewport } from "@/shared/lib/viewport";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import FileCard from "@/shared/ui/FileCard";
 import Icon from "@/shared/ui/Icon";
-import PageHeader from "@/shared/ui/PageHeader";
-import UsageCounts from "@/shared/ui/UsageCounts";
 import { isComputerTool } from "../model/computer";
-import { planProgress, runFailure, runningTool, usedTools } from "../model/runs";
+import { planProgress, runFailure } from "../model/runs";
 import "./ActivityCard.css";
 
-export interface ActivityTarget {
-  run: string;
-  thread?: string;
-  message?: string;
-}
-
-export interface ActivityNavigation {
-  selected: () => ActivityTarget | null;
-  open: (target: ActivityTarget, trigger: HTMLElement) => void;
-  close: () => void;
-}
-
-interface ActivityCardProps {
+export interface ActivityCardProps {
   activity: RunActivity;
-  navigation?: ActivityNavigation;
-  thread?: string;
+  // Controlled by the parent: a Group's rows open one at a time, and the
+  // reader's open panel stays open when its Run completes.
+  expanded: boolean;
+  onExpandChange: (open: boolean) => void;
   botName: string;
   botPicture?: BotPicture | null;
   // The Chat's Files, so a produced File can name itself.
@@ -66,20 +51,17 @@ interface ActivityCardProps {
   stopped: boolean;
   // A Group holds several Bots' Runs, so each activity row names its own Bot.
   showBot?: boolean;
-  onOpenRun?: (run: string, trigger: HTMLElement) => void;
+  onOpenRun?: (run: string, trigger: HTMLElement, focusAction?: string) => void;
   // A failed Run that looks like a Model or Provider problem offers the
   // Settings → Models shortcut beside its reason.
   onOpenSettingsModels?: () => void;
   // The Computers the Chat knows, so an action on another machine names it.
-  // Without one of these sources a row stays as it was: a single-machine Chat
-  // adds no noise, and the page that has not wired names shows no wrong one.
   computers?: Computer[];
   computerNames?: Record<string, string>;
   // The Bot's Home Computer id. Acting there is the everyday case and carries
   // no prefix; only an action elsewhere says where it went.
   homeComputer?: string | null;
-  // The Bot's Home Computer snapshot, when known (needed for shared Bots whose
-  // Home Computer is not in the viewer's own `computers` list).
+  // The Bot's Home Computer snapshot, when known.
   homeComputerView?: Computer | null;
   // The Chat's Home Computer is this machine, and it is offline.
   thisComputerOffline?: boolean;
@@ -92,12 +74,29 @@ interface ActivityCardProps {
 // replays it as absent, which reads as Home.
 type LocatedAction = ToolAction & { computer?: string | null };
 
+type FlowActionItem = { kind: "action"; items: ToolAction[]; time: number | null };
+type FlowSubagentItem = { kind: "subagent"; node: SubagentActivity; time: number | null };
+type FlowItem = FlowActionItem | FlowSubagentItem;
+
+// How many of the newest flow entries stay visible before the reader opens the
+// earlier ones: the desktop column holds a few more than a phone.
+export function visibleActionCount(narrow: boolean): number {
+  return narrow ? 4 : 6;
+}
+
 // How one action ended, in the reader's language.
-function statusOf(action: ToolAction): string {
-  if (action.status === "running") return t("chat.activity.running");
-  if (action.status === "succeeded") return t("chat.activity.succeeded");
-  if (action.status === "failed") return t("chat.activity.failed");
+function statusLabel(status: ToolAction["status"]): string {
+  if (status === "running") return t("chat.activity.running");
+  if (status === "succeeded") return t("chat.activity.succeeded");
+  if (status === "failed") return t("chat.activity.failed");
   return t("chat.activity.unknown");
+}
+
+function markClass(status: ToolAction["status"]): string {
+  if (status === "running") return "running";
+  if (status === "succeeded") return "succeeded";
+  if (status === "failed") return "failed";
+  return "unknown";
 }
 
 // How one plan entry stands, in the reader's language.
@@ -107,75 +106,129 @@ function planStateOf(state: PlanState): string {
   return t("chat.activity.plan.pending");
 }
 
-// Live activity uses only the projection already visible in Chat. It never
-// requests the opt-in trace, which can contain reasoning and tool arguments.
-export function ActivityPage(props: {
-  botName: string;
-  botPicture?: BotPicture | null;
-  onClose: () => void;
-  children: JSX.Element;
-}) {
-  const id = createUniqueId();
-  const modal = createNarrowViewport();
-  let root: HTMLDivElement | undefined;
-  let back: HTMLButtonElement | undefined;
-  onSettled(() => {
-    back?.focus({ preventScroll: true });
-    return openCoveredLayer({ id: "run-activity", close: props.onClose }, root);
-  });
-  createEffect(modal, (narrow) => {
-    if (narrow) return holdFocusIn({ panel: () => root, fallback: () => back });
-  });
-  return (
-    <div
-      ref={root}
-      class="activity-page page"
-      role="dialog"
-      aria-modal={modal() ? "true" : undefined}
-      aria-labelledby={id}
-    >
-      <PageHeader
-        titleId={id}
-        title={t("runDetails.title")}
-        sub={props.botName}
-        start={<BotAvatar name={props.botName} picture={props.botPicture} size="md" />}
-        backLabel={t("common.back")}
-        backRef={(element) => {
-          back = element;
-        }}
-        onBack={props.onClose}
-      />
-      <div class="page__body">{props.children}</div>
-    </div>
-  );
+// The event time of one action or Subagent node, when it carries a valid one.
+function timeOf(at: string | null | undefined): number | null {
+  if (typeof at !== "string" || at.trim() === "") return null;
+  const parsed = Date.parse(at);
+  return Number.isFinite(parsed) ? parsed : null;
 }
 
-// Keep a failure's reason visible in the stream. During work the same details
-// open on their own page without displacing the draft or the last Message.
-export default function ActivityCard(props: ActivityCardProps) {
-  const [opened, setOpened] = createSignal(false);
-  // A failed Run opens itself: its reason is what the User came to read.
-  createEffect(
-    () => props.failed,
-    (failed) => {
-      if (failed) setOpened(true);
-    },
-  );
+// Merges the Run's actions with its Subagent key nodes into one stream. An
+// action without a time keeps its place; a timed Subagent node sits before the
+// first action that started later, otherwise at the end.
+function buildFlow(
+  actions: readonly ToolAction[],
+  subagents: readonly SubagentActivity[],
+): FlowItem[] {
+  const ordered: FlowItem[] = actions.map((action) => ({
+    kind: "action",
+    items: [action],
+    time: timeOf(action.at),
+  }));
+  const children = subagents
+    .map((node, index) => ({ node, index, time: timeOf(node.at) }))
+    .sort((left, right) => {
+      if (left.time === right.time) return left.index - right.index;
+      if (left.time === null) return 1;
+      if (right.time === null) return -1;
+      return left.time - right.time;
+    });
+  for (const child of children) {
+    const item: FlowItem = { kind: "subagent", node: child.node, time: child.time };
+    const at = child.time;
+    if (at !== null) {
+      const index = ordered.findIndex(
+        (entry) => entry.kind === "action" && entry.time !== null && entry.time > at,
+      );
+      if (index >= 0) {
+        ordered.splice(index, 0, item);
+        continue;
+      }
+    }
+    ordered.push(item);
+  }
+  return mergeAdjacent(ordered);
+}
 
-  // The plan the Run holds now, and how far it has come. Its entries are the
-  // whole list, oldest first, so the count and the bar follow the record's
-  // newest write; the Computer panel reads the same count.
+// Consecutive succeeded actions of the same tool and server read as one row;
+// any other outcome, and every Subagent node, breaks the run.
+function mergeAdjacent(entries: readonly FlowItem[]): FlowItem[] {
+  const result: FlowItem[] = [];
+  for (const entry of entries) {
+    if (entry.kind !== "action") {
+      result.push(entry);
+      continue;
+    }
+    const action = entry.items[0];
+    const last = result.at(-1);
+    if (
+      action &&
+      action.status === "succeeded" &&
+      last?.kind === "action" &&
+      last.items.length > 0 &&
+      last.items.every((known) => known.status === "succeeded") &&
+      last.items[0]?.tool === action.tool &&
+      (last.items[0]?.server ?? null) === (action.server ?? null)
+    ) {
+      last.items.push(action);
+    } else {
+      result.push(entry);
+    }
+  }
+  return result;
+}
+
+// The tool a row names when it has no summary, translated for a built-in and
+// kept as the server spelled it for an external one.
+function actionToolName(action: ToolAction): string {
+  return toolDisplayName(action.tool, action.server != null);
+}
+
+function actionSummary(action: ToolAction): string | null {
+  const value = action.summary?.trim();
+  return value ? value : null;
+}
+
+// The human label of one action row: the tool's name and its intent phrase,
+// with no repetition when the phrase already names the tool.
+function actionLabel(action: ToolAction): string {
+  const name = actionToolName(action);
+  const summary = actionSummary(action);
+  if (!summary) return name;
+  if (summary === action.tool || summary === name) return name;
+  if (action.server != null && summary.toLowerCase().includes(action.tool.toLowerCase())) {
+    return summary;
+  }
+  return `${name} · ${summary}`;
+}
+
+// A merged row names its first action's summary, or the tool when it has none.
+function mergedLabel(action: ToolAction): string {
+  return actionSummary(action) ?? actionToolName(action);
+}
+
+// The Space's merged template carries `×{count}`; a missing placeholder in a
+// catalog still leaves the count visible to the reader.
+function mergedText(label: string, count: number): string {
+  const text = t("chat.activity.merged", { label, count });
+  return text.includes(`×${count}`) ? text : `${text} ×${count}`;
+}
+
+export default function ActivityCard(props: ActivityCardProps) {
+  const panelId = createUniqueId();
+  const narrow = createNarrowViewport();
   const plan = () => props.activity.plan;
   const progress = createMemo(() => planProgress(plan()));
   const done = () => progress().done;
   const total = () => progress().total;
-  // The share of the bar to fill. A plan with no entry has nothing to show, so
-  // the bar only renders for one with entries.
-  const percent = () => (total() === 0 ? 0 : Math.round((done() / total()) * 100));
+  // A Group's non-acting viewer sees only coarse state: no plan, actions,
+  // Files, or failure details of someone else's Run.
+  const observer = () => Boolean(props.showBot) && !props.onOpenRun;
   // Why the Run failed: its own reason, else the last action that failed.
   // A Local Computer that is offline answers with a server sentence meant for
   // the Model; the reader gets the same fact in their own language instead.
   const reason = () => {
+    if (observer()) return null;
     const why = runFailure(props.activity);
     if (!why) return null;
     const homeId = props.homeComputer ?? props.homeComputerView?.id ?? null;
@@ -188,17 +241,14 @@ export default function ActivityCard(props: ActivityCardProps) {
   // Only a failure that names the Model or Provider layer sends the reader to
   // Settings → Models; a failed tool has its own explanation here.
   const needsModelsSettings = () => failureLooksLikeModel(reason());
-  const usage = () => (hasUsage(props.activity.usage) ? props.activity.usage : null);
-  const hasActivity = () =>
-    total() > 0 ||
-    props.activity.actions.length > 0 ||
-    props.activity.files.length > 0 ||
-    !!usage() ||
-    !!reason();
+
+  // The Run is still working: a normal completion or a stop ends the live
+  // state, and the panel then freezes what the record holds.
+  const working = () => !props.failed && !props.stopped && !props.activity.completed;
 
   // The Hosted Computer one running action is waiting to wake, when any.
   const wakingTargetOf = (action: ToolAction): Computer | null => {
-    if (props.failed || props.stopped || action.status !== "running") return null;
+    if (!working() || action.status !== "running") return null;
     const explicit = (action as LocatedAction).computer ?? null;
     const targetId =
       explicit ??
@@ -230,43 +280,142 @@ export default function ActivityCard(props: ActivityCardProps) {
     return t("chat.activity.waking", { computer: name });
   };
 
-  // Name the work in progress, not the history of tools that already finished.
-  // The plan can say more about the task than the underlying tool does.
-  const working = () => !props.failed && !props.stopped;
-  const onPage = () => {
-    const selected = props.navigation?.selected();
-    return (
-      working() &&
-      selected?.run === props.activity.run &&
-      !selected.message &&
-      selected.thread === props.thread
-    );
+  const lastRunningAction = (): ToolAction | null => {
+    const actions = props.activity.actions;
+    for (let index = actions.length - 1; index >= 0; index -= 1) {
+      const action = actions[index];
+      if (action?.status === "running") return action;
+    }
+    return null;
   };
-  function open(trigger: HTMLButtonElement) {
-    if (!working()) setOpened(!opened());
-    else if (!hasActivity() && props.onOpenRun) props.onOpenRun(props.activity.run, trigger);
-    else props.navigation?.open({ run: props.activity.run, thread: props.thread }, trigger);
-  }
+
+  const afterActionSummary = (): string | null => {
+    const actions = props.activity.actions;
+    const last = actions[actions.length - 1];
+    if (!last) return null;
+    return actionSummary(last) ?? actionToolName(last);
+  };
+
+  const completedLabel = (): string => {
+    const count = props.activity.actions.length;
+    return count === 1 ? t("chat.activity.completed.one") : t("chat.activity.completed", { count });
+  };
+
+  // The quiet L0 line: one human phrase in strict priority order, never a
+  // bare step number. A Group observer sees only the coarse state.
   const title = createMemo(() => {
     if (working()) {
+      const waking = wakingLabel();
+      if (waking) return waking;
+      if (observer()) return t("chat.activity.thinking");
+      const running = lastRunningAction();
+      if (running) {
+        const summary = actionSummary(running);
+        if (summary) return t("chat.activity.workingIntent", { intent: summary });
+        return t("chat.activity.workingTool", { tool: actionToolName(running) });
+      }
       const doing = plan().find((entry) => entry.state === "doing");
-      const focus = wakingLabel() || doing?.title.trim() || runningTool(props.activity.actions);
-      if (focus) return focus;
+      if (doing) {
+        return t("chat.activity.planDoing", {
+          title: doing.title,
+          done: done(),
+          total: total(),
+        });
+      }
+      const after = afterActionSummary();
+      if (after) return t("chat.activity.afterAction", { summary: after });
+      return t("chat.activity.thinking");
     }
-    const label = props.stopped
-      ? t("chat.stopped")
-      : props.failed
-        ? t("chat.failed")
-        : t("chat.working");
-    const step = props.activity.step;
-    return total() === 0 && step > 0
-      ? `${label} · ${t("chat.activity.step", { count: step })}`
-      : label;
+    if (props.stopped) return t("chat.stopped");
+    if (props.failed) return t("chat.failed");
+    if (props.activity.completed) return completedLabel();
+    return t("chat.working");
   });
 
+  // A row with no real process details is text only: no chevron, no button,
+  // and no click. A non-zero Usage counter alone is not a detail.
+  const hasDetails = () => {
+    if (observer()) return false;
+    return (
+      total() > 0 ||
+      props.activity.actions.length > 0 ||
+      (props.activity.subagents?.length ?? 0) > 0 ||
+      props.activity.files.length > 0 ||
+      !!reason()
+    );
+  };
+
+  // The elapsed clock runs only while the Run works, and only after 30s does
+  // it take any room beside the phrase.
+  const startedMs = (): number | null => {
+    const value = props.activity.startedAt;
+    if (typeof value !== "string" || value.trim() === "") return null;
+    const parsed = Date.parse(value);
+    return Number.isFinite(parsed) ? parsed : null;
+  };
+  const [now, setNow] = createSignal(Date.now());
+  createEffect(
+    () => (working() ? startedMs() : null),
+    (start) => {
+      if (start === null) return;
+      setNow(Date.now());
+      const timer = setInterval(() => setNow(Date.now()), 1000);
+      return () => clearInterval(timer);
+    },
+  );
+  const elapsedSeconds = (): number => {
+    if (!working()) return 0;
+    const start = startedMs();
+    if (start === null) return 0;
+    return Math.max(0, Math.floor((now() - start) / 1000));
+  };
+  const elapsedLabel = (): string | null => {
+    const seconds = elapsedSeconds();
+    if (seconds < 30) return null;
+    if (seconds < 60) return `${seconds}s`;
+    if (seconds < 3600) return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+    return `${Math.floor(seconds / 3600)}h ${Math.floor((seconds % 3600) / 60)}m`;
+  };
+
+  // A failed Run opens itself once when its details are first available,
+  // because its reason is what the User came to read. The parent still owns
+  // the expanded state: a later collapse (the reader closing the row, or a
+  // Group's accordion opening another Bot) never triggers a second open, and a
+  // fresh failure after a healthy phase can open once again.
+  let autoOpened = false;
+  createEffect(
+    () => {
+      if (!props.failed) return "idle";
+      return hasDetails() ? "open" : "waiting";
+    },
+    (state) => {
+      if (state === "idle") {
+        autoOpened = false;
+        return;
+      }
+      if (state !== "open" || autoOpened) return;
+      autoOpened = true;
+      if (!untrack(() => props.expanded)) props.onExpandChange?.(true);
+    },
+  );
+
+  const subagentList = () => props.activity.subagents ?? [];
+  const flow = createMemo(() => buildFlow(props.activity.actions, subagentList()));
+  const limit = () => visibleActionCount(narrow());
+  const [earlierOpen, setEarlierOpen] = createSignal(false);
+  const earlierCount = () => Math.max(0, flow().length - limit());
+  const visibleEntries = () => (earlierOpen() ? flow() : flow().slice(-limit()));
+  // The visible rows changed (a new action, a status, a Subagent node), so an
+  // open earlier list folds back to the newest window.
+  createEffect(
+    () => `${props.activity.run}\u0000${flow().length}`,
+    () => {
+      setEarlierOpen(false);
+    },
+  );
+
   // The machine one action ran on, when it is not Home. A Chat whose page has
-  // not said where Home is leaves the row alone: prefixing every Computer
-  // action would put a machine name back on the everyday line.
+  // not said where Home is leaves the row alone.
   const actionComputer = (action: ToolAction): string | null => {
     const home = props.homeComputer;
     const target = (action as LocatedAction).computer;
@@ -274,12 +423,46 @@ export default function ActivityCard(props: ActivityCardProps) {
     return computerNameOf(target, props.computers, props.computerNames);
   };
 
+  // A new flow entry keeps the open panel at its newest line. Opening the
+  // earlier list does not change this signature, so it never pulls the reader
+  // back down.
+  const streamSignature = () =>
+    flow()
+      .map((entry) =>
+        entry.kind === "action"
+          ? `a:${entry.items.map((action) => `${action.action}:${action.status}:${action.resultHint ?? ""}`).join(",")}`
+          : `s:${entry.node.run}:${entry.node.status}`,
+      )
+      .join("|");
+  let panelElement: HTMLDivElement | undefined;
+  createEffect(
+    () => (props.expanded ? streamSignature() : null),
+    (signature) => {
+      if (signature === null) return;
+      queueMicrotask(() => {
+        if (!panelElement) return;
+        const scroller = panelElement.closest<HTMLElement>(".chat__live") ?? panelElement;
+        scroller.scrollTop = scroller.scrollHeight;
+      });
+    },
+  );
+
+  const showLive = () =>
+    working() && !props.activity.actions.some((action) => action.status === "running");
+  const liveText = () =>
+    props.activity.actions.length === 0 && subagentList().length === 0
+      ? t("chat.activity.thinking")
+      : t("chat.activity.thinkingNext");
+
+  const botState = () =>
+    props.failed ? "blocked" : props.stopped ? "idle" : working() ? "working" : "idle";
+
   const Summary = () => (
     <>
       <BotAvatar
         name={props.botName}
         picture={props.botPicture}
-        state={props.failed ? "blocked" : props.stopped ? "idle" : "working"}
+        state={botState()}
         pose={working() ? "front" : "still"}
         showDot={false}
         size="sm"
@@ -293,147 +476,159 @@ export default function ActivityCard(props: ActivityCardProps) {
       <span class="activity__title" title={title()}>
         {title()}
       </span>
-      <Show when={!working() && total() === 0 && props.activity.actions.length > 0}>
-        <span class="activity__history">{usedTools(props.activity.actions)}</span>
-      </Show>
-      <Show when={total() > 0}>
-        <span
-          class="activity__progress"
-          role="progressbar"
-          aria-label={t("chat.activity.plan")}
-          aria-valuemin={0}
-          aria-valuemax={total()}
-          aria-valuenow={done()}
-          aria-valuetext={t("chat.activity.progress", { done: done(), total: total() })}
-        >
-          <span class="activity__progress-fill" style={{ width: `${percent()}%` }} />
-        </span>
-        <span class="activity__count">
-          {t("chat.activity.plan.count", { done: done(), total: total() })}
-        </span>
+      {/* The quiet clock is visual pacing only: aria-hidden keeps each second
+          out of the polite live region while the phrase still announces. */}
+      <Show when={elapsedLabel()}>
+        {(label) => (
+          <span class="activity__elapsed" aria-hidden="true">
+            {label()}
+          </span>
+        )}
       </Show>
     </>
   );
 
-  const Details = () => (
-    <>
-      <Show when={total() > 0}>
-        <Show when={working()}>
-          <h2 class="activity-page__heading">
-            {t("chat.activity.plan")}
-            <span>{t("chat.activity.progress", { done: done(), total: total() })}</span>
-          </h2>
+  const ActionRow = (row: { item: FlowActionItem }) => {
+    const first = () => row.item.items[0];
+    const status = () => first()?.status ?? "unknown";
+    const label = () => {
+      const action = first();
+      if (!action) return "";
+      if (row.item.items.length > 1) {
+        return mergedText(mergedLabel(action), row.item.items.length);
+      }
+      return actionLabel(action);
+    };
+    const hint = () => first()?.resultHint?.trim() || null;
+    const computer = () => {
+      const action = first();
+      return action ? actionComputer(action) : null;
+    };
+    const rowClass = () =>
+      [
+        "activity__row",
+        "activity__row--action",
+        status() === "failed" ? "activity__row--failed" : "",
+        status() === "running" ? "activity__row--running" : "",
+      ]
+        .filter((name) => name !== "")
+        .join(" ");
+    const body = () => (
+      <>
+        <span
+          class={`activity__mark activity__mark--${markClass(status())}`}
+          role="img"
+          aria-label={statusLabel(status())}
+        />
+        <Show when={computer()}>
+          {(name) => (
+            <span class="activity__computer">
+              {t("chatActions.action.computer", { computer: name() })}
+            </span>
+          )}
         </Show>
-        <ol class="activity__plan" aria-label={t("chat.activity.plan")}>
-          <For each={plan()}>
-            {(entry) => (
-              <li class={`activity__plan-entry activity__plan-entry--${entry.state}`}>
-                <span class="activity__plan-mark" aria-hidden="true">
-                  <Show when={entry.state === "done"} fallback={<i class="activity__plan-dot" />}>
-                    <Icon name="check" size="sm" />
-                  </Show>
-                </span>
-                <span class="activity__plan-title">{entry.title}</span>
-                <span class="activity__plan-state">{planStateOf(entry.state)}</span>
-              </li>
-            )}
-          </For>
-        </ol>
-      </Show>
-      <Show when={props.activity.actions.length > 0}>
-        <Show when={working() || total() > 0}>
-          <p class="activity__label">{t("chat.activity.actions")}</p>
-        </Show>
-        <ol class="activity__steps">
-          <For each={props.activity.actions}>
-            {(action) => (
-              <li class="activity__step">
-                <span
-                  class={`activity__mark activity__mark--${action.status}`}
-                  aria-hidden="true"
-                />
-                <span class="activity__step-no">
-                  {t("chat.activity.step", { count: action.step })}
-                </span>
-                <Show when={actionComputer(action)}>
-                  {(computer) => (
-                    <span class="activity__computer">
-                      {t("chatActions.action.computer", { computer: computer() })}
-                    </span>
-                  )}
-                </Show>
-                <span class="activity__tool">
-                  {toolDisplayName(action.tool, action.server != null)}
-                </span>
-                <span class="activity__status">
-                  {wakingTargetOf(action) ? t("chat.activity.wakingShort") : statusOf(action)}
-                </span>
-                <Show when={action.image}>
-                  {(_image) => (
-                    <img
-                      class="activity__image"
-                      src={`/api/runs/${props.activity.run}/actions/${action.action}/image`}
-                      alt={t("chat.activity.screenshot")}
-                      loading="lazy"
-                      width="48"
-                      height="30"
-                    />
-                  )}
-                </Show>
-                <Show when={action.status !== "failed" && action.error}>
-                  {(note) => <span class="activity__note">{note()}</span>}
-                </Show>
-              </li>
-            )}
-          </For>
-        </ol>
-      </Show>
-      <Show when={usage()}>
-        {(usage) => (
-          <section class="activity__usage" aria-label={t("usage.title")}>
-            <p class="activity__label">{t("usage.title")}</p>
-            <UsageCounts usage={usage()} />
-          </section>
+        <span class="activity__row-text">
+          <span class="activity__row-label">{label()}</span>
+          <Show when={hint()}>{(value) => <span class="activity__hint"> · {value()}</span>}</Show>
+        </span>
+      </>
+    );
+    return (
+      <Show
+        when={props.onOpenRun}
+        fallback={
+          <div
+            class={rowClass()}
+            data-action={first()?.action}
+            data-status={status()}
+            data-count={row.item.items.length > 1 ? row.item.items.length : undefined}
+          >
+            {body()}
+          </div>
+        }
+      >
+        {(open) => (
+          <button
+            type="button"
+            class={rowClass()}
+            data-action={first()?.action}
+            data-status={status()}
+            data-count={row.item.items.length > 1 ? row.item.items.length : undefined}
+            onClick={(event) => open()(props.activity.run, event.currentTarget, first()?.action)}
+          >
+            {body()}
+            <Icon name="chevron-right" size="sm" class="activity__row-chev" />
+          </button>
         )}
       </Show>
-      <Show when={props.activity.files.length > 0}>
-        <div class="activity__files">
-          <For each={props.activity.files}>
-            {(id) => <FileCard id={id} file={props.files[id] ?? null} />}
-          </For>
-        </div>
+    );
+  };
+
+  const SubagentRow = (row: { node: SubagentActivity }) => {
+    const title = () => row.node.title.trim() || row.node.run;
+    const status = () => row.node.status;
+    const label = () => {
+      if (status() === "running") return t("chat.activity.subagentRunning", { title: title() });
+      if (status() === "succeeded") {
+        return t("chat.activity.subagentSucceeded", { title: title() });
+      }
+      if (status() === "failed") return t("chat.activity.subagentFailed", { title: title() });
+      return t("chat.activity.subagentStopped", { title: title() });
+    };
+    const rowClass = () =>
+      [
+        "activity__row",
+        "activity__row--subagent",
+        status() === "failed" ? "activity__row--failed" : "",
+      ]
+        .filter((name) => name !== "")
+        .join(" ");
+    const body = () => (
+      <>
+        <span
+          class={`activity__mark activity__mark--${status() === "stopped" ? "stopped" : status()}`}
+          aria-hidden="true"
+        />
+        <span class="activity__row-text">
+          <span class="activity__row-label">{label()}</span>
+        </span>
+      </>
+    );
+    return (
+      <Show
+        when={props.onOpenRun}
+        fallback={
+          <div class={rowClass()} data-subagent={row.node.run} data-status={status()}>
+            {body()}
+          </div>
+        }
+      >
+        {(open) => (
+          <button
+            type="button"
+            class={rowClass()}
+            data-subagent={row.node.run}
+            data-status={status()}
+            onClick={(event) => open()(row.node.run, event.currentTarget)}
+          >
+            {body()}
+            <Icon name="chevron-right" size="sm" class="activity__row-chev" />
+          </button>
+        )}
       </Show>
-      <Show when={reason()}>
-        {(why) => <p class="activity__reason">{t("chat.activity.reason", { reason: why() })}</p>}
-      </Show>
-      <Show when={props.failed && needsModelsSettings() && props.onOpenSettingsModels}>
-        <button
-          class="activity__details"
-          type="button"
-          onClick={() => props.onOpenSettingsModels?.()}
-        >
-          {t("runDetails.openModels")}
-        </button>
-      </Show>
-      <Show when={props.onOpenRun}>
-        <button
-          class="activity__details"
-          type="button"
-          onClick={(event) => props.onOpenRun?.(props.activity.run, event.currentTarget)}
-        >
-          {t(working() ? "runDetails.viewProcess" : "runDetails.viewDetails")}
-        </button>
-      </Show>
-    </>
-  );
+    );
+  };
 
   return (
     <article
-      class={`activity activity--${props.stopped ? "stopped" : props.failed ? "failed" : "working"}`}
+      class={`activity activity--${
+        props.failed ? "failed" : props.stopped ? "stopped" : working() ? "working" : "completed"
+      }`}
+      data-run={props.activity.run}
     >
       <div class="activity__summary" aria-live="polite">
         <Show
-          when={(hasActivity() && (!working() || !!props.navigation)) || !!props.onOpenRun}
+          when={hasDetails()}
           fallback={
             <div class="activity__head">
               <Summary />
@@ -443,34 +638,118 @@ export default function ActivityCard(props: ActivityCardProps) {
           <button
             class="activity__head"
             type="button"
-            aria-haspopup={working() ? "dialog" : undefined}
-            aria-expanded={working() ? undefined : opened() ? "true" : "false"}
-            onClick={(event) => open(event.currentTarget)}
+            aria-expanded={props.expanded ? "true" : "false"}
+            aria-controls={panelId}
+            onClick={() => props.onExpandChange?.(!props.expanded)}
           >
             <Summary />
             <Icon
-              name={!working() && opened() ? "chevron-down" : "chevron-right"}
+              name={props.expanded ? "chevron-up" : "chevron-down"}
               size="sm"
               class="activity__chev"
             />
           </button>
         </Show>
       </div>
-      <Show when={!working() && opened()}>
-        <Details />
-      </Show>
-      <Show when={onPage() && props.navigation}>
-        {(navigation) => (
-          <ActivityPage
-            botName={props.botName}
-            botPicture={props.botPicture}
-            onClose={navigation().close}
-          >
-            <Show when={hasActivity() || props.onOpenRun} fallback={<p class="muted">{title()}</p>}>
-              <Details />
+      <Show when={props.expanded && hasDetails()}>
+        <div
+          id={panelId}
+          class="activity__panel"
+          ref={(element) => {
+            panelElement = element;
+          }}
+        >
+          <Show when={plan().length > 0}>
+            <p class="activity__label">
+              <span>{t("chat.activity.plan")}</span>
+              <span class="activity__label-count">
+                {t("chat.activity.plan.count", { done: done(), total: total() })}
+              </span>
+            </p>
+            <ol class="activity__plan" aria-label={t("chat.activity.plan")}>
+              <For each={plan()}>
+                {(entry) => (
+                  <li class={`activity__plan-entry activity__plan-entry--${entry.state}`}>
+                    <span class="activity__plan-mark" aria-hidden="true">
+                      <Show
+                        when={entry.state === "done"}
+                        fallback={<i class="activity__plan-dot" />}
+                      >
+                        <Icon name="check" size="sm" />
+                      </Show>
+                    </span>
+                    <span class="activity__plan-title">{entry.title}</span>
+                    <span class="activity__plan-state">{planStateOf(entry.state)}</span>
+                  </li>
+                )}
+              </For>
+            </ol>
+          </Show>
+          <div class="activity__stream">
+            <Show when={earlierCount() > 0 && !earlierOpen()}>
+              <button type="button" class="activity__earlier" onClick={() => setEarlierOpen(true)}>
+                {t(earlierCount() === 1 ? "chat.activity.earlier.one" : "chat.activity.earlier", {
+                  count: earlierCount(),
+                })}
+              </button>
             </Show>
-          </ActivityPage>
-        )}
+            <Show when={visibleEntries().length > 0}>
+              <ol class="activity__flow">
+                <For each={visibleEntries()}>
+                  {(item) => (
+                    <li class="activity__flow-item">
+                      {item.kind === "action" ? (
+                        <ActionRow item={item} />
+                      ) : (
+                        <SubagentRow node={item.node} />
+                      )}
+                    </li>
+                  )}
+                </For>
+              </ol>
+            </Show>
+          </div>
+          <Show when={props.activity.files.length > 0}>
+            <div class="activity__files">
+              <For each={props.activity.files}>
+                {(id) => <FileCard id={id} file={props.files[id] ?? null} />}
+              </For>
+            </div>
+          </Show>
+          <Show when={reason()}>
+            {(why) => (
+              <p class="activity__reason" role="alert">
+                {t("chat.activity.reason", { reason: why() })}
+              </p>
+            )}
+          </Show>
+          <Show when={props.failed && needsModelsSettings() && props.onOpenSettingsModels}>
+            <button
+              type="button"
+              class="activity__details"
+              onClick={() => props.onOpenSettingsModels?.()}
+            >
+              {t("runDetails.openModels")}
+            </button>
+          </Show>
+          <Show when={showLive()}>
+            <p class="activity__live">
+              <span class="activity__live-mark" aria-hidden="true">
+                ◌
+              </span>
+              <span>{liveText()}</span>
+            </p>
+          </Show>
+          <Show when={props.onOpenRun}>
+            <button
+              type="button"
+              class="activity__view-full"
+              onClick={(event) => props.onOpenRun?.(props.activity.run, event.currentTarget)}
+            >
+              {t("chat.activity.viewFull")}
+            </button>
+          </Show>
+        </div>
       </Show>
     </article>
   );

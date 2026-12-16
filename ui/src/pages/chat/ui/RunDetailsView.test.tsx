@@ -13,6 +13,7 @@ import type {
   TraceAction,
   TraceStep,
   TraceText,
+  Usage,
 } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { closeShortcutLayer, forgetShortcutLayers, shortcutFor } from "@/shared/lib/shortcuts";
@@ -126,6 +127,7 @@ function setup(
   onOpenSettingsModels?: () => void,
   known: Computer[] = [],
   homeComputer: string | null = null,
+  focusAction: string | null = null,
 ) {
   const calls: Array<{ name: string; args: unknown }> = [];
   const command = vi.fn(async (name: string, args?: object) => {
@@ -148,6 +150,7 @@ function setup(
   const view = render(() => (
     <RunDetailsView
       run="r1"
+      focusAction={focusAction}
       commands={commands}
       computers={known}
       homeComputer={homeComputer}
@@ -249,10 +252,19 @@ describe("RunDetailsView", () => {
       expect(h.view.baseElement.querySelector('[data-action="a2"]')).toBeTruthy(),
     );
     expect(traceCalls(h.calls)).toEqual([{ run: "r1", direction: "backward", limit: 20 }]);
-    expect(h.view.baseElement.textContent).toContain("Step 2");
+    // A call's group carries no numbered heading: the reader sees its work,
+    // not an internal Step index.
+    expect(h.view.baseElement.textContent).not.toContain("Step 2");
+    expect(h.view.baseElement.querySelector(".run-details__step-title")).toBeNull();
+    expect(h.view.baseElement.querySelector(".run-details__toggle--reasoning")).toBeNull();
+    expect(h.view.baseElement.textContent).not.toContain("Reasoning text not provided");
     expect(h.view.baseElement.textContent).toContain("Shell command");
     expect(h.view.baseElement.textContent).toContain("printf tail");
     expect(h.view.baseElement.textContent).toContain("12,480 tokens");
+    expect(h.view.baseElement.querySelector("button.run-details__tokens")).toBeNull();
+    expect(element(h.view.baseElement, ".run-details__tokens--static").textContent).toBe(
+      "12,480 tokens",
+    );
     const row = element<HTMLElement>(h.view.baseElement, '[data-action="a2"]');
     const toggle = element<HTMLButtonElement>(row, "button");
     // The Step's chevron is drawn at every width: the phone used to hide it.
@@ -261,6 +273,7 @@ describe("RunDetailsView", () => {
     fireEvent.click(toggle);
     await waitFor(() => expect(row.querySelector(".run-details__action-body")).toBeTruthy());
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(row.querySelector(".run-details__step-note")).toBeNull();
     expect(row.textContent).toContain("exit 2");
     expect(row.textContent).toContain("128 B");
   });
@@ -492,7 +505,7 @@ describe("RunDetailsView", () => {
     expect(h.view.baseElement.querySelector(".run-details__page")).toBeNull();
   });
 
-  it("shows a silent placeholder and loads Provider-redacted plaintext once", async () => {
+  it("keeps a redacted Thinking row quiet until opened and loads plaintext once", async () => {
     const initial = trace({
       steps: [
         step({
@@ -543,13 +556,17 @@ describe("RunDetailsView", () => {
       } satisfies RunItemDetailResult;
     });
 
-    await waitFor(() =>
-      expect(h.view.baseElement.textContent).toContain(
-        "Reasoning text not provided by the Provider",
-      ),
-    );
+    await waitFor(() => expect(element(h.view.baseElement, '[data-step="2"]')).toBeTruthy());
+    // No missing-reasoning sentence sits in the flow before the reader asks.
+    expect(h.view.baseElement.textContent).not.toContain("Reasoning text not provided");
     const missing = element<HTMLElement>(h.view.baseElement, '[data-step="1"]');
-    expect(missing.querySelector("button")).toBeNull();
+    const missingToggle = element<HTMLButtonElement>(missing, ".run-details__toggle--reasoning");
+    expect(missingToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(missing.querySelector(".run-details__missing")).toBeNull();
+    fireEvent.click(missingToggle);
+    await waitFor(() => expect(missingToggle.getAttribute("aria-expanded")).toBe("true"));
+    expect(missing.textContent).toContain("Reasoning text not provided by the Provider");
+    expect(detailCalls(h.calls)).toHaveLength(0);
     const provided = element<HTMLElement>(h.view.baseElement, '[data-step="2"]');
     const reasoningToggle = element<HTMLButtonElement>(provided, ".run-details__toggle--reasoning");
     expect(provided.querySelector(".run-details__missing")).toBeNull();
@@ -684,6 +701,168 @@ describe("RunDetailsView", () => {
     ).toBe(false);
   });
 
+  it("pages forward through a large Step without skipping its unloaded actions", async () => {
+    const all = Array.from({ length: 50 }, (_, index) =>
+      action({ action: `a${index + 1}`, summary: `printf ${index + 1}` }),
+    );
+    const page = (start: number, end: number, next?: number): RunTraceResult =>
+      trace({
+        steps: [
+          step({
+            step: 1,
+            omitted_actions: all.length - (end - start),
+            actions: all.slice(start, end),
+          }),
+        ],
+        has_earlier: start > 0,
+        has_later: next !== undefined,
+        ...(next === undefined ? {} : { next_action_cursor: next }),
+      });
+    const initial = trace({
+      steps: [step({ step: 1, omitted_actions: 30, actions: all.slice(30) })],
+      has_earlier: true,
+      has_later: true,
+      next_action_cursor: 30,
+    });
+    const h = setup(initial, (name, args) => {
+      if (name !== "run_trace") throw new Error(`unexpected ${name}`);
+      const request = args as RunTrace;
+      if (request.direction !== "forward") return initial;
+      if (request.action_cursor === 40) return page(40, 50);
+      if (request.action_cursor === 20) return page(20, 40, 40);
+      if (request.action_cursor === undefined) return page(0, 20, 20);
+      throw new Error(`unexpected cursor ${String(request.action_cursor)}`);
+    });
+    const actionIds = () =>
+      [...h.view.baseElement.querySelectorAll<HTMLElement>(".run-details__action")].map(
+        (row) => row.dataset.action,
+      );
+    await waitFor(() =>
+      expect(h.view.baseElement.querySelector('[data-action="a50"]')).toBeTruthy(),
+    );
+    expect(actionIds()).toEqual(all.slice(30).map((entry) => entry.action));
+
+    // The forward read starts at the cut Step from its first call, not at the
+    // next Step, so no call between the tail and the new page is skipped.
+    fireEvent.click(button(h.view.baseElement, "Load newer steps"));
+    await waitFor(() =>
+      expect(h.view.baseElement.querySelector('[data-action="a1"]')).toBeTruthy(),
+    );
+    expect(traceCalls(h.calls).at(-1)).toEqual({
+      run: "r1",
+      step_cursor: 1,
+      direction: "forward",
+      limit: 20,
+    });
+    expect(actionIds()).toEqual(
+      [...all.slice(0, 20), ...all.slice(30)].map((entry) => entry.action),
+    );
+
+    fireEvent.click(button(h.view.baseElement, "Load newer steps"));
+    await waitFor(() =>
+      expect(h.view.baseElement.querySelectorAll(".run-details__action")).toHaveLength(50),
+    );
+    expect(traceCalls(h.calls).at(-1)).toEqual({
+      run: "r1",
+      step_cursor: 1,
+      action_cursor: 20,
+      direction: "forward",
+      limit: 20,
+    });
+    expect(actionIds()).toEqual(all.map((entry) => entry.action));
+
+    fireEvent.click(button(h.view.baseElement, "Load newer steps"));
+    await waitFor(() =>
+      expect(
+        [...h.view.baseElement.querySelectorAll("button")].some(
+          (known) => known.textContent?.trim() === "Load newer steps",
+        ),
+      ).toBe(false),
+    );
+    expect(traceCalls(h.calls).at(-1)).toEqual({
+      run: "r1",
+      step_cursor: 1,
+      action_cursor: 40,
+      direction: "forward",
+      limit: 20,
+    });
+    expect(actionIds()).toEqual(all.map((entry) => entry.action));
+    expect(traceCalls(h.calls).filter((call) => call.direction === "forward")).toEqual([
+      { run: "r1", step_cursor: 1, direction: "forward", limit: 20 },
+      { run: "r1", step_cursor: 1, action_cursor: 20, direction: "forward", limit: 20 },
+      { run: "r1", step_cursor: 1, action_cursor: 40, direction: "forward", limit: 20 },
+    ]);
+  });
+
+  it("moves forward past a completed edge and reads the following Step once", async () => {
+    const firstActions = Array.from({ length: 8 }, (_, index) =>
+      action({ action: `a${index + 1}`, summary: `printf ${index + 1}` }),
+    );
+    const secondActions = [action({ action: "b1" }), action({ action: "b2" })];
+    const thirdActions = [action({ action: "c1" })];
+    const initial = trace({
+      steps: [step({ step: 1, omitted_actions: 4, actions: firstActions.slice(4) })],
+      has_later: true,
+    });
+    const first = trace({
+      steps: [
+        step({ step: 1, omitted_actions: 0, actions: firstActions }),
+        step({ step: 2, omitted_actions: 0, actions: secondActions }),
+      ],
+      has_later: true,
+    });
+    const last = trace({
+      steps: [step({ step: 3, omitted_actions: 0, actions: thirdActions })],
+      has_earlier: true,
+      has_later: false,
+    });
+    const h = setup(initial, (name, args) => {
+      if (name !== "run_trace") throw new Error(`unexpected ${name}`);
+      const request = args as RunTrace;
+      if (request.direction !== "forward") return initial;
+      return request.step_cursor === 1 ? first : last;
+    });
+    const actionIds = () =>
+      [...h.view.baseElement.querySelectorAll<HTMLElement>(".run-details__action")].map(
+        (row) => row.dataset.action,
+      );
+    await waitFor(() =>
+      expect(h.view.baseElement.querySelector('[data-action="a8"]')).toBeTruthy(),
+    );
+
+    fireEvent.click(button(h.view.baseElement, "Load newer steps"));
+    await waitFor(() =>
+      expect(h.view.baseElement.querySelector('[data-action="b2"]')).toBeTruthy(),
+    );
+    expect(traceCalls(h.calls).at(-1)).toEqual({
+      run: "r1",
+      step_cursor: 1,
+      direction: "forward",
+      limit: 20,
+    });
+    expect(actionIds()).toEqual([...firstActions, ...secondActions].map((entry) => entry.action));
+
+    // The edge is complete now and the response reached a later Step, so the
+    // next read starts beyond that Step instead of asking for the old edge.
+    fireEvent.click(button(h.view.baseElement, "Load newer steps"));
+    await waitFor(() =>
+      expect(h.view.baseElement.querySelector('[data-action="c1"]')).toBeTruthy(),
+    );
+    expect(traceCalls(h.calls).at(-1)).toEqual({
+      run: "r1",
+      step_cursor: 3,
+      direction: "forward",
+      limit: 20,
+    });
+    expect(actionIds()).toEqual(
+      [...firstActions, ...secondActions, ...thirdActions].map((entry) => entry.action),
+    );
+    expect(traceCalls(h.calls).filter((call) => call.direction === "forward")).toEqual([
+      { run: "r1", step_cursor: 1, direction: "forward", limit: 20 },
+      { run: "r1", step_cursor: 3, direction: "forward", limit: 20 },
+    ]);
+  });
+
   it("localizes the title, thinking level, and duration and closes from Back and Escape", async () => {
     setLocale("zh-CN");
     const h = setup(
@@ -714,5 +893,374 @@ describe("RunDetailsView", () => {
     expect(h.onClose).toHaveBeenCalledTimes(1);
     fireEvent.keyDown(document, { key: "Escape" });
     expect(h.onClose).toHaveBeenCalledTimes(2);
+  });
+
+  it("opens the action a live row asked for and loads its details", async () => {
+    const target = action({
+      action: "a2",
+      summary: "check deploy",
+      arguments: text(undefined, false),
+      output: text(undefined, false),
+    });
+    const initial = trace({
+      steps: [step({ actions: [action({ action: "a1" }), target] })],
+    });
+    const h = setup(
+      initial,
+      (name, args) => {
+        if (name === "run_trace") return initial;
+        if (name !== "run_item_detail") throw new Error(`unexpected ${name}`);
+        const request = args as RunItemDetail;
+        if (request.target.kind !== "action" || request.target.action !== "a2") {
+          throw new Error("wrong action");
+        }
+        return {
+          run: "r1",
+          action: {
+            action: "a2",
+            tool: "shell",
+            arguments: { command: "deploy" },
+            output: "focused output",
+            truncated: false,
+            omitted_bytes: 0,
+          } satisfies ActionDetail,
+        } satisfies RunItemDetailResult;
+      },
+      undefined,
+      undefined,
+      [],
+      null,
+      "a2",
+    );
+    await waitFor(() => expect(h.view.baseElement.textContent).toContain("focused output"));
+    const row = element<HTMLElement>(h.view.baseElement, '[data-action="a2"]');
+    expect(element<HTMLButtonElement>(row, "button").getAttribute("aria-expanded")).toBe("true");
+    expect(row.textContent).toContain("check deploy");
+    expect(detailCalls(h.calls)).toEqual([{ run: "r1", target: { kind: "action", action: "a2" } }]);
+    expect(traceCalls(h.calls)).toEqual([{ run: "r1", direction: "backward", limit: 20 }]);
+  });
+
+  it("pages back to an action in an earlier page and opens it", async () => {
+    const initial = trace({
+      steps: [step({ step: 2, actions: [action({ action: "a2" })] })],
+      has_earlier: true,
+    });
+    const older = trace({
+      steps: [
+        step({
+          step: 1,
+          actions: [
+            action({
+              action: "a1",
+              summary: "check deploy",
+              arguments: text(undefined, false),
+              output: text(undefined, false),
+            }),
+          ],
+        }),
+      ],
+    });
+    const h = setup(
+      initial,
+      (name, args) => {
+        if (name === "run_trace") {
+          const request = args as RunTrace;
+          return request.step_cursor === 1 ? older : initial;
+        }
+        if (name !== "run_item_detail") throw new Error(`unexpected ${name}`);
+        return {
+          run: "r1",
+          action: {
+            action: "a1",
+            tool: "shell",
+            arguments: { command: "deploy" },
+            output: "earlier output",
+            truncated: false,
+            omitted_bytes: 0,
+          } satisfies ActionDetail,
+        } satisfies RunItemDetailResult;
+      },
+      undefined,
+      undefined,
+      [],
+      null,
+      "a1",
+    );
+    await waitFor(() => expect(h.view.baseElement.textContent).toContain("earlier output"));
+    expect(traceCalls(h.calls)).toEqual([
+      { run: "r1", direction: "backward", limit: 20 },
+      { run: "r1", step_cursor: 1, direction: "backward", limit: 20 },
+    ]);
+    const row = element<HTMLElement>(h.view.baseElement, '[data-action="a1"]');
+    expect(element<HTMLButtonElement>(row, "button").getAttribute("aria-expanded")).toBe("true");
+    expect(detailCalls(h.calls)).toEqual([{ run: "r1", target: { kind: "action", action: "a1" } }]);
+    expect(h.view.baseElement.querySelector('[data-action="a2"]')).toBeTruthy();
+  });
+
+  it("stops paging when the asked action is nowhere in the Run", async () => {
+    const initial = trace({
+      steps: [step({ step: 2, actions: [action({ action: "a2" })] })],
+      has_earlier: true,
+    });
+    const older = trace({ steps: [step({ step: 1, actions: [action({ action: "a1" })] })] });
+    const h = setup(
+      initial,
+      (name, args) => {
+        if (name === "run_trace") {
+          const request = args as RunTrace;
+          return request.step_cursor === 1 ? older : initial;
+        }
+        throw new Error(`unexpected ${name}`);
+      },
+      undefined,
+      undefined,
+      [],
+      null,
+      "missing",
+    );
+    await waitFor(() =>
+      expect(h.view.baseElement.querySelector('[data-action="a1"]')).toBeTruthy(),
+    );
+    expect(traceCalls(h.calls)).toHaveLength(2);
+    expect(h.view.baseElement.querySelector('[data-action="a2"]')).toBeTruthy();
+    expect(h.view.baseElement.querySelector(".run-details__load-error")).toBeNull();
+    expect(detailCalls(h.calls)).toEqual([]);
+  });
+
+  it("folds the Run's five Usage counters behind the total Token control", async () => {
+    const usage: Usage = {
+      uncached_input: 1_234,
+      cache_read: 0,
+      cache_write: 56,
+      output: 7,
+      reasoning: 0,
+    };
+    const h = setup(trace({ run: runItem({ total_tokens: 1_297 }), usage }));
+    await waitFor(() =>
+      expect(h.view.baseElement.querySelector(".run-details__tokens")).toBeTruthy(),
+    );
+    expect(h.view.baseElement.querySelectorAll(".run-details__usage-row")).toHaveLength(0);
+    expect(h.view.baseElement.textContent).not.toContain("Cache read");
+    const toggle = element<HTMLButtonElement>(h.view.baseElement, ".run-details__tokens");
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(toggle.textContent).toContain("1,297 tokens");
+    expect(toggle.querySelector(".run-details__tokens-chev")).toBeTruthy();
+    fireEvent.click(toggle);
+    await waitFor(() => expect(toggle.getAttribute("aria-expanded")).toBe("true"));
+    const rows = [...h.view.baseElement.querySelectorAll<HTMLElement>(".run-details__usage-row")];
+    expect(rows.map((row) => row.dataset.counter)).toEqual([
+      "uncached_input",
+      "cache_read",
+      "cache_write",
+      "output",
+      "reasoning",
+    ]);
+    expect(rows.map((row) => row.querySelector("dt")?.textContent)).toEqual([
+      "Uncached input",
+      "Cache read",
+      "Cache write",
+      "Output",
+      "Reasoning",
+    ]);
+    expect(rows.map((row) => row.querySelector("dd")?.textContent)).toEqual([
+      "1,234 tokens",
+      "0 tokens",
+      "56 tokens",
+      "7 tokens",
+      "0 tokens",
+    ]);
+    expect(rows.map((row) => row.dataset.zero)).toEqual([
+      undefined,
+      "true",
+      undefined,
+      undefined,
+      "true",
+    ]);
+    fireEvent.click(toggle);
+    await waitFor(() =>
+      expect(h.view.baseElement.querySelectorAll(".run-details__usage-row")).toHaveLength(0),
+    );
+  });
+
+  it("offers Stop while the Run is active and updates its state after run_stop", async () => {
+    const initial = trace({ run: runItem({ status: "running" }) });
+    let releaseStop!: (value: { run: string; status: "cancelled" }) => void;
+    const stopGate = new Promise<{ run: string; status: "cancelled" }>((resolve) => {
+      releaseStop = resolve;
+    });
+    const h = setup(initial, async (name) => {
+      if (name === "run_trace") return initial;
+      if (name === "run_stop") return await stopGate;
+      throw new Error(`unexpected ${name}`);
+    });
+    await waitFor(() =>
+      expect(h.view.baseElement.querySelector(".run-details__stop")).toBeTruthy(),
+    );
+    const stop = element<HTMLButtonElement>(h.view.baseElement, ".run-details__stop");
+    expect(stop.textContent).toContain("Stop");
+    fireEvent.click(stop);
+    await waitFor(() => expect(h.command).toHaveBeenCalledWith("run_stop", { run: "r1" }));
+    expect(stop.disabled).toBe(true);
+    expect(stop.textContent).toContain("Stopping…");
+    expect(h.calls.filter((call) => call.name === "run_stop")).toHaveLength(1);
+    releaseStop({ run: "r1", status: "cancelled" });
+    await waitFor(() => expect(h.view.baseElement.querySelector(".run-details__stop")).toBeNull());
+    expect(element(h.view.baseElement, ".run-details__meta").textContent).toContain("Canceled");
+    expect(traceCalls(h.calls)).toHaveLength(1);
+  });
+
+  it("keeps Stop retryable when run_stop fails and hides it once the Run is not active", async () => {
+    let attempts = 0;
+    const initial = trace({ run: runItem({ status: "waiting" }) });
+    const h = setup(initial, async (name) => {
+      if (name === "run_trace") return initial;
+      if (name === "run_stop") {
+        attempts += 1;
+        if (attempts === 1) throw new Error("no");
+        return { run: "r1", status: "cancelled" };
+      }
+      throw new Error(`unexpected ${name}`);
+    });
+    await waitFor(() =>
+      expect(h.view.baseElement.querySelector(".run-details__stop")).toBeTruthy(),
+    );
+    const stop = element<HTMLButtonElement>(h.view.baseElement, ".run-details__stop");
+    fireEvent.click(stop);
+    await waitFor(() =>
+      expect(h.view.baseElement.querySelector(".run-details__stop-error")).toBeTruthy(),
+    );
+    expect(stop.disabled).toBe(false);
+    fireEvent.click(stop);
+    await waitFor(() => expect(h.view.baseElement.querySelector(".run-details__stop")).toBeNull());
+  });
+
+  it("leads each call with its human summary and result hint without repeating them", async () => {
+    const initial = trace({
+      steps: [
+        step({
+          actions: [
+            action({ action: "a1", summary: "check deploy config", result_hint: "exit 2" }),
+            action({
+              action: "a2",
+              tool: "space_list_computers",
+              summary: "space_list_computers",
+              result_hint: "3 found",
+            }),
+            action({
+              action: "a3",
+              tool: "read_file",
+              summary: "config.toml · exit 2",
+              result_hint: "exit 2",
+            }),
+            action({
+              action: "a4",
+              tool: "search",
+              server: "s1",
+              summary: "GitHub / search · issues",
+              result_hint: "issues",
+            }),
+            action({
+              action: "a5",
+              tool: "shell",
+              summary: "shell: printf hi",
+            }),
+            action({
+              action: "a6",
+              tool: "shell",
+              summary: "shell on this Computer",
+            }),
+          ],
+        }),
+      ],
+    });
+    const h = setup(initial);
+    await waitFor(() =>
+      expect(h.view.baseElement.querySelector('[data-action="a6"]')).toBeTruthy(),
+    );
+    const text = (id: string) =>
+      element<HTMLElement>(h.view.baseElement, `[data-action="${id}"]`).querySelector(
+        ".run-details__action-text",
+      )?.textContent ?? "";
+    expect(text("a1")).toContain("Shell command");
+    expect(text("a1")).toContain("check deploy config");
+    expect(text("a1").match(/exit 2/g)).toHaveLength(1);
+    expect(text("a2")).toContain("List Computers");
+    expect(text("a2")).toContain("3 found");
+    expect(text("a2")).not.toContain("space_list_computers");
+    expect(text("a3")).toContain("config.toml");
+    expect(text("a3").match(/exit 2/g)).toHaveLength(1);
+    expect(text("a4")).toContain("GitHub / search · issues");
+    expect(text("a4").match(/issues/g)).toHaveLength(1);
+    expect(text("a4").startsWith("search")).toBe(false);
+    expect(text("a5")).toBe("Shell command·printf hi");
+    expect(text("a5").match(/Shell command/g)).toHaveLength(1);
+    expect(text("a6")).toBe("Shell command on this Computer");
+    expect(text("a6").match(/Shell command/g)).toHaveLength(1);
+  });
+
+  it("folds localized legacy summary shapes without repeating the tool name", async () => {
+    setLocale("zh-CN");
+    const initial = trace({
+      steps: [
+        step({
+          actions: [
+            action({ action: "a1", tool: "shell", summary: "shell: printf hi" }),
+            action({ action: "a2", tool: "shell", summary: "shell on this Computer" }),
+            action({
+              action: "a3",
+              tool: "shell",
+              summary: "shell: printf hi",
+              result_hint: "exit 2",
+            }),
+            action({
+              action: "a4",
+              tool: "search",
+              server: "s1",
+              summary: "GitHub / search · issues",
+              result_hint: "issues",
+            }),
+          ],
+        }),
+      ],
+    });
+    const h = setup(initial);
+    await waitFor(() =>
+      expect(element(h.view.baseElement, ".run-details__title").textContent).toBe("运行详情"),
+    );
+    await waitFor(() =>
+      expect(h.view.baseElement.querySelector('[data-action="a4"]')).toBeTruthy(),
+    );
+    const text = (id: string) =>
+      element<HTMLElement>(h.view.baseElement, `[data-action="${id}"]`).querySelector(
+        ".run-details__action-text",
+      )?.textContent ?? "";
+    expect(text("a1")).toBe("终端命令·printf hi");
+    expect(text("a1").match(/终端命令/g)).toHaveLength(1);
+    expect(text("a2")).toBe("此计算机上的终端命令");
+    expect(text("a2").match(/终端命令/g)).toHaveLength(1);
+    expect(text("a3")).toContain("printf hi");
+    expect(text("a3")).toContain("exit 2");
+    expect(text("a3").match(/终端命令/g)).toHaveLength(1);
+    expect(text("a4")).toBe("GitHub / search · issues");
+    expect(text("a4").match(/issues/g)).toHaveLength(1);
+  });
+
+  it("labels a call's Step only inside its opened details when several Steps exist", async () => {
+    const initial = trace({
+      steps: [
+        step({ step: 1, actions: [action({ action: "a1" })] }),
+        step({ step: 2, actions: [action({ action: "a2" })] }),
+      ],
+    });
+    const h = setup(initial);
+    await waitFor(() =>
+      expect(h.view.baseElement.querySelector('[data-action="a2"]')).toBeTruthy(),
+    );
+    expect(h.view.baseElement.textContent).not.toContain("Step 1");
+    expect(h.view.baseElement.textContent).not.toContain("Step 2");
+    const row = element<HTMLElement>(h.view.baseElement, '[data-action="a2"]');
+    fireEvent.click(element<HTMLButtonElement>(row, "button"));
+    await waitFor(() => expect(row.querySelector(".run-details__action-body")).toBeTruthy());
+    expect(element(row, ".run-details__step-note").textContent).toBe("Step 2");
   });
 });

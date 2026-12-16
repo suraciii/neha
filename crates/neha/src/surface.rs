@@ -3750,6 +3750,10 @@ pub enum TraceDirection {
 pub struct RunTraceResult {
     /// The Run's header.
     pub run: RunListItem,
+    /// The Run's whole token usage, when it reported any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub usage: Option<Usage>,
     /// Its queue position, while it waits for the Bot to finish earlier work.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
