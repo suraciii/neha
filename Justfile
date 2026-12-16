@@ -306,6 +306,7 @@ test-pg:
     cargo test --locked -p neha-host --all-features --lib -- --test-threads=8
     cargo test --locked -p neha-deployment --all-features --lib -- --test-threads=8
     cargo test --locked -p neha-deployment --all-features --test it -- --test-threads=8 postgres
+    cargo test --locked -p neha-deployment --all-features --test host_contract -- --test-threads=8
     cargo test --locked -p neha-app --all-features --test it -- --test-threads=8 migrate_db
     cargo test --locked -p neha-app --all-features --test it -- --test-threads=8 gateway
     cargo test --locked -p neha-app --all-features --test it -- --test-threads=8 \

@@ -64,6 +64,7 @@ uuid = { workspace = true, features = ["v7"] }
 
 [dev-dependencies]
 neha-computer = { path = "../neha-computer" }
+neha-host = { path = "../neha-host", features = ["test-support"] }
 neha-gateway = { path = "../neha-gateway", features = ["postgres", "test-support"] }
 neha-space = { path = "../neha-space", features = ["test-support"] }
 neha-supervisor-client = { path = "../neha-supervisor-client", features = ["test-support"] }
