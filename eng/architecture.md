@@ -71,7 +71,7 @@ Clients, Computers, Model providers, and MCP servers use four isolated planes th
 
 ```text
 crates/
-  neha/                    domain: Record and command-surface types, config, identity, seam, schema versions, SpaceBackend contracts; zero sibling deps, no I/O
+  neha/                    domain: Record and command-surface types, config, identity, seam, provider-neutral Model vocabulary, schema versions, SpaceBackend contracts; zero sibling deps, no I/O
   neha-loop/               domain: built-in Bot loop and tool-loop protocol types
   neha-record/             domain: Record state, projections, commit rules, Conversation drafts/routing, billing and approval-text rules
   neha-vault/              domain: Vault selection, secret scrubbing, and SSH metadata validation rules
