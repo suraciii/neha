@@ -12,7 +12,7 @@ import "./ApprovalCard.css";
 
 function isVaultFillApproval(approval: Approval): boolean {
   if (approval.tool === "app_type_secret") return true;
-  if (approval.tool !== "screen_act") return false;
+  if (approval.tool !== "screen_act" && approval.tool !== "app_act") return false;
   const actions = approval.arguments?.actions;
   if (!Array.isArray(actions)) return false;
   return actions.some(

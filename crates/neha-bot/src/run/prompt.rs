@@ -242,7 +242,7 @@ fn memory_tool_prompt(group: bool, owner_chat: bool) -> String {
 }
 
 /// Vault and secure-form guidance for main Runs.
-const VAULT_PROMPT: &str = "\n\n         Vault & secure forms: before asking for a login, key, or contact, call `list_credentials` to check what you may already use. Never ask the User to send passwords, tokens, or verification codes as plain Chat messages—always call `request_credential`, pre-filling any known non-secret fields (such as site URL or email) in `defaults`. For one-time inputs like SMS or email verification codes (OTP) or single-step confirmations that must not be saved, set `ephemeral_only: true` and mark OTP fields with `\"format\": \"one_time_code\"` and `\"x-secret\": true`. To fill a secret field into a browser or screen input without seeing it, use `screen_act` with `{\"kind\": \"type_secret\", \"entry\": \"<name>\", \"field\": \"<key>\"}` (or `app_type_secret` on a Local Computer) rather than reading or printing it, and never reveal password inputs before a screenshot. Reserve `request_takeover` for CAPTCHAs, passkeys, QR sign-ins, or visual steps a secure form cannot complete.";
+const VAULT_PROMPT: &str = "\n\n         Vault & secure forms: before asking for a login, key, or contact, call `list_credentials` to check what you may already use. Never ask the User to send passwords, tokens, or verification codes as plain Chat messages—always call `request_credential`, pre-filling any known non-secret fields (such as site URL or email) in `defaults`. For one-time inputs like SMS or email verification codes (OTP) or single-step confirmations that must not be saved, set `ephemeral_only: true` and mark OTP fields with `\"format\": \"one_time_code\"` and `\"x-secret\": true`. To fill a secret field into a browser or screen input without seeing it, use `screen_act` with `{\"kind\": \"type_secret\", \"entry\": \"<name>\", \"field\": \"<key>\"}` (or `app_act` with a `type_secret` action on a Local Computer) rather than reading or printing it, and never reveal password inputs before a screenshot. Reserve `request_takeover` for CAPTCHAs, passkeys, QR sign-ins, or visual steps a secure form cannot complete.";
 
 /// The management guidance added only when this Run may manage the Space.
 ///
@@ -1605,6 +1605,8 @@ pub struct GuideScene {
     pub manages_space: bool,
     pub subagent: bool,
     pub ssh: bool,
+    /// Whether this Run is offered screen or Local application tools.
+    pub screen_tools: bool,
 }
 
 /// Reads the run's context to decide which guides its index may advertise.
@@ -1614,6 +1616,7 @@ pub fn guide_scene(
     acting: Id,
     run: Option<Id>,
     chat: Option<Id>,
+    screen_tools: bool,
 ) -> GuideScene {
     let run = run.and_then(|run| state.runs.get(&run));
     let home = run
@@ -1628,6 +1631,43 @@ pub fn guide_scene(
         ssh: home
             .and_then(|home| state.computers.get(&home))
             .is_some_and(|computer| computer.kind == "ssh"),
+        screen_tools,
+    }
+}
+
+/// Whether this Run's Computer and links offer any screen or application
+/// tool, which decides the `computer-use` guide's visibility.
+///
+/// The Skills index and the `skill` tool both call this authority; a Local
+/// Computer exposes the guide when the acting owner may control its
+/// applications (or take control of its screen), and a Hosted Computer when
+/// its screen is offered.
+pub fn screen_tools_visible(
+    state: &State,
+    bot: Id,
+    acting: Id,
+    run: Id,
+    links: &dyn BotLinksPort,
+) -> bool {
+    let Some(run) = state.runs.get(&run) else {
+        return false;
+    };
+    let computer = run
+        .computer
+        .or_else(|| state.bots.get(&bot).map(|bot| bot.computer));
+    let Some(view) = computer.and_then(|computer| state.computers.get(&computer)) else {
+        return false;
+    };
+    match view.kind.as_str() {
+        "local" => {
+            links.offers_apps(view, acting)
+                || (state.bots.get(&bot).is_some_and(|bot| bot.owner == acting)
+                    && acting == view.owner
+                    && !neha_record::state::StateAccess::is_threaded_container(state, run.chat)
+                    && links.supports_local_control(view.id))
+        }
+        "hosted" => links.offers_screen(view.id, &view.kind),
+        _ => false,
     }
 }
 
@@ -1650,6 +1690,9 @@ fn reference_visible(
         }
         // Only the acting User's Primary Bot is offered the Space tools.
         ("neha:doc", "primary-bot") => !scene.subagent && scene.manages_space,
+        // Desktop operation guidance is shown only to a Run offered screen or
+        // Local application tools.
+        ("neha:doc", "computer-use") => scene.screen_tools && !scene.subagent,
         _ => false,
     }
 }
@@ -1689,9 +1732,10 @@ pub fn guide_visible(
     acting: Id,
     run: Option<Id>,
     chat: Option<Id>,
+    screen_tools: bool,
     name: &str,
 ) -> bool {
-    let scene = guide_scene(state, bot, acting, run, chat);
+    let scene = guide_scene(state, bot, acting, run, chat, screen_tools);
     if let Some(guide) = neha::guides::get(name) {
         return !visible_references(scene, guide).is_empty();
     }
@@ -1738,9 +1782,14 @@ pub fn run_tools_and_skills(
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
+    let screen_tools = match screens {
+        super::ScreenOffer::Hosted { .. } => true,
+        super::ScreenOffer::Local { apps, takeover } => apps || takeover,
+        super::ScreenOffer::None => false,
+    };
     let guides = state
         .read()
-        .map(|state| guides_for(guide_scene(&state, bot, acting, run, chat)))
+        .map(|state| guides_for(guide_scene(&state, bot, acting, run, chat, screen_tools)))
         .unwrap_or_default();
     let shell_target = state
         .read()
@@ -1923,6 +1972,7 @@ mod tests {
                 manages_space: false,
                 subagent: false,
                 ssh: false,
+                screen_tools: false,
             }),
             vec!["neha:doc"]
         );
@@ -1932,6 +1982,7 @@ mod tests {
                 manages_space: false,
                 subagent: false,
                 ssh: false,
+                screen_tools: false,
             }),
             vec!["neha:doc"]
         );
@@ -1941,6 +1992,7 @@ mod tests {
                 manages_space: true,
                 subagent: false,
                 ssh: false,
+                screen_tools: false,
             }),
             vec!["neha:doc"]
         );
@@ -1952,6 +2004,7 @@ mod tests {
                 manages_space: true,
                 subagent: true,
                 ssh: false,
+                screen_tools: false,
             }),
             vec!["neha:doc"]
         );
@@ -1962,6 +2015,7 @@ mod tests {
                 manages_space: false,
                 subagent: false,
                 ssh: true,
+                screen_tools: false,
             }),
             vec!["neha:doc"]
         );
@@ -1972,6 +2026,7 @@ mod tests {
                 manages_space: true,
                 subagent: true,
                 ssh: true,
+                screen_tools: false,
             })
             .is_empty()
         );
@@ -1990,6 +2045,7 @@ mod tests {
             manages_space,
             subagent,
             ssh,
+            screen_tools: false,
         };
         assert_eq!(
             refs(scene(false, false, false, false)),
@@ -2019,6 +2075,31 @@ mod tests {
         );
         let none: Vec<&str> = Vec::new();
         assert_eq!(refs(scene(true, true, true, true)), none);
+        // Desktop guidance appears only when the Run is offered screen or
+        // Local application tools.
+        let with_screen = GuideScene {
+            threaded: false,
+            manages_space: false,
+            subagent: false,
+            ssh: false,
+            screen_tools: true,
+        };
+        assert_eq!(
+            refs(with_screen),
+            ["computers", "collaboration", "computer-use"]
+        );
+        // The guide stays hidden from a Subagent even on a screen-capable Run:
+        // Subagents are offered no screen or application tools.
+        assert!(
+            !refs(GuideScene {
+                threaded: true,
+                manages_space: false,
+                subagent: true,
+                ssh: false,
+                screen_tools: true,
+            })
+            .contains(&"computer-use")
+        );
     }
 
     #[test]
@@ -2238,6 +2319,31 @@ mod tests {
             "computer",
             "ephemeral_only",
             "manage_bots",
+            // Application-control action kinds and argument names used by
+            // `app_observe` and `app_act` in the computer-use guide.
+            "app",
+            "window",
+            "query",
+            "target",
+            "entry",
+            "field",
+            "activate",
+            "click",
+            "double_click",
+            "drag",
+            "hover",
+            "invoke",
+            "key",
+            "paste",
+            "perform_action",
+            "right_click",
+            "scroll",
+            "select_text",
+            "set_value",
+            "show",
+            "type",
+            "type_secret",
+            "wait",
         ];
         let mut texts = Vec::new();
         for guide in neha::guides::GUIDES {

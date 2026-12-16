@@ -1249,7 +1249,7 @@ printf '{"version":"2.7","ok":true,"command":"%s","data":%s}\n' "$command" "$dat
                 id: 7,
                 bot: BOT.to_owned(),
                 action: WireAction::Screen {
-                    command: ScreenCommand::AppWindows,
+                    command: ScreenCommand::AppWindows { query: None },
                 },
                 working_dir: None,
                 access: AccessFrame::default(),

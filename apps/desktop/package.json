@@ -55,6 +55,10 @@
         "to": "checksums-v1.4.0.txt"
       },
       {
+        "from": "../../eng/dsh-cua/manifest-v0.3.0-rc.3.json",
+        "to": "manifest-v0.3.0-rc.3.json"
+      },
+      {
         "from": "resources/ui",
         "to": "ui"
       },

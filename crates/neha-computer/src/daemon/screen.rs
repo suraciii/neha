@@ -1011,6 +1011,10 @@ async fn screen_action(
     match output {
         Ok(ScreenOutput::Picture(picture)) => screenshot_result(picture),
         Ok(ScreenOutput::Text(text)) => (ActionResult::succeeded(ToolOutput::full(text)), None),
+        Ok(ScreenOutput::Observation { text, picture }) => {
+            let wire = picture.as_ref().map(wire_picture);
+            (ActionResult::succeeded(ToolOutput::full(text)), wire)
+        }
         Err(reason) => (ActionResult::failed(reason), None),
     }
 }

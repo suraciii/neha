@@ -1434,6 +1434,7 @@ async fn a_lost_channel_cancels_the_running_action() {
     // The greeting is the handshake `connect_and_serve` does before it
     // serves; this test starts at the serving step.
     let hello = DeviceFrame::Hello {
+        app_control_driver: Default::default(),
         version: CHANNEL_VERSION,
         computer: config.computer.clone(),
         workspace: config.workspace.to_string_lossy().into_owned(),
@@ -1605,6 +1606,7 @@ async fn connect_daemon(address: std::net::SocketAddr, workspace: &Path) -> Test
             .await
             .unwrap();
     let hello = DeviceFrame::Hello {
+        app_control_driver: Default::default(),
         version: CHANNEL_VERSION,
         computer: "01890a5d-ac96-774b-bcce-b302099a8057".to_owned(),
         workspace: workspace.to_string_lossy().into_owned(),

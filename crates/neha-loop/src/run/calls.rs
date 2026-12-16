@@ -152,6 +152,9 @@ pub(super) fn refuses_before_observation(parsed: &Result<tools::Call, String>) -
         Ok(tools::Call::Space(
             tools::SpaceCall::ScreenAct(_) | tools::SpaceCall::AppTypeSecret { .. },
         )) => true,
+        Ok(tools::Call::Space(tools::SpaceCall::AppAct(batch))) => {
+            batch.steps.iter().any(tools::AppStep::is_input)
+        }
         _ => false,
     }
 }
@@ -171,6 +174,9 @@ pub(super) fn screen_input(parsed: &Result<tools::Call, String>) -> bool {
             batch.commands.iter().any(|command| command.is_input())
         }
         Ok(tools::Call::Space(tools::SpaceCall::AppTypeSecret { .. })) => true,
+        Ok(tools::Call::Space(tools::SpaceCall::AppAct(batch))) => {
+            batch.steps.iter().any(tools::AppStep::is_input)
+        }
         _ => false,
     }
 }

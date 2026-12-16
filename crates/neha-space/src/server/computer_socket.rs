@@ -858,6 +858,7 @@ async fn handle_computer_socket(
                             permissions,
                             origin,
                             connection,
+                            app_control_driver: _,
                         }) => Some((
                             version,
                             named,
@@ -2713,9 +2714,9 @@ mod version_tests {
     }
 
     #[test]
-    fn the_supported_channel_window_includes_v18_through_v21() {
+    fn the_supported_channel_window_includes_v18_through_v22() {
         assert_eq!(MIN_CHANNEL_VERSION, 18);
-        assert_eq!(CHANNEL_VERSION, 21);
+        assert_eq!(CHANNEL_VERSION, 22);
         assert!(supported_channel_version(MIN_CHANNEL_VERSION));
         assert!(supported_channel_version(CHANNEL_VERSION));
         assert!(!supported_channel_version(MIN_CHANNEL_VERSION - 1));

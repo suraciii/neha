@@ -1,0 +1,2 @@
+8ce7a9e4476bc4d370b65b12b00bf86c6c3f26ba62729c434bfd777fc2d556e5  dsh-cua-macos-0.3.0-rc.3.tgz
+25773ed02f35e38a8023b0f59cbbc9d09e9ccddc622c796c5c39a9e427d46586  dsh-cua-windows-0.3.0-rc.3.tgz

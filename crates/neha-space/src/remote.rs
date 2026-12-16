@@ -929,6 +929,10 @@ impl RemoteRuntime {
                 &action,
                 Action::Screen {
                     command: ScreenCommand::Screenshot
+                        | ScreenCommand::AppObserve {
+                            screenshot: true,
+                            ..
+                        }
                 } | Action::ReadFile { .. }
             );
             let id = self.next_id();

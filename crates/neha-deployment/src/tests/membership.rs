@@ -2209,6 +2209,7 @@ async fn a_left_members_existing_computer_channel_stops_on_its_next_frame() {
         .await
         .expect("the Computer channel");
     let hello = neha_computer::channel::DeviceFrame::Hello {
+        app_control_driver: Default::default(),
         version: neha_computer::channel::CHANNEL_VERSION,
         computer: computer.to_string(),
         workspace: "/tmp/channel-leave".to_owned(),
@@ -2364,6 +2365,7 @@ async fn a_queued_run_ends_instead_of_spinning_after_its_member_leaves() {
             .await
             .expect("the Computer channel");
         let hello = neha_computer::channel::DeviceFrame::Hello {
+            app_control_driver: Default::default(),
             version: neha_computer::channel::CHANNEL_VERSION,
             computer: computer.to_string(),
             workspace: "/tmp/queue-leave".to_owned(),

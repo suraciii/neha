@@ -42,7 +42,7 @@ A Hosted Computer's screen size is **Standard** (1280×800) or **HD** (1920×108
 
 Chinese and other input-method text reaches the Screen as composed text, and the **Paste** action sends text from your own clipboard to the Screen when you ask for it. The Screen’s clipboard is never synchronized automatically. While you hold control, the **Vault** button fills a saved login’s field without showing its value: pick a login entry and a field such as Username or Password, and the Space types it from its own sealed copy. The value never returns to your browser, is not written to the record or logs, and does not enter the Bot’s context. Only single-line text, integer, and number fields can be filled; a multiline secret or file field is refused. A Vault fill needs a Screen you can control and a Computer that accepts composed text; a read-only Local screen offers no control, and an older Computer that does not accept composed text reports that the fill is unavailable.
 
-Choose **I'm done**, or close the panel, to give the Screen back. The Bot takes a fresh screenshot or Local application snapshot before its next screen input and continues from what it sees, so anything you changed on the Screen is part of its work.
+Choose **I'm done**, or close the panel, to give the Screen back. The Bot takes a fresh screenshot, or a fresh Local `app_observe`/element observation, before its next screen or application input and continues from what it sees, so anything you changed on the Screen is part of its work.
 
 Without the panel, `neha computer control release <bot>` gives the Screen back from a terminal. It releases the control your account holds, inside the two-minute reconnect grace as well.
 

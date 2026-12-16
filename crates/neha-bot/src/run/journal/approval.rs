@@ -265,6 +265,27 @@ fn screen_secret_fills(call: &LoopCall) -> Vec<(String, Option<String>)> {
                     .collect()
             })
             .unwrap_or_default(),
+        neha_loop::tools::APP_ACT => call
+            .arguments
+            .get("actions")
+            .and_then(Value::as_array)
+            .map(|actions| {
+                actions
+                    .iter()
+                    .filter(|action| {
+                        action.get("kind").and_then(Value::as_str) == Some("type_secret")
+                    })
+                    .filter_map(|action| {
+                        let entry = action.get("entry").and_then(Value::as_str)?.to_owned();
+                        let field = action
+                            .get("field")
+                            .and_then(Value::as_str)
+                            .map(ToOwned::to_owned);
+                        Some((entry, field))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
         neha_loop::tools::APP_TYPE_SECRET => call
             .arguments
             .get("entry")
@@ -762,11 +783,28 @@ fn plan_approval_bound_with_taint(
         .filter(|rule| !ssh_path_unnamed || rule.effect == RuleEffect::Ask)
         .cloned()
         .collect();
-    let app_tool = neha_loop::tools::APP_NAMES.contains(&call.tool.as_str());
+    let app_tool = neha::tool::is_app_tool(&call.tool);
     if app_tool && !log.links().offers_apps(&computer_view, log.acting) {
         return Ok(ApprovalPlan::Refuse(
             "Local app control requires the Computer owner and a ready driver".into(),
         ));
+    }
+    // The application observation and action surface arrived in channel
+    // version 22. A daemon older than that would reject the new frame or
+    // ignore a query, so refuse before approval and again after binding.
+    if app_tool
+        && (matches!(
+            call.tool.as_str(),
+            neha_loop::tools::APP_OBSERVE | neha_loop::tools::APP_ACT
+        ) || (call.tool == neha_loop::tools::APP_WINDOWS
+            && call
+                .arguments
+                .get("query")
+                .is_some_and(|query| !query.is_null())))
+        && let Some(version) = log.links().channel_version(computer)
+        && let Some(reason) = neha::computer::app_observe_version_refusal(version)
+    {
+        return Ok(ApprovalPlan::Refuse(reason));
     }
     let explicit_ask = matching.iter().any(|rule| rule.effect == RuleEffect::Ask);
     // A path the Space cannot name leaves the judged call without one, so a
@@ -847,25 +885,7 @@ fn plan_approval_bound_with_taint(
             forced_secret_fill = true;
         }
     }
-    // A local app action runs only on the consent this run recorded, or on a
-    // lasting rule the answer to that consent wrote. A rule that merely shares
-    // a screen tool's name is no consent.
-    let app_allowed = app_tool
-        && (state.app_control_runs.contains(&(log.run, computer))
-            || matching.iter().any(|r| {
-                r.computer.or(r.app_computer) == Some(computer) && r.effect == RuleEffect::Allow
-            }));
     let identity = script.as_ref().map(ScriptCall::identity);
-    if app_allowed && !explicit_ask && !ambiguous_form && !forced_secret_fill {
-        // An answer to this run's first app control covers the rest of the
-        // run, and a lasting answer's rule covers later runs. A User's Ask
-        // rule still wins over both.
-        return Ok(ApprovalPlan::Allow(Dispatched {
-            script: identity,
-            mcp: None,
-            computer: (computer != home).then_some(computer),
-        }));
-    }
     if local {
         // A Local Computer now runs natively as its owner. Folder Grants and
         // read grants no longer fence anything here: the per-machine execution
@@ -890,6 +910,9 @@ fn plan_approval_bound_with_taint(
                 .is_some_and(|command| {
                     crate::approval::is_read_only_shell_command_for(command, style)
                 });
+        // An application action changes the desktop, so it follows the same
+        // per-machine policy and external-taint boundary as a shell command.
+        // `app_windows` and `app_observe` are reads like `read_file`.
         let changes_machine = matches!(
             call.tool.as_str(),
             neha_loop::tools::WRITE_FILE
@@ -897,7 +920,11 @@ fn plan_approval_bound_with_taint(
                 | neha_loop::tools::PROCESS_START
                 | neha_loop::tools::TRANSFER_FILE
                 | neha_loop::tools::SHELL
-        );
+        ) || (app_tool
+            && !matches!(
+                call.tool.as_str(),
+                neha_loop::tools::APP_WINDOWS | neha_loop::tools::APP_OBSERVE
+            ));
         let tainted_mutation =
             changes_machine && (call.tool != neha_loop::tools::SHELL || !read_only_shell);
         let local_dispatched = || Dispatched {
@@ -990,21 +1017,12 @@ fn plan_approval_bound_with_taint(
             // it is a hard line answered by the User once.
             return Ok(local_card(ApprovalReason::Review, None, false));
         }
-        if app_tool {
+        if app_tool && !state.attended_for_management(&run) {
             // App control is offered only to the machine owner while a person
             // watches the Run: an unattended Run cannot leave a card waiting
             // for a driver nobody will watch.
-            if !state.attended_for_management(&run) {
-                return Ok(ApprovalPlan::Refuse(
-                    "app control requires the machine owner watching this conversation".to_owned(),
-                ));
-            }
-            // The first one always asks before a later lasting consent covers
-            // the family.
-            return Ok(local_card(
-                ApprovalReason::FirstAppControl,
-                Some(ApprovalScope::AppControl { computer }),
-                false,
+            return Ok(ApprovalPlan::Refuse(
+                "app control requires the machine owner watching this conversation".to_owned(),
             ));
         }
         if crate::computer_access::requires_cross_boundary_card(
@@ -1283,19 +1301,8 @@ fn plan_approval_bound_with_taint(
         // must raise its ordinary card before that skip. Standard mode keeps
         // its first-use card below.
         (ApprovalReason::Rule, None, true)
-    } else if explicit_ask && app_tool {
-        // A User's Ask rule about an app action outranks this Run's earlier
-        // consent for the same app-control tool.
-        let rule = matching
-            .iter()
-            .filter(|rule| rule.effect == RuleEffect::Ask)
-            .max_by_key(|rule| rule_specificity(rule))
-            .map(|rule| rule.rule);
-        (ApprovalReason::Rule, rule, false)
     } else if forced_secret_fill {
         (ApprovalReason::Review, None, false)
-    } else if app_tool {
-        (ApprovalReason::FirstAppControl, None, false)
     } else if first_use {
         // The first use of a Local Computer always asks, whatever rules exist: a
         // lasting allow cannot cover it.

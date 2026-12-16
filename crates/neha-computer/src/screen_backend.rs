@@ -261,11 +261,20 @@ async fn type_text_in_background(
 }
 
 /// The result of one desktop action, before channel encoding.
+#[derive(Clone, Debug)]
 pub enum ScreenOutput {
     /// A screenshot in the Model's image format.
     Picture(Picture),
     /// The action's ordinary textual result.
     Text(String),
+    /// A textual observation that also carries the single-window picture
+    /// from the same call (a Local `app_observe` with `screenshot: true`).
+    Observation {
+        /// The observation text the Model reads.
+        text: String,
+        /// The bounded JPEG the same observation produced, when available.
+        picture: Option<Picture>,
+    },
 }
 
 /// The desktop operations that differ between an isolated and a shared screen.
@@ -465,6 +474,7 @@ impl Desktops {
 }
 
 mod cli;
+pub(crate) mod dsh_cua;
 #[cfg(target_os = "linux")]
 pub(crate) mod linux;
 mod local;

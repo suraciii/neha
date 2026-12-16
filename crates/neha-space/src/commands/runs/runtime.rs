@@ -17,6 +17,7 @@ use neha_computer::{Action, ActionResult, ComputerRuntime, ToolOutput};
 use neha_loop::model::ReasoningCapture;
 use neha_loop::run::Runtime;
 use neha_loop::tools::TransferFileCall;
+use neha_loop::tools::{AppBatch, AppStep};
 use neha_loop::{LoopError, ScreenBatch, ScreenStep, SpaceCall, Yield};
 use serde_json::{Value, json};
 
@@ -1614,12 +1615,22 @@ impl RedactingRuntime<'_> {
                 let Some(guide) = neha::guides::get(name) else {
                     return Err(format!("the Bot has no skill named {name:?}"));
                 };
+                let screen_tools = self.log.as_ref().is_some_and(|log| {
+                    crate::bot::run::screen_tools_visible(
+                        &state,
+                        self.bot,
+                        self.acting,
+                        self.run,
+                        log.links(),
+                    )
+                });
                 if !crate::bot::run::guide_visible(
                     &state,
                     self.bot,
                     self.acting,
                     Some(self.run),
                     chat,
+                    screen_tools,
                     guide.name,
                 ) {
                     return Err(format!("the Bot has no skill named {name:?}"));
@@ -1634,6 +1645,7 @@ impl RedactingRuntime<'_> {
                             self.acting,
                             Some(self.run),
                             chat,
+                            screen_tools,
                             reference.name,
                         )
                     })
@@ -2201,6 +2213,116 @@ impl RedactingRuntime<'_> {
         Ok(ActionResult::succeeded(ToolOutput::full(output)))
     }
 
+    /// Runs one `app_act` batch against a Local Computer application.
+    ///
+    /// Steps run in the order the Model wrote them. Each step re-checks the
+    /// Space, the Run, the screen control guard, and the application-control
+    /// grant before it leaves. The first failure stops the batch and reports
+    /// how many completed; a trailing `observe` returns one fresh observation
+    /// text only after every step succeeded.
+    async fn app_act(&self, batch: AppBatch) -> Result<ActionResult, LoopError> {
+        // The batch is a version-22 surface even when its first step is a
+        // Vault fill that executes as AppTypeSecret; refuse before any step
+        // reaches an older daemon.
+        let version = runtime_channel_version(&self.inner)
+            .await
+            .map_err(LoopError::Record)?;
+        if let Some(reason) = version.and_then(neha::computer::app_observe_version_refusal) {
+            return Ok(ActionResult::failed(reason));
+        }
+        let has_input = batch.steps.iter().any(AppStep::is_input);
+        if has_input {
+            let required = self
+                .state
+                .read()
+                .is_ok_and(|state| state.observation_required(self.run));
+            if required {
+                return Ok(ActionResult::failed(
+                    "take an app_observe or screenshot before acting on the screen",
+                ));
+            }
+        }
+        let total = batch.steps.len();
+        let mut details: Vec<String> = Vec::new();
+        for (index, step) in batch.steps.iter().enumerate() {
+            if let Some(refusal) = self.batch_step_refusal(Some(step.is_input())).await {
+                return Ok(refusal);
+            }
+            let (result, kind) = match step {
+                AppStep::Command(action) => (
+                    self.execute(Action::Screen {
+                        command: ScreenCommand::AppAct {
+                            app: batch.app.clone(),
+                            window: batch.window.clone(),
+                            action: action.clone(),
+                        },
+                    })
+                    .await,
+                    app_action_kind(action),
+                ),
+                AppStep::TypeSecret {
+                    target,
+                    entry,
+                    field,
+                } => (
+                    self.execute_secret_screen_input(Some(target), entry, field.as_deref())
+                        .await,
+                    "type_secret",
+                ),
+            };
+            if result.status != neha_computer::ActionStatus::Succeeded {
+                return Ok(app_act_failure(
+                    result,
+                    format!(
+                        "Completed {index}/{total} actions; action {} ({kind}) failed",
+                        index + 1,
+                    ),
+                ));
+            }
+            let text = result.output.text.trim();
+            if !text.is_empty() && text != "done" {
+                details.push(format!("{kind}: {text}"));
+            }
+        }
+        if batch.observe {
+            if let Some(refusal) = self.batch_step_refusal(Some(false)).await {
+                return Ok(refusal);
+            }
+            let result = self
+                .execute(Action::Screen {
+                    command: ScreenCommand::AppObserve {
+                        app: batch.app.clone(),
+                        window: batch.window.clone(),
+                        query: None,
+                        show_diff: false,
+                        include_menus: false,
+                        screenshot: false,
+                        max_elements: None,
+                    },
+                })
+                .await;
+            if result.status != neha_computer::ActionStatus::Succeeded {
+                return Ok(app_act_failure(
+                    result,
+                    format!("Completed {total}/{total} actions; the final observation failed"),
+                ));
+            }
+            let text = result.output.text.trim();
+            if !text.is_empty() {
+                details.push(format!("observe: {text}"));
+            }
+        }
+        let mut output = match total {
+            1 => "1 action completed".to_owned(),
+            count => format!("{count} actions completed"),
+        };
+        for detail in details {
+            output.push('\n');
+            output.push_str(&detail);
+        }
+        Ok(ActionResult::succeeded(ToolOutput::full(output)))
+    }
+
     /// Refuses the next step of a batch when the Space, the run, or the screen
     /// no longer allows it, recording the reason a resumed run stands aside
     /// for. `screen_input` names whether the step sends input.
@@ -2565,6 +2687,21 @@ impl RedactingRuntime<'_> {
         // stale here.
         if let Some(reason) = runtime.stale_reason() {
             return neha_computer::ActionResult::failed(reason);
+        }
+        // The new Local application surface arrived in channel version 22. A
+        // Space must never send an AppObserve, AppAct, or filtered AppWindows
+        // to an older daemon: it would reject the unknown command or ignore
+        // the query. Check again at dispatch, after the runtime bound.
+        if let Action::Screen { command } = &action
+            && app_command_needs_v22(command)
+        {
+            let version = match runtime_channel_version(&runtime).await {
+                Ok(version) => version,
+                Err(error) => return neha_computer::ActionResult::failed(error),
+            };
+            if let Some(reason) = version.and_then(neha::computer::app_observe_version_refusal) {
+                return neha_computer::ActionResult::failed(reason);
+            }
         }
         let accepts_vault = crate::remote::action_accepts_vault_delivery(&action);
         if secret_screen.is_some() {
@@ -3379,6 +3516,16 @@ async fn runtime_channel_version(runtime: &RunRuntime) -> Result<Option<u32>, St
     }
 }
 
+/// Whether one screen command requires channel version 22 or newer.
+fn app_command_needs_v22(command: &ScreenCommand) -> bool {
+    matches!(
+        command,
+        ScreenCommand::AppObserve { .. }
+            | ScreenCommand::AppAct { .. }
+            | ScreenCommand::AppWindows { query: Some(_) }
+    )
+}
+
 /// Returns why an Action may not run, when the Vault delivered file
 /// credentials the Computer's channel cannot receive.
 ///
@@ -3507,6 +3654,7 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                     Ok(self.mcp_call(action, &name, &arguments).await)
                 }
                 SpaceCall::ScreenAct(batch) => self.screen_act(batch).await,
+                SpaceCall::AppAct(batch) => self.app_act(batch).await,
                 SpaceCall::AppTypeSecret {
                     target: control,
                     entry,
@@ -3947,6 +4095,37 @@ fn screen_act_failure(result: ActionResult, context: String) -> ActionResult {
     }
 }
 
+/// Returns one stopped `app_act` step, keeping the status the Computer reported.
+fn app_act_failure(result: ActionResult, context: String) -> ActionResult {
+    screen_act_failure(result, context)
+}
+
+/// The readable name of one application action in a stopped `app_act` batch.
+fn app_action_kind(action: &neha::computer::AppAction) -> &'static str {
+    use neha::computer::AppAction;
+    match action {
+        AppAction::Click { count: 2, .. } => "double_click",
+        AppAction::Click {
+            button: neha::computer::AppMouseButton::Right,
+            ..
+        } => "right_click",
+        AppAction::Click { .. } => "click",
+        AppAction::Hover { .. } => "hover",
+        AppAction::Drag { .. } => "drag",
+        AppAction::Scroll { .. } => "scroll",
+        AppAction::Type { .. } => "type",
+        AppAction::SetValue { .. } => "set_value",
+        AppAction::SelectText { .. } => "select_text",
+        AppAction::Key { .. } => "key",
+        AppAction::Paste { .. } => "paste",
+        AppAction::Invoke { .. } => "invoke",
+        AppAction::PerformAction { .. } => "perform_action",
+        AppAction::Show => "show",
+        AppAction::Activate => "activate",
+        AppAction::Wait { .. } => "wait",
+    }
+}
+
 /// The readable name of one screen command, as a stopped `screen_act` batch
 /// reports the action that failed.
 fn screen_command_kind(command: &ScreenCommand) -> &'static str {
@@ -3982,6 +4161,9 @@ fn screen_command_kind(command: &ScreenCommand) -> &'static str {
         ScreenCommand::CursorPosition => "cursor_position",
         ScreenCommand::Wait { .. } => "wait",
         ScreenCommand::Screenshot => "screenshot",
+        ScreenCommand::AppWindows { .. } => "app_windows",
+        ScreenCommand::AppObserve { .. } => "app_observe",
+        ScreenCommand::AppAct { action, .. } => app_action_kind(action),
         _ => "screen",
     }
 }

@@ -334,7 +334,15 @@ pub enum Pointer {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ScreenCommand {
     /// Lists targetable application windows on the Local Computer.
-    AppWindows,
+    ///
+    /// A query narrows the inventory to applications and windows whose app
+    /// name, bundle id, pid, window id, or title contains it. An older daemon
+    /// ignores the field, so the Space sends a query only to a Computer that
+    /// speaks [`APP_OBSERVE_VERSION`].
+    AppWindows {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query: Option<String>,
+    },
     /// Reads the accessibility tree of one window from the inventory.
     AppSnapshot { window: String },
     /// Invokes one control from the Bot's latest window snapshot.
@@ -351,6 +359,41 @@ pub enum ScreenCommand {
         target: String,
         direction: ScrollDirection,
         amount: u8,
+    },
+    /// Observes one application or window through its accessibility tree,
+    /// optionally filtering the text and attaching a single-window picture.
+    ///
+    /// Every field is bounded by the loop's schema. The daemon turns the
+    /// observation into qualified element refs the next [`Self::AppAct`] or
+    /// [`Self::AppTypeSecret`] names, and returns the picture in the same
+    /// result when `screenshot` is true.
+    AppObserve {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        app: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        window: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query: Option<String>,
+        #[serde(default)]
+        show_diff: bool,
+        #[serde(default)]
+        include_menus: bool,
+        #[serde(default)]
+        screenshot: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_elements: Option<u32>,
+    },
+    /// Runs one accessibility or input action on an observed Local
+    /// application.
+    ///
+    /// `app` and `window` carry the context a coordinate, keyboard, or
+    /// activation action needs; a target ref names its own observation.
+    AppAct {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        app: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        window: Option<String>,
+        action: AppAction,
     },
     /// Reads the screen as the JPEG a Model reads.
     Screenshot,
@@ -383,10 +426,158 @@ pub enum ScreenCommand {
     },
 }
 
+/// One mouse button an application action names.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AppMouseButton {
+    #[default]
+    Left,
+    Right,
+    Middle,
+}
+
+/// One keyboard modifier an application action holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AppModifier {
+    Command,
+    Control,
+    Ctrl,
+    Option,
+    Alt,
+    Shift,
+    Win,
+    Fn,
+}
+
+/// How `select_text` places the selection inside the matched text.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AppSelectionType {
+    #[default]
+    Text,
+    CursorBefore,
+    CursorAfter,
+}
+
+/// One action an [`ScreenCommand::AppAct`] runs on a Local application.
+///
+/// The wire type is the normalized action: the tool's convenience spellings
+/// (`double_click`, `right_click`) become a `Click` with a count or button.
+/// Coordinates are model coordinates (pixels or 0..=999 when `relative`); the
+/// daemon maps them through the observation that produced the latest
+/// screenshot before sending native window points.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AppAction {
+    /// Clicks an element ref, or a window coordinate.
+    Click {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        x: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        y: Option<u32>,
+        #[serde(default)]
+        relative: bool,
+        #[serde(default)]
+        button: AppMouseButton,
+        #[serde(default = "one_click")]
+        count: u8,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        modifiers: Vec<AppModifier>,
+    },
+    /// Moves accessibility hover or the pointer over an element or point.
+    Hover {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        x: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        y: Option<u32>,
+        #[serde(default)]
+        relative: bool,
+    },
+    /// Drags between two window points.
+    Drag {
+        from_x: u32,
+        from_y: u32,
+        to_x: u32,
+        to_y: u32,
+        #[serde(default)]
+        relative: bool,
+        #[serde(default)]
+        button: AppMouseButton,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        modifiers: Vec<AppModifier>,
+    },
+    /// Scrolls at a window point in either axis.
+    Scroll {
+        x: u32,
+        y: u32,
+        #[serde(default)]
+        relative: bool,
+        #[serde(default)]
+        delta_x: i32,
+        #[serde(default)]
+        delta_y: i32,
+    },
+    /// Types text into the focused control, or the target's application.
+    Type {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<String>,
+        text: String,
+    },
+    /// Replaces one element's value.
+    SetValue { target: String, value: String },
+    /// Selects matched text inside one element.
+    SelectText {
+        target: String,
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        prefix: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        suffix: Option<String>,
+        #[serde(default)]
+        selection_type: AppSelectionType,
+    },
+    /// Presses one key with optional modifiers.
+    Key {
+        key: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        modifiers: Vec<AppModifier>,
+    },
+    /// Pastes text using the platform's bounded paste route.
+    Paste {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<String>,
+        text: String,
+    },
+    /// Invokes an element's default accessibility action.
+    Invoke { target: String },
+    /// Performs one named accessibility action, with an optional JSON
+    /// argument serialized as text.
+    PerformAction {
+        target: String,
+        action: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        argument: Option<String>,
+    },
+    /// Restores a window in the background.
+    Show,
+    /// Brings an application to the foreground.
+    Activate,
+    /// Waits before the next action.
+    Wait { ms: u64 },
+}
+
+const fn one_click() -> u8 {
+    1
+}
+
 impl std::fmt::Debug for ScreenCommand {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::AppWindows => f.write_str("AppWindows"),
             Self::AppSnapshot { window } => f
                 .debug_struct("AppSnapshot")
                 .field("window", window)
@@ -431,6 +622,37 @@ impl std::fmt::Debug for ScreenCommand {
             Self::Key { keys } => f.debug_struct("Key").field("keys", keys).finish(),
             Self::CursorPosition => f.write_str("CursorPosition"),
             Self::Wait { ms } => f.debug_struct("Wait").field("ms", ms).finish(),
+            Self::AppWindows { query } => {
+                f.debug_struct("AppWindows").field("query", query).finish()
+            }
+            Self::AppObserve {
+                app,
+                window,
+                query,
+                show_diff,
+                include_menus,
+                screenshot,
+                max_elements,
+            } => f
+                .debug_struct("AppObserve")
+                .field("app", app)
+                .field("window", window)
+                .field("query", query)
+                .field("show_diff", show_diff)
+                .field("include_menus", include_menus)
+                .field("screenshot", screenshot)
+                .field("max_elements", max_elements)
+                .finish(),
+            Self::AppAct {
+                app,
+                window,
+                action,
+            } => f
+                .debug_struct("AppAct")
+                .field("app", app)
+                .field("window", window)
+                .field("action", action)
+                .finish(),
         }
     }
 }
@@ -451,13 +673,15 @@ impl ScreenCommand {
     pub fn is_app(&self) -> bool {
         matches!(
             self,
-            Self::AppWindows
+            Self::AppWindows { .. }
                 | Self::AppSnapshot { .. }
                 | Self::AppClick { .. }
                 | Self::AppType { .. }
                 | Self::AppTypeSecret { .. }
                 | Self::AppSetValue { .. }
                 | Self::AppScroll { .. }
+                | Self::AppObserve { .. }
+                | Self::AppAct { .. }
         )
     }
     /// Whether this action changes the screen's keyboard or mouse.
@@ -468,18 +692,54 @@ impl ScreenCommand {
     /// available to a run that must look again.
     #[must_use]
     pub fn is_input(&self) -> bool {
-        matches!(
-            self,
+        match self {
+            Self::AppAct { action, .. } => !matches!(action, AppAction::Wait { .. }),
             Self::Pointer { .. }
-                | Self::Type { .. }
-                | Self::TypeSecret { .. }
-                | Self::Key { .. }
-                | Self::AppClick { .. }
-                | Self::AppType { .. }
-                | Self::AppTypeSecret { .. }
-                | Self::AppSetValue { .. }
-                | Self::AppScroll { .. }
-        )
+            | Self::Type { .. }
+            | Self::TypeSecret { .. }
+            | Self::Key { .. }
+            | Self::AppClick { .. }
+            | Self::AppType { .. }
+            | Self::AppTypeSecret { .. }
+            | Self::AppSetValue { .. }
+            | Self::AppScroll { .. } => true,
+            _ => false,
+        }
+    }
+}
+
+/// Which native application-control driver a Local Computer offers.
+///
+/// A greeting reports it so the Space and the User know whether the machine
+/// runs the verified resident DSH helper, the older `agent-desktop` CLI, or
+/// no application driver at all.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AppControlDriver {
+    /// No application driver is available on this machine.
+    #[default]
+    None,
+    /// The verified resident DSH Computer Use helper.
+    DshCua,
+    /// The v1.4.0 external `agent-desktop` CLI.
+    AgentDesktop,
+}
+
+impl AppControlDriver {
+    /// Whether this Computer offers no application driver.
+    #[must_use]
+    pub fn is_none(self) -> bool {
+        matches!(self, Self::None)
+    }
+
+    /// The stable wire and log spelling.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::DshCua => "dsh-cua",
+            Self::AgentDesktop => "agent-desktop",
+        }
     }
 }
 
@@ -994,7 +1254,12 @@ pub struct ProcessInfo {
 /// older Computer: a relative write that needs the working folder is refused
 /// with an upgrade message before serialization instead of landing in the
 /// Bot's folder.
-pub const CHANNEL_VERSION: u32 = 21;
+///
+/// Version 22 adds the resident Local application-control surface: the
+/// `app_observe` and `app_act` screen commands, `AppWindows`'s optional query,
+/// and the greeting's [`AppControlDriver`]. A Space refuses the new commands
+/// and queries on an older Computer and falls back to the legacy inventory.
+pub const CHANNEL_VERSION: u32 = 22;
 
 /// The oldest Computer channel version this Space still accepts.
 ///
@@ -1084,6 +1349,15 @@ pub const CONTROL_INPUT_VERSION: u32 = 20;
 /// This stays its own number so the next bump does not start dropping
 /// resolution changes a Computer already understands.
 pub const SCREEN_GEOMETRY_VERSION: u32 = 21;
+
+/// The channel version that first carries `ScreenCommand::AppObserve`,
+/// `ScreenCommand::AppAct`, and `ScreenCommand::AppWindows`'s query.
+///
+/// A Space never sends those commands to a Computer that speaks an older
+/// version: that daemon would reject the unknown variant or ignore the query
+/// and answer with a different observation. The new tools are refused before
+/// approval and again after the channel binds.
+pub const APP_OBSERVE_VERSION: u32 = 22;
 
 /// The channel version that first carries a Local Computer's native execution.
 ///
@@ -1223,6 +1497,23 @@ pub fn secret_screen_version_refusal(version: u32) -> Option<String> {
     }
     Some(format!(
         "this Computer speaks channel version {version}, which cannot blindly type Vault secrets; update the Computer to channel version {SECRET_SCREEN_VERSION} and reconnect it, then try again"
+    ))
+}
+
+/// Returns why a Computer of one channel version cannot serve the resident
+/// Local application-control tools (`app_observe`, `app_act`, or a filtered
+/// `app_windows`).
+///
+/// A daemon older than [`APP_OBSERVE_VERSION`] would reject the unknown
+/// `ScreenCommand` variant or ignore `AppWindows`'s query, so the Space
+/// refuses before approval and again after binding the channel.
+#[must_use]
+pub fn app_observe_version_refusal(version: u32) -> Option<String> {
+    if version >= APP_OBSERVE_VERSION {
+        return None;
+    }
+    Some(format!(
+        "this Computer speaks channel version {version}, which does not support the full Local application-control surface (app_observe, app_act, or a filtered app_windows); update the Computer to channel version {APP_OBSERVE_VERSION} and reconnect it, then try again"
     ))
 }
 
@@ -1746,9 +2037,114 @@ fn signal_name(signal: i32) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::{
-        FileContent, HEAD_BYTES, MAX_READ_BYTES, Picture, PictureFormat, ShellStream, TAIL_BYTES,
-        render_file, truncate,
+        AppAction, AppControlDriver, AppMouseButton, FileContent, HEAD_BYTES, MAX_READ_BYTES,
+        Picture, PictureFormat, ScreenCommand, ShellStream, TAIL_BYTES,
+        app_observe_version_refusal, render_file, truncate,
     };
+
+    #[test]
+    fn legacy_screen_commands_round_trip_and_the_new_forms_are_explicit() {
+        // A v21 daemon still receives the historical unit spelling of
+        // `app_windows`; older records keep deserializing to their variants.
+        let legacy: ScreenCommand = serde_json::from_str(r#"{"kind":"app_windows"}"#).unwrap();
+        assert!(matches!(legacy, ScreenCommand::AppWindows { query: None }));
+        assert_eq!(
+            serde_json::to_value(&legacy).unwrap(),
+            serde_json::json!({"kind":"app_windows"})
+        );
+        for raw in [
+            r#"{"kind":"app_snapshot","window":"w1"}"#,
+            r#"{"kind":"app_click","target":"@s:e1"}"#,
+            r#"{"kind":"app_type","target":"@s:e1","text":"x"}"#,
+            r#"{"kind":"app_type_secret","target":"@s:e1","text":"secret"}"#,
+            r#"{"kind":"app_set_value","target":"@s:e1","value":"v"}"#,
+            r#"{"kind":"app_scroll","target":"@s:e1","direction":"down","amount":2}"#,
+        ] {
+            let command: ScreenCommand = serde_json::from_str(raw).unwrap();
+            assert!(command.is_app(), "{raw}");
+        }
+
+        let observe = ScreenCommand::AppObserve {
+            app: Some("app-1".to_owned()),
+            window: Some("w1".to_owned()),
+            query: Some("Save".to_owned()),
+            show_diff: true,
+            include_menus: false,
+            screenshot: true,
+            max_elements: Some(100),
+        };
+        let encoded = serde_json::to_value(&observe).unwrap();
+        assert_eq!(encoded["kind"], "app_observe");
+        assert_eq!(
+            serde_json::from_value::<ScreenCommand>(encoded).unwrap(),
+            observe
+        );
+        assert!(observe.is_app() && !observe.is_input());
+
+        let act = ScreenCommand::AppAct {
+            app: None,
+            window: Some("w1".to_owned()),
+            action: AppAction::Click {
+                target: Some("@obs-1:e2".to_owned()),
+                x: None,
+                y: None,
+                relative: false,
+                button: AppMouseButton::Left,
+                count: 2,
+                modifiers: Vec::new(),
+            },
+        };
+        assert!(act.is_app() && act.is_input());
+        assert_eq!(
+            serde_json::from_value::<ScreenCommand>(serde_json::to_value(&act).unwrap()).unwrap(),
+            act
+        );
+        let wait = ScreenCommand::AppAct {
+            app: None,
+            window: None,
+            action: AppAction::Wait { ms: 10 },
+        };
+        assert!(wait.is_app() && !wait.is_input());
+        let elapsed = ScreenCommand::AppAct {
+            app: None,
+            window: None,
+            action: AppAction::Show,
+        };
+        assert!(elapsed.is_input());
+
+        // Secret text is never rendered in Debug.
+        let secret = ScreenCommand::AppTypeSecret {
+            target: "@s:e1".to_owned(),
+            text: "hunter2".to_owned(),
+        };
+        let debug = format!("{secret:?}");
+        assert!(!debug.contains("hunter2"), "{debug}");
+        assert!(debug.contains("[redacted]"), "{debug}");
+    }
+
+    #[test]
+    fn the_new_application_surface_requires_channel_version_twenty_two() {
+        assert!(app_observe_version_refusal(18).is_some());
+        let old = app_observe_version_refusal(21).unwrap();
+        assert!(
+            old.contains("channel version 21") && old.contains("22"),
+            "{old}"
+        );
+        assert!(app_observe_version_refusal(22).is_none());
+        assert!(app_observe_version_refusal(23).is_none());
+        assert_eq!(
+            serde_json::to_value(AppControlDriver::None).unwrap(),
+            "none"
+        );
+        assert_eq!(
+            serde_json::to_value(AppControlDriver::DshCua).unwrap(),
+            "dsh-cua"
+        );
+        assert_eq!(
+            serde_json::to_value(AppControlDriver::AgentDesktop).unwrap(),
+            "agent-desktop"
+        );
+    }
 
     /// A fake decoder that counts as a picture the read summary names.
     fn picture(bytes: &[u8], format: PictureFormat) -> Result<Picture, String> {

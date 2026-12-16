@@ -86,6 +86,7 @@ pub use prompt::delivery_text;
 pub use prompt::guide_visible;
 pub use prompt::load_prerequisite_evidence;
 pub use prompt::run_tools_and_skills;
+pub use prompt::screen_tools_visible;
 pub use prompt::snapshot_message_text;
 pub use prompt::{
     HistoryCursor, build_history_from_snapshot, history_cursors_from_snapshot,

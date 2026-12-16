@@ -48,13 +48,13 @@ pub use space_management::{
 };
 
 pub use neha::tool::{
-    APP_TYPE_SECRET, ASK_USER, CANVAS_READ, DELETE_CREDENTIAL, FORGET, GROUP_READ, GROUP_SEARCH,
-    LEGACY_LOAD_MCP_TOOLS, LIST_CREDENTIALS, LIST_FILES, LIST_MEMORIES, LOAD_TOOLS, PLAN,
-    PROCESS_LIST, PROCESS_READ, PROCESS_START, PROCESS_STOP, PROCESS_WRITE, READ_FILE,
-    READ_HISTORY, REMEMBER, REQUEST_CREDENTIAL, REQUEST_TAKEOVER, RUN_SKILL_SCRIPT, SCREEN_ACT,
-    SCREEN_NAMES, SCREENSHOT, SEARCH_HISTORY, SHELL, SKILL, SUBAGENT_LIST, SUBAGENT_NAMES,
-    SUBAGENT_SEND, SUBAGENT_SPAWN, SUBAGENT_STOP, TASK_LIST, WRITE_FILE, clears_observation,
-    is_screen, is_subagent, observes_screen,
+    APP_ACT, APP_OBSERVE, APP_TYPE_SECRET, APP_WINDOWS, ASK_USER, CANVAS_READ, DELETE_CREDENTIAL,
+    FORGET, GROUP_READ, GROUP_SEARCH, LEGACY_LOAD_MCP_TOOLS, LIST_CREDENTIALS, LIST_FILES,
+    LIST_MEMORIES, LOAD_TOOLS, PLAN, PROCESS_LIST, PROCESS_READ, PROCESS_START, PROCESS_STOP,
+    PROCESS_WRITE, READ_FILE, READ_HISTORY, REMEMBER, REQUEST_CREDENTIAL, REQUEST_TAKEOVER,
+    RUN_SKILL_SCRIPT, SCREEN_ACT, SCREEN_NAMES, SCREENSHOT, SEARCH_HISTORY, SHELL, SKILL,
+    SUBAGENT_LIST, SUBAGENT_NAMES, SUBAGENT_SEND, SUBAGENT_SPAWN, SUBAGENT_STOP, TASK_LIST,
+    WRITE_FILE, clears_observation, is_screen, is_subagent, observes_screen,
 };
 
 /// The largest path a file tool accepts.
@@ -165,7 +165,7 @@ pub fn app_specs() -> Vec<ToolSpec> {
 /// The screen tools are built in and the loop parses them, but they are
 /// offered only to a run that may work a screen; [`specs`] names the tools
 /// every Bot has.
-pub const NAMES: [&str; 75] = [
+pub const NAMES: [&str; 71] = [
     SHELL,
     READ_FILE,
     WRITE_FILE,
@@ -234,10 +234,6 @@ pub const NAMES: [&str; 75] = [
     APP_NAMES[0],
     APP_NAMES[1],
     APP_NAMES[2],
-    APP_NAMES[3],
-    APP_NAMES[4],
-    APP_NAMES[5],
-    APP_NAMES[6],
     LOAD_TOOLS,
     LIST_COMPUTERS,
     TRANSFER_FILE,
@@ -2119,6 +2115,8 @@ pub enum SpaceCall {
     },
     /// Runs an ordered batch of screen actions on the Computer.
     ScreenAct(ScreenBatch),
+    /// Runs an ordered batch of Local application actions on the Computer.
+    AppAct(AppBatch),
     /// Blindly types a Vault secret field into a Local Computer app control.
     AppTypeSecret {
         /// The control ref from the latest `app_snapshot`.
@@ -2187,6 +2185,59 @@ pub struct ScreenBatch {
     /// The actions, in the order the Model wrote them.
     pub commands: Vec<ScreenStep>,
     /// Whether the Space takes a fresh picture after the last action.
+    pub observe: bool,
+}
+
+/// One step inside an `app_act` batch.
+///
+/// An ordinary accessibility or input action maps to one
+/// [`neha::computer::AppAction`]; `TypeSecret` names a Vault entry and optional
+/// field key so the Space resolves and blindly types the secret without ever
+/// recording plaintext.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AppStep {
+    /// A normalized application action.
+    Command(neha::computer::AppAction),
+    /// Blindly type one secret field of a permitted Vault entry into an
+    /// observed element target.
+    TypeSecret {
+        /// The element ref from the latest `app_observe`.
+        target: String,
+        /// The Vault entry name.
+        entry: String,
+        /// The optional secret field key; defaults to the entry's sole secret.
+        field: Option<String>,
+    },
+}
+
+impl AppStep {
+    /// Whether this step sends keyboard or pointer input.
+    #[must_use]
+    pub fn is_input(&self) -> bool {
+        match self {
+            Self::Command(action) => !matches!(action, neha::computer::AppAction::Wait { .. }),
+            Self::TypeSecret { .. } => true,
+        }
+    }
+
+    /// Whether this step blindly types a Vault secret.
+    #[must_use]
+    pub fn is_type_secret(&self) -> bool {
+        matches!(self, Self::TypeSecret { .. })
+    }
+}
+
+/// The application actions one `app_act` call runs, in order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AppBatch {
+    /// The application reference from `app_windows`, when the call names one.
+    pub app: Option<String>,
+    /// The window id from `app_windows`, when the call names one.
+    pub window: Option<String>,
+    /// The ordered steps the Space runs one at a time.
+    pub steps: Vec<AppStep>,
+    /// Whether the Space appends a fresh `app_observe` text result after every
+    /// step succeeds.
     pub observe: bool,
 }
 
@@ -2714,6 +2765,7 @@ pub fn parse(name: &str, arguments: &str) -> Result<Call, String> {
         CANVAS_EDIT => Ok(Call::Memory(canvas_edit(arguments)?)),
         PLAN => Ok(Call::Plan(plan(arguments)?)),
         SCREEN_ACT => Ok(Call::Space(SpaceCall::ScreenAct(screen_batch(arguments)?))),
+        APP_ACT => Ok(Call::Space(SpaceCall::AppAct(apps::app_batch(arguments)?))),
         APP_TYPE_SECRET => Ok(Call::Space(apps::secret_call(arguments)?)),
         REQUEST_CREDENTIAL | LIST_CREDENTIALS | DELETE_CREDENTIAL => {
             vault(name, arguments).map(Call::Vault)
@@ -4999,8 +5051,8 @@ mod tests {
     fn the_renamed_tools_have_no_old_aliases() {
         assert_eq!(
             NAMES.len(),
-            75,
-            "a rename keeps every built-in slot; the loader, screen_act, app_type_secret, and the onboarding tools differ from the plan's count"
+            71,
+            "replacing the seven legacy app tools with app_windows, app_observe, and app_act leaves 71 built-in slots"
         );
         let declared = specs();
         for name in super::AUTOMATION_NAMES {

@@ -550,10 +550,10 @@ pub(super) async fn connect_and_serve(
     }
     // Finish discovery before the Space starts its greeting deadline.
     let local_apps = make_local_apps(worker);
-    let (apps, permissions) = if worker {
-        (false, vec![])
+    let (apps, permissions, app_control_driver) = if worker {
+        (false, vec![], crate::AppControlDriver::None)
     } else {
-        local_apps.probe().await
+        local_apps.app_ready().await
     };
     let (supports_screen, local_control) = if worker {
         (true, false)
@@ -588,6 +588,7 @@ pub(super) async fn connect_and_serve(
         supports_local_viewing: !worker && supports_screen,
         supports_local_control: local_control,
         supports_app_control: apps,
+        app_control_driver,
         // A Hosted desktop types text through the X keyboard map; a Local one
         // only when control is actually available, so a read-only Local screen
         // never advertises text input (or a Vault fill gated on it). On Local
@@ -997,6 +998,19 @@ pub(super) async fn serve_channel(
                                 // manager takes the Cancel at once, so the
                                 // start's commit and its answer both refuse.
                                 process_manager.cancel_request(id);
+                                // Release any key or button the native helper
+                                // still holds for this channel; failing to
+                                // confirm marks native input unusable.
+                                let local_apps = Arc::clone(&local_apps);
+                                tokio::spawn(async move {
+                                    if let Err(error) = local_apps.release_held_inputs().await {
+                                        tracing::warn!(
+                                            target: "neha::computer::dsh_cua",
+                                            error = %error,
+                                            "releasing held native inputs after cancellation failed"
+                                        );
+                                    }
+                                });
                             }
                             Ok(HostFrame::QueryPermissions) if worker => {
                                 if let Err(error) = observe(DeviceFrame::Permissions {
@@ -1139,6 +1153,20 @@ pub(super) async fn serve_channel(
                                     generation,
                                 ) {
                                     break Err(anyhow::anyhow!(reason));
+                                }
+                                if controlled {
+                                    // A viewer taking control must not inherit
+                                    // a held key or button from the Bot.
+                                    let local_apps = Arc::clone(&local_apps);
+                                    tokio::spawn(async move {
+                                        if let Err(error) = local_apps.release_held_inputs().await {
+                                            tracing::warn!(
+                                                target: "neha::computer::dsh_cua",
+                                                error = %error,
+                                                "releasing held native inputs after a viewer took control failed"
+                                            );
+                                        }
+                                    });
                                 }
                             }
                             Ok(HostFrame::Control {
@@ -1430,6 +1458,10 @@ pub(super) async fn serve_channel(
         }
     }
     shutdown_screens(&desktops, &screens, &draining).await;
+    // Close the resident native application-control connections; a helper
+    // that does not confirm cleanup is logged here and trips the channel's
+    // input circuit breaker.
+    local_apps.shutdown().await;
     // Every Run-bound session this channel started ends with it: a Space that
     // left must not leave that Run's command running. The background sessions
     // keep running, because their whole point is to outlive the connection.

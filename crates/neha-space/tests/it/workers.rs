@@ -799,6 +799,7 @@ async fn connect_worker_channel(
     socket
         .send(Message::Text(
             serde_json::to_string(&neha_computer::channel::DeviceFrame::Hello {
+                app_control_driver: Default::default(),
                 version: neha_computer::channel::CHANNEL_VERSION,
                 computer: computer.to_string(),
                 workspace: format!("workspaces/{computer}"),
@@ -5692,6 +5693,7 @@ async fn connect_local_channel(
     socket
         .send(Message::Text(
             serde_json::to_string(&neha_computer::channel::DeviceFrame::Hello {
+                app_control_driver: Default::default(),
                 version: neha_computer::channel::CHANNEL_VERSION,
                 computer: computer.to_string(),
                 workspace: workspace.to_owned(),

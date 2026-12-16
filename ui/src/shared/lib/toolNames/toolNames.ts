@@ -54,6 +54,8 @@ const BUILT_IN_TOOLS: Record<string, MessageKey> = {
   space_ungrant_computer: "tool.spaceUngrantComputer",
   space_move_bot: "tool.spaceMoveBot",
   app_windows: "tool.appWindows",
+  app_observe: "tool.appObserve",
+  app_act: "tool.appAct",
   app_snapshot: "tool.appSnapshot",
   app_click: "tool.appClick",
   app_type: "tool.appType",
