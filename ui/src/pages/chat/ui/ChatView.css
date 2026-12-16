@@ -1092,37 +1092,40 @@
     content: "";
   }
 
-  /* Consecutive bubbles sit close. Leave room on both sides of a raised Card
-   without changing the larger break between authors. */
+  /* Consecutive bubbles sit close. Same-author plain rows stay on the detail
+   step (4); a Card lifts its neighbours to the item step (12), and a new
+   author or an approval opens a group (16). The activity row after a Bot turn
+   stays attached at detail (4), while a stand-alone activity starts at item
+   (12). */
 
   .chat-row,
   .chat__stream > .approval {
-    margin-top: 16px;
+    margin-top: var(--gap-group);
   }
 
   .chat__stream > .activity {
-    margin-top: var(--sp-3);
+    margin-top: var(--gap-item);
   }
 
   .chat-row--bot + .activity {
-    margin-top: var(--sp-1);
+    margin-top: var(--gap-detail);
   }
 
   .chat-row--bot + .chat-row--bot,
   .chat-row--user + .chat-row--user {
-    margin-top: var(--sp-1);
+    margin-top: var(--gap-detail);
   }
 
   .chat-row--bot.chat-row--card + .chat-row--bot,
   .chat-row--bot + .chat-row--bot.chat-row--card,
   .chat-row--user.chat-row--card + .chat-row--user,
   .chat-row--user + .chat-row--user.chat-row--card {
-    margin-top: var(--sp-3);
+    margin-top: var(--gap-item);
   }
 
   .chat-row--bot + .chat-row--bot.chat-row--author-change,
   .chat-row--user + .chat-row--user.chat-row--author-change {
-    margin-top: 16px;
+    margin-top: var(--gap-group);
   }
 
   .chat__stream > :first-child {
@@ -1131,24 +1134,19 @@
 
   /* The day a span of turns belongs to, and the time a group starts at. Both are
    one centred quiet line: the reference states the time above a span of
-   Messages instead of repeating it on every row. The line sits closer to the
-   Messages it opens than to the reply above it, so a long conversation reads as
-   time-led groups without the field of empty space a symmetric margin gives. */
+   Messages instead of repeating it on every row. The label owns only the
+   detail gap to the turn it opens; the break before the group comes from the
+   row's own margin-top. */
 
   .chat__day,
   .chat__time {
     display: flex;
     justify-content: center;
-    margin: 8px 0 6px;
+    margin: 0 0 var(--gap-detail);
     color: var(--ink-time);
     font-size: var(--text-sm);
     line-height: 1.4;
     font-variant-numeric: tabular-nums;
-  }
-
-  .chat__stream > :first-child .chat__day,
-  .chat__stream > :first-child .chat__time {
-    margin-top: 0;
   }
 
   /* A row the Chat retired keeps its Card's frame alive until the app answers the
@@ -1287,7 +1285,7 @@
     display: flex;
     flex-direction: column;
     align-items: flex-start;
-    gap: 4px;
+    gap: var(--gap-detail);
     min-width: 0;
   }
 
@@ -1422,7 +1420,7 @@
     display: flex;
     flex-direction: column;
     align-items: flex-start;
-    gap: var(--sp-2);
+    gap: var(--gap-cluster);
     width: 100%;
     min-width: 0;
   }
@@ -1437,7 +1435,7 @@
     flex-direction: row;
     align-items: flex-end;
     justify-content: flex-start;
-    gap: 6px;
+    gap: var(--gap-detail);
     width: 100%;
     min-width: 0;
   }
@@ -1694,7 +1692,7 @@
   .chat__bubble {
     min-width: 0;
     max-width: min(82%, 72ch);
-    padding: 10px var(--sp-4);
+    padding: var(--sp-2) var(--sp-4);
     border-radius: var(--r-bubble);
     background: var(--accent-wash);
     color: var(--ink);
@@ -1733,7 +1731,7 @@
   }
 
   .chat-row--card .chat__body {
-    gap: var(--sp-3);
+    gap: var(--gap-item);
   }
 
   .chat__body > .file-card {
@@ -1816,11 +1814,14 @@
   /* ------------------------------------------------------------ composer --- */
 
   /* The composer is the reference's single-line pill: attach on the left, the
-    field, and a circular send control on the right. A queue place or send caption
-   shows as a small caption above it, only while there is something to say. It
-   sits in the same column as the stream's rows: the narrow block changes
-   `--chat-gutter` on `.chat` once, and both the stream's padding and this width
-   read it, so the pill's edges are the column's edges at every width. */
+   field, and a circular send control on the right. Reply, attachment, and
+   status are rows directly above the pill, each inset by `--gap-detail` on
+   both sides and separated from the row below by `--gap-cluster`; a queue
+   place or send caption shows as a small caption inside the status row, only
+   while there is something to say. It sits in the same column as the stream's
+   rows: the narrow block changes `--chat-gutter` on `.chat` once, and both the
+   stream's padding and this width read it, so the pill's edges are the
+   column's edges at every width. */
 
   .chat__live,
   .composer,
@@ -1828,6 +1829,15 @@
     flex: none;
     width: min(calc(100% - 2 * var(--chat-gutter)), var(--chat-read));
     margin-inline: auto;
+  }
+
+  /* An in-chat notice follows the row column: a Chat shares its gutter and
+   reading width, while a Thread keeps its own tokens. The primitives rule
+   keeps its vertical margin; only the width is owned here. */
+
+  .chat .banner--inchat,
+  .thread-view .banner--inchat {
+    width: min(calc(100% - 2 * var(--chat-gutter)), var(--chat-read));
   }
 
   /* Parallel Group Runs share a bounded strip above the draft. */
@@ -1858,7 +1868,7 @@
 
   .composer__queue,
   .composer__pending {
-    margin: 0 6px 6px;
+    margin: 0;
     color: var(--ink-4);
     font-size: var(--text-sm);
     line-height: 1.4;
@@ -1870,13 +1880,8 @@
     display: flex;
     flex-wrap: wrap;
     align-items: baseline;
-    gap: 8px;
-    margin: 0 6px 6px;
-  }
-
-  .composer__status .composer__pending,
-  .composer__status .composer__queue {
-    margin: 0;
+    gap: var(--gap-cluster);
+    margin: 0 var(--gap-detail) var(--gap-cluster);
   }
 
   /* Attach, the draft, and Send share a single floating surface at every width.
@@ -1889,7 +1894,7 @@
   .composer__pill {
     display: flex;
     align-items: flex-end;
-    gap: 6px;
+    gap: var(--gap-detail);
     min-height: var(--h-composer);
     padding: var(--sp-1);
     border-radius: calc(var(--h-composer) / 2);
@@ -2088,11 +2093,11 @@
   .composer__reply {
     display: flex;
     align-items: center;
-    gap: var(--sp-2);
+    gap: var(--gap-cluster);
     width: fit-content;
-    max-width: 100%;
+    max-width: calc(100% - 2 * var(--sp-1));
     min-height: 36px;
-    margin: 0 4px 6px;
+    margin: 0 var(--gap-detail) var(--gap-cluster);
     padding: 2px 4px 2px 12px;
     border: 1px solid var(--line);
     border-radius: 999px;
@@ -2162,10 +2167,10 @@
   .attachment {
     display: flex;
     align-items: center;
-    gap: var(--sp-2);
+    gap: var(--gap-cluster);
     width: fit-content;
-    max-width: 100%;
-    margin: 0 4px 6px;
+    max-width: calc(100% - 2 * var(--sp-1));
+    margin: 0 var(--gap-detail) var(--gap-cluster);
     padding: 3px 4px 3px 10px;
     border: 1px solid var(--line);
     border-radius: 999px;
@@ -2497,10 +2502,10 @@
       min-height: 40px;
     }
 
-    /* The narrow reading column keeps 14px gutters; the stream and the composer
+    /* The narrow reading column keeps 16px gutters; the stream and the composer
      both read the one token, so they stay on the same column. */
     .chat {
-      --chat-gutter: 14px;
+      --chat-gutter: 16px;
       --chat-gap: 8px;
       /* Mobile bubbles stay slightly rounder without bloating single-line text. */
       --r-bubble: 20px;
@@ -2520,12 +2525,7 @@
        content width; the 561-900 band holds 84%, and a 560px viewport and
        narrower keeps 86% below. */
       max-width: 84%;
-      padding: 9px 14px;
-    }
-
-    .chat__day,
-    .chat__time {
-      margin: 6px 0 4px;
+      padding: var(--sp-2) var(--sp-3);
     }
 
     .chat__empty {
@@ -2559,13 +2559,13 @@
     }
 
     .composer__pill {
-      gap: var(--sp-1);
+      gap: var(--gap-detail);
     }
 
     .composer__field {
       display: flex;
       align-items: flex-end;
-      gap: var(--sp-1);
+      gap: var(--gap-detail);
       flex: 1;
       min-width: 0;
     }
@@ -2599,12 +2599,6 @@
     .attachment__remove {
       width: 40px;
       height: 40px;
-    }
-
-    .composer__queue,
-    .composer__pending,
-    .composer__status {
-      margin: 0 8px 6px;
     }
 
     /* A touch screen has no hover: the author-line bar stays visible and keeps
