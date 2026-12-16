@@ -171,9 +171,17 @@ function normalizeExternalOrigin(value) {
  * @returns {string}
  */
 function normalizeRelayUrl(value) {
+  const text = String(value).trim();
+  if (text === "" || text.startsWith("/")) {
+    throw new Error("enter a relay address such as https://relay.example.com");
+  }
+  // A bare DNS host defaults to https, the same rule the CLI's `--relay`
+  // applies: a relay is always an HTTPS origin, and typing only its name is
+  // the common case.
+  const candidate = text.includes("://") ? text : `https://${text}`;
   let url;
   try {
-    url = new URL(String(value).trim());
+    url = new URL(candidate);
   } catch {
     throw new Error("enter a relay address such as https://relay.example.com");
   }

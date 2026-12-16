@@ -5,6 +5,15 @@ import { ApiError, api, type DeploymentConfig, type HostAccount } from "@/shared
 import { setLocale } from "@/shared/i18n";
 import PhoneConnectSection from "./PhoneConnectSection";
 
+// The test document answers on jsdom's own origin, while a Local Space page is
+// `http://neha-<hash>.localhost`. The shared desktop module owns that question,
+// so the cases that need it override its answer.
+const desktopPage = vi.hoisted(() => ({ local: false }));
+vi.mock("@/shared/desktop", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/shared/desktop")>();
+  return { ...actual, localSpacePage: () => desktopPage.local };
+});
+
 const config: DeploymentConfig = {
   initialized: true,
   ux_mode: "single",
@@ -48,9 +57,13 @@ const approval: { account: HostAccount; already_bound: boolean } = {
   already_bound: false,
 };
 
-beforeEach(() => setLocale("en-US"));
+beforeEach(() => {
+  desktopPage.local = false;
+  setLocale("en-US");
+});
 
 afterEach(() => {
+  desktopPage.local = false;
   cleanup();
   delete (window as { nehaDesktop?: unknown }).nehaDesktop;
   vi.useRealTimers();
@@ -94,10 +107,12 @@ describe("PhoneConnectSection", () => {
 
     expect(view.getByText(/Remote access is off/)).toBeTruthy();
     expect(view.container.textContent).toContain("neha serve --domain <host>");
+    expect(view.container.textContent).toContain("neha serve --relay <url>");
     expect(view.queryByRole("button", { name: /Connect phone/ })).toBeNull();
   });
 
   it("opens Remote Access settings from the Local Space desktop hint", async () => {
+    desktopPage.local = true;
     const openRemoteAccess = vi.fn().mockResolvedValue({ ok: true });
     (window as unknown as { nehaDesktop: unknown }).nehaDesktop = {
       openSpaces: vi.fn(),
@@ -118,6 +133,7 @@ describe("PhoneConnectSection", () => {
   });
 
   it("keeps the old CLI hint when an older desktop bridge has no settings opener", () => {
+    desktopPage.local = true;
     (window as unknown as { nehaDesktop: unknown }).nehaDesktop = {
       openSpaces: vi.fn(),
     };
@@ -128,7 +144,28 @@ describe("PhoneConnectSection", () => {
     ));
 
     expect(view.container.textContent).toContain("neha serve --domain <host>");
+    expect(view.container.textContent).toContain("neha serve --relay <url>");
     expect(view.queryByRole("button", { name: "Open Remote Access settings" })).toBeNull();
+  });
+
+  it("does not offer the settings button for another computer's Space", () => {
+    desktopPage.local = false;
+    const openRemoteAccess = vi.fn().mockResolvedValue({ ok: true });
+    (window as unknown as { nehaDesktop: unknown }).nehaDesktop = {
+      openSpaces: vi.fn(),
+      spaceOpenRemoteAccess: openRemoteAccess,
+    };
+    const view = render(() => (
+      <PhoneConnectSection
+        deployment={{ ...config, external_origin: undefined, connect_enabled: false }}
+      />
+    ));
+
+    expect(view.getByText(/Remote access is off/)).toBeTruthy();
+    expect(view.container.textContent).toContain("neha serve --domain <host>");
+    expect(view.container.textContent).toContain("neha serve --relay <url>");
+    expect(view.queryByRole("button", { name: "Open Remote Access settings" })).toBeNull();
+    expect(openRemoteAccess).not.toHaveBeenCalled();
   });
 
   it("offers the QR entry on a Hosted single-Space deployment", () => {
@@ -172,6 +209,10 @@ describe("PhoneConnectSection", () => {
     const details = screen.getByText("Can't scan?").closest("details");
     if (!details) throw new Error("no scan fallback details");
     expect(details.open).toBe(false);
+    const fallbackSummary = details.querySelector("summary");
+    expect(fallbackSummary?.querySelector("svg.icon use")?.getAttribute("href")).toBe(
+      "/sprite.svg#i-chevron-down",
+    );
     expect(qr.closest(".phone-connect__qr")).toBeTruthy();
     expect(qr.compareDocumentPosition(details) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(details.textContent).toContain(paired.connect_url);

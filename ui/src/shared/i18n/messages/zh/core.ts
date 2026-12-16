@@ -313,15 +313,15 @@ const core: Record<CoreKey, string> = {
   "desktop.remote.url": "邀请链接或 Space 地址",
   "desktop.remoteAccess.advancedProxy": "高级：使用自有 HTTPS 代理",
   "desktop.remoteAccess.advancedProxyActive": "高级：正在使用自有 HTTPS 代理",
+  "desktop.remoteAccess.clearToken": "清除已保存的邀请令牌",
+  "desktop.remoteAccess.clearTokenHint":
+    "从这台计算机移除已保存的邀请令牌；如果中继远程访问已开启，也会一并关闭。",
   "desktop.remoteAccess.enable": "开启远程访问",
   "desktop.remoteAccess.enableHint":
     "在回环地址之外增加一个外部 HTTPS 地址，让手机和其他计算机访问这个本地 Space。",
   "desktop.remoteAccess.failed": "无法保存远程访问设置。",
   "desktop.remoteAccess.loadFailed": "无法读取当前的远程访问设置。",
   "desktop.remoteAccess.loopback": "本地 Space 在这个回环地址上响应。",
-  "desktop.remoteAccess.mode": "连接方式",
-  "desktop.remoteAccess.mode.proxy": "自有 HTTPS 代理",
-  "desktop.remoteAccess.mode.relay": "Neha 中继",
   "desktop.remoteAccess.origin": "外部 HTTPS 地址",
   "desktop.remoteAccess.originHint": "反向代理或 Tailscale 提供的外部地址，证书必须有效。",
   "desktop.remoteAccess.originPlaceholder": "https://my-pc.tailnet.ts.net",
@@ -336,26 +336,41 @@ const core: Record<CoreKey, string> = {
   "desktop.remoteAccess.proxyGuide": "通过你自己的 HTTPS 反向代理或 Tailscale 发布这个 Space。",
   "desktop.remoteAccess.quitNote": "手机使用 Space 期间请保持 Neha 窗口打开。",
   "desktop.remoteAccess.relayAuthFailed": "中继拒绝了邀请令牌。请检查令牌后重新保存。",
+  "desktop.remoteAccess.relayChecking": "正在检查中继地址…",
   "desktop.remoteAccess.relayConnected": "已连接中继",
   "desktop.remoteAccess.relayConnectedLatency": "已连接中继，用时 {latency} ms",
   "desktop.remoteAccess.relayConnecting": "正在连接中继…",
   "desktop.remoteAccess.relayDisconnected": "中继连接已断开，正在重连…",
+  "desktop.remoteAccess.relayGuide":
+    "请使用你自建或管理员提供的 Neha 中继地址与邀请码；官方中继尚未内置。",
   "desktop.remoteAccess.relayPending": "已保存；中继尚未连接。",
+  "desktop.remoteAccess.relayProbe.host":
+    "手机地址返回了跳转或主机错误，没有到达这个 Space。请检查 *.relay 的泛解析以及 443 和 80 端口。",
+  "desktop.remoteAccess.relayProbe.timeout":
+    "手机地址没有及时响应。请检查 443 和 80 端口，以及 Caddy 的按需证书。",
+  "desktop.remoteAccess.relayProbe.tls":
+    "手机地址的证书无效。请检查 Caddy 证书是否覆盖通配子域名，并关闭 Cloudflare 代理（灰色云朵）。",
+  "desktop.remoteAccess.relayProbe.unreachable":
+    "手机地址没有响应。请检查 *.relay 的泛解析、443 和 80 端口、Caddy 的按需证书，以及 Cloudflare 是否处于灰色云朵（仅 DNS）模式。",
+  "desktop.remoteAccess.relayProbeFailed": "中继已连接，但手机还无法访问这个 Space。",
   "desktop.remoteAccess.relayStopped": "已保存；本地 Space 未运行。",
   "desktop.remoteAccess.relayToken": "邀请令牌",
+  "desktop.remoteAccess.relayTokenChanged":
+    "已保存的邀请令牌属于上一个中继地址。请输入这个地址的邀请令牌。",
   "desktop.remoteAccess.relayTokenError": "请输入中继邀请令牌。",
   "desktop.remoteAccess.relayTokenHint": "中继上配置的邀请令牌。",
   "desktop.remoteAccess.relayTokenPlaceholder": "粘贴邀请令牌",
   "desktop.remoteAccess.relayTokenSaved": "已保存，留空保持不变。",
   "desktop.remoteAccess.relayUrl": "中继地址",
   "desktop.remoteAccess.relayUrlError":
-    "请输入完整的 HTTPS 中继地址，例如 https://relay.example.com。",
-  "desktop.remoteAccess.relayUrlHint": "你运行或信任的中继的 HTTPS 地址。",
-  "desktop.remoteAccess.relayUrlPlaceholder": "https://relay.example.com",
+    "请输入不带路径的 HTTPS 中继地址，例如 https://relay.example.com，也可以直接输入域名。",
+  "desktop.remoteAccess.relayUrlHint":
+    "你运行或信任的中继的 HTTPS 地址。不写 HTTPS 前缀时会自动补上。",
+  "desktop.remoteAccess.relayUrlPlaceholder": "relay.example.com",
   "desktop.remoteAccess.reset": "重置",
   "desktop.remoteAccess.save": "保存远程访问",
   "desktop.remoteAccess.saved": "已保存。",
-  "desktop.remoteAccess.savedRestart": "已应用；本地 Space 正在重启。",
+  "desktop.remoteAccess.savedRestart": "已应用；本地 Space 已重启。",
   "desktop.remoteAccess.security.text":
     "确认账号密码足够强；第一部手机连接后，添加验证器或通行密钥。",
   "desktop.remoteAccess.security.title": "第一部手机连接之前",
@@ -375,6 +390,8 @@ const core: Record<CoreKey, string> = {
   "desktop.remoteAccess.testOk": "已连接，用时 {latency} ms",
   "desktop.remoteAccess.testing": "测试中…",
   "desktop.remoteAccess.title": "远程访问",
+  "desktop.remoteAccess.tokenCleared": "已清除保存的邀请令牌。",
+  "desktop.remoteAccess.tokenClearedDisabled": "已清除保存的邀请令牌，并关闭了远程访问。",
   "desktop.remoteAccess.trustNote":
     "中继或 TLS 代理可以看到解密后的通信内容与 Cookie。请使用你自己运行或信任的中继。",
   "desktop.spaces.title": "你的 Space",
@@ -640,7 +657,8 @@ const core: Record<CoreKey, string> = {
   "settings.account.phone.newCode": "新连接码",
   "settings.account.phone.note": "用手机扫描连接码，即可登录这个 Space。",
   "settings.account.phone.disabled": "远程访问未开启",
-  "settings.account.phone.off": "请在桌面应用中开启远程访问，或以 {command} 启动 Space。",
+  "settings.account.phone.off":
+    "请在桌面应用中开启远程访问，或以 {domainCommand} 或 {relayCommand} 启动 Space。",
   "settings.account.phone.offDesktop": "请打开远程访问设置并开启，即可连接手机。",
   "settings.account.phone.opening": "正在准备连接码…",
   "settings.account.phone.open": "连接手机…",

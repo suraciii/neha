@@ -9,6 +9,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use ed25519_dalek::SigningKey;
@@ -21,14 +22,21 @@ use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_util::compat::TokioAsyncReadCompatExt as _;
 use url::Url;
+use zeroize::Zeroize as _;
 
 use crate::protocol::{
     ERROR_AUTH_FAILED, HandshakeMessage, NONCE_BYTES, PROTOCOL_VERSION, decode_b64, derive_slug,
     sign_auth,
 };
-use crate::tunnel::{TunnelStream, read_stream_header, tunnel_stream, yamux_config};
+use crate::tunnel::{
+    MAX_WS_MESSAGE_BYTES, TunnelStream, read_stream_header, tunnel_stream, yamux_config,
+};
+
+/// Makes concurrent first-write temporary key names unique within a process.
+static TEMP_KEY_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// How long the WebSocket handshake waits for a control message.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -106,51 +114,100 @@ impl RelayIdentity {
     ///
     /// The file is the base64url encoding of the 32-byte Ed25519 secret. An
     /// existing unreadable or malformed file is never replaced: overwriting it
-    /// would silently change the laptop's public address.
+    /// would silently change the laptop's public address. A newly created key
+    /// is written to a same-directory temporary file and published with a
+    /// no-replace hard link, so concurrent first starts all end up reading the
+    /// one key that won publication.
     pub fn load_or_create(path: &Path) -> Result<Self, IdentityError> {
         let io_error = |message: String| IdentityError::Io {
             path: path.to_path_buf(),
             message,
         };
-        if !path.exists() {
+        let exists = match std::fs::symlink_metadata(path) {
+            Ok(_) => true,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(error) => return Err(io_error(error.to_string())),
+        };
+        if !exists {
             if let Some(parent) = path.parent() {
                 std::fs::create_dir_all(parent).map_err(|error| io_error(error.to_string()))?;
             }
             let mut secret = [0_u8; 32];
             rand::Rng::fill_bytes(&mut rand::rng(), &mut secret);
-            let mut options = std::fs::OpenOptions::new();
-            options.write(true).create_new(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt as _;
-                options.mode(0o600);
-            }
-            match options.open(path) {
-                Ok(mut file) => {
-                    use std::io::Write as _;
-                    let encoded = crate::protocol::encode_b64(&secret);
-                    file.write_all(encoded.as_bytes())
-                        .and_then(|()| file.write_all(b"\n"))
-                        .map_err(|error| io_error(error.to_string()))?;
-                    #[cfg(unix)]
-                    {
-                        use std::os::unix::fs::PermissionsExt as _;
-                        let _ =
-                            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
-                    }
+            let mut encoded = crate::protocol::encode_b64(&secret);
+            let Some(file_name) = path.file_name() else {
+                secret.zeroize();
+                encoded.zeroize();
+                return Err(io_error("the key path has no file name".to_owned()));
+            };
+            let mut temp_name = file_name.to_os_string();
+            let suffix: u64 = rand::RngExt::random(&mut rand::rng());
+            let serial = TEMP_KEY_COUNTER.fetch_add(1, Ordering::Relaxed);
+            temp_name.push(format!(".tmp-{serial}-{suffix:016x}"));
+            let temp_path = path.with_file_name(temp_name);
+            let created = (|| -> Result<(), IdentityError> {
+                use std::io::Write as _;
+                let mut options = std::fs::OpenOptions::new();
+                options.write(true).create_new(true);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::OpenOptionsExt as _;
+                    options.mode(0o600);
                 }
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-                Err(error) => return Err(io_error(error.to_string())),
+                let mut file = options
+                    .open(&temp_path)
+                    .map_err(|error| io_error(error.to_string()))?;
+                file.write_all(encoded.as_bytes())
+                    .and_then(|()| file.write_all(b"\n"))
+                    .and_then(|()| file.sync_all())
+                    .map_err(|error| io_error(error.to_string()))?;
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt as _;
+                    std::fs::set_permissions(&temp_path, std::fs::Permissions::from_mode(0o600))
+                        .map_err(|error| io_error(error.to_string()))?;
+                }
+                Ok(())
+            })();
+            secret.zeroize();
+            encoded.zeroize();
+            if let Err(error) = created {
+                let _ = std::fs::remove_file(&temp_path);
+                return Err(error);
+            }
+            // Publish only if the target still does not exist: `rename` would
+            // silently replace a key another first start just published, while
+            // `hard_link` fails with `AlreadyExists` in exactly that race.
+            match std::fs::hard_link(&temp_path, path) {
+                Ok(()) => {
+                    let _ = std::fs::remove_file(&temp_path);
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    let _ = std::fs::remove_file(&temp_path);
+                }
+                Err(error) => {
+                    let _ = std::fs::remove_file(&temp_path);
+                    return Err(io_error(error.to_string()));
+                }
             }
         }
-        let text = std::fs::read_to_string(path).map_err(|error| io_error(error.to_string()))?;
-        let secret = decode_b64(text.trim()).map_err(|_| IdentityError::Format {
+        let mut text =
+            std::fs::read_to_string(path).map_err(|error| io_error(error.to_string()))?;
+        let decoded = decode_b64(text.trim());
+        text.zeroize();
+        let mut decoded = decoded.map_err(|_| IdentityError::Format {
             path: path.to_path_buf(),
         })?;
-        let secret: [u8; 32] = secret.try_into().map_err(|_| IdentityError::Format {
-            path: path.to_path_buf(),
-        })?;
+        let mut secret: [u8; 32] =
+            decoded
+                .as_slice()
+                .try_into()
+                .map_err(|_| IdentityError::Format {
+                    path: path.to_path_buf(),
+                })?;
+        decoded.zeroize();
         let signing_key = SigningKey::from_bytes(&secret);
+        secret.zeroize();
         let slug = derive_slug(&signing_key.verifying_key().to_bytes());
         Ok(Self { signing_key, slug })
     }
@@ -274,19 +331,35 @@ async fn connect_once(
         };
         request.headers_mut().insert("authorization", value);
     }
-    let mut ws = match tokio_tungstenite::connect_async(request).await {
-        Ok((ws, _response)) => ws,
-        Err(tokio_tungstenite::tungstenite::Error::Http(response))
+    let ws_config = WebSocketConfig::default()
+        .max_message_size(Some(MAX_WS_MESSAGE_BYTES))
+        .max_frame_size(Some(MAX_WS_MESSAGE_BYTES));
+    let mut ws = match tokio::time::timeout(
+        HANDSHAKE_TIMEOUT,
+        tokio_tungstenite::connect_async_with_config(request, Some(ws_config), true),
+    )
+    .await
+    {
+        Ok(Ok((ws, _response))) => ws,
+        Ok(Err(tokio_tungstenite::tungstenite::Error::Http(response)))
             if matches!(response.status().as_u16(), 401 | 403) =>
         {
             return Attempt::AuthFailed;
         }
-        Err(error) => {
+        Ok(Err(error)) => {
             tracing::warn!(
                 target: "neha::relay",
                 event = "relay.client.connect_failed",
                 error = %error,
                 "the relay connection failed"
+            );
+            return Attempt::Ended { connected: false };
+        }
+        Err(_) => {
+            tracing::warn!(
+                target: "neha::relay",
+                event = "relay.client.connect_timeout",
+                "the relay connection timed out"
             );
             return Attempt::Ended { connected: false };
         }
@@ -305,6 +378,15 @@ async fn connect_once(
         }
         _ => return Attempt::Ended { connected: false },
     };
+    if !challenge_domain_matches(&options.relay_url, &relay_domain) {
+        tracing::warn!(
+            target: "neha::relay",
+            event = "relay.client.challenge_domain_mismatch",
+            relay_domain = %relay_domain,
+            "the relay challenge named a different relay domain; refusing to sign"
+        );
+        return Attempt::Ended { connected: false };
+    }
     let Ok(nonce) = decode_b64(&nonce_b64) else {
         return Attempt::Ended { connected: false };
     };
@@ -404,15 +486,17 @@ async fn recv_handshake<S>(ws: &mut WebSocketStream<S>) -> Result<HandshakeMessa
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
-    let next = tokio::time::timeout(HANDSHAKE_TIMEOUT, ws.next())
-        .await
-        .map_err(|_| ())?
-        .ok_or(())?
-        .map_err(|_| ())?;
-    match next {
-        Message::Text(text) => serde_json::from_str(text.as_str()).map_err(|_| ()),
-        _ => Err(()),
-    }
+    tokio::time::timeout(HANDSHAKE_TIMEOUT, async {
+        loop {
+            match ws.next().await.ok_or(())?.map_err(|_| ())? {
+                Message::Text(text) => return serde_json::from_str(text.as_str()).map_err(|_| ()),
+                Message::Ping(_) | Message::Pong(_) => {}
+                _ => return Err(()),
+            }
+        }
+    })
+    .await
+    .map_err(|_| ())?
 }
 
 async fn send_handshake<S>(
@@ -423,7 +507,30 @@ where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
 {
     let text = serde_json::to_string(message).map_err(|_| ())?;
-    ws.send(Message::Text(text.into())).await.map_err(|_| ())
+    tokio::time::timeout(HANDSHAKE_TIMEOUT, ws.send(Message::Text(text.into())))
+        .await
+        .map_err(|_| ())?
+        .map_err(|_| ())
+}
+
+/// Returns whether a challenge names the relay this client was configured for.
+///
+/// IP-literal relay URLs keep the existing test-only exemption: they have no
+/// DNS relay domain to compare against.
+fn challenge_domain_matches(relay_url: &Url, relay_domain: &str) -> bool {
+    match crate::relay_url::relay_domain_authority(relay_url) {
+        Some(expected) => {
+            expected
+                == relay_domain
+                    .trim()
+                    .trim_end_matches('.')
+                    .to_ascii_lowercase()
+        }
+        None => matches!(
+            relay_url.host(),
+            Some(url::Host::Ipv4(_) | url::Host::Ipv6(_))
+        ),
+    }
 }
 
 /// Adapts one WebSocket into a byte stream for Yamux.
@@ -513,4 +620,123 @@ fn heartbeat_delay() -> Duration {
     let mut rng = rand::rng();
     let jitter = rng.random_range(0..=HEARTBEAT_JITTER_SECS);
     HEARTBEAT_BASE + Duration::from_secs(jitter)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn challenge_domain_requires_the_configured_relay_host_and_port() {
+        let url = Url::parse("https://relay.example.com/").expect("a relay URL");
+        assert!(challenge_domain_matches(&url, "relay.example.com"));
+        assert!(challenge_domain_matches(&url, "RELAY.example.com."));
+        assert!(!challenge_domain_matches(&url, "other.example.com"));
+        let ported = Url::parse("https://relay.example.com:8443/").expect("a relay URL");
+        assert!(challenge_domain_matches(&ported, "relay.example.com:8443"));
+        assert!(!challenge_domain_matches(&ported, "relay.example.com"));
+        let ip = Url::parse("http://127.0.0.1:8080/").expect("an IP relay URL");
+        assert!(challenge_domain_matches(&ip, "any.example.com"));
+        let ipv6 = Url::parse("http://[::1]:8080/").expect("an IPv6 relay URL");
+        assert!(challenge_domain_matches(&ipv6, "any.example.com"));
+        let local = Url::parse("http://localhost:41234/").expect("a localhost relay URL");
+        assert!(challenge_domain_matches(&local, "localhost:41234"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_relay_identity_is_created_privately_and_reused() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("host/relay.key");
+        let first = RelayIdentity::load_or_create(&path).expect("the identity is created");
+        let mode = std::fs::metadata(&path)
+            .expect("the key metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+        let entries = std::fs::read_dir(path.parent().expect("the key directory"))
+            .expect("read the key directory")
+            .count();
+        assert_eq!(
+            entries, 1,
+            "the atomic write leaves no temporary file behind"
+        );
+        let second = RelayIdentity::load_or_create(&path).expect("the identity is reused");
+        assert_eq!(first.slug, second.slug);
+        assert_eq!(first.public_key(), second.public_key());
+    }
+
+    #[test]
+    fn a_malformed_existing_key_is_never_replaced() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("relay.key");
+        std::fs::write(&path, b"not a key").expect("write a malformed key");
+        let error = RelayIdentity::load_or_create(&path)
+            .err()
+            .expect("a malformed key is refused");
+        assert!(matches!(error, IdentityError::Format { .. }));
+        assert_eq!(
+            std::fs::read(&path).expect("read the malformed key"),
+            b"not a key"
+        );
+    }
+
+    #[test]
+    fn concurrent_first_starts_agree_on_one_published_key() {
+        use std::sync::Barrier;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("host/relay.key");
+        let threads = 8;
+        let barrier = Barrier::new(threads);
+        let results: Vec<(String, String)> = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..threads)
+                .map(|_| {
+                    let barrier = &barrier;
+                    let path = &path;
+                    scope.spawn(move || {
+                        barrier.wait();
+                        let identity = RelayIdentity::load_or_create(path)
+                            .expect("the concurrent first start loads the published key");
+                        let public_key = identity.public_key();
+                        (identity.slug, public_key)
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|handle| handle.join().expect("the identity thread joins"))
+                .collect()
+        });
+        let (first_slug, first_key) = results.first().expect("at least one result");
+        for (slug, key) in &results {
+            assert_eq!(slug, first_slug);
+            assert_eq!(key, first_key);
+        }
+        let disk = RelayIdentity::load_or_create(&path).expect("the published key is readable");
+        assert_eq!(&disk.slug, first_slug);
+        assert_eq!(&disk.public_key(), first_key);
+        let entries: Vec<_> = std::fs::read_dir(path.parent().expect("the key directory"))
+            .expect("read the key directory")
+            .map(|entry| entry.expect("a key directory entry").file_name())
+            .collect();
+        assert_eq!(
+            entries,
+            vec![std::ffi::OsString::from("relay.key")],
+            "no temporary key file is left behind"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(&path)
+                .expect("the published key metadata")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+    }
 }

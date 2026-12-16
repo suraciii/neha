@@ -362,11 +362,6 @@
     gap: var(--sp-4);
   }
 
-  .desktop__remote-mode {
-    display: grid;
-    gap: var(--sp-2);
-  }
-
   .desktop__origin-row {
     display: flex;
     align-items: center;
@@ -443,6 +438,23 @@
     padding: var(--sp-3);
     border-radius: var(--r-md);
     background: var(--sunken);
+  }
+
+  .desktop__relay-probe .banner__text {
+    display: grid;
+    gap: var(--gap-detail);
+  }
+
+  .desktop__relay-probe-title {
+    font-weight: 600;
+  }
+
+  .desktop__remote-token {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
   }
 
   .desktop__relay-status {

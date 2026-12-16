@@ -1,18 +1,18 @@
 import { createSignal, createUniqueId, onSettled, Show } from "solid-js";
 import type {
   LauncherBridge,
+  RelayProbeReason,
   RemoteAccessConfig,
   RemoteAccessMode,
   RemoteAccessTest,
   RemoteAccessView,
 } from "@/shared/desktop";
-import { t } from "@/shared/i18n";
+import { type MessageKey, t } from "@/shared/i18n";
 import Checkbox from "@/shared/ui/Checkbox";
 import CheckRow from "@/shared/ui/CheckRow";
 import CommandSnippet from "@/shared/ui/CommandSnippet";
 import Icon from "@/shared/ui/Icon";
 import PageHeader from "@/shared/ui/PageHeader";
-import SegmentedControl from "@/shared/ui/SegmentedControl";
 import StatePill from "@/shared/ui/StatePill";
 
 const DEFAULT_PORT = 7337;
@@ -30,6 +30,14 @@ const TEST_REASON_KEY = {
   unreachable: "desktop.remoteAccess.test.unreachable",
 } as const;
 
+// What a failed 15-second relay health probe tells the reader to check.
+const RELAY_PROBE_REASON_KEY: Record<RelayProbeReason, MessageKey> = {
+  tls: "desktop.remoteAccess.relayProbe.tls",
+  host: "desktop.remoteAccess.relayProbe.host",
+  timeout: "desktop.remoteAccess.relayProbe.timeout",
+  unreachable: "desktop.remoteAccess.relayProbe.unreachable",
+};
+
 type RelayPanelState =
   | "stopped"
   | "connected"
@@ -37,6 +45,8 @@ type RelayPanelState =
   | "disconnected"
   | "auth_failed"
   | "pending";
+
+type RelayProbeViewState = "probing" | "ok" | "failed";
 
 // A shell from before relay mode omits the field; its configuration was an
 // external HTTPS proxy, so a missing mode stays that way.
@@ -59,27 +69,77 @@ function viewTrustedProxies(view: RemoteAccessView | null | undefined): string {
   return typeof value === "string" ? value : DEFAULT_TRUSTED_PROXIES;
 }
 
+function viewPort(view: RemoteAccessView | null | undefined): number {
+  const value = view?.port;
+  return typeof value === "number" ? value : DEFAULT_PORT;
+}
+
+// A shell from before the 15-second probe omits the field. Its connected relay
+// had already been reported as reachable, so a missing status stays "ok".
+function viewRelayProbeStatus(view: RemoteAccessView | null | undefined): RelayProbeViewState {
+  return view?.relayProbeStatus === "probing" || view?.relayProbeStatus === "failed"
+    ? view.relayProbeStatus
+    : "ok";
+}
+
+function viewRelayProbeReason(view: RemoteAccessView | null | undefined): RelayProbeReason {
+  const reason = view?.relayProbeReason;
+  return reason === "tls" || reason === "host" || reason === "timeout" || reason === "unreachable"
+    ? reason
+    : "unreachable";
+}
+
+// The saved settings whose change makes old save feedback stale. Runtime
+// fields (relay status, probe result, latency, quit-on-close) are not part of
+// it, so a push carrying only those leaves the form's own state alone; a
+// Local Space that starts or stops still makes a "did not come back" warning
+// stale.
+function sameSavedConfig(left: RemoteAccessView, right: RemoteAccessView): boolean {
+  return (
+    left.enabled === right.enabled &&
+    left.running === right.running &&
+    viewMode(left) === viewMode(right) &&
+    viewRelayUrl(left) === viewRelayUrl(right) &&
+    viewExternalOrigin(left) === viewExternalOrigin(right) &&
+    viewPort(left) === viewPort(right) &&
+    left.preventSleep === right.preventSleep &&
+    viewTrustedProxies(left) === viewTrustedProxies(right) &&
+    (left.hasRelayToken === true) === (right.hasRelayToken === true)
+  );
+}
+
 // The relay origin is a bare https DNS host: the phone's address adds a slug
 // subdomain, so an IP literal, localhost, a path, or credentials cannot work.
-function validRelayUrl(value: string): boolean {
+// A bare hostname such as relay.example.com means https://relay.example.com.
+function canonicalRelayUrl(value: string): string | null {
   const raw = value.trim();
-  if (raw === "") return false;
+  if (raw === "" || raw.startsWith("/")) return null;
+  const candidate = raw.includes("://") ? raw : `https://${raw}`;
   let url: URL;
   try {
-    url = new URL(raw);
+    url = new URL(candidate);
   } catch {
-    return false;
+    return null;
   }
-  if (url.protocol !== "https:") return false;
-  if (url.username !== "" || url.password !== "") return false;
-  if (url.search !== "" || url.hash !== "") return false;
-  if (url.pathname !== "/" && url.pathname !== "") return false;
+  if (url.protocol !== "https:") return null;
+  if (url.username !== "" || url.password !== "") return null;
+  if (url.search !== "" || url.hash !== "") return null;
+  if (url.pathname !== "/" && url.pathname !== "") return null;
   const host = url.hostname.toLowerCase();
-  if (host === "" || host === "localhost" || host.endsWith(".localhost")) return false;
-  if (host.startsWith("[") || /^\d{1,3}(?:\.\d{1,3}){3}$/.test(host)) return false;
-  return /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(
-    host,
-  );
+  if (host === "" || host === "localhost" || host.endsWith(".localhost")) return null;
+  if (host.startsWith("[") || /^\d{1,3}(?:\.\d{1,3}){3}$/.test(host)) return null;
+  if (
+    !/^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(
+      host,
+    )
+  ) {
+    return null;
+  }
+  return url.origin;
+}
+
+function validRelayUrl(value: string): boolean {
+  return canonicalRelayUrl(value) !== null;
 }
 
 export interface RemoteAccessSectionProps {
@@ -143,12 +203,22 @@ export default function RemoteAccessSection(props: RemoteAccessSectionProps) {
   const savedEnabled = () => view()?.enabled === true;
   const savedMode = () => viewMode(view());
   const hasSavedToken = () => view()?.hasRelayToken === true;
+  const relayProbeStatus = () => viewRelayProbeStatus(view());
+  const relayProbeReason = () => viewRelayProbeReason(view());
+  // A saved token belongs to the address it was saved for: typing another
+  // relay address asks for that relay's invite token again (even while the
+  // shell still has a token for the previous one).
+  const relayAddressChanged = () => canonicalRelayUrl(relayUrl()) !== viewRelayUrl(view());
   const relayLatency = () => {
     const value = view()?.relayLatencyMs;
     return typeof value === "number" && Number.isFinite(value) ? Math.round(value) : null;
   };
   const relayPanel = () =>
     enabled() && savedEnabled() && savedMode() === "relay" && mode() === "relay";
+  // The QR action is the one primary action while the relay is reachable and
+  // answers the shell's 15-second probe; the Save button takes over otherwise.
+  const pairingAvailable = () =>
+    relayPanel() && relayPanelState() === "connected" && relayProbeStatus() === "ok";
   const relayPanelState = (): RelayPanelState => {
     const current = view();
     if (current?.running !== true) return "stopped";
@@ -231,6 +301,7 @@ export default function RemoteAccessSection(props: RemoteAccessSectionProps) {
     setSaveError(null);
     setSaveWarning(null);
     setSaveNote(null);
+    setPendingRetry(null);
     setTestMessage(null);
     setSecurityHint(false);
     setPairingError(null);
@@ -246,21 +317,27 @@ export default function RemoteAccessSection(props: RemoteAccessSectionProps) {
     }
   }
 
-  // A pushed view is the shell's saved state. Stale save status belongs to the
-  // state it replaced, so it goes; unsaved edits stay, and the switch follows
-  // the shell only when the shell's own enabled state changed (for example a
-  // menu "Turn off"), never on an unrelated preference push.
+  // A pushed view is the shell's saved state. Unsaved edits stay, and the
+  // switch follows the shell only when the shell's own enabled state changed
+  // (for example a menu "Turn off"), never on an unrelated preference push.
+  // A push that only carries runtime state (relay latency, probe result,
+  // quit-on-close) must not collapse an open proxy section or wipe a save
+  // warning that still describes the saved configuration; only a changed
+  // saved configuration makes that feedback stale.
   function applyPushed(next: RemoteAccessView): void {
-    setSaveError(null);
-    setSaveWarning(null);
-    setSaveNote(null);
-    setPendingRetry(null);
-    setPortError(null);
-    setRelayUrlError(null);
-    setTokenError(null);
-    setPairingError(null);
+    const current = view();
+    const savedChanged = current === null || !sameSavedConfig(current, next);
+    if (savedChanged) {
+      setSaveError(null);
+      setSaveWarning(null);
+      setSaveNote(null);
+      setPendingRetry(null);
+      setPortError(null);
+      setRelayUrlError(null);
+      setTokenError(null);
+      setPairingError(null);
+    }
     if (dirty()) {
-      const current = view();
       const savedEnabledChanged = current !== null && current.enabled !== next.enabled;
       setView(next);
       if (savedEnabledChanged) setEnabled(next.enabled);
@@ -276,7 +353,13 @@ export default function RemoteAccessSection(props: RemoteAccessSectionProps) {
   // read it through the regular bridge call.
   function refreshFromPush(next?: RemoteAccessView): void {
     if (next === undefined || next === null) {
-      void load();
+      const read = props.launcher.remoteAccess;
+      if (!read) return;
+      void read()
+        .then((view) => applyPushed(view))
+        .catch(() => {
+          // Keep the current form when a read-only refresh fails.
+        });
       return;
     }
     applyPushed(next);
@@ -312,7 +395,13 @@ export default function RemoteAccessSection(props: RemoteAccessSectionProps) {
     if (!savedEnabled()) setSecurityHint(true);
   }
 
-  function selectMode(next: RemoteAccessMode): void {
+  // The Advanced disclosure is the one connection-method switch: opening it
+  // turns the form into the own-HTTPS-proxy form in one step, and closing it
+  // turns the form back into the relay form. A saved proxy opens it already,
+  // so there is never a proxy selection folded away behind a blank relay form.
+  function setProxyMode(open: boolean): void {
+    setAdvancedOpen(open);
+    const next: RemoteAccessMode = open ? "proxy" : "relay";
     if (mode() === next) return;
     setMode(next);
     setSaveError(null);
@@ -321,10 +410,7 @@ export default function RemoteAccessSection(props: RemoteAccessSectionProps) {
     setTokenError(null);
     setPortError(null);
     setPairingError(null);
-    if (next === "proxy") {
-      setAdvancedOpen(true);
-    } else {
-      setAdvancedOpen(false);
+    if (!open) {
       setTestMessage(null);
       setTestFailed(false);
     }
@@ -340,7 +426,7 @@ export default function RemoteAccessSection(props: RemoteAccessSectionProps) {
     target.form.requestSubmit();
   }
 
-  async function submitConfig(config: RemoteAccessConfig): Promise<void> {
+  async function submitConfig(config: RemoteAccessConfig, note?: string): Promise<void> {
     const write = props.launcher.setRemoteAccess;
     if (!write || saving()) return;
     // The shell broadcasts the saved view around this call, and the push may
@@ -359,16 +445,25 @@ export default function RemoteAccessSection(props: RemoteAccessSectionProps) {
         return;
       }
       apply(result.view);
+      // The write-only fields were consumed by this save (the token was
+      // stored or cleared before the model write), so a retry must not carry
+      // the token again or send a plaintext copy through page state.
+      const { relayToken: _relayToken, clearRelayToken: _clearRelayToken, ...retryConfig } = config;
       if (typeof result.warning === "string" && result.warning !== "") {
         // The settings were saved, but the Local Space did not come back. The
         // same draft can be submitted again, which the shell retries without
         // another settings change.
         setSaveWarning(result.warning);
-        setPendingRetry(config);
+        setPendingRetry(retryConfig);
+        if (note !== undefined) setSaveNote(note);
         return;
       }
       setPendingRetry(null);
       setSecurityHint(false);
+      if (note !== undefined) {
+        setSaveNote(note);
+        return;
+      }
       // The note follows the shell's own restart rule: an on/off change, a
       // mode change, a relay address or invite token change in relay mode, or
       // a change to what a running, enabled Space listens on in proxy mode. A
@@ -421,23 +516,42 @@ export default function RemoteAccessSection(props: RemoteAccessSectionProps) {
     let portValue = savedPort;
     let proxiesValue = savedProxies;
     let token: string | undefined;
+    let clearToken = false;
 
     if (nextMode === "relay") {
       const candidate = relayUrl().trim();
+      const canonical = canonicalRelayUrl(candidate);
+      const relayChanged = canonical !== null && canonical !== savedRelay;
       if (nextEnabled) {
-        if (!validRelayUrl(candidate)) {
+        if (!validRelayUrl(candidate) || canonical === null) {
           setRelayUrlError(t("desktop.remoteAccess.relayUrlError"));
           return;
         }
         const typed = relayToken().trim();
-        if (!hasSavedToken() && typed === "") {
-          setTokenError(t("desktop.remoteAccess.relayTokenError"));
+        // A token belongs to the relay address it was saved for. A changed
+        // (or never saved) address always asks for its own invite token.
+        if ((!hasSavedToken() || relayChanged) && typed === "") {
+          setTokenError(
+            t(
+              hasSavedToken() && relayChanged
+                ? "desktop.remoteAccess.relayTokenChanged"
+                : "desktop.remoteAccess.relayTokenError",
+            ),
+          );
           return;
         }
-        relayUrlValue = new URL(candidate).origin;
+        relayUrlValue = canonical;
         if (typed !== "") token = typed;
-      } else if (validRelayUrl(candidate)) {
-        relayUrlValue = new URL(candidate).origin;
+      } else {
+        if (canonical !== null) {
+          // Even while Remote Access is off, a changed address must never keep
+          // the previous relay's token bound to the new relay: a typed token
+          // binds the new address, otherwise the old token is cleared.
+          const typed = relayToken().trim();
+          relayUrlValue = canonical;
+          if (typed !== "") token = typed;
+          else if (hasSavedToken() && relayChanged) clearToken = true;
+        }
       }
       // A relay save keeps the saved proxy-only fields canonical.
       originValue = savedOrigin;
@@ -449,7 +563,7 @@ export default function RemoteAccessSection(props: RemoteAccessSectionProps) {
         if (parsed === null) {
           // The draft stays as typed; an incomplete or out-of-range port never
           // reaches the shell.
-          setAdvancedOpen(true);
+          setProxyMode(true);
           setPortError(t("desktop.remoteAccess.portError"));
           return;
         }
@@ -476,7 +590,39 @@ export default function RemoteAccessSection(props: RemoteAccessSectionProps) {
     };
     // Send the write-only token only when the User entered a new one.
     if (token !== undefined) config.relayToken = token;
+    else if (clearToken) config.clearRelayToken = true;
     await submitConfig(config);
+  }
+
+  // Clears the saved invite token without echoing it. An enabled relay
+  // configuration is turned off in the same save, since relay mode cannot be
+  // enabled without an invite token; a disabled or proxy configuration keeps
+  // its own state.
+  async function clearSavedToken(): Promise<void> {
+    const current = view();
+    const write = props.launcher.setRemoteAccess;
+    if (!current || !write || saving()) return;
+    const savedMode = viewMode(current);
+    const disabling = current.enabled && savedMode === "relay";
+    const savedRelay = viewRelayUrl(current);
+    const config: RemoteAccessConfig = {
+      enabled: disabling ? false : current.enabled,
+      mode: savedMode,
+      relayUrl: canonicalRelayUrl(savedRelay) ?? savedRelay,
+      externalOrigin: viewExternalOrigin(current),
+      port: viewPort(current),
+      preventSleep: current.preventSleep,
+      trustedProxies: viewTrustedProxies(current),
+      clearRelayToken: true,
+    };
+    await submitConfig(
+      config,
+      t(
+        disabling
+          ? "desktop.remoteAccess.tokenClearedDisabled"
+          : "desktop.remoteAccess.tokenCleared",
+      ),
+    );
   }
 
   // "Try again" resubmits the draft the warning left behind rather than reading
@@ -520,7 +666,8 @@ export default function RemoteAccessSection(props: RemoteAccessSectionProps) {
     try {
       const result = await props.launcher.showPhonePairing();
       if (result && result.ok === false) {
-        setPairingError(t("desktop.remoteAccess.pairingFailed"));
+        const message = typeof result.message === "string" ? result.message.trim() : "";
+        setPairingError(message !== "" ? message : t("desktop.remoteAccess.pairingFailed"));
       }
     } catch {
       setPairingError(t("desktop.remoteAccess.pairingFailed"));
@@ -580,7 +727,13 @@ export default function RemoteAccessSection(props: RemoteAccessSectionProps) {
           </Show>
 
           <Show when={enabled()}>
+            {/* The trust boundary belongs to every way of exposing this Space,
+                and it is read before the first save or connection attempt. */}
+            <p class="desktop__remote-note" role="note">
+              {t("desktop.remoteAccess.trustNote")}
+            </p>
             <Show when={mode() === "relay"}>
+              <p class="desktop__remote-hint">{t("desktop.remoteAccess.relayGuide")}</p>
               <div class="field">
                 <label class="field__label" for={`${titleId}-relay-url`}>
                   {t("desktop.remoteAccess.relayUrl")}
@@ -625,7 +778,9 @@ export default function RemoteAccessSection(props: RemoteAccessSectionProps) {
                   autocomplete="new-password"
                   spellcheck={false}
                   placeholder={
-                    hasSavedToken() ? "" : t("desktop.remoteAccess.relayTokenPlaceholder")
+                    hasSavedToken() && !relayAddressChanged()
+                      ? ""
+                      : t("desktop.remoteAccess.relayTokenPlaceholder")
                   }
                   value={relayToken()}
                   aria-invalid={tokenError() !== null ? "true" : "false"}
@@ -638,7 +793,9 @@ export default function RemoteAccessSection(props: RemoteAccessSectionProps) {
                 />
                 <span class="field__hint">
                   {hasSavedToken()
-                    ? t("desktop.remoteAccess.relayTokenSaved")
+                    ? relayAddressChanged()
+                      ? t("desktop.remoteAccess.relayTokenChanged")
+                      : t("desktop.remoteAccess.relayTokenSaved")
                     : t("desktop.remoteAccess.relayTokenHint")}
                 </span>
                 <Show when={tokenError()}>
@@ -657,7 +814,7 @@ export default function RemoteAccessSection(props: RemoteAccessSectionProps) {
                 class="desktop__remote-disclosure"
                 onClick={(event) => {
                   event.preventDefault();
-                  setAdvancedOpen(!advancedOpen());
+                  setProxyMode(!advancedOpen());
                 }}
               >
                 <Icon name="chevron-right" size="sm" />
@@ -666,18 +823,6 @@ export default function RemoteAccessSection(props: RemoteAccessSectionProps) {
                   : t("desktop.remoteAccess.advancedProxy")}
               </summary>
               <div class="desktop__remote-advanced">
-                <div class="desktop__remote-mode">
-                  <span class="field__label">{t("desktop.remoteAccess.mode")}</span>
-                  <SegmentedControl<RemoteAccessMode>
-                    label={t("desktop.remoteAccess.mode")}
-                    value={mode()}
-                    items={[
-                      { value: "relay", label: t("desktop.remoteAccess.mode.relay") },
-                      { value: "proxy", label: t("desktop.remoteAccess.mode.proxy") },
-                    ]}
-                    onChange={selectMode}
-                  />
-                </div>
                 <Show when={mode() === "proxy"}>
                   <div class="field">
                     <label class="field__label" for={`${titleId}-origin`}>
@@ -793,6 +938,20 @@ export default function RemoteAccessSection(props: RemoteAccessSectionProps) {
             </div>
           </Show>
 
+          <Show when={hasSavedToken()}>
+            <div class="desktop__remote-token">
+              <span class="field__hint">{t("desktop.remoteAccess.clearTokenHint")}</span>
+              <button
+                class="btn btn--quiet"
+                type="button"
+                disabled={saving()}
+                onClick={() => void clearSavedToken()}
+              >
+                {t("desktop.remoteAccess.clearToken")}
+              </button>
+            </div>
+          </Show>
+
           <Show when={saveError()}>
             {(message) => (
               <p class="banner banner--error" role="alert">
@@ -826,29 +985,45 @@ export default function RemoteAccessSection(props: RemoteAccessSectionProps) {
           <Show when={relayPanel()}>
             <div class="desktop__remote-relay">
               <Show when={relayPanelState() === "connected"}>
-                <p class="desktop__relay-status" role="status">
-                  {relayLatency() !== null
-                    ? t("desktop.remoteAccess.relayConnectedLatency", {
-                        latency: relayLatency() ?? 0,
-                      })
-                    : t("desktop.remoteAccess.relayConnected")}
-                </p>
-                <button
-                  class="btn btn--primary desktop__remote-pairing"
-                  type="button"
-                  disabled={pairingBusy()}
-                  onClick={() => void openPairing()}
-                >
-                  {pairingBusy() ? t("common.working") : t("desktop.remoteAccess.showPairing")}
-                </button>
-                <Show when={pairingError()}>
-                  {(message) => (
-                    <p class="banner banner--error" role="alert">
-                      {message()}
-                    </p>
-                  )}
+                <Show when={relayProbeStatus() === "probing"}>
+                  <p class="desktop__relay-status" role="status">
+                    {t("desktop.remoteAccess.relayChecking")}
+                  </p>
                 </Show>
-                <p class="desktop__remote-note">{t("desktop.remoteAccess.trustNote")}</p>
+                <Show when={relayProbeStatus() === "failed"}>
+                  <div class="banner banner--error desktop__relay-probe" role="alert">
+                    <span class="banner__text">
+                      <strong class="desktop__relay-probe-title">
+                        {t("desktop.remoteAccess.relayProbeFailed")}
+                      </strong>
+                      <span>{t(RELAY_PROBE_REASON_KEY[relayProbeReason()])}</span>
+                    </span>
+                  </div>
+                </Show>
+                <Show when={relayProbeStatus() === "ok"}>
+                  <p class="desktop__relay-status" role="status">
+                    {relayLatency() !== null
+                      ? t("desktop.remoteAccess.relayConnectedLatency", {
+                          latency: relayLatency() ?? 0,
+                        })
+                      : t("desktop.remoteAccess.relayConnected")}
+                  </p>
+                  <button
+                    class="btn btn--primary desktop__remote-pairing"
+                    type="button"
+                    disabled={pairingBusy()}
+                    onClick={() => void openPairing()}
+                  >
+                    {pairingBusy() ? t("common.working") : t("desktop.remoteAccess.showPairing")}
+                  </button>
+                  <Show when={pairingError()}>
+                    {(message) => (
+                      <p class="banner banner--error" role="alert">
+                        {message()}
+                      </p>
+                    )}
+                  </Show>
+                </Show>
               </Show>
               <Show when={relayPanelState() === "auth_failed"}>
                 <p class="banner banner--error" role="alert">
@@ -891,11 +1066,7 @@ export default function RemoteAccessSection(props: RemoteAccessSectionProps) {
                 </button>
               </Show>
               <button
-                class={
-                  relayPanelState() === "connected" && relayPanel()
-                    ? "btn btn--quiet"
-                    : "btn btn--primary"
-                }
+                class={pairingAvailable() ? "btn btn--quiet" : "btn btn--primary"}
                 type="submit"
                 disabled={saving()}
               >

@@ -263,10 +263,21 @@
   .phone-connect__fallback > summary {
     display: inline-flex;
     align-items: center;
+    gap: var(--sp-2);
     min-height: var(--h-ctl-md);
     color: var(--ink-3);
     font-size: var(--text-sm);
     cursor: pointer;
+    list-style: none;
+  }
+
+  .phone-connect__fallback > summary::-webkit-details-marker {
+    display: none;
+  }
+
+  .phone-connect__fallback[open] > summary .icon {
+    transform: rotate(180deg);
+    transition: transform 140ms var(--ease-soft);
   }
 
   .phone-connect__fallback > summary:hover {

@@ -366,7 +366,16 @@ class DeploymentLayoutTests(unittest.TestCase):
         self.assertNotIn("8081:8081", compose)
         self.assertNotIn("8080:8080", compose)
         self.assertNotIn("internal: true", compose)
-        self.assertIn("./tokens.toml:/etc/neha-relay/tokens.toml:ro", compose)
+        # Multi-user tokens live in a mounted directory: a single-file bind
+        # mount hides atomic replacements from the relay's mtime reload and
+        # makes Docker create a directory when the file is missing.
+        self.assertIn("./config:/etc/neha-relay:ro", compose)
+        self.assertNotIn("./tokens.toml", compose)
+        self.assertIn(
+            "NEHA_RELAY_TOKENS_FILE=/etc/neha-relay/tokens.toml", relay
+        )
+        self.assertIn("UID 10001", relay)
+        self.assertIn("NEHA_RELAY_IMAGE_TAG=beta", compose)
 
         env = (relay_root / ".env.example").read_text(encoding="utf-8")
         self.assertIn("NEHA_RELAY_DOMAIN=relay.example.com", env)
@@ -374,6 +383,11 @@ class DeploymentLayoutTests(unittest.TestCase):
         self.assertNotIn("change-me", env)
         self.assertIn("openssl rand", env)
         self.assertIn("NEHA_RELAY_TOKENS_FILE=", env)
+        self.assertIn("NEHA_RELAY_TOKENS_FILE=/etc/neha-relay/tokens.toml", env)
+        self.assertIn("NEHA_RELAY_IMAGE_TAG=beta", env)
+        self.assertIn("./config", env)
+        self.assertIn("UID 10001", env)
+        self.assertNotIn("./tokens.toml", env)
 
     def test_compose_pulls_published_images_and_preserves_the_r1_contract(self) -> None:
         compose = (ROOT / "compose.yml").read_text(encoding="utf-8")

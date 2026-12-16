@@ -244,10 +244,33 @@ function startSpace() {
     const relayTokenFile =
       typeof ctx.relayTokenFile === "function"
         ? ctx.relayTokenFile()
-        : path.join(ctx.userDataDir(), "relay-token");
+        : path.join(
+            typeof ctx.spaceHome === "function"
+              ? ctx.spaceHome()
+              : path.join(ctx.userDataDir(), "space"),
+            "host",
+            "relay-token",
+          );
     let launch;
     try {
       launch = spaceLaunch(remoteAccess, ui, relayTokenFile);
+      if (isRelay) {
+        // A cold start launches a saved relay Space before any Remote Access
+        // view or save runs. Prepare the token first so a legacy file is
+        // migrated into the fence before the CLI reads the new path, and
+        // never start the child with a token path that does not exist.
+        const prepared =
+          typeof ctx.prepareRelayToken === "function"
+            ? ctx.prepareRelayToken()
+            : typeof ctx.hasRelayToken === "function"
+              ? { ok: ctx.hasRelayToken() === true }
+              : { ok: false };
+        if (prepared?.ok !== true) {
+          throw new Error(
+            prepared?.message || "Relay Remote Access needs a saved relay invite token.",
+          );
+        }
+      }
     } catch (error) {
       reject(error);
       return;
@@ -330,7 +353,9 @@ function startSpace() {
       if (ctx.server !== child) return;
       const parsed = parseStartupLine(line);
       if (!parsed) return;
-      if (parsed.relay) {
+      // Only a relay child's own status line moves the relay state; another
+      // mode's output that happens to mention the phrase is ignored.
+      if (isRelay && parsed.relay) {
         if (parsed.relay === "connected") {
           ctx.relayReporter?.connected(parsed.relayOrigin);
         } else if (parsed.relay === "disconnected") {
@@ -455,9 +480,11 @@ function stopSpace() {
     ctx.updateSleepPrevention?.();
     return Promise.resolve();
   }
-  ctx.relayReporter?.reset();
   const task = ctx.closeSpace(child).finally(() => {
     if (ctx.server === child) ctx.server = undefined;
+    // A reset before `ctx.server` is gone would report a running Space with no
+    // relay state, which the launcher renders as a pending pause.
+    if (ctx.server === undefined) ctx.relayReporter?.reset();
     if (ctx.spaceStopTask === task) ctx.spaceStopTask = null;
     ctx.localSpaceNeedsStart = false;
     ctx.updateSleepPrevention?.();

@@ -7,24 +7,29 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
+use axum::body::Bytes;
 use axum::extract::ConnectInfo;
 use axum::extract::ws::{Message as WsMessage, WebSocketUpgrade};
 use axum::http::HeaderValue;
 use axum::http::header::CONTENT_TYPE;
+use axum::http::header::HOST;
 use axum::response::Response;
-use axum::routing::get;
+use axum::routing::{get, post};
 use futures_util::{SinkExt as _, StreamExt as _};
 use hyper_util::rt::TokioIo;
 use neha_relay::client::{
     ClientOptions, ClientOutcome, ClientStatus, RelayIdentity, StreamFuture, run_client,
 };
 use neha_relay::config::{AuthMode, Config, generate_token};
-use neha_relay::protocol::{ERROR_PROTOCOL, HandshakeMessage};
+use neha_relay::protocol::{
+    ERROR_CAPACITY, ERROR_PROTOCOL, HandshakeMessage, NONCE_BYTES, PROTOCOL_VERSION, decode_b64,
+    encode_b64, sign_auth,
+};
 use neha_relay::server::start;
 use neha_relay::tunnel::TunnelStream;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpStream;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tower::ServiceExt as _;
@@ -132,6 +137,10 @@ async fn raw_http(addr: SocketAddr, request: &str) -> RawResponse {
         .write_all(request.as_bytes())
         .await
         .expect("write request");
+    read_raw_response(stream).await
+}
+
+async fn read_raw_response(mut stream: TcpStream) -> RawResponse {
     let mut bytes = Vec::new();
     stream.read_to_end(&mut bytes).await.expect("read response");
     let text = String::from_utf8_lossy(&bytes);
@@ -149,6 +158,47 @@ async fn raw_http(addr: SocketAddr, request: &str) -> RawResponse {
         headers: lines.collect::<Vec<_>>().join("\n").to_ascii_lowercase(),
         body: body.to_owned(),
     }
+}
+
+async fn slow_upload(
+    addr: SocketAddr,
+    host: &str,
+    payload: &[u8],
+    chunk_size: usize,
+    pause: Duration,
+) -> RawResponse {
+    let mut stream = TcpStream::connect(addr).await.expect("connect to relay");
+    let head = format!(
+        "POST /upload HTTP/1.1\r\nHost: {host}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        payload.len()
+    );
+    stream
+        .write_all(head.as_bytes())
+        .await
+        .expect("write request head");
+    for (index, chunk) in payload.chunks(chunk_size).enumerate() {
+        if index > 0 {
+            tokio::time::sleep(pause).await;
+        }
+        stream.write_all(chunk).await.expect("write upload chunk");
+    }
+    read_raw_response(stream).await
+}
+
+async fn stalled_upload(addr: SocketAddr, host: &str) -> RawResponse {
+    let mut stream = TcpStream::connect(addr).await.expect("connect to relay");
+    let head = format!(
+        "POST /upload HTTP/1.1\r\nHost: {host}\r\nContent-Length: 16\r\nConnection: close\r\n\r\n"
+    );
+    stream
+        .write_all(head.as_bytes())
+        .await
+        .expect("write request head");
+    stream
+        .write_all(b"partial")
+        .await
+        .expect("write the first body chunk");
+    read_raw_response(stream).await
 }
 
 async fn get_root(addr: SocketAddr, host: &str) -> RawResponse {
@@ -179,9 +229,24 @@ async fn ws_echo(ws: WebSocketUpgrade) -> Response {
     })
 }
 
+async fn upload(body: Bytes) -> String {
+    format!("uploaded:{}", body.len())
+}
+
+async fn echo_request(headers: axum::http::HeaderMap, uri: axum::http::Uri) -> String {
+    let host = headers
+        .get(HOST)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("");
+    format!("host={host}\nuri={uri}")
+}
+
 fn local_router() -> Router {
     Router::new()
-        .route("/healthz", get(|| async { "ok" }))
+        .route("/healthz", get(|| async { "space-healthz" }))
+        .route("/v1/auth-info", get(|| async { "space-auth-info" }))
+        .route("/upload", post(upload))
+        .route("/echo-request", get(echo_request))
         .route(
             "/api/host/config",
             get(|| async {
@@ -234,6 +299,38 @@ async fn a_tunnel_serves_http_websocket_and_offline_answers() {
     assert_eq!(body["auth_mode"].as_str(), Some("token"));
     assert_eq!(body["relay_domain"].as_str(), Some("relay.test"));
 
+    // Every path on a tunnel host belongs to that tunnel, including the
+    // relay's own `/healthz` and `/v1/*` paths.
+    let tunnel_health = raw_http(
+        relay.public_addr(),
+        &format!("GET /healthz HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"),
+    )
+    .await;
+    assert_eq!(tunnel_health.status, 200);
+    assert_eq!(tunnel_health.body, "space-healthz");
+    let tunnel_auth = raw_http(
+        relay.public_addr(),
+        &format!("GET /v1/auth-info HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"),
+    )
+    .await;
+    assert_eq!(tunnel_auth.status, 200);
+    assert_eq!(tunnel_auth.body, "space-auth-info");
+
+    // Relay endpoints stay on the relay's own authority, not a tunnel or
+    // foreign host.
+    let direct_auth = raw_http(
+        relay.public_addr(),
+        "GET /v1/auth-info HTTP/1.1\r\nHost: other.example.com\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert_eq!(direct_auth.status, 404);
+    let other_health = raw_http(
+        relay.public_addr(),
+        "GET /healthz HTTP/1.1\r\nHost: other.example.com\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert_eq!(other_health.status, 404);
+
     let config = raw_http(
         relay.public_addr(),
         &format!("GET /api/host/config HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"),
@@ -253,6 +350,46 @@ async fn a_tunnel_serves_http_websocket_and_offline_answers() {
     .await;
     assert_eq!(peer.status, 200);
     assert_eq!(peer.body, "203.0.113.9");
+
+    let mapped_peer = raw_http(
+        relay.public_addr(),
+        &format!(
+            "GET /peer HTTP/1.1\r\nHost: {host}\r\nX-Forwarded-For: ::ffff:203.0.113.10\r\n\
+             Connection: close\r\n\r\n"
+        ),
+    )
+    .await;
+    assert_eq!(mapped_peer.status, 200);
+    assert_eq!(mapped_peer.body, "203.0.113.10");
+
+    // The upstream sees an origin-form URI and keeps Host even when the
+    // client names it in `Connection`.
+    let echoed = raw_http(
+        relay.public_addr(),
+        &format!(
+            "GET /echo-request?x=1 HTTP/1.1\r\nHost: {host}\r\n\
+             Connection: host, close\r\n\r\n"
+        ),
+    )
+    .await;
+    assert_eq!(echoed.status, 200);
+    assert!(
+        echoed.body.contains(&format!("host={host}")),
+        "{:?}",
+        echoed.body
+    );
+    assert!(
+        echoed.body.contains("uri=/echo-request?x=1"),
+        "{:?}",
+        echoed.body
+    );
+
+    let duplicate_host = raw_http(
+        relay.public_addr(),
+        &format!("GET / HTTP/1.1\r\nHost: {host}\r\nHost: {host}\r\nConnection: close\r\n\r\n"),
+    )
+    .await;
+    assert_eq!(duplicate_host.status, 400);
 
     let allowed = raw_http(
         relay.internal_addr(),
@@ -323,6 +460,20 @@ async fn a_tunnel_serves_http_websocket_and_offline_answers() {
     assert!(offline.headers.contains("content-type: application/json"));
     let body: serde_json::Value = serde_json::from_str(&offline.body).expect("offline JSON");
     assert_eq!(body["error"].as_str(), Some("offline"));
+
+    let offline_health = raw_http(
+        relay.public_addr(),
+        &format!("GET /healthz HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"),
+    )
+    .await;
+    assert_eq!(offline_health.status, 503);
+    assert_ne!(offline_health.body, "ok");
+    let offline_auth = raw_http(
+        relay.public_addr(),
+        &format!("GET /v1/auth-info HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"),
+    )
+    .await;
+    assert_eq!(offline_auth.status, 503);
 
     let page = raw_http(
         relay.public_addr(),
@@ -473,4 +624,436 @@ async fn a_handshake_protocol_error_retries_instead_of_stopping() {
     );
     client.task.abort();
     fake.abort();
+}
+
+#[tokio::test]
+async fn a_slow_upload_is_not_cut_off_while_it_makes_progress() {
+    let mut config = base_config();
+    config.auth_mode = AuthMode::Off;
+    config.token = None;
+    config.set_response_header_timeout_for_test(Duration::from_secs(2));
+    let relay = start(config).await.expect("the relay starts");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut client = spawn_client(
+        dir.path().join("relay.key"),
+        relay_url(relay.public_addr()),
+        None,
+        local_router(),
+    );
+    wait_status(&mut client.statuses, ClientStatus::Connected).await;
+    let host = format!("{}.relay.test", client.slug);
+
+    // Chunks arrive every 100ms; the upload takes 2.5s, longer than the 2s
+    // stall limit, so a fixed total-upload timeout would still cut it off.
+    let payload = vec![b'x'; 26 * 1024];
+    let uploaded = slow_upload(
+        relay.public_addr(),
+        &host,
+        &payload,
+        1024,
+        Duration::from_millis(100),
+    )
+    .await;
+    assert_eq!(uploaded.status, 200, "{:?}", uploaded.body);
+    assert_eq!(uploaded.body, format!("uploaded:{}", payload.len()));
+
+    // A regression to the previous 30s fixed timeout fails here after 5s
+    // instead of hanging the suite for 30 seconds.
+    let stalled = tokio::time::timeout(
+        Duration::from_secs(5),
+        stalled_upload(relay.public_addr(), &host),
+    )
+    .await
+    .expect("the stalled upload answers within 5 seconds");
+    assert_eq!(stalled.status, 504, "{:?}", stalled.body);
+
+    client.task.abort();
+    relay.shutdown().await;
+}
+
+#[tokio::test]
+async fn concurrent_full_load_streams_close_without_breaking_the_tunnel() {
+    let mut config = base_config();
+    config.auth_mode = AuthMode::Off;
+    config.token = None;
+    config.limits.max_streams_per_tunnel = 2;
+    let relay = start(config).await.expect("the relay starts");
+    let dir = tempfile::tempdir().expect("tempdir");
+
+    let (started_tx, mut started_rx) = mpsc::unbounded_channel::<()>();
+    let (gate_tx, gate_rx) = watch::channel(false);
+    let router = Router::new().route(
+        "/gated",
+        get(move || {
+            let started = started_tx.clone();
+            let mut gate = gate_rx.clone();
+            async move {
+                let _ = started.send(());
+                let _ = gate.wait_for(|released| *released).await;
+                "released"
+            }
+        }),
+    );
+    let mut client = spawn_client(
+        dir.path().join("relay.key"),
+        relay_url(relay.public_addr()),
+        None,
+        router,
+    );
+    wait_status(&mut client.statuses, ClientStatus::Connected).await;
+    let host = format!("{}.relay.test", client.slug);
+    let addr = relay.public_addr();
+    let request = format!("GET /gated HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
+    let spawn_request =
+        |request: String| tokio::spawn(async move { raw_http(addr, &request).await });
+    let first = spawn_request(request.clone());
+    let second = spawn_request(request.clone());
+    tokio::time::timeout(Duration::from_secs(5), async {
+        started_rx.recv().await.expect("the first stream starts");
+        started_rx.recv().await.expect("the second stream starts");
+    })
+    .await
+    .expect("both full-load streams reach the tunnel");
+
+    let busy = raw_http(addr, &request).await;
+    assert_eq!(busy.status, 503);
+    assert!(busy.headers.contains("retry-after"));
+
+    gate_tx.send(true).expect("the gate opens");
+    for handle in [first, second] {
+        let response = tokio::time::timeout(Duration::from_secs(5), handle)
+            .await
+            .expect("a gated stream finishes")
+            .expect("the request task joins");
+        assert_eq!(response.status, 200);
+        assert_eq!(response.body, "released");
+    }
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    loop {
+        let response = raw_http(addr, &request).await;
+        if response.status == 200 {
+            assert_eq!(response.body, "released");
+            break;
+        }
+        assert_eq!(response.status, 503);
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the tunnel never freed a stream slot"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        client.statuses.try_recv().is_err(),
+        "the tunnel stayed connected across concurrent closes"
+    );
+    client.task.abort();
+    relay.shutdown().await;
+}
+
+async fn fake_challenge_relay(
+    relay_domain: impl FnOnce(SocketAddr) -> String,
+) -> (
+    SocketAddr,
+    tokio::task::JoinHandle<()>,
+    mpsc::UnboundedReceiver<String>,
+) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a fake relay listener");
+    let addr = listener.local_addr().expect("a fake relay address");
+    let relay_domain = relay_domain(addr);
+    let (outcome_tx, outcome_rx) = mpsc::unbounded_channel();
+    let router = Router::new().route(
+        "/v1/tunnel",
+        get(move |ws: WebSocketUpgrade| {
+            let outcome_tx = outcome_tx.clone();
+            let relay_domain = relay_domain.clone();
+            async move {
+                ws.on_upgrade(move |mut socket| async move {
+                    let challenge = HandshakeMessage::Challenge {
+                        nonce: encode_b64(&[7_u8; NONCE_BYTES]),
+                        relay_domain,
+                        protocol: PROTOCOL_VERSION,
+                    };
+                    let text = serde_json::to_string(&challenge).expect("an encoded challenge");
+                    // A relay may send keepalive frames before its challenge;
+                    // the client must skip them instead of failing the handshake.
+                    let _ = socket
+                        .send(WsMessage::Ping(Bytes::from_static(b"hi")))
+                        .await;
+                    let _ = socket
+                        .send(WsMessage::Pong(Bytes::from_static(b"hi")))
+                        .await;
+                    if socket.send(WsMessage::Text(text.into())).await.is_err() {
+                        return;
+                    }
+                    let outcome = loop {
+                        match socket.next().await {
+                            Some(Ok(WsMessage::Text(_))) => break "signed",
+                            Some(Ok(WsMessage::Ping(_) | WsMessage::Pong(_))) => {}
+                            _ => break "closed",
+                        }
+                    };
+                    let _ = outcome_tx.send(outcome.to_owned());
+                })
+            }
+        }),
+    );
+    let fake = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+    (addr, fake, outcome_rx)
+}
+
+#[tokio::test]
+async fn a_client_refuses_to_sign_a_challenge_for_another_relay_domain() {
+    let (addr, fake, mut outcomes) = fake_challenge_relay(|_| "other.example.com".to_owned()).await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let relay_url =
+        Url::parse(&format!("http://localhost:{}/", addr.port())).expect("a localhost relay URL");
+    let client = spawn_client(dir.path().join("relay.key"), relay_url, None, Router::new());
+    let outcome = tokio::time::timeout(Duration::from_secs(5), outcomes.recv())
+        .await
+        .expect("the fake relay sees the first attempt")
+        .expect("an outcome");
+    assert_eq!(
+        outcome, "closed",
+        "the client closes without signing a foreign challenge"
+    );
+    client.task.abort();
+    fake.abort();
+}
+
+#[tokio::test]
+async fn a_client_signs_a_challenge_for_its_configured_relay_host() {
+    let (addr, fake, mut outcomes) =
+        fake_challenge_relay(|addr| format!("localhost:{}", addr.port())).await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let relay_url =
+        Url::parse(&format!("http://localhost:{}/", addr.port())).expect("a localhost relay URL");
+    let client = spawn_client(dir.path().join("relay.key"), relay_url, None, Router::new());
+    let outcome = tokio::time::timeout(Duration::from_secs(5), outcomes.recv())
+        .await
+        .expect("the fake relay sees the first attempt")
+        .expect("an outcome");
+    assert_eq!(
+        outcome, "signed",
+        "the client signs a challenge for its configured relay host"
+    );
+    client.task.abort();
+    fake.abort();
+}
+
+#[tokio::test]
+async fn shutdown_does_not_wait_on_idle_keep_alive_connections() {
+    let mut config = base_config();
+    config.auth_mode = AuthMode::Off;
+    config.token = None;
+    let relay = start(config).await.expect("the relay starts");
+    let mut stream = TcpStream::connect(relay.public_addr())
+        .await
+        .expect("connect to relay");
+    stream
+        .write_all(b"GET /healthz HTTP/1.1\r\nHost: relay.test\r\n\r\n")
+        .await
+        .expect("write request");
+    let mut seen = Vec::new();
+    let mut buffer = [0_u8; 256];
+    while !seen.windows(4).any(|window| window == b"\r\n\r\n") {
+        let read = stream.read(&mut buffer).await.expect("read response");
+        assert!(read > 0, "the response head arrives");
+        seen.extend_from_slice(&buffer[..read]);
+    }
+    assert!(seen.windows(15).any(|window| window == b"HTTP/1.1 200 OK"));
+
+    // The keep-alive socket stays open; graceful shutdown closes the idle
+    // connection immediately instead of waiting out the 5-second grace.
+    tokio::time::timeout(Duration::from_secs(2), relay.shutdown())
+        .await
+        .expect("shutdown does not wait for the full grace on idle keep-alives");
+}
+
+#[tokio::test]
+async fn shutdown_drains_an_active_request_before_closing_tunnels() {
+    let mut config = base_config();
+    config.auth_mode = AuthMode::Off;
+    config.token = None;
+    let relay = start(config).await.expect("the relay starts");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (started_tx, mut started_rx) = mpsc::unbounded_channel::<()>();
+    let router = Router::new().route(
+        "/delayed",
+        get(move || {
+            let started = started_tx.clone();
+            async move {
+                let _ = started.send(());
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                "done"
+            }
+        }),
+    );
+    let mut client = spawn_client(
+        dir.path().join("relay.key"),
+        relay_url(relay.public_addr()),
+        None,
+        router,
+    );
+    wait_status(&mut client.statuses, ClientStatus::Connected).await;
+    let host = format!("{}.relay.test", client.slug);
+    let addr = relay.public_addr();
+    let request = format!("GET /delayed HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
+    let response = tokio::spawn(async move { raw_http(addr, &request).await });
+    started_rx
+        .recv()
+        .await
+        .expect("the active request reaches the local router");
+    let shutting_down = tokio::spawn(relay.shutdown());
+
+    let response = tokio::time::timeout(Duration::from_secs(3), response)
+        .await
+        .expect("the active request finishes during shutdown")
+        .expect("the request task joins");
+    assert_eq!(response.status, 200);
+    assert_eq!(response.body, "done");
+    tokio::time::timeout(Duration::from_secs(3), shutting_down)
+        .await
+        .expect("shutdown returns after the request drains")
+        .expect("the shutdown task joins");
+    client.task.abort();
+}
+
+fn signing_key_from_file(path: &std::path::Path) -> ed25519_dalek::SigningKey {
+    let text = std::fs::read_to_string(path).expect("read the relay key");
+    let secret: [u8; 32] = decode_b64(text.trim())
+        .expect("decode the relay key")
+        .try_into()
+        .expect("a 32-byte relay key");
+    ed25519_dalek::SigningKey::from_bytes(&secret)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shutdown_refuses_a_same_slug_reconnect_without_disturbing_an_active_request() {
+    let mut config = base_config();
+    config.auth_mode = AuthMode::Off;
+    config.token = None;
+    let relay = start(config).await.expect("the relay starts");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let key_path = dir.path().join("relay.key");
+    let slug = RelayIdentity::load_or_create(&key_path)
+        .expect("the identity is created")
+        .slug;
+    let (started_tx, mut started_rx) = mpsc::unbounded_channel::<()>();
+    let (gate_tx, gate_rx) = watch::channel(false);
+    let router = Router::new().route(
+        "/delayed",
+        get(move || {
+            let started = started_tx.clone();
+            let mut gate = gate_rx.clone();
+            async move {
+                let _ = started.send(());
+                let _ = gate.wait_for(|released| *released).await;
+                "done"
+            }
+        }),
+    );
+    let mut client = spawn_client(
+        key_path.clone(),
+        relay_url(relay.public_addr()),
+        None,
+        router,
+    );
+    wait_status(&mut client.statuses, ClientStatus::Connected).await;
+    let host = format!("{slug}.relay.test");
+    let addr = relay.public_addr();
+    let request = format!("GET /delayed HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
+    let active = tokio::spawn(async move { raw_http(addr, &request).await });
+    started_rx
+        .recv()
+        .await
+        .expect("the active request reaches the local router");
+
+    // A same-slug reconnect starts its tunnel handshake before shutdown and
+    // sends Auth only after the relay is already draining.
+    let (mut second, response) = tokio::time::timeout(
+        Duration::from_secs(5),
+        tokio_tungstenite::connect_async(format!("ws://{addr}/v1/tunnel")),
+    )
+    .await
+    .expect("the second tunnel connects")
+    .expect("the second tunnel upgrades");
+    assert_eq!(response.status(), 101);
+    let challenge = tokio::time::timeout(Duration::from_secs(5), second.next())
+        .await
+        .expect("the challenge arrives")
+        .expect("a challenge frame")
+        .expect("a readable challenge");
+    let (nonce, relay_domain) = match match challenge {
+        Message::Text(text) => {
+            serde_json::from_str::<HandshakeMessage>(text.as_str()).expect("challenge JSON")
+        }
+        other => panic!("unexpected challenge frame: {other:?}"),
+    } {
+        HandshakeMessage::Challenge {
+            nonce,
+            relay_domain,
+            ..
+        } => (nonce, relay_domain),
+        other => panic!("unexpected handshake message: {other:?}"),
+    };
+    let nonce = decode_b64(&nonce).expect("the nonce is base64url");
+    let signing_key = signing_key_from_file(&key_path);
+
+    let shutting_down = tokio::spawn(relay.shutdown());
+    // The public listener closes only after shutdown has marked the registry.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if TcpStream::connect(addr).await.is_err() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the public listener stops accepting during shutdown");
+
+    let (pubkey, signature) = sign_auth(&signing_key, &nonce, &relay_domain);
+    let auth = HandshakeMessage::Auth {
+        pubkey,
+        signature,
+        protocol: PROTOCOL_VERSION,
+    };
+    second
+        .send(Message::Text(
+            serde_json::to_string(&auth).expect("auth JSON").into(),
+        ))
+        .await
+        .expect("send the pending auth");
+    let answer = tokio::time::timeout(Duration::from_secs(5), second.next())
+        .await
+        .expect("the reconnect answer arrives")
+        .expect("an answer frame")
+        .expect("a readable answer");
+    let answer: HandshakeMessage = match answer {
+        Message::Text(text) => serde_json::from_str(text.as_str()).expect("answer JSON"),
+        other => panic!("unexpected answer frame: {other:?}"),
+    };
+    assert!(
+        matches!(answer, HandshakeMessage::Error { ref code, .. } if code == ERROR_CAPACITY),
+        "the reconnect is refused during shutdown: {answer:?}"
+    );
+    let _ = second.close(None).await;
+
+    gate_tx.send(true).expect("the active request gate opens");
+    let active = tokio::time::timeout(Duration::from_secs(3), active)
+        .await
+        .expect("the active request completes during the shutdown grace")
+        .expect("the request task joins");
+    assert_eq!(active.status, 200);
+    assert_eq!(active.body, "done");
+    tokio::time::timeout(Duration::from_secs(3), shutting_down)
+        .await
+        .expect("shutdown returns after draining")
+        .expect("the shutdown task joins");
+    client.task.abort();
 }

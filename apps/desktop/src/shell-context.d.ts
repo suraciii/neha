@@ -34,7 +34,7 @@ export interface ShellContext {
   computerEnv?: () => any;
   computerHome?: () => any;
   computerWorkspaceFor?: (controller: any) => any;
-  connectPhoneFromMenu?: () => any;
+  connectPhoneFromMenu?: () => Promise<{ ok: boolean; message?: string }>;
   connectLocalComputer?: (key: any) => Promise<any>;
   connectLocalComputerFromMenu?: () => any;
   controllerBusy?: (controller: any) => any;
@@ -59,6 +59,7 @@ export interface ShellContext {
   forgetComputerController?: (key: any) => Promise<any>;
   forgetOwnedPairing?: (controller: any, key: any) => Promise<any>;
   hasLocalServices?: () => any;
+  hasRelayToken?: () => boolean;
   healSavedModel?: (model: any) => any;
   hostedComputerWorkspace?: (key: any) => any;
   installDriver?: (controller: any) => any;
@@ -103,6 +104,7 @@ export interface ShellContext {
     systemLocale: "en-US" | "zh-CN";
     systemTimeZone: string | null;
   };
+  prepareRelayToken?: () => { ok: boolean; message?: string };
   pushAttention?: () => any;
   quiesce?: () => Promise<any>;
   readLimited?: (response: any, limit: any) => Promise<any>;

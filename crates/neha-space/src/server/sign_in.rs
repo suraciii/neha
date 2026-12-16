@@ -8,6 +8,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use neha::id::Id;
 use serde::Deserialize;
+use subtle::ConstantTimeEq as _;
 
 use crate::commands;
 use crate::commands::{
@@ -118,6 +119,20 @@ fn sign_in_response(secure: bool, sign_in: Id, status: StatusCode, page: &'stati
     response
 }
 
+/// Returns whether a callback's binding cookie carries its flow's nonce.
+///
+/// Both values must be present and equal: a missing cookie and a missing
+/// nonce are two absent bindings, not a match. The comparison is constant time
+/// so a refusal does not reveal the stored nonce byte by byte.
+fn binding_cookie_matches_nonce(cookie: Option<&str>, nonce: Option<&str>) -> bool {
+    match (cookie, nonce) {
+        (Some(cookie), Some(nonce)) if !cookie.is_empty() && !nonce.is_empty() => {
+            bool::from(cookie.as_bytes().ct_eq(nonce.as_bytes()))
+        }
+        _ => false,
+    }
+}
+
 /// Binds one browser flow to the browser that started it.
 ///
 /// The route is same-origin and first-party. A page of this Space opens it
@@ -140,6 +155,12 @@ fn sign_in_response(secure: bool, sign_in: Id, status: StatusCode, page: &'stati
 /// one already has or had its browser, so binding it again reads the same
 /// failure page and sets nothing: a terminal flow's bind must not displace the
 /// binding of the flow that replaced it.
+///
+/// A browser flow binds only on the origin that started it and only while its
+/// binding nonce is stored. The nonce cookie must come back to the origin that
+/// stored it, so another origin this Space serves, or a flow whose nonce is
+/// gone, reads the same generic failure and is never redirected to the
+/// provider.
 ///
 /// The initiating browser's session is authenticated before the flow's record
 /// is checked, and the check and the answer are one critical section under the
@@ -217,6 +238,13 @@ pub(super) async fn mcp_sign_in_bind(
         if pending.account != session.id {
             return sign_in_page(StatusCode::BAD_REQUEST, SIGN_IN_FAILED_PAGE);
         }
+        // The browser must come back to the origin that started the flow and
+        // to the nonce that origin stored. Redirecting without a binding
+        // would hand the browser to the provider with no cookie and leave the
+        // callback unbound.
+        if pending.origin != browser_origin || nonce.is_none() {
+            return sign_in_page(StatusCode::BAD_REQUEST, SIGN_IN_FAILED_PAGE);
+        }
     }
     let secure = server.request_secure(&headers);
     let mut response = StatusCode::FOUND.into_response();
@@ -261,7 +289,7 @@ pub(super) async fn mcp_sign_in_callback(
     };
     // Claim the flow under the lock and copy what the exchange needs: the
     // token endpoint wait must not hold the sign-ins.
-    let pending = {
+    let (pending, origin) = {
         let mut signins = server.signins.lock().await;
         commands::sweep_sign_ins(&mut signins);
         let Some(sign_in) = signins
@@ -276,14 +304,22 @@ pub(super) async fn mcp_sign_in_callback(
             // clear no cookie: its page must leave that binding alone.
             return sign_in_page(StatusCode::BAD_REQUEST, SIGN_IN_FAILED_PAGE);
         };
+        let pending = signins
+            .get_mut(&sign_in)
+            .expect("the sign-in was just found");
+        // The flow completes only on the origin that started it. A callback
+        // delivered to another origin this Space serves carries no binding
+        // there: it is refused before the flow's state is read further, so it
+        // neither consumes the flow nor clears any cookie.
+        if pending.origin != browser_origin {
+            return sign_in_page(StatusCode::BAD_REQUEST, SIGN_IN_FAILED_PAGE);
+        }
+        let origin = pending.origin.clone();
         // The binding cookie is read only once the flow is matched: its name is
         // the flow's own (see [`sign_in_cookie_name`]), so one flow's cookie
         // cannot satisfy another, and this answer clears only this flow's.
         let cookie = cookie_token(&headers, &sign_in_cookie_name(sign_in));
-        let nonce = server.oauth.nonce(&browser_origin, sign_in).await;
-        let pending = signins
-            .get_mut(&sign_in)
-            .expect("the sign-in was just found");
+        let nonce = server.oauth.nonce(&origin, sign_in).await;
         // The redirect URI the authorization server returned to carries the
         // issuer key the plan was discovered from. A callback under another
         // issuer's key is a mix-up (or a wrong path): it is refused before the
@@ -293,9 +329,10 @@ pub(super) async fn mcp_sign_in_callback(
             return sign_in_page(StatusCode::BAD_REQUEST, SIGN_IN_FAILED_PAGE);
         }
         // Only the browser the bind route gave the nonce to completes the
-        // flow; the state token alone confirms nothing about who is here. A
+        // flow; the state token alone confirms nothing about who is here. Both
+        // the cookie and the stored nonce must be present and match, and a
         // foreign browser's request sets and clears nothing.
-        if cookie != nonce.as_deref() {
+        if !binding_cookie_matches_nonce(cookie, nonce.as_deref()) {
             return sign_in_page(StatusCode::BAD_REQUEST, SIGN_IN_FAILED_PAGE);
         }
         // An expired flow is spent without being exchanged. It may have been
@@ -354,12 +391,10 @@ pub(super) async fn mcp_sign_in_callback(
         // executing are one step under the lock, so a replayed callback finds
         // nothing and a newer sign-in can still replace the flow while the
         // token request runs outside the lock.
-        pending.begin_exchange(sign_in)
+        let exchange = pending.begin_exchange(sign_in);
+        (exchange, origin)
     };
-    server
-        .oauth
-        .forget_nonce(&browser_origin, pending.sign_in)
-        .await;
+    server.oauth.forget_nonce(&origin, pending.sign_in).await;
     // Finishing a sign-in writes the connected server and its Vault entries,
     // so it admits like every other write. The refusal answers the existing
     // failure page with Service Unavailable and spends the flow: the browser
@@ -440,5 +475,20 @@ fn sign_in_failed_response(secure: bool, sign_in: Id, owned: bool) -> Response {
         )
     } else {
         sign_in_page(StatusCode::BAD_REQUEST, SIGN_IN_FAILED_PAGE)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::binding_cookie_matches_nonce;
+
+    #[test]
+    fn a_browser_binding_requires_both_a_cookie_and_the_stored_nonce() {
+        assert!(binding_cookie_matches_nonce(Some("nonce"), Some("nonce")));
+        assert!(!binding_cookie_matches_nonce(Some("nonce"), Some("other")));
+        assert!(!binding_cookie_matches_nonce(Some(""), Some("")));
+        assert!(!binding_cookie_matches_nonce(None, None));
+        assert!(!binding_cookie_matches_nonce(Some("nonce"), None));
+        assert!(!binding_cookie_matches_nonce(None, Some("nonce")));
     }
 }

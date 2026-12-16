@@ -231,9 +231,10 @@ FORBIDDEN_CRATE_DEPS: dict[str, tuple[set[str], str]] = {
             "neha-host",
             "neha-host-api",
             "neha-gateway",
+            "neha-deployment",
             "sqlx",
         },
-        "keep `neha-relay` a standalone tunnel transport with no Space, Control Plane, Gateway, or SQL dependency",
+        "keep `neha-relay` a standalone tunnel transport with no Space, Control Plane, Gateway, Deployment, or SQL dependency",
     ),
     "neha-vault": (
         {

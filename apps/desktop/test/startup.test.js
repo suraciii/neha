@@ -40,6 +40,15 @@ test("parses the Space's startup lines", () => {
   });
   assert.equal(parseStartupLine("Relay status: connected"), null);
   assert.equal(parseStartupLine("Relay status: something_else"), null);
+  // Only a whole status line counts: a log line that merely mentions the
+  // phrase, or carries trailing prose, must not move the shell's relay state.
+  assert.equal(
+    parseStartupLine("warning: Relay status: connected https://abcdefghijklmnop.relay.example.com"),
+    null,
+  );
+  assert.equal(parseStartupLine(" Relay status: disconnected"), null);
+  assert.equal(parseStartupLine("Relay status: disconnected trailing"), null);
+  assert.equal(parseStartupLine("Relay status: connected https://abc.relay.example.com extra"), null);
   assert.equal(parseStartupLine("Press Ctrl-C to stop."), null);
 });
 

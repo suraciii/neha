@@ -131,6 +131,8 @@ describe("i18n", () => {
       // Platform and integration names, and example names in copy.
       "Android",
       "Cloudflare",
+      "Caddy",
+      "DNS",
       "Docker",
       "dsh",
       "English",
@@ -143,6 +145,7 @@ describe("i18n", () => {
       "macOS",
       "Notion",
       "pi",
+      "relay",
       "Sentry",
       "Tailnet",
       "Tailscale",
@@ -178,6 +181,7 @@ describe("i18n", () => {
       "settings.providers.addModel.placeholder",
       "settings.approvals.source.config",
       "spaces.add.placeholder",
+      "desktop.remoteAccess.relayUrlPlaceholder",
     ]);
     // A protocol's display name is its own proper noun, not a translation: the
     // value must be exactly this literal.

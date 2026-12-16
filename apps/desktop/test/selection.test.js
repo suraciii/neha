@@ -209,10 +209,21 @@ test("the relay origin is one canonical https DNS origin", () => {
     normalizeRelayUrl("https://relay.example.com:8443/"),
     "https://relay.example.com:8443",
   );
+  // A bare DNS host defaults to https, the same rule the CLI's --relay uses.
+  assert.equal(normalizeRelayUrl("relay.example.com"), "https://relay.example.com");
+  assert.equal(normalizeRelayUrl(" RELAY.example.com/ "), "https://relay.example.com");
+  assert.equal(normalizeRelayUrl("relay.example.com:8443"), "https://relay.example.com:8443");
   for (const [value, pattern] of [
     ["", /relay address/],
-    ["relay.example.com", /relay address/],
+    ["/relay.example.com", /relay address/],
+    ["//relay.example.com", /relay address/],
     ["http://relay.example.com", /https/],
+    ["relay.example.com/path", /origin/],
+    ["relay.example.com?q=1", /origin/],
+    ["relay.example.com#frag", /origin/],
+    ["user:secret@relay.example.com", /credentials/],
+    ["localhost", /computer/],
+    ["127.0.0.1", /DNS host/],
     ["https://user:secret@relay.example.com", /credentials/],
     ["https://relay.example.com/path", /origin/],
     ["https://relay.example.com/?q=1", /origin/],
@@ -227,6 +238,23 @@ test("the relay origin is one canonical https DNS origin", () => {
   ]) {
     assert.throws(() => normalizeRelayUrl(value), pattern, String(value));
   }
+});
+
+test("relay validation canonicalizes a bare host while enabled", () => {
+  const validated = validateRemoteAccess({
+    enabled: true,
+    mode: "relay",
+    relayUrl: "relay.example.com",
+  });
+  assert.equal(validated.ok, true);
+  assert.equal(validated.config.relayUrl, "https://relay.example.com");
+  const refused = validateRemoteAccess({
+    enabled: true,
+    mode: "relay",
+    relayUrl: "http://relay.example.com",
+  });
+  assert.equal(refused.ok, false);
+  assert.match(refused.message, /https/);
 });
 
 test("the external origin is one canonical https origin without a trailing slash", () => {

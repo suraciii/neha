@@ -198,8 +198,15 @@ working.
 
 The shell validates the record before saving it. In relay mode, `relayUrl` must
 be one canonical `https:` origin for a public DNS hostname, with no credentials,
-path, query, fragment, IP literal, or `localhost`; the invite token is
-write-only and required unless one is already saved. The external proxy
+path, query, fragment, IP literal, or `localhost`; a bare DNS hostname such as
+`relay.example.com` is accepted and saved as `https://relay.example.com`. The
+invite token is write-only, at most 512 visible ASCII characters with no
+non-ASCII or control characters, and is required whenever relay mode is enabled
+unless the saved relay address is unchanged and a token is already stored.
+Changing the relay address requires the new relay's token and never reuses the
+old one; a stale token is dropped when the address changes in a save that does
+not enable relay mode, and the launcher offers an explicit clear-saved-token
+action. The external proxy
 address must be one canonical `https:` origin with a host and no credentials,
 path, query, or fragment, and it must not name this computer (`localhost`,
 `*.localhost`, or a loopback address). The port must be a complete integer from
@@ -211,14 +218,18 @@ empty entries inside a non-empty list are refused. Turning the switch off
 ignores the draft for the next start but keeps the last usable addresses for
 the next enable.
 
-The invite token is never sent back to a page and never logged. A new token is
-written atomically to `<userData>/relay-token` with mode `0600` (temporary file in
-the same directory, fsync, chmod, rename, cleanup on failure); the view only
-reports `hasRelayToken`. With relay Remote Access on, the Local Space starts as
-`neha serve --port 0 --ui <ui> --relay <relayUrl> --relay-token-file
-<userData>/relay-token` and receives no relay environment variables, so a
+The invite token is never sent back to a page and never logged. It lives at
+`$NEHA_HOME/host/relay-token`, inside the Space's private home; a token saved by
+an earlier build at `<userData>/relay-token` is migrated atomically once and
+removed only after the new copy is durable. A new token is written atomically
+with mode `0600` (temporary file in the same directory, file and directory fsync,
+chmod, rename, cleanup on failure); the view only reports `hasRelayToken`. The
+same path is passed to the child. With relay Remote Access on, the Local Space
+starts as `neha serve --port 0 --ui <ui> --relay <relayUrl> --relay-token-file
+$NEHA_HOME/host/relay-token` and receives no relay environment variables, so a
 stale `NEHA_RELAY_URL` or `NEHA_RELAY_TOKEN` in the shell environment is
-removed. With proxy Remote Access on, it starts as `neha serve --port <port>
+removed; the Local Computer daemon and the pairing CLI children remove the same
+variables. With proxy Remote Access on, it starts as `neha serve --port <port>
 --ui <ui>` with `NEHA_PUBLIC_URL=https://<host>` and
 `NEHA_TRUSTED_PROXIES=<list>`; with it off the Space keeps `--port 0` and those
 variables are removed. A pinned proxy port that is already in use is an
@@ -228,31 +239,43 @@ and only then names the port in a native dialog with **Open Remote Access
 settings** and **Not now**. It never falls back to a random port, and relay
 mode never shows that dialog because it uses `--port 0`. Changing the saved
 settings while the Local Space runs stops and starts it once, and a new relay
-token restarts an enabled relay Space even when the other fields are unchanged;
-changing them while it is stopped only saves them for the next start. Saves
-and the menu's Turn off are serialized, and a restart that fails still keeps the
-settings and returns a warning so the launcher can offer Try again.
+token restarts an enabled relay Space even when the other fields are unchanged.
+Any save that leaves Remote Access enabled (including the first enable and a
+retry) starts a stopped Local Space as part of the same save, so the first Save
+is the whole action; draft changes saved while Remote Access is off wait for
+the next start. Saves and the menu's Turn off are serialized, and a restart
+that fails still keeps the settings and returns a warning so the launcher can
+offer Try again without re-submitting the write-only token.
 
 With Remote Access on, sleep prevention on, and the Local Space running, the
 shell holds Electron's `prevent-app-suspension` blocker so the Space stays
 reachable; turning any of those off, stopping the Space, or quitting releases
 it. In relay mode the shell reports `connecting` itself when it starts the
 child, and listens on the child's standard output for `Relay status: connected
-<origin>`, `Relay status: disconnected`, and `Relay status: auth_failed`. On
-`connected` it broadcasts the view and probes the relay
+<origin>`, `Relay status: disconnected`, and `Relay status: auth_failed`.
+Lines from a replaced or already-exited child are ignored. On `connected` it
+broadcasts the view with `relayProbeStatus = "probing"` and probes the relay
 origin's `/healthz` from the main process with a 15-second timeout to warm
-on-demand TLS; success stores the latency and failure logs only its safe
-reason class, keeping the pairing action available. On `auth_failed` the page
-shows an explicit refusal while the child stays alive. **Show phone pairing
-QR** then calls the same Local Space pairing dialog as the native menu. In
-proxy mode, **Test connection** probes `<externalOrigin>/healthz` from the
-main process with a five-second timeout and no redirects: a 2xx with exactly
-`ok` (at most 16 bytes) reports its latency, certificate errors report a TLS
-problem, a redirect or 403/404 reports the proxy not passing the Space's Host,
-a timeout reports a timeout, and every other answer reports unreachable. An
-error page is never read. The launcher keeps **Own HTTPS proxy** in an
-advanced disclosure under the relay-first form and shows the relay trust
-boundary beside the pairing action.
+on-demand TLS. Success stores the latency and `relayProbeStatus = "ok"`;
+failure stores only the safe reason class (`tls`, `host`, `timeout`, or
+`unreachable`) with `relayProbeStatus = "failed"` and never blocks the child.
+The launcher shows the primary **Show phone pairing QR** only for connected and
+`ok` (a legacy view without the probe field stays compatible), explains what to
+check on failure (wildcard DNS, ports 80/443, the on-demand certificate, or the
+Cloudflare proxy mode), and keeps the relay trust boundary visible before
+connect. On `auth_failed` the page shows an explicit refusal while the child
+stays alive. The QR action calls the same Local Space pairing dialog as the
+native menu; the menu and tray disable **Connect phone…** while relay status is
+`auth_failed` or `disconnected`, and `connectPhoneFromMenu` refuses those states
+itself. In proxy mode, **Test connection** probes `<externalOrigin>/healthz`
+from the main process with a five-second timeout and no redirects: a 2xx with
+exactly `ok` (at most 16 bytes) reports its latency, certificate errors report
+a TLS problem, a redirect or 403/404 reports the proxy not passing the Space's
+Host, a timeout reports a timeout, and every other answer reports unreachable.
+An error page is never read. The launcher keeps **Own HTTPS proxy** in an
+advanced disclosure under the relay-first form; opening the disclosure switches
+to the proxy form in one step and closing it returns to relay, so there is no
+half-selected blank proxy state.
 
 ### macOS and Windows window and menu
 
@@ -260,9 +283,11 @@ On macOS the window closes to the Dock and on Windows to the system tray
 instead of quitting: the Local Space and Local Computer keep running. The Dock
 icon, menu bar status item, or Windows tray icon shows the window again.
 
-**Neha → Quit when window closes** on macOS and the same checkbox in the
-Windows menu make the red close button quit the app instead. It is off by
-default and is saved with the Space list.
+**Neha → Quit when window closes** on macOS, the same checkbox in the
+Windows menu, and the Windows tray's right-click menu make the red close button
+quit the app instead. It is off by default and is saved with the Space list;
+the menu and tray checkboxes stay in sync. On Windows the packaged tray uses
+`resources/icon.ico`, which `win.extraResources` stages from `build/icon.ico`.
 
 The menu bar has one **Neha** menu, then **Spaces**, **Local Computer**,
 **Remote Access**, **Edit**, and **Window**. The menu bar status item shows the
@@ -272,9 +297,10 @@ running Space's Stop action, **Stop All Local Computers**, and **Quit Neha**.
 On every platform the **Remote Access** menu shows
 `Remote access: Off`, `Remote access: On (relay)` for relay mode, or
 `Remote access: On (127.0.0.1:<port>)` for proxy mode, opens the
-settings section, offers **Connect phone…** (only when on) to focus the Local
-Space and open its Connect phone dialog, and offers **Turn off Remote Access**
-(only when on) to save it off and restart or leave the Space as appropriate.
+settings section, offers **Connect phone…** (only when on and, in relay mode,
+not `auth_failed` or `disconnected`) to focus the Local Space and open its
+Connect phone dialog, and offers **Turn off Remote Access** (only when on) to
+save it off and restart or leave the Space as appropriate.
 Connect phone passes `#connect-phone` into the page's first navigation, except
 while a fresh Space still needs its `/setup` token. The macOS and Windows status
 items mirror the same status and actions; on Windows a left click shows the

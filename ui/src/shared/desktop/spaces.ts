@@ -61,6 +61,12 @@ export type RemoteAccessMode = "relay" | "proxy";
 /** What the shell reports about the Local Space's connection to its relay. */
 export type RelayStatus = "connecting" | "connected" | "disconnected" | "auth_failed";
 
+/** How the relay's public address answered the shell's health probe. */
+export type RelayProbeStatus = "probing" | "ok" | "failed";
+
+/** Why the relay's public address did not answer; never carries the address. */
+export type RelayProbeReason = "tls" | "host" | "timeout" | "unreachable";
+
 /** Remote Access as the launcher edits it. A relay config names the relay
  *  origin and may carry a write-only invite token only when the User entered a
  *  new one; a proxy config names the external HTTPS origin its proxy serves. */
@@ -76,10 +82,15 @@ export interface RemoteAccessConfig {
   // Write-only: sent only when the User entered a new invite token. Never
   // returned in a view or echoed back to the page.
   relayToken?: string;
+  // Write-only: asks the shell to remove the saved invite token. Never
+  // returned in a view. A save that would leave relay mode enabled without a
+  // token is refused by the shell, so the page disables it in the same save.
+  clearRelayToken?: boolean;
 }
 
 /** Remote Access as the shell has it now, with the state only the shell knows. */
-export interface RemoteAccessView extends Omit<RemoteAccessConfig, "relayToken"> {
+export interface RemoteAccessView
+  extends Omit<RemoteAccessConfig, "relayToken" | "clearRelayToken"> {
   // The loopback origin the Local Space answers on, when it is running.
   localOrigin: string | null;
   // Whether the Local Space behind Remote Access is running.
@@ -97,6 +108,11 @@ export interface RemoteAccessView extends Omit<RemoteAccessConfig, "relayToken">
   relayOrigin: string | null;
   // The health probe's round-trip time once connected.
   relayLatencyMs: number | null;
+  // The shell's 15-second health probe of the relay's public address once
+  // connected. Older shells omit both fields; a missing status means the
+  // address was usable (the legacy behavior).
+  relayProbeStatus?: RelayProbeStatus | null;
+  relayProbeReason?: RelayProbeReason | null;
 }
 
 /** Why a Remote Access probe did not reach the Local Space. */
@@ -167,7 +183,7 @@ export interface LauncherBridge {
   onRemoteAccessChanged?(callback: (view: RemoteAccessView) => void): () => void;
   // Opens the shell's phone pairing dialog from the relay-connected view. An
   // older shell omits the method.
-  showPhonePairing?(): Promise<{ ok: boolean }>;
+  showPhonePairing?(): Promise<{ ok: boolean; message?: string }>;
   // Syncs the chosen interface language with the desktop shell's native menus
   // and tray. An older shell omits the method.
   setLocale?(locale: Locale | null, options?: { initial?: boolean }): Promise<unknown> | void;

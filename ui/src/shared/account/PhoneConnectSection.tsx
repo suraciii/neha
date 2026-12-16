@@ -1,7 +1,7 @@
 import { createEffect, createSignal, onCleanup, onSettled, Show } from "solid-js";
 import { api, type ConnectPairResponse, type DeploymentConfig } from "@/shared/api";
 import { formatDeviceCode, normalizeDeviceCode } from "@/shared/authentication";
-import { spacePageBridge } from "@/shared/desktop";
+import { localSpacePage, spacePageBridge } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
 import { connectRateLimited, connectRequestGone } from "@/shared/lib/connect";
 import DialogShell from "@/shared/ui/DialogShell";
@@ -45,7 +45,11 @@ export default function PhoneConnectSection(props: {
   // an external origin, or a Hosted single-Space deployment. The client only
   // shows the entry it can complete.
   const available = () => props.deployment?.connect_enabled === true;
-  const canOpenRemoteAccess = () => typeof spacePageBridge()?.spaceOpenRemoteAccess === "function";
+  // Only the Local Space on this computer can open the shell's Remote Access
+  // settings. A Space hosted on another computer has no desktop page to open,
+  // so the button would click with no effect.
+  const canOpenRemoteAccess = () =>
+    localSpacePage() && typeof spacePageBridge()?.spaceOpenRemoteAccess === "function";
 
   async function openRemoteAccess(): Promise<void> {
     const bridge = spacePageBridge();
@@ -74,7 +78,10 @@ export default function PhoneConnectSection(props: {
                 when={canOpenRemoteAccess()}
                 fallback={
                   <p class="panel__note">
-                    {t("settings.account.phone.off", { command: "neha serve --domain <host>" })}
+                    {t("settings.account.phone.off", {
+                      domainCommand: "neha serve --domain <host>",
+                      relayCommand: "neha serve --relay <url>",
+                    })}
                   </p>
                 }
               >
@@ -425,7 +432,10 @@ function PhoneConnectDialog(props: { onClose: () => void }) {
                 <QrCode value={answer().connect_url} label={t("settings.account.phone.qr")} />
               </div>
               <details class="phone-connect__fallback">
-                <summary>{t("settings.account.phone.cantScan")}</summary>
+                <summary>
+                  {t("settings.account.phone.cantScan")}
+                  <Icon name="chevron-down" size="sm" />
+                </summary>
                 <div class="phone-connect__fallback-body">
                   <div class="field">
                     <span class="field__label">{t("settings.account.phone.url")}</span>

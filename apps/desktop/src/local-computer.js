@@ -147,17 +147,29 @@ function tableStamp(configFile) {
   }
 }
 
+/**
+ * The environment one pairing CLI child starts with.
+ *
+ * Pairing commands only read and write the pairing table; relay settings
+ * inherited from the Desktop's environment must never reach them.
+ */
+function pairingEnv(overrides) {
+  const env = { ...process.env, ...overrides };
+  delete env.NEHA_RELAY_URL;
+  delete env.NEHA_RELAY_TOKEN;
+  return env;
+}
+
 /** Asks the CLI for the validated pairing table saved at `configFile`. */
 function loadPairings(binaryPath, configFile) {
   let result;
   const invocation = cliInvocation(binaryPath, ["computer", "pairings", "--json"]);
   try {
     result = spawnSync(invocation.command, invocation.args, {
-      env: {
-        ...process.env,
+      env: pairingEnv({
         NEHA_COMPUTER_HOME: path.dirname(configFile),
         ...invocation.env,
-      },
+      }),
       encoding: "utf8",
       timeout: PAIRING_COMMAND_TIMEOUT_MS,
       maxBuffer: 1 << 20,
@@ -238,7 +250,7 @@ function runPairingCommand(binaryPath, computerHome, args, { input = null, timeo
     let child;
     try {
       child = spawn(invocation.command, invocation.args, {
-        env: { ...process.env, NEHA_COMPUTER_HOME: computerHome, ...invocation.env },
+        env: pairingEnv({ NEHA_COMPUTER_HOME: computerHome, ...invocation.env }),
         stdio: ["pipe", "pipe", "pipe"],
         windowsHide: true,
       });
