@@ -51,6 +51,27 @@ pub const SPACE_UNREACHABLE: &str = "the Space could not be reached";
 /// The first retry delay after a channel that never acknowledged.
 const RECONNECT_MIN: Duration = Duration::from_secs(1);
 
+/// How many consecutive proxy refusals (HTTP 403) the daemon tolerates before
+/// treating the refusal as a policy misconfiguration.
+const MAX_PROXY_REFUSALS: u32 = 3;
+
+/// The first retry delay this crate's unit tests use, so a retry assertion
+/// does not sleep seconds; the reconnect policy itself is unchanged.
+#[cfg(test)]
+const TEST_RECONNECT_MIN: Duration = Duration::from_millis(20);
+
+/// Returns the first retry delay after a channel that never acknowledged.
+fn reconnect_min() -> Duration {
+    #[cfg(test)]
+    {
+        TEST_RECONNECT_MIN
+    }
+    #[cfg(not(test))]
+    {
+        RECONNECT_MIN
+    }
+}
+
 /// The longest retry delay; a Space that stays away is retried at this pace.
 const RECONNECT_MAX: Duration = Duration::from_secs(60);
 
@@ -122,7 +143,7 @@ fn next_reconnect_delay(
         } else {
             current
         };
-        return (RECONNECT_MIN, next);
+        return (reconnect_min(), next);
     }
     (current, (current * 2).min(RECONNECT_MAX))
 }
@@ -211,8 +232,9 @@ pub async fn serve_space(
         "{}-{boot_id}",
         config.computer
     )));
-    let mut retry = RECONNECT_MIN;
+    let mut retry = reconnect_min();
     let mut consecutive_failures = 0_u32;
+    let mut proxy_refusals = 0_u32;
     // When this Worker last reached a Space. A Local Computer has no guard, and
     // a Worker that never answered counts its window from boot.
     let mut last_reached = worker.then(Instant::now);
@@ -258,7 +280,10 @@ pub async fn serve_space(
             break served;
         }
         let failed = match served {
-            Ok(()) => None,
+            Ok(()) => {
+                proxy_refusals = 0;
+                None
+            }
             Err(error) => {
                 // A tree that could not confirm its exit is not a lost
                 // connection: reconnecting would hide a process still running.
@@ -291,19 +316,39 @@ pub async fn serve_space(
                 }
                 // A Space that rejected this machine's credential will keep
                 // rejecting it until the machine pairs again; retrying forever
-                // would hide that from the User.
-                if channel::refused_credential(&error) {
-                    tracing::error!(
-                        target: "neha::computer",
-                        event = "computer.connect.failed",
-                        space_key = %config.space_key,
-                        space_url = %config.space_url,
-                        computer_id = %config.computer,
-                        reason = if channel::refused_by_proxy(&error) { "proxy" } else { "credential" },
-                        error_kind = if channel::refused_by_proxy(&error) { "proxy" } else { "credential" },
-                        "the Local Computer's pairing was refused and will not be retried"
-                    );
-                    break Err(error);
+                // would hide that from the User. A proxy refusal is different:
+                // a proxy reload or Host policy change can refuse an upgrade
+                // briefly, so a 403 is retried a few times before ending.
+                if channel::refused_by_proxy(&error) {
+                    proxy_refusals = proxy_refusals.saturating_add(1);
+                    if proxy_refusals >= MAX_PROXY_REFUSALS {
+                        tracing::error!(
+                            target: "neha::computer",
+                            event = "computer.connect.failed",
+                            space_key = %config.space_key,
+                            space_url = %config.space_url,
+                            computer_id = %config.computer,
+                            reason = "proxy",
+                            error_kind = "proxy",
+                            "the Local Computer's pairing was refused and will not be retried"
+                        );
+                        break Err(error);
+                    }
+                } else {
+                    proxy_refusals = 0;
+                    if channel::refused_credential(&error) {
+                        tracing::error!(
+                            target: "neha::computer",
+                            event = "computer.connect.failed",
+                            space_key = %config.space_key,
+                            space_url = %config.space_url,
+                            computer_id = %config.computer,
+                            reason = "credential",
+                            error_kind = "credential",
+                            "the Local Computer's pairing was refused and will not be retried"
+                        );
+                        break Err(error);
+                    }
                 }
                 Some(error)
             }
@@ -336,7 +381,8 @@ pub async fn serve_space(
         }
         if acknowledged.load(Ordering::Relaxed) {
             consecutive_failures = 0;
-            retry = RECONNECT_MIN;
+            retry = reconnect_min();
+            proxy_refusals = 0;
         } else {
             consecutive_failures = consecutive_failures.saturating_add(1);
         }
@@ -411,11 +457,23 @@ fn stop(reason: std::io::Result<signals::StopReason>) {
 
 #[cfg(test)]
 mod tests {
+    use std::net::SocketAddr;
+    use std::path::PathBuf;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
+
+    use futures_util::{SinkExt as _, StreamExt as _};
+    use tokio::net::{TcpListener, TcpStream};
+    use tokio::sync::{oneshot, watch};
+    use tokio_tungstenite::WebSocketStream;
+    use tokio_tungstenite::tungstenite::Message;
+
+    use crate::{DeviceFrame, HostFrame};
 
     use super::{
         ORPHAN_DISCONNECT, RECONNECT_MIN, boot_token, next_reconnect_delay, orphaned,
-        parse_orphan_disconnect,
+        parse_orphan_disconnect, reconnect_min,
     };
 
     /// A Worker whose Space went away for good must not sit in its container
@@ -473,7 +531,7 @@ mod tests {
 
     #[test]
     fn local_reconnect_delays_keep_the_exponential_sequence() {
-        let mut current = RECONNECT_MIN;
+        let mut current = Duration::from_secs(1);
         let delays = (0..8)
             .map(|_| {
                 let (base, next) = next_reconnect_delay(false, 1, current);
@@ -489,10 +547,11 @@ mod tests {
 
     #[test]
     fn hosted_workers_reconnect_quickly_through_the_lease_window() {
-        let mut current = RECONNECT_MIN;
+        assert_eq!(RECONNECT_MIN, Duration::from_secs(1));
+        let mut current = Duration::from_secs(1);
         for failure in 1..=20 {
             let (base, next) = next_reconnect_delay(true, failure, current);
-            assert_eq!(base, Duration::from_secs(1), "failure {failure}");
+            assert_eq!(base, reconnect_min(), "failure {failure}");
             current = next;
         }
         assert_eq!(current, Duration::from_secs(2));
@@ -501,5 +560,328 @@ mod tests {
             assert_eq!(base, Duration::from_secs(expected));
             current = next;
         }
+    }
+
+    /// A mock Space's side of one channel.
+    type TestStream = WebSocketStream<TcpStream>;
+
+    fn space_config(address: SocketAddr, workspace: PathBuf) -> super::Config {
+        super::Config {
+            space_key: format!("http://{address}"),
+            space_url: format!("http://{address}"),
+            computer: "01890a5d-ac96-774b-bcce-b302099a8057".to_owned(),
+            token: "machine-token".to_owned(),
+            workspace,
+        }
+    }
+
+    /// Accepts one TCP connection and completes the WebSocket upgrade.
+    async fn upgrade(listener: &TcpListener) -> TestStream {
+        let (stream, _) = listener
+            .accept()
+            .await
+            .expect("the daemon dials the mock Space");
+        tokio_tungstenite::accept_async(stream)
+            .await
+            .expect("the daemon's upgrade completes")
+    }
+
+    /// Reads the next text frame from a channel.
+    async fn next_text(socket: &mut TestStream) -> String {
+        loop {
+            match socket
+                .next()
+                .await
+                .expect("the channel stays open")
+                .expect("a valid frame")
+            {
+                Message::Text(text) => return text.to_string(),
+                Message::Ping(_) | Message::Pong(_) | Message::Frame(_) => {}
+                Message::Close(_) => panic!("the channel closed before a frame arrived"),
+                Message::Binary(_) => panic!("the channel sent a binary frame"),
+            }
+        }
+    }
+
+    /// Sends one frame to the daemon.
+    async fn send_host(socket: &mut TestStream, frame: &HostFrame) {
+        socket
+            .send(Message::Text(
+                serde_json::to_string(frame).expect("a host frame").into(),
+            ))
+            .await
+            .expect("the host frame is sent");
+    }
+
+    /// Reads the daemon's greeting and acknowledges it.
+    async fn greet(socket: &mut TestStream) {
+        let greeting = next_text(socket).await;
+        match serde_json::from_str::<DeviceFrame>(&greeting).expect("a device frame") {
+            DeviceFrame::Hello { .. } => {}
+            other => panic!("expected the daemon's Hello, got {other:?}"),
+        }
+        send_host(socket, &HostFrame::Welcome).await;
+    }
+
+    /// Reads until the reader answers a Ping, proving the channel is serving
+    /// and its reader is watching for a stop.
+    async fn serve_until_pong(socket: &mut TestStream) {
+        send_host(socket, &HostFrame::Ping).await;
+        loop {
+            let text = next_text(socket).await;
+            match serde_json::from_str::<DeviceFrame>(&text).expect("a device frame") {
+                DeviceFrame::Pong => return,
+                DeviceFrame::ProcessSync { .. } | DeviceFrame::Permissions { .. } => {}
+                other => panic!("unexpected frame while waiting for Pong: {other:?}"),
+            }
+        }
+    }
+
+    /// Greets the daemon, proves the channel is serving, and returns the
+    /// socket so a test holds the connection open until it stops the daemon.
+    async fn accept_and_serve(listener: &TcpListener) -> TestStream {
+        let mut socket = upgrade(listener).await;
+        greet(&mut socket).await;
+        serve_until_pong(&mut socket).await;
+        socket
+    }
+
+    /// Answers one WebSocket upgrade with an HTTP refusal.
+    async fn refuse(mut stream: TcpStream, status: u16) {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let mut request = Vec::new();
+        let mut chunk = [0_u8; 512];
+        while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+            let read = stream
+                .read(&mut chunk)
+                .await
+                .expect("the daemon sends its upgrade request");
+            if read == 0 {
+                break;
+            }
+            request.extend_from_slice(&chunk[..read]);
+        }
+        let reason = match status {
+            401 => "Unauthorized",
+            403 => "Forbidden",
+            _ => "Refused",
+        };
+        let response =
+            format!("HTTP/1.1 {status} {reason}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        stream
+            .write_all(response.as_bytes())
+            .await
+            .expect("the refusal is written");
+        let _ = stream.shutdown().await;
+    }
+
+    /// Whether a daemon task ended because the test asked it to stop.
+    fn assert_normal_stop(outcome: anyhow::Result<()>) {
+        match outcome {
+            Ok(()) => {}
+            Err(error) if super::stopped_by_request(&error) => {}
+            Err(error) => panic!("a requested stop must end normally: {error:#}"),
+        }
+    }
+
+    /// A proxy may refuse a channel while it reloads; a transient 403 is
+    /// retried, and a channel that got through resets the refusal streak so
+    /// two earlier refusals plus one later do not count as three in a row.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn transient_proxy_refusals_reconnect_and_reset_after_a_served_channel() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let config = space_config(address, directory.path().to_path_buf());
+        let (stop, stopped) = watch::channel(false);
+        let (connected_tx, connected_rx) = oneshot::channel();
+        let mock = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            refuse(stream, 403).await;
+            let (stream, _) = listener.accept().await.unwrap();
+            refuse(stream, 403).await;
+            // A served channel proves the Space accepted this Computer and
+            // clears the refusal streak before it drops.
+            let served = accept_and_serve(&listener).await;
+            drop(served);
+            let (stream, _) = listener.accept().await.unwrap();
+            refuse(stream, 403).await;
+            let _socket = accept_and_serve(&listener).await;
+            let _ = connected_tx.send(());
+            std::future::pending::<()>().await;
+        });
+        let daemon = tokio::spawn(async move {
+            super::serve_space(config, true, Vec::new(), Vec::new(), stopped, None).await
+        });
+
+        tokio::time::timeout(Duration::from_secs(5), connected_rx)
+            .await
+            .expect("the daemon retries transient 403s and reconnects")
+            .expect("the mock Space keeps serving");
+        stop.send_replace(true);
+        let outcome = tokio::time::timeout(Duration::from_secs(5), daemon)
+            .await
+            .expect("the daemon stops")
+            .expect("the daemon task ends");
+        assert_normal_stop(outcome);
+        mock.abort();
+    }
+
+    /// Three consecutive proxy refusals are a policy misconfiguration, so the
+    /// daemon ends its retry loop instead of hammering a refusing proxy.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn three_proxy_refusals_end_the_daemon() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let config = space_config(address, directory.path().to_path_buf());
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let mock = tokio::spawn({
+            let attempts = Arc::clone(&attempts);
+            async move {
+                loop {
+                    let (stream, _) = listener.accept().await.unwrap();
+                    attempts.fetch_add(1, Ordering::SeqCst);
+                    refuse(stream, 403).await;
+                }
+            }
+        });
+        let (_stop, stopped) = watch::channel(false);
+
+        let error = tokio::time::timeout(
+            Duration::from_secs(5),
+            super::serve_space(config, true, Vec::new(), Vec::new(), stopped, None),
+        )
+        .await
+        .expect("three proxy refusals end the retry loop")
+        .expect_err("a persistent proxy refusal is not retried forever");
+        assert!(super::channel::refused_by_proxy(&error), "{error:#}");
+        assert_eq!(
+            attempts.load(Ordering::SeqCst),
+            3,
+            "the daemon tries a proxy refusal three times, no more"
+        );
+        mock.abort();
+    }
+
+    /// A 401 is a dead credential: pairing again is required, so retrying
+    /// cannot succeed and the daemon ends at once.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_credential_refusal_ends_the_daemon_immediately() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let config = space_config(address, directory.path().to_path_buf());
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let mock = tokio::spawn({
+            let attempts = Arc::clone(&attempts);
+            async move {
+                let (stream, _) = listener.accept().await.unwrap();
+                attempts.fetch_add(1, Ordering::SeqCst);
+                refuse(stream, 401).await;
+                // A daemon that wrongly retried would dial again.
+                let _ = listener.accept().await;
+            }
+        });
+        let (_stop, stopped) = watch::channel(false);
+
+        let error = tokio::time::timeout(
+            Duration::from_secs(5),
+            super::serve_space(config, true, Vec::new(), Vec::new(), stopped, None),
+        )
+        .await
+        .expect("a credential refusal ends the retry loop")
+        .expect_err("a refused credential is not retried");
+        assert!(super::channel::refused_credential(&error), "{error:#}");
+        assert!(!super::channel::refused_by_proxy(&error), "{error:#}");
+        assert_eq!(attempts.load(Ordering::SeqCst), 1, "a 401 is not retried");
+        mock.abort();
+    }
+
+    /// A channel whose Space stopped sending is half-open: the reader times
+    /// out, drops the socket, and the daemon reconnects with a fresh channel.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_silent_channel_is_closed_and_reconnected() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let config = space_config(address, directory.path().to_path_buf());
+        let (stop, stopped) = watch::channel(false);
+        let (connected_tx, connected_rx) = oneshot::channel();
+        let mock = tokio::spawn(async move {
+            let mut first = upgrade(&listener).await;
+            greet(&mut first).await;
+            // The channel's first frame proves it entered serve_channel before
+            // the Space goes silent.
+            let sync = next_text(&mut first).await;
+            assert!(
+                matches!(
+                    serde_json::from_str::<DeviceFrame>(&sync).unwrap(),
+                    DeviceFrame::ProcessSync { .. }
+                ),
+                "the channel announces its sessions first"
+            );
+            // No Ping is ever sent again. The daemon must time the channel out
+            // and drop this socket.
+            while first.next().await.is_some_and(|message| message.is_ok()) {}
+
+            let _second = accept_and_serve(&listener).await;
+            let _ = connected_tx.send(());
+            std::future::pending::<()>().await;
+        });
+        let daemon = tokio::spawn(async move {
+            super::serve_space(config, true, Vec::new(), Vec::new(), stopped, None).await
+        });
+
+        tokio::time::timeout(Duration::from_secs(10), connected_rx)
+            .await
+            .expect("the daemon times out a silent channel and reconnects")
+            .expect("the mock Space keeps serving");
+        stop.send_replace(true);
+        let outcome = tokio::time::timeout(Duration::from_secs(5), daemon)
+            .await
+            .expect("the daemon stops")
+            .expect("the daemon task ends");
+        assert_normal_stop(outcome);
+        mock.abort();
+    }
+
+    /// A TCP connection whose upgrade is never answered is retried after the
+    /// handshake deadline instead of hanging the channel forever.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_handshake_blackhole_times_out_and_reconnects() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let config = space_config(address, directory.path().to_path_buf());
+        let (stop, stopped) = watch::channel(false);
+        let (connected_tx, connected_rx) = oneshot::channel();
+        let mock = tokio::spawn(async move {
+            // The first connection is accepted and never answered.
+            let blackhole = listener.accept().await.unwrap().0;
+            let mut socket = upgrade(&listener).await;
+            drop(blackhole);
+            greet(&mut socket).await;
+            serve_until_pong(&mut socket).await;
+            let _socket = socket;
+            let _ = connected_tx.send(());
+            std::future::pending::<()>().await;
+        });
+        let daemon = tokio::spawn(async move {
+            super::serve_space(config, true, Vec::new(), Vec::new(), stopped, None).await
+        });
+
+        tokio::time::timeout(Duration::from_secs(5), connected_rx)
+            .await
+            .expect("the daemon times out the blackholed handshake and reconnects")
+            .expect("the mock Space keeps serving");
+        stop.send_replace(true);
+        let outcome = tokio::time::timeout(Duration::from_secs(5), daemon)
+            .await
+            .expect("the daemon stops")
+            .expect("the daemon task ends");
+        assert_normal_stop(outcome);
+        mock.abort();
     }
 }

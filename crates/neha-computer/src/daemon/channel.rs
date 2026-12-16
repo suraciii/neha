@@ -40,12 +40,51 @@ use super::screen::{
 
 pub(super) type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
+/// How long opening one channel may take: DNS, TCP, TLS, and the WebSocket
+/// upgrade all count against it.
+///
+/// Fifteen seconds in production; the test build uses a short limit so a
+/// blackholed handshake is asserted without slowing the suite.
+const CONNECT_TIMEOUT: Duration = if cfg!(any(test, feature = "test-support")) {
+    Duration::from_millis(500)
+} else {
+    Duration::from_secs(15)
+};
+
 /// Connects a WebSocket request, pinning `*.localhost` targets directly to loopback.
 ///
 /// Preserves the request URI and `Host` header (and TLS SNI for `wss://`) without
 /// querying OS DNS for `*.localhost` subdomains, which fail to resolve on some
 /// Windows and container configurations.
 pub async fn connect_websocket(
+    request: tokio_tungstenite::tungstenite::handshake::client::Request,
+    config: Option<WebSocketConfig>,
+    disable_nagle: bool,
+) -> std::result::Result<
+    (
+        WebSocketStream<MaybeTlsStream<TcpStream>>,
+        tokio_tungstenite::tungstenite::handshake::client::Response,
+    ),
+    tokio_tungstenite::tungstenite::Error,
+> {
+    match tokio::time::timeout(
+        CONNECT_TIMEOUT,
+        dial_websocket(request, config, disable_nagle),
+    )
+    .await
+    {
+        Ok(result) => result,
+        Err(_) => Err(tokio_tungstenite::tungstenite::Error::Io(
+            std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "the Space did not answer the WebSocket upgrade in time",
+            ),
+        )),
+    }
+}
+
+/// Opens one WebSocket and turns on TCP keepalive under it.
+async fn dial_websocket(
     request: tokio_tungstenite::tungstenite::handshake::client::Request,
     config: Option<WebSocketConfig>,
     disable_nagle: bool,
@@ -69,22 +108,45 @@ pub async fn connect_websocket(
         if disable_nagle {
             let _ = tcp.set_nodelay(true);
         }
-        return match scheme.as_deref() {
+        let (socket, response) = match scheme.as_deref() {
             Some("ws") => {
                 tokio_tungstenite::client_async_with_config(
                     request,
                     MaybeTlsStream::Plain(tcp),
                     config,
                 )
-                .await
+                .await?
             }
             Some("wss") => {
-                tokio_tungstenite::client_async_tls_with_config(request, tcp, config, None).await
+                tokio_tungstenite::client_async_tls_with_config(request, tcp, config, None).await?
             }
             _ => unreachable!("checked above"),
         };
+        enable_tcp_keepalive(&socket);
+        return Ok((socket, response));
     }
-    tokio_tungstenite::connect_async_with_config(request, config, disable_nagle).await
+    let (socket, response) =
+        tokio_tungstenite::connect_async_with_config(request, config, disable_nagle).await?;
+    enable_tcp_keepalive(&socket);
+    Ok((socket, response))
+}
+
+/// Turns on TCP keepalive under a channel's WebSocket.
+///
+/// The Space's pings and the reader's silent-read deadline detect a half-open
+/// link at the application layer; keepalive makes the OS probe an idle link
+/// too. A socket that refuses the option still serves the channel, so a
+/// platform failure is only reported.
+fn enable_tcp_keepalive(socket: &Socket) {
+    let tcp = socket.get_ref().get_ref();
+    if let Err(error) = socket2::SockRef::from(tcp).set_keepalive(true) {
+        tracing::warn!(
+            target: "neha::computer",
+            event = "computer.channel.keepalive_failed",
+            %error,
+            "could not enable TCP keepalive on the Space channel"
+        );
+    }
 }
 
 /// What one channel's frames run against.
@@ -123,6 +185,22 @@ pub(super) struct FrameContext<'a> {
 
 /// How long a daemon waits for the Space to acknowledge its greeting.
 const HELLO_ACK_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How long the reader may wait for a frame before treating the link as
+/// half-open.
+///
+/// The Space pings every 15 seconds, so three missed pings mean the Space is
+/// unreachable or the link is blackholed. The production limit is not
+/// shortened by the `test-support` feature: other crates' integration tests
+/// enable that feature, the real Space still pings at its production cadence,
+/// and fixture Spaces stay quiet between actions for longer than a unit-test
+/// limit. This crate's unit tests get a short limit of their own.
+#[cfg(not(test))]
+const SILENT_READ_TIMEOUT: Duration = Duration::from_secs(45);
+
+/// A short silent-read limit for this crate's unit tests.
+#[cfg(test)]
+const SILENT_READ_TIMEOUT: Duration = Duration::from_millis(1000);
 
 /// Turns one session event into the frame the Space reads.
 fn event_frame(event: crate::local::SessionEvent) -> DeviceFrame {
@@ -372,8 +450,8 @@ pub(super) const OUTBOUND_QUEUE_BYTES: usize = if cfg!(any(test, feature = "test
 /// Returns whether the Space refused the Computer's credential.
 ///
 /// The WebSocket upgrade carries the Computer token, so the refusal arrives as
-/// an HTTP status: retrying it cannot succeed, while a proxy or Host problem
-/// may be fixed without pairing again.
+/// an HTTP status. A 401 is fatal at once; a 403 may be a proxy or Host policy
+/// refusal, which the daemon tolerates for a bounded number of retries.
 pub fn refused_credential(error: &anyhow::Error) -> bool {
     matches!(
         http_status(error),
@@ -388,8 +466,9 @@ pub fn refused_credential(error: &anyhow::Error) -> bool {
 ///
 /// A 403 is a policy answer: the Host may disagree with the public origin, or
 /// a proxy may deny the path. It is still fatal, because retrying a policy
-/// refusal indefinitely hides the misconfiguration, but its diagnostic names
-/// the Host/proxy check rather than a dead credential.
+/// refusal indefinitely hides the misconfiguration, so the daemon retries only
+/// a few times before ending; its diagnostic names the Host/proxy check rather
+/// than a dead credential.
 pub fn refused_by_proxy(error: &anyhow::Error) -> bool {
     http_status(error) == Some(tokio_tungstenite::tungstenite::http::StatusCode::FORBIDDEN)
 }
@@ -890,7 +969,15 @@ pub(super) async fn serve_channel(
                         if let Err(error) = observe(DeviceFrame::Permissions { permissions }) { break Err(error); }
                         continue;
                     }
-                    message = stream.next() => message,
+                    message = tokio::time::timeout(SILENT_READ_TIMEOUT, stream.next()) => match message {
+                        Ok(message) => message,
+                        // A Space that stopped answering is indistinguishable
+                        // from a half-open link; end the channel so the daemon
+                        // reconnects instead of waiting forever.
+                        Err(_) => break Err(anyhow::anyhow!(
+                            "the Space stopped sending frames; the channel is half-open"
+                        )),
+                    },
                 };
                 match message {
                     Some(Ok(Message::Text(text))) => {
@@ -1944,10 +2031,13 @@ pub(super) fn decode_bytes(text: &str) -> Result<Vec<u8>, String> {
 /// Sends one frame to the Space.
 async fn send(socket: &mut Socket, frame: &DeviceFrame) -> Result<()> {
     let text = serde_json::to_string(frame).context("cannot write the frame")?;
-    socket
-        .send(Message::Text(text.into()))
-        .await
-        .context("cannot send the frame")
+    tokio::time::timeout(
+        CHANNEL_WRITE_TIMEOUT,
+        socket.send(Message::Text(text.into())),
+    )
+    .await
+    .context("the Space stopped reading before the frame was sent")?
+    .context("cannot send the frame")
 }
 
 /// Returns the WebSocket address of one Space's Computer channel.
@@ -1981,6 +2071,7 @@ pub(super) fn socket_url_worker(space_url: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
 
     use crate::{ActionStatus, DeviceFrame, ToolOutput, WirePicture};
     use tokio::sync::mpsc;
@@ -2215,8 +2306,56 @@ mod tests {
             .into_client_request()
             .unwrap();
         let (mut socket, _) = super::connect_websocket(request, None, true).await.unwrap();
+        let tcp = match socket.get_ref() {
+            tokio_tungstenite::MaybeTlsStream::Plain(tcp) => tcp,
+            _ => panic!("a ws:// connection is plain TCP"),
+        };
+        assert!(
+            socket2::SockRef::from(tcp).keepalive().unwrap(),
+            "the channel turns on TCP keepalive"
+        );
         let _ = socket.close(None).await;
         server.await.unwrap();
+    }
+
+    /// A TCP connection whose WebSocket upgrade never receives an answer must
+    /// time out as a retryable I/O error, so the daemon backs off and dials
+    /// again instead of hanging the channel or treating it as a refusal.
+    #[tokio::test]
+    #[allow(clippy::result_large_err)]
+    async fn connect_websocket_times_out_when_the_upgrade_never_answers() {
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (_stream, _) = listener.accept().await.unwrap();
+            // Accepted and never answered: a blackholed WebSocket upgrade.
+            std::future::pending::<()>().await;
+        });
+        let request = format!("ws://127.0.0.1:{port}/api/computer/socket")
+            .into_client_request()
+            .unwrap();
+
+        let error = tokio::time::timeout(
+            Duration::from_secs(5),
+            super::connect_websocket(request, None, true),
+        )
+        .await
+        .expect("the handshake times out instead of hanging")
+        .expect_err("a blackholed handshake cannot connect");
+        let error = anyhow::Error::new(error);
+        assert!(!super::refused_credential(&error), "{error:#}");
+        assert!(super::http_status(&error).is_none(), "{error:#}");
+        match error.downcast_ref::<tokio_tungstenite::tungstenite::Error>() {
+            Some(tokio_tungstenite::tungstenite::Error::Io(io)) => assert_eq!(
+                io.kind(),
+                std::io::ErrorKind::TimedOut,
+                "a handshake timeout is a retryable I/O timeout: {io}"
+            ),
+            other => panic!("expected a timed-out I/O error, got {other:?}"),
+        }
+        server.abort();
     }
 }
 

@@ -3,8 +3,11 @@
 //! The channel is split so the output reader and the interrupt sender are
 //! independent: a timeout sends `TERM`, waits two seconds, sends `KILL`, and
 //! closes the channel, while a dropped future leaves the same cleanup to a
-//! task so a stopped Run does not leave a remote command running.
+//! task so a stopped Run does not leave a remote command running. Every
+//! cleanup step is bounded so a channel that stopped answering cannot hold
+//! the caller or its connection slot.
 
+use std::future::Future;
 use std::time::Duration;
 
 use neha::computer::{
@@ -14,10 +17,20 @@ use neha::computer::{
 use russh::client::Msg;
 use russh::{ChannelMsg, ChannelReadHalf, ChannelWriteHalf, Sig};
 
-use super::pool::{Connection, connection_failure_text};
+use super::pool::{SshLease, connection_failure_text};
 
 /// How long a remote command gets between `TERM` and `KILL`.
 const INTERRUPT_GRACE: Duration = Duration::from_secs(2);
+/// How long one channel cleanup step after a timeout may take.
+const CLEANUP_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Awaits one channel cleanup step no longer than [`CLEANUP_TIMEOUT`].
+async fn cleanup_step<F>(step: F)
+where
+    F: Future<Output = Result<(), russh::Error>>,
+{
+    let _ = tokio::time::timeout(CLEANUP_TIMEOUT, step).await;
+}
 
 /// Runs one command and collects its bounded output.
 ///
@@ -28,7 +41,7 @@ const INTERRUPT_GRACE: Duration = Duration::from_secs(2);
 /// the channel, the `exec` request, or the stdin write cannot hold the action
 /// past its deadline: every step and the output collection share one deadline.
 pub(super) async fn run(
-    connection: &Connection,
+    lease: &SshLease,
     command: String,
     stdin: Vec<u8>,
     timeout: Duration,
@@ -38,20 +51,24 @@ pub(super) async fn run(
     let mut stderr = ShellStream::new();
     let mut exit = None;
 
-    let channel = match tokio::time::timeout_at(deadline, connection.open_session()).await {
-        Err(_) => return timed_out(&stdout, &stderr, None, timeout),
+    let channel = match tokio::time::timeout_at(deadline, lease.connection().open_session()).await {
+        Err(_) => {
+            lease.disconnect();
+            return timed_out(&stdout, &stderr, None, timeout);
+        }
         Ok(Err(error)) => return ActionResult::failed(error.message().to_owned()),
         Ok(Ok(channel)) => channel,
     };
     let channel = match tokio::time::timeout_at(deadline, channel.exec(true, command)).await {
         Err(_) => {
-            let _ = channel.close().await;
+            cleanup_step(channel.close()).await;
+            lease.disconnect();
             // The exec request never got an answer: whether the command
             // started is unknown, so do not report a clean timeout.
             return unknown("the remote command did not start before the time limit");
         }
         Ok(Err(error)) => {
-            let _ = channel.close().await;
+            cleanup_step(channel.close()).await;
             let message = format!(
                 "cannot start the remote command: {}",
                 connection_failure_text(&error)
@@ -70,7 +87,11 @@ pub(super) async fn run(
         write: Some(write),
     };
     match tokio::time::timeout_at(deadline, shell.send_input(&stdin)).await {
-        Err(_) => return stop(&mut shell, &mut stdout, &mut stderr, &mut exit, timeout).await,
+        Err(_) => {
+            let result = stop(&mut shell, &mut stdout, &mut stderr, &mut exit, timeout).await;
+            lease.disconnect();
+            return result;
+        }
         Ok(Err(_)) => {
             shell.finish();
             return unknown("the SSH connection closed before the command could start");
@@ -79,7 +100,11 @@ pub(super) async fn run(
     }
     loop {
         match tokio::time::timeout_at(deadline, shell.read()).await {
-            Err(_) => return stop(&mut shell, &mut stdout, &mut stderr, &mut exit, timeout).await,
+            Err(_) => {
+                let result = stop(&mut shell, &mut stdout, &mut stderr, &mut exit, timeout).await;
+                lease.disconnect();
+                return result;
+            }
             Ok(Some(message)) => {
                 if collect(message, &mut stdout, &mut stderr, &mut exit) {
                     shell.finish();
@@ -192,14 +217,14 @@ impl RemoteShell {
 
     async fn interrupt(&mut self) {
         if let Some(write) = self.write.as_ref() {
-            let _ = write.signal(Sig::TERM).await;
+            cleanup_step(write.signal(Sig::TERM)).await;
         }
     }
 
     async fn kill(&mut self) {
         if let Some(write) = self.write.take() {
-            let _ = write.signal(Sig::KILL).await;
-            let _ = write.close().await;
+            cleanup_step(write.signal(Sig::KILL)).await;
+            cleanup_step(write.close()).await;
         }
     }
 
@@ -218,10 +243,10 @@ impl Drop for RemoteShell {
             return;
         };
         runtime.spawn(async move {
-            let _ = write.signal(Sig::TERM).await;
+            cleanup_step(write.signal(Sig::TERM)).await;
             tokio::time::sleep(INTERRUPT_GRACE).await;
-            let _ = write.signal(Sig::KILL).await;
-            let _ = write.close().await;
+            cleanup_step(write.signal(Sig::KILL)).await;
+            cleanup_step(write.close()).await;
         });
     }
 }
@@ -253,5 +278,30 @@ fn unknown(message: impl Into<String>) -> ActionResult {
         status: ActionStatus::Unknown,
         output: ToolOutput::full(message.clone()),
         error: Some(message),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::future;
+    use std::time::Duration;
+
+    use super::{CLEANUP_TIMEOUT, cleanup_step};
+
+    #[tokio::test(start_paused = true)]
+    async fn a_cleanup_step_that_never_answers_is_cut_off() {
+        let started = tokio::time::Instant::now();
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            cleanup_step(future::pending::<Result<(), russh::Error>>()),
+        )
+        .await
+        .expect("a cleanup step is bounded");
+
+        assert!(
+            started.elapsed() >= CLEANUP_TIMEOUT,
+            "the step was not answered before its timeout: {:?}",
+            started.elapsed()
+        );
     }
 }
