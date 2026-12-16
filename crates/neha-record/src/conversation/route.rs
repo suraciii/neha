@@ -23,25 +23,21 @@ struct GroupAddresses {
 }
 
 /// The Bot targets and visible addresses a routed Group Message resolves to.
-pub(crate) struct GroupRoute {
+pub struct GroupRoute {
     /// The Bots the Message is addressed to.
     ///
     /// A parsed address is in identifier order. A reply fallback then
     /// appends its one target, and a response-mode fallback appends every
     /// matching member in membership order, as they always have.
-    pub(crate) bots: Vec<Id>,
+    pub bots: Vec<Id>,
     /// The User or Bot members the Message explicitly addresses.
-    pub(crate) mentions: Vec<Id>,
+    pub mentions: Vec<Id>,
     /// Whether the address is every Bot in the Group.
-    pub(crate) all_bots: bool,
+    pub all_bots: bool,
 }
 
 /// Parses the mentions a Bot writes in a Group Message.
-pub(crate) fn resolve_message_mentions(
-    state: &State,
-    group: Id,
-    text: &str,
-) -> Result<Vec<Id>, Error> {
+pub fn resolve_message_mentions(state: &State, group: Id, text: &str) -> Result<Vec<Id>, Error> {
     // Final replies resolve names against their Thread's own roster.
     let (members, public) = state
         .threaded_members(group)
@@ -50,7 +46,7 @@ pub(crate) fn resolve_message_mentions(
 }
 
 /// Resolves the Bots a Group Message names and the Users it addresses.
-pub(crate) fn resolve_group_route(
+pub fn resolve_group_route(
     state: &State,
     group: Id,
     account: Id,

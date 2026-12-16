@@ -5,10 +5,10 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use crate::channel::WatchReason;
-
 pub use neha::computer::{
-    Chunk, ProcessCall, ProcessReadView, ProcessReply, ProcessScreen, ProcessSignal,
+    Chunk, DEFAULT_WATCH_MAX_SECS, EXITED_BACKGROUND_RETENTION,
+    MAX_PROCESS_READ_BYTES as MAX_READ_BYTES, ProcessCall, ProcessInfo, ProcessReadView,
+    ProcessReply, ProcessScreen, ProcessSignal, SessionEnded, SessionEvent, WatchFired,
 };
 
 /// How many sessions one Bot may keep on one Computer.
@@ -24,11 +24,6 @@ pub const MAX_BACKGROUND_PER_BOT: usize = 6;
 /// A second, tighter bound: one conversation cannot take every background
 /// slot the Bot has, so another member of the same shared Bot still has room.
 pub const MAX_BACKGROUND_PER_OWNER_PER_BOT: usize = 4;
-/// How long an exited background session is kept so its wake can be read.
-///
-/// The record is reclaimed after this even if its output was never read: the
-/// wake names the session, and the Space keeps its own copy of the tail.
-pub const EXITED_BACKGROUND_RETENTION: Duration = Duration::from_secs(30 * 60);
 /// The longest a Hosted Computer's background session may run.
 pub const HOSTED_BACKGROUND_MAX_TTL: Duration = Duration::from_secs(2 * 60 * 60);
 /// How long a Hosted Computer's background session may sit with no watch and
@@ -41,8 +36,6 @@ pub const HOSTED_BACKGROUND_UNWATCHED_IDLE_TTL: Duration = Duration::from_secs(3
 pub const MIN_WATCH_IDLE_SECS: u32 = 5;
 /// The longest silence a one-shot watch accepts, in seconds.
 pub const MAX_WATCH_IDLE_SECS: u32 = 300;
-/// The default longest a one-shot watch may stay armed, in seconds.
-pub const DEFAULT_WATCH_MAX_SECS: u32 = 600;
 /// The shortest upper bound a one-shot watch accepts, in seconds.
 pub const MIN_WATCH_MAX_SECS: u32 = 10;
 /// The longest upper bound a one-shot watch accepts, in seconds.
@@ -53,8 +46,6 @@ pub const MAX_START_WAIT: Duration = Duration::from_secs(30);
 pub const MAX_WAIT: Duration = Duration::from_secs(300);
 /// The most text one write may deliver.
 pub const MAX_INPUT_BYTES: usize = 16 * 1024;
-/// The most output one read returns across both streams.
-pub const MAX_READ_BYTES: usize = 16 * 1024;
 /// The longest session id the Computer accepts.
 pub const MAX_SESSION_ID_BYTES: usize = 128;
 /// How many bytes of one stream a session keeps for later reads.
@@ -281,78 +272,6 @@ pub struct StartRequest<'a> {
     pub unwatched_idle_ttl: Option<Duration>,
 }
 
-/// One session whose process ended, as a channel reports it to the Space.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SessionEnded {
-    /// The Bot whose session ended.
-    pub bot: String,
-    /// The Run that started the session.
-    pub run: String,
-    /// The session that ended.
-    pub session: String,
-    /// The owner of a background session; absent for a Run-bound one.
-    pub owner_key: Option<String>,
-    /// The exit code, when the process exited normally.
-    pub exit_code: Option<i32>,
-    /// The name of the signal that ended the process, if one did.
-    pub signal: Option<String>,
-    /// Why the Computer ended the session, when it was not the process
-    /// itself.
-    pub stop_reason: Option<String>,
-    /// The session's last output, for the Space to scrub.
-    pub snapshot: Option<String>,
-}
-
-/// One armed watch that fired.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct WatchFired {
-    /// The Bot whose session the watch belongs to.
-    pub bot: String,
-    /// The owner of the background session.
-    pub owner_key: String,
-    /// The session that went quiet.
-    pub session: String,
-    /// The watch's generation, so a late duplicate is ignored.
-    pub watch_id: u64,
-    /// Whether the session went quiet or the watch ran out of time.
-    pub reason: WatchReason,
-    /// The session's current output, for the Space to scrub.
-    pub snapshot: String,
-}
-
-/// One event a Computer publishes about a session.
-///
-/// The events outlive one channel: while no Space reads them they wait in a
-/// small offline queue and are flushed after the next reconnect's
-/// [`crate::channel::SyncedProcessSession`] list.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum SessionEvent {
-    /// A session's process ended.
-    Ended(SessionEnded),
-    /// A one-shot silence watch fired.
-    WatchFired(WatchFired),
-}
-
-impl SessionEvent {
-    /// Whether this is a watch event, which offline retention may drop first.
-    pub(super) fn is_watch(&self) -> bool {
-        matches!(self, Self::WatchFired(_))
-    }
-
-    /// Whether this event belongs to a background session.
-    ///
-    /// Only a background session outlives the channel that started it, so only
-    /// its events are worth keeping for the next channel. A Run-bound session
-    /// ends with its Run and the channel: a Space that reconnects has already
-    /// given up on it, and its notice would crowd out a real wake.
-    pub(super) fn is_background(&self) -> bool {
-        match self {
-            Self::Ended(ended) => ended.owner_key.is_some(),
-            Self::WatchFired(_) => true,
-        }
-    }
-}
-
 /// The read positions one caller has consumed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Cursors {
@@ -360,38 +279,6 @@ pub struct Cursors {
     pub stdout: u64,
     /// The first stderr byte the caller has not seen.
     pub stderr: u64,
-}
-
-/// One session as a listing describes it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ProcessInfo {
-    /// The session id.
-    pub session: String,
-    /// The command line the session runs.
-    pub command: String,
-    /// A short human-readable label a background session carries.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub label: Option<String>,
-    /// Whether this session outlives its Run.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub background: bool,
-    /// The owner key of a background session.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub owner_key: Option<String>,
-    /// Whether the session runs on a terminal.
-    pub pty: bool,
-    /// Whether a one-shot watch is armed on this session.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub watch_armed: bool,
-    /// Whether the Space is woken when this background session exits.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub notify_on_exit: bool,
-    /// Whether the process has ended.
-    pub exited: bool,
-    /// The first stdout byte an unread session would return.
-    pub stdout_cursor: u64,
-    /// The first stderr byte an unread session would return.
-    pub stderr_cursor: u64,
 }
 
 /// What one session listing answers.

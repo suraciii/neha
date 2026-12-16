@@ -21,7 +21,13 @@ use crate::computer_link::{
     Answer, ComputerLink, ComputerLinks, OFFLINE, PictureBytes, RequestAttempt,
 };
 use crate::wait_window::WaitWindow;
+
 use crate::workers::{RunDemandGuard, WorkerRuntime};
+pub(crate) use neha::computer::{
+    process_background_version_refusal, process_call_version_refusal, process_cwd_version_refusal,
+    process_peek_version_refusal, process_version_refusal, process_wait_for_exit_version_refusal,
+    secret_screen_version_refusal, write_working_dir_version_refusal,
+};
 
 /// How long past the tool timeout a real Computer may take to answer.
 ///
@@ -463,148 +469,8 @@ pub fn action_accepts_vault_delivery(action: &Action) -> bool {
     matches!(action, Action::Shell { .. } | Action::RunScript { .. })
 }
 
-/// Returns why a Computer of one channel version cannot run a process session.
-///
-/// A daemon that predates the process frames would drop the whole channel on
-/// one it does not know, so the Space refuses the call before sending it.
-#[must_use]
-pub(crate) fn process_version_refusal(version: u32) -> Option<String> {
-    if version >= neha_computer::PROCESS_VERSION {
-        return None;
-    }
-    Some(format!(
-        "this Computer speaks channel version {version}, which cannot run managed process sessions; update the Computer to channel version {} and reconnect it, then try again",
-        neha_computer::PROCESS_VERSION
-    ))
-}
-
 /// The longest wait a pre-v17 Computer accepts on `HostFrame::ProcessRead`.
 pub(crate) const LEGACY_PROCESS_READ_WAIT_MS: u64 = 30_000;
-
-/// Returns why a Computer of one channel version cannot serve `process_start`
-/// with an explicit `cwd`.
-#[must_use]
-pub(crate) fn process_cwd_version_refusal(version: u32) -> Option<String> {
-    if version >= neha_computer::channel::PROCESS_CWD_WAIT_VERSION {
-        return None;
-    }
-    Some(format!(
-        "this Computer speaks channel version {version}, which does not support process_start with cwd; update the Computer to channel version {} and reconnect it, then try again",
-        neha_computer::channel::PROCESS_CWD_WAIT_VERSION
-    ))
-}
-
-/// Returns why a Computer of one channel version cannot serve `process_read`
-/// with `wait_for_exit`.
-#[must_use]
-pub(crate) fn process_wait_for_exit_version_refusal(version: u32) -> Option<String> {
-    if version >= neha_computer::channel::PROCESS_CWD_WAIT_VERSION {
-        return None;
-    }
-    Some(format!(
-        "this Computer speaks channel version {version}, which does not support process_read with wait_for_exit; update the Computer to channel version {} and reconnect it, then try again",
-        neha_computer::channel::PROCESS_CWD_WAIT_VERSION
-    ))
-}
-
-/// Returns why a Computer of one channel version cannot serve one managed
-/// process call.
-///
-/// A daemon older than [`neha_computer::PROCESS_VERSION`] would drop the whole
-/// channel on any process frame, and a daemon older than
-/// [`neha_computer::channel::PROCESS_CWD_WAIT_VERSION`] would silently ignore
-/// `cwd` or `wait_for_exit`.
-#[must_use]
-pub(crate) fn process_call_version_refusal(
-    version: u32,
-    call: &neha_computer::ProcessCall,
-    owner_key: Option<&str>,
-) -> Option<String> {
-    if let Some(reason) = process_version_refusal(version) {
-        return Some(reason);
-    }
-    // A background session, a rendered screen, and a silence watch arrived
-    // with `PROCESS_BACKGROUND_VERSION`. An older daemon ignores the fields
-    // and would run a very different request than the Model asked for.
-    let background = owner_key.is_some()
-        || match call {
-            neha_computer::ProcessCall::Start {
-                background,
-                label,
-                notify_on_exit,
-                watch_idle_secs,
-                ..
-            } => *background || label.is_some() || *notify_on_exit || watch_idle_secs.is_some(),
-            neha_computer::ProcessCall::Read {
-                view,
-                watch_idle_secs,
-                ..
-            } => !view.is_stream() || watch_idle_secs.is_some(),
-            neha_computer::ProcessCall::Write {
-                watch_idle_secs, ..
-            } => watch_idle_secs.is_some(),
-            neha_computer::ProcessCall::Stop { .. } | neha_computer::ProcessCall::List => false,
-        };
-    if background {
-        return process_background_version_refusal(version);
-    }
-    match call {
-        neha_computer::ProcessCall::Start { cwd: Some(_), .. } => {
-            process_cwd_version_refusal(version)
-        }
-        neha_computer::ProcessCall::Read {
-            wait_for_exit: true,
-            ..
-        } => process_wait_for_exit_version_refusal(version),
-        _ => None,
-    }
-}
-
-/// Returns why a Computer of one channel version cannot serve a persistent
-/// background feature.
-#[must_use]
-pub(crate) fn process_background_version_refusal(version: u32) -> Option<String> {
-    if version >= neha_computer::channel::PROCESS_BACKGROUND_VERSION {
-        return None;
-    }
-    Some(format!(
-        "this Computer speaks channel version {version}, which does not support persistent background process sessions, terminal screen reads, or silence watches; update the Computer to channel version {} and reconnect it, then try again",
-        neha_computer::channel::PROCESS_BACKGROUND_VERSION
-    ))
-}
-
-/// Returns why a Computer of one channel version cannot serve a cursor-free
-/// terminal inspect.
-///
-/// A version 17 daemon would reject the unknown frame and close the whole
-/// channel, so the refusal happens before serialization.
-#[must_use]
-pub(crate) fn process_peek_version_refusal(version: u32) -> Option<String> {
-    if version >= neha_computer::channel::PROCESS_PEEK_VERSION {
-        return None;
-    }
-    Some(format!(
-        "this Computer speaks channel version {version}, which cannot inspect a background terminal without moving the Bot's read cursor; update the Computer to channel version {} and reconnect it, then try again",
-        neha_computer::channel::PROCESS_PEEK_VERSION
-    ))
-}
-
-/// Returns why a Computer of one channel version cannot blindly type a Vault
-/// secret into a Screen or desktop app.
-///
-/// A daemon that predates `ScreenCommand::TypeSecret` and
-/// `ScreenCommand::AppTypeSecret` would reject the unknown variant, so the
-/// Space refuses before Approval and again after binding the channel.
-#[must_use]
-pub(crate) fn secret_screen_version_refusal(version: u32) -> Option<String> {
-    if version >= neha_computer::SECRET_SCREEN_VERSION {
-        return None;
-    }
-    Some(format!(
-        "this Computer speaks channel version {version}, which cannot blindly type Vault secrets; update the Computer to channel version {} and reconnect it, then try again",
-        neha_computer::SECRET_SCREEN_VERSION
-    ))
-}
 
 /// Returns whether a File delivery path names an unambiguously absolute path
 /// in the target Computer's path style.
@@ -631,19 +497,6 @@ pub(crate) fn is_absolute_delivery_path(path: &str, style: neha::folder::PathSty
                 && matches!(bytes[2], b'\\' | b'/')
         }
     }
-}
-
-/// Returns why a Computer of one channel version cannot resolve a relative
-/// File delivery inside the Run's working directory.
-#[must_use]
-pub(crate) fn write_working_dir_version_refusal(version: u32) -> Option<String> {
-    if version >= neha_computer::channel::WRITE_WORKING_DIR_VERSION {
-        return None;
-    }
-    Some(format!(
-        "this Computer speaks channel version {version}, which cannot write a relative File path inside the Run's working folder; update the Local Computer daemon to channel version {} and reconnect it, then try again",
-        neha_computer::channel::WRITE_WORKING_DIR_VERSION
-    ))
 }
 
 /// One live channel this runtime sends over, with the demand that keeps its

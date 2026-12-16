@@ -47,7 +47,7 @@ enum Shape {
 }
 
 /// A Message event under construction.
-pub(crate) struct MessageDraft {
+pub struct MessageDraft {
     message: Id,
     chat: Id,
     text: String,
@@ -68,7 +68,7 @@ pub(crate) struct MessageDraft {
 
 impl MessageDraft {
     /// Starts a User's send, which names the Runs and address it starts.
-    pub(crate) fn user_send(account: Id, chat: Id, message: Id, text: String) -> Self {
+    pub fn user_send(account: Id, chat: Id, message: Id, text: String) -> Self {
         Self::new(
             Shape::UserSend,
             Author::User(account),
@@ -80,7 +80,7 @@ impl MessageDraft {
     }
 
     /// Starts a User's Message that replies in a Run.
-    pub(crate) fn user_reply(account: Id, chat: Id, message: Id, text: String, run: Id) -> Self {
+    pub fn user_reply(account: Id, chat: Id, message: Id, text: String, run: Id) -> Self {
         let mut draft = Self::new(
             Shape::UserReply,
             Author::User(account),
@@ -95,7 +95,7 @@ impl MessageDraft {
     }
 
     /// Starts a User's answer to a Question.
-    pub(crate) fn user_answer(
+    pub fn user_answer(
         account: Id,
         chat: Id,
         message: Id,
@@ -118,14 +118,7 @@ impl MessageDraft {
     }
 
     /// Starts a Bot's reply in a Run.
-    pub(crate) fn bot_reply(
-        bot: Id,
-        acting: Id,
-        chat: Id,
-        message: Id,
-        text: String,
-        run: Id,
-    ) -> Self {
+    pub fn bot_reply(bot: Id, acting: Id, chat: Id, message: Id, text: String, run: Id) -> Self {
         let mut draft = Self::new(
             Shape::Reply,
             Author::Bot(bot),
@@ -140,7 +133,7 @@ impl MessageDraft {
     }
 
     /// Starts a Bot's final reply, which names the Users it mentions.
-    pub(crate) fn bot_final(
+    pub fn bot_final(
         bot: Id,
         acting: Id,
         chat: Id,
@@ -164,7 +157,7 @@ impl MessageDraft {
     }
 
     /// Starts a Bot's Message written through its run token.
-    pub(crate) fn bot_message(
+    pub fn bot_message(
         bot: Id,
         acting: Id,
         chat: Id,
@@ -188,7 +181,7 @@ impl MessageDraft {
     }
 
     /// Starts a Bot's Card that belongs to a Run.
-    pub(crate) fn bot_card(
+    pub fn bot_card(
         bot: Id,
         acting: Id,
         chat: Id,
@@ -212,7 +205,7 @@ impl MessageDraft {
     }
 
     /// Starts a Bot's app Card, which belongs to no Run.
-    pub(crate) fn bot_action_card(
+    pub fn bot_action_card(
         bot: Id,
         acting: Id,
         chat: Id,
@@ -234,7 +227,7 @@ impl MessageDraft {
     }
 
     /// Starts a Bot's handoff in a Group.
-    pub(crate) fn handoff(
+    pub fn handoff(
         bot: Id,
         acting: Id,
         chat: Id,
@@ -258,49 +251,49 @@ impl MessageDraft {
     }
 
     /// Names the Run a Message belongs to, or clears it.
-    pub(crate) fn run(mut self, run: Option<Id>) -> Self {
+    pub fn run(mut self, run: Option<Id>) -> Self {
         self.run = run;
 
         self
     }
 
     /// Names the Runs a User send started.
-    pub(crate) fn runs(mut self, runs: Vec<Id>) -> Self {
+    pub fn runs(mut self, runs: Vec<Id>) -> Self {
         self.runs = runs;
 
         self
     }
 
     /// Names the User or Bot members a User send addresses.
-    pub(crate) fn mentions(mut self, mentions: Vec<Id>) -> Self {
+    pub fn mentions(mut self, mentions: Vec<Id>) -> Self {
         self.mentions = mentions;
 
         self
     }
 
     /// Sets whether a User send addresses every Bot.
-    pub(crate) fn all_bots(mut self, all_bots: bool) -> Self {
+    pub fn all_bots(mut self, all_bots: bool) -> Self {
         self.all_bots = all_bots;
 
         self
     }
 
     /// Names the File a Message carries.
-    pub(crate) fn file(mut self, file: Id) -> Self {
+    pub fn file(mut self, file: Id) -> Self {
         self.file = Some(file);
 
         self
     }
 
     /// Names the Message a User send replies to.
-    pub(crate) fn reply_to(mut self, reply: Id) -> Self {
+    pub fn reply_to(mut self, reply: Id) -> Self {
         self.reply_to = Some(reply);
 
         self
     }
 
     /// Names the Run and Bot a handoff continues to.
-    pub(crate) fn target(mut self, run: Id, bot: Id) -> Self {
+    pub fn target(mut self, run: Id, bot: Id) -> Self {
         self.runs = vec![run];
         self.mentions = vec![bot];
 
@@ -308,21 +301,21 @@ impl MessageDraft {
     }
 
     /// Attaches the interactive apps' latest state for this Message's Runs.
-    pub(crate) fn app_context(mut self, entries: Vec<neha::record::AppContextEntry>) -> Self {
+    pub fn app_context(mut self, entries: Vec<neha::record::AppContextEntry>) -> Self {
         self.app_context = entries;
 
         self
     }
 
     /// Names the Automation a Standing Work Run's Message came from.
-    pub(crate) fn automation(mut self, automation: Option<AutomationRef>) -> Self {
+    pub fn automation(mut self, automation: Option<AutomationRef>) -> Self {
         self.automation = automation;
 
         self
     }
 
     /// Records the Message.
-    pub(crate) fn into_draft(self) -> EventDraft {
+    pub fn into_draft(self) -> EventDraft {
         let mut data = json!({
             "message": self.message,
             "chat": self.chat,
@@ -418,7 +411,7 @@ impl MessageDraft {
 }
 
 /// Records a File a Conversation holds.
-pub(crate) fn file_added(author: Author, acting: Option<Id>, data: &FileAdded) -> EventDraft {
+pub fn file_added(author: Author, acting: Option<Id>, data: &FileAdded) -> EventDraft {
     let draft = EventDraft::new(
         EventKind::FileAdded,
         author,

@@ -11,6 +11,7 @@ pub mod channel;
 pub mod clock;
 pub mod commit;
 pub mod config;
+pub mod conversation;
 pub mod entities;
 pub mod locks;
 pub mod ownership;

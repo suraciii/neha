@@ -11,7 +11,7 @@ use crate::state::State;
 use super::Error;
 
 /// Checks that the User may use the Bot a Group member names.
-pub(crate) fn require_group_bot_access(state: &State, bot: Id, user: Id) -> Result<(), Error> {
+pub fn require_group_bot_access(state: &State, bot: Id, user: Id) -> Result<(), Error> {
     let bot_view = state
         .bots
         .get(&bot)
@@ -26,7 +26,7 @@ pub(crate) fn require_group_bot_access(state: &State, bot: Id, user: Id) -> Resu
             bot_view.name
         )));
     }
-    if crate::model::personal::uses(state, bot_view) {
+    if state.bot_uses_personal_model(bot_view) {
         return Err(Error::invalid_argument(format!(
             "{} uses a Personal Model and cannot join a Group; switch it to a Space or Deployment Model first",
             bot_view.name
@@ -37,7 +37,7 @@ pub(crate) fn require_group_bot_access(state: &State, bot: Id, user: Id) -> Resu
 }
 
 /// Checks that the User reads the Conversation.
-pub(crate) fn require_readable_conversation(
+pub fn require_readable_conversation(
     state: &State,
     conversation: Id,
     account: Id,
@@ -50,7 +50,7 @@ pub(crate) fn require_readable_conversation(
 }
 
 /// Checks that a File a Group Message carries belongs to the Group.
-pub(crate) fn require_group_file(file_in_scope: bool) -> Result<(), Error> {
+pub fn require_group_file(file_in_scope: bool) -> Result<(), Error> {
     if file_in_scope {
         return Ok(());
     }
@@ -61,7 +61,7 @@ pub(crate) fn require_group_file(file_in_scope: bool) -> Result<(), Error> {
 }
 
 /// Checks that a Reply names a Message in the same Conversation.
-pub(crate) fn require_reply(reply_exists: bool) -> Result<(), Error> {
+pub fn require_reply(reply_exists: bool) -> Result<(), Error> {
     if reply_exists {
         return Ok(());
     }

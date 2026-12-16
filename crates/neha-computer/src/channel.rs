@@ -18,177 +18,13 @@ use crate::action::{Action, ActionStatus, ToolOutput};
 use neha::folder::PathStyle;
 use neha::record::ScreenGeometry;
 
-/// The protocol version both ends speak.
-///
-/// Version 6 is the first version with screen actions. Version 7 is the first
-/// with a viewer's control of a screen: the Space tells the Computer which
-/// session holds the keyboard and mouse, and forwards that session's input.
-/// Version 8 adds the screen's held lease: a screen inside its reconnect grace
-/// keeps its desktop up and its Bot's screen actions paused. Version 9 adds the
-/// screen's control generation: the Space states it with every control notice,
-/// and a screen-input action carries the decision it was chosen from so the
-/// Computer refuses one the screen moved past. Version 10 declares the target
-/// Computer's path style and whether it serves a named working directory.
-/// Version 11 declares screen capability and platform permission observations.
-/// Version 12 adds [`HostFrame::Cancel`] so the Space can end a queued or
-/// running action or file transfer when a caller stops waiting instead of
-/// blocking later requests. Version 13 adds [`HostFrame::Action::secret_files`]
-/// so a multi-line credential travels to the action's sandbox as a private
-/// file: the Computer writes each pair to a `0600` file and sets its variable
-/// to that path. A Space accepts version 13 and version 12 during a rolling
-/// upgrade, sends no `Cancel` frame to a version 11 Computer, and sends no
-/// secret file to one either. Version 14 adds the managed process and PTY
-/// session frames: the Space starts one, reads its output by cursor, writes its
-/// input, stops it, lists the sessions of a Run, and ends a whole Run's
-/// sessions. A Space accepts version 14 and version 13 during a rolling
-/// upgrade and never sends a process frame to a version 13 Computer.
-/// Version 16 adds `ScreenCommand::TypeSecret` and `ScreenCommand::AppTypeSecret`
-/// so a Space can blindly type a sealed Vault value into a Hosted screen or
-/// Local application control without returning its text or length.
-/// Version 17 adds optional `cwd` on [`HostFrame::ProcessStart`] and
-/// `wait_for_exit` (plus waits up to five minutes) on [`HostFrame::ProcessRead`],
-/// and retires `AccessFrame::cli_bridges`. A Space accepts version 17 and
-/// version 16 during a rolling upgrade and refuses `cwd` or `wait_for_exit` on
-/// a version 16 Computer instead of silently dropping them. Version 18 adds
-/// persistent background sessions, the rendered terminal screen, the one-shot
-/// silence watch, and the reconnect synchronization frames. A Space accepts
-/// version 18 and version 17 during a rolling upgrade; it refuses a background
-/// start, a screen read, or a watch on a version 17 Computer instead of
-/// silently dropping the request, and drops a
-/// [`HostFrame::ProcessStopScope`] it cannot send instead of closing the
-/// channel. Version 18 also carries [`HostFrame::ProcessPeek`], the cursor-free
-/// read a person watching a terminal uses; a Space sends it only to a version
-/// 18 Computer and refuses the client inspect command on a version 17 one.
-/// Version 19 makes a Local Computer's native execution explicit: a Local
-/// daemon reports `sandbox: false` and `read_isolation: None`, accepts a run
-/// directory, and ignores the access fields for its file decisions, while a
-/// Hosted worker keeps reporting its container as the sandbox. The access
-/// fields stay on the wire so the pre-19 fence path remains decodable.
-///
-/// Version 20 adds unified control input: [`ControlEvent::Text`] for a text
-/// submission, an optional horizontal axis on [`ControlEvent::Wheel`], the
-/// text and horizontal-wheel capability bits and platform name on
-/// [`DeviceFrame::Hello`], and [`DeviceFrame::ControlRejected`] for one event
-/// the screen cannot take without ending its session. A Space sends no text
-/// event or horizontal wheel to a Computer that does not declare the new
-/// capabilities.
-///
-/// Version 21 adds the Run's working directory to
-/// [`HostFrame::Write`] so a relative File delivery resolves inside that
-/// folder instead of the Bot's own folder, and carries the configured-folder
-/// fallback marker with it. It also adds the Hosted Computer screen size: the
-/// one-way [`HostFrame::ScreenGeometry`] restatement and the acknowledged
-/// [`HostFrame::SetScreenGeometry`] request, answered by
-/// [`DeviceFrame::ScreenGeometryApplied`]. A Space accepts versions 18 through
-/// 21 during a rolling upgrade. It sends no geometry frame to a version 20
-/// Computer, refuses a resolution change while a version 20 Computer is
-/// connected or offline, and refuses a version 20 Worker whose Computer has a
-/// non-standard recorded size. It sends neither Write field to a version 20 or
-/// older Computer: a relative write that needs the working folder is refused
-/// with an upgrade message before serialization instead of landing in the
-/// Bot's folder.
-pub const CHANNEL_VERSION: u32 = 21;
-
-/// The oldest Computer channel version this Space still accepts.
-///
-/// A version 17 daemon is refused before it can claim the Computer, so it never
-/// receives an action it cannot serve.
-pub const MIN_CHANNEL_VERSION: u32 = 18;
-
-/// The channel version that first carries the Run's working directory on
-/// [`HostFrame::Write`].
-///
-/// A File delivery is a write rather than an action: an older daemon ignores
-/// the new fields and resolves a relative path in the Bot's folder, which is a
-/// different file when the Run works in a configured folder. A Space refuses
-/// that relative write on an older daemon, and omits the fields when the path
-/// is absolute or no working directory applies.
-pub const WRITE_WORKING_DIR_VERSION: u32 = 21;
-
-/// The channel version that first carries [`HostFrame::Cancel`].
-///
-/// Cancel was introduced in channel version 12, so a version 12 Computer must
-/// still receive it: a Space's frame gate uses this number, not
-/// [`CHANNEL_VERSION`], so the next bump does not start dropping a
-/// cancellation the peer already understands.
-pub const CANCEL_VERSION: u32 = 12;
-
-/// The channel version that first carries [`HostFrame::Action::secret_files`].
-///
-/// A Space sends none to a Computer that speaks an older version. This stays
-/// its own number so the next bump does not start stripping a credential from
-/// a Computer that already understands it.
-pub const SECRET_FILES_VERSION: u32 = 13;
-
-/// The channel version that first carries the managed process session frames.
-///
-/// A Space sends no `Process*` frame to a Computer that speaks an older
-/// version: that daemon would refuse the unknown frame and drop the whole
-/// channel. This stays its own number so the next bump does not start dropping
-/// a process frame a Computer already understands.
-pub const PROCESS_VERSION: u32 = 14;
-
-/// The channel version that first carries `ScreenCommand::TypeSecret` and
-/// `ScreenCommand::AppTypeSecret`.
-///
-/// A Space sends neither to a Computer that speaks an older version: that
-/// daemon would reject the unknown screen command variant.
-pub const SECRET_SCREEN_VERSION: u32 = 16;
-
-/// The channel version that first carries `HostFrame::ProcessStart::cwd` and
-/// `HostFrame::ProcessRead::wait_for_exit` (and long reads up to five minutes).
-///
-/// A Space refuses those options on an older Computer so a session never runs
-/// silently in the wrong directory or ignores `wait_for_exit`.
-pub const PROCESS_CWD_WAIT_VERSION: u32 = 17;
-
-/// The channel version that first carries persistent background sessions.
-///
-/// A background start, a rendered screen read, a one-shot watch, a reconnect
-/// synchronization frame, and the ownership fields on the process frames all
-/// arrive with this version. A Space refuses those options on an older
-/// Computer instead of silently dropping the request, and never sends a
-/// [`HostFrame::ProcessStopScope`] to one: an older daemon would reject the
-/// unknown frame and drop the whole channel.
-pub const PROCESS_BACKGROUND_VERSION: u32 = 18;
-
-/// The channel version that first carries [`HostFrame::ProcessPeek`].
-///
-/// A person inspecting a terminal must not move the Bot's shared read cursor,
-/// so the peek has its own frame. It arrived with the background channel, so
-/// the same version 17 Computer that refuses a background read also refuses
-/// this one.
-pub const PROCESS_PEEK_VERSION: u32 = 18;
-
-/// The channel version that first carries unified control input.
-///
-/// Text submissions, the horizontal wheel axis, the matching greeting
-/// capability bits, and [`DeviceFrame::ControlRejected`] arrive together in
-/// version 20. A Space sends none of them to a Computer that speaks an older
-/// version: an old daemon would refuse the unknown event or field and drop the
-/// channel. This stays its own number so the next bump does not start dropping
-/// input a Computer already understands.
-pub const CONTROL_INPUT_VERSION: u32 = 20;
-
-/// The channel version that first carries the Hosted screen size frames.
-///
-/// A Space sends no geometry frame to a Computer that speaks an older version:
-/// an old daemon would refuse the unknown frame and drop the whole channel.
-/// This stays its own number so the next bump does not start dropping
-/// resolution changes a Computer already understands.
-pub const SCREEN_GEOMETRY_VERSION: u32 = 21;
-
-/// The channel version that first carries a Local Computer's native execution.
-///
-/// A version 19 Local daemon reports `sandbox: false` and `read_isolation:
-/// None`, accepts a run directory, and stops fencing its file tools, while a
-/// Hosted worker keeps reporting its container as the sandbox. This is kept
-/// separate from [`CHANNEL_VERSION`]: the Space still asks a version 19 Local
-/// daemon for full access on execution frames and keeps the old fence on its
-/// file frames.
-pub const LOCAL_NATIVE_VERSION: u32 = 19;
-
-pub use neha::computer::ProcessReadView;
+pub use neha::computer::{
+    AccessFrame, CANCEL_VERSION, CHANNEL_VERSION, CONTROL_INPUT_VERSION, LOCAL_NATIVE_VERSION,
+    MIN_CHANNEL_VERSION, PROCESS_BACKGROUND_VERSION, PROCESS_CWD_WAIT_VERSION,
+    PROCESS_PEEK_VERSION, PROCESS_VERSION, ProcessReadView, ProcessSignal, ReadIsolationReport,
+    SCREEN_GEOMETRY_VERSION, SECRET_FILES_VERSION, SECRET_SCREEN_VERSION, SyncedProcessSession,
+    WRITE_WORKING_DIR_VERSION, WatchReason,
+};
 
 /// Whether a cursor is at its default zero, so a frame omits it.
 ///
@@ -207,54 +43,7 @@ fn is_zero_i32(value: &i32) -> bool {
     *value == 0
 }
 
-/// Why a one-shot silence watch fired.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum WatchReason {
-    /// The session stayed silent for the watch's idle window after activity.
-    Idle,
-    /// The watch reached its maximum wait before the session settled.
-    Timeout,
-}
-
-/// One background session as a Computer lists it after a reconnect.
-///
-/// The Space keys its sessions by the Computer's own id and keeps a withheld
-/// output tail per stream. Without the cursors it stopped reading at, a Space
-/// restart could not continue the same session without a cursor mismatch, so
-/// the synchronization frame carries them instead of the output itself.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SyncedProcessSession {
-    /// The Bot whose folder and access the session uses.
-    pub bot: String,
-    /// The deterministic ownership key the session belongs to.
-    pub owner_key: String,
-    /// The session id.
-    pub session: String,
-    /// Whether the session runs on a terminal.
-    pub pty: bool,
-    /// Whether the process is still running.
-    pub running: bool,
-    /// The exit code, when the process exited normally.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub exit_code: Option<i32>,
-    /// Whether a `ProcessEnded` for this session is still waiting in the
-    /// Computer's offline queue and follows this list.
-    ///
-    /// The Space must not synthesize an empty wake from `running == false` for
-    /// such a session: the replayed exit event carries the real snapshot and
-    /// stop reason, and answering first would spend the wake on nothing.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub has_pending_exit_event: bool,
-    /// The first stdout byte the Space has not read.
-    pub stdout_cursor: u64,
-    /// The first stderr byte the Space has not read.
-    pub stderr_cursor: u64,
-}
-
 pub use neha::record::PlatformPermission;
-
-pub use neha::computer::ProcessSignal;
 
 /// The largest frame either end accepts, 64 MiB.
 pub const MAX_CHANNEL_FRAME_BYTES: usize = 64 * 1024 * 1024;
@@ -302,54 +91,6 @@ pub fn screen_input_is_stale(known: Option<u64>, expected: Option<u64>) -> bool 
 /// change. The Bot reads it as the action's result, so it says what to do
 /// next: the run looks at the screen again before any later input.
 pub const SCREEN_CHANGED_WHILE_READY: &str = "the screen changed while this action was ready, so it did not run. Take a fresh screenshot, then decide again.";
-
-/// The file access a Bot has on its Computer.
-///
-/// `write_roots` are extra folders the owner granted for reading and writing,
-/// and `read_roots` are folders granted for reading alone; the Bot's own folder
-/// is always writable. A granted Bot reads only its Workspace, those folders,
-/// a selected toolchain, and the system's runtime environment. A full-access
-/// Bot runs without either fence.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AccessFrame {
-    /// Writes anything the machine user can write; the shell is not fenced.
-    #[serde(default)]
-    pub full_access: bool,
-    /// Extra folders the owner granted for reading and writing, as absolute
-    /// paths.
-    #[serde(default)]
-    pub write_roots: Vec<String>,
-    /// Extra folders the owner granted for reading only, as absolute paths.
-    ///
-    /// A read-only grant lets a Bot list and read a folder without letting it
-    /// write there. The Computer refuses one that names its own configuration
-    /// or a user-sensitive path. A Space that predates the field sends none.
-    #[serde(default)]
-    pub read_roots: Vec<String>,
-    /// The Bot's current persistent folder grants on this Computer. Every
-    /// Local Action carries the complete list, including an empty list after
-    /// revocation, so the daemon can tell a standing grant from a one-off
-    /// answer. An absent list makes no statement about persistent grants.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub current_grants: Option<Vec<String>>,
-    /// The Bot's current persistent read-only grants on this Computer.
-    ///
-    /// Every Local Action carries the complete list so a revoked read-only
-    /// folder loses its shell mount and its access-control entry. An absent
-    /// list makes no statement about persistent read-only grants.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub current_read_grants: Option<Vec<String>>,
-}
-
-impl AccessFrame {
-    fn is_default(&self) -> bool {
-        !self.full_access
-            && self.write_roots.is_empty()
-            && self.read_roots.is_empty()
-            && self.current_grants.is_none()
-            && self.current_read_grants.is_none()
-    }
-}
 
 /// A frame the Space sends to a Computer.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -937,8 +678,6 @@ pub struct WirePicture {
     /// The display height this picture was scaled from.
     pub display_height: u32,
 }
-
-pub use neha::computer::ReadIsolationReport;
 
 /// The operating system a Computer runs, as its greeting names it.
 ///

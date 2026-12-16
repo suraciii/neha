@@ -2,6 +2,7 @@
 
 use std::fmt;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use thiserror::Error;
 
@@ -25,6 +26,89 @@ impl Storage {
         match self {
             Self::Local => Self::Local,
             Self::S3(storage) => Self::S3(storage.for_space(space_id)),
+        }
+    }
+}
+
+/// How Auto review judges an action that would otherwise ask.
+///
+/// Auto review resolves a review Model from the Space's choice, this
+/// `review_model`, the Space or Deployment default Model, or the acting User's
+/// own Personal Model, in that order. The timeout bounds one review call, so a
+/// slow reviewer falls back to asking instead of stalling the Run.
+#[derive(Clone, Debug)]
+pub struct ApprovalsConfig {
+    /// The Model Auto review calls when the Space has no explicit choice.
+    pub review_model: Option<String>,
+    /// How long one review call may take.
+    pub review_timeout: Duration,
+}
+
+impl Default for ApprovalsConfig {
+    fn default() -> Self {
+        Self {
+            review_model: None,
+            review_timeout: Duration::from_secs(10),
+        }
+    }
+}
+
+/// Limits for unattended work and for each Run.
+#[derive(Clone, Copy, Debug)]
+pub struct LimitsConfig {
+    /// How long an unattended Approval, credential request, or Question waits.
+    pub unattended_expiry: Duration,
+    /// The global wall-clock budget of one Run; Standing Work uses the stricter
+    /// of this and its own limit.
+    pub run_wall_clock: Duration,
+    /// The global Action budget of one Run; Standing Work uses the stricter of
+    /// this and its own limit.
+    pub run_max_actions: u32,
+    /// How many Standing Work items one Bot may hold.
+    pub standing_work_per_bot: u32,
+    /// How many Standing Work runs one Space may run at once.
+    pub standing_work_concurrent: u32,
+    /// How many Standing Work firings one Space may record per hour.
+    pub standing_work_per_hour: u32,
+    /// The Standing Work wall-clock budget, capped by the global Run budget.
+    pub standing_work_wall_clock: Duration,
+    /// The Standing Work Action budget, capped by the global Run budget.
+    pub standing_work_max_actions: u32,
+    /// How many consecutive failed normal runs pause Standing Work.
+    pub standing_work_auto_pause_failures: u32,
+    /// How many automatic Thread handoffs may follow one human Message.
+    pub max_thread_handoffs: u32,
+    /// How many Subagents one Bot may run at once.
+    pub max_concurrent_subagents: u32,
+    /// How deep Subagents may nest.
+    pub max_subagent_depth: u32,
+    /// How many finished Subagents may wake their parent without a new User
+    /// Message.
+    pub max_subagent_deliveries: u32,
+    /// The Subagent wall-clock budget, capped by the global Run budget.
+    pub subagent_wall_clock: Duration,
+    /// The Subagent Action budget, capped by the global Run budget.
+    pub subagent_max_actions: u32,
+}
+
+impl Default for LimitsConfig {
+    fn default() -> Self {
+        Self {
+            unattended_expiry: Duration::from_secs(30 * 60),
+            run_wall_clock: Duration::from_secs(24 * 60 * 60),
+            run_max_actions: 2_000,
+            standing_work_per_bot: 50,
+            standing_work_concurrent: 3,
+            standing_work_per_hour: 60,
+            standing_work_wall_clock: Duration::from_secs(60 * 60),
+            standing_work_max_actions: 200,
+            standing_work_auto_pause_failures: 5,
+            max_thread_handoffs: 8,
+            max_concurrent_subagents: 4,
+            max_subagent_depth: 1,
+            max_subagent_deliveries: 8,
+            subagent_wall_clock: Duration::from_secs(30 * 60),
+            subagent_max_actions: 100,
         }
     }
 }

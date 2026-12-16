@@ -459,6 +459,18 @@ impl State {
         self.allow_personal_providers_setting.unwrap_or(true)
     }
 
+    /// Returns whether the Bot's selected Model uses a Personal Provider.
+    #[must_use]
+    pub fn bot_uses_personal_model(&self, bot: &BotView) -> bool {
+        bot.model
+            .and_then(|model_id| self.models.get(&model_id))
+            .is_some_and(|model| {
+                self.providers
+                    .get(&model.provider)
+                    .is_some_and(|provider| provider.owner.is_some())
+            })
+    }
+
     /// A Personal Model cannot be selected or run via a shared container.
     #[must_use]
     pub fn bot_is_private(&self, bot: &BotView) -> bool {
