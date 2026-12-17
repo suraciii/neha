@@ -6,7 +6,7 @@
 
 pub use neha_record::store::{
     AppendPlanner, AppendRequest, AppendResult, ApprovalRouting, CommandRecord, CommitReactor,
-    Confirmation, ContinuationWrite, EventPage, EventPublisher, FileSearchMatch,
+    Confirmation, ContinuationWrite, EventPage, EventPublisher, FileSearchMatch, InboundClaim,
     MAX_REASONING_BYTES, MAX_REASONING_PREVIEW_CHARS, MemberQuotaWrite, PageLibraryRows,
     PageRouting, PlannedAppend, ProjectedStore, Projection, QuotaPolicyWrite, RawEvent,
     RawEventPage, ReadBackend, ReasoningRow, ReasoningSummary, ReasoningWrite, RecordBackend,

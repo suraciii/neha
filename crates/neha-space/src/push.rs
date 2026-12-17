@@ -268,16 +268,17 @@ impl reqwest::dns::Resolve for PublicResolver {
 /// The Space's push devices and signing key.
 pub(crate) struct Push {
     database: Arc<dyn crate::store::RecordBackend>,
+    secrets: Arc<Secrets>,
     store: tokio::sync::Mutex<Store>,
-    /// Serializes on-demand loads after a startup subscription read failed.
+    /// Serializes on-demand loads after a startup read failed.
     loading: tokio::sync::Mutex<()>,
-    /// Whether the stored subscription set has been loaded into `store`.
-    subscriptions_loaded: AtomicBool,
+    /// Whether the stored subscription set and the VAPID key have been loaded.
+    loaded: AtomicBool,
     /// A pending legacy import keeps push off until the operator repairs the
     /// legacy files and the Space restarts.
     legacy_pending: bool,
-    key: Option<[u8; 32]>,
-    public: Option<String>,
+    /// The VAPID signing key and public key, loaded with the subscription set.
+    vapid: Mutex<Option<VapidKey>>,
     /// The VAPID contact URI: the public origin, or a local placeholder.
     contact: String,
     client: Arc<reqwest::Client>,
@@ -292,6 +293,12 @@ pub(crate) struct Push {
     pub(crate) fail_account_cleanup: AtomicBool,
 }
 
+/// The VAPID key pair loaded from the Space's secrets.
+struct VapidKey {
+    key: [u8; 32],
+    public: String,
+}
+
 impl Push {
     /// Loads the subscriptions and the VAPID key.
     ///
@@ -299,7 +306,7 @@ impl Push {
     /// instead of refusing to open the Space.
     pub(crate) async fn open(
         database: Arc<dyn crate::store::RecordBackend>,
-        secrets: &Secrets,
+        secrets: Arc<Secrets>,
         contact: String,
     ) -> Arc<Self> {
         Self::with_http(database, secrets, contact, Arc::new(build_http_client())).await
@@ -308,7 +315,7 @@ impl Push {
     /// Loads this Space's push state around an existing connection pool.
     pub(crate) async fn with_http(
         database: Arc<dyn crate::store::RecordBackend>,
-        secrets: &Secrets,
+        secrets: Arc<Secrets>,
         contact: String,
         client: Arc<reqwest::Client>,
     ) -> Arc<Self> {
@@ -321,14 +328,14 @@ impl Push {
                 "web push is disabled; repair or remove secrets/vapid.key and the other legacy files"
             );
         }
-        let mut push = Self {
+        let push = Self {
             database,
+            secrets,
             store: tokio::sync::Mutex::new(Store::default()),
             loading: tokio::sync::Mutex::new(()),
-            subscriptions_loaded: AtomicBool::new(false),
+            loaded: AtomicBool::new(false),
             legacy_pending,
-            key: None,
-            public: None,
+            vapid: Mutex::new(None),
             contact,
             client,
             address_policy: AddressPolicy::from_environment(),
@@ -339,93 +346,26 @@ impl Push {
         };
         if !legacy_pending {
             push.ensure_loaded().await;
-            let key = match secrets.vapid_private_key().await {
-                Ok(key) => Some(key),
-                Err(error) => {
-                    if matches!(error, SecretsError::LegacyImportPending(_)) {
-                        tracing::warn!(
-                            target: "neha::push",
-                            event = "push.disabled",
-                            reason = "legacy_import_pending",
-                            error = %error,
-                            "repair or remove the legacy VAPID key"
-                        );
-                    } else {
-                        tracing::warn!(
-                            target: "neha::push",
-                            event = "push.disabled",
-                            reason = "vapid_key",
-                            error_kind = "secrets",
-                            "web push is disabled for this start"
-                        );
-                    }
-                    None
-                }
-            };
-            push.public = key.as_ref().and_then(vapid_public);
-            push.key = key;
         }
         Arc::new(push)
     }
 
-    /// Loads the stored subscription set when a startup read failed.
+    /// Loads the stored subscription set and the VAPID key together.
     ///
     /// A transient database failure leaves push unavailable only until a later
-    /// request asks for it again; the load is single-flight so concurrent
-    /// requests cannot install two different snapshots.
+    /// request asks for it again; both the subscription table and the secrets
+    /// table on the same database are retried, and the load is single-flight
+    /// so concurrent requests cannot install two different snapshots.
     async fn ensure_loaded(&self) {
-        if self.legacy_pending || self.subscriptions_loaded.load(Ordering::Acquire) {
+        if self.legacy_pending || self.loaded.load(Ordering::Acquire) {
             return;
         }
         let _loading = self.loading.lock().await;
-        if self.legacy_pending || self.subscriptions_loaded.load(Ordering::Acquire) {
+        if self.legacy_pending || self.loaded.load(Ordering::Acquire) {
             return;
         }
-        let loaded = match self.database.push_subscriptions().await {
-            Ok(rows) => {
-                let subscriptions = rows
-                    .into_iter()
-                    .map(|row| {
-                        Ok(Subscription {
-                            endpoint: row.endpoint,
-                            p256dh: row.p256dh,
-                            auth: row.auth,
-                            account: row.account_id.parse().map_err(|_| {
-                                crate::store::StoreError::Corrupt(
-                                    "a push Account identifier is invalid".to_owned(),
-                                )
-                            })?,
-                            session: row
-                                .session_id
-                                .map(|session| {
-                                    session.parse().map_err(|_| {
-                                        crate::store::StoreError::Corrupt(
-                                            "a push Session identifier is invalid".to_owned(),
-                                        )
-                                    })
-                                })
-                                .transpose()?,
-                        })
-                    })
-                    .collect::<Result<Vec<_>, crate::store::StoreError>>();
-                match subscriptions {
-                    Ok(subscriptions) => Ok(Store { subscriptions }),
-                    Err(error) => {
-                        let _ = error;
-                        Err("subscriptions_unreadable")
-                    }
-                }
-            }
-            Err(error) => {
-                let _ = error;
-                Err("subscriptions_read_failed")
-            }
-        };
-        match loaded {
-            Ok(store) => {
-                *self.store.lock().await = store;
-                self.subscriptions_loaded.store(true, Ordering::Release);
-            }
+        let store = match self.load_subscriptions().await {
+            Ok(store) => store,
             Err(reason) => {
                 tracing::warn!(
                     target: "neha::push",
@@ -434,8 +374,83 @@ impl Push {
                     error_kind = "database",
                     "web push stays unavailable until a later load succeeds"
                 );
+                return;
             }
-        }
+        };
+        let (key, public) = match self.secrets.vapid_private_key().await {
+            Ok(key) => match vapid_public(&key) {
+                Some(public) => (key, public),
+                None => {
+                    tracing::warn!(
+                        target: "neha::push",
+                        event = "push.disabled",
+                        reason = "vapid_key",
+                        error_kind = "secrets",
+                        "web push stays unavailable until a later load succeeds"
+                    );
+                    return;
+                }
+            },
+            Err(error) => {
+                if matches!(error, SecretsError::LegacyImportPending(_)) {
+                    tracing::warn!(
+                        target: "neha::push",
+                        event = "push.disabled",
+                        reason = "legacy_import_pending",
+                        error = %error,
+                        "repair or remove the legacy VAPID key"
+                    );
+                } else {
+                    tracing::warn!(
+                        target: "neha::push",
+                        event = "push.disabled",
+                        reason = "vapid_key",
+                        error_kind = "secrets",
+                        "web push stays unavailable until a later load succeeds"
+                    );
+                }
+                return;
+            }
+        };
+        *self.store.lock().await = store;
+        *self.vapid.lock().expect("push vapid lock") = Some(VapidKey { key, public });
+        self.loaded.store(true, Ordering::Release);
+    }
+
+    /// Reads the stored subscription rows into an in-memory snapshot.
+    async fn load_subscriptions(&self) -> Result<Store, &'static str> {
+        let rows = self
+            .database
+            .push_subscriptions()
+            .await
+            .map_err(|_| "subscriptions_read_failed")?;
+        let subscriptions = rows
+            .into_iter()
+            .map(|row| {
+                Ok(Subscription {
+                    endpoint: row.endpoint,
+                    p256dh: row.p256dh,
+                    auth: row.auth,
+                    account: row.account_id.parse().map_err(|_| {
+                        crate::store::StoreError::Corrupt(
+                            "a push Account identifier is invalid".to_owned(),
+                        )
+                    })?,
+                    session: row
+                        .session_id
+                        .map(|session| {
+                            session.parse().map_err(|_| {
+                                crate::store::StoreError::Corrupt(
+                                    "a push Session identifier is invalid".to_owned(),
+                                )
+                            })
+                        })
+                        .transpose()?,
+                })
+            })
+            .collect::<Result<Vec<_>, crate::store::StoreError>>()
+            .map_err(|_| "subscriptions_unreadable")?;
+        Ok(Store { subscriptions })
     }
 
     /// Returns the shared pool for hosting structure tests.
@@ -449,7 +464,12 @@ impl Push {
         if self.legacy_pending {
             return None;
         }
-        let key = self.public.clone()?;
+        let key = self
+            .vapid
+            .lock()
+            .expect("push vapid lock")
+            .as_ref()
+            .map(|vapid| vapid.public.clone())?;
         Some(Status { key })
     }
 
@@ -597,7 +617,7 @@ impl Push {
     }
 
     fn writable(&self) -> Result<(), SubscribeError> {
-        if self.legacy_pending || !self.subscriptions_loaded.load(Ordering::Acquire) {
+        if self.legacy_pending || !self.loaded.load(Ordering::Acquire) {
             return Err(SubscribeError::Store);
         }
         Ok(())
@@ -606,7 +626,7 @@ impl Push {
     /// Builds one batch's notifications from one projection snapshot.
     async fn notices_batch(&self, context: &PushContext, events: &[Event]) -> Vec<Notice> {
         self.ensure_loaded().await;
-        if self.public.is_none() || !self.subscriptions_loaded.load(Ordering::Acquire) {
+        if !self.loaded.load(Ordering::Acquire) {
             return Vec::new();
         }
         let request = push_request(events);
@@ -722,7 +742,7 @@ impl Push {
         suppressed: bool,
     ) -> Readiness {
         self.ensure_loaded().await;
-        if self.legacy_pending || !self.subscriptions_loaded.load(Ordering::Acquire) {
+        if self.legacy_pending || !self.loaded.load(Ordering::Acquire) {
             return Readiness::Muted;
         }
         let store = self.store.lock().await;
@@ -758,7 +778,13 @@ impl Push {
                 retry_ms: u64::try_from(retry.as_millis()).unwrap_or(u64::MAX),
             };
         }
-        let Some(key) = self.key else {
+        let Some(key) = self
+            .vapid
+            .lock()
+            .expect("push vapid lock")
+            .as_ref()
+            .map(|vapid| vapid.key)
+        else {
             return self.failed(subscription, FailureKind::NoVapidKey);
         };
         let private = URL_SAFE_NO_PAD.encode(key);

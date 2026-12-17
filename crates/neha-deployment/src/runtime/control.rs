@@ -595,6 +595,16 @@ impl Hosting {
         let live: Option<bool> = row
             .try_get("live")
             .map_err(|error| HostingError::Message(error.to_string()))?;
+        // This Pod's previous generation (fenced, not yet past its membership
+        // TTL) still owns the lease under an old `pod_id` but advertises this
+        // same address. Naming itself as a remote Owner would bounce a client
+        // with a self-`421` and make internal callers POST to themselves.
+        if address
+            .as_deref()
+            .is_some_and(|address| self.placement.pod_addr() == Some(address))
+        {
+            return Ok((Owner::Unavailable, pod_pool));
+        }
         match address.filter(|address| !address.is_empty()) {
             Some(address) if live == Some(true) => Ok((
                 Owner::Remote {
@@ -877,11 +887,15 @@ impl Hosting {
         // Take the queue so items enqueued while a delivery awaits are not
         // overwritten; every item that did not finish is put back below.
         let pending = std::mem::take(&mut *self.control_retries.lock().await);
+        // Items the budget skipped were never tried, so they return ahead of
+        // items that failed or timed out this round: a failing head item is
+        // requeued behind them instead of starving the rest of the queue.
+        let mut skipped = VecDeque::new();
         let mut failed = VecDeque::new();
         for mut pending in pending {
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
             if remaining.is_zero() {
-                failed.push_back(pending);
+                skipped.push_back(pending);
                 continue;
             }
             let request = pending.request.clone();
@@ -950,7 +964,7 @@ impl Hosting {
             }
         }
         let mut queue = self.control_retries.lock().await;
-        for pending in failed {
+        for pending in skipped.into_iter().chain(failed) {
             if !queue
                 .iter()
                 .any(|queued| queued.request == pending.request && queued.target == pending.target)

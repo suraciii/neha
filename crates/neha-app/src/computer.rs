@@ -27,6 +27,7 @@ pub(crate) use pairing::{
 };
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use neha_computer::daemon::{self, Config, MachineControls, config_directory, refused_credential};
 pub(crate) use neha_computer::daemon::{is_loopback_space_url, normalized_any_space_url};
@@ -139,16 +140,145 @@ pub async fn run(space: Option<String>, workspace: Option<PathBuf>) -> Result<()
     let (stop_tx, _) = tokio::sync::watch::channel(false);
     let mut shutdown = signals::Stop::install().context("cannot listen for a stop signal")?;
     let mut tasks = tokio::task::JoinSet::new();
+    let total = configs.len();
     for config in configs {
         let hidden = hidden.clone();
         let denied = denied.clone();
         let stopped = stop_tx.subscribe();
         let machine = machine_controls.clone();
-        tasks.spawn(async move {
-            daemon::serve_space(config, false, hidden, denied, stopped, Some(machine)).await
-        });
+        if total == 1 {
+            tasks.spawn(async move {
+                daemon::serve_space(config, false, hidden, denied, stopped, Some(machine)).await
+            });
+        } else {
+            tasks.spawn(serve_space_with_restarts(
+                config, hidden, denied, stopped, machine,
+            ));
+        }
     }
     supervise(tasks, stop_tx, &mut shutdown).await
+}
+
+/// How long a multi-Space daemon waits before starting a Space again after a
+/// recoverable exit or panic.
+const RESTART_MIN: Duration = Duration::from_secs(1);
+
+/// The longest wait before restarting one Space in a multi-Space daemon.
+const RESTART_MAX: Duration = Duration::from_secs(60);
+
+/// Returns the first restart delay for a multi-Space daemon.
+///
+/// This crate's unit tests scale the production delay down so a restart is
+/// observed without waiting; the exponential schedule itself is unchanged.
+fn restart_min() -> Duration {
+    #[cfg(test)]
+    {
+        RESTART_MIN / 100
+    }
+    #[cfg(not(test))]
+    {
+        RESTART_MIN
+    }
+}
+
+/// Waits until the shared stop channel asks this Space's daemon to end.
+async fn wait_for_stop(stopped: &mut tokio::sync::watch::Receiver<bool>) {
+    if *stopped.borrow_and_update() {
+        return;
+    }
+    let _ = stopped.changed().await;
+}
+
+/// Whether one Space's failure ends that Space for good.
+///
+/// Only a stop request, a dead credential (401), and managed trees whose exit
+/// the daemon could not confirm are permanent. A proxy refusal (403) after its
+/// retry window and a panicked channel are recoverable in a multi-Space
+/// daemon: that Space is started again while every other Space keeps serving.
+fn permanent_space_failure(error: &anyhow::Error) -> bool {
+    daemon::unconfirmed_trees(error)
+        || daemon::stopped_by_request(error)
+        || refused_credential(error)
+}
+
+/// Serves one Space in a multi-Space daemon, restarting it after a recoverable
+/// exit or panic.
+async fn serve_space_with_restarts(
+    config: Config,
+    hidden: Vec<PathBuf>,
+    denied: Vec<PathBuf>,
+    stopped: tokio::sync::watch::Receiver<bool>,
+    machine: MachineControls,
+) -> Result<()> {
+    let attempt_stopped = stopped.clone();
+    serve_with_restarts(stopped, move || {
+        let config = config.clone();
+        let hidden = hidden.clone();
+        let denied = denied.clone();
+        let stopped = attempt_stopped.clone();
+        let machine = machine.clone();
+        async move {
+            daemon::serve_space(config, false, hidden, denied, stopped, Some(machine)).await
+        }
+    })
+    .await
+}
+
+/// Runs one Space's daemon, starting it again with exponential backoff after a
+/// recoverable failure or panic.
+async fn serve_with_restarts<F, Fut>(
+    mut stopped: tokio::sync::watch::Receiver<bool>,
+    mut serve: F,
+) -> Result<()>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<()>> + Send + 'static,
+{
+    let mut retry = restart_min();
+    loop {
+        if *stopped.borrow_and_update() {
+            return Ok(());
+        }
+        // One attempt runs in its own task so a panic in this Space's channel
+        // is caught here rather than ending the daemon for every Space.
+        let error = match tokio::spawn(serve()).await {
+            Ok(Ok(())) => return Ok(()),
+            Ok(Err(error)) => error,
+            Err(join) => {
+                let error = if join.is_panic() {
+                    anyhow::anyhow!("the Local Computer channel task panicked")
+                } else {
+                    anyhow::anyhow!("the Local Computer channel task ended: {join}")
+                };
+                tracing::error!(
+                    target: "neha::computer",
+                    event = "computer.channel.failed",
+                    error_message = scrub_error(&error.to_string()).as_str(),
+                    "a Computer channel ended; its Space will be restarted"
+                );
+                error
+            }
+        };
+        if *stopped.borrow() {
+            return Err(error);
+        }
+        if permanent_space_failure(&error) {
+            return Err(error);
+        }
+        tracing::warn!(
+            target: "neha::computer",
+            event = "computer.channel.restart",
+            error_message = scrub_error(&error.to_string()).as_str(),
+            retry_ms = u64::try_from(retry.as_millis()).unwrap_or(u64::MAX),
+            "a Computer channel stopped; restarting its Space after a backoff"
+        );
+        let mut stop = stopped.clone();
+        tokio::select! {
+            () = wait_for_stop(&mut stop) => return Ok(()),
+            () = tokio::time::sleep(retry) => {}
+        }
+        retry = (retry * 2).min(RESTART_MAX);
+    }
 }
 
 /// Prints the Spaces this machine is paired with.
@@ -748,6 +878,11 @@ fn stop(reason: std::io::Result<signals::StopReason>) {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use tokio::sync::Notify;
+
     use super::*;
 
     #[test]
@@ -778,6 +913,138 @@ mod tests {
 
         assert_eq!(supervisor.finished(SpaceOutcome::Stopped), Decision::Exit);
         assert_eq!(supervisor.failed, 0);
+    }
+
+    /// A 403 is a proxy refusal, not a revoked pairing; only a 401 counts as
+    /// revoked when a Space's task ends.
+    #[test]
+    fn only_a_401_is_classified_as_revoked() {
+        use tokio_tungstenite::tungstenite;
+
+        let refused = |status| {
+            let response = tungstenite::http::Response::builder()
+                .status(status)
+                .body(None)
+                .unwrap();
+            anyhow::Error::new(tungstenite::Error::Http(Box::new(response)))
+        };
+        let mut first_error = None;
+        assert_eq!(
+            space_outcome(Ok(Err(refused(403))), &mut first_error),
+            SpaceOutcome::Failed
+        );
+        let mut first_error = None;
+        assert_eq!(
+            space_outcome(Ok(Err(refused(401))), &mut first_error),
+            SpaceOutcome::Revoked
+        );
+    }
+
+    /// In a multi-Space daemon, one Space's panic and one recoverable exit both
+    /// restart that Space while the other Space keeps serving. A dead
+    /// credential, by contrast, is not restarted.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_multi_space_daemon_restarts_a_failed_space_without_disturbing_the_other() {
+        let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let serving = Arc::new(Notify::new());
+        let other_serving = Arc::new(Notify::new());
+
+        let failing = {
+            let attempts = Arc::clone(&attempts);
+            let serving = Arc::clone(&serving);
+            let stop_rx = stop_rx.clone();
+            tokio::spawn(async move {
+                serve_with_restarts(stop_rx.clone(), move || {
+                    let attempt = attempts.fetch_add(1, Ordering::SeqCst);
+                    let serving = Arc::clone(&serving);
+                    let mut stopped = stop_rx.clone();
+                    async move {
+                        match attempt {
+                            0 => panic!("an unexpected channel panic"),
+                            1 => Err(anyhow::anyhow!("the Space's proxy refused the channel")),
+                            _ => {
+                                serving.notify_one();
+                                wait_for_stop(&mut stopped).await;
+                                Ok(())
+                            }
+                        }
+                    }
+                })
+                .await
+            })
+        };
+        let healthy = {
+            let other_serving = Arc::clone(&other_serving);
+            let stop_rx = stop_rx.clone();
+            tokio::spawn(async move {
+                serve_with_restarts(stop_rx.clone(), move || {
+                    let other_serving = Arc::clone(&other_serving);
+                    let mut stopped = stop_rx.clone();
+                    async move {
+                        other_serving.notify_one();
+                        wait_for_stop(&mut stopped).await;
+                        Ok(())
+                    }
+                })
+                .await
+            })
+        };
+
+        tokio::time::timeout(Duration::from_secs(5), other_serving.notified())
+            .await
+            .expect("the healthy Space keeps serving");
+        tokio::time::timeout(Duration::from_secs(5), serving.notified())
+            .await
+            .expect("the failed Space is restarted and serves again");
+        assert_eq!(
+            attempts.load(Ordering::SeqCst),
+            3,
+            "a panic and a recoverable exit each restart the Space"
+        );
+        assert!(
+            !*stop_rx.borrow(),
+            "the healthy Space was never asked to stop while its peer failed"
+        );
+
+        stop_tx.send_replace(true);
+        let failing = tokio::time::timeout(Duration::from_secs(5), failing)
+            .await
+            .expect("the restarted Space stops")
+            .expect("the Space task ends");
+        assert!(failing.is_ok(), "{failing:?}");
+        let healthy = tokio::time::timeout(Duration::from_secs(5), healthy)
+            .await
+            .expect("the healthy Space stops")
+            .expect("the Space task ends");
+        assert!(healthy.is_ok(), "{healthy:?}");
+    }
+
+    /// A 401 ends the Space without restarting it; the supervisor records the
+    /// pairing as revoked.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_dead_credential_is_not_restarted() {
+        use tokio_tungstenite::tungstenite;
+
+        let (_stop, stop_rx) = tokio::sync::watch::channel(false);
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let attempts_in = Arc::clone(&attempts);
+        let error = serve_with_restarts(stop_rx, move || {
+            attempts_in.fetch_add(1, Ordering::SeqCst);
+            async move {
+                let response = tungstenite::http::Response::builder()
+                    .status(401)
+                    .body(None)
+                    .unwrap();
+                Err(anyhow::Error::new(tungstenite::Error::Http(Box::new(
+                    response,
+                ))))
+            }
+        })
+        .await
+        .expect_err("a dead credential ends the Space");
+        assert!(refused_credential(&error), "{error:#}");
+        assert_eq!(attempts.load(Ordering::SeqCst), 1, "a 401 is not restarted");
     }
 
     #[test]

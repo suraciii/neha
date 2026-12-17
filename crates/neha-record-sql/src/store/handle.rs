@@ -36,11 +36,11 @@ use super::ProjectedStore;
 #[cfg(feature = "postgres")]
 use super::postgres;
 use super::{
-    AppendPlanner, AppendRequest, AppendResult, CommandRecord, EventPage, MemberQuotaWrite,
-    PlannedAppend, Projection, QuotaPolicyWrite, ReadBackend, ReasoningSummary, RecordBackend,
-    Routing, RoutingIds, StoreError, StoreReader, StoredChannelConnection, StoredPushSubscription,
-    StoredReasoning, StoredRunMetadata, StoredSecret, StoredVaultValue, WakeupContext, preload,
-    projected, read, sqlite,
+    AppendPlanner, AppendRequest, AppendResult, CommandRecord, EventPage, InboundClaim,
+    MemberQuotaWrite, PlannedAppend, Projection, QuotaPolicyWrite, ReadBackend, ReasoningSummary,
+    RecordBackend, Routing, RoutingIds, StoreError, StoreReader, StoredChannelConnection,
+    StoredPushSubscription, StoredReasoning, StoredRunMetadata, StoredSecret, StoredVaultValue,
+    WakeupContext, preload, projected, read, sqlite,
 };
 
 /// Resolves a caller's database path for [`Store::open`] and
@@ -706,7 +706,7 @@ impl RecordBackend for Store {
         connection: Id,
         message_id: String,
         created_at: i64,
-    ) -> BoxFuture<'_, Result<bool, StoreError>> {
+    ) -> BoxFuture<'_, Result<InboundClaim, StoreError>> {
         self.backend
             .begin_channel_inbound(connection, message_id, created_at)
     }

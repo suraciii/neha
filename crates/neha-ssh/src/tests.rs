@@ -731,6 +731,117 @@ async fn a_command_that_runs_past_its_limit_times_out() {
 }
 
 #[tokio::test]
+async fn a_clean_timeout_keeps_the_shared_connection_for_a_sibling_command() {
+    let server = MockSshServer::start_with(MockHooks {
+        exit_on_term: true,
+        ..MockHooks::default()
+    })
+    .await;
+    let fixture = Fixture::new(true).await;
+    let target = fixture.target(&server, false, "").await;
+    let computer = target.computer;
+    let generation = fixture.pool.generation(computer);
+    let timed_runtime = SshRuntime::new(
+        Arc::clone(&fixture.pool),
+        target.clone(),
+        generation,
+        Duration::from_millis(100),
+        test_encoder,
+    );
+    let sibling_runtime = SshRuntime::new(
+        Arc::clone(&fixture.pool),
+        target,
+        generation,
+        Duration::from_secs(10),
+        test_encoder,
+    );
+    let sibling = tokio::spawn(async move {
+        sibling_runtime
+            .execute(Action::Shell {
+                command: ": > sibling-ready; while [ ! -f sibling-release ]; do sleep 0.02; done; printf sibling"
+                    .to_owned(),
+            })
+            .await
+    });
+    let ready = server.root().join("sibling-ready");
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !ready.exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the sibling command never started"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    let result = timed_runtime
+        .execute(Action::Shell {
+            command: "sleep 30".to_owned(),
+        })
+        .await;
+    assert_eq!(result.status, ActionStatus::TimedOut, "{result:?}");
+    assert!(
+        fixture.pool.has_cached_connection_for_test(computer),
+        "a clean timeout keeps its shared connection cached"
+    );
+    assert_eq!(server.connections(), 1);
+
+    std::fs::write(server.root().join("sibling-release"), "").unwrap();
+    let sibling_result = tokio::time::timeout(Duration::from_secs(5), sibling)
+        .await
+        .expect("the sibling command finishes")
+        .unwrap();
+    assert_eq!(
+        sibling_result.status,
+        ActionStatus::Succeeded,
+        "{sibling_result:?}"
+    );
+    assert!(
+        sibling_result.output.text.contains("sibling"),
+        "{sibling_result:?}"
+    );
+    assert_eq!(
+        server.connections(),
+        1,
+        "the sibling command stayed on the shared connection"
+    );
+    std::fs::remove_file(server.root().join("sibling-release")).ok();
+}
+
+#[tokio::test]
+async fn a_transport_loss_during_timeout_cleanup_evicts_the_connection() {
+    let server = MockSshServer::start_with(MockHooks {
+        disconnect_on_term: true,
+        ..MockHooks::default()
+    })
+    .await;
+    let fixture = Fixture::new(true).await;
+    let target = fixture.target(&server, false, "").await;
+    let computer = target.computer;
+    let generation = fixture.pool.generation(computer);
+    let runtime = SshRuntime::new(
+        Arc::clone(&fixture.pool),
+        target,
+        generation,
+        Duration::from_millis(100),
+        test_encoder,
+    );
+    let result = tokio::time::timeout(
+        Duration::from_secs(5),
+        runtime.execute(Action::Shell {
+            command: "sleep 30".to_owned(),
+        }),
+    )
+    .await
+    .expect("a lost transport ends cleanup within its bound");
+
+    assert_eq!(result.status, ActionStatus::TimedOut, "{result:?}");
+    assert!(
+        !fixture.pool.has_cached_connection_for_test(computer),
+        "a connection lost during timeout cleanup is evicted"
+    );
+}
+
+#[tokio::test]
 async fn a_connection_that_goes_away_is_unknown() {
     let fixture = Fixture::new(true).await;
     let server = MockSshServer::start().await;
@@ -1189,6 +1300,15 @@ async fn a_cancelled_timeout_cleanup_still_evicts_the_connection_and_releases_it
     action.abort();
     let _ = action.await;
 
+    // Eviction now belongs to the detached cleanup task: it must wait for the
+    // TERM/KILL/close sequence before disconnecting and releasing the slot.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while fixture.pool.has_cached_connection_for_test(computer) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the cancelled cleanup still evicts the connection after its signals");
     assert!(
         !fixture.pool.has_cached_connection_for_test(computer),
         "the cancelled cleanup still evicted the connection"
@@ -1245,8 +1365,83 @@ async fn a_kill_cancelled_mid_cleanup_still_schedules_the_channel_cleanup() {
     drop(lease);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancelling_a_timeout_cleanup_sends_kill_before_disconnecting() {
+    let fixture = Fixture::new(true).await;
+    let server = MockSshServer::start().await;
+    let target = fixture.target(&server, false, "").await;
+    let computer = target.computer;
+    let generation = fixture.pool.generation(computer);
+    let runtime = Arc::new(SshRuntime::new(
+        Arc::clone(&fixture.pool),
+        target,
+        generation,
+        Duration::from_millis(100),
+        test_encoder,
+    ));
+    let stall = CleanupStall::new();
+    let action = tokio::spawn(stall.clone().scope(async move {
+        runtime
+            .execute(Action::Shell {
+                command: "sleep 30".to_owned(),
+            })
+            .await
+    }));
+    tokio::time::timeout(Duration::from_secs(5), stall.wait_entered())
+        .await
+        .expect("the timed-out command reached its TERM cleanup");
+
+    action.abort();
+    let _ = action.await;
+
+    assert!(
+        fixture.pool.has_cached_connection_for_test(computer),
+        "cancellation must not cut the transport before TERM and KILL are sent"
+    );
+    tokio::time::timeout(
+        Duration::from_secs(3),
+        wait_for_signal_times(&server, "TERM"),
+    )
+    .await
+    .expect("the dropped shell sends TERM before the eviction closes the transport");
+    // The command traps TERM (the mock ignores it), so the detached cleanup
+    // task must wait the grace period, send KILL, and only then evict.
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        wait_for_signal_times(&server, "KILL"),
+    )
+    .await
+    .expect("the detached cleanup sends KILL");
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        wait_for_signal_times(&server, "DISCONNECT"),
+    )
+    .await
+    .expect("the cleanup evicts the connection after KILL");
+    let times = server.signal_times().await;
+    let kill_at = times
+        .iter()
+        .find(|(name, _)| name.contains("KILL"))
+        .map(|(_, at)| *at)
+        .expect("KILL was observed");
+    let disconnect_at = times
+        .iter()
+        .find(|(name, _)| name.contains("DISCONNECT"))
+        .map(|(_, at)| *at)
+        .expect("transport disconnect was observed");
+    assert!(
+        kill_at < disconnect_at,
+        "KILL was sent before the transport was disconnected"
+    );
+    assert!(
+        !fixture.pool.has_cached_connection_for_test(computer),
+        "the cancelled cleanup still evicts its connection after KILL"
+    );
+    stall.release();
+}
+
 #[tokio::test]
-async fn a_connection_removed_while_its_handle_is_held_is_replaced_at_once() {
+async fn a_connection_removed_while_a_channel_open_stalls_is_replaced_at_once() {
     let gate = StallGate::new();
     let server = MockSshServer::start_with(MockHooks {
         channel_open_gate: Some(Arc::clone(&gate)),
@@ -1259,8 +1454,9 @@ async fn a_connection_removed_while_its_handle_is_held_is_replaced_at_once() {
     let generation = fixture.pool.generation(computer);
     let lease = fixture.pool.acquire(&target, generation).await.unwrap();
     let connection = lease.connection_arc_for_test();
-    // A stalled channel open holds the connection's handle, so the pool
-    // cannot close that handle to remove the connection.
+    // A stalled channel open keeps one action using the connection while the
+    // lease evicts it; the cache entry and the next acquire must not wait for
+    // that action.
     let opening = tokio::spawn({
         let connection = Arc::clone(&connection);
         async move {
@@ -1269,12 +1465,20 @@ async fn a_connection_removed_while_its_handle_is_held_is_replaced_at_once() {
     });
     tokio::time::timeout(Duration::from_secs(5), gate.wait_entered())
         .await
-        .expect("the channel open reached the host while holding the handle");
+        .expect("the channel open reached the host while an action used the connection");
 
     lease.disconnect();
 
-    // The cache entry is removed without waiting for the handle, so the next
-    // acquire dials a fresh connection rather than reusing the closed one.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !connection.is_closed() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("evicting closes the handle even while a channel open stalls");
+    // The cache entry is removed without waiting for the stalled action, so
+    // the next acquire dials a fresh connection rather than reusing the
+    // closed one.
     assert!(!fixture.pool.has_cached_connection_for_test(computer));
     assert_eq!(
         fixture.pool.generation(computer),
@@ -1387,6 +1591,48 @@ async fn a_cancelled_wait_for_a_channel_slot_leaves_no_count() {
     drop(leases);
 
     assert_eq!(fixture.pool.in_use_for_test(computer), Some(0));
+}
+
+#[tokio::test]
+async fn a_command_time_limit_covers_waiting_for_a_channel_slot() {
+    let fixture = Fixture::new(true).await;
+    let server = MockSshServer::start().await;
+    let target = fixture.target(&server, false, "").await;
+    let computer = target.computer;
+    let generation = fixture.pool.generation(computer);
+    let runtime = SshRuntime::new(
+        Arc::clone(&fixture.pool),
+        target.clone(),
+        generation,
+        Duration::from_millis(150),
+        test_encoder,
+    );
+    let mut leases = Vec::new();
+    for _ in 0..MAX_CHANNELS {
+        leases.push(fixture.pool.acquire(&target, generation).await.unwrap());
+    }
+
+    let started = std::time::Instant::now();
+    let result = tokio::time::timeout(
+        Duration::from_secs(2),
+        runtime.execute(Action::Shell {
+            command: "printf never".to_owned(),
+        }),
+    )
+    .await
+    .expect("the command deadline covers waiting for a channel slot");
+
+    assert_eq!(result.status, ActionStatus::TimedOut, "{result:?}");
+    assert!(
+        result
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("the command did not start within 0.15s"),
+        "{result:?}"
+    );
+    assert!(started.elapsed() < Duration::from_secs(2));
+    drop(leases);
 }
 
 #[tokio::test]
@@ -2528,6 +2774,182 @@ async fn a_stalled_byte_read_is_timed_out() {
         !fixture.pool.has_cached_connection_for_test(computer),
         "the timed-out byte read evicts its connection"
     );
+}
+
+#[tokio::test]
+async fn an_inner_sftp_timeout_on_a_read_evicts_the_connection_and_reconnects() {
+    let gate = StallGate::new();
+    let server = MockSshServer::start_with(MockHooks {
+        sftp_request_gate_after: Some(0),
+        sftp_request_gate: Some(Arc::clone(&gate)),
+        ..MockHooks::default()
+    })
+    .await;
+    std::fs::write(server.root().join("note.txt"), "hello").unwrap();
+    let fixture = Fixture::new(true).await;
+    let target = fixture.target(&server, false, "").await;
+    let computer = target.computer;
+    let generation = fixture.pool.generation(computer);
+    // The library's per-request timeout fires at 1s; the action's own limit is
+    // longer, so the action answers a timeout instead of the outer deadline.
+    let runtime = SshRuntime::new(
+        Arc::clone(&fixture.pool),
+        target.clone(),
+        generation,
+        Duration::from_secs(5),
+        test_encoder,
+    )
+    .with_sftp_request_timeout(1);
+    let started = std::time::Instant::now();
+    let result = tokio::time::timeout(
+        Duration::from_secs(4),
+        runtime.execute(Action::ReadFile {
+            path: "note.txt".to_owned(),
+        }),
+    )
+    .await
+    .expect("the inner SFTP request timeout ends the action before its own limit");
+
+    assert_eq!(result.status, ActionStatus::TimedOut, "{result:?}");
+    assert!(
+        result
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("cannot read note.txt: the request timed out"),
+        "{result:?}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "the inner request timeout ended the action"
+    );
+    assert!(
+        !fixture.pool.has_cached_connection_for_test(computer),
+        "the inner SFTP timeout evicts the dead connection"
+    );
+    assert_eq!(server.connections(), 1);
+
+    gate.release();
+    let next = tokio::time::timeout(
+        Duration::from_secs(5),
+        fixture.runtime(target).execute(Action::ReadFile {
+            path: "note.txt".to_owned(),
+        }),
+    )
+    .await
+    .expect("the next read reconnects");
+    assert_eq!(next.status, ActionStatus::Succeeded, "{next:?}");
+    assert_eq!(next.output.text, "hello");
+    assert_eq!(server.connections(), 2);
+}
+
+#[tokio::test]
+async fn an_inner_sftp_timeout_on_a_transfer_write_evicts_the_connection() {
+    let gate = StallGate::new();
+    let server = MockSshServer::start_with(MockHooks {
+        sftp_request_gate_after: Some(0),
+        sftp_request_gate: Some(Arc::clone(&gate)),
+        ..MockHooks::default()
+    })
+    .await;
+    let fixture = Fixture::new(true).await;
+    let target = fixture.target(&server, false, "").await;
+    let computer = target.computer;
+    let generation = fixture.pool.generation(computer);
+    let runtime = SshRuntime::new(
+        Arc::clone(&fixture.pool),
+        target,
+        generation,
+        Duration::from_secs(5),
+        test_encoder,
+    )
+    .with_sftp_request_timeout(1);
+    let error = tokio::time::timeout(
+        Duration::from_secs(4),
+        runtime.write_bytes("stalled.bin", b"bytes".to_vec()),
+    )
+    .await
+    .expect("the inner SFTP request timeout ends the write before its own limit")
+    .unwrap_err();
+
+    assert!(matches!(error, ByteError::Lost(_)), "{error:?}");
+    assert!(
+        !fixture.pool.has_cached_connection_for_test(computer),
+        "the inner SFTP timeout evicts the dead connection"
+    );
+
+    gate.release();
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        runtime.write_bytes("stalled.bin", b"bytes".to_vec()),
+    )
+    .await
+    .expect("the next write reconnects")
+    .unwrap();
+    assert_eq!(
+        std::fs::read(server.root().join("stalled.bin")).unwrap(),
+        b"bytes"
+    );
+    assert_eq!(server.connections(), 2);
+}
+
+#[tokio::test]
+async fn an_inner_sftp_timeout_on_a_listing_evicts_the_connection() {
+    let gate = StallGate::new();
+    let server = MockSshServer::start_with(MockHooks {
+        sftp_request_gate_after: Some(0),
+        sftp_request_gate: Some(Arc::clone(&gate)),
+        ..MockHooks::default()
+    })
+    .await;
+    std::fs::write(server.root().join("entry.txt"), "").unwrap();
+    let fixture = Fixture::new(true).await;
+    let target = fixture.target(&server, false, "").await;
+    let computer = target.computer;
+    let generation = fixture.pool.generation(computer);
+    let runtime = SshRuntime::new(
+        Arc::clone(&fixture.pool),
+        target.clone(),
+        generation,
+        Duration::from_secs(5),
+        test_encoder,
+    )
+    .with_sftp_request_timeout(1);
+    let result = tokio::time::timeout(
+        Duration::from_secs(4),
+        runtime.execute(Action::ListFiles {
+            path: ".".to_owned(),
+        }),
+    )
+    .await
+    .expect("the inner SFTP request timeout ends the listing before its own limit");
+
+    assert_eq!(result.status, ActionStatus::TimedOut, "{result:?}");
+    assert!(
+        result
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("cannot list .: the request timed out"),
+        "{result:?}"
+    );
+    assert!(
+        !fixture.pool.has_cached_connection_for_test(computer),
+        "the inner SFTP timeout evicts the dead connection"
+    );
+
+    gate.release();
+    let next = tokio::time::timeout(
+        Duration::from_secs(5),
+        fixture.runtime(target).execute(Action::ListFiles {
+            path: ".".to_owned(),
+        }),
+    )
+    .await
+    .expect("the next listing reconnects");
+    assert_eq!(next.status, ActionStatus::Succeeded, "{next:?}");
+    assert!(next.output.text.contains("file entry.txt"));
+    assert_eq!(server.connections(), 2);
 }
 
 #[tokio::test]

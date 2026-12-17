@@ -20,7 +20,7 @@ use crate::db::ScopedPgTx;
 use crate::home::Home;
 use crate::kek::KekProvider;
 use crate::secrets::{self, SecretsError};
-use crate::store::{Store, StoredChannelConnection};
+use crate::store::{InboundClaim, Store, StoredChannelConnection};
 
 /// One Space's storage, as the channel manager opens it.
 pub enum OfflineBackend {
@@ -458,14 +458,19 @@ impl OfflineSpace {
         }
     }
 
-    /// Claims one external message for delivery; false means it was claimed
-    /// and the receipt is still live or finalized.
+    /// Claims one external message for delivery.
     ///
     /// A claim left `inflight` past the stale window is taken over by the next
-    /// delivery attempt; finalized receipts stay deduplicated.
-    pub async fn begin_inbound(&self, connection: Id, message_id: &str) -> Result<bool, String> {
+    /// delivery attempt; an unexpired `inflight` claim answers
+    /// [`InboundClaim::InflightPending`] and finalized receipts stay
+    /// deduplicated as [`InboundClaim::Finalized`].
+    pub async fn begin_inbound(
+        &self,
+        connection: Id,
+        message_id: &str,
+    ) -> Result<InboundClaim, String> {
         match &self.inner {
-            Inner::Missing => Ok(false),
+            Inner::Missing => Ok(InboundClaim::Finalized),
             Inner::Sqlite(store) => store
                 .begin_channel_inbound(
                     connection,
@@ -718,7 +723,7 @@ mod tests {
 
     use neha::id::Id;
 
-    use super::{OfflineBackend, OfflineSpace};
+    use super::{InboundClaim, OfflineBackend, OfflineSpace};
     use crate::config::DeploymentMode;
     use crate::home::Home;
     use crate::kek::{EnvKek, KekProvider};
@@ -794,7 +799,10 @@ mod tests {
                 .unwrap()
         );
         assert!(!offline.release_poll(Id::new(), "pod-a", 1).await.unwrap());
-        assert!(!offline.begin_inbound(Id::new(), "message-1").await.unwrap());
+        assert_eq!(
+            offline.begin_inbound(Id::new(), "message-1").await.unwrap(),
+            InboundClaim::Finalized
+        );
         assert!(!offline.inbound_seen(Id::new(), "message-1").await.unwrap());
         assert!(
             !offline

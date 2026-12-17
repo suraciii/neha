@@ -406,7 +406,7 @@ pub(super) async fn run(command: Serve) -> Result<()> {
                     "the bounded cleanup after an internal failure did not finish"
                 );
             }
-            bail!("the {task} stopped unexpectedly");
+            bail!("{task}");
         }
     };
     tracing::info!(
@@ -477,7 +477,7 @@ async fn run_gateway(port: u16, stop: signals::Stop) -> Result<()> {
                         "the bounded cleanup after an internal failure did not finish"
                     );
                 }
-                bail!("the {task} stopped unexpectedly");
+                bail!("{task}");
             }
         };
         tracing::info!(

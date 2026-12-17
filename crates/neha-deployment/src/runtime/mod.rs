@@ -105,7 +105,7 @@ pub struct DeploymentRuntime {
     pub(crate) shutdowns: tokio::sync::Mutex<HashMap<Id, Arc<tokio::sync::Mutex<()>>>>,
     /// Per-Space gates serializing runtime publication against orphan-opening
     /// reclamation without blocking teardown locks.
-    pub(crate) publish_gates: SpaceLocks,
+    pub(crate) publish_gates: PublishGates,
     pub(crate) member_cleanups: MemberCleanupLocks,
     pub(crate) member_cleanup_tasks: tokio::sync::Mutex<HashSet<Id>>,
     pub(crate) restores: RestoreLocks,
@@ -273,6 +273,10 @@ type MemberCleanupLocks =
     tokio::sync::Mutex<HashMap<(Id, Id), std::sync::Weak<tokio::sync::Mutex<()>>>>;
 type RestoreLocks = tokio::sync::Mutex<HashMap<Id, std::sync::Weak<tokio::sync::Mutex<()>>>>;
 type SpaceLocks = tokio::sync::Mutex<HashMap<Id, std::sync::Weak<tokio::sync::Mutex<()>>>>;
+/// Per-Space publication gates. A shared read guard spans one runtime open,
+/// so concurrent opens of a cold Space share its `OnceCell`; reclamation takes
+/// a non-blocking write guard and skips whenever any open is still in flight.
+type PublishGates = tokio::sync::Mutex<HashMap<Id, std::sync::Weak<tokio::sync::RwLock<()>>>>;
 
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) type OpenPause = (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
@@ -645,6 +649,14 @@ pub(in crate::runtime) const SOCKET_CLOSE_GRACE: Duration = Duration::from_secs(
 /// How long shutdown waits for outbound handoff wake requests to finish.
 /// Each wake request carries a 2-second HTTP timeout, so this caps the batch.
 const HANDOFF_WAKE_GRACE: Duration = Duration::from_secs(3);
+
+/// How long shutdown lets the Cluster task finish a rejoin drain already in
+/// progress before aborting it, so a fresh identity is not left `draining =
+/// false` in `cluster_nodes`.
+#[cfg(all(feature = "postgres", not(any(test, feature = "test-support"))))]
+const CLUSTER_TASK_GRACE: Duration = Duration::from_secs(3);
+#[cfg(all(feature = "postgres", any(test, feature = "test-support")))]
+const CLUSTER_TASK_GRACE: Duration = Duration::from_secs(1);
 
 /// How long one control request relayed through the Gateway may take.
 ///
@@ -1458,12 +1470,28 @@ impl RunningHosting {
                 }
             }
         }
-        // The fencing monitor ran through the drain; the scans stop last.
+        // The fencing monitor ran through the drain; the scans stop last. A
+        // rejoin drain already in flight gets a short grace to persist its
+        // marker before the task is aborted.
         #[cfg(feature = "postgres")]
-        if let Some(task) = self.cluster_task {
-            task.abort();
-            if !task.is_finished() {
-                let _ = task.await;
+        if let Some(mut task) = self.cluster_task {
+            if !task.is_finished()
+                && tokio::time::timeout(CLUSTER_TASK_GRACE, &mut task)
+                    .await
+                    .is_err()
+            {
+                task.abort();
+                if !task.is_finished() {
+                    let _ = task.await;
+                }
+            }
+            // A rejoin that published a fresh identity just before the task
+            // stopped may not have reached its own drain; repeat the idempotent
+            // draining marker for the active generation.
+            if let Some(node) = self.hosting.placement.cluster_node()
+                && !node.is_draining()
+            {
+                let _ = tokio::time::timeout(BACKGROUND_STEP_TIMEOUT, node.drain()).await;
             }
         }
     }

@@ -26,11 +26,12 @@ bytes.workspace = true
 futures-util.workspace = true
 neha = { path = "../neha" }
 opendal = { version = "0.59", default-features = false, features = ["services-fs", "services-s3", "executors-tokio", "http-transport-reqwest", "layers-timeout"] }
+opendal-http-transport-reqwest = "0.59"
+reqwest = { workspace = true, features = ["rustls"] }
 thiserror.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util"] }
 
 [dev-dependencies]
-reqwest = { workspace = true, features = ["rustls"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
 

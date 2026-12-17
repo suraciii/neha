@@ -33,6 +33,7 @@ use neha_space::channel::{
     STATUS_REAUTH_REQUIRED, enabled_from_env, now_micros, reconcile_interval, secret_name,
 };
 use neha_space::home::Home;
+use neha_space::store::InboundClaim;
 
 /// How often one poll task renews its cross-Pod lease.
 const CLAIM_INTERVAL: Duration = Duration::from_secs(6);
@@ -161,11 +162,11 @@ impl Manager {
         // the next Owner instead of keeping them until the process exits.
         let fenced_or_draining = hosting.cluster_fenced_or_draining();
         if !enabled_from_env() || !hosting.placement.hosts_spaces() || fenced_or_draining {
-            let pod_id = pod_id(hosting);
+            let current_pod_id = pod_id(hosting);
             let draining = pod_is_draining(hosting);
             self.stop_all().await;
-            if draining {
-                self.release_poller_leases(&pod_id).await;
+            if draining && !hosting.placement.is_fenced() && pod_id(hosting) == current_pod_id {
+                self.release_poller_leases(&current_pod_id).await;
             }
             self.offline.clear();
             return Ok(());
@@ -522,6 +523,17 @@ struct PollSpec {
     pod_id: String,
 }
 
+/// Runs one poll-task store step under the shared background bound so a
+/// stalled database cannot wedge a poll task or its lease handoff.
+async fn store_step<T>(
+    step: impl std::future::Future<Output = Result<T, String>>,
+) -> Result<T, String> {
+    match tokio::time::timeout(neha_host::types::BACKGROUND_STEP_TIMEOUT, step).await {
+        Ok(result) => result,
+        Err(_) => Err("the channel store step timed out".to_owned()),
+    }
+}
+
 /// Long-polls one connection until it disappears or this Pod loses its lease.
 async fn run_poll(mut spec: PollSpec, mut cancel: watch::Receiver<bool>) {
     let config = WeixinConfig {
@@ -582,15 +594,13 @@ async fn run_poll(mut spec: PollSpec, mut cancel: watch::Receiver<bool>) {
     if !poll_allowed(&spec).await {
         return;
     }
-    match spec
-        .offline
-        .claim_generation(
-            spec.connection,
-            spec.generation,
-            &spec.pod_id,
-            POLLER_LEASE_US,
-        )
-        .await
+    match store_step(spec.offline.claim_generation(
+        spec.connection,
+        spec.generation,
+        &spec.pod_id,
+        POLLER_LEASE_US,
+    ))
+    .await
     {
         Ok(true) => {}
         Ok(false) => {
@@ -633,10 +643,15 @@ async fn run_poll(mut spec: PollSpec, mut cancel: watch::Receiver<bool>) {
                     if !poll_allowed(&spec).await {
                         return;
                     }
-                    match spec
-                        .offline
-                        .claim_generation(spec.connection, spec.generation, &spec.pod_id, POLLER_LEASE_US)
-                        .await
+                    match store_step(
+                        spec.offline.claim_generation(
+                            spec.connection,
+                            spec.generation,
+                            &spec.pod_id,
+                            POLLER_LEASE_US,
+                        ),
+                    )
+                    .await
                     {
                         Ok(true) => {}
                         Ok(false) => {
@@ -688,15 +703,13 @@ async fn run_poll(mut spec: PollSpec, mut cancel: watch::Receiver<bool>) {
                     // A page may take longer than the lease to deliver (media,
                     // a cold wake); renew before each message so no other Pod
                     // can claim the connection mid-page.
-                    match spec
-                        .offline
-                        .claim_generation(
-                            spec.connection,
-                            spec.generation,
-                            &spec.pod_id,
-                            POLLER_LEASE_US,
-                        )
-                        .await
+                    match store_step(spec.offline.claim_generation(
+                        spec.connection,
+                        spec.generation,
+                        &spec.pod_id,
+                        POLLER_LEASE_US,
+                    ))
+                    .await
                     {
                         Ok(true) => {}
                         Ok(false) | Err(_) => return,
@@ -709,15 +722,32 @@ async fn run_poll(mut spec: PollSpec, mut cancel: watch::Receiver<bool>) {
                     // re-reading a changed waiting state. A poller that dies
                     // before finalizing leaves the receipt `inflight`, which a
                     // later poller may take over once it goes stale.
-                    match spec
-                        .offline
-                        .begin_inbound(spec.connection, &inbound.message_id)
-                        .await
+                    match store_step(
+                        spec.offline
+                            .begin_inbound(spec.connection, &inbound.message_id),
+                    )
+                    .await
                     {
-                        Ok(true) => {}
-                        Ok(false) => {
-                            // Another delivery (or an earlier poll) claimed the
-                            // message; never route it twice.
+                        Ok(InboundClaim::Claimed) => {}
+                        Ok(InboundClaim::InflightPending) => {
+                            // An earlier delivery still owns an unexpired
+                            // `inflight` receipt. Do not skip the message or
+                            // advance `sync_cursor` past it: retry this page
+                            // until the receipt settles or the stale window
+                            // lets this poller take it over.
+                            delivered = false;
+                            tracing::debug!(
+                                target: "neha::channel",
+                                event = "channel.manager.inbound_pending",
+                                space = %spec.space,
+                                connection = %spec.connection,
+                                "an unexpired channel message claim is still in flight; the page is retried"
+                            );
+                            break;
+                        }
+                        Ok(InboundClaim::Finalized) => {
+                            // The message was already routed or dropped;
+                            // never route it twice.
                             tracing::debug!(
                                 target: "neha::channel",
                                 event = "channel.manager.inbound_replayed",
@@ -741,10 +771,11 @@ async fn run_poll(mut spec: PollSpec, mut cancel: watch::Receiver<bool>) {
                         }
                     }
                     let Some(hosting) = spec.hosting.upgrade() else {
-                        let _ = spec
-                            .offline
-                            .unmark_inbound(spec.connection, &inbound.message_id)
-                            .await;
+                        let _ = store_step(
+                            spec.offline
+                                .unmark_inbound(spec.connection, &inbound.message_id),
+                        )
+                        .await;
                         return;
                     };
                     // Keep the lease fresh while a slow cold wake or media
@@ -768,13 +799,20 @@ async fn run_poll(mut spec: PollSpec, mut cancel: watch::Receiver<bool>) {
                                     || pod_id(&hosting) != spec.pod_id
                                 {
                                     stop_after = true;
-                                    release_on_stop = pod_is_draining(&hosting);
+                                    release_on_stop = pod_is_draining(&hosting)
+                                        && !hosting.placement.is_fenced()
+                                        && pod_id(&hosting) == spec.pod_id;
                                     break None;
                                 }
-                                match spec
-                                    .offline
-                                    .claim_generation(spec.connection, spec.generation, &spec.pod_id, POLLER_LEASE_US)
-                                    .await
+                                match store_step(
+                                    spec.offline.claim_generation(
+                                        spec.connection,
+                                        spec.generation,
+                                        &spec.pod_id,
+                                        POLLER_LEASE_US,
+                                    ),
+                                )
+                                .await
                                 {
                                     Ok(true) => {}
                                     Ok(false) | Err(_) => {
@@ -794,10 +832,11 @@ async fn run_poll(mut spec: PollSpec, mut cancel: watch::Receiver<bool>) {
                         None if !route_started => {
                             // The route future was never polled, so the Owner
                             // saw no request; its receipt can be removed.
-                            let _ = spec
-                                .offline
-                                .unmark_inbound(spec.connection, &inbound.message_id)
-                                .await;
+                            let _ = store_step(
+                                spec.offline
+                                    .unmark_inbound(spec.connection, &inbound.message_id),
+                            )
+                            .await;
                             if release_on_stop {
                                 release_poll_lease(&spec).await;
                             }
@@ -829,10 +868,12 @@ async fn run_poll(mut spec: PollSpec, mut cancel: watch::Receiver<bool>) {
                     };
                     match routed {
                         Ok(()) => {
-                            if let Err(error) = spec
-                                .offline
-                                .mark_inbound(spec.connection, &inbound.message_id, "routed")
-                                .await
+                            if let Err(error) = store_step(spec.offline.mark_inbound(
+                                spec.connection,
+                                &inbound.message_id,
+                                "routed",
+                            ))
+                            .await
                             {
                                 tracing::warn!(
                                     target: "neha::channel",
@@ -856,10 +897,12 @@ async fn run_poll(mut spec: PollSpec, mut cancel: watch::Receiver<bool>) {
                                 // retrying the page would loop forever. Mark
                                 // the receipt so the same message is not
                                 // replayed after a later page failure.
-                                if let Err(mark_error) = spec
-                                    .offline
-                                    .mark_inbound(spec.connection, &inbound.message_id, "dropped")
-                                    .await
+                                if let Err(mark_error) = store_step(spec.offline.mark_inbound(
+                                    spec.connection,
+                                    &inbound.message_id,
+                                    "dropped",
+                                ))
+                                .await
                                 {
                                     tracing::warn!(
                                         target: "neha::channel",
@@ -897,10 +940,11 @@ async fn run_poll(mut spec: PollSpec, mut cancel: watch::Receiver<bool>) {
                                 // this one have not been attempted.
                                 delivered = false;
                             } else {
-                                let _ = spec
-                                    .offline
-                                    .unmark_inbound(spec.connection, &inbound.message_id)
-                                    .await;
+                                let _ = store_step(
+                                    spec.offline
+                                        .unmark_inbound(spec.connection, &inbound.message_id),
+                                )
+                                .await;
                                 delivered = false;
                                 tracing::warn!(
                                     target: "neha::channel",
@@ -930,10 +974,13 @@ async fn run_poll(mut spec: PollSpec, mut cancel: watch::Receiver<bool>) {
                     continue;
                 }
                 if !next_cursor.is_empty() && next_cursor != spec.cursor {
-                    match spec
-                        .offline
-                        .set_cursor(spec.connection, spec.generation, &spec.pod_id, &next_cursor)
-                        .await
+                    match store_step(spec.offline.set_cursor(
+                        spec.connection,
+                        spec.generation,
+                        &spec.pod_id,
+                        &next_cursor,
+                    ))
+                    .await
                     {
                         Ok(true) => spec.cursor = next_cursor,
                         Ok(false) => {
@@ -1015,9 +1062,10 @@ async fn poll_allowed(spec: &PollSpec) -> bool {
     }
     let fenced_or_draining = hosting.cluster_fenced_or_draining();
     let draining = pod_is_draining(&hosting);
+    let may_release = !hosting.placement.is_fenced() && pod_id(&hosting) == spec.pod_id;
     drop(hosting);
     if fenced_or_draining {
-        if draining {
+        if draining && may_release {
             release_poll_lease(spec).await;
         }
         return false;
@@ -1048,15 +1096,13 @@ async fn wait_with_lease(
         if !poll_allowed(spec).await {
             return false;
         }
-        match spec
-            .offline
-            .claim_generation(
-                spec.connection,
-                spec.generation,
-                &spec.pod_id,
-                POLLER_LEASE_US,
-            )
-            .await
+        match store_step(spec.offline.claim_generation(
+            spec.connection,
+            spec.generation,
+            &spec.pod_id,
+            POLLER_LEASE_US,
+        ))
+        .await
         {
             Ok(true) => {}
             Ok(false) => return false,
@@ -1077,10 +1123,12 @@ async fn wait_with_lease(
 
 /// Releases one poll task's lease so another Pod can take it over.
 async fn release_poll_lease(spec: &PollSpec) {
-    if let Err(error) = spec
-        .offline
-        .release_poll(spec.connection, &spec.pod_id, spec.generation)
-        .await
+    if let Err(error) = store_step(spec.offline.release_poll(
+        spec.connection,
+        &spec.pod_id,
+        spec.generation,
+    ))
+    .await
     {
         tracing::warn!(
             target: "neha::channel",
@@ -1200,16 +1248,14 @@ fn media_kind_label(kind: MediaKind) -> &'static str {
 
 /// Records that the token was retired, unless a newer login replaced it.
 async fn mark_reauth(spec: &PollSpec) -> Result<(), String> {
-    let written = spec
-        .offline
-        .set_status(
-            spec.connection,
-            spec.generation,
-            STATUS_REAUTH_REQUIRED,
-            Some("stale token"),
-            None,
-        )
-        .await?;
+    let written = store_step(spec.offline.set_status(
+        spec.connection,
+        spec.generation,
+        STATUS_REAUTH_REQUIRED,
+        Some("stale token"),
+        None,
+    ))
+    .await?;
     if !written {
         return Ok(());
     }
@@ -1241,16 +1287,14 @@ async fn mark_reauth(spec: &PollSpec) -> Result<(), String> {
 /// Pauses one connection that cannot currently deliver.
 async fn pause_connection(spec: &PollSpec, reason: &str) -> Result<(), String> {
     let until = now_micros().saturating_add(CLIENT_PAUSE_US);
-    let written = spec
-        .offline
-        .set_status(
-            spec.connection,
-            spec.generation,
-            STATUS_PAUSED,
-            Some(reason),
-            Some(until),
-        )
-        .await?;
+    let written = store_step(spec.offline.set_status(
+        spec.connection,
+        spec.generation,
+        STATUS_PAUSED,
+        Some(reason),
+        Some(until),
+    ))
+    .await?;
     if !written {
         return Ok(());
     }
@@ -1783,11 +1827,12 @@ impl DeploymentRuntime {
 mod tests {
     use std::collections::{HashMap, HashSet};
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::time::Duration;
 
     use neha::id::Id;
     use neha_space::config::Storage;
+    use neha_space::store::InboundClaim;
     use tokio::sync::watch;
     use tokio::task::JoinHandle;
 
@@ -1795,6 +1840,83 @@ mod tests {
     use crate::runtime::Hosting;
     use neha_host::store::HostStore;
     use neha_host::types::Config;
+
+    /// A loopback iLink that keeps offering one message with a fixed cursor
+    /// until the test flips `serve_message`.
+    struct StaleInboundIlink {
+        updates: AtomicU64,
+        serve_message: AtomicBool,
+        release_second: tokio::sync::Notify,
+    }
+
+    impl Default for StaleInboundIlink {
+        fn default() -> Self {
+            Self {
+                updates: AtomicU64::new(0),
+                serve_message: AtomicBool::new(false),
+                release_second: tokio::sync::Notify::new(),
+            }
+        }
+    }
+
+    async fn stale_inbound_ilink(
+        axum::extract::State(state): axum::extract::State<Arc<StaleInboundIlink>>,
+        request: axum::extract::Request,
+    ) -> axum::response::Response {
+        use axum::response::IntoResponse as _;
+
+        let path = request.uri().path().to_owned();
+        let _ = axum::body::to_bytes(request.into_body(), 1024 * 1024).await;
+        match path.as_str() {
+            "/ilink/bot/getupdates" => {
+                let arrival = state.updates.fetch_add(1, Ordering::SeqCst) + 1;
+                if arrival == 2 {
+                    // Let the test inspect the pending first retry before the
+                    // second response hands the now-stale claim back.
+                    state.release_second.notified().await;
+                }
+                let messages = if state.serve_message.load(Ordering::SeqCst) {
+                    vec![serde_json::json!({
+                        "seq": 1,
+                        "message_id": "message-stale",
+                        "from_user_id": "wx-user",
+                        "message_type": 1,
+                        "context_token": "context-stale",
+                        "create_time_ms": 1_700_000_000_000_u64,
+                        "item_list": [{"type": 1, "text_item": {"text": "hello"}}],
+                    })]
+                } else {
+                    Vec::new()
+                };
+                axum::Json(serde_json::json!({
+                    "ret": 0,
+                    "msgs": messages,
+                    "get_updates_buf": "cursor-1",
+                    "longpolling_timeout_ms": 100,
+                }))
+                .into_response()
+            }
+            "/ilink/bot/getconfig" => axum::Json(serde_json::json!({
+                "ret": 0,
+                "typing_ticket": "mock-typing-ticket",
+            }))
+            .into_response(),
+            "/ilink/bot/sendtyping" | "/ilink/bot/sendmessage" => {
+                axum::Json(serde_json::json!({"ret": 0})).into_response()
+            }
+            _ => axum::http::StatusCode::NOT_FOUND.into_response(),
+        }
+    }
+
+    async fn receipt_action(db: &mut sqlx::SqliteConnection, message_id: &str) -> Option<String> {
+        sqlx::query_scalar::<_, String>(
+            "SELECT action FROM channel_inbound_messages WHERE message_id = ?",
+        )
+        .bind(message_id)
+        .fetch_optional(db)
+        .await
+        .expect("the receipt lookup")
+    }
 
     /// A poll task that records the cancel signal and then finishes after a
     /// short in-flight tail.
@@ -2210,6 +2332,226 @@ mod tests {
                 .last_context_token,
             "context-recovered"
         );
+    }
+
+    /// A live `inflight` receipt makes `run_poll` retry the page without
+    /// advancing `sync_cursor`, so the message is not lost. Once the stale
+    /// window passes the poller takes the claim over and delivers it.
+    #[tokio::test]
+    async fn run_poll_keeps_the_cursor_for_a_live_inflight_receipt_until_takeover() {
+        use neha_space::store::RecordBackend as _;
+        use sqlx::Connection as _;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a mock iLink listener");
+        let base_url = format!("http://{}", listener.local_addr().expect("an address"));
+        let ilink = Arc::new(StaleInboundIlink::default());
+        ilink.serve_message.store(true, Ordering::SeqCst);
+        let router = axum::Router::new()
+            .fallback(stale_inbound_ilink)
+            .with_state(Arc::clone(&ilink));
+        let mock = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let store = HostStore::open(directory.path())
+            .await
+            .expect("the Host store");
+        let hosting = Hosting::for_test(
+            Config {
+                root: directory.path().to_path_buf(),
+                storage: Storage::Local,
+                domain: "localhost".to_owned(),
+                origin: "http://localhost".to_owned(),
+                external_origin: None,
+                ui: None,
+                multi_space: false,
+                worker_config: None,
+                mailer: None,
+            },
+            store,
+        );
+        let owner = hosting
+            .cp
+            .store
+            .create_account("channel-owner@example.com", "Owner", "unused", true, 1)
+            .await
+            .expect("the Owner Account");
+        let space = hosting
+            .cp
+            .store
+            .insert_space(Id::new(), "channel-stale", "Channel Space", owner.id)
+            .await
+            .expect("a Space");
+        hosting
+            .cp
+            .store
+            .activate_space(space.id)
+            .await
+            .expect("the Space is active");
+
+        let runtime = hosting
+            .open_runtime(&space.address)
+            .await
+            .expect("the Space opens");
+        let user = {
+            let state = neha_space::server::test_support::state(&runtime.server);
+            let state = state.read().expect("the Space state");
+            *state
+                .users
+                .keys()
+                .next()
+                .expect("the Space has an Owner user")
+        };
+        let connection = Id::new();
+        let now = neha_space::channel::now_micros();
+        runtime
+            .server
+            .store
+            .record()
+            .save_channel_connection(neha_space::store::StoredChannelConnection {
+                id: connection,
+                user_id: user,
+                channel_kind: "weixin".to_owned(),
+                target_bot_id: None,
+                external_bot_id: "bot@external.example".to_owned(),
+                external_user_id: "wx-user".to_owned(),
+                base_url: base_url.clone(),
+                sync_cursor: "cursor-0".to_owned(),
+                last_context_token: String::new(),
+                last_inbound_at: None,
+                sync_mode: "smart".to_owned(),
+                status: "active".to_owned(),
+                token_generation: 1,
+                paused_until: None,
+                last_error: None,
+                poller_pod_id: None,
+                poller_lease_until: None,
+                created_at: now,
+                updated_at: now,
+            })
+            .await
+            .expect("the connection is seeded");
+        drop(runtime);
+        hosting.stop_space_runtime(space.id).await;
+
+        // An earlier poller recorded the receipt and died 60 seconds ago,
+        // inside the 180-second stale window.
+        let offline = hosting
+            .offline_space(space.id)
+            .await
+            .expect("the offline channel state");
+        assert_eq!(
+            offline
+                .begin_inbound(connection, "message-stale")
+                .await
+                .unwrap(),
+            InboundClaim::Claimed
+        );
+        let db_path = hosting.space_path(space.id).join("db").join("neha.sqlite3");
+        let mut db = sqlx::SqliteConnection::connect_with(
+            &sqlx::sqlite::SqliteConnectOptions::new()
+                .filename(&db_path)
+                .busy_timeout(Duration::from_secs(5)),
+        )
+        .await
+        .expect("a direct database connection");
+        sqlx::query(
+            "UPDATE channel_inbound_messages SET created_at = created_at - ? \
+             WHERE message_id = ?",
+        )
+        .bind(60_000_000_i64)
+        .bind("message-stale")
+        .execute(&mut db)
+        .await
+        .expect("the receipt is 60 seconds old");
+
+        let (cancel, cancel_rx) = watch::channel(false);
+        let spec = PollSpec {
+            space: space.id,
+            connection,
+            generation: 1,
+            base_url,
+            token: "mock-bot-token".to_owned(),
+            cursor: "cursor-0".to_owned(),
+            offline: Arc::clone(&offline),
+            security: hosting.cp.policy.security.clone(),
+            hosting: Arc::downgrade(&hosting),
+            pod_id: "local".to_owned(),
+        };
+        let task = tokio::spawn(super::run_poll(spec, cancel_rx));
+
+        // One page plus the backoff retry: the live receipt stays pending and
+        // the cursor must not advance past the undelivered message.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while ilink.updates.load(Ordering::SeqCst) < 2 {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the poller retried the pending page; updates={}",
+                ilink.updates.load(Ordering::SeqCst)
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(
+            offline
+                .connection(connection)
+                .await
+                .unwrap()
+                .expect("the connection row")
+                .sync_cursor,
+            "cursor-0",
+            "the cursor must not advance past a live inflight receipt"
+        );
+        assert_eq!(
+            receipt_action(&mut db, "message-stale").await.as_deref(),
+            Some("inflight"),
+            "the live receipt stays pending"
+        );
+
+        // Age the receipt past the stale window instead of sleeping 180s.
+        sqlx::query(
+            "UPDATE channel_inbound_messages SET created_at = created_at - ? \
+             WHERE message_id = ?",
+        )
+        .bind(neha_space::store::channel::CHANNEL_INBOUND_STALE_US)
+        .bind("message-stale")
+        .execute(&mut db)
+        .await
+        .expect("the receipt is stale");
+        ilink.release_second.notify_one();
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let cursor = offline
+                .connection(connection)
+                .await
+                .unwrap()
+                .expect("the connection row")
+                .sync_cursor;
+            if cursor == "cursor-1" {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the stale claim was taken over and delivered; cursor={cursor}"
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        ilink.serve_message.store(false, Ordering::SeqCst);
+        let _ = cancel.send(true);
+        tokio::time::timeout(Duration::from_secs(5), task)
+            .await
+            .expect("the poll task stops on cancel")
+            .expect("the poll task finishes");
+        assert_eq!(
+            receipt_action(&mut db, "message-stale").await.as_deref(),
+            Some("routed"),
+            "the taken-over message was delivered and finalized"
+        );
+        db.close().await.expect("the direct connection closes");
+        mock.abort();
     }
 
     #[cfg(feature = "postgres")]

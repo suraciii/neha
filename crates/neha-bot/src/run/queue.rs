@@ -253,6 +253,21 @@ impl Drop for DrainWork<'_> {
     }
 }
 
+/// Releases the drain gate and waits before retrying a failed start.
+///
+/// A failed start holds no Run, so the gate is released before the backoff
+/// sleep; otherwise a graceful stop or drain waits out the retry delay as if a
+/// Run were still executing.
+async fn wait_for_start_retry(
+    backoff: &mut RetryBackoff,
+    stop: &mut watch::Receiver<bool>,
+    wake: &Notify,
+    drain_work: DrainWork<'_>,
+) -> bool {
+    drop(drain_work);
+    backoff.wait(stop, wake).await
+}
+
 /// Holds one Bot lane's active-Run marker until its pump leaves the Run.
 ///
 /// Dropping the guard clears the marker only while it still names this Run,
@@ -2364,7 +2379,14 @@ async fn work_inner(
                             if pumping_stopped(&deps, &stop) {
                                 return;
                             }
-                            if !retry_backoff.wait(&mut stop, &wake).await {
+                            if !wait_for_start_retry(
+                                &mut retry_backoff,
+                                &mut stop,
+                                &wake,
+                                _drain_work,
+                            )
+                            .await
+                            {
                                 return;
                             }
                             continue;
@@ -4356,6 +4378,38 @@ mod tests {
         });
         assert!(!backoff.wait(&mut stop, &wake).await);
         stopper.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_failed_start_retry_releases_the_drain_gate_before_waiting() {
+        let queue = super::RunQueue::new();
+        let work = queue.begin_work().expect("a clean queue admits work");
+        queue.begin_drain();
+        let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+        let mut stop = stop_rx;
+        let wake = tokio::sync::Notify::new();
+        let mut backoff = super::RetryBackoff::new();
+        // Use the longest retry delay so the gate release is observable
+        // before the backoff ends.
+        for _ in 0..super::RETRY_DELAYS.len() {
+            backoff.next_delay();
+        }
+        let waiting = super::wait_for_start_retry(&mut backoff, &mut stop, &wake, work);
+        tokio::pin!(waiting);
+        let release = async {
+            assert!(
+                queue
+                    .wait_for_drain(std::time::Duration::from_millis(100))
+                    .await,
+                "a failed start holds no drain gate while it waits to retry"
+            );
+            stop_tx.send_replace(true);
+        };
+        let (retried, ()) = tokio::join!(waiting, release);
+        assert!(
+            !retried,
+            "stop interrupts the retry wait after the gate is released"
+        );
     }
 }
 

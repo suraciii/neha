@@ -346,16 +346,18 @@ async fn open_services(
     security: SecurityPolicy,
     deployment: DeploymentMode,
     kek: Option<Arc<dyn crate::kek::KekProvider>>,
-) -> Result<(Secrets, Arc<crate::push::Push>, Arc<ModelClient>), ServerError> {
+) -> Result<(Arc<Secrets>, Arc<crate::push::Push>, Arc<ModelClient>), ServerError> {
     let record = store.record();
-    let secrets = Secrets::load_with_kek(
-        home,
-        record.clone(),
-        store.space_scope().to_owned(),
-        deployment,
-        kek,
-    )
-    .await?;
+    let secrets = Arc::new(
+        Secrets::load_with_kek(
+            home,
+            record.clone(),
+            store.space_scope().to_owned(),
+            deployment,
+            kek,
+        )
+        .await?,
+    );
     if let Err(error) = crate::legacy::import(home, &record, &secrets).await {
         if !store.legacy_import_done().await.unwrap_or(false) {
             secrets.mark_legacy_import_pending();
@@ -373,9 +375,15 @@ async fn open_services(
         .unwrap_or_else(|| "mailto:neha@localhost".to_owned());
     let push = match shared {
         Some(shared) => {
-            crate::push::Push::with_http(record, &secrets, push_contact, shared.push_http()).await
+            crate::push::Push::with_http(
+                record,
+                Arc::clone(&secrets),
+                push_contact,
+                shared.push_http(),
+            )
+            .await
         }
-        None => crate::push::Push::open(record, &secrets, push_contact).await,
+        None => crate::push::Push::open(record, Arc::clone(&secrets), push_contact).await,
     };
     let model = match shared {
         Some(shared) => shared.model_client(),
@@ -912,7 +920,6 @@ impl SpaceServer {
             kek,
         )
         .await?;
-        let secrets = Arc::new(secrets);
         let channels =
             crate::channel::Channels::open(store.record(), Arc::clone(&secrets), &policy.security)
                 .await;

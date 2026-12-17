@@ -54,10 +54,12 @@ const HEARTBEAT_ACQUIRE_TIMEOUT: Duration = Duration::from_secs(2);
 const RUNTIME_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long a runtime connection may live before the pool replaces it.
 const RUNTIME_MAX_LIFETIME: Duration = Duration::from_secs(600);
-/// Server-side statement timeout for runtime business and control queries.
-const RUNTIME_STATEMENT_TIMEOUT_MS: u32 = 30_000;
-/// Server-side statement timeout for Pod heartbeats.
-const HEARTBEAT_STATEMENT_TIMEOUT_MS: u32 = 2_000;
+/// Transaction-local statement timeout for scoped Space transactions.
+///
+/// It is set through `set_space_config` instead of a startup `options`
+/// parameter so pooled connections stay compatible with PgBouncer transaction
+/// pooling, which rejects the `options` startup parameter.
+pub(crate) const SPACE_STATEMENT_TIMEOUT_MS: u32 = 30_000;
 
 /// Returns the process-wide fairness permit for one Space id.
 pub fn space_semaphore(space_id: Id) -> Arc<tokio::sync::Semaphore> {
@@ -146,15 +148,8 @@ pub async fn shared_pool(url: &str) -> Result<Arc<PgPool>, PgError> {
     let options = url
         .parse::<PgConnectOptions>()?
         .statement_cache_capacity(statement_cache_capacity);
-    let pool = Arc::new(
-        build_runtime_pool(
-            options,
-            max_connections,
-            RUNTIME_ACQUIRE_TIMEOUT,
-            RUNTIME_STATEMENT_TIMEOUT_MS,
-        )
-        .await?,
-    );
+    let pool =
+        Arc::new(build_runtime_pool(options, max_connections, RUNTIME_ACQUIRE_TIMEOUT).await?);
     let mut pools = POOLS.lock().expect("PostgreSQL pool registry");
     Ok(Arc::clone(pools.entry(url.to_owned()).or_insert(pool)))
 }
@@ -170,15 +165,8 @@ async fn shared_pool_with(
     let options = url
         .parse::<PgConnectOptions>()?
         .statement_cache_capacity(statement_cache);
-    let pool = Arc::new(
-        build_runtime_pool(
-            options,
-            max_connections,
-            RUNTIME_ACQUIRE_TIMEOUT,
-            RUNTIME_STATEMENT_TIMEOUT_MS,
-        )
-        .await?,
-    );
+    let pool =
+        Arc::new(build_runtime_pool(options, max_connections, RUNTIME_ACQUIRE_TIMEOUT).await?);
     let mut pools = POOLS.lock().expect("PostgreSQL pool registry");
     Ok(Arc::clone(pools.entry(url.to_owned()).or_insert(pool)))
 }
@@ -243,7 +231,6 @@ pub async fn control_pool_from(pool: &PgPool) -> Result<PgPool, PgError> {
         pool.connect_options().as_ref().clone(),
         2,
         CONTROL_ACQUIRE_TIMEOUT,
-        RUNTIME_STATEMENT_TIMEOUT_MS,
     )
     .await
 }
@@ -259,21 +246,23 @@ pub async fn heartbeat_pool_from(pool: &PgPool) -> Result<PgPool, PgError> {
         pool.connect_options().as_ref().clone(),
         2,
         HEARTBEAT_ACQUIRE_TIMEOUT,
-        HEARTBEAT_STATEMENT_TIMEOUT_MS,
     )
     .await
 }
 
-/// Builds a runtime pool with bounded acquisition and server-side statement
-/// timeouts plus a bounded connection lifetime.
+/// Builds a runtime pool with bounded acquisition and a bounded connection
+/// lifetime.
+///
+/// No `statement_timeout` startup option is sent: server-side statement
+/// timeouts are set transaction-locally through `set_space_config` (and every
+/// heartbeat/control/drain step is also bounded by client timeouts), keeping
+/// the pool compatible with PgBouncer transaction pooling.
 async fn build_runtime_pool(
     options: PgConnectOptions,
     max_connections: u32,
     acquire_timeout: Duration,
-    statement_timeout_ms: u32,
 ) -> Result<PgPool, PgError> {
     validate_max_connections(max_connections)?;
-    let options = options.options([("statement_timeout", statement_timeout_ms.to_string())]);
     Ok(PgPoolOptions::new()
         .max_connections(max_connections)
         .acquire_timeout(acquire_timeout)
@@ -615,13 +604,55 @@ mod tests {
         let options = "postgres://127.0.0.1:1/unused"
             .parse::<PgConnectOptions>()
             .unwrap();
-        let err = super::build_runtime_pool(options, 0, std::time::Duration::from_secs(1), 30_000)
+        let err = super::build_runtime_pool(options, 0, std::time::Duration::from_secs(1))
             .await
             .unwrap_err();
         assert!(
             matches!(&err, super::PgError::Config(message) if message.contains("at least 2")),
             "{err}"
         );
+    }
+
+    #[tokio::test]
+    async fn runtime_connections_keep_statement_timeout_out_of_startup_options() {
+        let Some(url) = test_database_url() else {
+            eprintln!("skipping PostgreSQL startup-option test: NEHA_TEST_DATABASE_URL is not set");
+            return;
+        };
+        let pool = build_pool(&url, None).await.unwrap();
+        // No startup `options=-c statement_timeout=...` is sent (PgBouncer
+        // transaction pooling would reject it): a fresh runtime connection
+        // keeps the server default.
+        let mut conn = pool.acquire().await.unwrap();
+        let timeout: String = sqlx::query_scalar("SHOW statement_timeout")
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap();
+        assert_eq!(timeout, "0", "the runtime pool sent a startup option");
+        drop(conn);
+
+        // Scoped transactions set the RLS Space id and a local 30s timeout in
+        // the same statement; the timeout disappears with the transaction.
+        let mut tx = pool.begin().await.unwrap();
+        let space = uuid::Uuid::new_v4();
+        crate::db::set_space_config(&mut tx, space).await.unwrap();
+        let timeout: String = sqlx::query_scalar("SHOW statement_timeout")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+        assert_eq!(timeout, "30s");
+        let configured: String = sqlx::query_scalar("SELECT current_setting('neha.space_id')")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+        assert_eq!(configured, space.to_string());
+        tx.rollback().await.unwrap();
+        let timeout: String = sqlx::query_scalar("SHOW statement_timeout")
+            .fetch_one(&mut *pool.acquire().await.unwrap())
+            .await
+            .unwrap();
+        assert_eq!(timeout, "0");
+        pool.close().await;
     }
 
     #[tokio::test]

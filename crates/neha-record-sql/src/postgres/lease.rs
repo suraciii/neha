@@ -71,6 +71,14 @@ impl SpaceLease {
         let Some(fencing_token) = fencing_token else {
             return Err(StoreError::AlreadyOwned);
         };
+        // The watchdog may self-fence this Pod (or shutdown may start draining
+        // it) while the acquire statement is in flight. Re-check before commit
+        // so a fenced Pod never commits ownership; rolling back leaves the old
+        // owner or expiry state untouched for recovery.
+        if node.is_fenced() || node.is_draining() {
+            let _ = tx.rollback().await;
+            return Err(StoreError::AlreadyOwned);
+        }
         tx.commit().await?;
         neha_telemetry::metrics::install().cluster_lease_acquired();
         Ok(Self {
@@ -347,12 +355,14 @@ mod tests {
 
     async fn lease_owner(pool: &PgPool, space_id: Id) -> Option<Uuid> {
         let mut tx = ScopedPgTx::begin_read(pool, space_id).await.unwrap();
-        let owner: Option<Uuid> =
-            sqlx::query_scalar("SELECT owner_pod_id FROM space_leases WHERE space_id = $1")
-                .bind(*space_id.as_uuid())
-                .fetch_one(tx.conn_mut())
-                .await
-                .unwrap();
+        let owner: Option<Uuid> = sqlx::query_scalar::<_, Option<Uuid>>(
+            "SELECT owner_pod_id FROM space_leases WHERE space_id = $1",
+        )
+        .bind(*space_id.as_uuid())
+        .fetch_optional(tx.conn_mut())
+        .await
+        .unwrap()
+        .flatten();
         tx.commit().await.unwrap();
         owner
     }
@@ -436,6 +446,83 @@ mod tests {
         );
         drop(node);
         drop(control_pool);
+        pool.close().await;
+        crate::postgres::drop_test_schema(&url, &schema)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn acquire_rolls_back_when_the_pod_fences_while_the_lease_is_in_flight() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            eprintln!("skipping PostgreSQL lease fencing test: NEHA_TEST_DATABASE_URL is not set");
+            return;
+        };
+        let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let control_pool = crate::postgres::control_pool_from(&pool).await.unwrap();
+        let admin = crate::postgres::test_admin_pool(&url, &schema)
+            .await
+            .unwrap();
+        let heartbeat = neha_sql::postgres::heartbeat_pool_from(&pool)
+            .await
+            .unwrap();
+        let node =
+            ClusterNode::start_without_override(heartbeat, "127.0.0.1:7337".to_owned(), "default")
+                .await
+                .unwrap();
+        node.stop_heartbeat_for_test().await;
+
+        // Hold a conflicting lock so `acquire` passes its entry guard and blocks
+        // inside the acquire statement, then fence the Pod before it can commit.
+        let mut block = admin.begin().await.unwrap();
+        sqlx::query("LOCK TABLE space_leases IN SHARE MODE")
+            .execute(&mut *block)
+            .await
+            .unwrap();
+        let space_id = Id::new();
+        let acquire = {
+            let control_pool = control_pool.clone();
+            let node = Arc::clone(&node);
+            tokio::spawn(async move { SpaceLease::acquire(control_pool, space_id, node).await })
+        };
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                let blocked: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM pg_locks l \
+                     JOIN pg_class c ON c.oid = l.relation \
+                     JOIN pg_namespace n ON n.oid = c.relnamespace \
+                     WHERE n.nspname = current_schema() AND c.relname = 'space_leases' \
+                       AND NOT l.granted)",
+                )
+                .fetch_one(&admin)
+                .await
+                .unwrap();
+                if blocked {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the acquire statement is blocked on the lease table lock");
+        node.expire_watchdog_for_test();
+        assert!(node.is_fenced());
+        block.rollback().await.unwrap();
+
+        let result = acquire.await.unwrap();
+        assert!(
+            matches!(result, Err(StoreError::AlreadyOwned)),
+            "a Pod that fenced while acquiring must not keep the lease"
+        );
+        assert_eq!(
+            lease_owner(&pool, space_id).await,
+            None,
+            "the rolled-back acquire leaves no lease row for the fenced Pod"
+        );
+
+        drop(node);
+        drop(control_pool);
+        admin.close().await;
         pool.close().await;
         crate::postgres::drop_test_schema(&url, &schema)
             .await

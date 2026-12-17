@@ -35,7 +35,9 @@ pub mod screen;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 
-pub use channel::{connect_websocket, http_status, refused_by_proxy, refused_credential};
+pub use channel::{
+    connect_websocket, http_status, refused_by_proxy, refused_credential, unconfirmed_trees,
+};
 pub use config::{
     Config, config_directory, config_directory_from, is_loopback_host, is_loopback_space_url,
     localhost_subdomain_target, normalized_any_space_url, normalized_space_url,
@@ -53,7 +55,24 @@ const RECONNECT_MIN: Duration = Duration::from_secs(1);
 
 /// How many consecutive proxy refusals (HTTP 403) the daemon tolerates before
 /// treating the refusal as a policy misconfiguration.
-const MAX_PROXY_REFUSALS: u32 = 3;
+///
+/// The first attempt plus the four backoffs below span 32s, so a proxy reload
+/// or Host policy change has time to finish before the daemon gives up. The
+/// fifth consecutive refusal ends the retry loop.
+const MAX_PROXY_REFUSALS: u32 = 5;
+
+/// The production delay before retrying after each consecutive proxy refusal
+/// (HTTP 403): 2s, 5s, 10s, then 15s.
+///
+/// Together with [`MAX_PROXY_REFUSALS`] this covers a 32s tolerance window.
+/// The schedule is independent of the ordinary reconnect backoff, which stays
+/// at 1s for a Hosted Worker through its lease window.
+const PROXY_REFUSAL_BACKOFF: [Duration; 4] = [
+    Duration::from_secs(2),
+    Duration::from_secs(5),
+    Duration::from_secs(10),
+    Duration::from_secs(15),
+];
 
 /// The first retry delay this crate's unit tests use, so a retry assertion
 /// does not sleep seconds; the reconnect policy itself is unchanged.
@@ -69,6 +88,28 @@ fn reconnect_min() -> Duration {
     #[cfg(not(test))]
     {
         RECONNECT_MIN
+    }
+}
+
+/// Returns the delay before retrying after `refusals` consecutive proxy
+/// refusals (HTTP 403).
+///
+/// Production uses the [`PROXY_REFUSAL_BACKOFF`] schedule as written. This
+/// crate's unit tests scale the same schedule down by a thousand so a refusal
+/// streak is observed without waiting half a minute; the order and count stay
+/// identical, and the tests assert the production constants cover 30s.
+fn proxy_refusal_delay(refusals: u32) -> Duration {
+    let index = usize::try_from(refusals.saturating_sub(1))
+        .unwrap_or(PROXY_REFUSAL_BACKOFF.len() - 1)
+        .min(PROXY_REFUSAL_BACKOFF.len() - 1);
+    let production = PROXY_REFUSAL_BACKOFF[index];
+    #[cfg(test)]
+    {
+        production / 1000
+    }
+    #[cfg(not(test))]
+    {
+        production
     }
 }
 
@@ -279,6 +320,7 @@ pub async fn serve_space(
         if stop_asked {
             break served;
         }
+        let mut proxy_refusal = false;
         let failed = match served {
             Ok(()) => {
                 proxy_refusals = 0;
@@ -287,7 +329,7 @@ pub async fn serve_space(
             Err(error) => {
                 // A tree that could not confirm its exit is not a lost
                 // connection: reconnecting would hide a process still running.
-                if error.downcast_ref::<channel::UnconfirmedTrees>().is_some() {
+                if channel::unconfirmed_trees(&error) {
                     tracing::error!(
                         target: "neha::computer",
                         event = "computer.connect.failed",
@@ -314,12 +356,15 @@ pub async fn serve_space(
                     );
                     break Err(error);
                 }
-                // A Space that rejected this machine's credential will keep
-                // rejecting it until the machine pairs again; retrying forever
-                // would hide that from the User. A proxy refusal is different:
-                // a proxy reload or Host policy change can refuse an upgrade
-                // briefly, so a 403 is retried a few times before ending.
+                // A Space that rejected this machine's credential with a 401
+                // will keep rejecting it until the machine pairs again;
+                // retrying forever would hide that from the User. A 403 is a
+                // proxy or Host policy answer instead: a proxy reload or
+                // policy change can refuse an upgrade briefly, so it gets its
+                // own wide backoff window and is never reported as a revoked
+                // credential.
                 if channel::refused_by_proxy(&error) {
+                    proxy_refusal = true;
                     proxy_refusals = proxy_refusals.saturating_add(1);
                     if proxy_refusals >= MAX_PROXY_REFUSALS {
                         tracing::error!(
@@ -330,7 +375,7 @@ pub async fn serve_space(
                             computer_id = %config.computer,
                             reason = "proxy",
                             error_kind = "proxy",
-                            "the Local Computer's pairing was refused and will not be retried"
+                            "the Space's proxy refused this Computer's channel after its retry window"
                         );
                         break Err(error);
                     }
@@ -345,7 +390,7 @@ pub async fn serve_space(
                             computer_id = %config.computer,
                             reason = "credential",
                             error_kind = "credential",
-                            "the Local Computer's pairing was refused and will not be retried"
+                            "the Space refused this Computer's credential and will not be retried"
                         );
                         break Err(error);
                     }
@@ -383,10 +428,16 @@ pub async fn serve_space(
             consecutive_failures = 0;
             retry = reconnect_min();
             proxy_refusals = 0;
-        } else {
+        } else if !proxy_refusal {
             consecutive_failures = consecutive_failures.saturating_add(1);
         }
-        let (base, next_retry) = next_reconnect_delay(worker, consecutive_failures, retry);
+        let (base, next_retry) = if proxy_refusal {
+            // A proxy refusal keeps its own schedule and does not advance the
+            // ordinary reconnect backoff.
+            (proxy_refusal_delay(proxy_refusals), retry)
+        } else {
+            next_reconnect_delay(worker, consecutive_failures, retry)
+        };
         if let Some(error) = failed {
             tracing::warn!(
                 target: "neha::computer",
@@ -472,8 +523,9 @@ mod tests {
     use crate::{DeviceFrame, HostFrame};
 
     use super::{
-        ORPHAN_DISCONNECT, RECONNECT_MIN, boot_token, next_reconnect_delay, orphaned,
-        parse_orphan_disconnect, reconnect_min,
+        MAX_PROXY_REFUSALS, ORPHAN_DISCONNECT, PROXY_REFUSAL_BACKOFF, RECONNECT_MIN, boot_token,
+        next_reconnect_delay, orphaned, parse_orphan_disconnect, proxy_refusal_delay,
+        reconnect_min,
     };
 
     /// A Worker whose Space went away for good must not sit in its container
@@ -560,6 +612,56 @@ mod tests {
             assert_eq!(base, Duration::from_secs(expected));
             current = next;
         }
+    }
+
+    /// A proxy refusal has its own retry window: the production schedule must
+    /// cover at least 30s before the daemon gives up, while the backoff order
+    /// stays increasing.
+    #[test]
+    fn proxy_refusals_cover_a_usable_reload_window() {
+        let window: Duration = PROXY_REFUSAL_BACKOFF.iter().sum();
+        assert!(
+            window >= Duration::from_secs(30),
+            "a 403 retry window shorter than 30s gives a proxy reload no time: {window:?}"
+        );
+        assert_eq!(
+            PROXY_REFUSAL_BACKOFF.len() + 1,
+            MAX_PROXY_REFUSALS as usize,
+            "one attempt plus one backoff per tolerated refusal"
+        );
+        assert!(
+            PROXY_REFUSAL_BACKOFF
+                .windows(2)
+                .all(|pair| pair[0] < pair[1]),
+            "the proxy refusal backoff grows: {PROXY_REFUSAL_BACKOFF:?}"
+        );
+        let delays = (1..MAX_PROXY_REFUSALS)
+            .map(proxy_refusal_delay)
+            .collect::<Vec<_>>();
+        assert!(
+            delays.windows(2).all(|pair| pair[0] < pair[1]),
+            "the retry delays follow the production order: {delays:?}"
+        );
+    }
+
+    /// Only a 401 says the credential is dead. A 403 is a proxy or Host policy
+    /// answer, so it must never be classified as a credential refusal.
+    #[test]
+    fn only_a_401_is_a_credential_refusal() {
+        use tokio_tungstenite::tungstenite;
+
+        let refused = |status| {
+            let response = tungstenite::http::Response::builder()
+                .status(status)
+                .body(None)
+                .unwrap();
+            anyhow::Error::new(tungstenite::Error::Http(Box::new(response)))
+                .context("the upgrade failed")
+        };
+        assert!(super::channel::refused_credential(&refused(401)));
+        assert!(!super::channel::refused_by_proxy(&refused(401)));
+        assert!(!super::channel::refused_credential(&refused(403)));
+        assert!(super::channel::refused_by_proxy(&refused(403)));
     }
 
     /// A mock Space's side of one channel.
@@ -685,11 +787,11 @@ mod tests {
         }
     }
 
-    /// A proxy may refuse a channel while it reloads; a transient 403 is
-    /// retried, and a channel that got through resets the refusal streak so
-    /// two earlier refusals plus one later do not count as three in a row.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn transient_proxy_refusals_reconnect_and_reset_after_a_served_channel() {
+    /// A proxy may refuse a channel while it reloads; transient 403s are
+    /// retried through the whole window, and a channel that got through resets
+    /// the refusal streak so earlier refusals plus one later do not add up to
+    /// the fatal count.
+    async fn transient_proxy_refusals_recover(worker: bool) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let directory = tempfile::tempdir().unwrap();
@@ -697,10 +799,12 @@ mod tests {
         let (stop, stopped) = watch::channel(false);
         let (connected_tx, connected_rx) = oneshot::channel();
         let mock = tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.unwrap();
-            refuse(stream, 403).await;
-            let (stream, _) = listener.accept().await.unwrap();
-            refuse(stream, 403).await;
+            // One short of the fatal count: every retry of the window is
+            // tolerated and the next attempt must be allowed through.
+            for _ in 0..(MAX_PROXY_REFUSALS - 1) {
+                let (stream, _) = listener.accept().await.unwrap();
+                refuse(stream, 403).await;
+            }
             // A served channel proves the Space accepted this Computer and
             // clears the refusal streak before it drops.
             let served = accept_and_serve(&listener).await;
@@ -712,15 +816,15 @@ mod tests {
             std::future::pending::<()>().await;
         });
         let daemon = tokio::spawn(async move {
-            super::serve_space(config, true, Vec::new(), Vec::new(), stopped, None).await
+            super::serve_space(config, worker, Vec::new(), Vec::new(), stopped, None).await
         });
 
-        tokio::time::timeout(Duration::from_secs(5), connected_rx)
+        tokio::time::timeout(Duration::from_secs(10), connected_rx)
             .await
             .expect("the daemon retries transient 403s and reconnects")
             .expect("the mock Space keeps serving");
         stop.send_replace(true);
-        let outcome = tokio::time::timeout(Duration::from_secs(5), daemon)
+        let outcome = tokio::time::timeout(Duration::from_secs(10), daemon)
             .await
             .expect("the daemon stops")
             .expect("the daemon task ends");
@@ -728,10 +832,21 @@ mod tests {
         mock.abort();
     }
 
-    /// Three consecutive proxy refusals are a policy misconfiguration, so the
-    /// daemon ends its retry loop instead of hammering a refusing proxy.
     #[tokio::test(flavor = "multi_thread")]
-    async fn three_proxy_refusals_end_the_daemon() {
+    async fn transient_proxy_refusals_reconnect_and_reset_after_a_served_channel() {
+        transient_proxy_refusals_recover(true).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_local_computer_recovers_from_transient_proxy_refusals_within_the_window() {
+        transient_proxy_refusals_recover(false).await;
+    }
+
+    /// A persistent proxy refusal is a policy misconfiguration once its retry
+    /// window is spent, so the daemon ends its retry loop instead of hammering
+    /// a refusing proxy. It reports a proxy failure, never a revoked credential.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn persistent_proxy_refusals_end_the_daemon_after_the_window() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let directory = tempfile::tempdir().unwrap();
@@ -750,17 +865,21 @@ mod tests {
         let (_stop, stopped) = watch::channel(false);
 
         let error = tokio::time::timeout(
-            Duration::from_secs(5),
+            Duration::from_secs(10),
             super::serve_space(config, true, Vec::new(), Vec::new(), stopped, None),
         )
         .await
-        .expect("three proxy refusals end the retry loop")
+        .expect("persistent proxy refusals end the retry loop")
         .expect_err("a persistent proxy refusal is not retried forever");
         assert!(super::channel::refused_by_proxy(&error), "{error:#}");
+        assert!(
+            !super::channel::refused_credential(&error),
+            "a 403 is not a revoked credential: {error:#}"
+        );
         assert_eq!(
             attempts.load(Ordering::SeqCst),
-            3,
-            "the daemon tries a proxy refusal three times, no more"
+            MAX_PROXY_REFUSALS as usize,
+            "the daemon tries a proxy refusal through its whole window, no more"
         );
         mock.abort();
     }

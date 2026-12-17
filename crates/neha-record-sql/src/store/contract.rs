@@ -25,8 +25,8 @@ use crate::store::read::{
     WakeupHydrationRequest,
 };
 use crate::store::{
-    AppendRequest, ContinuationWrite, MemberQuotaWrite, QuotaPolicyWrite, ReasoningRow,
-    ReasoningWrite, RoutingIds, RunMetadataWrite, SecretWrite, Store, StoreError,
+    AppendRequest, ContinuationWrite, InboundClaim, MemberQuotaWrite, QuotaPolicyWrite,
+    ReasoningRow, ReasoningWrite, RoutingIds, RunMetadataWrite, SecretWrite, Store, StoreError,
     StoredChannelConnection, StoredPushSubscription, VaultValueWrite,
 };
 
@@ -1931,20 +1931,22 @@ async fn channel_narrow_updates_respect_generation_and_track_inbound<F: Contract
             .await
             .unwrap()
     );
-    assert!(
+    assert_eq!(
         fixture
             .store
             .begin_channel_inbound(connection.id, "message-1".to_owned(), 1)
             .await
-            .unwrap()
+            .unwrap(),
+        InboundClaim::Claimed
     );
-    assert!(
-        !fixture
+    assert_eq!(
+        fixture
             .store
             .begin_channel_inbound(connection.id, "message-1".to_owned(), 1)
             .await
             .unwrap(),
-        "a second claim is refused"
+        InboundClaim::InflightPending,
+        "a live inflight claim is pending, not finalized"
     );
     fixture
         .store
@@ -2011,38 +2013,42 @@ async fn channel_inbound_stale_inflight_can_be_reclaimed<F: ContractFixture>() {
     let stale = 3 * 60 * 1_000_000_i64;
 
     // An inflight claim blocks another delivery until the stale window passes.
-    assert!(
+    assert_eq!(
         fixture
             .store
             .begin_channel_inbound(connection.id, "message-stale".to_owned(), start)
             .await
-            .unwrap()
+            .unwrap(),
+        InboundClaim::Claimed
     );
-    assert!(
-        !fixture
+    assert_eq!(
+        fixture
             .store
             .begin_channel_inbound(connection.id, "message-stale".to_owned(), start + stale - 1,)
             .await
             .unwrap(),
-        "a live inflight claim is refused"
+        InboundClaim::InflightPending,
+        "a live inflight claim is pending"
     );
 
     // Once the claim is at least three minutes old a later poller takes it
     // over and refreshes the claim time.
-    assert!(
+    assert_eq!(
         fixture
             .store
             .begin_channel_inbound(connection.id, "message-stale".to_owned(), start + stale)
             .await
             .unwrap(),
+        InboundClaim::Claimed,
         "a stale inflight claim is taken over"
     );
-    assert!(
-        !fixture
+    assert_eq!(
+        fixture
             .store
             .begin_channel_inbound(connection.id, "message-stale".to_owned(), start + stale + 1,)
             .await
             .unwrap(),
+        InboundClaim::InflightPending,
         "the takeover restarts the stale window"
     );
 
@@ -2057,8 +2063,8 @@ async fn channel_inbound_stale_inflight_can_be_reclaimed<F: ContractFixture>() {
         )
         .await
         .unwrap();
-    assert!(
-        !fixture
+    assert_eq!(
+        fixture
             .store
             .begin_channel_inbound(
                 connection.id,
@@ -2067,6 +2073,7 @@ async fn channel_inbound_stale_inflight_can_be_reclaimed<F: ContractFixture>() {
             )
             .await
             .unwrap(),
+        InboundClaim::Finalized,
         "a routed receipt is never taken over"
     );
     fixture
@@ -2079,8 +2086,8 @@ async fn channel_inbound_stale_inflight_can_be_reclaimed<F: ContractFixture>() {
         )
         .await
         .unwrap();
-    assert!(
-        !fixture
+    assert_eq!(
+        fixture
             .store
             .begin_channel_inbound(
                 connection.id,
@@ -2089,6 +2096,7 @@ async fn channel_inbound_stale_inflight_can_be_reclaimed<F: ContractFixture>() {
             )
             .await
             .unwrap(),
+        InboundClaim::Finalized,
         "a dropped receipt is never taken over"
     );
 }

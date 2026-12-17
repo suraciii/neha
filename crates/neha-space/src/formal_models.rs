@@ -106,6 +106,9 @@ struct ClusterCoverage {
     rejoin_stale_writes_rejected: usize,
     rejoin_stale_writes_rejected_after_new_commit: usize,
     rejoin_acquire_blocked_by_fresh_owner: usize,
+    rejoin_with_live_peer: usize,
+    peer_takeovers_from_rejoin: usize,
+    rejoin_writes_rejected_by_peer_takeover: usize,
 }
 
 impl ClusterState {
@@ -160,19 +163,23 @@ impl ClusterState {
             ));
         }
         let rejoin = usize::from(REJOIN_POD);
-        if self.pod_rejoined && !(self.pod_watchdog_fenced[0] && self.pod_watchdog_fenced[1]) {
+        if self.pod_rejoined && !self.pod_watchdog_fenced[0] {
             return Err(
-                "new identity rejoined while a historical Pod could recover from fencing".into(),
+                "new identity rejoined while its historical identity could recover from fencing"
+                    .into(),
             );
         }
+        // The new identity replaces historical identity 0 and must carry a
+        // strictly newer token than that fenced identity ever held. Peer 1 is
+        // an independent live Pod: it may acquire a token newer than the new
+        // identity's token while both run concurrently.
         if self.pod_rejoined
             && self.pod_held_token[rejoin] > 0
-            && (self.pod_held_token[rejoin] <= self.pod_held_token[0]
-                || self.pod_held_token[rejoin] <= self.pod_held_token[1])
+            && self.pod_held_token[rejoin] <= self.pod_held_token[0]
         {
             return Err(format!(
-                "new identity token {} is not newer than historical tokens ({}, {})",
-                self.pod_held_token[rejoin], self.pod_held_token[0], self.pod_held_token[1]
+                "new identity token {} is not newer than its historical identity's token {}",
+                self.pod_held_token[rejoin], self.pod_held_token[0]
             ));
         }
         if !self.pod_rejoined
@@ -260,6 +267,9 @@ impl ClusterState {
                         && prev != pod
                     {
                         coverage.takeovers += 1;
+                        if self.pod_rejoined && prev == REJOIN_POD && pod < HISTORICAL_PODS {
+                            coverage.peer_takeovers_from_rejoin += 1;
+                        }
                     }
                     if pod == REJOIN_POD {
                         coverage.rejoin_token_acquisitions += 1;
@@ -346,6 +356,14 @@ impl ClusterState {
                             coverage.rejoin_stale_writes_rejected_after_new_commit += 1;
                         }
                     }
+                    if self.pod_rejoined
+                        && pod == REJOIN_POD
+                        && self.pg_owner.is_some_and(|owner| owner < HISTORICAL_PODS)
+                    {
+                        // A live historical peer took over the lease from the
+                        // new identity; its delayed write must fail closed.
+                        coverage.rejoin_writes_rejected_by_peer_takeover += 1;
+                    }
                 }
                 nexts.push((ClusterAction::PodCommitWrite(pod), next));
             }
@@ -363,19 +381,18 @@ impl ClusterState {
 
         // 7b. A node whose historical Pod identity self-fenced rejoins with a
         //     brand-new identity in `REJOIN_POD`: no old lease, not fenced, fresh
-        //     heartbeat. Historical identities 0/1 keep their state — in particular
-        //     `pod_watchdog_fenced = true` forever — and are never reused.
-        //     To keep the exhaustive space bounded, rejoin is explored only while
-        //     both historical identities are fenced and the old generation issued
-        //     at most one fencing token (`pg_token <= 1`). The un-rejoined space
-        //     already covers multi-takeover histories; after rejoin the new identity
+        //     heartbeat. Historical identities 0/1 keep their state in particular
+        //     `pod_watchdog_fenced[0] = true` forever; identity 0 is never reused.
+        //     Identity 1 may still be alive, heartbeat-fresh, and concurrently
+        //     hold or take over the lease while the new identity joins, so the
+        //     post-rejoin space explores live-peer competition in both directions.
+        //     To keep the exhaustive space bounded, rejoin is explored only once
+        //     identity 0 is watchdog-fenced and while the old generation issued at
+        //     most one fencing token (`pg_token <= 1`). The un-rejoined space
+        //     already covers multi-takeover histories; after rejoin each identity
         //     can still acquire up to `MAX_CLUSTER_EPOCH` and interleave with every
         //     supervisor and control-plane transition.
-        if !self.pod_rejoined
-            && self.pod_watchdog_fenced[0]
-            && self.pod_watchdog_fenced[1]
-            && self.pg_token <= 1
-        {
+        if !self.pod_rejoined && self.pod_watchdog_fenced[0] && self.pg_token <= 1 {
             let p = usize::from(REJOIN_POD);
             let mut next = *self;
             next.pod_rejoined = true;
@@ -385,6 +402,9 @@ impl ClusterState {
             next.pod_local_stopped[p] = false;
             next.pod_inflight_tx_token[p] = 0;
             coverage.pod_rejoins += 1;
+            if !self.pod_watchdog_fenced[1] {
+                coverage.rejoin_with_live_peer += 1;
+            }
             nexts.push((ClusterAction::PodRejoinNewIdentity, next));
         }
 
@@ -550,7 +570,9 @@ fn cluster_lease_fencing_epoch_and_purge_tombstone_exhaustive_bfs() {
         "cluster_bfs: visited={} takeovers={} writes={} stale_writes_rejected={} \
          stale_sup_rejected={} purges={} post_purge_rejected={} rejoins={} \
          rejoin_acquires={} rejoin_writes={} rejoin_stale_writes_rejected={} \
-         rejoin_stale_after_new_commit={} rejoin_blocked_fresh_owner={}",
+         rejoin_stale_after_new_commit={} rejoin_blocked_fresh_owner={} \
+         rejoin_with_live_peer={} peer_takeovers_from_rejoin={} \
+         rejoin_writes_rejected_by_peer_takeover={}",
         visited.len(),
         coverage.takeovers,
         coverage.writes_committed,
@@ -564,6 +586,9 @@ fn cluster_lease_fencing_epoch_and_purge_tombstone_exhaustive_bfs() {
         coverage.rejoin_stale_writes_rejected,
         coverage.rejoin_stale_writes_rejected_after_new_commit,
         coverage.rejoin_acquire_blocked_by_fresh_owner,
+        coverage.rejoin_with_live_peer,
+        coverage.peer_takeovers_from_rejoin,
+        coverage.rejoin_writes_rejected_by_peer_takeover,
     );
     assert!(
         visited.len() > 2_000,
@@ -613,6 +638,18 @@ fn cluster_lease_fencing_epoch_and_purge_tombstone_exhaustive_bfs() {
     assert!(
         coverage.rejoin_acquire_blocked_by_fresh_owner > 0,
         "new identity must be blocked from stealing an old lease while the old heartbeat is fresh"
+    );
+    assert!(
+        coverage.rejoin_with_live_peer > 0,
+        "model must exercise a rejoin while the other historical Pod is still alive"
+    );
+    assert!(
+        coverage.peer_takeovers_from_rejoin > 0,
+        "an alive Peer must be able to take over the lease from the rejoined identity"
+    );
+    assert!(
+        coverage.rejoin_writes_rejected_by_peer_takeover > 0,
+        "a delayed write from the rejoined identity must be rejected after a live Peer takeover"
     );
 }
 

@@ -1507,7 +1507,7 @@ impl RecordBackend for PostgresStore {
         connection: Id,
         message_id: String,
         created_at: i64,
-    ) -> BoxFuture<'_, Result<bool, StoreError>> {
+    ) -> BoxFuture<'_, Result<neha_record::store::InboundClaim, StoreError>> {
         Box::pin(async move {
             (async move {
                 let mut tx = ScopedPgTx::begin_space_tx(&self.pool, self.space_id).await?;

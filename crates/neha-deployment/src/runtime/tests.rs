@@ -312,29 +312,40 @@ async fn reclamation_waits_for_an_in_flight_open_to_publish() {
     };
     tokio::time::timeout(Duration::from_secs(5), reached.notified())
         .await
-        .expect("the open initializes its runtime and holds the publication gate");
-    let mut reclaim = {
-        let hosting = Arc::clone(&hosting);
-        tokio::spawn(async move { hosting.reclaim_orphaned_opening().await })
-    };
-    // With the gate held across the whole opening-cell window, reclamation
-    // cannot abort the initialized runtime while the open is still in flight.
+        .expect("the open initializes its runtime and holds the shared publication gate");
+    let cell = hosting
+        .opening
+        .lock()
+        .await
+        .get(&space.id)
+        .cloned()
+        .expect("the in-flight opening cell");
+    let in_flight = cell
+        .get()
+        .and_then(|value| value.as_ref().ok())
+        .cloned()
+        .expect("the opening cell initialized");
+    // A live open holds the shared gate across the whole opening-cell window,
+    // so reclamation skips this cell immediately instead of waiting for it (or
+    // blocking the cluster/maintenance round behind it), and never aborts it.
+    tokio::time::timeout(
+        Duration::from_millis(500),
+        hosting.reclaim_orphaned_opening(),
+    )
+    .await
+    .expect("reclamation skips a live open without blocking");
     assert!(
-        tokio::time::timeout(Duration::from_millis(100), &mut reclaim)
-            .await
-            .is_err(),
-        "reclamation must wait for the publication gate"
+        !in_flight.is_closed(),
+        "reclamation must not abort a live open"
     );
+    assert!(hosting.opening.lock().await.contains_key(&space.id));
     release.notify_one();
     let opened = tokio::time::timeout(Duration::from_secs(5), opener)
         .await
         .expect("the open finishes")
         .expect("the open task")
         .expect("the open publishes");
-    tokio::time::timeout(Duration::from_secs(5), reclaim)
-        .await
-        .expect("reclamation finishes")
-        .expect("the reclaim task");
+    assert!(Arc::ptr_eq(&in_flight, &opened));
     assert!(!opened.is_closed(), "the in-flight open was never aborted");
     assert!(
         hosting
@@ -345,6 +356,80 @@ async fn reclamation_waits_for_an_in_flight_open_to_publish() {
             .is_some_and(|runtime| Arc::ptr_eq(runtime, &opened)),
         "the published runtime stays in the serving map"
     );
+    // Once published, a later reclamation keeps it open.
+    hosting.reclaim_orphaned_opening().await;
+    assert!(!opened.is_closed());
+    drop(directory);
+}
+
+#[cfg(any(test, feature = "test-support"))]
+#[tokio::test]
+async fn concurrent_cold_opens_share_one_opening_cell() {
+    let (directory, hosting, space) = deployment_with_space("shared-open").await;
+    let (reached, release) = crate::runtime::pause_after_open_init_for_test(space.id);
+    let first = {
+        let hosting = Arc::clone(&hosting);
+        tokio::spawn(async move { hosting.open_runtime("shared-open").await })
+    };
+    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+        .await
+        .expect("the first request initializes the shared opening cell");
+    // The second request joins the same in-flight open while the first holds
+    // the shared gate before publication: it must not wait behind a serialized
+    // gate or initialize a second runtime.
+    let second = tokio::time::timeout(Duration::from_secs(2), hosting.open_runtime("shared-open"))
+        .await
+        .expect("a concurrent cold open is not serialized behind the publication gate")
+        .expect("the second request publishes the runtime");
+    release.notify_one();
+    let first_published = tokio::time::timeout(Duration::from_secs(5), first)
+        .await
+        .expect("the first open finishes")
+        .expect("the first open task")
+        .expect("the first open publishes");
+    assert!(Arc::ptr_eq(&first_published, &second));
+    let steps = open_steps_for_test(space.id);
+    assert_eq!(
+        steps.iter().filter(|step| **step == "recovery").count(),
+        1,
+        "both requests share one open_space: {steps:?}"
+    );
+    assert!(!second.is_closed());
+    assert!(
+        hosting
+            .spaces
+            .lock()
+            .await
+            .get(&space.id)
+            .is_some_and(|runtime| Arc::ptr_eq(runtime, &second)),
+        "the shared runtime stays in the serving map"
+    );
+    drop(directory);
+}
+
+#[cfg(any(test, feature = "test-support"))]
+#[tokio::test]
+async fn slow_open_does_not_block_the_maintenance_round() {
+    let (directory, hosting, space) = deployment_with_space("maintenance-skip").await;
+    let (reached, release) = crate::runtime::pause_before_publish_for_test(space.id);
+    let opener = {
+        let hosting = Arc::clone(&hosting);
+        tokio::spawn(async move { hosting.open_runtime("maintenance-skip").await })
+    };
+    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+        .await
+        .expect("the open reaches its publish boundary");
+    tokio::time::timeout(Duration::from_millis(500), hosting.maintenance_round())
+        .await
+        .expect("maintenance skips the live open without blocking behind it")
+        .expect("the maintenance round succeeds");
+    release.notify_one();
+    let opened = tokio::time::timeout(Duration::from_secs(5), opener)
+        .await
+        .expect("the open finishes")
+        .expect("the open task")
+        .expect("the open publishes");
+    assert!(!opened.is_closed());
     drop(directory);
 }
 
@@ -2105,6 +2190,77 @@ async fn a_slow_open_from_a_fenced_identity_is_never_published_after_rejoin() {
         .unwrap();
 }
 
+#[cfg(all(feature = "postgres", feature = "test-support"))]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slow_open_stops_after_its_captured_identity_is_fenced_and_rejoined() {
+    let Some(url) = neha_space::postgres::test_database_url() else {
+        eprintln!(
+            "skipping PostgreSQL captured-identity open test: NEHA_TEST_DATABASE_URL is not set"
+        );
+        return;
+    };
+    let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+    let control = neha_space::postgres::control_pool_from(&pool)
+        .await
+        .unwrap();
+    let heartbeat = neha_space::postgres::heartbeat_pool_from(&pool)
+        .await
+        .unwrap();
+    let node = neha_space::postgres::cluster::ClusterNode::start(
+        heartbeat,
+        "127.0.0.1:7337".to_owned(),
+        "default",
+    )
+    .await
+    .unwrap();
+    let old_pod_id = node.pod_id();
+    let (_directory, mut hosting, space) = deployment_with_space("captured-fence").await;
+    crate::runtime::with_runtime_mut(&mut hosting, |runtime| {
+        runtime.cluster_test_pool = Some(((*pool).clone(), control.clone()));
+        runtime.placement =
+            SpacePlacement::cluster_with_node_for_test(Role::All, Arc::clone(&node));
+    });
+    let (reached, release) = pause_before_recovery_for_test(space.id);
+    let opener = tokio::spawn({
+        let hosting = Arc::clone(&hosting);
+        async move { hosting.open_runtime("captured-fence").await }
+    });
+    tokio::time::timeout(Duration::from_secs(5), reached.notified())
+        .await
+        .expect("the open reaches its pre-recovery pause");
+
+    node.expire_watchdog_for_test();
+    hosting
+        .cluster_round(false, &mut ClusterRejoin::default())
+        .await
+        .unwrap();
+    let next = hosting
+        .placement
+        .cluster_node()
+        .expect("a fresh identity registered");
+    assert_ne!(next.pod_id(), old_pod_id);
+    release.notify_one();
+    let result = tokio::time::timeout(Duration::from_secs(5), opener)
+        .await
+        .expect("the stalled open finishes")
+        .expect("the opener task");
+    assert_eq!(
+        result.err(),
+        Some(StatusCode::SERVICE_UNAVAILABLE),
+        "a runtime whose captured identity was fenced must not be published"
+    );
+    assert!(
+        open_steps_for_test(space.id).is_empty(),
+        "the captured fence stops the open before recovery or the Run pump wake"
+    );
+    assert!(hosting.spaces.lock().await.is_empty());
+    drop(hosting);
+    drop(node);
+    neha_space::postgres::drop_test_schema(&url, &schema)
+        .await
+        .unwrap();
+}
+
 #[cfg(feature = "test-support")]
 #[tokio::test]
 async fn an_exited_background_task_surfaces_through_wait_fatal_and_healthz() {
@@ -2166,6 +2322,81 @@ async fn an_exited_background_task_surfaces_through_wait_fatal_and_healthz() {
 }
 
 #[cfg(all(feature = "postgres", feature = "test-support"))]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fenced_pod_unloads_many_spaces_with_slow_sockets_concurrently_and_rejoins() {
+    let Some((directory, mut hosting, pool)) = postgres_hosting().await else {
+        return;
+    };
+    let heartbeat = neha_space::postgres::heartbeat_pool_from(&pool)
+        .await
+        .unwrap();
+    let node = neha_space::postgres::cluster::ClusterNode::start(
+        heartbeat,
+        "127.0.0.1:7337".to_owned(),
+        "default",
+    )
+    .await
+    .unwrap();
+    let old_pod_id = node.pod_id();
+    let mut spaces = Vec::new();
+    let mut sockets = Vec::new();
+    for index in 0..4 {
+        let space = Id::new();
+        let server = open_postgres_runtime(
+            directory.path().join(format!("slow-socket-{index}")),
+            Arc::clone(&pool),
+            space,
+        )
+        .await;
+        sockets.push(neha_space::test_support::server::hold_accepted_socket_for_test(&server));
+        let runtime = Arc::new(SpaceRuntime::from_server_for_test(server));
+        hosting
+            .spaces
+            .lock()
+            .await
+            .insert(space, Arc::clone(&runtime));
+        spaces.push((space, runtime));
+    }
+    crate::runtime::with_runtime_mut(&mut hosting, |runtime| {
+        runtime.placement =
+            SpacePlacement::cluster_with_node_for_test(Role::All, Arc::clone(&node));
+    });
+    neha_space::test_support::reset_fenced_socket_wait_peak_for_test();
+    node.expire_watchdog_for_test();
+    let started = tokio::time::Instant::now();
+    hosting
+        .cluster_round(false, &mut ClusterRejoin::default())
+        .await
+        .unwrap();
+    let elapsed = started.elapsed();
+    assert!(
+        !hosting.is_internally_fatal(),
+        "a fenced unload with slow sockets stays inside its budget"
+    );
+    assert!(
+        elapsed < crate::runtime::lifecycle::FENCED_UNLOAD_TIMEOUT,
+        "the fenced unload finishes within its budget: {elapsed:?}"
+    );
+    assert!(hosting.spaces.lock().await.is_empty());
+    for (space, runtime) in &spaces {
+        assert!(runtime.is_closed(), "Space {space} is closed");
+    }
+    assert!(
+        neha_space::test_support::fenced_socket_wait_peak_for_test() >= 4,
+        "all four Spaces wait on their slow sockets at the same time"
+    );
+    let next = hosting
+        .placement
+        .cluster_node()
+        .expect("a fresh identity registered");
+    assert_ne!(next.pod_id(), old_pod_id);
+    assert!(!next.is_fenced());
+    drop(sockets);
+    drop(hosting);
+    drop(node);
+}
+
+#[cfg(all(feature = "postgres", feature = "test-support"))]
 #[tokio::test]
 async fn shutdown_after_a_fatal_cluster_task_does_not_repoll_the_consumed_handle() {
     let directory = tempfile::tempdir().unwrap();
@@ -2210,6 +2441,93 @@ async fn shutdown_after_a_fatal_cluster_task_does_not_repoll_the_consumed_handle
     assert_eq!(fatal, "the Cluster task exited");
     listener_done.notify_one();
     running.shutdown().await;
+}
+
+#[cfg(all(feature = "postgres", feature = "test-support"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shutdown_waits_for_a_rejoin_drain_and_marks_the_published_identity_draining() {
+    let Some(url) = neha_space::postgres::test_database_url() else {
+        eprintln!(
+            "skipping PostgreSQL shutdown rejoin-drain test: NEHA_TEST_DATABASE_URL is not set"
+        );
+        return;
+    };
+    let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+    let heartbeat = neha_space::postgres::heartbeat_pool_from(&pool)
+        .await
+        .unwrap();
+    let old = neha_space::postgres::cluster::ClusterNode::start(
+        heartbeat.clone(),
+        "127.0.0.1:7337".to_owned(),
+        "default",
+    )
+    .await
+    .unwrap();
+    let (_directory, mut hosting, _space) = deployment_with_space("shutdown-rejoin-drain").await;
+    crate::runtime::with_runtime_mut(&mut hosting, |runtime| {
+        runtime.placement = SpacePlacement::cluster_with_node_for_test(Role::All, Arc::clone(&old));
+    });
+    let next = neha_space::postgres::cluster::ClusterNode::start(
+        heartbeat,
+        "127.0.0.1:7338".to_owned(),
+        "default",
+    )
+    .await
+    .unwrap();
+    let next_pod_id = next.pod_id();
+    let drained = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let drained_flag = Arc::clone(&drained);
+    let swap = {
+        let hosting = Arc::clone(&hosting);
+        let next = Arc::clone(&next);
+        let old = Arc::clone(&old);
+        tokio::spawn(async move {
+            // Simulate a rejoin that publishes a fresh identity right as
+            // shutdown has drained the old identity, then stalls before its
+            // own drain call.
+            while !old.is_draining() {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            hosting.placement.replace_cluster_node(next);
+            drained_flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            std::future::pending::<()>().await;
+        })
+    };
+    let listener_done = Arc::new(tokio::sync::Notify::new());
+    let listener_notify = Arc::clone(&listener_done);
+    let task = tokio::spawn(async move {
+        listener_notify.notified().await;
+    });
+    let maintenance = tokio::spawn(std::future::pending());
+    let running = RunningHosting {
+        addr: SocketAddr::from(([127, 0, 0, 1], 0)),
+        hosting: Arc::clone(&hosting),
+        task,
+        maintenance,
+        setup_url: None,
+        cluster_task: Some(swap),
+    };
+    listener_done.notify_one();
+    running.shutdown().await;
+    assert!(
+        drained.load(std::sync::atomic::Ordering::SeqCst),
+        "the rejoining identity was published before the cluster task was aborted"
+    );
+    let draining: bool = sqlx::query_scalar("SELECT draining FROM cluster_nodes WHERE pod_id = $1")
+        .bind(next_pod_id)
+        .fetch_one(pool.as_ref())
+        .await
+        .unwrap();
+    assert!(
+        draining,
+        "shutdown repeats the idempotent drain for the active rejoin identity"
+    );
+    drop(hosting);
+    drop(old);
+    drop(next);
+    neha_space::postgres::drop_test_schema(&url, &schema)
+        .await
+        .unwrap();
 }
 
 #[cfg(all(feature = "postgres", feature = "test-support"))]

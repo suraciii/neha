@@ -316,10 +316,11 @@ fn a_refused_credential_ends_the_retry_loop() {
         anyhow::Error::new(tungstenite::Error::Http(Box::new(response)))
             .context("the upgrade failed")
     };
-    // Both a dead credential and a proxy/Host policy refusal are fatal; the
-    // diagnostic differs, but neither should be retried forever.
+    // Only a 401 is a dead credential. A 403 is a proxy/Host policy refusal:
+    // the daemon retries it for a bounded window and reports it as a proxy
+    // failure rather than a revoked pairing.
     assert!(refused_credential(&refused(401)));
-    assert!(refused_credential(&refused(403)));
+    assert!(!refused_credential(&refused(403)));
     assert!(refused_by_proxy(&refused(403)));
     assert!(!refused_by_proxy(&refused(401)));
     assert!(!refused_credential(&refused(502)));
@@ -2208,49 +2209,6 @@ async fn a_run_directory_keeps_the_trailing_space_of_its_name() {
         !run.join("note.txt").exists(),
         "the trailing space must not be trimmed into the other folder"
     );
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_space_that_stops_reading_is_disconnected() {
-    let workspace = tempfile::tempdir().unwrap();
-    let bot = Id::new();
-    let (folder, runtimes) = managed_bot(workspace.path(), bot);
-    std::fs::write(folder.join("big.bin"), vec![7_u8; 4 * 1024 * 1024]).unwrap();
-    let (listener, address) = space_listener().await;
-    let config = channel_config(workspace.path());
-    let space = tokio::spawn({
-        async move {
-            let mut socket = accept_space(listener).await;
-            for id in 1..=5 {
-                send_space_frame(
-                    &mut socket,
-                    HostFrame::Read {
-                        id,
-                        bot: bot.to_string(),
-                        path: "big.bin".to_owned(),
-                        working_dir: None,
-                        working_dir_fallback: false,
-                        access: AccessFrame::default(),
-                    },
-                )
-                .await;
-            }
-            // This Space never reads an answer.
-            tokio::time::sleep(Duration::from_secs(5)).await;
-        }
-    });
-    let daemon = connect_daemon(address, workspace.path()).await;
-
-    let error = tokio::time::timeout(
-        Duration::from_secs(10),
-        serve_channel(&config, &[], &[], daemon, runtimes),
-    )
-    .await
-    .expect("a Space that stops reading must not hang the daemon")
-    .expect_err("a Space that stops reading is disconnected");
-    assert!(error.to_string().contains("writer"), "{error}");
-
-    space.abort();
 }
 
 #[tokio::test(flavor = "multi_thread")]

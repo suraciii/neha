@@ -41,6 +41,12 @@ pub struct SshRuntime {
     /// The Computer generation this runtime's settings snapshot belongs to.
     generation: u64,
     timeout: Duration,
+    /// The SFTP session settings every file action opens with.
+    ///
+    /// Production keeps the library's defaults; tests shorten the per-request
+    /// answer deadline to prove an inner SFTP timeout still evicts a dead
+    /// connection when the action's own deadline is longer.
+    sftp_config: SftpConfig,
     /// The encoder that turns a recognized image file into a picture.
     encoder: PictureEncoder,
     /// The directory the run works in; the workspace is the default.
@@ -70,10 +76,22 @@ impl SshRuntime {
             target,
             generation,
             timeout,
+            sftp_config: SftpConfig::default(),
             encoder,
             working_dir: None,
             picture: Mutex::new(None),
         }
+    }
+
+    /// Sets the per-request SFTP reply deadline (tests only).
+    ///
+    /// Production keeps the library's 10s default so an action answers within
+    /// its own time limit; a test sets a shorter one to reach the inner timeout
+    /// before the outer action deadline.
+    #[cfg(test)]
+    pub(crate) fn with_sftp_request_timeout(mut self, secs: u64) -> Self {
+        self.sftp_config.request_timeout_secs = secs;
+        self
     }
 
     /// Whether the Computer's settings or credential changed after this
@@ -176,11 +194,22 @@ impl SshRuntime {
     /// in a probe, so no action waits on a silent session forever.
     async fn sftp_channel(&self, lease: &SshLease) -> Result<russh::ChannelStream<Msg>, SshError> {
         let open = async {
-            let channel = lease.connection().open_session().await?;
+            let channel = match lease.connection().open_session().await {
+                Ok(channel) => channel,
+                Err(error) => {
+                    if lease.connection().is_closed() {
+                        lease.disconnect();
+                    }
+                    return Err(error);
+                }
+            };
             channel
                 .request_subsystem(true, "sftp")
                 .await
                 .map_err(|error| {
+                    if connection_error_evicts(&error) {
+                        lease.disconnect();
+                    }
                     SshError::Refused(format!(
                         "cannot request the SFTP subsystem: {}",
                         connection_failure_text(&error)
@@ -203,12 +232,20 @@ impl SshRuntime {
     /// Opens one high-level SFTP session on the action's connection.
     async fn sftp(&self, lease: &SshLease) -> Result<SftpSession, SshError> {
         let stream = self.sftp_channel(lease).await?;
-        match tokio::time::timeout(self.pool.setup_timeout(), SftpSession::new(stream)).await {
+        match tokio::time::timeout(
+            self.pool.setup_timeout(),
+            SftpSession::new_with_config(stream, self.sftp_config.clone()),
+        )
+        .await
+        {
             Ok(Ok(session)) => Ok(session),
-            Ok(Err(error)) => Err(SshError::Refused(format!(
-                "the SFTP subsystem is not available: {}",
-                sftp_error_text(&error)
-            ))),
+            Ok(Err(error)) => {
+                evict_on_sftp_failure(lease, &error);
+                Err(SshError::Refused(format!(
+                    "the SFTP subsystem is not available: {}",
+                    sftp_error_text(&error)
+                )))
+            }
             Err(_) => {
                 lease.disconnect();
                 Err(SshError::Refused(
@@ -226,13 +263,16 @@ impl SshRuntime {
     /// Its default configuration bounds every reply packet.
     async fn raw_sftp(&self, lease: &SshLease) -> Result<RawSftpSession, SshError> {
         let stream = self.sftp_channel(lease).await?;
-        let session = RawSftpSession::new_with_config(stream, SftpConfig::default());
+        let session = RawSftpSession::new_with_config(stream, self.sftp_config.clone());
         match tokio::time::timeout(self.pool.setup_timeout(), session.init()).await {
             Ok(Ok(_version)) => Ok(session),
-            Ok(Err(error)) => Err(SshError::Refused(format!(
-                "the SFTP subsystem is not available: {}",
-                sftp_error_text(&error)
-            ))),
+            Ok(Err(error)) => {
+                evict_on_sftp_failure(lease, &error);
+                Err(SshError::Refused(format!(
+                    "the SFTP subsystem is not available: {}",
+                    sftp_error_text(&error)
+                )))
+            }
             Err(_) => {
                 lease.disconnect();
                 Err(SshError::Refused(
@@ -274,9 +314,17 @@ impl SshRuntime {
     }
 
     async fn run_command(&self, command: String, stdin: Vec<u8>) -> ActionResult {
-        match self.pool.acquire(&self.target, self.generation).await {
-            Ok(lease) => super::exec::run(&lease, command, stdin, self.timeout).await,
-            Err(error) => ActionResult::failed(error.message().to_owned()),
+        let deadline = tokio::time::Instant::now() + self.timeout;
+        // Waiting for a channel slot is part of the command's time limit: a
+        // connection saturated by other actions must not let this one start
+        // past the deadline the Run promised.
+        match tokio::time::timeout_at(deadline, self.lease()).await {
+            Ok(Ok(lease)) => super::exec::run(&lease, command, stdin, self.timeout, deadline).await,
+            Ok(Err(error)) => ActionResult::failed(error.message().to_owned()),
+            Err(_) => timed_out(format!(
+                "the command did not start within {}s",
+                self.timeout.as_secs_f64()
+            )),
         }
     }
 
@@ -307,7 +355,10 @@ impl SshRuntime {
         };
         let metadata = match session.metadata(path).await {
             Ok(metadata) => metadata,
-            Err(error) => return sftp_read_failure("read", path, &error),
+            Err(error) => {
+                evict_on_sftp_failure(lease, &error);
+                return sftp_read_failure("read", path, &error);
+            }
         };
         if !metadata.is_regular() {
             return ActionResult::failed(format!("{path} is not a file"));
@@ -315,7 +366,10 @@ impl SshRuntime {
         let length = metadata.len();
         let mut file = match session.open(path).await {
             Ok(file) => file,
-            Err(error) => return sftp_read_failure("read", path, &error),
+            Err(error) => {
+                evict_on_sftp_failure(lease, &error);
+                return sftp_read_failure("read", path, &error);
+            }
         };
         let (bytes, tail) = if length <= MAX_READ_BYTES as u64 {
             let mut bytes = Vec::new();
@@ -326,6 +380,7 @@ impl SshRuntime {
                 .read_to_end(&mut bytes)
                 .await;
             if let Err(error) = read {
+                evict_on_sftp_io_failure(lease, &error);
                 return sftp_io_failure("read", path, &error);
             }
             if bytes.len() > MAX_READ_BYTES {
@@ -348,6 +403,7 @@ impl SshRuntime {
             }
             .await;
             if let Err(error) = read {
+                evict_on_sftp_io_failure(lease, &error);
                 return sftp_io_failure("read", path, &error);
             }
             (head, Some(tail))
@@ -435,7 +491,10 @@ impl SshRuntime {
             // The request that creates or truncates the file left this
             // process, so a lost answer leaves its side effect unknown; a
             // status the host answered with is still a definite failure.
-            .map_err(|error| byte_after_send("write", path, &error))?
+            .map_err(|error| {
+                evict_on_sftp_failure(lease, &error);
+                byte_after_send("write", path, &error)
+            })?
             .handle;
         let mut offset = 0;
         for chunk in bytes.chunks(MAX_SFTP_WRITE) {
@@ -443,14 +502,15 @@ impl SshRuntime {
                 Ok(_) => offset += chunk.len() as u64,
                 Err(error) => {
                     let _ = session.close(handle).await;
+                    evict_on_sftp_failure(lease, &error);
                     return Err(byte_after_send("write", path, &error));
                 }
             }
         }
-        session
-            .close(handle)
-            .await
-            .map_err(|error| byte_after_send("write", path, &error))?;
+        session.close(handle).await.map_err(|error| {
+            evict_on_sftp_failure(lease, &error);
+            byte_after_send("write", path, &error)
+        })?;
 
         Ok(())
     }
@@ -482,7 +542,10 @@ impl SshRuntime {
         };
         let handle = match session.opendir(path).await {
             Ok(handle) => handle.handle,
-            Err(error) => return sftp_read_failure("list", path, &error),
+            Err(error) => {
+                evict_on_sftp_failure(lease, &error);
+                return sftp_read_failure("list", path, &error);
+            }
         };
         let mut lines = Vec::new();
         let mut failure = None;
@@ -526,6 +589,7 @@ impl SshRuntime {
                 }
                 Err(error) if is_sftp_eof(&error) => break,
                 Err(error) => {
+                    evict_on_sftp_failure(lease, &error);
                     failure = Some(error);
                     break;
                 }
@@ -550,10 +614,10 @@ impl SshRuntime {
             .sftp(lease)
             .await
             .map_err(|error| ByteError::Failed(error.message().to_owned()))?;
-        let metadata = session
-            .metadata(path)
-            .await
-            .map_err(|error| byte_read_error("read", path, &error))?;
+        let metadata = session.metadata(path).await.map_err(|error| {
+            evict_on_sftp_failure(lease, &error);
+            byte_read_error("read", path, &error)
+        })?;
         // The source of a transfer is a plain file: a directory or a device
         // could stream without end or block forever. The metadata follows a
         // symbolic link, so a link is judged by what it points at.
@@ -570,10 +634,10 @@ impl SshRuntime {
         if metadata.len() > neha::file::MAX_FILE_BYTES {
             return Err(too_large());
         }
-        let mut file = session
-            .open(path)
-            .await
-            .map_err(|error| byte_read_error("read", path, &error))?;
+        let mut file = session.open(path).await.map_err(|error| {
+            evict_on_sftp_failure(lease, &error);
+            byte_read_error("read", path, &error)
+        })?;
         let mut bytes = Vec::new();
         // One byte past the limit proves an oversized file even when the host
         // under-reported its size, without unbounded reading.
@@ -583,6 +647,7 @@ impl SshRuntime {
             .await;
         let _ = file.close().await;
         if let Err(error) = read {
+            evict_on_sftp_io_failure(lease, &error);
             return Err(byte_read_io_error("read", path, &error));
         }
         if bytes.len() as u64 > neha::file::MAX_FILE_BYTES {
@@ -751,6 +816,18 @@ fn status_lost_the_connection(error: &SftpError) -> bool {
     )
 }
 
+/// Whether a transport failure means the connection itself became unusable.
+///
+/// A status the host answered with (a refused request or a channel it could
+/// not open) belongs to a healthy connection; every other error ended or
+/// stalled the transport.
+fn connection_error_evicts(error: &russh::Error) -> bool {
+    !matches!(
+        error,
+        russh::Error::ChannelOpenFailure(_) | russh::Error::RequestDenied
+    )
+}
+
 /// Maps a failure before any byte of a write reached the host: it failed.
 fn byte_refusal(action: &str, path: &str, error: &SftpError) -> ByteError {
     ByteError::Failed(format!(
@@ -838,6 +915,38 @@ fn classify_sftp_error(error: &SftpError) -> SftpFailure {
         SftpError::IO(_) | SftpError::UnexpectedPacket | SftpError::UnexpectedBehavior(_) => {
             SftpFailure::Lost
         }
+    }
+}
+
+/// Evicts the action's connection when an SFTP failure means its session is
+/// unusable.
+///
+/// The library's own per-request timeout can fire before the action's time
+/// limit. Without eviction the action would answer a timeout while the dead
+/// connection stayed cached for the next action. A status the host answered
+/// with is a healthy session refusing the request, so it leaves the
+/// connection cached.
+fn evict_on_sftp_failure(lease: &SshLease, error: &SftpError) {
+    if matches!(
+        classify_sftp_error(error),
+        SftpFailure::TimedOut | SftpFailure::Lost
+    ) {
+        lease.disconnect();
+    }
+}
+
+/// Evicts the action's connection when a byte-read failure lost its session.
+///
+/// A byte-read error that carries no protocol status is the stream ending or
+/// timing out; either leaves the connection unusable.
+fn evict_on_sftp_io_failure(lease: &SshLease, error: &std::io::Error) {
+    if let Some(inner) = error
+        .get_ref()
+        .and_then(|inner| inner.downcast_ref::<SftpError>())
+    {
+        evict_on_sftp_failure(lease, inner);
+    } else {
+        lease.disconnect();
     }
 }
 

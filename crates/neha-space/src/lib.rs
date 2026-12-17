@@ -141,6 +141,16 @@ pub mod test_support {
     pub use super::ssh::mock::test_support as ssh;
     pub use neha_bot::automation::pause_check_handoff_for_test;
 
+    /// Returns the peak number of concurrent fenced socket waits observed.
+    pub fn fenced_socket_wait_peak_for_test() -> usize {
+        super::space::fenced_socket_wait_peak_for_test()
+    }
+
+    /// Clears the fenced socket wait peak for a fresh test observation.
+    pub fn reset_fenced_socket_wait_peak_for_test() {
+        super::space::reset_fenced_socket_wait_peak_for_test();
+    }
+
     /// The entity/projection writer manifest a current Space signs.
     ///
     /// Migration tests assert that a rebuilt Space keeps the same contract
