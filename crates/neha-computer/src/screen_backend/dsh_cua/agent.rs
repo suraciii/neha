@@ -72,6 +72,10 @@ pub(crate) struct BotAppState {
     /// observation has covered yet. Rows for one window are preserved while
     /// another window is observed or acted on, so an unrelated window can
     /// never hide real activity in the target window.
+    ///
+    /// The queue is bounded only by the helper's activity session lifetime
+    /// (and this Bot's channel); rows for windows the Bot never observes or
+    /// acts on accumulate until then rather than being dropped unsafely.
     pub(super) activity: Vec<Value>,
     /// The app reference and window of the most recent targeted action.
     ///

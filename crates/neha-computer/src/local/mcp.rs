@@ -572,6 +572,9 @@ pub fn load_config(directory: &Path) -> Result<McpConfig, String> {
             path.display()
         )
     })?;
+    // When both forms name a timeout, the sidecar entry wins for that field;
+    // an inline hand-edited value is read only when the sidecar has no entry
+    // for it, and the next save migrates inline values into the sidecar.
     for (name, entry) in load_timeouts(directory)?.servers {
         if let Some(server) = config.servers.get_mut(&name) {
             if entry.startup_timeout_secs.is_some() {
@@ -2149,8 +2152,18 @@ fn safe_environment() -> Vec<(String, String)> {
     inherited
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Counts augmented-PATH construction on this test thread.
+    static AUGMENTED_PATH_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Counts inherited proxy-environment reads on this test thread.
+    static INHERITED_PROXY_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The startup `PATH` one configured server inherits.
 fn augmented_path(inherited: Option<&str>) -> String {
+    #[cfg(test)]
+    AUGMENTED_PATH_CALLS.with(|calls| calls.set(calls.get() + 1));
     let mut directories: Vec<PathBuf> = Vec::new();
     if let Some(inherited) = inherited {
         for directory in std::env::split_paths(inherited) {
@@ -2233,15 +2246,17 @@ async fn stderr_tail_after_drain(state: &RuntimeState) -> Option<String> {
 }
 
 fn attach_stderr(config: &ServerConfig, message: String, tail: Option<&str>) -> String {
-    let message = redact_failure(config, message);
+    let inherited = inherited_proxy_environment();
+    let message = redact_failure_against(config, message, &inherited);
     match tail.map(str::trim).filter(|tail| !tail.is_empty()) {
         None => message,
-        Some(tail) => redact_failure(
+        Some(tail) => redact_failure_against(
             config,
             format!(
                 "{message}\nMCP server stderr (last {} bytes):\n{tail}",
                 tail.len()
             ),
+            &inherited,
         ),
     }
 }
@@ -2778,6 +2793,10 @@ fn parse_tool(value: &Value) -> Option<McpToolInfo> {
 /// while decoded images in the same result are always kept. Truncating after
 /// redaction cannot leak a prefix of a configured secret.
 fn parse_call_result(config: &ServerConfig, result: &Value) -> Result<McpToolResult, String> {
+    // Read inherited proxy variables once for the whole result: building the
+    // full safe environment would augment PATH and walk toolchain directories
+    // for every text block (up to 128 in one answer).
+    let inherited_proxy = inherited_proxy_environment();
     let is_error = result
         .get("isError")
         .and_then(Value::as_bool)
@@ -2794,7 +2813,7 @@ fn parse_call_result(config: &ServerConfig, result: &Value) -> Result<McpToolRes
         if content.len() >= 128 {
             return;
         }
-        let clean = redact_text(config, &text);
+        let clean = redact_text_against(config, &text, &inherited_proxy);
         if clean.is_empty() {
             return;
         }
@@ -2922,14 +2941,63 @@ fn image_block(data: &str) -> Result<WirePicture, String> {
 /// value is redacted when its key names a credential, or when the value is a
 /// long high-entropy token; ordinary configuration values such as
 /// `DSH_CUA_CONSENT=allow`, `HEADLESS=true`, or `NODE_ENV=production` are
-/// left intact so a server's answer is not corrupted.
+/// left intact so a server's answer is not corrupted. Proxy URL credentials
+/// are handled by [`url_credentials`]: the whole userinfo (raw and
+/// percent-decoded) is redacted, while a password shorter than four
+/// characters is not replaced when echoed alone.
+#[cfg(test)]
 fn redact_text(config: &ServerConfig, text: &str) -> String {
-    let inherited = safe_environment();
+    let inherited = inherited_proxy_environment();
     redact_text_against(config, text, &inherited)
 }
 
+/// The inherited proxy variables that may embed URL credentials.
+///
+/// Reads the process environment directly instead of [`safe_environment`]:
+/// redaction runs on every returned text block and must not build an
+/// augmented PATH or scan toolchain directories to find these values.
+fn inherited_proxy_environment() -> Vec<(String, String)> {
+    #[cfg(test)]
+    INHERITED_PROXY_READS.with(|reads| reads.set(reads.get() + 1));
+    std::env::vars_os()
+        .filter_map(|(key, value)| {
+            let key = key.to_str()?;
+            if !proxy_variable(key) {
+                return None;
+            }
+            let value = value.to_str()?;
+            (!value.is_empty()).then(|| (key.to_owned(), value.to_owned()))
+        })
+        .collect()
+}
+
+/// Decodes percent escapes (`%HH`) in a URL userinfo or password.
+fn percent_decode(value: &str) -> Option<String> {
+    let bytes = value.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' && index + 2 < bytes.len() {
+            let hex = std::str::from_utf8(&bytes[index + 1..index + 3]).ok()?;
+            let byte = u8::from_str_radix(hex, 16).ok()?;
+            decoded.push(byte);
+            index += 3;
+        } else {
+            decoded.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(decoded).ok()
+}
+
 /// Returns the credential pieces inside a proxy or URL value: the whole
-/// `user:password` userinfo and a nontrivial password on its own.
+/// `user:password` userinfo, its percent-decoded form, and a nontrivial
+/// password (encoded or decoded) on its own.
+///
+/// A password shorter than four characters is redacted only as part of the
+/// whole userinfo; replacing such a short token by itself would corrupt
+/// unrelated text. The whole userinfo (including its percent-decoded form)
+/// is still removed.
 fn url_credentials(value: &str, bare_authority: bool) -> Vec<String> {
     let candidate = if let Some((_, rest)) = value.split_once("://") {
         rest
@@ -2948,11 +3016,21 @@ fn url_credentials(value: &str, bare_authority: bool) -> Vec<String> {
     if userinfo.is_empty() {
         return Vec::new();
     }
+    fn add_password(userinfo: &str, pieces: &mut Vec<String>) {
+        if let Some((_user, password)) = userinfo.split_once(':')
+            && password.len() >= 4
+        {
+            pieces.push(password.to_owned());
+        }
+    }
     let mut pieces = vec![userinfo.to_owned()];
-    if let Some((_user, password)) = userinfo.split_once(':')
-        && password.len() >= 4
+    add_password(userinfo, &mut pieces);
+    if let Some(decoded) = percent_decode(userinfo)
+        && decoded != userinfo
+        && !decoded.is_empty()
     {
-        pieces.push(password.to_owned());
+        add_password(&decoded, &mut pieces);
+        pieces.push(decoded);
     }
     pieces
 }
@@ -3030,7 +3108,16 @@ fn redact_text_against(
 }
 
 fn redact_failure(config: &ServerConfig, message: String) -> String {
-    let clean = redact_text(config, &message);
+    let inherited = inherited_proxy_environment();
+    redact_failure_against(config, message, &inherited)
+}
+
+fn redact_failure_against(
+    config: &ServerConfig,
+    message: String,
+    inherited: &[(String, String)],
+) -> String {
+    let clean = redact_text_against(config, &message, inherited);
     if clean.len() > MAX_RESULT_TEXT_BYTES {
         MCP_OMITTED_TEXT.to_owned()
     } else {
@@ -3078,9 +3165,13 @@ mod tests {
                 "HTTPS_PROXY".to_owned(),
                 "https://u:p%40ss@secure-proxy:8443".to_owned(),
             ),
+            (
+                "ALL_PROXY".to_owned(),
+                "http://shorty:abc@short-proxy:8080".to_owned(),
+            ),
             ("PATH".to_owned(), "/usr/bin".to_owned()),
         ];
-        let text = "DSH_CUA_CONSENT=allow PROXY_URL=http://alice:s3cret@proxy.example:8080 HTTP_PROXY=http://proxyuser:proxypass@proxy.internal:3128 echo proxypass s3cret p%40ss";
+        let text = "DSH_CUA_CONSENT=allow PROXY_URL=http://alice:s3cret@proxy.example:8080 HTTP_PROXY=http://proxyuser:proxypass@proxy.internal:3128 HTTPS_PROXY=https://u:p%40ss@secure-proxy:8443 echo proxypass s3cret p%40ss u:p@ss p@ss http://shorty:abc@short-proxy:8080";
         let clean = redact_text_against(&config, text, &inherited);
         assert!(clean.contains("DSH_CUA_CONSENT=allow"), "{clean}");
         for secret in [
@@ -3089,17 +3180,66 @@ mod tests {
             "proxyuser:proxypass",
             "proxypass",
             "p%40ss",
+            "u:p@ss",
+            "p@ss",
+            "shorty:abc",
         ] {
             assert!(!clean.contains(secret), "{secret} leaked in {clean}");
         }
         assert!(clean.contains("proxy.example:8080"), "{clean}");
         assert!(clean.contains("proxy.internal:3128"), "{clean}");
+        assert!(
+            clean.contains("http://[redacted]@short-proxy:8080"),
+            "the whole short-password userinfo is redacted: {clean}"
+        );
         let direct = redact_text(
             &config,
             "PROXY_URL=http://alice:s3cret@proxy.example:8080 DSH_CUA_CONSENT=allow",
         );
         assert!(!direct.contains("alice:s3cret") && !direct.contains("s3cret"));
         assert!(direct.contains("DSH_CUA_CONSENT=allow"));
+    }
+
+    #[test]
+    fn redaction_reads_inherited_proxy_environment_once_per_result_and_never_builds_toolchain_path()
+    {
+        let mut config = config_with("python3", &["server.py"]);
+        config
+            .env
+            .insert("API_TOKEN".to_owned(), "secret_xyz_12345".to_owned());
+        let blocks: Vec<Value> = (0..128)
+            .map(|_| json!({"type": "text", "text": "API_TOKEN=secret_xyz_12345"}))
+            .collect();
+        let result = json!({"content": blocks, "isError": false});
+        let path_before = AUGMENTED_PATH_CALLS.with(std::cell::Cell::get);
+        let proxy_before = INHERITED_PROXY_READS.with(std::cell::Cell::get);
+        let parsed = parse_call_result(&config, &result).unwrap();
+        let path_after = AUGMENTED_PATH_CALLS.with(std::cell::Cell::get);
+        let proxy_after = INHERITED_PROXY_READS.with(std::cell::Cell::get);
+        assert_eq!(
+            path_after, path_before,
+            "redaction must never build the augmented PATH for text blocks"
+        );
+        assert_eq!(
+            proxy_after - proxy_before,
+            1,
+            "all 128 text blocks share one inherited-proxy read"
+        );
+        assert_eq!(parsed.content.len(), 128);
+        for block in &parsed.content {
+            let McpContentBlock::Text { text } = block else {
+                panic!("expected a text block");
+            };
+            assert_eq!(text, "API_TOKEN=[redacted]");
+        }
+        let path_before = AUGMENTED_PATH_CALLS.with(std::cell::Cell::get);
+        let clean = redact_text(&config, "API_TOKEN=secret_xyz_12345");
+        assert_eq!(
+            AUGMENTED_PATH_CALLS.with(std::cell::Cell::get),
+            path_before,
+            "direct redaction also reads proxy variables without the augmented PATH"
+        );
+        assert_eq!(clean, "API_TOKEN=[redacted]");
     }
 
     #[derive(serde::Deserialize)]
