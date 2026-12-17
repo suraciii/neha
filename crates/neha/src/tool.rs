@@ -294,6 +294,12 @@ pub fn observes_screen_result(
                     != Some(false)
         }
         APP_OBSERVE | "app_snapshot" | BROWSER_SNAPSHOT => true,
+        APP_ACT => {
+            arguments
+                .get("observe")
+                .and_then(serde_json::Value::as_bool)
+                == Some(true)
+        }
         _ => false,
     }
 }

@@ -27,7 +27,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD as BASE64_STANDARD, URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::sync::watch;
@@ -41,6 +41,12 @@ use crate::channel::{
 pub const CONFIG_FILE_NAME: &str = "mcp.json";
 /// The largest configuration file this Computer reads.
 pub const MAX_CONFIG_BYTES: usize = 256 * 1024;
+/// Per-server startup/call timeout overrides, stored beside `mcp.json`.
+///
+/// Older daemons use `deny_unknown_fields` on `mcp.json`; keeping the newer
+/// timeout fields in this sidecar lets them read the same `mcp.json` instead
+/// of rejecting the whole Computer MCP configuration.
+pub const TIMEOUTS_FILE_NAME: &str = "mcp-timeouts.json";
 /// The most MCP servers one machine may configure.
 pub const MAX_SERVERS: usize = 32;
 /// The longest configured server name a machine can store.
@@ -55,6 +61,14 @@ pub const DEFAULT_IDLE_TIMEOUT_SECS: u64 = 15 * 60;
 pub const MIN_IDLE_TIMEOUT_SECS: u64 = 1;
 /// The longest idle window a configuration may ask for, in seconds.
 pub const MAX_IDLE_TIMEOUT_SECS: u64 = 24 * 60 * 60;
+/// The default time a server may take to start and finish its handshake.
+pub const DEFAULT_STARTUP_TIMEOUT_SECS: u64 = 60;
+/// The longest startup window a configuration may ask for, in seconds.
+pub const MAX_STARTUP_TIMEOUT_SECS: u64 = 300;
+/// The default time one Computer MCP tool call may take.
+pub const DEFAULT_CALL_TIMEOUT_SECS: u64 = 180;
+/// The longest call window a configuration may ask for, in seconds.
+pub const MAX_CALL_TIMEOUT_SECS: u64 = 600;
 /// The most tools one server may expose to the Model.
 pub const MAX_TOOLS: usize = 128;
 /// The longest tool description kept from a server.
@@ -75,16 +89,23 @@ const MCP_CONFIG_ERROR_OMITTED: &str =
 /// The most inline images one tool result carries back to the Space.
 pub const MAX_RESULT_IMAGES: usize = 4;
 /// The largest single JSON-RPC line this client accepts from a server.
-pub const MAX_RPC_LINE_BYTES: usize = 8 * 1024 * 1024;
+pub const MAX_RPC_LINE_BYTES: usize = 32 * 1024 * 1024;
 /// The largest encoded image data this client accepts from a server.
-const MAX_IMAGE_DATA_BYTES: usize = 8 * 1024 * 1024;
+const MAX_IMAGE_DATA_BYTES: usize = 16 * 1024 * 1024;
+/// The most recent server stderr bytes kept for diagnostics.
+const MAX_STDERR_BYTES: usize = 8 * 1024;
 /// The largest pixel edge this client will decode from a server image before
 /// shrinking it to the shared JPEG picture bounds.
 const MAX_SOURCE_IMAGE_EDGE: u32 = 8_192;
-/// How long a server may take to start and finish its handshake.
-pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
-/// How long one Computer MCP tool call may take.
-pub const MCP_CALL_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long a server may take to start and finish its handshake by default.
+pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(DEFAULT_STARTUP_TIMEOUT_SECS);
+/// How long one Computer MCP tool call may take by default.
+pub const MCP_CALL_TIMEOUT: Duration = Duration::from_secs(DEFAULT_CALL_TIMEOUT_SECS);
+/// The longest call window any server configuration may ask for.
+pub const MAX_MCP_CALL_TIMEOUT: Duration = Duration::from_secs(MAX_CALL_TIMEOUT_SECS);
+/// How long a cancelled or timed-out call waits for the server to settle its
+/// pending request before the connection is treated as unusable.
+const CANCEL_GRACE: Duration = Duration::from_secs(3);
 /// How long the idle reaper waits between checks.
 const REAP_INTERVAL: Duration = Duration::from_secs(10);
 /// The MCP protocol revision this client offers in its handshake.
@@ -93,8 +114,10 @@ pub const MCP_PROTOCOL_VERSION: &str = "2025-06-18";
 ///
 /// The client offers [`MCP_PROTOCOL_VERSION`]; a server may answer with an
 /// older revision of the compatibility window or with a newer one it supports.
-/// The window is the same three revisions the Space's own MCP clients speak.
-pub const SUPPORTED_PROTOCOL_VERSIONS: [&str; 3] = ["2025-03-26", "2025-06-18", "2025-11-25"];
+/// The window matches the Space's own MCP clients and also accepts the older
+/// `2024-11-05` revision that older stdio servers still negotiate.
+pub const SUPPORTED_PROTOCOL_VERSIONS: [&str; 4] =
+    ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"];
 
 /// The environment variable names a server inherits from this machine.
 ///
@@ -126,6 +149,35 @@ const SAFE_ENV_KEYS: &[&str] = &[
     "WINDIR",
     "NUMBER_OF_PROCESSORS",
     "OS",
+    // Linux desktop session and XDG directories so GUI automation sees the
+    // owner's display and caches when the daemon runs under a minimal service
+    // environment.
+    "DISPLAY",
+    "WAYLAND_DISPLAY",
+    "XAUTHORITY",
+    "XDG_RUNTIME_DIR",
+    "DBUS_SESSION_BUS_ADDRESS",
+    "XDG_SESSION_TYPE",
+    "XDG_CURRENT_DESKTOP",
+    "XDG_CONFIG_HOME",
+    "XDG_CACHE_HOME",
+    "XDG_DATA_HOME",
+    "XDG_STATE_HOME",
+    // Windows machine-wide directories and architecture.
+    "ProgramData",
+    "CommonProgramFiles",
+    "CommonProgramFiles(x86)",
+    "PROCESSOR_ARCHITECTURE",
+    "PUBLIC",
+    // Proxy and TLS variables, inherited only when the owner already set them.
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "NO_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "no_proxy",
+    "SSL_CERT_FILE",
+    "NODE_EXTRA_CA_CERTS",
 ];
 
 /// The `<computer_home>/mcp.json` content.
@@ -164,12 +216,44 @@ pub struct ServerConfig {
     /// Absent uses [`DEFAULT_IDLE_TIMEOUT_SECS`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idle_timeout_secs: Option<u64>,
+    /// Total time the server may take to start, answer `initialize`, and
+    /// finish every `tools/list` page. Absent uses
+    /// [`DEFAULT_STARTUP_TIMEOUT_SECS`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub startup_timeout_secs: Option<u64>,
+    /// How long one `tools/call` may take. Absent uses
+    /// [`DEFAULT_CALL_TIMEOUT_SECS`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call_timeout_secs: Option<u64>,
+}
+
+impl ServerConfig {
+    /// The startup/handshake budget this server asked for.
+    #[must_use]
+    pub fn startup_timeout(&self) -> Duration {
+        Duration::from_secs(
+            self.startup_timeout_secs
+                .unwrap_or(DEFAULT_STARTUP_TIMEOUT_SECS),
+        )
+    }
+
+    /// The per-call budget this server asked for.
+    #[must_use]
+    pub fn call_timeout(&self) -> Duration {
+        Duration::from_secs(self.call_timeout_secs.unwrap_or(DEFAULT_CALL_TIMEOUT_SECS))
+    }
 }
 
 /// Returns the path of the Computer's MCP configuration file.
 #[must_use]
 pub fn config_path(directory: &Path) -> PathBuf {
     directory.join(CONFIG_FILE_NAME)
+}
+
+/// Returns the path of the per-server timeout sidecar.
+#[must_use]
+pub fn timeouts_path(directory: &Path) -> PathBuf {
+    directory.join(TIMEOUTS_FILE_NAME)
 }
 
 #[cfg(unix)]
@@ -297,6 +381,20 @@ pub fn validate_server(name: &str, config: &ServerConfig) -> Result<(), String> 
             "the Computer MCP server {name:?} must set idle_timeout_secs between {MIN_IDLE_TIMEOUT_SECS} and {MAX_IDLE_TIMEOUT_SECS}"
         ));
     }
+    if let Some(seconds) = config.startup_timeout_secs
+        && !(1..=MAX_STARTUP_TIMEOUT_SECS).contains(&seconds)
+    {
+        return Err(format!(
+            "the Computer MCP server {name:?} must set startup_timeout_secs between 1 and {MAX_STARTUP_TIMEOUT_SECS}"
+        ));
+    }
+    if let Some(seconds) = config.call_timeout_secs
+        && !(1..=MAX_CALL_TIMEOUT_SECS).contains(&seconds)
+    {
+        return Err(format!(
+            "the Computer MCP server {name:?} must set call_timeout_secs between 1 and {MAX_CALL_TIMEOUT_SECS}"
+        ));
+    }
     Ok(())
 }
 
@@ -323,21 +421,12 @@ pub fn validate_config(config: &McpConfig) -> Result<(), String> {
     Ok(())
 }
 
-/// Reads and validates `<directory>/mcp.json`.
-///
-/// A missing file is an empty configuration. A symbolic link, a file larger
-/// than [`MAX_CONFIG_BYTES`], a file readable or writable by another user on
-/// Unix, or any schema violation fails closed with a readable reason.
-pub fn load_config(directory: &Path) -> Result<McpConfig, String> {
-    let path = config_path(directory);
-    let metadata = match std::fs::symlink_metadata(&path) {
+/// Reads one owner-private configuration file, bounded by [`MAX_CONFIG_BYTES`].
+fn read_config_file(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    let metadata = match std::fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(McpConfig::default());
-        }
-        Err(error) => {
-            return Err(format!("cannot read {}: {error}", path.display()));
-        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("cannot read {}: {error}", path.display())),
     };
     if metadata.file_type().is_symlink() {
         return Err(format!(
@@ -353,8 +442,8 @@ pub fn load_config(directory: &Path) -> Result<McpConfig, String> {
         // SAFETY: `geteuid` takes no arguments, reads only this process's
         // effective user id, and cannot fail or touch memory.
         let euid = unsafe { libc::geteuid() };
-        check_config_owner(&path, &metadata, euid)?;
-        check_config_mode(&path, &metadata)?;
+        check_config_owner(path, &metadata, euid)?;
+        check_config_mode(path, &metadata)?;
     }
     if metadata.len() > MAX_CONFIG_BYTES as u64 {
         return Err(format!(
@@ -372,12 +461,10 @@ pub fn load_config(directory: &Path) -> Result<McpConfig, String> {
         let mut file = match std::fs::OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW)
-            .open(&path)
+            .open(path)
         {
             Ok(file) => file,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(McpConfig::default());
-            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(error) if error.raw_os_error() == Some(libc::ELOOP) => {
                 return Err(format!(
                     "{} must be a regular file, not a symbolic link",
@@ -395,8 +482,8 @@ pub fn load_config(directory: &Path) -> Result<McpConfig, String> {
         // SAFETY: `geteuid` takes no arguments, reads only this process's
         // effective user id, and cannot fail or touch memory.
         let euid = unsafe { libc::geteuid() };
-        check_config_owner(&path, &opened, euid)?;
-        check_config_mode(&path, &opened)?;
+        check_config_owner(path, &opened, euid)?;
+        check_config_mode(path, &opened)?;
         if opened.len() > MAX_CONFIG_BYTES as u64 {
             return Err(format!(
                 "{} is larger than {MAX_CONFIG_BYTES} bytes",
@@ -418,30 +505,90 @@ pub fn load_config(directory: &Path) -> Result<McpConfig, String> {
     };
     #[cfg(not(unix))]
     let bytes =
-        std::fs::read(&path).map_err(|error| format!("cannot read {}: {error}", path.display()))?;
-    let config: McpConfig = serde_json::from_slice(&bytes).map_err(|error| {
+        std::fs::read(path).map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+    Ok(Some(bytes))
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TimeoutStore {
+    #[serde(default)]
+    servers: BTreeMap<String, TimeoutEntry>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TimeoutEntry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    startup_timeout_secs: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    call_timeout_secs: Option<u64>,
+}
+
+fn load_timeouts(directory: &Path) -> Result<TimeoutStore, String> {
+    let path = timeouts_path(directory);
+    let Some(bytes) = read_config_file(&path)? else {
+        return Ok(TimeoutStore::default());
+    };
+    let store: TimeoutStore = serde_json::from_slice(&bytes).map_err(|error| {
+        format!(
+            "{} is not valid Computer MCP timeout configuration: {error}",
+            path.display()
+        )
+    })?;
+    for (name, entry) in &store.servers {
+        validate_server_name(name)?;
+        if let Some(seconds) = entry.startup_timeout_secs
+            && !(1..=MAX_STARTUP_TIMEOUT_SECS).contains(&seconds)
+        {
+            return Err(format!(
+                "mcp-timeouts.json entry {name:?} must set startup_timeout_secs between 1 and {MAX_STARTUP_TIMEOUT_SECS}"
+            ));
+        }
+        if let Some(seconds) = entry.call_timeout_secs
+            && !(1..=MAX_CALL_TIMEOUT_SECS).contains(&seconds)
+        {
+            return Err(format!(
+                "mcp-timeouts.json entry {name:?} must set call_timeout_secs between 1 and {MAX_CALL_TIMEOUT_SECS}"
+            ));
+        }
+    }
+    Ok(store)
+}
+
+/// Reads and validates `<directory>/mcp.json` plus any timeout sidecar.
+///
+/// A missing file is an empty configuration. A symbolic link, a file larger
+/// than [`MAX_CONFIG_BYTES`], a file readable or writable by another user on
+/// Unix, or any schema violation fails closed with a readable reason.
+pub fn load_config(directory: &Path) -> Result<McpConfig, String> {
+    let path = config_path(directory);
+    let Some(bytes) = read_config_file(&path)? else {
+        return Ok(McpConfig::default());
+    };
+    let mut config: McpConfig = serde_json::from_slice(&bytes).map_err(|error| {
         format!(
             "{} is not valid Computer MCP configuration: {error}",
             path.display()
         )
     })?;
+    for (name, entry) in load_timeouts(directory)?.servers {
+        if let Some(server) = config.servers.get_mut(&name) {
+            if entry.startup_timeout_secs.is_some() {
+                server.startup_timeout_secs = entry.startup_timeout_secs;
+            }
+            if entry.call_timeout_secs.is_some() {
+                server.call_timeout_secs = entry.call_timeout_secs;
+            }
+        }
+    }
     validate_config(&config)?;
     Ok(config)
 }
 
-/// Atomically writes a validated `<directory>/mcp.json` with private Unix
-/// permissions.
-pub fn save_config(directory: &Path, config: &McpConfig) -> Result<(), String> {
-    validate_config(config)?;
-    std::fs::create_dir_all(directory)
-        .map_err(|error| format!("cannot create {}: {error}", directory.display()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        let _ = std::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o700));
-    }
-    let path = config_path(directory);
-    if let Ok(metadata) = std::fs::symlink_metadata(&path) {
+/// Atomically writes one owner-private file with Unix permissions 0600.
+fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if let Ok(metadata) = std::fs::symlink_metadata(path) {
         if metadata.file_type().is_symlink() {
             return Err(format!(
                 "{} must be a regular file, not a symbolic link",
@@ -453,20 +600,14 @@ pub fn save_config(directory: &Path, config: &McpConfig) -> Result<(), String> {
             // SAFETY: `geteuid` takes no arguments, reads only this process's
             // effective user id, and cannot fail or touch memory.
             let euid = unsafe { libc::geteuid() };
-            check_config_owner(&path, &metadata, euid)?;
+            check_config_owner(path, &metadata, euid)?;
         }
     }
-    let bytes = serde_json::to_vec_pretty(config)
-        .map_err(|error| format!("cannot encode mcp.json: {error}"))?;
-    if bytes.len().saturating_add(1) > MAX_CONFIG_BYTES {
-        return Err(format!(
-            "the Computer MCP configuration would be larger than {MAX_CONFIG_BYTES} bytes"
-        ));
-    }
-    let mut temp = tempfile::NamedTempFile::new_in(directory)
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let mut temp = tempfile::NamedTempFile::new_in(parent)
         .map_err(|error| format!("cannot write {}: {error}", path.display()))?;
     use std::io::Write as _;
-    temp.write_all(&bytes)
+    temp.write_all(bytes)
         .and_then(|()| temp.write_all(b"\n"))
         .and_then(|()| temp.as_file().sync_all())
         .map_err(|error| format!("cannot write {}: {error}", path.display()))?;
@@ -476,8 +617,93 @@ pub fn save_config(directory: &Path, config: &McpConfig) -> Result<(), String> {
         std::fs::set_permissions(temp.path(), std::fs::Permissions::from_mode(0o600))
             .map_err(|error| format!("cannot protect {}: {error}", path.display()))?;
     }
-    temp.persist(&path)
+    temp.persist(path)
         .map_err(|error| format!("cannot save {}: {}", path.display(), error.error))?;
+    Ok(())
+}
+
+fn remove_private_file_if_exists(path: &Path) -> Result<(), String> {
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) => {
+            if metadata.file_type().is_symlink() {
+                return Err(format!(
+                    "{} must be a regular file, not a symbolic link",
+                    path.display()
+                ));
+            }
+            if !metadata.is_file() {
+                return Err(format!("{} is not a regular file", path.display()));
+            }
+            #[cfg(unix)]
+            {
+                // SAFETY: `geteuid` takes no arguments, reads only this
+                // process's effective user id, and cannot fail or touch memory.
+                let euid = unsafe { libc::geteuid() };
+                check_config_owner(path, &metadata, euid)?;
+            }
+            std::fs::remove_file(path)
+                .map_err(|error| format!("cannot remove {}: {error}", path.display()))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!("cannot inspect {}: {error}", path.display())),
+    }
+}
+
+/// Atomically writes a validated `<directory>/mcp.json` with private Unix
+/// permissions.
+///
+/// Per-server timeout overrides live in [`TIMEOUTS_FILE_NAME`] instead of
+/// `mcp.json`, so an older daemon whose schema denies unknown fields can still
+/// read the server list.
+pub fn save_config(directory: &Path, config: &McpConfig) -> Result<(), String> {
+    validate_config(config)?;
+    std::fs::create_dir_all(directory)
+        .map_err(|error| format!("cannot create {}: {error}", directory.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let _ = std::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o700));
+    }
+    let mut persisted = config.clone();
+    for server in persisted.servers.values_mut() {
+        server.startup_timeout_secs = None;
+        server.call_timeout_secs = None;
+    }
+    let bytes = serde_json::to_vec_pretty(&persisted)
+        .map_err(|error| format!("cannot encode mcp.json: {error}"))?;
+    if bytes.len().saturating_add(1) > MAX_CONFIG_BYTES {
+        return Err(format!(
+            "the Computer MCP configuration would be larger than {MAX_CONFIG_BYTES} bytes"
+        ));
+    }
+    write_private_file(&config_path(directory), &bytes)?;
+    let store = TimeoutStore {
+        servers: config
+            .servers
+            .iter()
+            .filter_map(|(name, server)| {
+                let entry = TimeoutEntry {
+                    startup_timeout_secs: server.startup_timeout_secs,
+                    call_timeout_secs: server.call_timeout_secs,
+                };
+                (entry.startup_timeout_secs.is_some() || entry.call_timeout_secs.is_some())
+                    .then_some((name.clone(), entry))
+            })
+            .collect(),
+    };
+    let timeouts = timeouts_path(directory);
+    if store.servers.is_empty() {
+        remove_private_file_if_exists(&timeouts)?;
+    } else {
+        let bytes = serde_json::to_vec_pretty(&store)
+            .map_err(|error| format!("cannot encode {}: {error}", timeouts.display()))?;
+        if bytes.len().saturating_add(1) > MAX_CONFIG_BYTES {
+            return Err(format!(
+                "{TIMEOUTS_FILE_NAME} would be larger than {MAX_CONFIG_BYTES} bytes"
+            ));
+        }
+        write_private_file(&timeouts, &bytes)?;
+    }
     Ok(())
 }
 
@@ -522,9 +748,21 @@ struct RunningServer {
     child: Child,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
+    /// Bytes already read from stdout that belong to an incomplete line.
+    ///
+    /// Keeping them across a cancelled read makes line framing cancel-safe:
+    /// a timeout may drop a pending read without losing half a frame.
+    pending: Vec<u8>,
     next_id: u64,
     last_used: Instant,
     idle_timeout: Duration,
+    startup_timeout: Duration,
+    /// One deadline for the whole startup phase: initialize plus every
+    /// `tools/list` page. Pages share this budget instead of resetting it.
+    startup_deadline: Instant,
+    call_timeout: Duration,
+    /// The last bytes this server wrote to stderr, bounded and redacted.
+    stderr: Arc<Mutex<String>>,
 }
 
 /// Kills one server's process group from synchronous code (a dropped request
@@ -575,6 +813,27 @@ impl ProcessControl {
         self.pid.store(0, Ordering::SeqCst);
         self.dirty.store(true, Ordering::SeqCst);
     }
+
+    /// Drops this handle after the child was already reaped with `try_wait`.
+    ///
+    /// Once a process-group leader is reaped its group id may be reused by an
+    /// unrelated process, so this never signals the old id; only the local
+    /// bookkeeping and Windows job handle are released.
+    fn forget_sync(&self) {
+        self.pid.store(0, Ordering::SeqCst);
+        self.dirty.store(true, Ordering::SeqCst);
+        #[cfg(windows)]
+        {
+            let job = self
+                .job
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .take();
+            if let Some(job) = job {
+                job.close();
+            }
+        }
+    }
 }
 
 /// One configured server's slot.
@@ -586,6 +845,10 @@ struct ServerSlot {
     failed: AtomicBool,
     /// `u32::MAX` means the tool count is not known yet.
     tool_count: AtomicU32,
+    /// The last successfully listed tools. Keeping them lets a later Run's
+    /// discovery reuse the list without starting an idle-stopped server
+    /// (such as a cold `npx`) again; only a real `tools/call` starts it.
+    tools: Mutex<Option<Vec<McpToolInfo>>>,
 }
 
 /// A cancellation token for one in-flight request.
@@ -641,6 +904,10 @@ impl CancelToken {
 
 struct HostInner {
     directory: PathBuf,
+    /// The default server working directory when a server names no `cwd`.
+    /// Never the configuration directory itself, which holds the machine's
+    /// pairing credentials.
+    default_cwd: PathBuf,
     config_error: Option<String>,
     slots: BTreeMap<String, Arc<ServerSlot>>,
     /// Request registration and early cancellation share one lock: `cancel`
@@ -822,8 +1089,8 @@ pub struct McpHost {
 
 /// Failure of one JSON-RPC exchange.
 enum RpcFailure {
-    Cancelled,
-    Timeout,
+    Cancelled { keep: bool },
+    Timeout { keep: bool },
     Server(String),
     Protocol(String),
     Transport(String),
@@ -832,8 +1099,8 @@ enum RpcFailure {
 impl RpcFailure {
     fn into_message(self) -> String {
         match self {
-            Self::Cancelled => "the MCP call was cancelled".to_owned(),
-            Self::Timeout => "the MCP server did not answer in time".to_owned(),
+            Self::Cancelled { .. } => "the MCP call was cancelled".to_owned(),
+            Self::Timeout { .. } => "the MCP server did not answer in time".to_owned(),
             Self::Server(message) | Self::Protocol(message) | Self::Transport(message) => message,
         }
     }
@@ -841,7 +1108,10 @@ impl RpcFailure {
     /// Whether the server's line framing can no longer be trusted, so its
     /// process must be stopped before another request runs.
     fn kills_server(&self) -> bool {
-        !matches!(self, Self::Server(_))
+        !matches!(
+            self,
+            Self::Server(_) | Self::Cancelled { keep: true } | Self::Timeout { keep: true }
+        )
     }
 }
 
@@ -853,10 +1123,21 @@ impl McpHost {
     /// fixed, while every other Computer tool keeps working.
     #[must_use]
     pub fn open(directory: impl Into<PathBuf>) -> Self {
+        Self::open_with_default_cwd(directory, None)
+    }
+
+    /// Opens the host for one Computer configuration directory with an
+    /// explicit default server working directory (the daemon's Workspace).
+    #[must_use]
+    pub fn open_with_default_cwd(
+        directory: impl Into<PathBuf>,
+        workspace: Option<PathBuf>,
+    ) -> Self {
         let directory = directory.into();
+        let default_cwd = default_server_cwd(&directory, workspace);
         match load_config(&directory) {
-            Ok(config) => Self::from_config(directory, config),
-            Err(error) => Self::unusable(directory, error),
+            Ok(config) => Self::from_config_inner(directory, default_cwd, config),
+            Err(error) => Self::unusable(directory, default_cwd, error),
         }
     }
 
@@ -864,6 +1145,21 @@ impl McpHost {
     #[must_use]
     pub fn from_config(directory: impl Into<PathBuf>, config: McpConfig) -> Self {
         let directory = directory.into();
+        let default_cwd = default_server_cwd(&directory, None);
+        Self::from_config_inner(directory, default_cwd, config)
+    }
+
+    /// A host whose configuration directory could not be determined.
+    ///
+    /// It refuses every Computer MCP request with the given reason and never
+    /// falls back to a Bot-writable Workspace path.
+    #[must_use]
+    pub fn unavailable(reason: impl Into<String>) -> Self {
+        let directory = PathBuf::new();
+        Self::unusable(directory.clone(), std::env::temp_dir(), reason.into())
+    }
+
+    fn from_config_inner(directory: PathBuf, default_cwd: PathBuf, config: McpConfig) -> Self {
         let slots = config
             .servers
             .into_iter()
@@ -877,6 +1173,7 @@ impl McpHost {
                         running: AtomicBool::new(false),
                         failed: AtomicBool::new(false),
                         tool_count: AtomicU32::new(u32::MAX),
+                        tools: Mutex::new(None),
                     }),
                 )
             })
@@ -884,6 +1181,7 @@ impl McpHost {
         Self {
             inner: Arc::new(HostInner {
                 directory,
+                default_cwd,
                 config_error: None,
                 slots,
                 requests: Mutex::new(Requests::default()),
@@ -894,10 +1192,11 @@ impl McpHost {
         }
     }
 
-    fn unusable(directory: PathBuf, error: String) -> Self {
+    fn unusable(directory: PathBuf, default_cwd: PathBuf, error: String) -> Self {
         Self {
             inner: Arc::new(HostInner {
                 directory,
+                default_cwd,
                 config_error: Some(error),
                 slots: BTreeMap::new(),
                 requests: Mutex::new(Requests::default()),
@@ -1004,28 +1303,55 @@ impl McpHost {
             host: self,
             request_id,
             slot: Arc::clone(&slot),
-            armed: true,
+            armed: false,
         };
         if token.as_ref().is_some_and(|token| token.is_cancelled()) {
-            guard.armed = false;
             return Err("the MCP call was cancelled".to_owned());
         }
+        // A cached list serves later discovery without starting a cold server.
+        if let Some(tools) = slot
+            .tools
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
+        {
+            return Ok(tools);
+        }
         let result = {
-            let mut state = slot.runtime.lock().await;
-            if let Err(error) = self.ready() {
-                guard.armed = false;
-                return Err(error);
-            }
+            let mut state = {
+                let lock = slot.runtime.lock();
+                tokio::pin!(lock);
+                tokio::select! {
+                    biased;
+                    _ = wait_stopped(token.as_deref(), &self.inner.shutdown_token) => {
+                        return Err(stop_message(token.as_deref(), &self.inner.shutdown_token));
+                    }
+                    state = &mut lock => state,
+                }
+            };
+            self.ready()?;
             if token.as_ref().is_some_and(|token| token.is_cancelled()) {
-                guard.armed = false;
                 return Err("the MCP call was cancelled".to_owned());
             }
-            if let Err(error) = self
+            // The runtime lock is held, so no other request is in flight on
+            // this server; from here on a dropped caller may stop the process
+            // group. Cancellation while waiting for the lock above never arms.
+            guard.armed = true;
+            let started = match self
                 .ensure_running(&slot, &mut state, token.as_deref())
                 .await
             {
-                guard.armed = false;
-                return Err(error);
+                Ok(started) => started,
+                Err(error) => {
+                    guard.armed = false;
+                    return Err(error);
+                }
+            };
+            if !started && let RuntimeState::Running(running) = &mut *state {
+                // Reusing a live server for a new discovery gets a fresh
+                // startup window; a freshly started one keeps the deadline
+                // shared with initialize.
+                running.startup_deadline = Instant::now() + running.startup_timeout;
             }
             let listed = match &mut *state {
                 RuntimeState::Running(running) => {
@@ -1037,6 +1363,7 @@ impl McpHost {
             };
             match listed {
                 Ok(tools) => {
+                    guard.armed = false;
                     if let RuntimeState::Running(running) = &mut *state {
                         running.last_used = Instant::now();
                     }
@@ -1045,12 +1372,18 @@ impl McpHost {
                         u32::try_from(tools.len()).unwrap_or(u32::MAX),
                         Ordering::SeqCst,
                     );
+                    *slot.tools.lock().unwrap_or_else(|error| error.into_inner()) =
+                        Some(tools.clone());
                     Ok(tools)
                 }
                 Err(failure) => {
+                    guard.armed = false;
                     let kills = failure.kills_server();
-                    let cancelled = matches!(&failure, RpcFailure::Cancelled);
-                    let message = redact_failure(&slot.config, failure.into_message());
+                    let cancelled = matches!(&failure, RpcFailure::Cancelled { .. });
+                    let tail = stderr_tail_after_drain(&state).await;
+                    let message =
+                        attach_stderr(&slot.config, failure.into_message(), tail.as_deref());
+                    *slot.tools.lock().unwrap_or_else(|error| error.into_inner()) = None;
                     if kills {
                         stop_running(&self.inner, server, &slot, state).await;
                         slot.tool_count.store(u32::MAX, Ordering::SeqCst);
@@ -1097,26 +1430,32 @@ impl McpHost {
             host: self,
             request_id: Some(request_id),
             slot: Arc::clone(&slot),
-            armed: true,
+            armed: false,
         };
         #[cfg(test)]
         wait_after_begin_pause(request_id).await;
         if token.is_cancelled() {
-            guard.armed = false;
             return Err("the MCP call was cancelled".to_owned());
         }
         #[cfg(test)]
         notify_call_waiting(request_id);
         let result = {
-            let mut state = slot.runtime.lock().await;
-            if let Err(error) = self.ready() {
-                guard.armed = false;
-                return Err(error);
-            }
+            let mut state = {
+                let lock = slot.runtime.lock();
+                tokio::pin!(lock);
+                tokio::select! {
+                    biased;
+                    _ = wait_stopped(Some(&token), &self.inner.shutdown_token) => {
+                        return Err(stop_message(Some(&token), &self.inner.shutdown_token));
+                    }
+                    state = &mut lock => state,
+                }
+            };
+            self.ready()?;
             if token.is_cancelled() || self.inner.shutdown_token.is_cancelled() {
-                guard.armed = false;
                 return Err("the MCP call was cancelled".to_owned());
             }
+            guard.armed = true;
             if let Err(error) = self.ensure_running(&slot, &mut state, Some(&token)).await {
                 drop(state);
                 guard.armed = false;
@@ -1125,15 +1464,8 @@ impl McpHost {
             let outcome = match &mut *state {
                 RuntimeState::Running(running) => {
                     let params = json!({"name": tool, "arguments": arguments});
-                    let outcome = rpc(
-                        running,
-                        "tools/call",
-                        Some(params),
-                        MCP_CALL_TIMEOUT,
-                        Some(&token),
-                        &self.inner.shutdown_token,
-                    )
-                    .await;
+                    let outcome =
+                        rpc_call(running, params, Some(&token), &self.inner.shutdown_token).await;
                     if outcome.is_ok() {
                         running.last_used = Instant::now();
                     }
@@ -1144,16 +1476,25 @@ impl McpHost {
                 )),
             };
             match outcome {
-                Ok(result) => parse_call_result(&slot.config, &result),
+                Ok(result) => {
+                    guard.armed = false;
+                    parse_call_result(&slot.config, &result)
+                }
                 Err(failure) => {
+                    guard.armed = false;
                     let kills = failure.kills_server();
-                    let cancelled = matches!(&failure, RpcFailure::Cancelled);
-                    let message = redact_failure(&slot.config, failure.into_message());
+                    let cancelled = matches!(&failure, RpcFailure::Cancelled { .. });
+                    let timed_out = matches!(&failure, RpcFailure::Timeout { .. });
+                    let tail = stderr_tail_after_drain(&state).await;
+                    let message =
+                        attach_stderr(&slot.config, failure.into_message(), tail.as_deref());
                     if kills {
                         stop_running(&self.inner, server, &slot, state).await;
                         if !cancelled {
                             slot.failed.store(true, Ordering::SeqCst);
                         }
+                    } else if timed_out {
+                        slot.failed.store(true, Ordering::SeqCst);
                     }
                     Err(message)
                 }
@@ -1284,42 +1625,59 @@ impl McpHost {
         Ok(token)
     }
 
+    /// Ensures the server is running. Returns `true` when this call spawned
+    /// and handshook a fresh process, `false` when an existing process was
+    /// reused (so tool discovery on it starts with a fresh startup budget).
     async fn ensure_running(
         &self,
         slot: &Arc<ServerSlot>,
         state: &mut RuntimeState,
         cancel: Option<&CancelToken>,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         self.ready()?;
         if stopped(cancel, &self.inner.shutdown_token) {
             return Err("the MCP call was cancelled".to_owned());
         }
-        if let RuntimeState::Running(_) = state {
+        // A server that exited while idle must be restarted; otherwise a kept
+        // `Running` slot would send requests into a closed pipe. `try_wait`
+        // reaps the leader, so its old process-group id can already belong to
+        // an unrelated process: forget that handle without signalling it.
+        let exited = match &mut *state {
+            RuntimeState::Running(running) => {
+                matches!(running.child.try_wait(), Ok(Some(_)))
+            }
+            RuntimeState::Idle => false,
+        };
+        if exited {
+            if let RuntimeState::Running(stale) = std::mem::replace(state, RuntimeState::Idle) {
+                forget_exited_server(&self.inner, &slot_name(&self.inner, slot), slot, *stale);
+            }
+        } else if let RuntimeState::Running(_) = state {
             let dirty = slot
                 .control
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
                 .as_ref()
                 .is_none_or(|control| control.dirty.load(Ordering::SeqCst));
-            if !dirty {
-                return Ok(());
+            if dirty {
+                let stale = std::mem::replace(state, RuntimeState::Idle);
+                if let RuntimeState::Running(running) = stale {
+                    stop_server(&self.inner, &slot_name(&self.inner, slot), *running).await;
+                }
+            } else {
+                return Ok(false);
             }
         }
-        if matches!(state, RuntimeState::Running(_)) {
-            let stale = std::mem::replace(state, RuntimeState::Idle);
-            if let RuntimeState::Running(running) = stale {
-                stop_server(&self.inner, &slot_name(&self.inner, slot), *running).await;
-            }
-        }
-        let (mut running, control) = match spawn_process(&slot.config, &self.inner.directory).await
-        {
-            Ok(spawned) => spawned,
-            Err(error) => {
-                slot.running.store(false, Ordering::SeqCst);
-                slot.failed.store(true, Ordering::SeqCst);
-                return Err(redact_failure(&slot.config, error));
-            }
-        };
+        let (mut running, control) =
+            match spawn_process(&slot.config, &self.inner.directory, &self.inner.default_cwd).await
+            {
+                Ok(spawned) => spawned,
+                Err(error) => {
+                    slot.running.store(false, Ordering::SeqCst);
+                    slot.failed.store(true, Ordering::SeqCst);
+                    return Err(redact_failure(&slot.config, error));
+                }
+            };
         let name = slot_name(&self.inner, slot);
         self.inner
             .controls
@@ -1345,11 +1703,23 @@ impl McpHost {
             });
         }
         if let Err(error) = handshake(&mut running, cancel, &self.inner.shutdown_token).await {
+            // Let the stderr drain task catch up with what the server wrote
+            // before reporting the failure.
+            tokio::time::sleep(Duration::from_millis(15)).await;
+            let tail = running
+                .stderr
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .clone();
             abort_started(&self.inner, &name, slot, &control, running).await;
-            if !matches!(&error, RpcFailure::Cancelled) {
+            if !matches!(&error, RpcFailure::Cancelled { .. }) {
                 slot.failed.store(true, Ordering::SeqCst);
             }
-            let message = redact_failure(&slot.config, error.into_message());
+            let message = attach_stderr(
+                &slot.config,
+                error.into_message(),
+                (!tail.trim().is_empty()).then_some(tail.as_str()),
+            );
             return Err(message);
         }
         // The handshake may have completed while shutdown or a cancel was
@@ -1367,7 +1737,7 @@ impl McpHost {
         *state = RuntimeState::Running(Box::new(running));
         slot.running.store(true, Ordering::SeqCst);
         slot.failed.store(false, Ordering::SeqCst);
-        Ok(())
+        Ok(true)
     }
 }
 
@@ -1427,6 +1797,18 @@ impl Drop for CallGuard<'_> {
     }
 }
 
+/// Remaining total startup budget shared by initialize and tool-list pages.
+fn startup_remaining(running: &RunningServer) -> Result<Duration, RpcFailure> {
+    let remaining = running
+        .startup_deadline
+        .saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        Err(RpcFailure::Timeout { keep: false })
+    } else {
+        Ok(remaining)
+    }
+}
+
 async fn list_pages(
     running: &mut RunningServer,
     cancel: Option<&CancelToken>,
@@ -1436,7 +1818,7 @@ async fn list_pages(
     let mut cursor: Option<String> = None;
     for _ in 0..16 {
         if stopped(cancel, shutdown) {
-            return Err(RpcFailure::Cancelled);
+            return Err(RpcFailure::Cancelled { keep: false });
         }
         let params = cursor
             .as_ref()
@@ -1445,7 +1827,7 @@ async fn list_pages(
             running,
             "tools/list",
             Some(params),
-            HANDSHAKE_TIMEOUT,
+            startup_remaining(running)?,
             cancel,
             shutdown,
         )
@@ -1506,11 +1888,43 @@ async fn stop_server(inner: &HostInner, name: &str, mut running: RunningServer) 
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .remove(name);
+    // Reaped leaders never get signalled: their process-group id may have
+    // been reused. A live leader keeps its group until this process reaps it.
+    let exited = matches!(running.child.try_wait(), Ok(Some(_)));
     if let Some(control) = control {
-        control.kill_sync();
+        if exited {
+            control.forget_sync();
+        } else {
+            control.kill_sync();
+        }
     }
-    let _ = running.child.start_kill();
-    let _ = tokio::time::timeout(Duration::from_secs(2), running.child.wait()).await;
+    if !exited {
+        let _ = running.child.start_kill();
+        let _ = tokio::time::timeout(Duration::from_secs(2), running.child.wait()).await;
+    }
+}
+
+/// Drops an already-reaped server without signalling its old process group.
+fn forget_exited_server(
+    inner: &HostInner,
+    name: &str,
+    slot: &Arc<ServerSlot>,
+    running: RunningServer,
+) {
+    let control = inner
+        .controls
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .remove(name);
+    if let Some(control) = control {
+        control.forget_sync();
+    }
+    drop(running);
+    *slot
+        .control
+        .lock()
+        .unwrap_or_else(|error| error.into_inner()) = None;
+    slot.running.store(false, Ordering::SeqCst);
 }
 
 /// Starts one server process with its stdin/stdout pipes and process-group
@@ -1518,20 +1932,8 @@ async fn stop_server(inner: &HostInner, name: &str, mut running: RunningServer) 
 async fn spawn_process(
     config: &ServerConfig,
     directory: &Path,
+    default_cwd: &Path,
 ) -> Result<(RunningServer, Arc<ProcessControl>), String> {
-    let mut command = Command::new(&config.command);
-    command.args(&config.args);
-    command.stdin(std::process::Stdio::piped());
-    command.stdout(std::process::Stdio::piped());
-    command.stderr(std::process::Stdio::null());
-    command.kill_on_drop(true);
-    command.env_clear();
-    for (key, value) in safe_environment() {
-        command.env(key, value);
-    }
-    for (key, value) in &config.env {
-        command.env(key, value);
-    }
     let cwd = match &config.cwd {
         Some(cwd) => {
             let path = Path::new(cwd);
@@ -1541,8 +1943,29 @@ async fn spawn_process(
                 directory.join(path)
             }
         }
-        None => directory.to_path_buf(),
+        // Never start the server inside the Computer home that holds the
+        // machine's pairing file and mcp.json credentials.
+        None => default_cwd.to_path_buf(),
     };
+    #[cfg(windows)]
+    let mut command = windows_command(config, &cwd);
+    #[cfg(not(windows))]
+    let mut command = {
+        let mut command = Command::new(&config.command);
+        command.args(&config.args);
+        command
+    };
+    command.stdin(std::process::Stdio::piped());
+    command.stdout(std::process::Stdio::piped());
+    command.stderr(std::process::Stdio::piped());
+    command.kill_on_drop(true);
+    command.env_clear();
+    for (key, value) in safe_environment() {
+        command.env(key, value);
+    }
+    for (key, value) in &config.env {
+        command.env(key, value);
+    }
     command.current_dir(&cwd);
     #[cfg(unix)]
     command.process_group(0);
@@ -1595,10 +2018,35 @@ async fn spawn_process(
         .stdout
         .take()
         .ok_or_else(|| "the MCP server has no output pipe".to_owned())?;
+    let stderr = Arc::new(Mutex::new(String::new()));
+    if let Some(mut pipe) = child.stderr.take() {
+        let sink = Arc::clone(&stderr);
+        tokio::spawn(async move {
+            let mut buffer = [0_u8; 4096];
+            loop {
+                let read = match pipe.read(&mut buffer).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(read) => read,
+                };
+                if let Ok(mut text) = sink.lock() {
+                    text.push_str(&String::from_utf8_lossy(&buffer[..read]));
+                    if text.len() > MAX_STDERR_BYTES {
+                        let mut start = text.len() - MAX_STDERR_BYTES;
+                        while start < text.len() && !text.is_char_boundary(start) {
+                            start += 1;
+                        }
+                        text.drain(..start);
+                    }
+                }
+            }
+        });
+    }
+    let startup_timeout = config.startup_timeout();
     let running = RunningServer {
         child,
         stdin,
         stdout: BufReader::new(stdout),
+        pending: Vec::new(),
         next_id: 1,
         last_used: Instant::now(),
         idle_timeout: Duration::from_secs(
@@ -1606,6 +2054,10 @@ async fn spawn_process(
                 .idle_timeout_secs
                 .unwrap_or(DEFAULT_IDLE_TIMEOUT_SECS),
         ),
+        startup_timeout,
+        startup_deadline: Instant::now() + startup_timeout,
+        call_timeout: config.call_timeout(),
+        stderr,
     };
     Ok((running, control))
 }
@@ -1625,7 +2077,7 @@ async fn handshake(
         running,
         "initialize",
         Some(params),
-        HANDSHAKE_TIMEOUT,
+        startup_remaining(running)?,
         cancel,
         shutdown,
     )
@@ -1673,7 +2125,255 @@ fn safe_environment() -> Vec<(String, String)> {
             inherited.push((key_text.to_owned(), value_text.to_owned()));
         }
     }
+    // GUI-started daemons inherit a minimal PATH. Append the machine user's
+    // standard locations and toolchain bin directories so shebang scripts
+    // such as `#!/usr/bin/env node` (npx, dsh) resolve.
+    let path_index = inherited.iter().position(|(key, _)| {
+        #[cfg(windows)]
+        {
+            key.eq_ignore_ascii_case("PATH")
+        }
+        #[cfg(not(windows))]
+        {
+            key == "PATH"
+        }
+    });
+    let inherited_path = path_index.map(|index| inherited[index].1.clone());
+    let augmented = augmented_path(inherited_path.as_deref());
+    if !augmented.is_empty() {
+        match path_index {
+            Some(index) => inherited[index].1 = augmented,
+            None => inherited.push(("PATH".to_owned(), augmented)),
+        }
+    }
     inherited
+}
+
+/// The startup `PATH` one configured server inherits.
+fn augmented_path(inherited: Option<&str>) -> String {
+    let mut directories: Vec<PathBuf> = Vec::new();
+    if let Some(inherited) = inherited {
+        for directory in std::env::split_paths(inherited) {
+            if !directory.as_os_str().is_empty() && !directories.contains(&directory) {
+                directories.push(directory);
+            }
+        }
+    }
+    let mut extra: Vec<PathBuf> = Vec::new();
+    #[cfg(all(unix, target_os = "macos"))]
+    extra.extend(
+        [
+            "/opt/homebrew/bin",
+            "/opt/homebrew/sbin",
+            "/usr/local/bin",
+            "/usr/bin",
+            "/bin",
+            "/usr/sbin",
+            "/sbin",
+        ]
+        .map(PathBuf::from),
+    );
+    #[cfg(all(unix, not(target_os = "macos")))]
+    extra.extend(["/usr/local/bin", "/usr/bin", "/bin"].map(PathBuf::from));
+    if let Some(home) = super::machine_home() {
+        extra.extend(super::toolchain_path::toolchain_bin_dirs(&home));
+    }
+    for directory in extra {
+        if !directory.as_os_str().is_empty() && !directories.contains(&directory) {
+            directories.push(directory);
+        }
+    }
+    std::env::join_paths(&directories)
+        .map(|path| path.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// The default working directory for a server whose config names none.
+///
+/// The configuration directory itself holds `computer.json` and `mcp.json`,
+/// so it is never a server's default working directory; the daemon's
+/// Workspace or the machine user's home comes first.
+fn default_server_cwd(directory: &Path, workspace: Option<PathBuf>) -> PathBuf {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(workspace) = workspace {
+        candidates.push(workspace);
+    }
+    if let Some(home) = super::machine_home() {
+        candidates.push(home);
+    }
+    candidates.push(std::env::temp_dir());
+    for candidate in candidates {
+        if !candidate.as_os_str().is_empty() && candidate != directory {
+            return candidate;
+        }
+    }
+    std::env::temp_dir()
+}
+
+/// The last stderr bytes of a running server, when it has any.
+fn stderr_tail(state: &RuntimeState) -> Option<String> {
+    let RuntimeState::Running(running) = state else {
+        return None;
+    };
+    let tail = running
+        .stderr
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .clone();
+    (!tail.trim().is_empty()).then_some(tail)
+}
+
+/// Redacts a failure message and appends the server's bounded, redacted stderr
+/// tail so the owner sees why a start, listing, or call failed.
+async fn stderr_tail_after_drain(state: &RuntimeState) -> Option<String> {
+    // The stderr pipe is drained by a background task; give it a moment to
+    // consume bytes the server wrote before its failure reply.
+    tokio::time::sleep(Duration::from_millis(15)).await;
+    stderr_tail(state)
+}
+
+fn attach_stderr(config: &ServerConfig, message: String, tail: Option<&str>) -> String {
+    let message = redact_failure(config, message);
+    match tail.map(str::trim).filter(|tail| !tail.is_empty()) {
+        None => message,
+        Some(tail) => redact_failure(
+            config,
+            format!(
+                "{message}\nMCP server stderr (last {} bytes):\n{tail}",
+                tail.len()
+            ),
+        ),
+    }
+}
+
+#[cfg(any(windows, test))]
+fn windows_command_extensions(pathext: Option<&std::ffi::OsStr>) -> Vec<String> {
+    let raw = pathext
+        .map(|value| value.to_string_lossy().into_owned())
+        .unwrap_or_else(|| ".COM;.EXE;.BAT;.CMD".to_owned());
+    let mut extensions: Vec<String> = raw
+        .split(';')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .map(|part| {
+            if part.starts_with('.') {
+                part.to_owned()
+            } else {
+                format!(".{part}")
+            }
+        })
+        .collect();
+    if extensions.is_empty() {
+        extensions = vec![
+            ".COM".to_owned(),
+            ".EXE".to_owned(),
+            ".BAT".to_owned(),
+            ".CMD".to_owned(),
+        ];
+    }
+    extensions
+}
+
+#[cfg(any(windows, test))]
+fn command_candidates_in_dir(directory: &Path, name: &str, extensions: &[String]) -> Vec<PathBuf> {
+    let base = directory.join(name);
+    if Path::new(name).extension().is_some() {
+        return vec![base];
+    }
+    extensions
+        .iter()
+        .map(|extension| PathBuf::from(format!("{}{extension}", base.display())))
+        .collect()
+}
+
+/// Resolves a Windows command with `PATHEXT`, preferring `.cmd`/`.exe`
+/// siblings over an npm POSIX shim.
+#[cfg(any(windows, test))]
+fn resolve_windows_command_in(
+    command: &str,
+    cwd: &Path,
+    path_dirs: &[PathBuf],
+    pathext: Option<&std::ffi::OsStr>,
+) -> Option<PathBuf> {
+    let extensions = windows_command_extensions(pathext);
+    let has_separator = command.contains(['/', '\\']) || Path::new(command).is_absolute();
+    if has_separator || Path::new(command).is_absolute() {
+        let base = if Path::new(command).is_absolute() {
+            PathBuf::from(command)
+        } else {
+            cwd.join(command)
+        };
+        let parent = base.parent().unwrap_or(cwd);
+        let name = base.file_name()?.to_str()?;
+        return command_candidates_in_dir(parent, name, &extensions)
+            .into_iter()
+            .find(|candidate| candidate.is_file());
+    }
+    for directory in path_dirs {
+        if let Some(found) = command_candidates_in_dir(directory, command, &extensions)
+            .into_iter()
+            .find(|candidate| candidate.is_file())
+        {
+            return Some(found);
+        }
+    }
+    None
+}
+
+#[cfg(any(windows, test))]
+fn is_cmd_script(path: &Path) -> bool {
+    path.extension().is_some_and(|extension| {
+        extension.eq_ignore_ascii_case("cmd") || extension.eq_ignore_ascii_case("bat")
+    })
+}
+
+#[cfg(any(windows, test))]
+fn quote_cmd_arg(argument: &str) -> String {
+    if argument.is_empty() {
+        return "\"\"".to_owned();
+    }
+    let needs_quotes = argument.chars().any(|character| {
+        character.is_whitespace()
+            || matches!(
+                character,
+                '"' | '&' | '|' | '<' | '>' | '(' | ')' | '^' | '%' | '!'
+            )
+    });
+    if !needs_quotes {
+        return argument.to_owned();
+    }
+    format!("\"{}\"", argument.replace('"', "\\\""))
+}
+
+#[cfg(windows)]
+fn windows_command(config: &ServerConfig, cwd: &Path) -> Command {
+    // Resolve against the same augmented PATH the child inherits, not only
+    // the daemon's possibly minimal parent PATH.
+    let raw = std::env::var_os("PATH").map(|path| path.to_string_lossy().into_owned());
+    let augmented = augmented_path(raw.as_deref());
+    let path_dirs: Vec<PathBuf> = std::env::split_paths(&augmented).collect();
+    let pathext = std::env::var_os("PATHEXT");
+    let target = resolve_windows_command_in(&config.command, cwd, &path_dirs, pathext.as_deref())
+        .unwrap_or_else(|| PathBuf::from(&config.command));
+    if is_cmd_script(&target) {
+        // `.cmd`/`.bat` are batch scripts; run them through cmd.exe with the
+        // standard /d /s /c form and explicit argument quoting.
+        let comspec =
+            std::env::var_os("COMSPEC").unwrap_or_else(|| std::ffi::OsString::from("cmd.exe"));
+        let mut command = Command::new(comspec);
+        command.arg("/d").arg("/s").arg("/c");
+        let mut line = quote_cmd_arg(&target.to_string_lossy());
+        for argument in &config.args {
+            line.push(' ');
+            line.push_str(&quote_cmd_arg(argument));
+        }
+        command.raw_arg(format!("\"{line}\""));
+        command
+    } else {
+        let mut command = Command::new(target);
+        command.args(&config.args);
+        command
+    }
 }
 
 /// Sends one JSON-RPC request and reads the answer that names its id.
@@ -1686,7 +2386,7 @@ async fn rpc(
     shutdown: &CancelToken,
 ) -> Result<Value, RpcFailure> {
     if stopped(cancel, shutdown) {
-        return Err(RpcFailure::Cancelled);
+        return Err(RpcFailure::Cancelled { keep: false });
     }
     let id = server.next_id;
     server.next_id = server.next_id.saturating_add(1);
@@ -1697,7 +2397,7 @@ async fn rpc(
     let exchange = exchange(server, &message, id, cancel, shutdown);
     match tokio::time::timeout(timeout, exchange).await {
         Ok(result) => result,
-        Err(_) => Err(RpcFailure::Timeout),
+        Err(_) => Err(RpcFailure::Timeout { keep: false }),
     }
 }
 
@@ -1709,12 +2409,129 @@ async fn exchange(
     shutdown: &CancelToken,
 ) -> Result<Value, RpcFailure> {
     if stopped(cancel, shutdown) {
-        return Err(RpcFailure::Cancelled);
+        return Err(RpcFailure::Cancelled { keep: false });
     }
     write_message(&mut server.stdin, message, cancel, shutdown).await?;
+    wait_for_reply(server, id, cancel, shutdown).await
+}
+
+/// Sends one `tools/call` request and keeps a stateful server alive when the
+/// call times out or is cancelled.
+///
+/// The client sends the standard MCP `notifications/cancelled` and waits a
+/// short grace for the request to settle. A server that answers the cancelled
+/// request (normally with an error) keeps its process and any state such as a
+/// `cua_run_code` REPL; a server that stays silent, or whose framing breaks,
+/// is treated as a dirty connection and stopped.
+async fn rpc_call(
+    server: &mut RunningServer,
+    params: Value,
+    cancel: Option<&CancelToken>,
+    shutdown: &CancelToken,
+) -> Result<Value, RpcFailure> {
+    if stopped(cancel, shutdown) {
+        return Err(RpcFailure::Cancelled { keep: false });
+    }
+    let id = server.next_id;
+    server.next_id = server.next_id.saturating_add(1);
+    let message = json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "method": "tools/call",
+        "params": params,
+    });
+    let start = Instant::now();
+    // A cancel or timeout during the write may leave a partial frame on the
+    // server's input; that connection must be killed, not settled.
+    match tokio::time::timeout(
+        server.call_timeout,
+        write_message(&mut server.stdin, &message, cancel, shutdown),
+    )
+    .await
+    {
+        Ok(Ok(())) => {}
+        Ok(Err(failure)) => return Err(failure),
+        Err(_) => return Err(RpcFailure::Timeout { keep: false }),
+    }
+    let remaining = server.call_timeout.saturating_sub(start.elapsed());
+    let outcome =
+        tokio::time::timeout(remaining, wait_for_reply(server, id, cancel, shutdown)).await;
+    let (failure, timed_out) = match outcome {
+        Ok(Ok(result)) => return Ok(result),
+        Ok(Err(failure)) => {
+            let timed_out = matches!(failure, RpcFailure::Timeout { .. });
+            let cancelled = matches!(failure, RpcFailure::Cancelled { .. });
+            if !timed_out && !cancelled {
+                return Err(failure);
+            }
+            (failure, timed_out)
+        }
+        Err(_) => (RpcFailure::Timeout { keep: false }, true),
+    };
+    if shutdown.is_cancelled() {
+        return Err(failure);
+    }
+    let reason = if timed_out {
+        "the Computer timed out the MCP call"
+    } else {
+        "the user cancelled the MCP call"
+    };
+    if settle_cancelled(server, id, reason, shutdown).await {
+        if timed_out {
+            Err(RpcFailure::Timeout { keep: true })
+        } else {
+            Err(RpcFailure::Cancelled { keep: true })
+        }
+    } else {
+        Err(failure)
+    }
+}
+
+/// Sends `notifications/cancelled` and waits for the pending request to
+/// settle. Returns whether the connection stayed framed and clean.
+async fn settle_cancelled(
+    server: &mut RunningServer,
+    id: u64,
+    reason: &str,
+    shutdown: &CancelToken,
+) -> bool {
+    let notification = json!({
+        "jsonrpc": "2.0",
+        "method": "notifications/cancelled",
+        "params": {"requestId": id, "reason": reason},
+    });
+    let Ok(mut bytes) = serde_json::to_vec(&notification) else {
+        return false;
+    };
+    bytes.push(b'\n');
+    let write = async {
+        server.stdin.write_all(&bytes).await?;
+        server.stdin.flush().await
+    };
+    if !matches!(
+        tokio::time::timeout(Duration::from_secs(2), write).await,
+        Ok(Ok(()))
+    ) {
+        return false;
+    }
+    if shutdown.is_cancelled() {
+        return false;
+    }
+    matches!(
+        tokio::time::timeout(CANCEL_GRACE, wait_for_reply(server, id, None, shutdown)).await,
+        Ok(Ok(_)) | Ok(Err(RpcFailure::Server(_)))
+    )
+}
+
+async fn wait_for_reply(
+    server: &mut RunningServer,
+    id: u64,
+    cancel: Option<&CancelToken>,
+    shutdown: &CancelToken,
+) -> Result<Value, RpcFailure> {
     loop {
         if stopped(cancel, shutdown) {
-            return Err(RpcFailure::Cancelled);
+            return Err(RpcFailure::Cancelled { keep: false });
         }
         let line = read_line_or_cancel(server, cancel, shutdown).await?;
         if line.is_empty() {
@@ -1741,7 +2558,7 @@ async fn exchange(
                     })
                 };
                 if stopped(cancel, shutdown) {
-                    return Err(RpcFailure::Cancelled);
+                    return Err(RpcFailure::Cancelled { keep: false });
                 }
                 write_message(&mut server.stdin, &reply, cancel, shutdown).await?;
             }
@@ -1784,13 +2601,23 @@ async fn read_line_or_cancel(
 ) -> Result<Vec<u8>, RpcFailure> {
     tokio::select! {
         biased;
-        _ = wait_stopped(cancel, shutdown) => Err(RpcFailure::Cancelled),
-        line = read_line(&mut server.stdout) => line,
+        _ = wait_stopped(cancel, shutdown) => Err(RpcFailure::Cancelled { keep: false }),
+        line = read_line(server) => line,
     }
 }
 
 fn stopped(cancel: Option<&CancelToken>, shutdown: &CancelToken) -> bool {
     shutdown.is_cancelled() || cancel.is_some_and(CancelToken::is_cancelled)
+}
+
+/// The error text for a request that stopped because of shutdown or cancel.
+fn stop_message(cancel: Option<&CancelToken>, shutdown: &CancelToken) -> String {
+    if shutdown.is_cancelled() {
+        "this Computer is shutting down".to_owned()
+    } else {
+        let _ = cancel;
+        "the MCP call was cancelled".to_owned()
+    }
 }
 
 async fn wait_request_cancel(cancel: Option<&CancelToken>) {
@@ -1818,7 +2645,7 @@ where
     W: tokio::io::AsyncWrite + Unpin,
 {
     if stopped(cancel, shutdown) {
-        return Err(RpcFailure::Cancelled);
+        return Err(RpcFailure::Cancelled { keep: false });
     }
     let mut bytes = serde_json::to_vec(message)
         .map_err(|_| RpcFailure::Protocol("the MCP request could not be encoded".to_owned()))?;
@@ -1826,25 +2653,25 @@ where
     #[cfg(test)]
     wait_write_pause(cancel.and_then(|token| token.request_id)).await;
     if stopped(cancel, shutdown) {
-        return Err(RpcFailure::Cancelled);
+        return Err(RpcFailure::Cancelled { keep: false });
     }
     let write = stdin.write_all(&bytes);
     tokio::pin!(write);
     tokio::select! {
         biased;
-        _ = wait_stopped(cancel, shutdown) => return Err(RpcFailure::Cancelled),
+        _ = wait_stopped(cancel, shutdown) => return Err(RpcFailure::Cancelled { keep: false }),
         result = &mut write => result.map_err(|_| {
             RpcFailure::Transport("the MCP server closed its input".to_owned())
         })?,
     }
     if stopped(cancel, shutdown) {
-        return Err(RpcFailure::Cancelled);
+        return Err(RpcFailure::Cancelled { keep: false });
     }
     let flush = stdin.flush();
     tokio::pin!(flush);
     tokio::select! {
         biased;
-        _ = wait_stopped(cancel, shutdown) => return Err(RpcFailure::Cancelled),
+        _ = wait_stopped(cancel, shutdown) => return Err(RpcFailure::Cancelled { keep: false }),
         result = &mut flush => result.map_err(|_| {
             RpcFailure::Transport("the MCP server closed its input".to_owned())
         })?,
@@ -1853,10 +2680,26 @@ where
 }
 
 /// Reads one newline-terminated JSON-RPC message with a hard byte bound.
-async fn read_line(reader: &mut BufReader<ChildStdout>) -> Result<Vec<u8>, RpcFailure> {
-    let mut line = Vec::new();
+///
+/// Bytes of an incomplete line stay in `server.pending`, so dropping this
+/// future (a call timeout or cancel) never loses part of a frame and a later
+/// read continues exactly where this one stopped.
+async fn read_line(server: &mut RunningServer) -> Result<Vec<u8>, RpcFailure> {
     loop {
-        let available = reader.fill_buf().await.map_err(|error| {
+        if let Some(position) = server.pending.iter().position(|byte| *byte == b'\n') {
+            let mut line: Vec<u8> = server.pending.drain(..=position).collect();
+            line.pop();
+            if line.last() == Some(&b'\r') {
+                line.pop();
+            }
+            return Ok(line);
+        }
+        if server.pending.len() > MAX_RPC_LINE_BYTES {
+            return Err(RpcFailure::Protocol(
+                "the MCP server's answer is larger than this Computer accepts".to_owned(),
+            ));
+        }
+        let available = server.stdout.fill_buf().await.map_err(|error| {
             RpcFailure::Transport(format!("cannot read the MCP server's answer: {error}"))
         })?;
         if available.is_empty() {
@@ -1864,23 +2707,18 @@ async fn read_line(reader: &mut BufReader<ChildStdout>) -> Result<Vec<u8>, RpcFa
                 "the MCP server closed its output".to_owned(),
             ));
         }
-        let newline = available.iter().position(|byte| *byte == b'\n');
-        let taken = newline.map_or(available.len(), |index| index + 1);
-        if line.len().saturating_add(taken) > MAX_RPC_LINE_BYTES {
+        let room = MAX_RPC_LINE_BYTES
+            .saturating_add(1)
+            .saturating_sub(server.pending.len());
+        let taken = available.len().min(room.max(1));
+        server.pending.extend_from_slice(&available[..taken]);
+        server.stdout.consume(taken);
+        if server.pending.len() > MAX_RPC_LINE_BYTES {
             return Err(RpcFailure::Protocol(
                 "the MCP server's answer is larger than this Computer accepts".to_owned(),
             ));
         }
-        line.extend_from_slice(&available[..taken]);
-        reader.consume(taken);
-        if newline.is_some() {
-            break;
-        }
     }
-    while matches!(line.last(), Some(b'\n' | b'\r')) {
-        line.pop();
-    }
-    Ok(line)
 }
 
 /// Parses one `tools/list` entry into the bounded declaration the channel
@@ -1899,24 +2737,30 @@ fn parse_tool(value: &Value) -> Option<McpToolInfo> {
     } else {
         description.to_owned()
     };
-    let schema = value
-        .get("inputSchema")
-        .filter(|schema| schema.is_object())
-        .cloned()
-        .unwrap_or_else(|| json!({"type": "object", "properties": {}}));
-    let input_schema = if serde_json::to_vec(&schema)
+    // A provider requires object-shaped function arguments; a malformed or
+    // oversized schema would make every model request of the Run invalid, so
+    // the tool is left out like the Space's own declaration check.
+    let schema = match value.get("inputSchema") {
+        None => json!({"type": "object", "properties": {}}),
+        Some(schema)
+            if schema.is_object()
+                && schema.get("type").and_then(Value::as_str) == Some("object") =>
+        {
+            schema.clone()
+        }
+        Some(_) => return None,
+    };
+    if serde_json::to_vec(&schema)
         .map(|bytes| bytes.len() > MAX_INPUT_SCHEMA_BYTES)
         .unwrap_or(true)
     {
-        json!({"type": "object", "properties": {}})
-    } else {
-        schema
-    };
+        return None;
+    }
     let annotations = value.get("annotations");
     Some(McpToolInfo {
         name: name.to_owned(),
         description,
-        input_schema,
+        input_schema: schema,
         read_only_hint: annotations
             .and_then(|annotations| annotations.get("readOnlyHint"))
             .and_then(Value::as_bool),
@@ -1927,12 +2771,12 @@ fn parse_tool(value: &Value) -> Option<McpToolInfo> {
     })
 }
 
-/// Parses one `tools/call` result into complete text and inline pictures.
+/// Parses one `tools/call` result into text and inline pictures.
 ///
-/// Server text is returned whole while it fits the result limit. Text that
-/// would exceed the limit is omitted whole and replaced with a static note:
-/// the Space scrubs Vault values only after this Computer answers, so cutting
-/// a server's text here could let half a secret cross the boundary.
+/// Server text is redacted, then bounded: text over the result limit is
+/// truncated on a character boundary with a note naming the omitted bytes,
+/// while decoded images in the same result are always kept. Truncating after
+/// redaction cannot leak a prefix of a configured secret.
 fn parse_call_result(config: &ServerConfig, result: &Value) -> Result<McpToolResult, String> {
     let is_error = result
         .get("isError")
@@ -1946,44 +2790,56 @@ fn parse_call_result(config: &ServerConfig, result: &Value) -> Result<McpToolRes
     let mut content = Vec::new();
     let mut text_bytes = 0_usize;
     let mut images = 0_usize;
-    let mut omitted = false;
-    let push_text = |content: &mut Vec<McpContentBlock>,
-                     text_bytes: &mut usize,
-                     omitted: &mut bool,
-                     text: String| {
-        if *omitted {
-            return;
-        }
+    let push_text = |content: &mut Vec<McpContentBlock>, text_bytes: &mut usize, text: String| {
         if content.len() >= 128 {
-            *omitted = true;
             return;
         }
         let clean = redact_text(config, &text);
-        if clean.len().saturating_add(*text_bytes) > MAX_RESULT_TEXT_BYTES {
-            *omitted = true;
+        if clean.is_empty() {
             return;
         }
-        *text_bytes += clean.len();
-        if !clean.is_empty() {
-            content.push(McpContentBlock::Text { text: clean });
+        let remaining = MAX_RESULT_TEXT_BYTES.saturating_sub(*text_bytes);
+        if remaining == 0 {
+            return;
+        }
+        let kept = if clean.len() <= remaining {
+            clean
+        } else {
+            // Reserve room for the truncation note so the whole result stays
+            // bounded; the note names how many bytes were omitted.
+            let reserve = 64.min(remaining);
+            let mut end = remaining.saturating_sub(reserve);
+            while end > 0 && !clean.is_char_boundary(end) {
+                end -= 1;
+            }
+            let omitted = clean.len() - end;
+            let note = format!("\n[server text truncated: {omitted} bytes omitted]");
+            let mut kept = clean[..end].to_owned();
+            if kept.len().saturating_add(note.len()) <= remaining {
+                kept.push_str(&note);
+            }
+            kept
+        };
+        *text_bytes += kept.len();
+        if !kept.is_empty() {
+            content.push(McpContentBlock::Text { text: kept });
         }
     };
     if blocks.is_empty() && !result.is_null() {
         let rendered = serde_json::to_string(result).unwrap_or_default();
-        push_text(&mut content, &mut text_bytes, &mut omitted, rendered);
+        push_text(&mut content, &mut text_bytes, rendered);
     }
     for block in &blocks {
         match block.get("type").and_then(Value::as_str) {
             Some("text") => {
                 let text = block.get("text").and_then(Value::as_str).unwrap_or("");
-                push_text(&mut content, &mut text_bytes, &mut omitted, text.to_owned());
+                push_text(&mut content, &mut text_bytes, text.to_owned());
             }
             Some("image") => {
                 if images >= MAX_RESULT_IMAGES {
                     push_text(
                         &mut content,
                         &mut text_bytes,
-                        &mut omitted,
                         "[an image was omitted: too many images in one result]".to_owned(),
                     );
                     continue;
@@ -1997,7 +2853,6 @@ fn parse_call_result(config: &ServerConfig, result: &Value) -> Result<McpToolRes
                     Err(reason) => push_text(
                         &mut content,
                         &mut text_bytes,
-                        &mut omitted,
                         format!("[an image from the MCP server could not be used: {reason}]"),
                     ),
                 }
@@ -2007,21 +2862,14 @@ fn parse_call_result(config: &ServerConfig, result: &Value) -> Result<McpToolRes
                 push_text(
                     &mut content,
                     &mut text_bytes,
-                    &mut omitted,
                     format!("[{kind} content] {rendered}"),
                 );
             }
             None => {
                 let rendered = serde_json::to_string(block).unwrap_or_default();
-                push_text(&mut content, &mut text_bytes, &mut omitted, rendered);
+                push_text(&mut content, &mut text_bytes, rendered);
             }
         }
-    }
-    if omitted {
-        content.clear();
-        content.push(McpContentBlock::Text {
-            text: MCP_OMITTED_TEXT.to_owned(),
-        });
     }
     Ok(McpToolResult { content, is_error })
 }
@@ -2070,23 +2918,112 @@ fn image_block(data: &str) -> Result<WirePicture, String> {
 /// Removes the server's configured environment values from text a server
 /// returned.
 ///
-/// This is a minimal local hygiene check, not a general secret scanner: a
-/// value the owner put in this server's own environment never travels to the
-/// Model or the record through its answer. Short values are left alone unless
-/// their key names a secret, so a one-character setting does not rewrite
-/// every occurrence of that character.
+/// This is a minimal local hygiene check, not a general secret scanner. A
+/// value is redacted when its key names a credential, or when the value is a
+/// long high-entropy token; ordinary configuration values such as
+/// `DSH_CUA_CONSENT=allow`, `HEADLESS=true`, or `NODE_ENV=production` are
+/// left intact so a server's answer is not corrupted.
 fn redact_text(config: &ServerConfig, text: &str) -> String {
+    let inherited = safe_environment();
+    redact_text_against(config, text, &inherited)
+}
+
+/// Returns the credential pieces inside a proxy or URL value: the whole
+/// `user:password` userinfo and a nontrivial password on its own.
+fn url_credentials(value: &str, bare_authority: bool) -> Vec<String> {
+    let candidate = if let Some((_, rest)) = value.split_once("://") {
+        rest
+    } else if let Some(rest) = value.strip_prefix("//") {
+        rest
+    } else if bare_authority && value.contains('@') && !value.chars().any(char::is_whitespace) {
+        value
+    } else {
+        return Vec::new();
+    };
+    let authority = candidate.split(['/', '?', '#']).next().unwrap_or_default();
+    let Some((userinfo, _host)) = authority.rsplit_once('@') else {
+        return Vec::new();
+    };
+    let userinfo = userinfo.trim();
+    if userinfo.is_empty() {
+        return Vec::new();
+    }
+    let mut pieces = vec![userinfo.to_owned()];
+    if let Some((_user, password)) = userinfo.split_once(':')
+        && password.len() >= 4
+    {
+        pieces.push(password.to_owned());
+    }
+    pieces
+}
+
+fn proxy_variable(key: &str) -> bool {
+    let lower = key.to_ascii_lowercase();
+    lower != "no_proxy" && lower.ends_with("_proxy")
+}
+
+fn redact_text_against(
+    config: &ServerConfig,
+    text: &str,
+    inherited: &[(String, String)],
+) -> String {
+    fn sensitive_key(key: &str) -> bool {
+        let upper = key.to_ascii_uppercase();
+        [
+            "SECRET",
+            "TOKEN",
+            "PASSWORD",
+            "KEY",
+            "CREDENTIAL",
+            "AUTH",
+            "COOKIE",
+            "PRIVATE",
+        ]
+        .iter()
+        .any(|marker| upper.contains(marker))
+    }
+    fn credential_value(value: &str) -> bool {
+        if value.len() < 24 || value.chars().any(char::is_whitespace) {
+            return false;
+        }
+        // Paths and URLs are structured locations, not opaque credentials.
+        if value.contains(['/', '\\']) {
+            return false;
+        }
+        let has_lower = value
+            .chars()
+            .any(|character| character.is_ascii_lowercase());
+        let has_upper = value
+            .chars()
+            .any(|character| character.is_ascii_uppercase());
+        let has_digit = value.chars().any(|character| character.is_ascii_digit());
+        let distinct = value
+            .chars()
+            .collect::<std::collections::HashSet<_>>()
+            .len();
+        has_digit && (has_lower || has_upper) && distinct >= 12
+    }
     let mut clean = text.to_owned();
     for (key, value) in &config.env {
         if value.is_empty() {
             continue;
         }
-        let sensitive = key.to_ascii_uppercase().contains("SECRET")
-            || key.to_ascii_uppercase().contains("TOKEN")
-            || key.to_ascii_uppercase().contains("PASSWORD")
-            || key.to_ascii_uppercase().contains("KEY");
-        if value.len() >= 4 || sensitive {
+        if sensitive_key(key) || credential_value(value) {
             clean = clean.replace(value, "[redacted]");
+        }
+        for piece in url_credentials(value, proxy_variable(key)) {
+            clean = clean.replace(&piece, "[redacted]");
+        }
+    }
+    // A configured command inherits the safe environment's proxy variables
+    // without seeing them in `config.env`; a result that echoes its own
+    // environment must still never expose their embedded credentials.
+    for (key, value) in inherited {
+        if value.is_empty() || !proxy_variable(key) {
+            continue;
+        }
+        for piece in url_credentials(value, true) {
+            clean = clean.replace(&piece, "[redacted]");
         }
     }
     clean
@@ -2117,7 +3054,150 @@ mod tests {
             env: BTreeMap::new(),
             cwd: None,
             idle_timeout_secs: None,
+            startup_timeout_secs: None,
+            call_timeout_secs: None,
         }
+    }
+
+    #[test]
+    fn inherited_proxy_credentials_and_configured_urls_are_redacted() {
+        let mut config = config_with("python3", &["server.py"]);
+        config
+            .env
+            .insert("DSH_CUA_CONSENT".to_owned(), "allow".to_owned());
+        config.env.insert(
+            "PROXY_URL".to_owned(),
+            "http://alice:s3cret@proxy.example:8080".to_owned(),
+        );
+        let inherited = vec![
+            (
+                "HTTP_PROXY".to_owned(),
+                "http://proxyuser:proxypass@proxy.internal:3128".to_owned(),
+            ),
+            (
+                "HTTPS_PROXY".to_owned(),
+                "https://u:p%40ss@secure-proxy:8443".to_owned(),
+            ),
+            ("PATH".to_owned(), "/usr/bin".to_owned()),
+        ];
+        let text = "DSH_CUA_CONSENT=allow PROXY_URL=http://alice:s3cret@proxy.example:8080 HTTP_PROXY=http://proxyuser:proxypass@proxy.internal:3128 echo proxypass s3cret p%40ss";
+        let clean = redact_text_against(&config, text, &inherited);
+        assert!(clean.contains("DSH_CUA_CONSENT=allow"), "{clean}");
+        for secret in [
+            "alice:s3cret",
+            "s3cret",
+            "proxyuser:proxypass",
+            "proxypass",
+            "p%40ss",
+        ] {
+            assert!(!clean.contains(secret), "{secret} leaked in {clean}");
+        }
+        assert!(clean.contains("proxy.example:8080"), "{clean}");
+        assert!(clean.contains("proxy.internal:3128"), "{clean}");
+        let direct = redact_text(
+            &config,
+            "PROXY_URL=http://alice:s3cret@proxy.example:8080 DSH_CUA_CONSENT=allow",
+        );
+        assert!(!direct.contains("alice:s3cret") && !direct.contains("s3cret"));
+        assert!(direct.contains("DSH_CUA_CONSENT=allow"));
+    }
+
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    #[allow(dead_code)]
+    struct OlderMcpServer {
+        command: String,
+        #[serde(default)]
+        args: Vec<String>,
+        #[serde(default)]
+        env: BTreeMap<String, String>,
+        #[serde(default)]
+        cwd: Option<String>,
+        #[serde(default)]
+        idle_timeout_secs: Option<u64>,
+    }
+
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct OlderMcpConfig {
+        #[serde(default)]
+        servers: BTreeMap<String, OlderMcpServer>,
+    }
+
+    #[test]
+    fn timeout_overrides_use_a_sidecar_that_the_older_mcp_schema_accepts() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut config = McpConfig::default();
+        let mut server = config_with("npx", &["-y", "dsh-cua"]);
+        server.startup_timeout_secs = Some(90);
+        server.call_timeout_secs = Some(300);
+        config.servers.insert("dsh".to_owned(), server);
+        save_config(directory.path(), &config).unwrap();
+        let raw = std::fs::read_to_string(config_path(directory.path())).unwrap();
+        assert!(!raw.contains("startup_timeout_secs"), "{raw}");
+        assert!(!raw.contains("call_timeout_secs"), "{raw}");
+        let old: OlderMcpConfig = serde_json::from_str(&raw).unwrap();
+        assert!(
+            old.servers.contains_key("dsh"),
+            "old daemon accepts mcp.json"
+        );
+        let loaded = load_config(directory.path()).unwrap();
+        assert_eq!(loaded.servers["dsh"].startup_timeout_secs, Some(90));
+        assert_eq!(loaded.servers["dsh"].call_timeout_secs, Some(300));
+        let sidecar = timeouts_path(directory.path());
+        assert!(sidecar.exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(&sidecar).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        remove_server(directory.path(), "dsh").unwrap();
+        assert!(!sidecar.exists());
+    }
+
+    #[test]
+    fn legacy_inline_timeouts_are_read_and_migrated_to_the_sidecar() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = config_path(directory.path());
+        std::fs::write(
+            &path,
+            r#"{"servers":{"dsh":{"command":"npx","args":["-y","dsh-cua"],"startup_timeout_secs":90,"call_timeout_secs":300}}}"#,
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let loaded = load_config(directory.path()).unwrap();
+        assert_eq!(loaded.servers["dsh"].startup_timeout_secs, Some(90));
+        assert_eq!(loaded.servers["dsh"].call_timeout_secs, Some(300));
+        save_config(directory.path(), &loaded).unwrap();
+        let raw = std::fs::read_to_string(&path).unwrap();
+        assert!(!raw.contains("startup_timeout_secs"), "{raw}");
+        assert!(!raw.contains("call_timeout_secs"), "{raw}");
+        let reloaded = load_config(directory.path()).unwrap();
+        assert_eq!(reloaded.servers["dsh"].startup_timeout_secs, Some(90));
+        assert_eq!(reloaded.servers["dsh"].call_timeout_secs, Some(300));
+        assert!(timeouts_path(directory.path()).exists());
+    }
+
+    #[test]
+    fn old_mcp_json_without_timeout_fields_still_deserializes() {
+        let raw = r#"{"servers":{"dsh":{"command":"npx","args":["-y","dsh-cua"],"env":{"DSH_CUA_CONSENT":"allow"}}}}"#;
+        let config: McpConfig = serde_json::from_str(raw).unwrap();
+        assert_eq!(
+            config.servers["dsh"].env["DSH_CUA_CONSENT"],
+            "allow".to_owned()
+        );
+        assert_eq!(config.servers["dsh"].startup_timeout_secs, None);
+        let _: OlderMcpConfig = serde_json::from_str(raw).unwrap();
+        let old: OlderMcpConfig = serde_json::from_str(
+            r#"{"servers":{"dsh":{"command":"npx","args":["-y","dsh-cua"]}}}"#,
+        )
+        .unwrap();
+        assert!(old.servers.contains_key("dsh"));
     }
 
     #[test]
@@ -2226,6 +3306,8 @@ mod tests {
                     env: BTreeMap::new(),
                     cwd: None,
                     idle_timeout_secs: None,
+                    startup_timeout_secs: None,
+                    call_timeout_secs: None,
                 },
             );
         }
@@ -2271,6 +3353,154 @@ mod tests {
         assert!(!neha::computer::is_computer_mcp_server(neha::id::Id::new()));
         let text = first.to_string();
         assert_eq!(text.parse::<neha::id::Id>().unwrap(), first);
+    }
+
+    #[test]
+    fn redaction_preserves_ordinary_configuration_values_and_redacts_credentials() {
+        let mut config = config_with("true", &[]);
+        for (key, value) in [
+            ("DSH_CUA_CONSENT", "allow"),
+            ("HEADLESS", "true"),
+            ("NODE_ENV", "production"),
+            ("ENABLED", "false"),
+        ] {
+            config.env.insert(key.to_owned(), value.to_owned());
+        }
+        let text =
+            "DSH_CUA_CONSENT=allow allowed Allow HEADLESS=true NODE_ENV=production ENABLED=false";
+        assert_eq!(
+            redact_text(&config, text),
+            text,
+            "ordinary configuration values stay intact"
+        );
+
+        config
+            .env
+            .insert("API_TOKEN".to_owned(), "secret_xyz_12345".to_owned());
+        let redacted = redact_text(&config, "env API_TOKEN=secret_xyz_12345 here");
+        assert_eq!(redacted, "env API_TOKEN=[redacted] here");
+
+        // A non-sensitive key still redacts a long high-entropy credential.
+        config.env.clear();
+        config
+            .env
+            .insert("BUILD_ID".to_owned(), "aB3dE5fG7hI9jK1lM2nO4pQ6".to_owned());
+        let redacted = redact_text(&config, "build aB3dE5fG7hI9jK1lM2nO4pQ6 done");
+        assert!(redacted.contains("[redacted]"), "{redacted}");
+        assert!(!redacted.contains("aB3dE5fG7hI9jK1lM2nO4pQ6"));
+    }
+
+    #[test]
+    fn timeout_configuration_bounds_are_validated() {
+        let mut config = config_with("true", &[]);
+        config.startup_timeout_secs = Some(300);
+        config.call_timeout_secs = Some(600);
+        assert!(
+            validate_config(&McpConfig {
+                servers: BTreeMap::from([("ok".to_owned(), config.clone())]),
+            })
+            .is_ok()
+        );
+        config.startup_timeout_secs = Some(301);
+        assert!(validate_server("ok", &config).is_err());
+        config.startup_timeout_secs = Some(0);
+        assert!(validate_server("ok", &config).is_err());
+        config.startup_timeout_secs = None;
+        config.call_timeout_secs = Some(601);
+        assert!(validate_server("ok", &config).is_err());
+        config.call_timeout_secs = None;
+        assert_eq!(config.startup_timeout(), HANDSHAKE_TIMEOUT);
+        assert_eq!(config.call_timeout(), MCP_CALL_TIMEOUT);
+    }
+
+    #[test]
+    fn protocol_versions_match_the_supported_mcp_window() {
+        for version in ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"] {
+            assert!(SUPPORTED_PROTOCOL_VERSIONS.contains(&version), "{version}");
+        }
+        assert_eq!(MCP_PROTOCOL_VERSION, "2025-06-18");
+        assert_eq!(MAX_RPC_LINE_BYTES, 32 * 1024 * 1024);
+        assert_eq!(MAX_IMAGE_DATA_BYTES, 16 * 1024 * 1024);
+    }
+
+    #[test]
+    fn tool_schemas_must_be_object_shaped_and_bounded() {
+        let tool = json!({
+            "name": "ok",
+            "description": "fine",
+            "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}},
+        });
+        assert!(parse_tool(&tool).is_some());
+        let bad_type = json!({
+            "name": "bad",
+            "inputSchema": {"type": "string"},
+        });
+        assert!(parse_tool(&bad_type).is_none());
+        let missing_type = json!({
+            "name": "bad",
+            "inputSchema": {"properties": {}},
+        });
+        assert!(parse_tool(&missing_type).is_none());
+        let oversized = json!({
+            "name": "big",
+            "inputSchema": {
+                "type": "object",
+                "description": "x".repeat(MAX_INPUT_SCHEMA_BYTES + 1),
+            },
+        });
+        assert!(parse_tool(&oversized).is_none());
+        assert!(parse_tool(&json!({"name": "plain"})).is_some());
+    }
+
+    #[test]
+    fn windows_commands_resolve_pathext_and_quote_cmd_scripts() {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(directory.path().join("npx"), "#!/bin/sh\n").unwrap();
+        let resolved = resolve_windows_command_in(
+            "npx",
+            directory.path(),
+            &[directory.path().to_path_buf()],
+            Some(std::ffi::OsStr::new(".cmd;.exe")),
+        );
+        assert!(
+            resolved.is_none(),
+            "without a .cmd/.exe sibling the shim is not preferred"
+        );
+        std::fs::write(directory.path().join("npx.cmd"), "@echo off\n").unwrap();
+        let resolved = resolve_windows_command_in(
+            "npx",
+            directory.path(),
+            &[directory.path().to_path_buf()],
+            Some(std::ffi::OsStr::new(".cmd;.exe")),
+        )
+        .unwrap();
+        assert_eq!(resolved.file_name().unwrap(), "npx.cmd");
+        assert!(is_cmd_script(&resolved));
+        // An explicit npm POSIX shim path also resolves to the .cmd sibling.
+        let shim = directory.path().join("npx");
+        let resolved = resolve_windows_command_in(
+            shim.to_str().unwrap(),
+            directory.path(),
+            &[],
+            Some(std::ffi::OsStr::new(".cmd;.exe")),
+        )
+        .unwrap();
+        assert_eq!(resolved.file_name().unwrap(), "npx.cmd");
+        assert_eq!(quote_cmd_arg("plain"), "plain");
+        assert_eq!(quote_cmd_arg("with space"), "\"with space\"");
+        assert_eq!(quote_cmd_arg("a&b"), "\"a&b\"");
+    }
+
+    #[test]
+    fn the_default_server_working_directory_is_not_the_credential_home() {
+        let directory = tempfile::tempdir().unwrap();
+        let home = directory.path().join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let cwd = default_server_cwd(directory.path(), Some(home.clone()));
+        assert_eq!(cwd, home);
+        let cwd = default_server_cwd(directory.path(), Some(directory.path().to_path_buf()));
+        assert_ne!(cwd, directory.path());
+        assert!(!cwd.starts_with(directory.path()));
     }
 
     struct PendingWrite {
@@ -2322,7 +3552,7 @@ mod tests {
                 cancel.cancel();
             }
         }
-        assert!(matches!(write.await, Err(RpcFailure::Cancelled)));
+        assert!(matches!(write.await, Err(RpcFailure::Cancelled { .. })));
     }
 
     #[cfg(unix)]
@@ -2334,7 +3564,7 @@ mod tests {
         const WRITE_HOOK_ID: u64 = 0x5eed_0051;
 
         const FAKE_SERVER: &str = r#"
-import base64, json, os, struct, sys, time, zlib
+import base64, json, os, select, struct, sys, time, zlib
 
 def png(w, h):
     raw = b"".join(b"\x00" + b"\xff\x00\x00" * w for _ in range(h))
@@ -2371,6 +3601,7 @@ for line in sys.stdin:
         send({"jsonrpc": "2.0", "id": listed, "result": {"tools": [
             {"name": "echo", "description": "Echo text.", "inputSchema": {"type": "object"}, "annotations": {"readOnlyHint": True}},
             {"name": "shot", "description": "Return an image.", "inputSchema": {"type": "object"}},
+            {"name": "bad_schema", "description": "Malformed schema.", "inputSchema": {"type": "string"}},
         ], "nextCursor": "next"}})
         continue
     if method == "initialize":
@@ -2382,11 +3613,18 @@ for line in sys.stdin:
     elif method == "notifications/initialized":
         pass
     elif method == "tools/list":
+        delay_ms = float(os.environ.get("FAKE_LIST_DELAY_MS", "0"))
+        if delay_ms > 0:
+            time.sleep(delay_ms / 1000.0)
         params = message.get("params") or {}
         if params.get("cursor") == "next":
             send({"jsonrpc": "2.0", "id": mid, "result": {"tools": [
                 {"name": "env", "description": "Echo the environment.", "inputSchema": {"type": "object"}},
                 {"name": "slow", "description": "Wait forever.", "inputSchema": {"type": "object"}},
+                {"name": "cancellable", "description": "Settle when cancelled.", "inputSchema": {"type": "object"}},
+                {"name": "bigshot", "description": "Big text and an image.", "inputSchema": {"type": "object"}},
+                {"name": "stderr_fail", "description": "Fail after writing stderr.", "inputSchema": {"type": "object"}},
+                {"name": "cwd", "description": "Show the working directory.", "inputSchema": {"type": "object"}},
             ]}})
         else:
             pending_list = mid
@@ -2442,6 +3680,46 @@ for line in sys.stdin:
                     handle.write(str(os.getpid()))
             time.sleep(30)
             send({"jsonrpc": "2.0", "id": mid, "result": {"content": [{"type": "text", "text": "late"}], "isError": False}})
+        elif name == "cancellable":
+            if marker:
+                with open(marker, "w") as handle:
+                    handle.write(str(os.getpid()))
+            deadline = time.time() + 20
+            settled = False
+            while time.time() < deadline:
+                ready, _, _ = select.select([sys.stdin], [], [], 0.1)
+                if not ready:
+                    continue
+                raw = sys.stdin.readline()
+                if not raw:
+                    break
+                message = json.loads(raw)
+                if message.get("method") == "notifications/cancelled" and (message.get("params") or {}).get("requestId") == mid:
+                    send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32800, "message": "Request cancelled"}})
+                    settled = True
+                    break
+            if not settled:
+                send({"jsonrpc": "2.0", "id": mid, "result": {"content": [{"type": "text", "text": "late"}], "isError": False}})
+        elif name == "bigshot":
+            data = base64.b64encode(png(4, 4)).decode()
+            send({"jsonrpc": "2.0", "id": mid, "result": {
+                "content": [
+                    {"type": "text", "text": "y" * (300 * 1024)},
+                    {"type": "image", "data": data, "mimeType": "image/png"},
+                ],
+                "isError": False,
+            }})
+        elif name == "stderr_fail":
+            secret = os.environ.get("API_TOKEN", "")
+            sys.stderr.write("noise line\n" * 2000)
+            sys.stderr.write("TAILMARKER " + secret + "\n")
+            sys.stderr.flush()
+            send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32000, "message": "failed on purpose"}})
+        elif name == "cwd":
+            send({"jsonrpc": "2.0", "id": mid, "result": {
+                "content": [{"type": "text", "text": os.getcwd()}],
+                "isError": False,
+            }})
         else:
             send({"jsonrpc": "2.0", "id": mid, "result": {"content": [{"type": "text", "text": "unknown tool"}], "isError": True}})
 "#;
@@ -2470,6 +3748,8 @@ for line in sys.stdin:
                     env,
                     cwd: None,
                     idle_timeout_secs: Some(60),
+                    startup_timeout_secs: None,
+                    call_timeout_secs: None,
                 },
             );
             McpConfig { servers }
@@ -2515,7 +3795,16 @@ for line in sys.stdin:
                     .iter()
                     .map(|tool| tool.name.as_str())
                     .collect::<Vec<_>>(),
-                vec!["echo", "shot", "env", "slow"]
+                vec![
+                    "echo",
+                    "shot",
+                    "env",
+                    "slow",
+                    "cancellable",
+                    "bigshot",
+                    "stderr_fail",
+                    "cwd"
+                ]
             );
             assert_eq!(tools[0].read_only_hint, Some(true));
             assert!(
@@ -2524,7 +3813,7 @@ for line in sys.stdin:
             );
             let servers = host.servers();
             assert_eq!(servers[0].state, McpServerState::Running);
-            assert_eq!(servers[0].tool_count, Some(4));
+            assert_eq!(servers[0].tool_count, Some(8));
 
             let echo = host
                 .call(1, "fake", "echo", json!({"text": "hello"}))
@@ -2563,7 +3852,7 @@ for line in sys.stdin:
         }
 
         #[tokio::test]
-        async fn the_handshake_accepts_the_shared_three_version_window() {
+        async fn the_handshake_accepts_the_supported_version_window() {
             assert!(SUPPORTED_PROTOCOL_VERSIONS.contains(&MCP_PROTOCOL_VERSION));
             for version in SUPPORTED_PROTOCOL_VERSIONS {
                 let directory = tempfile::tempdir().unwrap();
@@ -2580,7 +3869,7 @@ for line in sys.stdin:
                     .list_tools("fake")
                     .await
                     .unwrap_or_else(|error| panic!("{version}: {error}"));
-                assert_eq!(tools.len(), 4, "{version}");
+                assert_eq!(tools.len(), 8, "{version}");
                 host.shutdown().await;
             }
 
@@ -2631,6 +3920,79 @@ for line in sys.stdin:
                 "a configured env value is redacted from the answer: {text}"
             );
             assert!(env.contains_key("API_TOKEN"));
+            host.shutdown().await;
+        }
+
+        #[tokio::test]
+        async fn an_exited_server_never_signals_a_reused_process_group() {
+            use std::os::unix::process::CommandExt as _;
+            let directory = tempfile::tempdir().unwrap();
+            let host = load_host(directory.path());
+            // A live process group standing in for a reused process-group id.
+            let mut sentinel = std::process::Command::new("sleep")
+                .arg("30")
+                .process_group(0)
+                .spawn()
+                .unwrap();
+            let sentinel_pid = sentinel.id();
+            let slot = Arc::clone(host.inner.slots.get("fake").unwrap());
+            let control = Arc::new(ProcessControl::new(sentinel_pid));
+            host.inner
+                .controls
+                .lock()
+                .unwrap()
+                .insert("fake".to_owned(), Arc::clone(&control));
+            *slot.control.lock().unwrap() = Some(Arc::clone(&control));
+            // An already-reaped child fills the Running slot, as after try_wait.
+            let mut exited = Command::new("true")
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            let stdin = exited.stdin.take().unwrap();
+            let stdout = exited.stdout.take().unwrap();
+            assert!(exited.wait().await.unwrap().success());
+            let running = RunningServer {
+                child: exited,
+                stdin,
+                stdout: BufReader::new(stdout),
+                pending: Vec::new(),
+                next_id: 1,
+                last_used: Instant::now(),
+                idle_timeout: Duration::from_secs(60),
+                startup_timeout: Duration::from_secs(60),
+                startup_deadline: Instant::now() + Duration::from_secs(60),
+                call_timeout: Duration::from_secs(180),
+                stderr: Arc::new(Mutex::new(String::new())),
+            };
+            let mut state = slot.runtime.lock().await;
+            *state = RuntimeState::Running(Box::new(running));
+            host.ensure_running(&slot, &mut state, None).await.unwrap();
+            drop(state);
+            assert!(
+                sentinel.try_wait().unwrap().is_none(),
+                "the old process group must not be signalled after its leader was reaped"
+            );
+            host.shutdown().await;
+            let _ = sentinel.kill();
+            let _ = sentinel.wait();
+        }
+
+        #[tokio::test]
+        async fn the_startup_budget_is_shared_by_initialize_and_every_tools_list_page() {
+            let directory = tempfile::tempdir().unwrap();
+            let script = write_script(directory.path());
+            let mut config = fake_config(directory.path(), &script);
+            {
+                let server = config.servers.get_mut("fake").unwrap();
+                server.startup_timeout_secs = Some(1);
+                server
+                    .env
+                    .insert("FAKE_LIST_DELAY_MS".to_owned(), "600".to_owned());
+            }
+            let host = McpHost::from_config(directory.path(), config);
+            let error = host.list_tools("fake").await.unwrap_err();
+            assert!(error.contains("did not answer in time"), "{error}");
             host.shutdown().await;
         }
 
@@ -2988,28 +4350,217 @@ for line in sys.stdin:
             let directory = tempfile::tempdir().unwrap();
             let host = load_host(directory.path());
             let boundary = host.call(54, "fake", "boundary", json!({})).await.unwrap();
-            assert_eq!(
-                boundary.content,
-                vec![McpContentBlock::Text {
-                    text: MCP_OMITTED_TEXT.to_owned()
-                }],
-                "the whole text is replaced, never a prefix up to the boundary"
+            let McpContentBlock::Text { text } = &boundary.content[0] else {
+                panic!("expected text");
+            };
+            assert!(
+                text.contains("[server text truncated:"),
+                "oversized text is truncated with an omitted-byte note"
+            );
+            assert!(
+                text.starts_with(&"a".repeat(100)),
+                "the text prefix is kept"
+            );
+            assert!(
+                text.len() <= MAX_RESULT_TEXT_BYTES,
+                "the truncated text stays within the result limit"
             );
             let rendered = format!("{boundary:?}");
             assert!(
                 !rendered.contains("vault-secret-456") && !rendered.contains("vault-"),
-                "a secret crossing the limit leaves no prefix in the answer"
+                "a secret beyond the limit leaves no prefix in the answer"
             );
             let huge = host.call(55, "fake", "huge", json!({})).await.unwrap();
+            let McpContentBlock::Text { text } = &huge.content[0] else {
+                panic!("expected text");
+            };
+            assert!(text.len() <= MAX_RESULT_TEXT_BYTES);
+            assert!(text.contains("[server text truncated:"));
+            assert!(
+                format!("{huge:?}").len() < 300 * 1024,
+                "a 1 MiB server answer is bounded before it reaches the channel"
+            );
+            host.shutdown().await;
+        }
+        #[tokio::test]
+        async fn a_cancelled_call_keeps_a_stateful_server_that_settles() {
+            let directory = tempfile::tempdir().unwrap();
+            let host = load_host(directory.path());
+            host.list_tools("fake").await.unwrap();
+            let worker = {
+                let host = host.clone();
+                tokio::spawn(async move { host.call(60, "fake", "cancellable", json!({})).await })
+            };
+            let marker = directory.path().join("marker");
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !marker.exists() && Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert!(marker.exists(), "the cancellable call reached the server");
+            let pid: i32 = std::fs::read_to_string(&marker)
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap();
+            host.cancel(60);
+            let result = tokio::time::timeout(Duration::from_secs(5), worker)
+                .await
+                .expect("the cancelled call returns")
+                .unwrap();
+            assert!(result.unwrap_err().contains("cancelled"));
+            assert!(
+                !process_dead(pid),
+                "a server that settles the cancelled request stays alive"
+            );
+            let echo = host
+                .call(61, "fake", "echo", json!({"text": "kept"}))
+                .await
+                .unwrap();
             assert_eq!(
-                huge.content,
+                echo.content,
                 vec![McpContentBlock::Text {
-                    text: MCP_OMITTED_TEXT.to_owned()
+                    text: "echo:kept".to_owned()
                 }]
             );
+            assert!(!process_dead(pid), "the next call reused the same process");
+            host.shutdown().await;
+        }
+
+        #[tokio::test]
+        async fn a_call_timeout_settles_with_notifications_cancelled_and_keeps_the_server() {
+            let directory = tempfile::tempdir().unwrap();
+            let script = write_script(directory.path());
+            let mut config = fake_config(directory.path(), &script);
+            config.servers.get_mut("fake").unwrap().call_timeout_secs = Some(1);
+            let host = McpHost::from_config(directory.path(), config);
+            let result = host.call(62, "fake", "cancellable", json!({})).await;
+            let error = result.unwrap_err();
             assert!(
-                format!("{huge:?}").len() < 1024,
-                "a 1 MiB server answer never reaches the channel or record"
+                error.contains("did not answer in time"),
+                "the configured call timeout fires: {error}"
+            );
+            let marker = directory.path().join("marker");
+            let pid: i32 = std::fs::read_to_string(&marker)
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap();
+            assert!(
+                !process_dead(pid),
+                "the server settled the timed-out call and stayed alive"
+            );
+            let echo = host
+                .call(63, "fake", "echo", json!({"text": "after-timeout"}))
+                .await
+                .unwrap();
+            assert_eq!(
+                echo.content,
+                vec![McpContentBlock::Text {
+                    text: "echo:after-timeout".to_owned()
+                }]
+            );
+            host.shutdown().await;
+        }
+
+        #[tokio::test]
+        async fn server_stderr_tail_is_bounded_redacted_and_reported_on_failure() {
+            let directory = tempfile::tempdir().unwrap();
+            let host = load_host(directory.path());
+            let error = host
+                .call(64, "fake", "stderr_fail", json!({}))
+                .await
+                .unwrap_err();
+            assert!(
+                error.contains("MCP server stderr"),
+                "the failure names the server stderr: {error}"
+            );
+            assert!(error.contains("TAILMARKER"), "the tail is kept: {error}");
+            assert!(
+                !error.contains("owner-local-secret-123"),
+                "the stderr tail is redacted: {error}"
+            );
+            assert!(
+                error.len() <= MAX_RESULT_TEXT_BYTES,
+                "the stderr tail is bounded: {} bytes",
+                error.len()
+            );
+            host.shutdown().await;
+        }
+
+        #[tokio::test]
+        async fn oversized_text_is_truncated_while_images_in_the_same_result_survive() {
+            let directory = tempfile::tempdir().unwrap();
+            let host = load_host(directory.path());
+            let result = host.call(65, "fake", "bigshot", json!({})).await.unwrap();
+            let mut text_ok = false;
+            let mut image_ok = false;
+            for block in &result.content {
+                match block {
+                    McpContentBlock::Text { text } => {
+                        assert!(text.len() <= MAX_RESULT_TEXT_BYTES);
+                        text_ok = text.contains("[server text truncated:");
+                    }
+                    McpContentBlock::Image { .. } => image_ok = true,
+                }
+            }
+            assert!(text_ok, "the oversized text is truncated with a note");
+            assert!(image_ok, "the image in the same result is kept");
+            host.shutdown().await;
+        }
+
+        #[tokio::test]
+        async fn cached_tools_avoid_starting_an_idle_stopped_server_again() {
+            let directory = tempfile::tempdir().unwrap();
+            let host = load_host(directory.path());
+            let listed = host.list_tools("fake").await.unwrap();
+            assert_eq!(
+                listed
+                    .iter()
+                    .map(|tool| tool.name.as_str())
+                    .collect::<Vec<_>>(),
+                vec![
+                    "echo",
+                    "shot",
+                    "env",
+                    "slow",
+                    "cancellable",
+                    "bigshot",
+                    "stderr_fail",
+                    "cwd"
+                ],
+                "a non-object schema is omitted and valid tools remain"
+            );
+            host.reap_idle(Instant::now() + Duration::from_secs(3_600))
+                .await;
+            assert_eq!(host.servers()[0].state, McpServerState::Idle);
+            let pid_file = directory.path().join("pid");
+            let _ = std::fs::remove_file(&pid_file);
+            let cached = host.list_tools("fake").await.unwrap();
+            assert_eq!(cached.len(), listed.len());
+            assert!(
+                !pid_file.exists(),
+                "reusing the cached list starts no new server process"
+            );
+            assert_eq!(host.servers()[0].tool_count, Some(listed.len() as u32));
+            host.shutdown().await;
+        }
+
+        #[tokio::test]
+        async fn the_default_working_directory_is_not_the_credential_home() {
+            let directory = tempfile::tempdir().unwrap();
+            let host = load_host(directory.path());
+            let result = host.call(66, "fake", "cwd", json!({})).await.unwrap();
+            let McpContentBlock::Text { text } = &result.content[0] else {
+                panic!("expected text");
+            };
+            assert_ne!(
+                text.as_str(),
+                directory.path().to_string_lossy(),
+                "a server without cwd must not start in the computer home"
+            );
+            assert!(
+                !Path::new(text).starts_with(directory.path()),
+                "a server without cwd must not start below the computer home: {text}"
             );
             host.shutdown().await;
         }

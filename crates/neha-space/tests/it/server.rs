@@ -2953,6 +2953,7 @@ async fn send_hello_with_report(
         supports_app_control: false,
         supports_text_input: version >= neha_computer::channel::CONTROL_INPUT_VERSION,
         supports_horizontal_wheel: version >= neha_computer::channel::CONTROL_INPUT_VERSION,
+        supports_app_scroll_target: version >= neha_computer::channel::CHANNEL_VERSION,
         os: (version >= neha_computer::channel::CONTROL_INPUT_VERSION)
             .then_some(neha_computer::channel::PlatformOs::Linux),
         read_isolation: read_isolation.map(Box::new),
@@ -2962,6 +2963,7 @@ async fn send_hello_with_report(
         // test clears the old connection's sessions like a real one does.
         connection: Some(neha::id::Id::new().to_string()),
         mcp_servers: vec![],
+        mcp_error: None,
     };
     socket
         .send(Message::Text(serde_json::to_string(&frame).unwrap().into()))
@@ -4487,12 +4489,14 @@ async fn connect_worker_version(
             supports_app_control: false,
             supports_text_input: true,
             supports_horizontal_wheel: true,
+            supports_app_scroll_target: true,
             os: Some(neha_computer::channel::PlatformOs::Linux),
             permissions: vec![],
             read_isolation: None,
             origin: None,
             connection: Some(neha::id::Id::new().to_string()),
             mcp_servers: vec![],
+            mcp_error: None,
         },
     )
     .await;

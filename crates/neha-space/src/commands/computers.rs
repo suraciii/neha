@@ -261,6 +261,7 @@ pub(crate) async fn computer_add(
         app_control: false,
         permissions: vec![],
         mcp_servers: None,
+        mcp_error: None,
         asleep: false,
         starting: false,
         start_failed: None,
@@ -630,6 +631,7 @@ fn new_hosted(
         app_control: false,
         permissions: vec![],
         mcp_servers: None,
+        mcp_error: None,
         // The projection does not know a worker's phase; the view overlays it.
         asleep: false,
         starting: false,
@@ -913,6 +915,7 @@ fn default_local_computer(context: &CommandContext<'_>, account: &Account) -> Op
         app_control: false,
         permissions: vec![],
         mcp_servers: None,
+        mcp_error: None,
         asleep: false,
         starting: false,
         start_failed: None,
@@ -4654,6 +4657,22 @@ pub(crate) fn computer_mcp_snapshot(
     Some(links.mcp_servers(computer))
 }
 
+/// Returns the `mcp.json` refusal this Computer's greeting reported, when the
+/// owner may see it.
+pub(crate) fn computer_mcp_error(
+    kind: &str,
+    computer: Id,
+    links: &ComputerLinks,
+) -> Option<String> {
+    if kind == "ssh" || !links.online(computer) {
+        return None;
+    }
+    if links.channel_version(computer)? < neha::computer::COMPUTER_MCP_VERSION {
+        return None;
+    }
+    links.mcp_error(computer)
+}
+
 /// Returns a Computer as one User reads it through a Bot.
 ///
 /// The owner's Workspace is where their machine keeps the Bot's files; a User
@@ -4677,6 +4696,7 @@ pub(crate) fn viewed_computer_for(
         // The owner's local MCP server names describe the owner's own machine,
         // and only its own connected daemon reports them.
         view.mcp_servers = None;
+        view.mcp_error = None;
         // The host, the account, the pinned key, the sign-in method, and a
         // failure detail are the owner's alone. A reader of a shared Bot sees
         // only the coarse state a grant needs.
@@ -4742,6 +4762,7 @@ pub(crate) fn viewed_computer(
     // daemon, SSH, or a process-local Hosted Computer without a daemon link),
     // while an empty list means the connected Computer configured none.
     computer.mcp_servers = computer_mcp_snapshot(&computer.kind, computer.id, links);
+    computer.mcp_error = computer_mcp_error(&computer.kind, computer.id, links);
     // The meter's session is the billing truth for a worker-backed Computer:
     // while one is open the Desktop is awake even if a replaced channel's
     // close event already reached the client.

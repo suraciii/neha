@@ -24,7 +24,7 @@ use super::coordinates::Coordinates;
 use super::install::{Install, Verified};
 use super::protocol::{ClientConfig, NativeError, Platform, handshake_refusal};
 #[cfg(windows)]
-use super::protocol::{MAX_HANDSHAKE_BYTES, parse_ready};
+use super::protocol::{MAX_HANDSHAKE_BYTES, parse_launcher_ready};
 
 /// The stream type one resident helper connection uses on this platform.
 #[cfg(unix)]
@@ -68,6 +68,17 @@ pub(crate) struct BotAppState {
     pub(super) next_app: u64,
     pub(super) next_obs: u64,
     pub(super) coordinates: Coordinates,
+    /// Window activity rows drained from the helper that no successful
+    /// observation has covered yet. Rows for one window are preserved while
+    /// another window is observed or acted on, so an unrelated window can
+    /// never hide real activity in the target window.
+    pub(super) activity: Vec<Value>,
+    /// The app reference and window of the most recent targeted action.
+    ///
+    /// A batch's trailing observation that names neither app nor window uses
+    /// this scope so it observes the application its `target` references
+    /// belong to; a successful observation clears it.
+    pub(super) last_scope: Option<(String, Option<String>)>,
 }
 
 pub(super) struct Observation {
@@ -301,6 +312,10 @@ impl DshCua {
                     Ok(text) => Ok(crate::screen_backend::ScreenOutput::Text(text)),
                     Err(error) => {
                         if error.fatal {
+                            // A broken transport aborts the action after it
+                            // may have pressed keys or mouse buttons; the
+                            // helper can no longer confirm their release.
+                            self.cleanup_unconfirmed.store(true, Ordering::SeqCst);
                             guard.connection = None;
                             guard.state = BotAppState::default();
                         } else {
@@ -325,6 +340,7 @@ impl DshCua {
                 .await;
                 match &result {
                     Err(error) if error.fatal => {
+                        self.cleanup_unconfirmed.store(true, Ordering::SeqCst);
                         guard.connection = None;
                         guard.state = BotAppState::default();
                     }
@@ -390,16 +406,16 @@ impl DshCua {
             .connection
             .clone()
             .ok_or_else(|| "unsupported: the DSH CUA helper is unavailable".to_owned())?;
-        match super::observe::list_windows(&connection, &mut entry.state, &self.config).await {
+        match super::observe::list_windows(
+            &connection,
+            &mut entry.state,
+            &self.config,
+            query.map(str::trim),
+        )
+        .await
+        {
             Ok(records) => {
-                let filtered: Vec<Value> = match query.map(str::trim) {
-                    Some(needle) => records
-                        .into_iter()
-                        .filter(|record| record_matches_query(record, needle))
-                        .collect(),
-                    None => records,
-                };
-                let text = serde_json::to_string(&filtered).unwrap_or_else(|_| "[]".to_owned());
+                let text = serde_json::to_string(&records).unwrap_or_else(|_| "[]".to_owned());
                 Ok(crate::screen_backend::ScreenOutput::Text(text))
             }
             Err(error) => {
@@ -710,9 +726,16 @@ impl DshCua {
         &self,
         verified: &Verified,
     ) -> Result<SharedConnection<HelperStream>, NativeError> {
-        let ready = self.ensure_windows_helper(verified).await?;
-        let deadline = Instant::now() + Duration::from_millis(self.config.connect_timeout_ms);
+        let mut ready = self.ensure_windows_helper(verified).await?;
+        let timeout_ms = self.config.connect_timeout_ms.min(15_000);
+        let deadline = Instant::now() + Duration::from_millis(timeout_ms);
         loop {
+            // A connector that exited after printing readiness can never
+            // accept the pipe handshake; restart it instead of spinning on a
+            // dead pipe name until the deadline.
+            if !self.windows_helper_alive().await {
+                ready = self.ensure_windows_helper(verified).await?;
+            }
             match tokio::net::windows::named_pipe::ClientOptions::new().open(&ready.endpoint) {
                 Ok(pipe) => match JsonConnection::handshake(
                     pipe,
@@ -740,12 +763,25 @@ impl DshCua {
                     "NATIVE_CONNECT_TIMEOUT",
                     format!(
                         "the Windows DSH CUA helper did not accept a connection within {}ms; check helper diagnostics",
-                        self.config.connect_timeout_ms
+                        timeout_ms
                     ),
                 ));
             }
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
+    }
+
+    #[cfg(windows)]
+    async fn windows_helper_alive(&self) -> bool {
+        let mut slot = self.windows_helper.lock().await;
+        let Some(helper) = slot.as_mut() else {
+            return false;
+        };
+        if helper.child.try_wait().ok().flatten().is_none() {
+            return true;
+        }
+        *slot = None;
+        false
     }
 
     #[cfg(windows)]
@@ -788,7 +824,7 @@ fn stale_app_error() -> String {
 }
 
 /// Whether a JSON window record matches one fuzzy query string.
-fn record_matches_query(record: &Value, query: &str) -> bool {
+pub(super) fn record_matches_query(record: &Value, query: &str) -> bool {
     let needle = query.to_ascii_lowercase();
     for key in [
         "app",
@@ -815,7 +851,13 @@ fn record_matches_query(record: &Value, query: &str) -> bool {
 }
 
 /// A helper application is protected when its name, bundle id, or path names
-/// Neha, Electron, or the helper itself.
+/// Neha, its installation, or the DSH helper itself.
+///
+/// Bundle IDs are matched exactly: the Neha desktop app is
+/// `ai.neha.desktop`; `com.neha.app` stays protected as a historical spelling.
+/// Names that merely look like Electron (a third-party app whose framework
+/// path mentions Electron, or a base name that starts with "Electron") are
+/// not Neha and stay targetable.
 pub(super) fn protected_app_identity(
     name: &str,
     bundle_id: Option<&str>,
@@ -829,17 +871,21 @@ pub(super) fn protected_app_identity(
         }
         let base = lower.rsplit(['/', '\\']).next().unwrap_or(&lower);
         let base = base.strip_suffix(".exe").unwrap_or(base);
-        base.starts_with("neha")
-            || base.starts_with("electron")
+        let starts_with_neha = |text: &str| {
+            text == "neha"
+                || text.starts_with("neha-")
+                || text.starts_with("neha.")
+                || text.starts_with("neha_")
+        };
+        starts_with_neha(base)
             || base.starts_with("dsh-cua")
             || base.starts_with("dsh computer use")
-            || lower.starts_with("neha")
-            || lower.starts_with("electron")
-            || lower.contains("/neha")
-            || lower.contains("\\neha")
-            || lower.contains("/electron")
-            || lower.contains("\\electron")
+            || starts_with_neha(&lower)
+            || lower.contains("/neha.app/")
+            || lower.contains("\\neha.app\\")
             || lower == "com.neha.app"
+            || lower == "ai.neha.desktop"
+            || lower.contains("/ai.neha.desktop/")
     }
     protected(name)
         || bundle_id.is_some_and(protected)
@@ -971,20 +1017,16 @@ impl WindowsHelper {
             let _ = child.kill().await;
             return Err(NativeError::fatal(refusal.code, refusal.message));
         }
-        let ready = parse_ready(&value, &verified.runtime_key, Some(&instance_id))?;
+        let ready = parse_launcher_ready(&value, &verified.runtime_key, &instance_id)?;
         let endpoint = ready.endpoint.ok_or_else(|| {
             NativeError::fatal(
                 "NATIVE_PROTOCOL",
                 "the Windows helper readiness frame carries no endpoint",
             )
         })?;
-        if ready.launcher_id.as_deref() != Some(instance_id.as_str()) {
-            let _ = child.kill().await;
-            return Err(NativeError::fatal(
-                "NATIVE_PROTOCOL",
-                "the Windows helper readiness names another launcher",
-            ));
-        }
+        // The stdout frame names the shared service's own random instanceId;
+        // the caller's `instance_id` is only the launcherId echoed back.
+        let service_instance_id = ready.instance_id;
         // Drain any later stdout; the protocol treats unsolicited output as a
         // fault, so keep the child from blocking on a full pipe and record it.
         tokio::spawn(async move {
@@ -1004,7 +1046,7 @@ impl WindowsHelper {
         Ok(Self {
             endpoint,
             runtime_key: verified.runtime_key.clone(),
-            instance_id,
+            instance_id: service_instance_id,
             stdin,
             child,
         })
@@ -1095,9 +1137,11 @@ mod tests {
     #[test]
     fn the_own_application_and_its_helpers_are_protected() {
         for (name, bundle) in [
-            ("Neha", Some("com.neha.app")),
-            ("Electron", None),
+            ("Neha", Some("ai.neha.desktop")),
+            ("Something", Some("ai.neha.desktop")),
+            ("Something", Some("com.neha.app")),
             ("neha-dev", None),
+            ("Neha", None),
             ("DSH Computer Use", None),
             ("dsh-cua-windows", None),
         ] {
@@ -1115,5 +1159,31 @@ mod tests {
             Some("/Applications/Safari.app"),
             Some("com.apple.Safari")
         ));
+        // Third-party Electron applications are ordinary targets: the old
+        // prefix/path filter refused every one of them.
+        for (name, bundle, path) in [
+            (
+                "Slack",
+                Some("com.tinyspeck.slackmacgap"),
+                Some("/Applications/Slack.app/Contents/MacOS/Slack"),
+            ),
+            (
+                "Electron",
+                None,
+                Some(
+                    "/Applications/SomeApp.app/Contents/Frameworks/Electron Framework.framework/Electron Framework",
+                ),
+            ),
+            (
+                "Nehanda",
+                Some("com.example.nehanda"),
+                Some("/Applications/Nehanda.app/Contents/MacOS/Nehanda"),
+            ),
+        ] {
+            assert!(
+                !protected_app_identity(name, bundle, path, None),
+                "{name} must stay targetable"
+            );
+        }
     }
 }

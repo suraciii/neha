@@ -880,6 +880,11 @@ pub enum DeviceFrame {
         /// Space then sends no horizontal wheel to it.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         supports_horizontal_wheel: bool,
+        /// Whether this Computer accepts an `AppAction::Scroll` that names
+        /// a target instead of numeric coordinates. Older daemons omit it;
+        /// the Space then refuses target scrolls and sends coordinate scrolls.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        supports_app_scroll_target: bool,
         /// The platform this Computer runs on.
         ///
         /// Absent in a greeting written before the field existed.
@@ -925,6 +930,13 @@ pub enum DeviceFrame {
         /// Computer MCP servers.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         mcp_servers: Vec<McpServerInfo>,
+        /// Why this Computer's `mcp.json` was refused, when it was.
+        ///
+        /// The greeting reports an unusable configuration so the owner's
+        /// Settings page shows the reason instead of an empty server list.
+        /// Absent when the file loaded or the daemon is older.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mcp_error: Option<String>,
     },
     /// Replaces this channel's permission observations after a query.
     Permissions {
@@ -2421,6 +2433,7 @@ mod tests {
                     supports_app_control: false,
                     supports_text_input: false,
                     supports_horizontal_wheel: false,
+                    supports_app_scroll_target: false,
                     os: None,
                     permissions: vec![],
                     read_isolation: None,
@@ -2428,6 +2441,7 @@ mod tests {
                     connection: None,
                     app_control_driver: AppControlDriver::None,
                     mcp_servers: vec![],
+                    mcp_error: None,
                 },
                 json!({
                     "type": "hello",
@@ -2807,6 +2821,7 @@ mod tests {
                 path_style: None,
                 supports_text_input: false,
                 supports_horizontal_wheel: false,
+                supports_app_scroll_target: false,
                 os: None,
                 ..
             }
@@ -2830,6 +2845,7 @@ mod tests {
             supports_app_control: true,
             supports_text_input: true,
             supports_horizontal_wheel: true,
+            supports_app_scroll_target: true,
             os: Some(PlatformOs::Linux),
             read_isolation: None,
             permissions: vec![],
@@ -2837,10 +2853,12 @@ mod tests {
             connection: None,
             app_control_driver: AppControlDriver::None,
             mcp_servers: vec![],
+            mcp_error: None,
         };
         let json = serde_json::to_value(&hello).unwrap();
         assert_eq!(json["supports_text_input"], true);
         assert_eq!(json["supports_horizontal_wheel"], true);
+        assert_eq!(json["supports_app_scroll_target"], true);
         assert_eq!(json["os"], "linux");
         assert_eq!(json["app_control_driver"], "none");
         assert_eq!(serde_json::from_value::<DeviceFrame>(json).unwrap(), hello);
@@ -3241,6 +3259,7 @@ mod working_dir_fallback_tests {
             supports_app_control: false,
             supports_text_input: true,
             supports_horizontal_wheel: true,
+            supports_app_scroll_target: false,
             os: Some(PlatformOs::Linux),
             read_isolation: None,
             permissions: vec![],
@@ -3252,6 +3271,7 @@ mod working_dir_fallback_tests {
                 state: McpServerState::Idle,
                 tool_count: None,
             }],
+            mcp_error: None,
         };
         let text = serde_json::to_string(&hello).unwrap();
         assert!(text.contains("\"mcp_servers\""), "{text}");

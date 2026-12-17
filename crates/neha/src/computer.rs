@@ -744,10 +744,20 @@ pub enum AppAction {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         modifiers: Vec<AppModifier>,
     },
-    /// Scrolls at a window point in either axis.
+    /// Scrolls a component in either axis.
+    ///
+    /// The target is an observed element ref (the legacy `agent-desktop`
+    /// driver scrolls the element itself), or a window point `x`/`y` in the
+    /// latest screenshot's pixels (or relative thousandths). The two forms
+    /// are mutually exclusive; `target` is optional so an older Space and
+    /// daemon keep exchanging the coordinate form unchanged.
     Scroll {
-        x: u32,
-        y: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        x: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        y: Option<u32>,
         #[serde(default)]
         relative: bool,
         #[serde(default)]
@@ -2566,6 +2576,61 @@ mod tests {
         app_observe_version_refusal, render_file, truncate,
     };
     use zeroize::{Zeroize, ZeroizeOnDrop};
+
+    #[test]
+    fn the_old_coordinate_scroll_schema_still_round_trips_and_target_scroll_omits_coordinates() {
+        let old: AppAction = serde_json::from_value(serde_json::json!({
+            "kind": "scroll",
+            "x": 10,
+            "y": 20,
+            "relative": false,
+            "delta_x": 0,
+            "delta_y": -3
+        }))
+        .unwrap();
+        match old {
+            AppAction::Scroll {
+                target,
+                x,
+                y,
+                relative,
+                delta_x,
+                delta_y,
+            } => {
+                assert_eq!(target, None);
+                assert_eq!((x, y), (Some(10), Some(20)));
+                assert!(!relative);
+                assert_eq!((delta_x, delta_y), (0, -3));
+            }
+            other => panic!("expected scroll, got {other:?}"),
+        }
+        let coordinate = AppAction::Scroll {
+            target: None,
+            x: Some(10),
+            y: Some(20),
+            relative: false,
+            delta_x: 0,
+            delta_y: -3,
+        };
+        let wire = serde_json::to_value(&coordinate).unwrap();
+        assert!(
+            wire.get("target").is_none(),
+            "old daemons see the coordinate form unchanged: {wire}"
+        );
+        let target = AppAction::Scroll {
+            target: Some("@obs-1:e4".to_owned()),
+            x: None,
+            y: None,
+            relative: false,
+            delta_x: 1,
+            delta_y: 2,
+        };
+        let wire = serde_json::to_value(&target).unwrap();
+        assert_eq!(wire["target"], "@obs-1:e4");
+        assert!(wire.get("x").is_none() && wire.get("y").is_none());
+        let back: AppAction = serde_json::from_value(wire).unwrap();
+        assert_eq!(back, target);
+    }
 
     #[test]
     fn legacy_screen_commands_round_trip_and_the_new_forms_are_explicit() {

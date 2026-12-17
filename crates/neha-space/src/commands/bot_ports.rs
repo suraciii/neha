@@ -474,6 +474,10 @@ impl BotLinksPort for CommandPlane {
         runtime_resetting(&self.runtime, computer)
     }
 
+    fn supports_app_scroll_target(&self, computer: Id) -> bool {
+        self.links.supports_app_scroll_target(computer)
+    }
+
     fn mcp_servers(&self, computer: Id) -> Vec<neha::computer::McpServerInfo> {
         self.links.mcp_servers(computer)
     }
@@ -599,6 +603,10 @@ impl BotLinksPort for crate::computer_link::ComputerLinks {
         ComputerLinks::origin(self, computer)
     }
 
+    fn supports_app_scroll_target(&self, computer: Id) -> bool {
+        ComputerLinks::supports_app_scroll_target(self, computer)
+    }
+
     fn public_host(&self) -> Option<String> {
         ComputerLinks::public_host(self)
     }
@@ -692,7 +700,12 @@ fn mcp_call_links<'a>(
         if let Some(reason) = neha::computer::computer_mcp_version_refusal(link.channel_version()) {
             return Err(reason);
         }
-        let timeout = neha_computer::local::mcp::MCP_CALL_TIMEOUT + crate::remote::TIMEOUT_GRACE;
+        // A server's call_timeout_secs may be raised up to the maximum; the
+        // Space waits for that window plus the transport grace so the
+        // Computer's own timeout answer reaches the Run instead of being cut
+        // off early.
+        let timeout =
+            neha_computer::local::mcp::MAX_MCP_CALL_TIMEOUT + crate::remote::TIMEOUT_GRACE;
         let answer = tokio::time::timeout(
             timeout,
             link.mcp_call(links.next_id(), bot, server, tool, arguments.clone()),

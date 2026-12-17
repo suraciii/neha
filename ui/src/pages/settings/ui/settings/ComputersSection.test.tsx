@@ -794,6 +794,22 @@ describe("ComputersSection confirmations", () => {
     expect(openDetail(ssh, "Build").querySelector(".computer-mcp")).toBeNull();
   });
 
+  it("shows why an unusable mcp.json was refused", () => {
+    const view = renderSection({
+      computers: [
+        makeComputer({
+          mcp_servers: [],
+          mcp_error: "mcp.json must be private to its owner (run `chmod 600 mcp.json`)",
+        }),
+      ],
+    });
+    const detail = openDetail(view, "Work");
+    expect(detail.querySelector(".computer-mcp__error")?.textContent).toContain(
+      "mcp.json was refused",
+    );
+    expect(detail.querySelector(".computer-mcp__error")?.textContent).toContain("chmod 600");
+  });
+
   it("lists a Bot's read & write and read-only paths on a Local Computer", () => {
     const view = renderSection({
       computers: [makeComputer({ id: "local", name: "Local", kind: "local", screen: false })],

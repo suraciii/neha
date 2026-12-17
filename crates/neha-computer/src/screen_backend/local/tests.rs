@@ -562,6 +562,38 @@ async fn the_agent_desktop_fallback_maps_the_new_tools_to_its_supported_subset()
         },
     };
     screen.perform("a", &set_value).await.unwrap();
+    let scroll = ScreenCommand::AppAct {
+        app: None,
+        window: Some("notes".into()),
+        action: AppAction::Scroll {
+            target: Some("@obs-1:e1".into()),
+            x: None,
+            y: None,
+            relative: false,
+            delta_x: 0,
+            delta_y: 3,
+        },
+    };
+    screen.perform("a", &scroll).await.unwrap();
+    let point_scroll = ScreenCommand::AppAct {
+        app: None,
+        window: Some("notes".into()),
+        action: AppAction::Scroll {
+            target: None,
+            x: Some(1),
+            y: Some(1),
+            relative: false,
+            delta_x: 0,
+            delta_y: 1,
+        },
+    };
+    assert!(
+        screen
+            .perform("a", &point_scroll)
+            .await
+            .unwrap_err()
+            .contains("legacy agent-desktop driver")
+    );
     let wait = ScreenCommand::AppAct {
         app: None,
         window: None,
@@ -595,6 +627,10 @@ async fn the_agent_desktop_fallback_maps_the_new_tools_to_its_supported_subset()
     );
     assert!(
         actions.contains("set-value\n@snap1:e1\n--stdin\nvalue"),
+        "{actions}"
+    );
+    assert!(
+        actions.contains("scroll\n@snap1:e1\n--direction\nup\n--amount\n3"),
         "{actions}"
     );
 
@@ -677,7 +713,48 @@ async fn a_dsh_permission_denial_falls_back_only_to_a_ready_agent_desktop() {
     let mut screen = fixture.screen();
     screen.dsh_cua = Some(dsh);
     let (ready, permissions, driver) = screen.app_ready().await;
-    assert!(ready, "the ready agent-desktop fallback keeps app control");
+    // A macOS helper with a missing TCC permission keeps its own denied
+    // permission surface instead of hiding it behind the legacy driver.
+    assert!(!ready, "the denied DSH helper is not reported ready");
+    assert_eq!(driver, neha::computer::AppControlDriver::DshCua);
+    assert!(
+        permissions.iter().any(|permission| {
+            permission.kind == "accessibility" && permission.state == "denied"
+        }),
+        "{permissions:?}"
+    );
+    assert!(
+        permissions
+            .iter()
+            .any(|permission| permission.kind == "screen_recording"),
+        "the macOS permission guide keeps both TCC kinds: {permissions:?}"
+    );
+
+    // On a non-macOS platform (no TCC guidance) the ready legacy driver can
+    // still cover a denied DSH helper.
+    let windows_helper = FakeHelper::start(|method, _params| match method {
+        "getCapabilities" => Ok(serde_json::json!({
+            "permissions": {"accessibility": false, "screenRecording": false},
+        })),
+        _ => Err(("UNSUPPORTED".to_owned(), method.to_owned())),
+    })
+    .await;
+    let mut windows_config = super::super::dsh_cua::ClientConfig::platform();
+    windows_config.platform = super::super::dsh_cua::Platform::Windows;
+    let windows_dsh = std::sync::Arc::new(DshCua::new(
+        Install::new(PathBuf::from("/nonexistent-dsh-install")),
+        windows_config,
+    ));
+    windows_dsh
+        .inject_test_connection(windows_helper.connect().await)
+        .await;
+    let mut fallback_screen = fixture.screen();
+    fallback_screen.dsh_cua = Some(windows_dsh);
+    let (ready, permissions, driver) = fallback_screen.app_ready().await;
+    assert!(
+        ready,
+        "the ready agent-desktop fallback keeps app control on Windows"
+    );
     assert_eq!(driver, real_driver_agent_desktop());
     assert!(
         permissions.iter().any(|permission| {
@@ -686,8 +763,7 @@ async fn a_dsh_permission_denial_falls_back_only_to_a_ready_agent_desktop() {
         }),
         "{permissions:?}"
     );
-    // Application actions use the ready fallback rather than the denied helper.
-    let crate::screen_backend::ScreenOutput::Text(windows) = screen
+    let crate::screen_backend::ScreenOutput::Text(windows) = fallback_screen
         .perform("bot", &ScreenCommand::AppWindows { query: None })
         .await
         .unwrap()
@@ -722,6 +798,37 @@ async fn a_dsh_permission_denial_falls_back_only_to_a_ready_agent_desktop() {
             .any(|permission| permission.kind == "accessibility" && permission.state == "denied"),
         "{permissions:?}"
     );
+}
+
+#[tokio::test]
+async fn the_agent_desktop_observe_without_refs_uses_the_latest_window() {
+    let fixture = Fixture::new();
+    fixture.window("notes", 1, "first", "snap1");
+    let screen = fixture.screen();
+    let observe = |app: Option<&str>, window: Option<&str>| ScreenCommand::AppObserve {
+        app: app.map(ToOwned::to_owned),
+        window: window.map(ToOwned::to_owned),
+        query: None,
+        show_diff: false,
+        include_menus: false,
+        screenshot: false,
+        max_elements: None,
+    };
+    let crate::screen_backend::ScreenOutput::Text(first) = screen
+        .perform("a", &observe(None, Some("notes")))
+        .await
+        .unwrap()
+    else {
+        panic!("observe is text");
+    };
+    assert!(first.contains("snapshot: obs-1"), "{first}");
+    let crate::screen_backend::ScreenOutput::Text(trailing) =
+        screen.perform("a", &observe(None, None)).await.unwrap()
+    else {
+        panic!("observe is text");
+    };
+    assert!(trailing.contains("window: notes"), "{trailing}");
+    assert!(trailing.contains("snapshot: obs-2"), "{trailing}");
 }
 
 #[tokio::test]

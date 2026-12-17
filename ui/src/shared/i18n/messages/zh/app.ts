@@ -1865,6 +1865,7 @@ const app: Record<AppKey, string> = {
   "settings.computers.device.title": "设备权限",
   "settings.computers.device.unknown": "未知",
   "settings.computers.mcp.empty": "这台电脑尚未配置本机 MCP 服务器。",
+  "settings.computers.mcp.configError": "本机 MCP 配置被拒绝：{error}",
   "settings.computers.mcp.hint":
     "由机主在这台电脑上配置的 MCP 服务器。它们在本机运行，绝不接收 Space Vault 凭据；请在该电脑上修改。列表由电脑上报，并在列出或调用工具时更新。",
   "settings.computers.mcp.readOnly": "只读",

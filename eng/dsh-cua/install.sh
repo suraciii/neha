@@ -179,7 +179,16 @@ unsupported=$(find "$stage" \( ! -type f -a ! -type d \) -print | head -n 1)
 [ -z "$unsupported" ] || die "archive contains an unsupported member: $unsupported"
 
 find "$stage" -type d -exec chmod 700 {} \;
-find "$stage" -type f -exec chmod 700 {} \;
+find "$stage" -type f -exec sh -c '
+  for file do
+    case "$file" in
+      */Contents/MacOS/*|*/Contents/Helpers/*|*.exe) chmod 700 "$file" ;;
+      *)
+        if [ -x "$file" ]; then chmod 700 "$file"; else chmod 600 "$file"; fi
+        ;;
+    esac
+  done
+' sh {} +
 
 files=$download_tmp/files
 (
@@ -194,7 +203,7 @@ while IFS= read -r rel; do
   installed_hash=$(checksum "$stage/$rel") || die "could not checksum installed file: $rel"
   printf '%s  %s\n' "$installed_hash" "$rel" >> "$stage/SHA256SUMS"
 done < "$files"
-chmod 700 "$stage/SHA256SUMS"
+chmod 600 "$stage/SHA256SUMS"
 
 if [ -e "$target" ] || [ -L "$target" ]; then
   backup=$(mktemp -d "$target_parent/.dsh-cua-$version.old.XXXXXX") || die "could not prepare an installation backup"

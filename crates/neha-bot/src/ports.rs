@@ -220,6 +220,11 @@ pub trait BotLinksPort: Send + Sync {
     fn offers_apps(&self, computer: &neha_record::state::ComputerView, acting: Id) -> bool;
     /// Returns whether a Local Computer supports local screen control.
     fn supports_local_control(&self, computer: Id) -> bool;
+    /// Returns whether the Computer's daemon accepts target-based app scrolls.
+    fn supports_app_scroll_target(&self, computer: Id) -> bool {
+        let _ = computer;
+        false
+    }
     /// Returns whether the Space holds this Computer out for a Workspace reset.
     ///
     /// The reset mark is process-local Space state: a reset holds every Run

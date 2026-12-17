@@ -253,10 +253,35 @@ async function copyTree(source, destination) {
   if (stat.isFile()) {
     if (stat.size >= MAX_FILE) throw new Error(`Invalid DSH CUA archive member: ${path.basename(source)}`);
     await fs.copyFile(source, destination);
-    await fs.chmod(destination, 0o700);
+    await fs.chmod(destination, executableMode(source, destination, stat.mode));
     return;
   }
   throw new Error(`Unsupported DSH CUA archive member: ${path.basename(source)}`);
+}
+
+// Only executables get the owner-execute bit; manifests, plists, licenses,
+// receipts, and data files stay private read/write for the owner. The
+// archive's Unix mode is authoritative where it carries execute bits; the
+// pinned layouts also mark their bundled binaries by path so an archive that
+// normalizes tar modes still installs a runnable app.
+function executableMode(...inputs) {
+  const [source, destination, mode] = inputs;
+  const modeValue = typeof mode === "number" ? mode : 0;
+  const names = [source, destination].filter((value) => typeof value === "string");
+  if ((modeValue & 0o111) !== 0) return 0o700;
+  if (
+    names.some(
+      (name) =>
+        name.endsWith(".exe") ||
+        name.includes(`${path.sep}Contents${path.sep}MacOS${path.sep}`) ||
+        name.includes(`${path.sep}Contents${path.sep}Helpers${path.sep}`) ||
+        name.includes("/Contents/MacOS/") ||
+        name.includes("/Contents/Helpers/"),
+    )
+  ) {
+    return 0o700;
+  }
+  return 0o600;
 }
 
 async function archiveMember(root, relative) {
@@ -367,15 +392,18 @@ async function ensureDshCua(computerHome, manifestPath, options = {}) {
       const destination = path.join(stage, ...file.target.split("/"));
       await fs.mkdir(path.dirname(destination), { recursive: true, mode: 0o700 });
       await fs.copyFile(member, destination);
-      await fs.chmod(destination, 0o700);
+      await fs.chmod(
+        destination,
+        executableMode(member, destination, (await fs.lstat(member)).mode),
+      );
     }
     for (const required of requiredPaths(artifact)) {
       const file = path.join(stage, ...required.split("/"));
       const stat = await fs.lstat(file).catch(() => null);
       if (!stat?.isFile()) throw new Error(`Missing DSH CUA archive member: ${required}`);
     }
-    await fs.writeFile(path.join(stage, "SHA256SUMS"), await receipt(stage), { mode: 0o700 });
-    await fs.chmod(path.join(stage, "SHA256SUMS"), 0o700);
+    await fs.writeFile(path.join(stage, "SHA256SUMS"), await receipt(stage), { mode: 0o600 });
+    await fs.chmod(path.join(stage, "SHA256SUMS"), 0o600);
 
     signal?.throwIfAborted();
     try {

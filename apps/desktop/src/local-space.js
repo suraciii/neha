@@ -332,6 +332,12 @@ function computerEnv() {
     NEHA_HOME: ctx.spaceHome(),
     NEHA_COMPUTER_HOME: ctx.computerHome(),
   };
+  if (process.platform !== "win32") {
+    // A desktop-launched daemon inherits the shell's minimal Finder/systemd
+    // PATH. Add the login-shell locations tools are installed under so
+    // `#!/usr/bin/env node` scripts (npx, dsh, local MCP servers) resolve.
+    env.PATH = desktopPath(env.PATH);
+  }
   delete env.NEHA_PUBLIC_URL;
   // The Local Computer daemon runs the User's commands; inherited relay
   // settings must not leak into them either.
@@ -340,6 +346,32 @@ function computerEnv() {
   // The desktop-hosted sign-in channels belong to the Local Space child only.
   delete env.NEHA_DESKTOP_LOCAL_AUTH;
   return env;
+}
+
+function desktopPath(current = process.env.PATH) {
+  const home = process.env.HOME || require("node:os").homedir();
+  const candidates = [];
+  if (process.platform === "darwin") {
+    candidates.push("/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin");
+  } else {
+    candidates.push("/usr/local/bin");
+  }
+  if (home) {
+    for (const relative of [".local/bin", ".cargo/bin", ".volta/bin", ".bun/bin", ".deno/bin"]) {
+      candidates.push(path.join(home, relative));
+    }
+    try {
+      const versions = path.join(home, ".nvm", "versions", "node");
+      for (const version of fs.readdirSync(versions).sort().reverse()) {
+        candidates.push(path.join(versions, version, "bin"));
+      }
+    } catch {}
+  }
+  const parts = String(current || "").split(":").filter(Boolean);
+  for (const directory of candidates) {
+    if (directory && !parts.includes(directory)) parts.push(directory);
+  }
+  return parts.join(":");
 }
 
 function spaceEnv() {

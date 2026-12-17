@@ -2588,7 +2588,22 @@ impl RedactingRuntime<'_> {
         }
         let total = batch.steps.len();
         let mut details: Vec<String> = Vec::new();
+        let supports_scroll_target = self
+            .log
+            .as_ref()
+            .is_some_and(|log| log.links().supports_app_scroll_target(self.computer));
         for (index, step) in batch.steps.iter().enumerate() {
+            if let AppStep::Command(action) = step
+                && let Some(reason) = scroll_target_refusal(action, supports_scroll_target)
+            {
+                return Ok(app_act_failure(
+                    ActionResult::failed(reason),
+                    format!(
+                        "Completed {index}/{total} actions; action {} (scroll) was refused",
+                        index + 1,
+                    ),
+                ));
+            }
             if let Some(refusal) = self.batch_step_refusal(Some(step.is_input())).await {
                 return Ok(app_act_failure(
                     refusal,
@@ -4685,6 +4700,30 @@ fn app_act_failure(result: ActionResult, context: String) -> ActionResult {
 }
 
 /// The readable name of one application action in a stopped `app_act` batch.
+/// Why an older daemon refuses a target-based app scroll before it is sent.
+///
+/// The target form is only offered to daemons whose greeting carries the
+/// optional `supports_app_scroll_target` capability; older v22 daemons expect
+/// numeric `x`/`y` and would fail to deserialize the whole `AppAct` frame.
+fn scroll_target_refusal(
+    action: &neha::computer::AppAction,
+    supported: bool,
+) -> Option<&'static str> {
+    if supported {
+        return None;
+    }
+    matches!(
+        action,
+        neha::computer::AppAction::Scroll {
+            target: Some(_),
+            ..
+        }
+    )
+    .then_some(
+        "this Computer's daemon is older than target-based scrolling; pass x and y for scroll or update the Computer, then reconnect it",
+    )
+}
+
 fn app_action_kind(action: &neha::computer::AppAction) -> &'static str {
     use neha::computer::AppAction;
     match action {
@@ -4852,6 +4891,7 @@ mod tests {
             app_control: false,
             permissions: Vec::new(),
             mcp_servers: None,
+            mcp_error: None,
             asleep: false,
             starting: false,
             start_failed: None,
@@ -5015,6 +5055,30 @@ mod tests {
 
     /// A process at the wake-budget boundary may still read and write; only
     /// arming another automatic wake waits for the User's next Message.
+    #[test]
+    fn target_app_scroll_is_refused_until_the_daemon_declares_the_capability() {
+        let target = neha::computer::AppAction::Scroll {
+            target: Some("@obs-1:e4".to_owned()),
+            x: None,
+            y: None,
+            relative: false,
+            delta_x: 0,
+            delta_y: 2,
+        };
+        assert!(super::scroll_target_refusal(&target, true).is_none());
+        let reason = super::scroll_target_refusal(&target, false).unwrap();
+        assert!(reason.contains("target-based scrolling"), "{reason}");
+        let coordinates = neha::computer::AppAction::Scroll {
+            target: None,
+            x: Some(10),
+            y: Some(20),
+            relative: false,
+            delta_x: 0,
+            delta_y: 2,
+        };
+        assert!(super::scroll_target_refusal(&coordinates, false).is_none());
+    }
+
     #[test]
     fn the_automatic_wake_budget_refuses_only_a_new_watch() {
         let computer = Id::new();

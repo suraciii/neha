@@ -2280,6 +2280,13 @@ export default function ComputersSection(
             <span class="computer-mcp__badge">{t("settings.computers.mcp.readOnly")}</span>
           </div>
           <p class="computer-mcp__hint">{t("settings.computers.mcp.hint")}</p>
+          <Show when={computer.mcp_error}>
+            {(error) => (
+              <p class="computer-mcp__error" role="alert">
+                {t("settings.computers.mcp.configError", { error: error() })}
+              </p>
+            )}
+          </Show>
           <Show
             when={servers()}
             fallback={<p class="computer-mcp__unknown">{t("settings.computers.mcp.unknown")}</p>}

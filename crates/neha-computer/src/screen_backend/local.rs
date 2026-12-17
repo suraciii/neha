@@ -70,8 +70,21 @@ struct AgentObservations {
 
 struct AgentObservation {
     snapshot_id: String,
-    #[allow(dead_code)]
     window_id: String,
+}
+
+impl AgentObservations {
+    fn latest_window(&self) -> Option<String> {
+        self.entries
+            .iter()
+            .max_by_key(|(token, _)| {
+                token
+                    .strip_prefix("obs-")
+                    .and_then(|number| number.parse::<u64>().ok())
+                    .unwrap_or(0)
+            })
+            .map(|(_, observation)| observation.window_id.clone())
+    }
 }
 
 enum AgentCommand<'a> {
@@ -158,6 +171,21 @@ impl LocalApps {
                     // permission list so the Computer panel can offer the
                     // permission guide; a later refresh or reconnect returns
                     // to DSH once the permission is granted.
+                    //
+                    // On macOS the DSH helper reports the operating system's
+                    // Accessibility and Screen Recording states directly; the
+                    // legacy CLI needs the same grants, so falling back there
+                    // would hide the permission guide and claim the Computer
+                    // is ready. Keep the DSH driver and its denied permissions
+                    // visible instead.
+                    let tcc_permissions = dsh.platform() == super::dsh_cua::Platform::MacOs
+                        && dsh_permissions
+                            .iter()
+                            .any(|permission| permission.state != "granted");
+                    if tcc_permissions {
+                        *self.dsh_state.lock().await = Some(Ok(()));
+                        return (false, dsh_permissions, AppControlDriver::DshCua);
+                    }
                     let agent_ready = if self.installation.is_some() {
                         let status = self.status().await.unwrap_or_default();
                         ready(&status).then(|| permissions(&status["permissions"]))
@@ -215,15 +243,29 @@ impl LocalApps {
         let cached = self.dsh_state.lock().await.clone();
         match cached {
             Some(Ok(())) => Some(dsh.as_ref()),
-            Some(Err(_)) => None,
-            None => {
+            // A probe failure can be transient (the helper service is still
+            // starting, or a permission prompt is pending). Re-probe on the
+            // next action instead of locking this Computer out of DSH for the
+            // rest of the daemon's life.
+            Some(Err(_)) | None => {
                 let probe = dsh.probe().await;
                 match probe {
                     Ok((true, _)) => {
                         *self.dsh_state.lock().await = Some(Ok(()));
                         Some(dsh.as_ref())
                     }
-                    Ok((false, _)) => {
+                    Ok((false, permissions)) => {
+                        if dsh.platform() == super::dsh_cua::Platform::MacOs
+                            && permissions
+                                .iter()
+                                .any(|permission| permission.state != "granted")
+                        {
+                            // Keep dispatching to DSH so the helper's own
+                            // PERMISSION_DENIED surface reaches the caller
+                            // instead of hiding it behind the legacy driver.
+                            *self.dsh_state.lock().await = Some(Ok(()));
+                            return Some(dsh.as_ref());
+                        }
                         let agent_ready = if self.installation.is_some() {
                             let status = self.status().await.unwrap_or_default();
                             ready(&status)
@@ -443,6 +485,24 @@ impl LocalApps {
         if !command.is_app() {
             return Err("unsupported: Local input requires a snapshot target".into());
         }
+        // A trailing observation without app/window derives its window from
+        // the previous generation, which the invalidation below clears.
+        let derived_observe_window = if matches!(
+            command,
+            ScreenCommand::AppObserve {
+                app: None,
+                window: None,
+                ..
+            }
+        ) {
+            self.agent_observations
+                .lock()
+                .await
+                .get(bot)
+                .and_then(AgentObservations::latest_window)
+        } else {
+            None
+        };
         // A fresh observation (even one that then fails) invalidates the
         // previous generation before any await or validation error.
         if matches!(
@@ -522,9 +582,59 @@ impl LocalApps {
                 let window = match window {
                     Some(window) => window.clone(),
                     None => {
-                        let app = app.as_deref().ok_or(
-                            "INVALID_ARGUMENT: app_observe needs an app or window from app_windows",
-                        )?;
+                        let Some(app) = app.as_deref() else {
+                            // A batch's trailing observation may omit both when
+                            // its steps used element refs: continue with the
+                            // newest window this Bot observed.
+                            let Some(window) = derived_observe_window.clone() else {
+                                return Err(
+                                    "INVALID_ARGUMENT: app_observe needs an app or window from app_windows"
+                                        .into(),
+                                );
+                            };
+                            if !self
+                                .window(&window)
+                                .await
+                                .is_ok_and(|owner| targetable(&owner, &processes()))
+                            {
+                                return Err(
+                                    "WINDOW_UNAVAILABLE: the latest observed window is closed; pass app or window from app_windows"
+                                        .into(),
+                                );
+                            }
+                            let data = self.take_snapshot(bot, &window).await?;
+                            let snapshot_id =
+                                data["snapshot_id"].as_str().unwrap_or_default().to_owned();
+                            let token = {
+                                let mut all = self.agent_observations.lock().await;
+                                let state = all.entry(bot.to_owned()).or_default();
+                                state.next_obs += 1;
+                                let token = format!("obs-{}", state.next_obs);
+                                state.entries.insert(
+                                    token.clone(),
+                                    AgentObservation {
+                                        snapshot_id,
+                                        window_id: window.clone(),
+                                    },
+                                );
+                                token
+                            };
+                            let mut text = format!(
+                                "app: legacy  window: {window}  snapshot: {token}\nElement refs: @{token}:e<id> (the snapshot's own @<snap>:e<id> refs are also accepted)\n"
+                            );
+                            match data.get("tree") {
+                                Some(Value::String(tree)) => text.push_str(tree),
+                                Some(tree) => {
+                                    if let Ok(rendered) = serde_json::to_string(tree) {
+                                        text.push_str(&rendered);
+                                    }
+                                }
+                                None => {}
+                            }
+                            text.push('\n');
+                            truncate_observation(&mut text);
+                            return Ok(Value::String(text));
+                        };
                         let windows = self.windows().await?;
                         let processes = processes();
                         let matching: Vec<Window> = windows
@@ -615,6 +725,56 @@ impl LocalApps {
                         self.run_agent_command(bot, &target, AgentCommand::Click)
                             .await
                     }
+                    AppAction::Scroll {
+                        target: Some(target),
+                        x: None,
+                        y: None,
+                        delta_x,
+                        delta_y,
+                        ..
+                    } => {
+                        if !(-10..=10).contains(delta_x) || !(-10..=10).contains(delta_y) {
+                            return Err(
+                                "INVALID_ARGUMENT: scroll deltas must be integers from -10 to 10"
+                                    .into(),
+                            );
+                        }
+                        if *delta_x == 0 && *delta_y == 0 {
+                            return Err(
+                                "INVALID_ARGUMENT: scroll needs a non-zero delta_x or delta_y"
+                                    .into(),
+                            );
+                        }
+                        if *delta_x != 0 && *delta_y != 0 {
+                            return Err(
+                                "unsupported: the legacy agent-desktop driver scrolls one axis at a time"
+                                    .into(),
+                            );
+                        }
+                        use crate::screen_driver::ScrollDirection::*;
+                        let (direction, amount) = if *delta_y > 0 {
+                            (Up, *delta_y)
+                        } else if *delta_y < 0 {
+                            (Down, -*delta_y)
+                        } else if *delta_x > 0 {
+                            (Left, *delta_x)
+                        } else {
+                            (Right, -*delta_x)
+                        };
+                        let Ok(amount) = u8::try_from(amount) else {
+                            return Err("INVALID_ARGUMENT: invalid scroll amount".into());
+                        };
+                        let target = self.translate_agent_target(bot, target).await?;
+                        self.run_agent_command(
+                            bot,
+                            &target,
+                            AgentCommand::Scroll { direction, amount },
+                        )
+                        .await
+                    }
+                    AppAction::Scroll { .. } => {
+                        return Err("unsupported: the legacy agent-desktop driver scrolls a target element from app_observe; pass target without x/y".into());
+                    }
                     AppAction::Type {
                         target: Some(target),
                         text,
@@ -628,7 +788,7 @@ impl LocalApps {
                         self.run_agent_command(bot, &target, AgentCommand::SetValue(value))
                             .await
                     }
-                    _ => Err("unsupported: the legacy agent-desktop driver supports app_act wait, and click, type, and set_value with element targets from app_observe; install the DSH CUA helper for the full action set".into()),
+                    _ => Err("unsupported: the legacy agent-desktop driver supports app_act wait, and click, scroll, type, and set_value with element targets from app_observe; install the DSH CUA helper for the full action set".into()),
                 };
                 result.map(|_| "done".into())
             }
@@ -776,13 +936,13 @@ fn permissions(report: &Value) -> Vec<PlatformPermission> {
         })
         .collect()
 }
-struct Processes {
+pub(super) struct Processes {
     system: System,
     #[cfg(windows)]
     snapshot_start: u64,
 }
 
-fn processes() -> Processes {
+pub(super) fn processes() -> Processes {
     #[cfg(windows)]
     let snapshot_start = process_tree::snapshot_start();
     let mut system = System::new();
@@ -814,6 +974,10 @@ pub(super) fn verify_input_pid(pid: u32) -> Result<(), String> {
         .ok_or_else(|| SELF.into())
 }
 
+pub(super) fn pid_is_targetable_in(pid: u32, processes: &Processes) -> bool {
+    pid_is_targetable(pid, processes)
+}
+
 fn pid_is_targetable(pid: u32, processes: &Processes) -> bool {
     let desktop = std::env::var("NEHA_DESKTOP_PID")
         .ok()
@@ -824,16 +988,14 @@ fn pid_is_targetable(pid: u32, processes: &Processes) -> bool {
     unix_pid_is_targetable(pid, desktop, &processes.system)
 }
 
-/// Whether one process id belongs to neither Neha nor its process tree.
-///
-/// The DSH CUA client filters its own inventory with this same rule so the
-/// Bot can never click its own desktop application or helpers.
-pub(super) fn process_is_targetable(pid: u32) -> bool {
-    pid_is_targetable(pid, &processes())
-}
-
 fn protected_name(name: &str) -> bool {
-    name.is_empty() || name.starts_with("neha") || name.starts_with("electron")
+    name.is_empty()
+        || name == "neha"
+        || name.starts_with("neha-")
+        || name.starts_with("neha.")
+        || name.starts_with("neha_")
+        || name.starts_with("dsh-cua")
+        || name.starts_with("dsh computer use")
 }
 
 #[cfg(not(windows))]

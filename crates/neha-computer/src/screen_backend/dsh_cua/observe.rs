@@ -149,12 +149,16 @@ pub(super) async fn list_windows<S>(
     connection: &SharedConnection<S>,
     state: &mut BotAppState,
     config: &ClientConfig,
+    query: Option<&str>,
 ) -> Result<Vec<Value>, NativeError>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let apps = call(connection, config, "listApps", json!({})).await?;
     let apps = apps.as_array().cloned().unwrap_or_default();
+    // One process snapshot covers every application so a large inventory does
+    // not scan the whole process table once per app.
+    let processes = crate::screen_backend::local::processes();
     let mut records = Vec::new();
     let mut seen_windows = std::collections::HashSet::new();
     for app_row in &apps {
@@ -172,9 +176,15 @@ where
         if protected_app_identity(name, bundle_id, identity, id) {
             continue;
         }
+        // `listApps` names no window titles or ids, so a query that may name
+        // a window still has to list each targetable application's windows.
+        // The final record filter below matches app, window id, title, pid,
+        // and bundle id; the inventory itself is still read once and the
+        // process table is snapshotted once.
         if let Some(pid) = pid
-            && !crate::screen_backend::local::process_is_targetable(
+            && !crate::screen_backend::local::pid_is_targetable_in(
                 u32::try_from(pid).unwrap_or(u32::MAX),
+                &processes,
             )
         {
             continue;
@@ -217,8 +227,9 @@ where
             continue;
         }
         if let Some(pid) = selected_pid
-            && !crate::screen_backend::local::process_is_targetable(
+            && !crate::screen_backend::local::pid_is_targetable_in(
                 u32::try_from(pid).unwrap_or(u32::MAX),
+                &processes,
             )
         {
             continue;
@@ -261,9 +272,6 @@ where
         let windows = windows.as_array().cloned().unwrap_or_default();
         let parsed: Vec<WindowInfo> = windows.iter().filter_map(parse_window).collect();
         update_window_maps(state, &app_ref, &parsed, None);
-        state
-            .coordinates
-            .observe(&app_handle, &geometry(&parsed), None);
         for window in parsed.iter().filter(|window| !window.cache_only) {
             if !seen_windows.insert(window.id.clone()) {
                 continue;
@@ -287,6 +295,9 @@ where
             }
             records.push(record);
         }
+    }
+    if let Some(query) = query.map(str::trim).filter(|query| !query.is_empty()) {
+        records.retain(|record| super::agent::record_matches_query(record, query));
     }
     Ok(records)
 }
@@ -359,6 +370,7 @@ fn latest_observed_window(state: &BotAppState, app_ref: &str) -> Option<String> 
 
 /// Validates one qualified element reference against the current observations.
 struct TargetRef {
+    app_ref: String,
     app_handle: String,
     snapshot_id: String,
     element_id: String,
@@ -431,12 +443,27 @@ fn resolve_target(
         .map(ToOwned::to_owned)
         .or_else(|| found.window_id.clone());
     Ok(TargetRef {
+        app_ref: found.app_ref.clone(),
         app_handle: found.app_handle.clone(),
         snapshot_id: found.snapshot_id.clone(),
         element_id: element_id.to_owned(),
         window_id: effective_window,
         value_writable: info.and_then(|info| info.value_writable),
     })
+}
+
+/// Resolves one target and records the app/window scope it belongs to, so a
+/// trailing `app_act(observe:true)` observation can follow the batch's own
+/// targets instead of an unrelated application observed earlier.
+fn resolve_target_scope(
+    state: &mut BotAppState,
+    target: &str,
+    app_context: Option<&str>,
+    window_context: Option<&str>,
+) -> Result<TargetRef, NativeError> {
+    let resolved = resolve_target(state, target, app_context, window_context)?;
+    state.last_scope = Some((resolved.app_ref.clone(), resolved.window_id.clone()));
+    Ok(resolved)
 }
 
 async fn refresh_windows<S>(
@@ -461,9 +488,6 @@ where
         .map(|rows| rows.iter().filter_map(parse_window).collect())
         .unwrap_or_default();
     update_window_maps(state, app_ref, &windows, None);
-    state
-        .coordinates
-        .observe(app_handle, &geometry(&windows), None);
     Ok(windows)
 }
 
@@ -743,20 +767,52 @@ fn activity_refusal(rows: &[Value]) -> NativeError {
     )
 }
 
-async fn check_activity<S>(
+/// Drains the helper's pending window-activity rows into this Bot's queue.
+///
+/// `takeWindowActivity` is destructive on the helper side, so every drained
+/// row is kept in [`BotAppState::activity`] until an observation covers its
+/// own application and window. Draining never discards rows for other windows.
+async fn refresh_activity<S>(
     connection: &SharedConnection<S>,
     config: &ClientConfig,
+    state: &mut BotAppState,
 ) -> Result<(), NativeError>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let value = call(connection, config, "takeWindowActivity", json!({})).await?;
-    if let Some(rows) = value.as_array()
-        && !rows.is_empty()
-    {
-        return Err(activity_refusal(rows));
+    if let Some(rows) = value.as_array() {
+        state.activity.extend(rows.iter().cloned());
     }
     Ok(())
+}
+
+/// Whether one activity row belongs to the action's own target.
+///
+/// A window-less scope (a macOS application-wide observation) matches every
+/// window of that application. Activity in unrelated windows never blocks an
+/// action aimed at another window.
+fn activity_matches(row: &Value, app_handle: &str, window: Option<&str>) -> bool {
+    row.get("appHandle").and_then(Value::as_str) == Some(app_handle)
+        && window.is_none_or(|window| row.get("windowId").and_then(Value::as_str) == Some(window))
+}
+
+fn ensure_no_activity(
+    state: &BotAppState,
+    app_handle: &str,
+    window: Option<&str>,
+) -> Result<(), NativeError> {
+    let matching: Vec<Value> = state
+        .activity
+        .iter()
+        .filter(|row| activity_matches(row, app_handle, window))
+        .cloned()
+        .collect();
+    if matching.is_empty() {
+        Ok(())
+    } else {
+        Err(activity_refusal(&matching))
+    }
 }
 
 fn validate_chars(value: &str, limit: usize, what: &str) -> Result<(), NativeError> {
@@ -764,6 +820,12 @@ fn validate_chars(value: &str, limit: usize, what: &str) -> Result<(), NativeErr
         return Err(invalid(format!("{what} is too long")));
     }
     Ok(())
+}
+
+/// Normalizes newlines for the Windows text route: the helper posts each
+/// character as WM_CHAR, where a bare LF does not start a new line.
+fn normalize_windows_newlines(text: &str) -> String {
+    text.replace("\r\n", "\r").replace('\n', "\r")
 }
 
 async fn click_element<S>(
@@ -818,6 +880,7 @@ where
     }
     let (_, app_handle, window) =
         resolve_point_scope(connection, state, config, app_context, window_context).await?;
+    ensure_no_activity(state, &app_handle, Some(&window))?;
     let (px, py) = state
         .coordinates
         .convert(&app_handle, &window, x, y, relative)?;
@@ -849,7 +912,11 @@ where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let mut params = json!({"appHandle": app_handle, "text": text});
-    if let Some(window) = window
+    // macOS RequestAdmission.swift refuses `windowId` on typeText, pressKey,
+    // sendKeyEvent, and paste: keyboard input follows application focus and
+    // windowId is only admitted on Windows.
+    if config.platform == Platform::Windows
+        && let Some(window) = window
         && let Some(object) = params.as_object_mut()
     {
         object.insert("windowId".to_owned(), json!(window));
@@ -878,7 +945,8 @@ where
             if x.is_some() || y.is_some() {
                 return Err(invalid("hover takes either target or x and y, not both"));
             }
-            let target = resolve_target(state, target, app_context, window_context)?;
+            let target = resolve_target_scope(state, target, app_context, window_context)?;
+            ensure_no_activity(state, &target.app_handle, target.window_id.as_deref())?;
             let params = Value::Object(element_params(&target));
             let result = call(connection, config, "mouseMove", params).await?;
             expect_dispatched(&result, "mouseMove")
@@ -890,6 +958,7 @@ where
             };
             let (_, app_handle, window) =
                 resolve_point_scope(connection, state, config, app_context, window_context).await?;
+            ensure_no_activity(state, &app_handle, Some(&window))?;
             let (px, py) = state
                 .coordinates
                 .convert(&app_handle, &window, x, y, relative)?;
@@ -924,7 +993,12 @@ where
         tokio::time::sleep(std::time::Duration::from_millis(*ms)).await;
         return Ok("done".to_owned());
     }
-    check_activity(connection, config).await?;
+    // A non-wait action starts a new scope; targeted steps record their own
+    // app/window below. Drain new activity into the queue and compare only
+    // rows belonging to this action's own target window; rows for other
+    // windows stay queued for their own checks and observations.
+    state.last_scope = None;
+    refresh_activity(connection, config, state).await?;
     match action {
         AppAction::Click {
             target,
@@ -939,7 +1013,8 @@ where
                 if x.is_some() || y.is_some() {
                     return Err(invalid("click takes either target or x and y, not both"));
                 }
-                let target = resolve_target(state, target, app_context, window_context)?;
+                let target = resolve_target_scope(state, target, app_context, window_context)?;
+                ensure_no_activity(state, &target.app_handle, target.window_id.as_deref())?;
                 click_element(connection, config, &target, *button, *count, modifiers).await?;
             }
             None => {
@@ -993,6 +1068,7 @@ where
         } => {
             let (_, app_handle, window) =
                 resolve_point_scope(connection, state, config, app_context, window_context).await?;
+            ensure_no_activity(state, &app_handle, Some(&window))?;
             let (fx, fy) =
                 state
                     .coordinates
@@ -1021,6 +1097,7 @@ where
             expect_dispatched(&result, "drag")?;
         }
         AppAction::Scroll {
+            target,
             x,
             y,
             relative,
@@ -1033,11 +1110,35 @@ where
             if *delta_x == 0 && *delta_y == 0 {
                 return Err(invalid("scroll needs a non-zero delta_x or delta_y"));
             }
-            let (_, app_handle, window) =
-                resolve_point_scope(connection, state, config, app_context, window_context).await?;
+            let (app_handle, window, x, y) = match target {
+                Some(target) => {
+                    if x.is_some() || y.is_some() {
+                        return Err(invalid("scroll takes either target or x and y, not both"));
+                    }
+                    let target = resolve_target_scope(state, target, app_context, window_context)?;
+                    ensure_no_activity(state, &target.app_handle, target.window_id.as_deref())?;
+                    // The DSH helper's scroll is a window-point pointer action;
+                    // it has no element-scoped scroll operation.
+                    return Err(NativeError::refused(
+                        "UNSUPPORTED",
+                        "the DSH CUA helper scrolls at a window point; pass x and y (or use the legacy agent-desktop driver for an element target)",
+                    ));
+                }
+                None => {
+                    let (x, y) = match (x, y) {
+                        (Some(x), Some(y)) => (*x, *y),
+                        _ => return Err(invalid("scroll needs target or x and y")),
+                    };
+                    let (_, app_handle, window) =
+                        resolve_point_scope(connection, state, config, app_context, window_context)
+                            .await?;
+                    ensure_no_activity(state, &app_handle, Some(&window))?;
+                    (app_handle, window, x, y)
+                }
+            };
             let (px, py) = state
                 .coordinates
-                .convert(&app_handle, &window, *x, *y, *relative)?;
+                .convert(&app_handle, &window, x, y, *relative)?;
             let result = call(
                 connection,
                 config,
@@ -1058,13 +1159,19 @@ where
             validate_chars(text, MAX_TYPE_CHARS, "type text")?;
             let (app_handle, window) = match target {
                 Some(target) => {
-                    let target = resolve_target(state, target, app_context, window_context)?;
+                    let target = resolve_target_scope(state, target, app_context, window_context)?;
+                    ensure_no_activity(state, &target.app_handle, target.window_id.as_deref())?;
+                    // Typing into a specific element must focus it first;
+                    // otherwise the text lands on whatever else has focus.
+                    click_element(connection, config, &target, AppMouseButton::Left, 1, &[])
+                        .await?;
                     (target.app_handle, target.window_id)
                 }
                 None => {
                     let (_, handle, window) =
                         resolve_app_scope(connection, state, config, app_context, window_context)
                             .await?;
+                    ensure_no_activity(state, &handle, window.as_deref())?;
                     (handle, window)
                 }
             };
@@ -1072,7 +1179,8 @@ where
         }
         AppAction::SetValue { target, value } => {
             validate_chars(value, MAX_TYPE_CHARS, "set_value value")?;
-            let target = resolve_target(state, target, app_context, window_context)?;
+            let target = resolve_target_scope(state, target, app_context, window_context)?;
+            ensure_no_activity(state, &target.app_handle, target.window_id.as_deref())?;
             if target.value_writable == Some(false) {
                 return Err(invalid(
                     "this element does not accept set_value; click it and type, or use select_text",
@@ -1100,7 +1208,8 @@ where
             if let Some(suffix) = suffix {
                 validate_chars(suffix, MAX_TYPE_CHARS, "select_text suffix")?;
             }
-            let target = resolve_target(state, target, app_context, window_context)?;
+            let target = resolve_target_scope(state, target, app_context, window_context)?;
+            ensure_no_activity(state, &target.app_handle, target.window_id.as_deref())?;
             let mut params = element_params(&target);
             params.insert("text".to_owned(), json!(text));
             if let Some(prefix) = prefix {
@@ -1124,13 +1233,15 @@ where
             }
             let (_, app_handle, window) =
                 resolve_app_scope(connection, state, config, app_context, window_context).await?;
+            ensure_no_activity(state, &app_handle, window.as_deref())?;
             let mut params = json!({"appHandle": app_handle, "key": key});
             if !modifiers.is_empty()
                 && let Some(object) = params.as_object_mut()
             {
                 object.insert("modifiers".to_owned(), modifiers_json(modifiers));
             }
-            if let Some(window) = window
+            if config.platform == Platform::Windows
+                && let Some(window) = window
                 && let Some(object) = params.as_object_mut()
             {
                 object.insert("windowId".to_owned(), json!(window));
@@ -1142,20 +1253,29 @@ where
             validate_chars(text, MAX_TYPE_CHARS, "paste text")?;
             let (app_handle, window) = match target {
                 Some(target) => {
-                    let target = resolve_target(state, target, app_context, window_context)?;
+                    let target = resolve_target_scope(state, target, app_context, window_context)?;
+                    ensure_no_activity(state, &target.app_handle, target.window_id.as_deref())?;
+                    // Pasting into a specific element focuses it first.
+                    click_element(connection, config, &target, AppMouseButton::Left, 1, &[])
+                        .await?;
                     (target.app_handle, target.window_id)
                 }
                 None => {
                     let (_, handle, window) =
                         resolve_app_scope(connection, state, config, app_context, window_context)
                             .await?;
+                    ensure_no_activity(state, &handle, window.as_deref())?;
                     (handle, window)
                 }
             };
             if config.platform == Platform::Windows {
                 // Windows paste would overwrite the User's clipboard; type the
-                // text instead through the same bounded keyboard route.
-                type_text(connection, config, &app_handle, window.as_deref(), text).await?;
+                // text instead through the same bounded keyboard route. The
+                // Windows text route posts WM_CHAR characters, where a bare
+                // line feed does not start a new line; normalize newlines to
+                // carriage returns so multi-line paste works.
+                let text = normalize_windows_newlines(text);
+                type_text(connection, config, &app_handle, window.as_deref(), &text).await?;
             } else {
                 let mut params = json!({
                     "appHandle": app_handle,
@@ -1165,7 +1285,8 @@ where
                     "maxElements": MAX_OBSERVE_ELEMENTS,
                     "maxDepth": MAX_DEPTH,
                 });
-                if let Some(window) = window
+                if config.platform == Platform::Windows
+                    && let Some(window) = window
                     && let Some(object) = params.as_object_mut()
                 {
                     object.insert("windowId".to_owned(), json!(window));
@@ -1175,7 +1296,8 @@ where
             }
         }
         AppAction::Invoke { target } => {
-            let target = resolve_target(state, target, app_context, window_context)?;
+            let target = resolve_target_scope(state, target, app_context, window_context)?;
+            ensure_no_activity(state, &target.app_handle, target.window_id.as_deref())?;
             let result = call(
                 connection,
                 config,
@@ -1207,7 +1329,8 @@ where
                 ),
                 None => None,
             };
-            let target = resolve_target(state, target, app_context, window_context)?;
+            let target = resolve_target_scope(state, target, app_context, window_context)?;
+            ensure_no_activity(state, &target.app_handle, target.window_id.as_deref())?;
             let mut params = element_params(&target);
             params.insert("action".to_owned(), json!(action));
             if let Some(argument) = &argument {
@@ -1264,6 +1387,7 @@ where
         AppAction::Show => {
             let (_, app_handle, window) =
                 resolve_app_scope(connection, state, config, app_context, window_context).await?;
+            ensure_no_activity(state, &app_handle, window.as_deref())?;
             let mut params = json!({"appHandle": app_handle});
             if let Some(window) = window
                 && let Some(object) = params.as_object_mut()
@@ -1279,6 +1403,7 @@ where
             // Windows' activate chooses its own foreground target, so it needs
             // only the application identity and no window scope.
             let (_, app_handle) = resolve_app_identity(state, app_context, window_context)?;
+            ensure_no_activity(state, &app_handle, window_context)?;
             let result = call(
                 connection,
                 config,
@@ -1311,10 +1436,16 @@ pub(super) async fn type_secret<S>(
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    let target_ref = resolve_target(state, target, None, None)?;
+    let target_ref = resolve_target_scope(state, target, None, None)?;
     if text.chars().count() > MAX_TYPE_CHARS {
         return Err(invalid("the secret exceeds the blind-typing limit"));
     }
+    refresh_activity(connection, config, state).await?;
+    ensure_no_activity(
+        state,
+        &target_ref.app_handle,
+        target_ref.window_id.as_deref(),
+    )?;
     let mut secret = text.to_owned();
     let result = async {
         if target_ref.value_writable == Some(true) {
@@ -1409,8 +1540,24 @@ where
         Some(n) => n,
         None => DEFAULT_MAX_ELEMENTS,
     };
-    let (app_ref, app_handle) = match (request.app, request.window) {
-        (Some(app), _) => resolve_app_ref(state, app)?,
+    // A batch's trailing observation with no app or window follows the
+    // app/window scope of the batch's own element targets first; only when no
+    // target named a live observation does it fall back to the newest
+    // application/window this Bot observed.
+    let derived_scope = if request.app.is_none() && request.window.is_none() {
+        state
+            .last_scope
+            .clone()
+            .filter(|(app_ref, _)| state.app_refs.contains_key(app_ref))
+    } else {
+        None
+    };
+    let has_derived_scope = derived_scope.is_some();
+    let (app_ref, app_handle, derived_window) = match (request.app, request.window) {
+        (Some(app), _) => {
+            let (app_ref, handle) = resolve_app_ref(state, app)?;
+            (app_ref, handle, None)
+        }
         (None, Some(window)) => {
             let app_ref = state.windows.get(window).cloned().ok_or_else(|| {
                 NativeError::refused(
@@ -1421,15 +1568,53 @@ where
             let handle = state.app_refs.get(&app_ref).cloned().ok_or_else(|| {
                 stale_app("the application handle expired; call app_windows again")
             })?;
-            (app_ref, handle)
+            (app_ref, handle, None)
         }
         (None, None) => {
-            return Err(invalid(
-                "app_observe needs an app or window from app_windows",
-            ));
+            if let Some((app_ref, window)) = derived_scope {
+                let handle = state.app_refs.get(&app_ref).cloned().ok_or_else(|| {
+                    stale_app("the application handle expired; call app_windows again")
+                })?;
+                (app_ref, handle, window)
+            } else {
+                // A batch's trailing observation may omit both when every step
+                // used an element ref: continue with the newest application
+                // this Bot observed, and its newest observed window.
+                let app_ref = state
+                    .latest_app
+                    .clone()
+                    .or_else(|| {
+                        state
+                            .observations
+                            .iter()
+                            .filter_map(|(reference, observation)| {
+                                let number = reference.strip_prefix("obs-")?.parse::<u64>().ok()?;
+                                Some((number, observation.app_ref.clone()))
+                            })
+                            .max_by_key(|(number, _)| *number)
+                            .map(|(_, app_ref)| app_ref)
+                    })
+                    .ok_or_else(|| {
+                        invalid("app_observe needs an app or window from app_windows")
+                    })?;
+                let handle = state.app_refs.get(&app_ref).cloned().ok_or_else(|| {
+                    stale_app("the application handle expired; call app_windows again")
+                })?;
+                (app_ref, handle, None)
+            }
         }
     };
-    let requested_window = request.window.map(ToOwned::to_owned);
+    let mut requested_window = request.window.map(ToOwned::to_owned).or_else(|| {
+        if request.app.is_none() && request.window.is_none() {
+            if has_derived_scope {
+                derived_window
+            } else {
+                latest_observed_window(state, &app_ref)
+            }
+        } else {
+            None
+        }
+    });
     if let Some(window) = &requested_window
         && let Some(owner) = state.windows.get(window)
         && owner != &app_ref
@@ -1453,6 +1638,17 @@ where
         .map(|rows| rows.iter().filter_map(parse_window).collect())
         .unwrap_or_default();
     let mut auto_scoped = false;
+    if let Some(window) = &requested_window
+        && !listed_windows
+            .iter()
+            .any(|candidate| &candidate.id == window)
+    {
+        // A derived newest window that has closed falls back to the normal
+        // observation scope instead of failing the trailing observation.
+        if request.window.is_none() {
+            requested_window = None;
+        }
+    }
     let selected_window = match requested_window {
         Some(window) => {
             if !listed_windows
@@ -1506,6 +1702,12 @@ where
     {
         object.insert("windowId".to_owned(), json!(window));
     }
+    // Drain rows that existed before this observation and remember where the
+    // pre-observation queue ends. The observation covers the observed scope's
+    // rows up to this boundary; rows captured after the read are new activity
+    // and stay queued for the next action.
+    refresh_activity(connection, config, state).await?;
+    let activity_boundary = state.activity.len();
     let state_result = call(connection, config, "getState", params).await?;
     let object = require_object(&state_result)?;
     if string_field(object, "appHandle") != Some(app_handle.as_str()) {
@@ -1551,6 +1753,35 @@ where
         selected_window.as_deref(),
     );
 
+    // Rows that arrive while the tree is read are kept: the returned tree may
+    // not reflect them yet, so the next action on this scope must re-observe.
+    match call(connection, config, "takeWindowActivity", json!({})).await {
+        Ok(value) => {
+            if let Some(rows) = value.as_array() {
+                state.activity.extend(rows.iter().cloned());
+            }
+        }
+        Err(error) if error.fatal => return Err(error),
+        Err(error) => tracing::debug!(
+            target: "neha::computer::dsh_cua",
+            code = %error.code,
+            "draining window activity after observation failed"
+        ),
+    }
+    // Consume only the pre-observation rows belonging to the observed
+    // application/window. Other windows' activity, and anything that arrived
+    // during the read, stays queued.
+    let mut kept = Vec::with_capacity(state.activity.len());
+    for (index, row) in std::mem::take(&mut state.activity).into_iter().enumerate() {
+        if index < activity_boundary
+            && activity_matches(&row, &app_handle, selected_window.as_deref())
+        {
+            continue;
+        }
+        kept.push(row);
+    }
+    state.activity = kept;
+
     let mut elements = HashMap::new();
     let mut complete_elements = false;
     if let Some(rows) = object.get("elements").and_then(Value::as_array) {
@@ -1589,6 +1820,7 @@ where
         .latest_observation
         .insert(scope_key, observation.clone());
     state.latest_app = Some(app_ref.clone());
+    state.last_scope = None;
 
     let qualified = qualify_tree(&tree, &observation);
     let mut body = String::new();
@@ -1856,34 +2088,75 @@ fn leading_element_id(text: &str) -> Option<(&str, &str)> {
     Some((&text[..length], &text[length..]))
 }
 
-/// Replaces every `- [<opaque id>]` row marker with `- @obs-N:e<id>`.
+/// The leading decimal element id of a macOS numbered/diff root line.
+fn leading_numeric_id(text: &str) -> Option<(&str, &str)> {
+    let (id, tail) = leading_element_id(text)?;
+    id.bytes()
+        .all(|byte| byte.is_ascii_digit())
+        .then_some((id, tail))
+}
+
+/// Whether one bracketed token has the UIA RuntimeId shape DSH emits:
+/// integer parts joined by `/` (for example `42/-7/9`) or a dense decimal
+/// macOS id. Ordinary bracket text such as `[One child could not be read.]`
+/// or an actions list never matches.
+fn valid_runtime_id(id: &str) -> bool {
+    valid_element_id(id)
+        && id.split('/').all(|part| {
+            let digits = part.strip_prefix('-').unwrap_or(part);
+            !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())
+        })
+}
+
+/// Replaces the leading `[<opaque id>]` token of one Windows tree row or
+/// UIA notification with `@obs-N:e<id>`.
 ///
-/// Windows UIA notifications prefix such rows with an event name (for example
-/// `PropertyChanged - [42/-7/9] Button`), so this scans anywhere in the line.
+/// Windows full-tree rows look like `- [42/-7/9] Button`, while UIA
+/// notifications from `NotificationBuffer.Format` look like
+/// `PropertyChanged [42/-7/9] Button "Save"`: the explicit event name replaces
+/// the row's `- ` prefix. Only that leading identity is qualified; a bracketed
+/// number inside a title, value, or property must stay literal text.
 fn qualify_bracket_refs(line: &str, observation: &str) -> Option<String> {
-    let mut out = String::with_capacity(line.len() + observation.len());
-    let mut rest = line;
-    let mut changed = false;
-    while let Some(start) = rest.find("- [") {
-        out.push_str(&rest[..start]);
-        let after_open = &rest[start + 3..];
-        if let Some(close) = after_open.find(']') {
-            let id = &after_open[..close];
-            if valid_element_id(id) {
-                out.push_str("- @");
-                out.push_str(observation);
-                out.push_str(":e");
-                out.push_str(id);
-                rest = &after_open[close + 1..];
-                changed = true;
-                continue;
-            }
+    const EVENTS: [&str; 7] = [
+        "PropertyChanged",
+        "ChildAdded",
+        "ChildRemoved",
+        "ChildrenReordered",
+        "ChildrenInvalidated",
+        "TextChanged",
+        "TextSelectionChanged",
+    ];
+    let trimmed_start = line.len() - line.trim_start_matches([' ', '\t']).len();
+    let trimmed = &line[trimmed_start..];
+    let open = if let Some(after) = ["- ", "+ ", "~ "]
+        .into_iter()
+        .find_map(|prefix| trimmed.strip_prefix(prefix))
+    {
+        if !after.starts_with('[') {
+            return None;
         }
-        out.push_str("- [");
-        rest = after_open;
+        trimmed_start + 2
+    } else {
+        let (event_len, _) = EVENTS.into_iter().find_map(|event| {
+            let rest = trimmed.strip_prefix(event)?;
+            let rest = rest.strip_prefix(' ')?;
+            rest.starts_with('[').then_some((event.len(), rest))
+        })?;
+        trimmed_start + event_len + 1
+    };
+    let after_open = &line[open + 1..];
+    let close = after_open.find(']')?;
+    let id = &after_open[..close];
+    if !valid_runtime_id(id) {
+        return None;
     }
-    out.push_str(rest);
-    changed.then_some(out)
+    Some(format!(
+        "{}@{}:e{}{}",
+        &line[..open],
+        observation,
+        id,
+        &after_open[close + 1..]
+    ))
 }
 
 /// Qualifies a Windows `ChildRemoved (previous ID <id>)` notification.
@@ -1911,8 +2184,33 @@ fn qualify_line(line: &str, observation: &str) -> String {
         return qualified;
     }
     if let Some(rest) = line.strip_prefix('>') {
+        // A moved row is `>id` followed by an optional anchor `>sibling` or
+        // `^parent`; both ids are element identities the Model must see
+        // qualified.
         if let Some((id, tail)) = leading_element_id(rest) {
-            return format!(">@{observation}:e{id}{tail}");
+            let mut out = format!(">@{observation}:e{id}");
+            let mut tail = tail;
+            while let Some(anchor) = tail.strip_prefix(|c: char| c == '>' || c == '^') {
+                let marker = tail.chars().next().unwrap_or('>');
+                if let Some(after_root) = anchor.strip_prefix("root") {
+                    out.push(marker);
+                    out.push_str("root");
+                    tail = after_root;
+                    continue;
+                }
+                if let Some((id, after)) = leading_numeric_id(anchor) {
+                    out.push(marker);
+                    out.push('@');
+                    out.push_str(observation);
+                    out.push_str(":e");
+                    out.push_str(id);
+                    tail = after;
+                    continue;
+                }
+                break;
+            }
+            out.push_str(tail);
+            return out;
         }
         return line.to_owned();
     }
@@ -1924,16 +2222,39 @@ fn qualify_line(line: &str, observation: &str) -> String {
         ("", line)
     };
     let tabs = rest.len() - rest.trim_start_matches('\t').len();
-    if tabs > 0 {
-        let after_tabs = &rest[tabs..];
-        if let Some((id, tail)) = leading_element_id(after_tabs)
-            && (tail.is_empty()
-                || tail.starts_with(' ')
-                || tail.starts_with('>')
-                || tail.starts_with('^'))
-        {
-            return format!("{marker}{}@{observation}:e{id}{tail}", &rest[..tabs]);
+    let after_tabs = &rest[tabs..];
+    // Numbered legacy rows are tab-indented; macOS AXTreeDifference root rows
+    // have depth 0 (`0 AXWindow`, `+0^root AXWindow`, `~0 AXWindow`). Both
+    // carry a decimal id and possibly an anchor.
+    if let Some((id, tail)) = leading_numeric_id(after_tabs)
+        && (tail.is_empty()
+            || tail.starts_with(' ')
+            || tail.starts_with('>')
+            || tail.starts_with('^'))
+    {
+        let mut out = format!("{marker}{}@{observation}:e{id}", &rest[..tabs]);
+        let mut tail = tail;
+        while let Some(anchor) = tail.strip_prefix(|c: char| c == '>' || c == '^') {
+            let marker = tail.chars().next().unwrap_or('>');
+            if let Some(after_root) = anchor.strip_prefix("root") {
+                out.push(marker);
+                out.push_str("root");
+                tail = after_root;
+                continue;
+            }
+            if let Some((anchor_id, after)) = leading_numeric_id(anchor) {
+                out.push(marker);
+                out.push('@');
+                out.push_str(observation);
+                out.push_str(":e");
+                out.push_str(anchor_id);
+                tail = after;
+                continue;
+            }
+            break;
         }
+        out.push_str(tail);
+        return out;
     }
     if let Some(rest) = line.strip_prefix("The focused UI element is ")
         && let Some((id, tail)) = leading_element_id(rest)
@@ -1953,7 +2274,14 @@ fn filter_tree(text: &str, query: &str) -> (String, usize, usize) {
     let mut stack: Vec<(usize, usize)> = Vec::new();
     let mut matches = 0usize;
     for (index, line) in lines.iter().enumerate() {
-        let indent = line
+        // A diff row starts with `+` or `~` before its tab/space indentation;
+        // count the indentation after the marker so its ancestors stay in the
+        // query's context stack.
+        let indentation = line
+            .strip_prefix('+')
+            .or_else(|| line.strip_prefix('~'))
+            .unwrap_or(line);
+        let indent = indentation
             .chars()
             .take_while(|character| *character == ' ' || *character == '\t')
             .count();
@@ -2017,8 +2345,18 @@ mod tests {
             "+\t\t7 AXButton\n~\t\t8 AXTextField\n>9>7\nThe focused UI element is 8 AXTextField";
         assert_eq!(
             qualify_tree(diff, "obs-1"),
-            "+\t\t@obs-1:e7 AXButton\n~\t\t@obs-1:e8 AXTextField\n>@obs-1:e9>7\nThe focused UI element is @obs-1:e8 AXTextField"
+            "+\t\t@obs-1:e7 AXButton\n~\t\t@obs-1:e8 AXTextField\n>@obs-1:e9>@obs-1:e7\nThe focused UI element is @obs-1:e8 AXTextField"
         );
+        // AXTreeDifference root rows have depth 0: numbered roots, inserted
+        // rows with an anchor (`^root` or `^parent`), changed rows, and moved
+        // rows whose second anchor is also an element identity.
+        let roots = "0 AXWindow \"Doc\"\n+0^root AXWindow \"Doc\"\n~0 AXWindow \"Doc\"\n+3^12 AXButton \"Save\"\n+7>9 AXButton \"Cancel\"\n>7>9\n>8^root";
+        assert_eq!(
+            qualify_tree(roots, "obs-4"),
+            "@obs-4:e0 AXWindow \"Doc\"\n+@obs-4:e0^root AXWindow \"Doc\"\n~@obs-4:e0 AXWindow \"Doc\"\n+@obs-4:e3^@obs-4:e12 AXButton \"Save\"\n+@obs-4:e7>@obs-4:e9 AXButton \"Cancel\"\n>@obs-4:e7>@obs-4:e9\n>@obs-4:e8^root"
+        );
+        // A non-numeric header line is never mistaken for a numbered row.
+        assert_eq!(qualify_tree("AX scope=window", "obs-1"), "AX scope=window");
     }
 
     #[test]
@@ -2042,6 +2380,16 @@ mod tests {
         let (filtered, _, _) = filter_tree(&long, "save");
         assert!(filtered.len() < long.len());
         assert!(filtered.contains("[query output truncated]"));
+        // A `+`/`~` diff row is indented after its marker, so its ancestors
+        // stay in the query's context stack.
+        let diff = "\t@obs-1:e0 AXWindow\n\t\t@obs-1:e1 AXButton \"Cancel\"\n+\t\t@obs-1:e2 AXButton \"Save\"\n~\t\t@obs-1:e3 AXButton \"Other\"";
+        let (filtered, matches, kept) = filter_tree(diff, "Save");
+        assert_eq!(matches, 1);
+        assert_eq!(kept, 2);
+        assert_eq!(
+            filtered,
+            "\t@obs-1:e0 AXWindow\n+\t\t@obs-1:e2 AXButton \"Save\"\n"
+        );
     }
 
     #[test]
@@ -2140,6 +2488,32 @@ mod helper_tests {
         serde_json::from_str(WINDOW).unwrap()
     }
 
+    fn scripted_activity<F>(
+        base: F,
+        batches: Vec<Vec<Value>>,
+    ) -> impl Fn(&str, &Value) -> Result<Value, (String, String)> + Send + Sync + 'static
+    where
+        F: Fn(&str, &Value) -> Result<Value, (String, String)> + Send + Sync + 'static,
+    {
+        let queue = Arc::new(Mutex::new(std::collections::VecDeque::from(batches)));
+        move |method, params| {
+            if method == "takeWindowActivity" {
+                return Ok(Value::Array(
+                    queue.lock().unwrap().pop_front().unwrap_or_default(),
+                ));
+            }
+            base(method, params)
+        }
+    }
+
+    fn activity_row(window: &str) -> Value {
+        json!({
+            "appHandle": "h1",
+            "windowId": window,
+            "source": "external-input",
+        })
+    }
+
     fn observe_request<'a>(query: Option<&'a str>, screenshot: bool) -> ObserveRequest<'a> {
         ObserveRequest {
             app: Some("app-1"),
@@ -2148,6 +2522,18 @@ mod helper_tests {
             show_diff: false,
             include_menus: false,
             screenshot,
+            max_elements: Some(100),
+        }
+    }
+
+    fn observe_scope_request<'a>(app: &'a str, window: &'a str) -> ObserveRequest<'a> {
+        ObserveRequest {
+            app: Some(app),
+            window: Some(window),
+            query: None,
+            show_diff: false,
+            include_menus: false,
+            screenshot: false,
             max_elements: Some(100),
         }
     }
@@ -2174,7 +2560,7 @@ mod helper_tests {
         let config = ClientConfig::platform();
         let mut state = BotAppState::default();
 
-        let records = list_windows(&connection, &mut state, &config)
+        let records = list_windows(&connection, &mut state, &config, None)
             .await
             .unwrap();
         let record = &records[0];
@@ -2276,8 +2662,8 @@ mod helper_tests {
                 .iter()
                 .filter(|(method, _)| method == "takeWindowActivity")
                 .count(),
-            2,
-            "activity is checked before each action, not before observe"
+            4,
+            "two drains around the observation and one check before each of the two actions"
         );
         // The PNG was never sent anywhere else; only the JPEG result exists.
         let _ = picture;
@@ -2291,7 +2677,7 @@ mod helper_tests {
         let connection = helper.connect().await;
         let config = ClientConfig::platform();
         let mut state = BotAppState::default();
-        list_windows(&connection, &mut state, &config)
+        list_windows(&connection, &mut state, &config, None)
             .await
             .unwrap();
         let (filtered, picture) = observe(
@@ -2362,18 +2748,121 @@ mod helper_tests {
     }
 
     #[tokio::test]
-    async fn user_activity_stops_the_next_action_until_reobserved() {
+    async fn user_activity_during_or_after_observation_blocks_until_reobserved() {
         let windows = Arc::new(Mutex::new(vec![window_value()]));
-        let activity = Arc::new(Mutex::new(vec![json!({
-            "appHandle": "h1",
-            "windowId": "w1",
-            "source": "external-input",
-        })]));
-        let helper = FakeHelper::start(base_handler(windows, activity)).await;
+        let activity = Arc::new(Mutex::new(Vec::new()));
+        let handler = base_handler(windows, activity);
+        // pre-observe, during-observe, action check, re-observe pre/post, action check
+        let helper = FakeHelper::start(scripted_activity(
+            handler,
+            vec![
+                vec![],
+                vec![activity_row("w1")],
+                vec![],
+                vec![],
+                vec![],
+                vec![],
+            ],
+        ))
+        .await;
         let connection = helper.connect().await;
         let config = ClientConfig::platform();
         let mut state = BotAppState::default();
-        list_windows(&connection, &mut state, &config)
+        list_windows(&connection, &mut state, &config, None)
+            .await
+            .unwrap();
+        observe(
+            &connection,
+            &mut state,
+            &config,
+            observe_request(None, false),
+        )
+        .await
+        .unwrap();
+        assert_eq!(state.activity.len(), 1, "activity during the read is kept");
+        let error = perform_action(
+            &connection,
+            &mut state,
+            &config,
+            Some("app-1"),
+            Some("w1"),
+            &click_target("@obs-1:e4"),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "USER_ACTIVE");
+        assert!(error.message.contains("window(s) w1"), "{}", error.message);
+        let error = type_secret(
+            &connection,
+            &mut state,
+            &config,
+            "@obs-1:e5",
+            "secret-value",
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "USER_ACTIVE");
+        assert!(
+            !helper
+                .requests()
+                .iter()
+                .any(|(method, _)| matches!(method.as_str(), "setValue" | "click")),
+            "activity blocks input before anything reaches the helper"
+        );
+        // A wait does not touch the desktop and is not blocked.
+        assert_eq!(
+            perform_action(
+                &connection,
+                &mut state,
+                &config,
+                None,
+                None,
+                &AppAction::Wait { ms: 1 },
+            )
+            .await
+            .unwrap(),
+            "done"
+        );
+        // A new observation covers the target window's retained row.
+        observe(
+            &connection,
+            &mut state,
+            &config,
+            observe_request(None, false),
+        )
+        .await
+        .unwrap();
+        assert!(state.activity.is_empty());
+        assert_eq!(
+            perform_action(
+                &connection,
+                &mut state,
+                &config,
+                Some("app-1"),
+                Some("w1"),
+                &click_target("@obs-2:e4"),
+            )
+            .await
+            .unwrap(),
+            "done"
+        );
+    }
+
+    #[tokio::test]
+    async fn activity_after_observation_reaches_the_next_action_check() {
+        let windows = Arc::new(Mutex::new(vec![window_value()]));
+        let activity = Arc::new(Mutex::new(Vec::new()));
+        let handler = base_handler(windows, activity);
+        // observe pre, observe post, action check (activity arrives now), re-observe pre/post
+        let helper = FakeHelper::start(scripted_activity(
+            handler,
+            vec![vec![], vec![], vec![activity_row("w1")], vec![], vec![]],
+        ))
+        .await;
+        let connection = helper.connect().await;
+        let config = ClientConfig::platform();
+        let mut state = BotAppState::default();
+        list_windows(&connection, &mut state, &config, None)
             .await
             .unwrap();
         observe(
@@ -2395,26 +2884,11 @@ mod helper_tests {
         .await
         .unwrap_err();
         assert_eq!(error.code, "USER_ACTIVE");
-        assert!(error.message.contains("window(s) w1"), "{}", error.message);
         assert!(
             !helper
                 .requests()
                 .iter()
                 .any(|(method, _)| method == "click")
-        );
-        // A wait does not touch the desktop and is not blocked.
-        assert_eq!(
-            perform_action(
-                &connection,
-                &mut state,
-                &config,
-                None,
-                None,
-                &AppAction::Wait { ms: 1 },
-            )
-            .await
-            .unwrap(),
-            "done"
         );
     }
 
@@ -2429,7 +2903,7 @@ mod helper_tests {
         let connection = helper.connect().await;
         let config = ClientConfig::platform();
         let mut state = BotAppState::default();
-        list_windows(&connection, &mut state, &config)
+        list_windows(&connection, &mut state, &config, None)
             .await
             .unwrap();
         observe(
@@ -2485,7 +2959,7 @@ mod helper_tests {
         let connection = helper.connect().await;
         let config = ClientConfig::platform();
         let mut state = BotAppState::default();
-        list_windows(&connection, &mut state, &config)
+        list_windows(&connection, &mut state, &config, None)
             .await
             .unwrap();
         observe(
@@ -2545,10 +3019,20 @@ mod helper_tests {
             qualify_tree(tree, "obs-3"),
             "AX scope=window\n  - @obs-3:e42/-7/9 Pane \"Doc\"\n    - @obs-3:e42/-7/8 Button \"Save\"\n  - [One child could not be read.]"
         );
-        let diff = "PropertyChanged - [42/-7/9] Button \"Save\"\nChildRemoved (previous ID 42/-7/10)\nNo UIA notifications received.\nDiff too large. Showing the current tree instead.\n- [42/-7/9] Pane";
+        // Real DSH NotificationBuffer.Format output: the event name replaces
+        // a row's `- ` prefix (`PropertyChanged [42/-7/9] ...`), never
+        // `PropertyChanged - [42/-7/9]`.
+        let diff = "PropertyChanged [42/-7/9] Button \"Save\"\nTextChanged [42/-7/8] Edit = \"draft\"\nChildRemoved (previous ID 42/-7/10)\nNo UIA notifications received.\nDiff too large. Showing the current tree instead.\n- [42/-7/9] Pane";
         assert_eq!(
             qualify_tree(diff, "obs-1"),
-            "PropertyChanged - @obs-1:e42/-7/9 Button \"Save\"\nChildRemoved (previous ID @obs-1:e42/-7/10)\nNo UIA notifications received.\nDiff too large. Showing the current tree instead.\n- @obs-1:e42/-7/9 Pane"
+            "PropertyChanged @obs-1:e42/-7/9 Button \"Save\"\nTextChanged @obs-1:e42/-7/8 Edit = \"draft\"\nChildRemoved (previous ID @obs-1:e42/-7/10)\nNo UIA notifications received.\nDiff too large. Showing the current tree instead.\n- @obs-1:e42/-7/9 Pane"
+        );
+        // Only the leading identity is qualified; bracketed text inside a
+        // title, value, or property stays literal.
+        let values = "PropertyChanged [42/-7/9] Edit = \"[42/-7/8]\"\n- [42/-7/9] Button \"Open [456]\"\nChildAdded Button \"[42/-7/9]\"";
+        assert_eq!(
+            qualify_tree(values, "obs-1"),
+            "PropertyChanged @obs-1:e42/-7/9 Edit = \"[42/-7/8]\"\n- @obs-1:e42/-7/9 Button \"Open [456]\"\nChildAdded Button \"[42/-7/9]\""
         );
         // A malformed or oversized id stays untouched and is refused later.
         assert_eq!(
@@ -2559,6 +3043,10 @@ mod helper_tests {
         assert!(!valid_element_id("42:7"));
         assert!(!valid_element_id(""));
         assert!(valid_element_id("42/-7/9"));
+        assert!(valid_runtime_id("42/-7/9"));
+        assert!(valid_runtime_id("0"));
+        assert!(!valid_runtime_id("AXPress"));
+        assert!(!valid_runtime_id("42/-7/9 stray"));
     }
 
     #[tokio::test]
@@ -2653,7 +3141,7 @@ mod helper_tests {
         let mut config = ClientConfig::platform();
         config.platform = Platform::Windows;
         let mut state = BotAppState::default();
-        let records = list_windows(&connection, &mut state, &config)
+        let records = list_windows(&connection, &mut state, &config, None)
             .await
             .unwrap();
         let listed_ids: Vec<&str> = records
@@ -2722,6 +3210,19 @@ mod helper_tests {
         )
         .await
         .unwrap();
+        perform_action(
+            &connection,
+            &mut state,
+            &config,
+            Some("app-1"),
+            None,
+            &AppAction::Paste {
+                target: None,
+                text: "line one\nline two".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
         let secret = "Vault-Window-Secret!";
         type_secret(&connection, &mut state, &config, "@obs-1:e42/-7/8", secret)
             .await
@@ -2784,6 +3285,12 @@ mod helper_tests {
         assert!(requests.iter().any(|(method, params)| method == "pressKey"
             && params["key"] == "s"
             && params["windowId"] == "w1"));
+        assert!(
+            requests.iter().any(|(method, params)| method == "typeText"
+                && params["text"] == "line one\rline two"
+                && params["windowId"] == "w1"),
+            "Windows paste covers newlines with carriage returns: {requests:?}"
+        );
     }
 
     #[tokio::test]
@@ -2812,7 +3319,7 @@ mod helper_tests {
         let mut config = ClientConfig::platform();
         config.platform = Platform::Windows;
         let mut state = BotAppState::default();
-        list_windows(&connection, &mut state, &config)
+        list_windows(&connection, &mut state, &config, None)
             .await
             .unwrap();
         let error = observe(
@@ -2859,5 +3366,483 @@ mod helper_tests {
                 .any(|(method, _)| method == "getState"),
             "no windowless getState reaches the Windows helper"
         );
+    }
+
+    #[tokio::test]
+    async fn macos_keyboard_requests_never_carry_window_id_and_targets_focus_first() {
+        let windows = Arc::new(Mutex::new(vec![window_value()]));
+        let activity = Arc::new(Mutex::new(Vec::new()));
+        let helper = FakeHelper::start(base_handler(windows, activity)).await;
+        let connection = helper.connect().await;
+        let mut config = ClientConfig::platform();
+        config.platform = Platform::MacOs;
+        let mut state = BotAppState::default();
+        list_windows(&connection, &mut state, &config, None)
+            .await
+            .unwrap();
+        observe(
+            &connection,
+            &mut state,
+            &config,
+            observe_request(None, false),
+        )
+        .await
+        .unwrap();
+
+        perform_action(
+            &connection,
+            &mut state,
+            &config,
+            Some("app-1"),
+            Some("w1"),
+            &AppAction::Type {
+                target: Some("@obs-1:e4".to_owned()),
+                text: "hello".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+        perform_action(
+            &connection,
+            &mut state,
+            &config,
+            Some("app-1"),
+            Some("w1"),
+            &AppAction::Type {
+                target: None,
+                text: "world".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+        perform_action(
+            &connection,
+            &mut state,
+            &config,
+            Some("app-1"),
+            Some("w1"),
+            &AppAction::Key {
+                key: "s".to_owned(),
+                modifiers: vec![AppModifier::Command],
+            },
+        )
+        .await
+        .unwrap();
+        perform_action(
+            &connection,
+            &mut state,
+            &config,
+            Some("app-1"),
+            Some("w1"),
+            &AppAction::Paste {
+                target: Some("@obs-1:e5".to_owned()),
+                text: "pasted".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+        let error = perform_action(
+            &connection,
+            &mut state,
+            &config,
+            Some("app-1"),
+            Some("w1"),
+            &AppAction::Scroll {
+                target: Some("@obs-1:e4".to_owned()),
+                x: None,
+                y: None,
+                relative: false,
+                delta_x: 0,
+                delta_y: 2,
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "UNSUPPORTED", "{}", error.message);
+
+        let requests = helper.requests();
+        for method in ["typeText", "pressKey", "paste"] {
+            let matching: Vec<&Value> = requests
+                .iter()
+                .filter(|(name, _)| name == method)
+                .map(|(_, params)| params)
+                .collect();
+            assert!(!matching.is_empty(), "{method} was sent");
+            for params in matching {
+                assert!(
+                    params.get("windowId").is_none(),
+                    "macOS {method} must omit windowId: {params}"
+                );
+            }
+        }
+        let clicks: Vec<&Value> = requests
+            .iter()
+            .filter(|(name, _)| name == "click")
+            .map(|(_, params)| params)
+            .collect();
+        assert_eq!(clicks.len(), 2, "type and paste each focus their target");
+        assert_eq!(clicks[0]["elementId"], "4");
+        assert_eq!(clicks[1]["elementId"], "5");
+        assert!(requests.iter().any(|(method, params)| method == "typeText"
+            && params["text"] == "hello"
+            && params["appHandle"] == "h1"));
+        fetch_paste_check(&requests);
+    }
+
+    fn fetch_paste_check(requests: &[(String, Value)]) {
+        let paste = requests
+            .iter()
+            .find(|(method, _)| method == "paste")
+            .expect("paste was sent");
+        assert_eq!(paste.1["text"], "pasted");
+        assert_eq!(paste.1["appHandle"], "h1");
+    }
+
+    #[tokio::test]
+    async fn app_windows_query_matches_app_name_window_id_and_title() {
+        let windows = Arc::new(Mutex::new(Vec::new()));
+        let activity = Arc::new(Mutex::new(Vec::new()));
+        let handler = base_handler(windows, activity);
+        let helper = FakeHelper::start(move |method, params| match method {
+            "listApps" => Ok(json!([
+                {"id": "app-id-1", "name": "Notes", "identity": "/Applications/Notes.app", "isRunning": true},
+                {"id": "app-id-2", "name": "Terminal", "identity": "/Applications/Terminal.app", "isRunning": true},
+            ])),
+            "getApp" => match params["selector"].as_str() {
+                Some("app-id-1") => Ok(json!({"appHandle": "h1", "name": "Notes", "bundleId": "com.apple.Notes", "running": true})),
+                Some("app-id-2") => Ok(json!({"appHandle": "h2", "name": "Terminal", "bundleId": "com.apple.Terminal", "running": true})),
+                _ => Err(("UNSUPPORTED".to_owned(), "unknown selector".to_owned())),
+            },
+            "listWindows" => match params["appHandle"].as_str() {
+                Some("h1") => Ok(json!([{
+                    "windowId": "w1", "appName": "Notes", "title": "Doc",
+                    "bounds": {"x": 0.0, "y": 0.0, "width": 800.0, "height": 600.0},
+                    "isOnScreen": true, "onCurrentSpace": true,
+                }])),
+                Some("h2") => Ok(json!([{
+                    "windowId": "w2", "appName": "Terminal", "title": "Shell",
+                    "bounds": {"x": 0.0, "y": 0.0, "width": 800.0, "height": 600.0},
+                    "isOnScreen": true, "onCurrentSpace": true,
+                }])),
+                _ => Err(("UNSUPPORTED".to_owned(), "unknown handle".to_owned())),
+            },
+            _ => handler(method, params),
+        })
+        .await;
+        let connection = helper.connect().await;
+        let config = ClientConfig::platform();
+        let mut state = BotAppState::default();
+        for (query, expected) in [
+            ("notes", "w1"),
+            ("terminal", "w2"),
+            ("w2", "w2"),
+            ("shell", "w2"),
+            ("doc", "w1"),
+        ] {
+            let records = list_windows(&connection, &mut state, &config, Some(query))
+                .await
+                .unwrap();
+            assert_eq!(records.len(), 1, "query {query:?}: {records:?}");
+            assert_eq!(records[0]["window_id"], expected, "query {query:?}");
+        }
+        let requests = helper.requests();
+        let get_apps: Vec<&Value> = requests
+            .iter()
+            .filter(|(method, _)| method == "getApp")
+            .map(|(_, params)| params)
+            .collect();
+        assert!(
+            get_apps
+                .iter()
+                .any(|params| params["selector"] == "app-id-1")
+                && get_apps
+                    .iter()
+                    .any(|params| params["selector"] == "app-id-2"),
+            "window-title queries still acquire every targetable app's windows"
+        );
+        assert_eq!(
+            requests
+                .iter()
+                .filter(|(method, _)| method == "listApps")
+                .count(),
+            5,
+            "the app inventory is read once per call"
+        );
+    }
+
+    #[tokio::test]
+    async fn target_observation_consumes_its_own_activity_and_preserves_other_windows() {
+        let windows = Arc::new(Mutex::new(vec![window_value()]));
+        let activity = Arc::new(Mutex::new(Vec::new()));
+        let handler = base_handler(windows, activity);
+        // pre-observe has rows for both windows, during-observe has none, action checks have none
+        let helper = FakeHelper::start(scripted_activity(
+            handler,
+            vec![
+                vec![activity_row("w1"), activity_row("w2")],
+                vec![],
+                vec![],
+                vec![],
+            ],
+        ))
+        .await;
+        let connection = helper.connect().await;
+        let config = ClientConfig::platform();
+        let mut state = BotAppState::default();
+        list_windows(&connection, &mut state, &config, None)
+            .await
+            .unwrap();
+        observe(
+            &connection,
+            &mut state,
+            &config,
+            observe_request(None, false),
+        )
+        .await
+        .unwrap();
+        let queued: Vec<&str> = state
+            .activity
+            .iter()
+            .filter_map(|row| row.get("windowId").and_then(Value::as_str))
+            .collect();
+        assert_eq!(
+            queued,
+            vec!["w2"],
+            "the observed window's old row is consumed while another window's row is kept"
+        );
+        assert!(ensure_no_activity(&state, "h1", Some("w2")).is_err());
+        assert!(ensure_no_activity(&state, "h1", Some("w1")).is_ok());
+        assert_eq!(
+            perform_action(
+                &connection,
+                &mut state,
+                &config,
+                Some("app-1"),
+                Some("w1"),
+                &click_target("@obs-1:e4"),
+            )
+            .await
+            .unwrap(),
+            "done"
+        );
+        let queued: Vec<&str> = state
+            .activity
+            .iter()
+            .filter_map(|row| row.get("windowId").and_then(Value::as_str))
+            .collect();
+        assert_eq!(
+            queued,
+            vec!["w2"],
+            "acting on w1 never throws away w2's activity"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_multi_app_batch_trailing_observe_follows_its_step_target() {
+        let w1 = json!({
+            "windowId": "w1", "appName": "Notes", "title": "Doc",
+            "bounds": {"x": 0.0, "y": 0.0, "width": 800.0, "height": 600.0},
+            "isOnScreen": true, "onCurrentSpace": true,
+        });
+        let w2 = json!({
+            "windowId": "w2", "appName": "Terminal", "title": "Shell",
+            "bounds": {"x": 0.0, "y": 0.0, "width": 800.0, "height": 600.0},
+            "isOnScreen": true, "onCurrentSpace": true,
+        });
+        let w1_clone = w1.clone();
+        let w2_clone = w2.clone();
+        let helper = FakeHelper::start(move |method, params| match method {
+            "listApps" => Ok(json!([
+                {"id": "app-id-1", "name": "Notes", "identity": "/Applications/Notes.app", "isRunning": true},
+                {"id": "app-id-2", "name": "Terminal", "identity": "/Applications/Terminal.app", "isRunning": true},
+            ])),
+            "getApp" => match params["selector"].as_str() {
+                Some("app-id-1") => Ok(json!({"appHandle": "h1", "name": "Notes", "bundleId": "com.apple.Notes", "running": true})),
+                Some("app-id-2") => Ok(json!({"appHandle": "h2", "name": "Terminal", "bundleId": "com.apple.Terminal", "running": true})),
+                _ => Err(("UNSUPPORTED".to_owned(), "unknown selector".to_owned())),
+            },
+            "listWindows" => match params["appHandle"].as_str() {
+                Some("h1") => Ok(json!([w1_clone])),
+                Some("h2") => Ok(json!([w2_clone])),
+                _ => Err(("UNSUPPORTED".to_owned(), "unknown handle".to_owned())),
+            },
+            "getState" => {
+                let app = params["appHandle"].as_str().unwrap_or_default();
+                let (window, snapshot, title) = if app == "h1" {
+                    (w1.clone(), "snap-notes", "Notes")
+                } else {
+                    (w2.clone(), "snap-terminal", "Terminal")
+                };
+                Ok(json!({
+                    "appHandle": app,
+                    "windowId": params.get("windowId").cloned().unwrap_or(Value::Null),
+                    "snapshotId": snapshot,
+                    "tree": format!("AX scope=window\n  - [0] AXWindow \"{title}\"\n    - [4] AXButton \"Save\""),
+                    "windows": [window],
+                    "elements": [
+                        {"elementId": "0", "role": "AXWindow", "valueWritable": false},
+                        {"elementId": "4", "role": "AXButton", "actions": ["AXPress"], "valueWritable": false},
+                    ],
+                    "truncated": false,
+                    "hasUnreadableElements": false,
+                }))
+            }
+            "takeWindowActivity" => Ok(json!([])),
+            "click" => Ok(json!({"dispatched": true})),
+            _ => Err(("UNSUPPORTED".to_owned(), method.to_owned())),
+        })
+        .await;
+        let connection = helper.connect().await;
+        let config = ClientConfig::platform();
+        let mut state = BotAppState::default();
+        list_windows(&connection, &mut state, &config, None)
+            .await
+            .unwrap();
+        observe(
+            &connection,
+            &mut state,
+            &config,
+            observe_scope_request("app-1", "w1"),
+        )
+        .await
+        .unwrap();
+        observe(
+            &connection,
+            &mut state,
+            &config,
+            observe_scope_request("app-2", "w2"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(state.latest_app.as_deref(), Some("app-2"));
+        // The batch names no top-level app/window; its click targets obs-1
+        // from Notes while the newest observation is Terminal.
+        perform_action(
+            &connection,
+            &mut state,
+            &config,
+            None,
+            None,
+            &click_target("@obs-1:e4"),
+        )
+        .await
+        .unwrap();
+        let trailing = || ObserveRequest {
+            app: None,
+            window: None,
+            query: None,
+            show_diff: false,
+            include_menus: false,
+            screenshot: false,
+            max_elements: Some(100),
+        };
+        let (first, _) = observe(&connection, &mut state, &config, trailing())
+            .await
+            .unwrap();
+        assert!(
+            first.contains("app: app-1") && first.contains("AXWindow \"Notes\""),
+            "the trailing observation follows the step target: {first}"
+        );
+        // The reverse direction: a target from Terminal wins over Notes.
+        perform_action(
+            &connection,
+            &mut state,
+            &config,
+            None,
+            None,
+            &click_target("@obs-2:e4"),
+        )
+        .await
+        .unwrap();
+        let (second, _) = observe(&connection, &mut state, &config, trailing())
+            .await
+            .unwrap();
+        assert!(
+            second.contains("app: app-2") && second.contains("AXWindow \"Terminal\""),
+            "the trailing observation follows the target's own app: {second}"
+        );
+    }
+
+    #[tokio::test]
+    async fn bare_app_windows_does_not_unlock_relative_coordinates() {
+        let windows = Arc::new(Mutex::new(vec![window_value()]));
+        let activity = Arc::new(Mutex::new(Vec::new()));
+        let helper = FakeHelper::start(base_handler(windows, activity)).await;
+        let connection = helper.connect().await;
+        let config = ClientConfig::platform();
+        let mut state = BotAppState::default();
+        list_windows(&connection, &mut state, &config, None)
+            .await
+            .unwrap();
+        let error = perform_action(
+            &connection,
+            &mut state,
+            &config,
+            Some("app-1"),
+            Some("w1"),
+            &AppAction::Click {
+                target: None,
+                x: Some(500),
+                y: Some(500),
+                relative: true,
+                button: AppMouseButton::Left,
+                count: 1,
+                modifiers: Vec::new(),
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            error.code, "STALE_SNAPSHOT",
+            "relative coordinates need app_observe first: {}",
+            error.message
+        );
+        assert!(
+            !helper
+                .requests()
+                .iter()
+                .any(|(method, _)| method == "click"),
+            "no coordinate click reached the helper"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_trailing_observe_without_app_or_window_uses_the_latest_observation() {
+        let windows = Arc::new(Mutex::new(vec![window_value()]));
+        let activity = Arc::new(Mutex::new(Vec::new()));
+        let helper = FakeHelper::start(base_handler(windows, activity)).await;
+        let connection = helper.connect().await;
+        let config = ClientConfig::platform();
+        let mut state = BotAppState::default();
+        list_windows(&connection, &mut state, &config, None)
+            .await
+            .unwrap();
+        observe(
+            &connection,
+            &mut state,
+            &config,
+            observe_request(None, false),
+        )
+        .await
+        .unwrap();
+        let (text, _) = observe(
+            &connection,
+            &mut state,
+            &config,
+            ObserveRequest {
+                app: None,
+                window: None,
+                query: None,
+                show_diff: false,
+                include_menus: false,
+                screenshot: false,
+                max_elements: Some(100),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(text.contains("app: app-1"), "{text}");
+        assert!(text.contains("window: w1"), "{text}");
+        assert!(text.contains("snapshot: obs-2"), "{text}");
     }
 }

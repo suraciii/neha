@@ -301,9 +301,11 @@ test("installs the macOS bundle and licenses, writes a sorted receipt, and skips
     for (const relative of [...Object.keys(f.installed), ""]) {
       const full = relative ? path.join(f.target, ...relative.split("/")) : f.target;
       const stat = await fs.lstat(full);
-      assert.equal(stat.mode & 0o777, 0o700, relative || "target");
+      const executable =
+        relative.endsWith("dsh-cua-native") || relative.endsWith("dsh-app-cast-helper");
+      assert.equal(stat.mode & 0o777, executable || relative === "" ? 0o700 : 0o600, relative || "target");
     }
-    assert.equal((await fs.lstat(path.join(f.target, "SHA256SUMS"))).mode & 0o777, 0o700);
+    assert.equal((await fs.lstat(path.join(f.target, "SHA256SUMS"))).mode & 0o777, 0o600);
   }
   assert.deepEqual(await fs.readdir(path.dirname(f.target)), [VERSION]);
 
@@ -668,6 +670,9 @@ test("install.sh installs a pinned macOS archive with a verified receipt", { ski
   assert.equal(await fs.readFile(path.join(target, "SHA256SUMS"), "utf8"), expectedReceipt(installed));
   if (process.platform !== "win32") {
     assert.equal((await fs.lstat(path.join(target, "DSH Computer Use.app", "Contents", "MacOS", "dsh-cua-native"))).mode & 0o777, 0o700);
+    assert.equal((await fs.lstat(path.join(target, "DSH Computer Use.app", "Contents", "Info.plist"))).mode & 0o777, 0o600);
+    assert.equal((await fs.lstat(path.join(target, "LICENSE.cua-driver"))).mode & 0o777, 0o600);
+    assert.equal((await fs.lstat(path.join(target, "SHA256SUMS"))).mode & 0o777, 0o600);
     assert.equal((await fs.lstat(target)).mode & 0o777, 0o700);
   }
   assert.deepEqual(await fs.readdir(path.dirname(target)), [VERSION]);

@@ -800,6 +800,15 @@ permissions: Array<PlatformPermission>,
  */
 mcp_servers?: Array<McpServerInfo>,
 /**
+ * Why the connected Local Computer's `mcp.json` was refused, when its
+ * greeting reported the configuration unusable.
+ *
+ * `None` when the file loaded, the Computer is offline or older, or the
+ * viewer is not its owner. Settings shows the reason instead of an empty
+ * server list.
+ */
+mcp_error?: string,
+/**
  * Whether a worker-backed Desktop is asleep.
  */
 asleep: boolean,
