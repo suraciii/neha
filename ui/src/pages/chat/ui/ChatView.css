@@ -830,6 +830,12 @@
     flex: none;
   }
 
+  /* The failed-state pill shares the header's capsule height, so the status
+     mark sits on the same rail as the working and Stop pills. */
+  .chat__state {
+    height: var(--h-pill-bar);
+  }
+
   /* The Stop control: one small pill beside the header, shown only while the
    followed Run works or waits. It is quiet, not destructive: it ends the
    User's own request, and the record keeps the stopped end. */
@@ -2124,6 +2130,10 @@
       background: var(--raised);
       color: var(--ink-2);
       font-size: var(--text-sm);
+    }
+
+    .chat__state {
+      height: var(--h-ctl-md);
     }
 
     /* The Attention pill is the one filled control on the phone's quiet row:

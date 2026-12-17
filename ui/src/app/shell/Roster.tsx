@@ -880,6 +880,11 @@ export default function Roster(props: RosterProps) {
                   const isPrimary = () => bot.primary === true && bot.owner === props.account.id;
                   let primaryRow: HTMLButtonElement | undefined;
                   const peeked = () => isPrimary() && peek() === primaryRow;
+                  const peekFocusable = () => [
+                    ...(peekPanel?.querySelectorAll<HTMLElement>(
+                      "button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled])",
+                    ) ?? []),
+                  ];
                   const previewPrimary = () => {
                     if (primaryRow && isPrimary() && !active()) openPeek(primaryRow);
                   };
@@ -959,6 +964,23 @@ export default function Roster(props: RosterProps) {
                           openBotMenu(bot, event.currentTarget);
                         }}
                         onKeyDown={(event) => {
+                          // The preview is portaled to the end of the body, so
+                          // Tab from the row steps into it instead of skipping
+                          // past the controls only a pointer could otherwise
+                          // reach.
+                          if (
+                            event.key === "Tab" &&
+                            !event.shiftKey &&
+                            peeked() &&
+                            event.target === event.currentTarget
+                          ) {
+                            const first = peekFocusable()[0];
+                            if (first) {
+                              event.preventDefault();
+                              first.focus();
+                              return;
+                            }
+                          }
                           if (
                             event.key !== "ContextMenu" &&
                             !(event.shiftKey && event.key === "F10")
@@ -1046,6 +1068,23 @@ export default function Roster(props: RosterProps) {
                         panelRef={(element) => {
                           peekPanel = element;
                         }}
+                        onKeyDown={(event) => {
+                          if (event.key !== "Tab") return;
+                          const controls = peekFocusable();
+                          const first = controls[0];
+                          const last = controls[controls.length - 1];
+                          const active = document.activeElement;
+                          if (event.shiftKey && active === first) {
+                            event.preventDefault();
+                            focusQuiet(primaryRow);
+                            return;
+                          }
+                          if (!event.shiftKey && active === last) {
+                            event.preventDefault();
+                            closePeek();
+                            focusQuiet(primaryRow);
+                          }
+                        }}
                       >
                         <div
                           class="roster__peek-inner"
@@ -1116,6 +1155,7 @@ export default function Roster(props: RosterProps) {
                         anchor={botMenuAnchor()}
                         open={botMenu() === bot.id}
                         onClose={onBotMenuClose}
+                        retainFocusOnSelect
                         align="start"
                         minWidth={200}
                         maxWidth={248}

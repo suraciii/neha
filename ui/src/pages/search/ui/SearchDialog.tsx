@@ -21,6 +21,7 @@ import { locale, type MessageKey, t } from "@/shared/i18n";
 import { messageFor } from "@/shared/lib/errors";
 import { dayLabel, plainPreview, timeOfDay } from "@/shared/lib/format";
 import BotAvatar from "@/shared/ui/BotAvatar";
+import Button from "@/shared/ui/Button";
 import DialogShell from "@/shared/ui/DialogShell";
 import EmptyState from "@/shared/ui/EmptyState";
 import FilterChip from "@/shared/ui/FilterChip";
@@ -520,6 +521,13 @@ export default function SearchDialog(props: SearchDialogProps) {
       });
       return;
     }
+    if (event.key === "Home" || event.key === "End") {
+      const count = flatResults().length;
+      if (count === 0) return;
+      event.preventDefault();
+      setActive(event.key === "Home" ? 0 : count - 1);
+      return;
+    }
     if (event.key !== "Enter") return;
     const item = flatResults()[effectiveActive()];
     if (item === undefined) return;
@@ -627,9 +635,9 @@ export default function SearchDialog(props: SearchDialogProps) {
           </select>
         </label>
         <Show when={hasActiveFilters()}>
-          <button class="btn btn--link search__filter-clear" type="button" onClick={clearFilters}>
+          <Button variant="link" class="search__filter-clear" onClick={clearFilters}>
             {t("search.filter.clear")}
-          </button>
+          </Button>
         </Show>
       </div>
       <section
@@ -669,9 +677,9 @@ export default function SearchDialog(props: SearchDialogProps) {
           {(said) => (
             <div class="search__state" role="alert">
               <p class="search__state-text">{said()}</p>
-              <button class="btn btn--quiet" type="button" onClick={() => search(older())}>
+              <Button variant="quiet" onClick={() => search(older())}>
                 {t("search.retry")}
-              </button>
+              </Button>
             </div>
           )}
         </Show>
@@ -730,13 +738,9 @@ export default function SearchDialog(props: SearchDialogProps) {
                 when={!older()}
                 fallback={<p class="search__state search__state-text">{t("search.more")}</p>}
               >
-                <button
-                  class="btn btn--quiet search__older"
-                  type="button"
-                  onClick={() => search(true)}
-                >
+                <Button variant="quiet" class="search__older" onClick={() => search(true)}>
                   {t("search.older")}
-                </button>
+                </Button>
               </Show>
             </Show>
           </Show>

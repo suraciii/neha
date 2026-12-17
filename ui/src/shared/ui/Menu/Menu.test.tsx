@@ -74,6 +74,37 @@ function openMenu(options: { refuseAll?: boolean } = {}) {
 }
 
 describe("the menu panel", () => {
+  it("keeps focus on a chosen item when its owner keeps the menu open", async () => {
+    const chosen = vi.fn();
+    const [anchor, setAnchor] = createSignal<HTMLButtonElement>();
+    render(() => (
+      <div>
+        <button ref={setAnchor} type="button">
+          More
+        </button>
+        <MenuPanel
+          anchor={anchor()}
+          open={true}
+          label="Actions"
+          retainFocusOnSelect
+          onClose={() => {
+            // The owner refuses the close so the refusal can stay on screen.
+          }}
+        >
+          <MenuItem label="Mute" onSelect={chosen} />
+        </MenuPanel>
+      </div>
+    ));
+    await settle();
+    const item = document.querySelector<HTMLElement>("[role='menuitem']");
+    if (!item) throw new Error("no menu item");
+    expect(document.activeElement).toBe(item);
+
+    flush(() => fireEvent.click(item));
+    expect(chosen).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(item);
+  });
+
   it("opens on its first enabled item and walks the enabled items", async () => {
     openMenu();
     await settle();

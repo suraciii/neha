@@ -34,6 +34,9 @@ export interface MenuPanelProps {
   /** Names the list for a reader; also its aria-label. */
   label: string;
   onClose: (reason: MenuCloseReason) => void;
+  /** Keep the keyboard on the chosen item when the owner handles the choice
+   * itself (a menu that stays open on a refused save, for example). */
+  retainFocusOnSelect?: boolean;
   align?: "start" | "end";
   minWidth?: number;
   maxWidth?: number;
@@ -76,7 +79,10 @@ export default function MenuPanel(props: MenuPanelProps) {
   function choose(action: () => void): void {
     const anchor = currentAnchor();
     props.onClose("select");
-    restoreFocus(anchor);
+    // An owner that keeps its menu open on a choice it refuses leaves the
+    // keyboard on the chosen item, so the menu's own arrows keep working. A
+    // menu that closes hands the keyboard back to its trigger first.
+    if (!props.retainFocusOnSelect) restoreFocus(anchor);
     action();
   }
 

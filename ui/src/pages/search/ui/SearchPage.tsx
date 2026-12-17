@@ -35,21 +35,68 @@ export interface SearchPageProps {
 }
 
 export default function SearchPage(props: SearchPageProps) {
-  // The results opened from the surface during this visit. It stays in memory
-  // only: no record title enters browser storage, so a shared browser never
-  // shows one reader's matches to the next.
-  const [recent, setRecent] = createSignal<RecentSearchVisit[]>([]);
+  // The entities opened from the surface during this visit, kept as ids only:
+  // no title or snippet enters memory or browser storage, and the empty state
+  // re-resolves every visit against the lists this account may read right now,
+  // so a revoked Bot, Group, or Board disappears at once.
+  type StoredVisit = { kind: SearchKind; id: string };
+  const [recent, setRecent] = createSignal<StoredVisit[]>([]);
+
+  function storedVisit(kind: SearchKind, result: SearchResult): StoredVisit | null {
+    if (kind === "bot") return { kind, id: result.id };
+    if (kind === "group") return { kind, id: result.place ?? result.id };
+    if (kind === "board") return { kind, id: result.place ?? result.id };
+    // A Message, File, or Canvas hit cannot be re-checked against a readable
+    // list without asking the Space again, so it never becomes a recent visit.
+    return null;
+  }
 
   function openResult(kind: SearchKind, result: SearchResult): boolean {
     const opened = props.onOpen(kind, result);
     if (!opened) return false;
+    const visit = storedVisit(kind, result);
+    if (visit === null) return true;
     setRecent((known) =>
-      [
-        { kind, result },
-        ...known.filter((visit) => visit.kind !== kind || visit.result.id !== result.id),
-      ].slice(0, 5),
+      [visit, ...known.filter((entry) => entry.kind !== visit.kind || entry.id !== visit.id)].slice(
+        0,
+        5,
+      ),
     );
     return true;
+  }
+
+  function recentVisits(): RecentSearchVisit[] {
+    return recent().flatMap((visit): RecentSearchVisit[] => {
+      if (visit.kind === "bot") {
+        const bot = props.bots().find((known) => known.id === visit.id);
+        return bot === undefined
+          ? []
+          : [{ kind: "bot" as const, result: { id: bot.id, title: bot.name } }];
+      }
+      if (visit.kind === "group") {
+        const group = props.groups().find((known) => known.id === visit.id);
+        return group === undefined
+          ? []
+          : [
+              {
+                kind: "group" as const,
+                result: { id: group.id, title: group.name, place: group.id },
+              },
+            ];
+      }
+      if (visit.kind === "board") {
+        const board = props.boards().find((known) => known.board === visit.id);
+        return board === undefined
+          ? []
+          : [
+              {
+                kind: "board" as const,
+                result: { id: board.board, title: board.name, place: board.board },
+              },
+            ];
+      }
+      return [];
+    });
   }
 
   // Runs one search for the surface. The Space groups the matches by kind and
@@ -74,7 +121,7 @@ export default function SearchPage(props: SearchPageProps) {
         groups={props.groups()}
         boards={props.boards()}
         users={props.users()}
-        recent={recent()}
+        recent={recentVisits()}
         onSearch={runSearch}
         onOpen={openResult}
         onClose={props.onClose}

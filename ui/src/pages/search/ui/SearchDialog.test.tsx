@@ -233,6 +233,14 @@ describe("the command palette", () => {
     expect(selected()).toBe(1);
     expect(document.activeElement).toBe(field);
 
+    flush(() => fireEvent.keyDown(field, { key: "Home" }));
+    expect(selected()).toBe(0);
+    expect(field.getAttribute("aria-activedescendant")).toBe(rows()[0]?.id);
+    flush(() => fireEvent.keyDown(field, { key: "End" }));
+    expect(selected()).toBe(1);
+    expect(field.getAttribute("aria-activedescendant")).toBe(rows()[1]?.id);
+    expect(document.activeElement).toBe(field);
+
     flush(() => fireEvent.keyDown(field, { key: "Enter" }));
     expect(onOpen).toHaveBeenCalledWith(
       "file",

@@ -53,6 +53,19 @@ export default function ScreenPopover(props: {
 
   onSettled(() => {
     focusable()[0]?.focus({ preventScroll: true });
+    // A press outside belongs to this dialog, not to the remote screen under
+    // it: swallow the pointer press in the capture phase so the canvas never
+    // sees the click that dismissed the popover. The shared Popover's own
+    // dismiss would only close after the screen already received the press.
+    const swallowOutside = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (target && (panel?.contains(target) || props.anchor?.contains(target))) return;
+      event.preventDefault();
+      event.stopPropagation();
+      props.onClose("pointer");
+    };
+    window.addEventListener("pointerdown", swallowOutside, true);
+    return () => window.removeEventListener("pointerdown", swallowOutside, true);
   });
 
   return (
