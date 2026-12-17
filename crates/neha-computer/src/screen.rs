@@ -190,6 +190,14 @@ fn vnc_socket_path(display: u16) -> PathBuf {
     PathBuf::from(format!("/tmp/neha-vnc-{display}.sock"))
 }
 
+/// The scratch `HOME` directory openbox uses for one desktop display.
+///
+/// Kept beside the other per-display files so both startup and `clean_display`
+/// derive the same path from the display number alone.
+fn manager_home_path(display: u16) -> PathBuf {
+    std::env::temp_dir().join(format!("neha-window-manager-{display}"))
+}
+
 /// The byte stream a viewer receives for one desktop.
 ///
 /// A Hosted desktop serves RFB on a private Unix socket, so nothing it sends
@@ -605,8 +613,11 @@ impl Desktops {
                 guard.watch(child);
             }
             #[cfg(target_os = "linux")]
-            discard_input(started.input);
+            let mut input = InputGuard::new(started.input);
             end(children).await;
+            clean_display(display).await;
+            #[cfg(target_os = "linux")]
+            input.discard();
             guard.disarm();
             return Err(ScreenError::Unavailable(
                 "this Computer stopped serving screens".to_owned(),
@@ -1499,7 +1510,7 @@ impl Drop for StopGuard {
 /// home is read-only or absent, and a manager that cannot initialize does not
 /// map the browser window, so each desktop gets a scratch home of its own.
 fn manager_command(settings: &DesktopSettings, display: &str, number: u16) -> Command {
-    let manager_home = std::env::temp_dir().join(format!("neha-window-manager-{number}"));
+    let manager_home = manager_home_path(number);
     let _ = std::fs::create_dir_all(&manager_home);
     let mut manager = Command::new(&settings.window_manager);
     manager
@@ -1947,6 +1958,8 @@ struct DisplayFiles {
     x11: PathBuf,
     /// This Computer's private RFB socket.
     vnc: PathBuf,
+    /// Openbox's per-display scratch `HOME` directory.
+    manager_home: PathBuf,
     /// The private IBus daemon's state and socket directory.
     #[cfg(target_os = "linux")]
     ibus: PathBuf,
@@ -1958,6 +1971,7 @@ fn display_files(display: u16) -> DisplayFiles {
         lock: PathBuf::from(format!("/tmp/.X{display}-lock")),
         x11: PathBuf::from(format!("/tmp/.X11-unix/X{display}")),
         vnc: vnc_socket_path(display),
+        manager_home: manager_home_path(display),
         #[cfg(target_os = "linux")]
         ibus: crate::ibus_input::bus_path(display)
             .parent()
@@ -2147,6 +2161,7 @@ async fn clean_display_files(files: &DisplayFiles) {
     for path in [&files.lock, &files.x11, &files.vnc] {
         let _ = std::fs::remove_file(path);
     }
+    let _ = std::fs::remove_dir_all(&files.manager_home);
     #[cfg(target_os = "linux")]
     let _ = std::fs::remove_dir_all(&files.ibus);
 }
@@ -2162,7 +2177,7 @@ fn one_component(name: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     #[cfg(unix)]
     use std::sync::Arc;
     use std::time::Duration;
@@ -2170,38 +2185,19 @@ mod tests {
     use super::{DesktopSettings, Desktops, ScreenAddress, ScreenError, one_component};
     use neha::record::ScreenGeometry;
 
-    /// Returns a display number this host is not using.
-    ///
-    /// A fixed number such as `:40` turns a test red on a machine that already
-    /// runs an X server there, so tests scan high display numbers whose lock,
-    /// X11 socket, and private RFB socket are all absent.
-    fn free_display() -> u16 {
-        for display in 200u16..=60_000 {
-            let files = super::display_files(display);
-            if !super::lock_is_held(&files.lock)
-                && !files.x11.exists()
-                && !files.vnc.exists()
-                && reserve_display_name(display).is_some()
-            {
-                return display;
-            }
-        }
-        panic!("the host has no free display number");
-    }
-
     /// A block of display numbers the host is not using, reserved for one
     /// test until the guard is dropped.
     ///
     /// Two tests in parallel cannot pick the same number: each number is
     /// reserved with a small file naming this process, which the next scan
     /// treats as held. A number a live X server already owns is skipped.
-    struct TestDisplays {
+    pub(crate) struct TestDisplays {
         range: std::ops::RangeInclusive<u16>,
         reservations: Vec<std::path::PathBuf>,
     }
 
     impl TestDisplays {
-        fn new(width: u16) -> Self {
+        pub(crate) fn new(width: u16) -> Self {
             assert!(width > 0, "a display block has at least one number");
             let mut start = 200u16;
             while let Some(end) = start.checked_add(width - 1) {
@@ -2233,7 +2229,7 @@ mod tests {
             panic!("the host has no free block of {width} display numbers");
         }
 
-        fn range(&self) -> std::ops::RangeInclusive<u16> {
+        pub(crate) fn range(&self) -> std::ops::RangeInclusive<u16> {
             self.range.clone()
         }
     }
@@ -2286,20 +2282,26 @@ mod tests {
         Some(path)
     }
 
-    fn settings(script: &str) -> DesktopSettings {
-        let display = free_display();
+    /// Pure `DesktopSettings` constructor with no filesystem side effects.
+    fn settings_for(program: &str, displays: std::ops::RangeInclusive<u16>) -> DesktopSettings {
         DesktopSettings {
-            // Every program of the desktop is one script, so a test needs no X
+            // Every program of the desktop is one command, so a test needs no X
             // server: the desktop's readiness is the only thing under test.
-            server: script.to_owned(),
-            window_manager: script.to_owned(),
-            browser: script.to_owned(),
+            server: program.to_owned(),
+            window_manager: program.to_owned(),
+            browser: program.to_owned(),
             ibus: None,
             geometry: "640x480".to_owned(),
             frame_rate: 5,
-            displays: display..=display,
+            displays,
             ready_limit: Duration::from_millis(300),
         }
+    }
+
+    /// Settings for tests that inspect command construction or reject before
+    /// claiming a host display; never touches `/tmp`.
+    fn settings(program: &str) -> DesktopSettings {
+        settings_for(program, 200..=200)
     }
 
     #[test]
@@ -2694,28 +2696,31 @@ mod tests {
         }
     }
 
-    fn script(body: &str) -> String {
-        // Every script gets its own file, and it appears whole: two tests must
+    /// Writes an executable test script inside `directory` (the test's own
+    /// `TempDir`) so it is always removed when the test exits or unwinds.
+    #[cfg(unix)]
+    fn script(directory: &std::path::Path, body: &str) -> String {
+        // Every script gets its own file, and it appears whole: two calls must
         // never share a path, and a spawn must never see one mid-write.
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let sequence = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let path =
-            std::env::temp_dir().join(format!("neha-screen-{}-{sequence}.sh", std::process::id(),));
+        let path = directory.join(format!(".test-script-{sequence}.sh"));
         let partial = path.with_extension("writing");
         std::fs::write(&partial, format!("#!/bin/sh\n{body}\n")).expect("the script is written");
         std::fs::rename(&partial, &path).expect("the script is placed");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
-                .expect("the script is executable");
-        }
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+            .expect("the script is executable");
         path.to_string_lossy().into_owned()
     }
 
     /// Returns a script that records one start and stays up.
-    fn mark_and_sleep(starts: &std::path::Path) -> String {
-        script(&format!("echo start >> {}; sleep 60", starts.display()))
+    #[cfg(unix)]
+    fn mark_and_sleep(directory: &std::path::Path, starts: &std::path::Path) -> String {
+        script(
+            directory,
+            &format!("echo start >> {}; sleep 60", starts.display()),
+        )
     }
 
     /// Binds a listening RFB socket on a display this host is not using.
@@ -2765,14 +2770,18 @@ mod tests {
 
     /// A listening RFB socket plus the display reservation that keeps other
     /// tests off its number.
+    #[cfg(unix)]
     struct ListeningDisplay {
         address: ScreenAddress,
         listener: Option<tokio::net::UnixListener>,
         reservation: std::path::PathBuf,
     }
 
+    #[cfg(unix)]
     impl Drop for ListeningDisplay {
         fn drop(&mut self) {
+            drop(self.listener.take());
+            let _ = std::fs::remove_file(&self.address.vnc_socket);
             let _ = std::fs::remove_file(&self.reservation);
         }
     }
@@ -2823,7 +2832,8 @@ mod tests {
     #[tokio::test]
     async fn a_desktop_that_never_answers_is_refused_and_leaves_nothing_behind() {
         let root = tempfile::tempdir().expect("a temporary root");
-        let desktops = Desktops::new(root.path(), settings(&script("exit 0")));
+        let displays = TestDisplays::new(1);
+        let desktops = Desktops::new(root.path(), settings_for("true", displays.range()));
         let error = desktops.ensure("bot-1").await.expect_err("no X server");
         assert!(matches!(error, ScreenError::Starting(_)), "{error}");
         assert!(desktops.address("bot-1").is_none());
@@ -2832,7 +2842,7 @@ mod tests {
     #[tokio::test]
     async fn a_refused_bot_name_starts_nothing() {
         let root = tempfile::tempdir().expect("a temporary root");
-        let desktops = Desktops::new(root.path(), settings(&script("exit 0")));
+        let desktops = Desktops::new(root.path(), settings("true"));
         let error = desktops.ensure("../escape").await.expect_err("not a name");
         assert!(matches!(error, ScreenError::Bot(_)), "{error}");
     }
@@ -2844,14 +2854,8 @@ mod tests {
         // The lifecycle is what is under test; whether a socket answers for the
         // right server is the integration test's business.
         let displays = TestDisplays::new(2);
-        let idle = script("sleep 60");
-        let settings = DesktopSettings {
-            server: idle.clone(),
-            window_manager: idle.clone(),
-            browser: idle,
-            displays: displays.range(),
-            ..settings(&script("sleep 60"))
-        };
+        let idle = script(root.path(), "sleep 60");
+        let settings = settings_for(&idle, displays.range());
         let desktops =
             Desktops::new_with_ready(root.path(), settings, std::sync::Arc::new(|_, _| true));
         let served = desktops
@@ -2874,18 +2878,15 @@ mod tests {
     async fn a_refused_resize_keeps_the_previous_tier_for_the_next_desktop() {
         let root = tempfile::tempdir().expect("a temporary root");
         let starts = root.path().join("starts");
-        let recording = script(&format!(
-            "printf '%s\\n' \"$*\" >> '{}'; sleep 60",
-            starts.display()
-        ));
-        let idle = script("sleep 60");
+        let recording = script(
+            root.path(),
+            &format!("printf '%s\\n' \"$*\" >> '{}'; sleep 60", starts.display()),
+        );
+        let idle = script(root.path(), "sleep 60");
         let displays = TestDisplays::new(3);
         let settings = DesktopSettings {
             server: recording,
-            window_manager: idle.clone(),
-            browser: idle,
-            displays: displays.range(),
-            ..settings(&script("sleep 60"))
+            ..settings_for(&idle, displays.range())
         };
         let desktops = Desktops::new_with_ready(root.path(), settings, Arc::new(|_, _| true));
 
@@ -2923,18 +2924,15 @@ mod tests {
     async fn a_failed_resize_restores_desktops_that_already_moved() {
         let root = tempfile::tempdir().expect("a temporary root");
         let starts = root.path().join("starts");
-        let recording = script(&format!(
-            "printf '%s\\n' \"$*\" >> '{}'; sleep 60",
-            starts.display()
-        ));
-        let idle = script("sleep 60");
+        let recording = script(
+            root.path(),
+            &format!("printf '%s\\n' \"$*\" >> '{}'; sleep 60", starts.display()),
+        );
+        let idle = script(root.path(), "sleep 60");
         let displays = TestDisplays::new(4);
         let settings = DesktopSettings {
             server: recording,
-            window_manager: idle.clone(),
-            browser: idle,
-            displays: displays.range(),
-            ..settings(&script("sleep 60"))
+            ..settings_for(&idle, displays.range())
         };
         let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let fail_on = std::sync::Arc::new(std::sync::Mutex::new(None));
@@ -3001,15 +2999,9 @@ mod tests {
     #[tokio::test]
     async fn a_resize_whose_rollback_fails_is_reported_as_uncertain() {
         let root = tempfile::tempdir().expect("a temporary root");
-        let idle = script("sleep 60");
+        let idle = script(root.path(), "sleep 60");
         let reserved = TestDisplays::new(3);
-        let settings = DesktopSettings {
-            server: idle.clone(),
-            window_manager: idle.clone(),
-            browser: idle,
-            displays: reserved.range(),
-            ..settings(&script("sleep 60"))
-        };
+        let settings = settings_for(&idle, reserved.range());
         let fail_hd = std::sync::Arc::new(std::sync::Mutex::new(None));
         let fail_restore = std::sync::Arc::new(std::sync::Mutex::new(None));
         let hook_hd = std::sync::Arc::clone(&fail_hd);
@@ -3061,14 +3053,8 @@ mod tests {
     async fn a_desktop_whose_x_server_gone_is_replaced_for_the_next_viewer() {
         let root = tempfile::tempdir().expect("a temporary root");
         let reserved = TestDisplays::new(2);
-        let idle = script("sleep 60");
-        let settings = DesktopSettings {
-            server: idle.clone(),
-            window_manager: idle.clone(),
-            browser: idle,
-            displays: reserved.range(),
-            ..settings(&script("sleep 60"))
-        };
+        let idle = script(root.path(), "sleep 60");
+        let settings = settings_for(&idle, reserved.range());
         let probes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let ready = {
             let probes = Arc::clone(&probes);
@@ -3099,12 +3085,10 @@ mod tests {
     async fn a_browser_that_quits_at_once_fails_the_start_instead_of_serving_a_blank_screen() {
         let root = tempfile::tempdir().expect("a temporary root");
         let reserved = TestDisplays::new(2);
+        let idle = script(root.path(), "sleep 60");
         let settings = DesktopSettings {
-            server: script("sleep 60"),
-            window_manager: script("sleep 60"),
-            browser: script("exit 3"),
-            displays: reserved.range(),
-            ..settings(&script("sleep 60"))
+            browser: "false".to_owned(),
+            ..settings_for(&idle, reserved.range())
         };
         let desktops = Desktops::new_with_ready(root.path(), settings, Arc::new(|_, _| true));
         let error = desktops
@@ -3124,18 +3108,14 @@ mod tests {
         let root = tempfile::tempdir().expect("a temporary root");
         let displays = TestDisplays::new(2);
         let ibus_pid_file = root.path().join("ibus.pid");
-        let idle = script("sleep 60");
-        let ibus = script(&format!(
-            "#!/bin/sh\necho $$ > '{}'\nsleep 60\n",
-            ibus_pid_file.display()
-        ));
+        let idle = script(root.path(), "sleep 60");
+        let ibus = script(
+            root.path(),
+            &format!("echo $$ > '{}'\nsleep 60", ibus_pid_file.display()),
+        );
         let settings = DesktopSettings {
-            server: idle.clone(),
-            window_manager: idle.clone(),
-            browser: idle,
             ibus: Some(ibus),
-            displays: displays.range(),
-            ..settings(&script("sleep 60"))
+            ..settings_for(&idle, displays.range())
         };
         let desktops = Desktops::new_with_ready(root.path(), settings, Arc::new(|_, _| true));
         let served = desktops
@@ -3172,19 +3152,18 @@ mod tests {
         }
         let root = tempfile::tempdir().expect("a temporary root");
         let displays = TestDisplays::new(2);
-        let idle = script("sleep 60");
+        let idle = script(root.path(), "sleep 60");
         let helper_pid_file = root.path().join("ibus-helper.pid");
-        let ibus = script(&format!(
-            "sleep 60 &\necho $! > '{}'\nexec ibus-daemon \"$@\"\n",
-            helper_pid_file.display()
-        ));
+        let ibus = script(
+            root.path(),
+            &format!(
+                "sleep 60 &\necho $! > '{}'\nexec ibus-daemon \"$@\"",
+                helper_pid_file.display()
+            ),
+        );
         let settings = DesktopSettings {
-            server: idle.clone(),
-            window_manager: idle.clone(),
-            browser: idle,
             ibus: Some(ibus),
-            displays: displays.range(),
-            ..settings(&script("sleep 60"))
+            ..settings_for(&idle, displays.range())
         };
         let desktops = Desktops::new_with_ready(root.path(), settings, Arc::new(|_, _| true));
         let served = desktops.ensure("bot-1").await.expect("the desktop starts");
@@ -3246,19 +3225,18 @@ mod tests {
         let displays = TestDisplays::new(1);
         let count_file = root.path().join("ibus-attempts");
         let pids_file = root.path().join("ibus-pids");
-        let idle = script("sleep 60");
-        let ibus = script(&format!(
-            "count=0\n[ -f '{count}' ] && count=$(cat '{count}')\ncount=$((count + 1))\nprintf '%s\\n' \"$count\" > '{count}'\nprintf '%s\\n' \"$$\" >> '{pids}'\nif [ \"$count\" -eq 1 ]; then sleep 60; else exec ibus-daemon \"$@\"; fi\n",
-            count = count_file.display(),
-            pids = pids_file.display()
-        ));
+        let idle = script(root.path(), "sleep 60");
+        let ibus = script(
+            root.path(),
+            &format!(
+                "count=0\n[ -f '{count}' ] && count=$(cat '{count}')\ncount=$((count + 1))\nprintf '%s\\n' \"$count\" > '{count}'\nprintf '%s\\n' \"$$\" >> '{pids}'\nif [ \"$count\" -eq 1 ]; then sleep 60; else exec ibus-daemon \"$@\"; fi",
+                count = count_file.display(),
+                pids = pids_file.display()
+            ),
+        );
         let settings = DesktopSettings {
-            server: idle.clone(),
-            window_manager: idle.clone(),
-            browser: idle,
             ibus: Some(ibus),
-            displays: displays.range(),
-            ..settings(&script("sleep 60"))
+            ..settings_for(&idle, displays.range())
         };
         let desktops = Arc::new(Desktops::new_with_ready(
             root.path(),
@@ -3330,19 +3308,18 @@ mod tests {
         let displays = TestDisplays::new(1);
         let count_file = root.path().join("ibus-attempts");
         let pids_file = root.path().join("ibus-pids");
-        let idle = script("sleep 60");
-        let ibus = script(&format!(
-            "count=0\n[ -f '{count}' ] && count=$(cat '{count}')\ncount=$((count + 1))\nprintf '%s\\n' \"$count\" > '{count}'\nprintf '%s\\n' \"$$\" >> '{pids}'\nif [ \"$count\" -eq 2 ]; then sleep 60; else exec ibus-daemon \"$@\"; fi\n",
-            count = count_file.display(),
-            pids = pids_file.display()
-        ));
+        let idle = script(root.path(), "sleep 60");
+        let ibus = script(
+            root.path(),
+            &format!(
+                "count=0\n[ -f '{count}' ] && count=$(cat '{count}')\ncount=$((count + 1))\nprintf '%s\\n' \"$count\" > '{count}'\nprintf '%s\\n' \"$$\" >> '{pids}'\nif [ \"$count\" -eq 2 ]; then sleep 60; else exec ibus-daemon \"$@\"; fi",
+                count = count_file.display(),
+                pids = pids_file.display()
+            ),
+        );
         let settings = DesktopSettings {
-            server: idle.clone(),
-            window_manager: idle.clone(),
-            browser: idle,
             ibus: Some(ibus),
-            displays: displays.range(),
-            ..settings(&script("sleep 60"))
+            ..settings_for(&idle, displays.range())
         };
         let desktops = Arc::new(Desktops::new_with_ready(
             root.path(),
@@ -3419,19 +3396,18 @@ mod tests {
         let displays = TestDisplays::new(2);
         let count_file = root.path().join("ibus-attempts");
         let pids_file = root.path().join("ibus-pids");
-        let idle = script("sleep 60");
-        let ibus = script(&format!(
-            "count=0\n[ -f '{count}' ] && count=$(cat '{count}')\ncount=$((count + 1))\nprintf '%s\\n' \"$count\" > '{count}'\nprintf '%s\\n' \"$$\" >> '{pids}'\nif [ \"$count\" -eq 2 ]; then sleep 60; else exec ibus-daemon \"$@\"; fi\n",
-            count = count_file.display(),
-            pids = pids_file.display()
-        ));
+        let idle = script(root.path(), "sleep 60");
+        let ibus = script(
+            root.path(),
+            &format!(
+                "count=0\n[ -f '{count}' ] && count=$(cat '{count}')\ncount=$((count + 1))\nprintf '%s\\n' \"$count\" > '{count}'\nprintf '%s\\n' \"$$\" >> '{pids}'\nif [ \"$count\" -eq 2 ]; then sleep 60; else exec ibus-daemon \"$@\"; fi",
+                count = count_file.display(),
+                pids = pids_file.display()
+            ),
+        );
         let settings = DesktopSettings {
-            server: idle.clone(),
-            window_manager: idle.clone(),
-            browser: idle,
             ibus: Some(ibus),
-            displays: displays.range(),
-            ..settings(&script("sleep 60"))
+            ..settings_for(&idle, displays.range())
         };
         let desktops = Arc::new(Desktops::new_with_ready(
             root.path(),
@@ -3519,13 +3495,10 @@ mod tests {
         let root = tempfile::tempdir().expect("a temporary root");
         let reserved = TestDisplays::new(2);
         let starts = root.path().join("starts");
-        let idle = script("sleep 60");
+        let idle = script(root.path(), "sleep 60");
         let settings = DesktopSettings {
-            server: idle.clone(),
-            window_manager: idle,
-            browser: mark_and_sleep(&starts),
-            displays: reserved.range(),
-            ..settings(&script("sleep 60"))
+            browser: mark_and_sleep(root.path(), &starts),
+            ..settings_for(&idle, reserved.range())
         };
         let desktops = Desktops::new_with_ready(root.path(), settings, Arc::new(|_, _| true));
         let served = desktops.ensure("bot-1").await.expect("the desktop starts");
@@ -3570,14 +3543,8 @@ mod tests {
     async fn attaching_refuses_a_socket_this_computer_cannot_attribute() {
         let root = tempfile::tempdir().expect("a temporary root");
         let reserved = TestDisplays::new(2);
-        let idle = script("sleep 60");
-        let settings = DesktopSettings {
-            server: idle.clone(),
-            window_manager: idle.clone(),
-            browser: idle,
-            displays: reserved.range(),
-            ..settings(&script("sleep 60"))
-        };
+        let idle = script(root.path(), "sleep 60");
+        let settings = settings_for(&idle, reserved.range());
         let desktops =
             Desktops::new_with_ready(root.path(), settings, std::sync::Arc::new(|_, _| true));
         desktops.ensure("bot-1").await.expect("the desktop starts");
@@ -3607,13 +3574,10 @@ mod tests {
         // Every start appends a line, so a second desktop for the same Bot
         // would show up here.
         let starts = root.path().join("starts");
-        let wm = mark_and_sleep(&starts);
+        let wm = mark_and_sleep(root.path(), &starts);
         let settings = DesktopSettings {
-            server: script("sleep 60"),
-            window_manager: wm.clone(),
-            browser: wm,
-            displays: reserved.range(),
-            ..settings(&script("sleep 60"))
+            server: script(root.path(), "sleep 60"),
+            ..settings_for(&wm, reserved.range())
         };
         let desktops =
             Desktops::new_with_ready(root.path(), settings, std::sync::Arc::new(|_, _| true));
@@ -3660,11 +3624,11 @@ mod tests {
         let display = *displays.range().start();
         let root = tempfile::tempdir().expect("a temporary root");
         let pidfile = root.path().join("ibus.pid");
-        let mut settings = settings(&script("sleep 60"));
-        settings.ibus = Some(script(&format!(
-            "echo $$ > '{}'; sleep 60",
-            pidfile.display()
-        )));
+        let mut settings = settings_for("true", displays.range());
+        settings.ibus = Some(script(
+            root.path(),
+            &format!("echo $$ > '{}'; sleep 60", pidfile.display()),
+        ));
         let task = tokio::spawn(async move {
             let _ = super::start_input_method(&settings, display).await;
         });
@@ -3738,7 +3702,7 @@ mod tests {
         let (release1_tx, release1_rx) = std::sync::mpsc::channel();
         let (entered2_tx, entered2_rx) = std::sync::mpsc::channel();
         let (release2_tx, release2_rx) = std::sync::mpsc::channel();
-        let desktops = Arc::new(Desktops::new(root.path(), settings(&script("sleep 60"))));
+        let desktops = Arc::new(Desktops::new(root.path(), settings("true")));
         {
             let mut inner = desktops.inner.lock().expect("the desktop table");
             inner.insert(
@@ -3792,11 +3756,7 @@ mod tests {
         // skipped instead of serving the stranger's picture.
         let listening = listen_on();
         let address = listening.address.clone();
-        let settings = DesktopSettings {
-            displays: address.display..=address.display,
-            ready_limit: Duration::from_millis(300),
-            ..settings(&script("sleep 60"))
-        };
+        let settings = settings_for("true", address.display..=address.display);
         let desktops = Desktops::new(root.path(), settings);
         let error = desktops
             .ensure("bot-1")
@@ -3804,7 +3764,10 @@ mod tests {
             .expect_err("another server holds the display");
         assert!(matches!(error, ScreenError::Unavailable(_)), "{error}");
         drop(listening);
-        std::fs::remove_file(&address.vnc_socket).expect("the test socket is removed");
+        assert!(
+            !address.vnc_socket.exists(),
+            "dropping the listening fixture cleans up its RFB socket"
+        );
     }
 
     #[cfg(unix)]
@@ -3817,10 +3780,8 @@ mod tests {
         let mut listening = listen_on();
         let address = listening.address.clone();
         drop(listening.listener.take());
-        let settings = DesktopSettings {
-            displays: address.display..=address.display,
-            ..settings(&script("sleep 60"))
-        };
+        let idle = script(root.path(), "sleep 60");
+        let settings = settings_for(&idle, address.display..=address.display);
         let desktops =
             Desktops::new_with_ready(root.path(), settings, std::sync::Arc::new(|_, _| true));
         let served = desktops
@@ -3843,6 +3804,7 @@ mod tests {
             lock: directory.join("X-lock"),
             x11: directory.join("X11.sock"),
             vnc: directory.join("vnc.sock"),
+            manager_home: directory.join("window-manager"),
             #[cfg(target_os = "linux")]
             ibus: directory.join("ibus"),
         }
@@ -3899,6 +3861,7 @@ mod tests {
         let x11 = tokio::net::UnixListener::bind(&files.x11).expect("a test X11 socket");
         let vnc = tokio::net::UnixListener::bind(&files.vnc).expect("a test RFB socket");
         std::fs::write(&files.lock, std::process::id().to_string()).expect("a live lock");
+        std::fs::create_dir_all(&files.manager_home).expect("a manager scratch home");
 
         super::clean_display_files(&files).await;
         assert!(files.lock.exists(), "a live lock is never unlinked");
@@ -3906,6 +3869,10 @@ mod tests {
         assert!(
             files.vnc.exists(),
             "nothing is removed while the display is held"
+        );
+        assert!(
+            files.manager_home.exists(),
+            "a live window manager scratch home is never removed"
         );
 
         // A dead server's lock and quiet paths are the stopped desktop's own
@@ -3923,6 +3890,10 @@ mod tests {
         assert!(!files.lock.exists(), "the dead lock is removed");
         assert!(!files.x11.exists(), "the stale X11 socket is removed");
         assert!(!files.vnc.exists(), "the stale RFB socket is removed");
+        assert!(
+            !files.manager_home.exists(),
+            "the window manager scratch home is removed on cleanup"
+        );
     }
 
     #[cfg(unix)]
@@ -3985,16 +3956,9 @@ mod tests {
         let root = tempfile::tempdir().expect("a temporary root");
         // The programs ignore SIGTERM, so tearing down the first desktop still
         // waits when the shutdown future is cancelled.
-        let stubborn = script("trap '' TERM; sleep 60");
+        let stubborn = script(root.path(), "trap '' TERM; sleep 60");
         let reserved = TestDisplays::new(3);
-        let settings = DesktopSettings {
-            server: stubborn.clone(),
-            window_manager: stubborn.clone(),
-            browser: stubborn,
-            displays: reserved.range(),
-            ready_limit: Duration::from_millis(300),
-            ..settings(&script("sleep 60"))
-        };
+        let settings = settings_for(&stubborn, reserved.range());
         let desktops = Desktops::new_with_ready(root.path(), settings, Arc::new(|_, _| true));
         desktops.ensure("bot-1").await.expect("the first desktop");
         desktops.ensure("bot-2").await.expect("the second desktop");
@@ -4022,6 +3986,12 @@ mod tests {
         for pid in groups {
             await_group_gone(pid).await;
         }
+        // The cancelled shutdown never reached `clean_display`; remove the
+        // window-manager scratch homes explicitly so the test leaves nothing in
+        // `TMPDIR`.
+        for display in reserved.range() {
+            super::clean_display(display).await;
+        }
     }
 
     /// Waits until a process id is gone and reaped.
@@ -4039,7 +4009,7 @@ mod tests {
     #[tokio::test]
     async fn a_shut_down_manager_starts_nothing() {
         let root = tempfile::tempdir().expect("a temporary root");
-        let settings = settings(&script("sleep 60"));
+        let settings = settings("true");
         let desktops = Desktops::new(root.path(), settings);
         desktops.shutdown().await;
         let error = desktops.ensure("bot-1").await.expect_err("closed");

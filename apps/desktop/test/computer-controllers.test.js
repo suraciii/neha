@@ -1790,7 +1790,10 @@ test("Remove reports a table that cannot be read instead of claiming success", a
 test("a completed driver install restarts the running daemon", { skip: process.platform !== "linux" }, async (t) => {
   const spawned = fakeSpawn();
   closeAll(t, spawned);
-  const main = loadControllerMain(t, { childProcess: { spawn: spawned.spawn } });
+  const main = loadControllerMain(t, {
+    childProcess: { spawn: spawned.spawn },
+    allowDriverInstall: true,
+  });
   seedSpace(main, ACME);
   pair(main.home, ACME, "p-acme", path.join(main.home, "workspaces", "acme"));
   installVerifiedDriver(main.home);

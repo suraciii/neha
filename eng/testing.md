@@ -96,4 +96,6 @@ existing Space still starts.
 
 Reuse a prepared fixture when another case in the same binary already prepared it for the same inputs. Build each fixture from the smallest deterministic input that exercises the behavior.
 
+Scope every temporary file and directory created by a test to an owned `TempDir` / `t.after` cleanup (or reuse a static read-only fixture) instead of writing directly into `TMPDIR`. `just test` and `just desktop-check` isolate each run in a per-run `TMPDIR` and fail when tests leave stray temporary paths behind.
+
 Do not weaken an assertion to keep a test fast. Delete the test instead, and record what it covered.
