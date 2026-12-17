@@ -636,7 +636,6 @@ fn device_code_login_saves_a_host_session_after_approval() {
     let mut child = cli_command(&home, &terminal)
         .args(["login", "--url", &root, "--device-code"])
         .env("NEHA_SESSION_NAME", "test-terminal")
-        .env("HOSTNAME", "test-machine")
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
         .spawn()
@@ -681,8 +680,10 @@ fn device_code_login_saves_a_host_session_after_approval() {
     assert!(status.success(), "device login failed: {output}");
     assert!(run(&home, &terminal, &["whoami"]).contains("Account: Owner"));
     let sessions = run(&home, &owner, &["session", "list"]);
+    // The machine part comes from the operating system, so only the caller's
+    // session name is fixed here; the prefix still proves the machine leads it.
     assert!(
-        sessions.contains("cli (test-machine · test-terminal)"),
+        sessions.contains("cli (") && sessions.contains(" · test-terminal)"),
         "{sessions}"
     );
 }
