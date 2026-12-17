@@ -2423,8 +2423,8 @@ mod version_tests {
     use super::{
         ControlGate, PROCESS_BACKGROUND_VERSION, SECRET_FILES_VERSION, cancel_reaches,
         guard_browser_screen_for_version, guard_control_frame_for_version,
-        guard_process_frame_for_version, guard_write_frame_for_version,
-        mcp_frame_reaches, permission_request_reaches, process_frame_reaches, screen_declaration,
+        guard_process_frame_for_version, guard_write_frame_for_version, mcp_frame_reaches,
+        permission_request_reaches, process_frame_reaches, screen_declaration,
         screen_geometry_reaches, serialize_host_frame, strip_unsupported_secret_files,
         supported_channel_version, version_accepts_recorded_geometry,
     };
@@ -2703,7 +2703,7 @@ mod version_tests {
             arguments: serde_json::json!({}),
         };
         assert_eq!(COMPUTER_MCP_VERSION, 23);
-        assert_eq!(CHANNEL_VERSION, 23);
+        assert_eq!(CHANNEL_VERSION, 24);
         assert!(mcp_frame_reaches(COMPUTER_MCP_VERSION, &list));
         assert!(mcp_frame_reaches(COMPUTER_MCP_VERSION, &call));
         assert!(!mcp_frame_reaches(COMPUTER_MCP_VERSION - 1, &list));
@@ -2916,9 +2916,9 @@ mod version_tests {
     }
 
     #[test]
-    fn the_supported_channel_window_includes_v18_through_v23() {
+    fn the_supported_channel_window_includes_v18_through_v24() {
         assert_eq!(MIN_CHANNEL_VERSION, 18);
-        assert_eq!(CHANNEL_VERSION, 23);
+        assert_eq!(CHANNEL_VERSION, 24);
         assert!(supported_channel_version(MIN_CHANNEL_VERSION));
         assert!(supported_channel_version(CHANNEL_VERSION));
         assert!(!supported_channel_version(MIN_CHANNEL_VERSION - 1));
