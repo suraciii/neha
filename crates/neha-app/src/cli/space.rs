@@ -502,14 +502,28 @@ async fn run_gateway(port: u16, stop: signals::Stop) -> Result<()> {
 /// `NEHA_MAIL_TOKEN`; `NEHA_SMTP_URL` selects one standard SMTP relay whose
 /// credentials live in the URL userinfo. A deployment may set exactly one.
 fn mailer_from_env(host: &str) -> Result<Option<neha_host::Mailer>> {
-    let gateway_url = env_setting("NEHA_MAIL_URL");
-    let smtp_url = env_setting("NEHA_SMTP_URL");
-    let from = env_setting("NEHA_MAIL_FROM").unwrap_or_else(|| format!("no-reply@{host}"));
+    mailer_from_lookup(host, |name| std::env::var(name).ok())
+}
+
+/// Reads and validates the optional mail transport from a caller-supplied
+/// environment lookup.
+fn mailer_from_lookup(
+    host: &str,
+    mut lookup: impl FnMut(&str) -> Option<String>,
+) -> Result<Option<neha_host::Mailer>> {
+    let mut setting = |name: &str| {
+        lookup(name)
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty())
+    };
+    let gateway_url = setting("NEHA_MAIL_URL");
+    let smtp_url = setting("NEHA_SMTP_URL");
+    let from = setting("NEHA_MAIL_FROM").unwrap_or_else(|| format!("no-reply@{host}"));
     let mailer = match (gateway_url, smtp_url) {
         (Some(_), Some(_)) => bail!("set NEHA_MAIL_URL or NEHA_SMTP_URL, not both"),
         (Some(url), None) => Some(neha_host::Mailer::http(
             url,
-            env_setting("NEHA_MAIL_TOKEN"),
+            setting("NEHA_MAIL_TOKEN"),
             from,
         )),
         (None, Some(url)) => {
@@ -562,9 +576,241 @@ fn deployment_origins(
 
 #[cfg(test)]
 mod tests {
-    use super::{Role, deployment_origins};
+    use std::time::Duration;
+
+    use neha::deployment::DeploymentMode;
+    use neha_host::Config;
+    use neha_space::config::{
+        DatabasePlan, DeploymentPlan, DeploymentPolicy, PrivateRoots, Storage, WorkerPlan,
+    };
+    use neha_space::proxy::ProxyConfig;
+
+    use super::{Role, deployment_origins, mailer_from_lookup};
     use crate::cli::{Cli, Top};
     use clap::Parser;
+
+    /// A minimal Local plan for starting the deployment runtime without
+    /// process-wide environment state.
+    fn local_plan() -> DeploymentPlan {
+        DeploymentPlan {
+            deployment: DeploymentMode::Local,
+            policy: DeploymentPolicy::resolve(
+                DeploymentMode::Local,
+                false,
+                None,
+                false,
+                false,
+                Some(1),
+            )
+            .expect("a Local policy"),
+            proxy: ProxyConfig::from_env_lookup(DeploymentMode::Local, |_| None)
+                .expect("the default proxy policy"),
+            storage: Storage::Local,
+            database: DatabasePlan::Sqlite,
+            kek: None,
+            workers: WorkerPlan::LocalOnly,
+            containerized: false,
+            passivation_idle: Duration::from_secs(300),
+            gateway_url: None,
+        }
+    }
+
+    /// A Local deployment config for the runtime start checks.
+    fn local_config(root: &std::path::Path, origin: String, external: Option<&str>) -> Config {
+        Config {
+            root: root.to_path_buf(),
+            storage: Storage::Local,
+            domain: neha_deployment::local_domain(root),
+            origin,
+            external_origin: external.map(str::to_owned),
+            ui: None,
+            multi_space: false,
+            worker_config: None,
+            mailer: None,
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_non_loopback_bind_or_plain_public_origin_refuses_before_the_home_opens() {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let root = directory.path();
+        let domain = neha_deployment::local_domain(root);
+
+        // A Local Space never serves a non-loopback listener.
+        let listener = tokio::net::TcpListener::bind("0.0.0.0:0")
+            .await
+            .expect("a non-loopback listener");
+        let port = listener.local_addr().expect("the listener address").port();
+        let error = match neha_deployment::Hosting::start_with_plan(
+            local_config(root, format!("http://{domain}:{port}"), None),
+            local_plan(),
+            listener,
+            neha_host::Role::All,
+            PrivateRoots::default(),
+        )
+        .await
+        {
+            Ok(_) => panic!("a non-loopback Local listener must be refused"),
+            Err(error) => error.to_string(),
+        };
+        assert!(
+            error.contains("loopback development listener"),
+            "unexpected refusal: {error}"
+        );
+        assert!(
+            !root.join("host").exists(),
+            "the refused start opened the Space home"
+        );
+
+        // A plain HTTP public origin cannot stand in front of a loopback
+        // deployment; the TLS proxy origin must be HTTPS.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a loopback listener");
+        let port = listener.local_addr().expect("the listener address").port();
+        let error = match neha_deployment::Hosting::start_with_plan(
+            local_config(
+                root,
+                format!("http://{domain}:{port}"),
+                Some("http://space.example.com"),
+            ),
+            local_plan(),
+            listener,
+            neha_host::Role::All,
+            PrivateRoots::default(),
+        )
+        .await
+        {
+            Ok(_) => panic!("a plain HTTP public origin must be refused"),
+            Err(error) => error.to_string(),
+        };
+        assert!(
+            error.contains("the public URL must use https"),
+            "unexpected refusal: {error}"
+        );
+        assert!(
+            !root.join("host").exists(),
+            "the refused start opened the Space home"
+        );
+    }
+
+    #[test]
+    fn conflicting_or_malformed_mail_transport_refuses_without_echoing_the_relay_password() {
+        let lookup = |pairs: &'static [(&'static str, &'static str)]| {
+            move |name: &str| {
+                pairs
+                    .iter()
+                    .find_map(|(key, value)| (*key == name).then(|| (*value).to_owned()))
+            }
+        };
+
+        // A conflicting pair is refused before anything is sent.
+        let error = mailer_from_lookup(
+            "space.example.com",
+            lookup(&[
+                ("NEHA_MAIL_URL", "https://api.resend.com/emails"),
+                ("NEHA_SMTP_URL", "smtp://127.0.0.1:1025"),
+            ]),
+        )
+        .expect_err("two mail transports are refused")
+        .to_string();
+        assert!(
+            error.contains("set NEHA_MAIL_URL or NEHA_SMTP_URL, not both"),
+            "unexpected refusal: {error}"
+        );
+
+        // A malformed SMTP scheme names the rule and never the password.
+        let error = mailer_from_lookup(
+            "space.example.com",
+            lookup(&[(
+                "NEHA_SMTP_URL",
+                "https://relay-user:relay-secret@example.com",
+            )]),
+        )
+        .expect_err("a non-SMTP scheme is refused")
+        .to_string();
+        assert!(
+            error.contains("the SMTP URL must be an smtp or smtps URL"),
+            "unexpected refusal: {error}"
+        );
+        assert!(
+            !error.contains("relay-secret"),
+            "the relay password stayed out of the error: {error}"
+        );
+
+        // An invalid From address is refused without leaking the password.
+        let error = mailer_from_lookup(
+            "space.example.com",
+            lookup(&[
+                (
+                    "NEHA_SMTP_URL",
+                    "smtp://relay-user:relay-secret@smtp.example.com:587",
+                ),
+                ("NEHA_MAIL_FROM", "not a mailbox"),
+            ]),
+        )
+        .expect_err("an invalid From address is refused")
+        .to_string();
+        assert!(
+            error.contains("the email From address is not valid"),
+            "unexpected refusal: {error}"
+        );
+        assert!(
+            !error.contains("relay-secret"),
+            "the relay password stayed out of the error: {error}"
+        );
+    }
+
+    #[test]
+    fn deployment_config_lookups_refuse_bad_proxies_database_and_kek_configuration() {
+        let setting = |name: &'static str, value: &'static str| {
+            move |asked: &str| (asked == name).then(|| std::ffi::OsString::from(value))
+        };
+
+        // A trusted-proxy list the deployment cannot use is refused.
+        let error = ProxyConfig::from_env_lookup(
+            DeploymentMode::Local,
+            setting("NEHA_TRUSTED_PROXIES", "not a host"),
+        )
+        .expect_err("an unusable proxy list is refused");
+        assert!(
+            error.contains("NEHA_TRUSTED_PROXIES"),
+            "unexpected refusal: {error}"
+        );
+
+        // A Standalone deployment needs PostgreSQL, whether unset or SQLite.
+        let error = DatabasePlan::from_env_lookup(DeploymentMode::Standalone, |_| None)
+            .expect_err("a Standalone deployment without a database is refused")
+            .to_string();
+        assert!(
+            error.contains("a Standalone deployment requires NEHA_DATABASE_URL to name PostgreSQL"),
+            "unexpected refusal: {error}"
+        );
+        let error = DatabasePlan::from_env_lookup(
+            DeploymentMode::Standalone,
+            setting("NEHA_DATABASE_URL", "sqlite:///tmp/space.db"),
+        )
+        .expect_err("a Standalone deployment with SQLite is refused")
+        .to_string();
+        assert!(
+            error.contains("a Standalone deployment requires PostgreSQL, not SQLite"),
+            "unexpected refusal: {error}"
+        );
+
+        // An invalid Cluster KEK names its rule and never the key text.
+        let error = match neha_space::kek::from_env_lookup(setting("NEHA_KEK", "not-a-key")) {
+            Ok(_) => panic!("an invalid KEK is refused"),
+            Err(error) => error.to_string(),
+        };
+        assert!(
+            error.contains("NEHA_KEK must be 32 bytes"),
+            "unexpected refusal: {error}"
+        );
+        assert!(
+            !error.contains("not-a-key"),
+            "the KEK text stayed out of the error: {error}"
+        );
+    }
 
     #[test]
     fn a_local_start_keeps_its_loopback_origin_and_adds_the_external_one() {

@@ -384,85 +384,53 @@ fn serve_external_only(
     (server, setup)
 }
 
-/// Writes a copy of one saved sign-in that reaches the deployment through
-/// another origin.
-fn credential_through(original: &Path, destination: &Path, url: &str) {
-    let mut saved: Value =
-        serde_json::from_slice(&std::fs::read(original).expect("the saved credential"))
-            .expect("the credential is JSON");
-    saved["url"] = json!(url);
-    std::fs::create_dir_all(destination.parent().expect("a credential directory"))
-        .expect("the credential directory");
-    std::fs::write(
-        destination,
-        serde_json::to_vec(&saved).expect("the saved credential"),
-    )
-    .expect("the saved credential file");
-}
+#[tokio::test(flavor = "multi_thread")]
+async fn a_trace_level_never_logs_the_saved_bearer_token() {
+    use neha::surface::CommandCall;
 
-/// Forwards a CLI request to a deployment the way a reverse proxy on another
-/// origin would: the deployment sees its own `Host` and the client's `Origin`.
-async fn foreign_proxy(upstream: &str) -> (String, tokio::task::JoinHandle<()>) {
-    use axum::body::Body;
-    use axum::extract::State;
-    use axum::http::{Request, StatusCode, header};
-    use axum::response::Response;
-
-    async fn forward(State(upstream): State<String>, request: Request<Body>) -> Response {
-        let path = request
-            .uri()
-            .path_and_query()
-            .map_or_else(|| "/".to_owned(), |query| query.as_str().to_owned());
-        let mut outbound =
-            reqwest::Client::new().request(request.method().clone(), format!("{upstream}{path}"));
-        if let Some(origin) = request.headers().get(header::ORIGIN) {
-            outbound = outbound.header("origin", origin.clone());
-        }
-        if let Some(authorization) = request.headers().get(header::AUTHORIZATION) {
-            outbound = outbound.header("authorization", authorization.clone());
-        }
-        let Ok(response) = outbound.send().await else {
-            return Response::builder()
-                .status(StatusCode::BAD_GATEWAY)
-                .body(Body::empty())
-                .expect("a gateway response");
-        };
-        let status =
-            StatusCode::from_u16(response.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
-        let body = response.bytes().await.unwrap_or_default();
-        Response::builder()
-            .status(status)
-            .body(Body::from(body))
-            .expect("a forwarded response")
-    }
-
-    let router = axum::Router::new()
-        .fallback(forward)
-        .with_state(upstream.to_owned());
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("a proxy listener");
-    let address = listener.local_addr().expect("the proxy address");
-    let task = tokio::spawn(async move {
-        let _ = axum::serve(listener, router).await;
-    });
-    (format!("http://{address}"), task)
-}
-
-#[test]
-fn a_trace_level_never_logs_the_saved_bearer_token() {
     let directory = tempfile::tempdir().expect("directory");
-    let (_server, _url) = space_with_admin(directory.path(), None);
     let home = directory.path().join("home");
     let credential = directory.path().join("session").join("credential.json");
+    let token = "saved-bearer-token-4f2c";
+    let (url, _commands, space) = fake_space(|command| match command {
+        CommandCall::BotList => Ok(json!([])),
+        other => Err((
+            neha::error::ErrorCode::InvalidArgument,
+            format!("the fake Space did not expect {other:?}"),
+        )),
+    });
+    std::fs::create_dir_all(credential.parent().unwrap()).unwrap();
+    std::fs::write(
+        &credential,
+        serde_json::to_vec(&json!({
+            "version": 1,
+            "kind": "host",
+            "url": url,
+            "token": token,
+            "account": {
+                "id": Id::new(),
+                "display_name": "Ada",
+                "is_operator": false,
+            },
+            "space_id": "space-1",
+            "spaces": [{
+                "id": "space-1",
+                "address": "default",
+                "name": "Ada",
+                "url": url,
+                "role": "member",
+            }],
+        }))
+        .unwrap(),
+    )
+    .unwrap();
     let saved: Value =
         serde_json::from_slice(&std::fs::read(&credential).expect("the credential file"))
             .expect("the credential is JSON");
-    let token = saved["token"].as_str().expect("a Host token").to_owned();
     assert_eq!(saved["version"], json!(1));
     assert_eq!(saved["kind"], json!("host"));
     assert!(saved["space_id"].is_string(), "{saved}");
-    assert!(!token.is_empty());
+    assert!(!saved["token"].as_str().unwrap_or_default().is_empty());
 
     let output = Command::new(BIN)
         .args(["bot", "list"])
@@ -479,7 +447,7 @@ fn a_trace_level_never_logs_the_saved_bearer_token() {
     );
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        !stderr.contains(&token),
+        !stderr.contains(token),
         "the bearer token appeared in trace logs"
     );
     assert!(!stderr.is_empty(), "the trace run wrote no diagnostic");
@@ -492,6 +460,7 @@ fn a_trace_level_never_logs_the_saved_bearer_token() {
             "a line without an event: {value}"
         );
     }
+    space.abort();
 }
 
 #[test]
@@ -1245,77 +1214,4 @@ fn a_passwordless_deployment_unlink_names_the_methods_it_can_offer() {
     );
     drop(server);
     pg.cleanup_sync();
-}
-
-#[test]
-fn a_foreign_origin_unlink_reports_the_deployment_refusal() {
-    let directory = tempfile::tempdir().expect("directory");
-    let mut deployment = SeededDeployment::new(directory.path());
-    let identity = seed_identity(
-        &deployment.home,
-        deployment.account,
-        "corp",
-        "ada-subject",
-        Some("ada@example.com"),
-    );
-    let _server = deployment.start();
-    let identity_text = identity.to_string();
-
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()
-        .expect("a test runtime");
-    let (proxy_url, _proxy) = runtime.block_on(foreign_proxy(&deployment.url));
-    let foreign = directory.path().join("foreign").join("credential.json");
-    credential_through(&deployment.credential, &foreign, &proxy_url);
-
-    let home = deployment.home.clone();
-    let identity_argument = identity_text.clone();
-    let refused = runtime.block_on(async move {
-        tokio::task::spawn_blocking(move || {
-            cli(
-                &home,
-                &foreign,
-                &[
-                    "account",
-                    "identities",
-                    "unlink",
-                    &identity_argument,
-                    "--yes",
-                ],
-            )
-        })
-        .await
-        .expect("the CLI run")
-    });
-    assert!(!refused.status.success(), "a foreign origin unlinked it");
-    let stderr = String::from_utf8_lossy(&refused.stderr);
-    assert!(
-        stderr.contains(
-            "the deployment refused (forbidden): the request did not come from this deployment"
-        ),
-        "{stderr}"
-    );
-    assert!(
-        run(
-            &deployment.home,
-            &deployment.credential,
-            &["account", "identities", "list"],
-        )
-        .contains(&identity_text),
-        "the refused unlink removed the identity"
-    );
-
-    // The same request through the deployment's own origin removes the link,
-    // so the refusal above is the origin and not the request.
-    let removed = run(
-        &deployment.home,
-        &deployment.credential,
-        &["account", "identities", "unlink", &identity_text, "--yes"],
-    );
-    assert_eq!(
-        removed.trim(),
-        format!("Unlinked the external identity {identity_text}.")
-    );
 }

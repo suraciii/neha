@@ -1,5 +1,5 @@
-//! The Local Computer's integration tests: real files, a fake Space, and a
-//! real daemon speaking the channel protocol.
+//! The Local Computer's unit tests: real files, a fake Space, and a real
+//! daemon speaking the channel protocol.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -8,6 +8,11 @@ use std::time::Duration;
 use futures_util::{SinkExt as _, StreamExt as _};
 use neha::id::Id;
 use neha_computer::channel::AccessFrame;
+use neha_computer::daemon::test_support as daemon_fixtures;
+use neha_computer::daemon::{
+    Config, config_directory_from, is_loopback_space_url, normalized_any_space_url,
+    normalized_space_url, standard_config_directory,
+};
 use neha_computer::screen_driver::{Pointer, ScreenCommand};
 use neha_computer::{
     Action, ActionStatus, CHANNEL_VERSION, ComputerRuntime as _, DeviceFrame, HostFrame,
@@ -15,24 +20,24 @@ use neha_computer::{
 };
 use tokio_tungstenite::tungstenite::Message;
 
-use neha_app::client::test_support::{load_credential_from, write_private};
-use neha_app::client::{Credential, SignedIn};
-use neha_app::computer::test_support::{
-    TestConfig, TestRuntimes, TestSocket, answer_is_yes, check_saved_origin, check_ticket_space,
-    choose_ticket, config, config_directory_from, confirmation_needed, control, control_generation,
-    control_held, control_is_held, control_released, controls, credential_path_from, decode_bytes,
-    denied_paths_from, display_pairing_code, empty_runtimes, encode_bytes, execute_frame,
-    execute_worker_frame, execute_worker_frame_controlled, folder_for, found_tickets,
-    hidden_roots_for, is_loopback_space_url, legacy_relative_credential_path, load_config,
-    local_session_origin, machine_name, migrate_legacy_credential_for, normalized_any_space_url,
-    normalized_space_url, parse_ticket, refuse_older_pairing_from, refuse_workspace,
-    refused_by_proxy, refused_credential, runtimes_is_empty, runtimes_with, same_origin,
-    saved_session_origin, serve_channel, socket_url, space_workspace_from,
-    standard_config_directory, write_receipt,
+use super::pairing::{
+    self, answer_is_yes, check_saved_origin, check_ticket_space, choose_ticket,
+    confirmation_needed, credential_path_from, denied_paths_from, display_pairing_code,
+    found_tickets, hidden_roots_for, legacy_relative_credential_path, local_session_origin,
+    machine_name, migrate_legacy_credential_for, parse_ticket, refuse_older_pairing_from,
+    refuse_workspace, same_origin, saved_session_origin, space_workspace_from,
+};
+use crate::client::test_support::{load_credential_from, write_private};
+use crate::client::{Credential, SignedIn};
+use daemon_fixtures::{
+    TestRuntimes, TestSocket, config, control, control_generation, control_held, control_is_held,
+    control_released, controls, decode_bytes, empty_runtimes, encode_bytes, execute_frame,
+    execute_worker_frame, execute_worker_frame_controlled, folder_for, refused_by_proxy,
+    refused_credential, runtimes_is_empty, runtimes_with, socket_url, write_receipt,
 };
 
 /// One saved pairing that names a fixed Computer.
-fn config_at(workspace: PathBuf) -> TestConfig {
+fn config_at(workspace: PathBuf) -> Config {
     config(workspace)
 }
 
@@ -42,9 +47,9 @@ fn the_saved_configuration_round_trips_and_is_private() {
     let path = directory.path().join("computer.json");
     let config = config_at(directory.path().join("workspace"));
 
-    config.save_to(&path).unwrap();
+    pairing::save_config(&config, &path).unwrap();
 
-    assert_eq!(load_config(&path).unwrap(), config);
+    assert_eq!(pairing::load_one(&path).unwrap(), config);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
@@ -56,7 +61,7 @@ fn the_saved_configuration_round_trips_and_is_private() {
 #[test]
 fn a_machine_that_is_not_paired_is_told_to_pair() {
     let directory = tempfile::tempdir().unwrap();
-    let error = load_config(&directory.path().join("computer.json"))
+    let error = pairing::load_one(&directory.path().join("computer.json"))
         .unwrap_err()
         .to_string();
     assert!(error.contains("neha computer pair"), "{error}");
@@ -161,13 +166,13 @@ fn an_older_pairing_is_refused_until_it_is_removed() {
 #[test]
 fn a_ticket_file_is_one_line_or_json_with_a_url() {
     let plain = parse_ticket("ticket-a\n").unwrap();
-    assert_eq!(plain.ticket(), "ticket-a");
-    assert_eq!(plain.url(), None);
+    assert_eq!(plain.ticket, "ticket-a");
+    assert_eq!(plain.url, None);
     let json = parse_ticket(r#"{"ticket": "ticket-b", "url": "http://127.0.0.1:7337"}"#).unwrap();
-    assert_eq!(json.ticket(), "ticket-b");
-    assert_eq!(json.url(), Some("http://127.0.0.1:7337"));
+    assert_eq!(json.ticket, "ticket-b");
+    assert_eq!(json.url.as_deref(), Some("http://127.0.0.1:7337"));
     let without_url = parse_ticket(r#"{"ticket": "ticket-c"}"#).unwrap();
-    assert_eq!(without_url.url(), None);
+    assert_eq!(without_url.url, None);
     assert!(parse_ticket("").is_err());
     assert!(parse_ticket("   \n  ").is_err());
     assert!(parse_ticket(r#"{"ticket": ""}"#).is_err());
@@ -393,10 +398,10 @@ fn one_waiting_ticket_is_used_without_asking_which_space() {
     let only = ticket_file(&config, "one", "http://127.0.0.1:7337");
     let found = found_tickets(&config);
     assert_eq!(found.len(), 1);
-    assert_eq!(found[0].file(), only);
+    assert_eq!(found[0].file, only);
     let chosen = choose_ticket(found, None).unwrap().unwrap();
-    assert_eq!(chosen.file(), only);
-    assert_eq!(chosen.ticket(), "one-ticket");
+    assert_eq!(chosen.file, only);
+    assert_eq!(chosen.ticket.ticket, "one-ticket");
 }
 
 #[test]
@@ -413,8 +418,8 @@ fn a_ticket_is_matched_to_the_space_url() {
     let chosen = choose_ticket(found, Some("http://127.0.0.1:7338/"))
         .unwrap()
         .unwrap();
-    assert_eq!(chosen.file(), second);
-    assert_ne!(chosen.file(), first);
+    assert_eq!(chosen.file, second);
+    assert_ne!(chosen.file, first);
 }
 
 #[test]
@@ -456,7 +461,7 @@ fn a_ticket_outside_a_space_folder_is_not_read() {
     let in_space = ticket_file(&config, "space", "http://127.0.0.1:7337");
     let found = found_tickets(&config);
     assert_eq!(found.len(), 1);
-    assert_eq!(found[0].file(), in_space);
+    assert_eq!(found[0].file, in_space);
 }
 
 #[test]
@@ -1430,8 +1435,8 @@ async fn a_lost_channel_cancels_the_running_action() {
     // serves; this test starts at the serving step.
     let hello = DeviceFrame::Hello {
         version: CHANNEL_VERSION,
-        computer: config.computer().to_owned(),
-        workspace: config.workspace().to_string_lossy().into_owned(),
+        computer: config.computer.clone(),
+        workspace: config.workspace.to_string_lossy().into_owned(),
         // A Local Computer runs natively as the machine's own user, so it
         // declares no OS fence, no folder grants, and full access.
         sandbox: false,
@@ -1645,8 +1650,29 @@ fn managed_bot(workspace: &Path, bot: Id) -> (PathBuf, TestRuntimes) {
     (folder, runtimes)
 }
 
-fn channel_config(workspace: &Path) -> TestConfig {
+fn channel_config(workspace: &Path) -> Config {
     config_at(workspace.to_path_buf())
+}
+
+/// Serves one connected channel until it ends or fails.
+async fn serve_channel(
+    config: &Config,
+    hidden: &[PathBuf],
+    denied: &[PathBuf],
+    socket: TestSocket,
+    runtimes: TestRuntimes,
+) -> anyhow::Result<()> {
+    // The real daemon keeps one manager across reconnects, and a restarted
+    // daemon gets a new random boot id. The fixture serves one connection per
+    // daemon lifetime, so a per-call counter stands in for that boot id: two
+    // fixture daemons must never mint the same session id.
+    static FIXTURE_DAEMON: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let generation = FIXTURE_DAEMON.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    let processes = std::sync::Arc::new(neha_computer::ProcessManager::with_scope(format!(
+        "{}-test-{generation}",
+        config.computer
+    )));
+    daemon_fixtures::serve_channel(config, hidden, denied, socket, runtimes, processes).await
 }
 
 #[cfg(unix)]

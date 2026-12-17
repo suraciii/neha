@@ -1,307 +1,257 @@
-//! Standing Work pause, resume, delete, firing and authorization through the built CLI.
+//! Standing Work CLI output and command assembly through the built CLI.
 
 use super::*;
 
-/// Creates one Standing Work through the Bot's real tool surface.
-fn create_standing_work(
-    bot: &QuestionBot,
-    script: &Script,
+use neha::id::Id;
+
+/// A Standing Work view the fake Space answers with.
+fn standing_work_view(
+    work: Id,
+    bot: Id,
+    conversation: Id,
+    owner: Id,
     name: &str,
-    when: serde_json::Value,
-    prompt: &str,
-) -> String {
-    script.call(
-        "automation_create",
-        serde_json::json!({"name": name, "when": when, "prompt": prompt}),
-    );
-    script.say("created");
-    let sent = run(
-        &bot.home,
-        &bot.credential,
-        &["chat", "send", "--chat", &bot.chat, "create standing work"],
-    );
-    assert!(sent.contains("created"), "{sent}");
-    let listed = run(
-        &bot.home,
-        &bot.credential,
-        &["standing-work", "list", "--bot", &bot.bot],
-    );
-    listed
-        .lines()
-        .find(|line| line.contains(&format!("  {name}  ")))
-        .map(first_word)
-        .unwrap_or_else(|| panic!("the new Standing Work is not listed:\n{listed}"))
+    paused: bool,
+    next_due: Option<&str>,
+) -> serde_json::Value {
+    serde_json::json!({
+        "work": work,
+        "bot": bot,
+        "conversation": conversation,
+        "creator": owner,
+        "name": name,
+        "trigger": {"kind": "schedule", "every_seconds": 300},
+        "prompt": "Report the standing work result.",
+        "time_zone": "UTC",
+        "paused": paused,
+        "done": false,
+        "next_due": next_due,
+        "failures": 0,
+        "seq": "1",
+        "can_manage": true,
+    })
 }
 
-/// Returns the one list row for a Standing Work.
-fn standing_work_line<'a>(listing: &'a str, work: &str) -> &'a str {
-    listing
-        .lines()
-        .find(|line| line.split_whitespace().next() == Some(work))
-        .unwrap_or_else(|| panic!("Standing Work {work} is not listed:\n{listing}"))
-}
-
-/// Returns the `next run` field from one Standing Work list row.
-fn standing_next_run(listing: &str, work: &str) -> String {
-    standing_work_line(listing, work)
-        .split_once("next run ")
-        .unwrap()
-        .1
-        .split("  ")
-        .next()
-        .unwrap()
-        .to_owned()
-}
-
-/// Returns the original due time printed on one Firing line.
-fn standing_firing_due(shown: &str, outcome: &str) -> Timestamp {
-    let line = shown
-        .lines()
-        .find(|line| line.contains(&format!("  {outcome}  ")))
-        .unwrap_or_else(|| panic!("no {outcome} Firing:\n{shown}"));
-    line.split_once("scheduled ")
-        .unwrap()
-        .1
-        .split_once(" [")
-        .unwrap()
-        .1
-        .split_once(']')
-        .unwrap()
-        .0
-        .parse()
-        .unwrap()
-}
-
-/// Waits for a Standing Work detail view without sleeping.
-async fn wait_for_standing_show(
-    bot: &QuestionBot,
-    work: &str,
-    ready: impl Fn(&str) -> bool,
-) -> String {
-    let mut last = String::new();
-    let waiting = async {
-        loop {
-            last = run(&bot.home, &bot.credential, &["standing-work", "show", work]);
-            if ready(&last) {
-                return last.clone();
-            }
-            tokio::task::yield_now().await;
-        }
-    };
-    tokio::time::timeout(Duration::from_secs(10), waiting)
-        .await
-        .unwrap_or_else(|_| panic!("the Standing Work view did not change:\n{last}"))
+/// One Firing row the fake Space answers with.
+fn firing(
+    scheduled: &str,
+    fired: &str,
+    outcome: serde_json::Value,
+    run_status: Option<&str>,
+    run_error: Option<&str>,
+) -> serde_json::Value {
+    serde_json::json!({
+        "scheduled_at": scheduled,
+        "fired_at": fired,
+        "outcome": outcome,
+        "run_status": run_status,
+        "run_error": run_error,
+    })
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn standing_work_list_pause_resume_and_delete_follow_the_bot() {
-    let (bot, script) = question_bot().await;
-    let work = create_standing_work(
-        &bot,
-        &script,
-        "daily report",
-        serde_json::json!({"kind": "schedule", "every_seconds": 300}),
-        "Report the standing work result.",
+async fn standing_work_commands_print_their_details_and_send_the_named_change() {
+    use neha::surface::CommandCall;
+
+    let owner = Id::new();
+    let bot = Id::new();
+    let conversation = Id::new();
+    let work = Id::new();
+    let checked_run = Id::new();
+    let started_run = Id::new();
+    let check = Id::new();
+    let (url, commands, space) = fake_space(move |command| match command {
+        CommandCall::BotList => Ok(json!([{
+            "id": bot,
+            "owner": owner,
+            "name": "Scout",
+            "computer": Id::new(),
+            "chat": conversation,
+        }])),
+        CommandCall::StandingWorkList { .. } => Ok(json!([standing_work_view(
+            work,
+            bot,
+            conversation,
+            owner,
+            "daily report",
+            false,
+            Some("2026-12-15T02:05:00Z"),
+        ),])),
+        CommandCall::StandingWorkHistory { work: asked, limit } if asked == work => {
+            assert_eq!(limit, Some(20), "show reads the recent twenty Firings");
+            Ok(json!([
+                firing(
+                    "2026-12-14T07:00:00Z",
+                    "2026-12-14T07:00:01Z",
+                    json!({"kind": "started", "run": started_run, "check": check}),
+                    Some("failed"),
+                    Some("the fake Provider failed"),
+                ),
+                firing(
+                    "2026-12-14T06:55:00Z",
+                    "2026-12-14T06:55:01Z",
+                    json!({"kind": "checked", "run": checked_run}),
+                    Some("succeeded"),
+                    None,
+                ),
+                firing(
+                    "2026-12-14T06:50:00Z",
+                    "2026-12-14T06:50:01Z",
+                    json!({"kind": "skipped", "reason": "paused"}),
+                    None,
+                    None,
+                ),
+            ]))
+        }
+        CommandCall::StandingWorkUpdate(update) if update.work == work => {
+            assert!(
+                update.name.is_none() && update.trigger.is_none() && update.prompt.is_none(),
+                "a pause or resume changes only the paused state: {update:?}"
+            );
+            let paused = update.paused.expect("a pause or resume names the state");
+            Ok(json!({
+                "user": owner,
+                "work": standing_work_view(
+                    work,
+                    bot,
+                    conversation,
+                    owner,
+                    "daily report",
+                    paused,
+                    if paused { None } else { Some("2026-12-15T02:05:00Z") },
+                ),
+            }))
+        }
+        CommandCall::StandingWorkRun { work: asked } if asked == work => Ok(json!({
+            "user": owner,
+            "work": work,
+            "run": checked_run,
+            "status": "checking",
+        })),
+        CommandCall::StandingWorkRemove { work: asked } if asked == work => Ok(json!({
+            "user": owner,
+            "work": work,
+            "removed": true,
+        })),
+        other => Err((
+            neha::error::ErrorCode::InvalidArgument,
+            format!("the fake Space did not expect {other:?}"),
+        )),
+    });
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path().join("home");
+    let credential = fake_credential(directory.path(), &url);
+    let work_text = work.to_string();
+
+    let listed = run(
+        &home,
+        &credential,
+        &["standing-work", "list", "--bot", &bot.to_string()],
+    );
+    assert_eq!(
+        listed.trim(),
+        format!(
+            "{work}  Scout ({bot})  daily report  Every 5 minutes  next run 2026-12-15 02:05:00 +00:00 (UTC)  active, failures 0"
+        )
     );
 
-    let listed = run(&bot.home, &bot.credential, &["standing-work", "list"]);
-    let row = standing_work_line(&listed, &work);
-    assert!(row.contains("Scout ("), "{row}");
-    assert!(row.contains("daily report"), "{row}");
-    assert!(row.contains("Every 5 minutes"), "{row}");
-    assert!(row.contains("active, failures 0"), "{row}");
-    assert!(standing_next_run(&listed, &work).ends_with("(UTC)"));
-    assert_eq!(
-        run(
-            &bot.home,
-            &bot.credential,
-            &["standing-work", "list", "--bot", &bot.bot],
-        ),
-        listed
-    );
-    let shown = run(
-        &bot.home,
-        &bot.credential,
-        &["standing-work", "show", &work],
+    let shown = run(&home, &credential, &["standing-work", "show", &work_text]);
+    assert!(
+        shown.starts_with(&format!("Standing Work {work}: active\n")),
+        "{shown}"
     );
     assert!(
         shown.contains("  prompt Report the standing work result."),
         "{shown}"
     );
-    assert!(shown.contains("  recent Firings:\n    none"), "{shown}");
-
-    let paused = run(
-        &bot.home,
-        &bot.credential,
-        &["standing-work", "pause", &work],
-    );
+    assert!(shown.contains("  started  "), "{shown}");
+    assert!(shown.contains("  checked  "), "{shown}");
     assert!(
-        paused.starts_with(&format!("Paused Standing Work {work}")),
-        "{paused}"
+        shown.contains("  skipped  the Standing Work is paused"),
+        "{shown}"
     );
-    let paused_list = run(&bot.home, &bot.credential, &["standing-work", "list"]);
-    assert!(standing_work_line(&paused_list, &work).contains("paused, failures 0"));
-    assert_eq!(standing_next_run(&paused_list, &work), "none");
-
-    let resumed = run(
-        &bot.home,
-        &bot.credential,
-        &["standing-work", "resume", &work],
-    );
-    assert!(
-        resumed.starts_with(&format!("Resumed Standing Work {work}")),
-        "{resumed}"
-    );
-    let resumed_list = run(&bot.home, &bot.credential, &["standing-work", "list"]);
-    assert!(standing_work_line(&resumed_list, &work).contains("active, failures 0"));
-    assert_ne!(standing_next_run(&resumed_list, &work), "none");
-
-    // A started Firing keeps the Run's later failure and explanation.
-    script.fail();
-    run(&bot.home, &bot.credential, &["standing-work", "run", &work]);
-    let failed = wait_for_standing_show(&bot, &work, |shown| {
-        shown
-            .lines()
-            .any(|line| line.contains("  started  ") && line.contains("  status failed"))
-    })
-    .await;
-    assert!(
-        failed
-            .lines()
-            .any(|line| line.trim_start().starts_with("error ")),
-        "{failed}"
-    );
-
-    let deleted = run(
-        &bot.home,
-        &bot.credential,
-        &["standing-work", "delete", &work],
-    );
-    assert_eq!(deleted.trim(), format!("Deleted Standing Work {work}."));
-    assert!(
-        !run(&bot.home, &bot.credential, &["standing-work", "list"]).contains(&work),
-        "the deleted Standing Work is gone"
-    );
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn standing_work_show_reports_firing_outcomes_and_watcher_checks() {
-    let (bot, script) = question_bot().await;
-    let workspace = deployed_space_home(&bot.home, &bot.credential)
-        .join("workspaces")
-        .join(&bot.computer)
-        .join(&bot.bot);
-    std::fs::create_dir_all(&workspace).unwrap();
-    let value = workspace.join("value.txt");
-    std::fs::write(&value, "baseline").unwrap();
-    let work = create_standing_work(
-        &bot,
-        &script,
-        "watch value",
-        serde_json::json!({
-            "kind": "watch", "command": "cat value.txt", "every_seconds": 300
-        }),
-        "Explain the changed value.",
-    );
-    let requests = script.requests();
-
-    let before = Timestamp::now();
-    let ran = run(&bot.home, &bot.credential, &["standing-work", "run", &work]);
-    let after = Timestamp::now();
-    assert!(ran.contains("original due time = request time"), "{ran}");
-    assert!(ran.contains("checking run "), "{ran}");
-    let checked = wait_for_standing_show(&bot, &work, |shown| {
-        shown.lines().any(|line| line.contains("  checked  "))
-    })
-    .await;
-    let due = standing_firing_due(&checked, "checked");
-    assert!(
-        due >= before && due <= after,
-        "due {due} not between {before} and {after}"
-    );
-    assert_eq!(script.requests(), requests, "a quiet check uses no Model");
-
-    std::fs::write(&value, "changed").unwrap();
-    script.say("the value changed");
-    run(&bot.home, &bot.credential, &["standing-work", "run", &work]);
-    let started = wait_for_standing_show(&bot, &work, |shown| {
-        shown
-            .lines()
-            .any(|line| line.contains("  started  ") && line.contains("  status succeeded"))
-            && shown.contains("a check found a change")
-    })
-    .await;
-    assert_eq!(script.requests(), requests + 1);
-    assert!(started.contains("  check "), "{started}");
-
-    run(
-        &bot.home,
-        &bot.credential,
-        &["standing-work", "pause", &work],
-    );
-    let skipped = run(&bot.home, &bot.credential, &["standing-work", "run", &work]);
-    assert!(
-        skipped.contains("skipped: the Standing Work is paused"),
-        "{skipped}"
-    );
-    let shown = run(
-        &bot.home,
-        &bot.credential,
-        &["standing-work", "show", &work],
-    );
-    assert_eq!(shown.matches("  checked  ").count(), 1, "{shown}");
-    assert_eq!(shown.matches("  started  ").count(), 1, "{shown}");
-    assert_eq!(shown.matches("  skipped  ").count(), 1, "{shown}");
+    assert!(shown.contains(&format!("  check {check}")), "{shown}");
     assert!(shown.contains("a check found a change"), "{shown}");
-    assert!(shown.contains("the Standing Work is paused"), "{shown}");
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn standing_work_mutations_require_the_creator_or_bot_owner() {
-    let (bot, script) = question_bot().await;
-    let work = create_standing_work(
-        &bot,
-        &script,
-        "owned",
-        serde_json::json!({"kind": "schedule", "every_seconds": 300}),
-        "do it",
-    );
-    let member = bot._directory.path().join("member").join("credential.json");
-    let invitation = run(&bot.home, &bot.credential, &["invitation", "create"]);
-    run(
-        &bot.home,
-        &member,
-        &["join", &field(&invitation, "Invitation: "), "--name", "Eve"],
-    );
-    run(
-        &bot.home,
-        &bot.credential,
-        &["bot", "share", &bot.bot, "--user", "Eve"],
-    );
     assert!(
-        run(
-            &bot.home,
-            &member,
-            &["standing-work", "list", "--bot", &bot.bot]
-        )
-        .trim()
-        .is_empty()
+        shown.contains("      error the fake Provider failed"),
+        "{shown}"
     );
 
-    for command in ["pause", "delete"] {
-        let refused = cli(&bot.home, &member, &["standing-work", command, &work]);
-        assert!(!refused.status.success(), "a non-creator may not {command}");
-        let stderr = String::from_utf8_lossy(&refused.stderr);
-        assert!(
-            stderr.contains("only the Standing Work creator or the Bot owner"),
-            "stderr: {stderr}"
-        );
-    }
-    assert!(
-        standing_work_line(
-            &run(&bot.home, &bot.credential, &["standing-work", "list"]),
-            &work,
-        )
-        .contains("active, failures 0")
+    let paused = run(&home, &credential, &["standing-work", "pause", &work_text]);
+    assert_eq!(
+        paused,
+        format!("Paused Standing Work {work} (daily report).\n  next run none\n")
     );
+    let resumed = run(&home, &credential, &["standing-work", "resume", &work_text]);
+    assert_eq!(
+        resumed,
+        format!(
+            "Resumed Standing Work {work} (daily report).\n  next run 2026-12-15 02:05:00 +00:00 (UTC)\n"
+        )
+    );
+
+    let ran = run(&home, &credential, &["standing-work", "run", &work_text]);
+    assert!(
+        ran.starts_with(&format!("Ran Standing Work {work}.\n")),
+        "{ran}"
+    );
+    assert!(
+        ran.contains("  original due time = request time ("),
+        "{ran}"
+    );
+    assert!(
+        ran.contains(&format!("  checking run {checked_run} (one Watcher check)")),
+        "{ran}"
+    );
+
+    let deleted = run(&home, &credential, &["standing-work", "delete", &work_text]);
+    assert_eq!(deleted.trim(), format!("Deleted Standing Work {work}."));
+
+    // The recorded commands carry the selected Bot and each named change.
+    let commands = commands.lock().unwrap();
+    assert!(
+        commands.iter().any(|command| matches!(
+            command,
+            CommandCall::StandingWorkList { bot: Some(asked) } if *asked == bot
+        )),
+        "the list filter reaches the Space: {commands:?}"
+    );
+    let paused_states = commands
+        .iter()
+        .filter_map(|command| match command {
+            CommandCall::StandingWorkUpdate(update) => update.paused,
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(paused_states, vec![true, false], "{commands:?}");
+    assert!(
+        commands.iter().any(|command| matches!(
+            command,
+            CommandCall::StandingWorkRemove { work: asked } if *asked == work
+        )),
+        "{commands:?}"
+    );
+    drop(commands);
+    space.abort();
+
+    // A refusal from the Space keeps its reason and the command context.
+    let (url, _commands, space) = fake_space(move |command| match command {
+        CommandCall::StandingWorkUpdate(_) => Err((
+            neha::error::ErrorCode::Forbidden,
+            "only the Standing Work creator or the Bot owner may change it".to_owned(),
+        )),
+        other => Err((
+            neha::error::ErrorCode::InvalidArgument,
+            format!("the fake Space did not expect {other:?}"),
+        )),
+    });
+    let credential = fake_credential(directory.path(), &url);
+    let refused = cli(&home, &credential, &["standing-work", "pause", &work_text]);
+    assert!(!refused.status.success());
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        stderr.contains("only the Standing Work creator or the Bot owner"),
+        "{stderr}"
+    );
+    space.abort();
 }

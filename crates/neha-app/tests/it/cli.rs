@@ -10,7 +10,6 @@ use std::time::{Duration, Instant};
 use axum::Router;
 use axum::response::Response;
 use axum::routing::{get, post};
-use neha::time::Timestamp;
 use serde_json::json;
 
 mod approvals;
@@ -56,8 +55,6 @@ async fn question_bot() -> (QuestionBot, Script) {
     );
     let created = run(&home, &credential, &["bot", "create", "Scout"]);
     let chat = field(&created, "Chat:");
-    let bot = first_word(&field(&created, "Created Bot "));
-    let computer = field(&created, "Computer:");
 
     (
         QuestionBot {
@@ -65,8 +62,6 @@ async fn question_bot() -> (QuestionBot, Script) {
             home,
             credential,
             chat,
-            bot,
-            computer,
             provider_task,
             _directory: directory,
         },
@@ -131,30 +126,11 @@ fn serve_without_bwrap(home: &Path) -> (SpaceProcess, String, Option<String>) {
     serve_on_with(home, 0, Some(std::ffi::OsStr::new("/nonexistent")))
 }
 
-/// Starts `neha serve` and asserts it refuses, without opening the home.
-fn refused_serve(environment: &[(&str, &str)]) -> String {
-    let directory = tempfile::tempdir().unwrap();
-    // A refused start must not open the home: this file would be cleared if it
-    // did.
-    let marker = directory.path().join("tmp").join("marker");
-    std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
-    std::fs::write(&marker, b"keep").unwrap();
-    let stderr = refused_serve_at(directory.path(), environment);
-    assert!(marker.is_file(), "the refused start opened the Space home");
-    stderr
-}
-
 /// Runs the real CLI with one home and asserts it never prints a listener.
 fn refused_serve_at(home: &Path, environment: &[(&str, &str)]) -> String {
-    refused_serve_on_port_at(home, 0, environment)
-}
-
-/// Runs the real CLI on one port and asserts it never prints a listener.
-fn refused_serve_on_port_at(home: &Path, port: u16, environment: &[(&str, &str)]) -> String {
-    let port = port.to_string();
     let mut command = Command::new(BIN);
     command
-        .args(["serve", "--port", port.as_str()])
+        .args(["serve", "--port", "0"])
         .env("NEHA_HOME", home)
         .env("XDG_CONFIG_HOME", home.join("xdg"))
         .env_remove("NEHA_PUBLIC_URL")
@@ -205,114 +181,6 @@ fn refused_serve_on_port_at(home: &Path, port: u16, environment: &[(&str, &str)]
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
-#[test]
-fn a_listener_beyond_loopback_refuses_to_start_without_a_public_origin() {
-    let stderr = refused_serve(&[("NEHA_BIND", "0.0.0.0")]);
-    assert!(
-        stderr.contains("loopback development listener"),
-        "unexpected refusal: {stderr}"
-    );
-}
-
-#[test]
-fn a_plain_public_origin_refuses_before_the_home_opens() {
-    let stderr = refused_serve(&[
-        ("NEHA_BIND", "0.0.0.0"),
-        ("NEHA_PUBLIC_URL", "http://space.example.com"),
-    ]);
-    assert!(
-        stderr.contains("loopback development listener"),
-        "unexpected refusal: {stderr}"
-    );
-}
-
-#[test]
-fn an_unusable_proxy_list_refuses_before_the_home_opens() {
-    let stderr = refused_serve(&[("NEHA_TRUSTED_PROXIES", "not a host")]);
-    assert!(
-        stderr.contains("NEHA_TRUSTED_PROXIES"),
-        "unexpected refusal: {stderr}"
-    );
-}
-
-#[test]
-fn a_malformed_mail_transport_refuses_before_an_occupied_port_is_bound() {
-    let directory = tempfile::tempdir().unwrap();
-    // Occupy the port the CLI is asked to serve on: only a configuration
-    // check that runs before the bind can report the mail refusal.
-    let occupied = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("an occupied port");
-    let port = occupied.local_addr().expect("the occupied port").port();
-    let stderr = refused_serve_on_port_at(
-        directory.path(),
-        port,
-        &[
-            ("NEHA_MAIL_URL", "https://api.resend.com/emails"),
-            ("NEHA_SMTP_URL", "smtp://127.0.0.1:1025"),
-        ],
-    );
-    assert!(
-        stderr.contains("set NEHA_MAIL_URL or NEHA_SMTP_URL, not both"),
-        "unexpected refusal: {stderr}"
-    );
-    assert!(
-        !stderr.contains("cannot bind"),
-        "the mail configuration is reported before the listener binds: {stderr}"
-    );
-
-    let stderr = refused_serve_on_port_at(
-        directory.path(),
-        port,
-        &[("NEHA_SMTP_URL", "https://relay.example.com:465")],
-    );
-    assert!(
-        stderr.contains("the SMTP URL must be an smtp or smtps URL"),
-        "unexpected refusal: {stderr}"
-    );
-    assert!(
-        !stderr.contains("cannot bind"),
-        "the mail configuration is reported before the listener binds: {stderr}"
-    );
-}
-
-#[test]
-fn a_misconfigured_smtp_transport_refuses_to_start() {
-    let directory = tempfile::tempdir().unwrap();
-    let stderr = refused_serve_at(
-        directory.path(),
-        &[(
-            "NEHA_SMTP_URL",
-            "https://relay-user:relay-secret@example.com",
-        )],
-    );
-    assert!(
-        stderr.contains("the SMTP URL must be an smtp or smtps URL"),
-        "unexpected refusal: {stderr}"
-    );
-    assert!(
-        !stderr.contains("relay-secret"),
-        "the relay password stayed out of stderr: {stderr}"
-    );
-
-    let stderr = refused_serve_at(
-        directory.path(),
-        &[
-            (
-                "NEHA_SMTP_URL",
-                "smtp://relay-user:relay-secret@smtp.example.com:587",
-            ),
-            ("NEHA_MAIL_FROM", "not a mailbox"),
-        ],
-    );
-    assert!(
-        stderr.contains("the email From address is not valid"),
-        "unexpected refusal: {stderr}"
-    );
-    assert!(
-        !stderr.contains("relay-secret"),
-        "the relay password stayed out of stderr: {stderr}"
-    );
-}
-
 /// A deployment configured with an SMTP relay starts and serves its health
 /// endpoint, so the env wiring accepts the loopback relay and the From value.
 #[test]
@@ -332,32 +200,10 @@ fn an_smtp_transport_starts_the_deployment() {
     );
 }
 
-#[test]
-fn a_standalone_deployment_requires_postgres_before_the_home_opens() {
-    let directory = tempfile::tempdir().unwrap();
-    let stderr = refused_serve_at(directory.path(), &[("NEHA_DEPLOYMENT_MODE", "standalone")]);
-    assert!(
-        stderr.contains("a Standalone deployment requires NEHA_DATABASE_URL to name PostgreSQL"),
-        "unexpected refusal: {stderr}"
-    );
-    assert!(
-        !directory.path().join("host").exists(),
-        "a refused Standalone start must not initialize a SQLite home"
-    );
-
-    let stderr = refused_serve_at(
-        directory.path(),
-        &[
-            ("NEHA_DEPLOYMENT_MODE", "standalone"),
-            ("NEHA_DATABASE_URL", "sqlite:///tmp/space.db"),
-        ],
-    );
-    assert!(
-        stderr.contains("a Standalone deployment requires PostgreSQL, not SQLite"),
-        "unexpected refusal: {stderr}"
-    );
-}
-
+/// The one real `neha serve` refusal smoke test: it verifies the CLI exits
+/// non-zero, prints no listener, reports the configuration rule, and never
+/// opens the home. Each refusal reason is covered in-process by the
+/// `cli::space` unit tests.
 #[test]
 fn a_cluster_requires_a_valid_kek_before_the_home_opens() {
     let directory = tempfile::tempdir().unwrap();
@@ -380,6 +226,10 @@ fn a_cluster_requires_a_valid_kek_before_the_home_opens() {
     assert!(
         stderr.contains("requires NEHA_KEK or NEHA_KEK_FILE"),
         "unexpected refusal: {stderr}"
+    );
+    assert!(
+        !directory.path().join("host").exists(),
+        "a refused Cluster start must not open the home"
     );
 
     let stderr = refused_serve_at(
@@ -1054,9 +904,6 @@ enum ScriptedReply {
         arguments: serde_json::Value,
     },
     Fail,
-    /// Refuses the next request as larger than the Model's context, so the run
-    /// compacts the Chat and retries.
-    TooLarge,
 }
 
 /// The SSE body that answers a request with one text.
@@ -1141,11 +988,6 @@ impl Script {
         self.push(ScriptedReply::Fail);
     }
 
-    /// Refuses the next request as larger than the Model's context.
-    fn too_large(&self) {
-        self.push(ScriptedReply::TooLarge);
-    }
-
     /// Answers the next request with this text, once the test releases it.
     fn hold(&self, text: &str) {
         self.push(ScriptedReply::Hold(text.to_owned()));
@@ -1195,17 +1037,6 @@ async fn scripted_provider() -> (String, Script, tokio::task::JoinHandle<()>) {
                         return Response::builder()
                             .status(400)
                             .body(axum::body::Body::from("the fake Provider refused"))
-                            .unwrap();
-                    }
-                    ScriptedReply::TooLarge => {
-                        // The model client reads a 413 as "the input is too
-                        // large", which makes the run compact and retry.
-                        return Response::builder()
-                            .status(413)
-                            .header("content-type", "application/json")
-                            .body(axum::body::Body::from(
-                                "{\"error\":\"context length exceeded\"}",
-                            ))
                             .unwrap();
                     }
                     ScriptedReply::Tool { name, arguments } => {
@@ -3346,10 +3177,6 @@ struct QuestionBot {
     credential: PathBuf,
     /// The User's Chat with the Bot.
     chat: String,
-    /// The Bot identifier.
-    bot: String,
-    /// The Bot's Computer identifier.
-    computer: String,
     /// The fake Provider; aborted before the Space stops.
     provider_task: tokio::task::JoinHandle<()>,
     /// Holds the fixture's scratch directory until its processes are gone.
@@ -3940,79 +3767,84 @@ async fn a_terminal_chat_send_asks_for_a_credential_value() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_user_searches_the_record_from_the_cli() {
+async fn search_prints_the_record_groups_and_sends_each_filter() {
+    use neha::surface::CommandCall;
+
+    let user = neha::id::Id::new();
+    let chat = neha::id::Id::new();
+    let file = neha::id::Id::new();
+    let message = neha::id::Id::new();
+    let (url, commands, space) = fake_space(move |command| match command {
+        CommandCall::Search(search) if search.query == "budget" => {
+            let mut groups = vec![
+                serde_json::json!({
+                    "kind": "message",
+                    "results": [{
+                        "id": message,
+                        "place": chat,
+                        "snippet": "the budget is approved",
+                        "author": {"kind": "user", "id": user},
+                        "at": "2026-12-15T00:00:00Z",
+                    }],
+                    "more": true,
+                }),
+                serde_json::json!({
+                    "kind": "file",
+                    "results": [{
+                        "id": file,
+                        "place": chat,
+                        "title": "budget.csv",
+                        "author": {"kind": "user", "id": user},
+                        "at": "2026-12-15T00:00:00Z",
+                    }],
+                    "more": false,
+                }),
+            ];
+            if search.file {
+                groups = vec![serde_json::json!({
+                    "kind": "file",
+                    "results": [{
+                        "id": file,
+                        "place": chat,
+                        "title": "budget.csv",
+                        "author": {"kind": "user", "id": user},
+                        "at": "2026-12-15T00:00:00Z",
+                    }],
+                    "more": false,
+                })];
+            }
+            Ok(serde_json::json!({"groups": groups}))
+        }
+        CommandCall::Search(_) => Ok(serde_json::json!({"groups": []})),
+        other => Err((
+            neha::error::ErrorCode::InvalidArgument,
+            format!("the fake Space did not expect {other:?}"),
+        )),
+    });
     let directory = tempfile::tempdir().unwrap();
     let home = directory.path().join("home");
-    let credential: PathBuf = directory.path().join("session").join("credential.json");
-    let (provider, provider_task) = fake_provider().await;
-
-    let (server, _url, invite) = serve(&home);
-    let invite = invite.expect("a fresh Space prints an invitation");
-    run(&home, &credential, &["join", &invite, "--name", "Ada"]);
-    run(
-        &home,
-        &credential,
-        &[
-            "provider",
-            "add",
-            "--base-url",
-            &provider,
-            "--model",
-            "test-model",
-        ],
-    );
-    let created = run(&home, &credential, &["bot", "create", "Scout"]);
-    let bot = field(&created, "Created Bot ")
-        .split_whitespace()
-        .next()
-        .unwrap()
-        .to_owned();
-    let chat = field(&created, "Chat:");
-    let sent = run(
-        &home,
-        &credential,
-        &["chat", "send", "--bot", &bot, "the budget is approved"],
-    );
-    assert!(sent.contains("Hello from fake"), "{sent}");
-    // A second Bot and its Chat hold the word too, so a Chat narrowing can
-    // leave a match out.
-    let other = run(&home, &credential, &["bot", "create", "Quill"]);
-    let other_chat = field(&other, "Chat:");
-    let other_sent = run(
-        &home,
-        &credential,
-        &[
-            "chat",
-            "send",
-            "--chat",
-            &other_chat,
-            "the budget note is elsewhere",
-        ],
-    );
-    assert!(other_sent.contains("Hello from fake"), "{other_sent}");
-    let sheet = directory.path().join("budget.csv");
-    std::fs::write(&sheet, "a,b\n").unwrap();
-    run(
-        &home,
-        &credential,
-        &[
-            "chat",
-            "send",
-            "--chat",
-            &chat,
-            "--file",
-            sheet.to_str().unwrap(),
-            "read the budget sheet",
-        ],
-    );
+    let credential = fake_credential(directory.path(), &url);
 
     // The answer groups what the record holds, and says where each result is.
     let found = run(&home, &credential, &["search", "budget"]);
     assert!(found.contains("Messages"), "{found}");
-    assert!(found.contains("the budget is approved"), "{found}");
-    assert!(found.contains(&format!("in Chat {chat}")), "{found}");
+    assert!(
+        found.contains(&format!(
+            "  [2026-12-15T00:00:00Z] user {user} in Chat {chat}: the budget is approved"
+        )),
+        "{found}"
+    );
     assert!(found.contains("Files"), "{found}");
-    assert!(found.contains("budget.csv"), "{found}");
+    assert!(
+        found.contains(&format!(
+            "  budget.csv (File {file})  user {user} in Chat {chat}  [2026-12-15T00:00:00Z]"
+        )),
+        "{found}"
+    );
+    assert!(
+        found.contains("Older matches exist; pass --older to widen the search."),
+        "{found}"
+    );
 
     // The words no Message carries find nothing.
     assert_eq!(
@@ -4020,43 +3852,44 @@ async fn a_user_searches_the_record_from_the_cli() {
         "No matches."
     );
 
-    // A Bot narrowing searches that Bot's Chat; a range ending before the
-    // record holds nothing; a File narrowing holds only Messages with a File.
-    let narrowed = run(&home, &credential, &["search", "budget", "--bot", &bot]);
-    assert!(narrowed.contains("the budget is approved"), "{narrowed}");
-    let early = run(
-        &home,
-        &credential,
-        &["search", "budget", "--until", "2000-01-01T00:00:00Z"],
-    );
-    assert_eq!(early.trim(), "No matches.");
+    // A File narrowing holds only Files, and --older words the widening hint.
     let files = run(&home, &credential, &["search", "budget", "--file"]);
     assert!(!files.contains("the budget is approved"), "{files}");
     assert!(files.contains("budget.csv"), "{files}");
-
-    // A Chat narrowing holds one Chat's record, and a widening that already
-    // holds every match answers the same page.
-    let scoped = run(&home, &credential, &["search", "budget", "--chat", &chat]);
-    assert!(scoped.contains("the budget is approved"), "{scoped}");
-    assert!(!scoped.contains("the budget note is elsewhere"), "{scoped}");
     let widened = run(&home, &credential, &["search", "budget", "--older"]);
-    assert_eq!(
-        widened.trim(),
-        found.trim(),
-        "a complete page reads the same"
-    );
-    assert!(!widened.contains("Older matches exist"), "{widened}");
-    let from_beginning = run(
-        &home,
-        &credential,
-        &["search", "budget", "--since", "2000-01-01T00:00:00Z"],
-    );
     assert!(
-        from_beginning.contains("the budget is approved"),
-        "a range that reaches back to the beginning holds every match:\n{from_beginning}"
+        widened.contains("Older matches exist beyond the results shown."),
+        "{widened}"
     );
 
-    // A filter the command cannot read is refused before it reaches the Space.
+    // Each filter maps onto the typed Search command.
+    let bot = neha::id::Id::new();
+    let group = neha::id::Id::new();
+    let board = neha::id::Id::new();
+    let bot_text = bot.to_string();
+    let group_text = group.to_string();
+    let board_text = board.to_string();
+    for arguments in [
+        vec!["search", "budget", "--bot", &bot_text],
+        vec!["search", "budget", "--group", &group_text],
+        vec!["search", "budget", "--board", &board_text],
+        vec!["search", "budget", "--chat", &group_text],
+        vec!["search", "budget", "--file", "--older"],
+        vec![
+            "search",
+            "budget",
+            "--since",
+            "2000-01-01T00:00:00Z",
+            "--until",
+            "2030-01-01T00:00:00Z",
+        ],
+    ] {
+        let output = run(&home, &credential, &arguments);
+        assert!(
+            output.contains("Messages") || output.contains("Files"),
+            "{output}"
+        );
+    }
     let refused = cli(
         &home,
         &credential,
@@ -4064,8 +3897,47 @@ async fn a_user_searches_the_record_from_the_cli() {
     );
     assert!(!refused.status.success());
     assert!(String::from_utf8_lossy(&refused.stderr).contains("RFC 3339"));
-    drop(server);
-    provider_task.abort();
+
+    let commands = commands.lock().unwrap();
+    let searches = commands
+        .iter()
+        .filter_map(|command| match command {
+            CommandCall::Search(search) => Some(search.clone()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert!(
+        searches.iter().any(|search| search.bot == Some(bot)),
+        "the Bot filter is sent: {searches:?}"
+    );
+    assert!(
+        searches.iter().any(|search| search.chat == Some(group)),
+        "a Group filter narrows the Chat field: {searches:?}"
+    );
+    assert!(
+        searches.iter().any(|search| search.chat == Some(board)),
+        "a Board filter narrows the Chat field: {searches:?}"
+    );
+    assert!(
+        searches.iter().any(|search| search.file && search.older),
+        "the File and older flags are sent: {searches:?}"
+    );
+    assert!(
+        searches
+            .iter()
+            .any(|search| search.since.is_some() && search.until.is_some()),
+        "the time range is parsed before sending: {searches:?}"
+    );
+    assert_eq!(
+        searches
+            .iter()
+            .filter(|search| search.query == "budget")
+            .count(),
+        9,
+        "the unreadable time never reached the Space: {searches:?}"
+    );
+    drop(commands);
+    space.abort();
 }
 
 /// A Vault key body no command may print.

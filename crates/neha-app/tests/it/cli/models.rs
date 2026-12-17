@@ -1,393 +1,236 @@
-//! Model selection, thinking and provider retirement CLI flows.
+//! Model selection and thinking CLI flows.
 
 use super::*;
 use std::path::Path;
 
-#[test]
-fn the_admin_changes_the_default_model_from_the_cli() {
-    let directory = tempfile::tempdir().unwrap();
-    let (server, url) = space_with_admin(directory.path(), None);
-    let home = directory.path().join("home");
-    let credential = directory.path().join("session").join("credential.json");
-    run(
-        &home,
-        &credential,
-        &[
-            "provider",
-            "add",
-            "--base-url",
-            "http://127.0.0.1:1/v1",
-            "--model",
-            "alpha",
-            "--model",
-            "beta",
-        ],
-    );
-    let id_of = |listing: &str, name: &str| -> String {
-        listing
-            .lines()
-            .find(|line| line.split_whitespace().nth(1) == Some(name))
-            .and_then(|line| line.split_whitespace().next())
-            .unwrap_or_else(|| panic!("no Model {name} in:\n{listing}"))
-            .to_owned()
-    };
-    let default_lines = |listing: &str| -> Vec<String> {
-        listing
-            .lines()
-            .filter(|line| line.contains("default"))
-            .map(ToOwned::to_owned)
-            .collect()
-    };
+use neha::id::Id;
 
-    let listed = run(&home, &credential, &["model", "list"]);
-    let alpha = id_of(&listed, "alpha");
-    let beta = id_of(&listed, "beta");
-    let defaults = default_lines(&listed);
-    assert_eq!(defaults.len(), 1, "{listed}");
-    assert!(defaults[0].starts_with(&alpha), "{listed}");
-
-    // The Admin moves the Space's default to the other Model.
-    let changed = run(&home, &credential, &["model", "default", &beta]);
-    assert!(changed.contains(&beta), "{changed}");
-    assert!(changed.contains("beta"), "{changed}");
-    let listed = run(&home, &credential, &["model", "list"]);
-    let defaults = default_lines(&listed);
-    assert_eq!(defaults.len(), 1, "one Model stays default:\n{listed}");
-    assert!(defaults[0].starts_with(&beta), "{listed}");
-    assert!(
-        listed
-            .lines()
-            .any(|line| line.starts_with(&alpha) && !line.contains("default")),
-        "the other Model is still offered:\n{listed}"
-    );
-
-    // A Model this Space does not offer cannot become the default.
-    let missing = neha::id::Id::new().to_string();
-    let refused = cli(&home, &credential, &["model", "default", &missing]);
-    assert!(!refused.status.success());
-    let stderr = String::from_utf8_lossy(&refused.stderr);
-    assert!(stderr.contains("no such Model"), "{stderr}");
-
-    // The default replays from the record after a restart.
-    let port = space_port(&url);
-    drop(server);
-    let (_server, restarted_url, _invite) = serve_on(&home, port);
-    assert_eq!(
-        super::space_port(&restarted_url),
-        super::space_port(&url),
-        "the Space restarts on its own port"
-    );
-    let listed = run(&home, &credential, &["model", "list"]);
-    let defaults = default_lines(&listed);
-    assert_eq!(defaults.len(), 1, "the replay holds one default:\n{listed}");
-    assert!(defaults[0].starts_with(&beta), "{listed}");
+/// One Model list row a fake Space answers with.
+fn model_view(
+    model: Id,
+    provider: Id,
+    name: &str,
+    is_default: bool,
+    enabled: Option<bool>,
+) -> serde_json::Value {
+    serde_json::json!({
+        "id": model,
+        "provider": provider,
+        "name": name,
+        "context_limit": 64000,
+        "max_output": 8000,
+        "reads_images": false,
+        "thinks": false,
+        "tools": true,
+        "thinking": null,
+        "thinking_levels": [],
+        "overrides": enabled.map(|enabled| serde_json::json!({"enabled": enabled})),
+        "scope": "space",
+        "is_default": is_default,
+    })
 }
 
-#[test]
-fn a_bot_owner_resets_its_model_and_thinking_from_the_cli() {
-    let directory = tempfile::tempdir().unwrap();
-    let (server, url) = space_with_admin(directory.path(), None);
-    let home = directory.path().join("home");
-    let credential = directory.path().join("session").join("credential.json");
-    run(
-        &home,
-        &credential,
-        &[
-            "provider",
-            "add",
-            "--base-url",
-            "http://127.0.0.1:1/v1",
-            "--model",
-            "alpha",
-            "--thinks",
-        ],
-    );
-    let listed = run(&home, &credential, &["model", "list"]);
-    let model = listed
-        .lines()
-        .find(|line| line.split_whitespace().nth(1) == Some("alpha"))
-        .map(first_word)
-        .expect("the Model is listed");
-    let created = run(
-        &home,
-        &credential,
-        &[
-            "bot",
-            "create",
-            "Scout",
-            "--model",
-            &model,
-            "--thinking",
-            "low",
-        ],
-    );
-    let bot = first_word(&field(&created, "Created Bot "));
-    let shown = run(&home, &credential, &["bot", "show", &bot]);
-    assert!(shown.contains(&format!("model: {model}")), "{shown}");
-    assert!(shown.contains("thinking: low"), "{shown}");
+/// One Model as a Provider write answer lists it.
+fn recorded_model(model: Id, name: &str) -> serde_json::Value {
+    serde_json::json!({
+        "id": model,
+        "name": name,
+        "context_limit": 64000,
+        "max_output": 8000,
+        "reads_images": false,
+        "thinks": false,
+        "tools": true,
+        "thinking": null,
+        "thinking_levels": [],
+    })
+}
 
-    // A reset and a choice at once is refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn model_default_listing_and_bot_resets_print_the_recorded_choice() {
+    use neha::surface::{BotUpdate, CommandCall};
+
+    let owner = Id::new();
+    let provider = Id::new();
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    let alpha = Id::new();
+    let beta = Id::new();
+    let (url, commands, space) = fake_space(move |command| match command {
+        CommandCall::ModelList => Ok(json!([
+            model_view(alpha, provider, "alpha", true, None),
+            model_view(beta, provider, "beta", false, Some(false)),
+        ])),
+        CommandCall::SpaceSettings => Ok(json!({
+            "welcome_bot": true,
+            "standing_work_paused": false,
+            "allow_personal_providers": true,
+            "default_thinking": "medium",
+            "default_thinking_preference": null,
+            "hosted": false,
+            "your_spaces_url": null,
+            "space_name": null,
+        })),
+        CommandCall::ModelDefault { model } if model == beta => Ok(json!({
+            "provider": provider,
+            "models": [recorded_model(alpha, "alpha"), recorded_model(beta, "beta")],
+            "default_model": beta,
+        })),
+        CommandCall::ModelDefault { model } => Err((
+            neha::error::ErrorCode::NotFound,
+            format!("no such Model {model}"),
+        )),
+        CommandCall::BotUpdate(update) if update.bot == bot => {
+            if update.reset_model && update.model.is_some() {
+                return Err((
+                    neha::error::ErrorCode::InvalidArgument,
+                    "a Bot update resets or chooses its Model, not both".to_owned(),
+                ));
+            }
+            assert!(
+                update.model.is_none()
+                    && update.thinking.is_none()
+                    && update.instructions.is_none()
+                    && update.description.is_none()
+                    && update.working_dir.is_none(),
+                "a reset changes only the reset flags: {update:?}"
+            );
+            Ok(json!({
+                "id": bot,
+                "owner": owner,
+                "name": "Scout",
+                "computer": computer,
+                "chat": chat,
+                "model": null,
+                "thinking": null,
+                "user": owner,
+            }))
+        }
+        other => Err((
+            neha::error::ErrorCode::InvalidArgument,
+            format!("the fake Space did not expect {other:?}"),
+        )),
+    });
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path().join("home");
+    let credential = fake_credential(directory.path(), &url);
+
+    let listed = run(&home, &credential, &["model", "list"]);
+    assert!(
+        listed.contains(&format!("Default Model: {alpha} (alpha)")),
+        "{listed}"
+    );
+    let alpha_row = model_row(&listed, "alpha");
+    assert!(alpha_row.ends_with("  default"), "{alpha_row}");
+    let beta_row = model_row(&listed, "beta");
+    assert!(beta_row.contains("  disabled"), "{beta_row}");
+    assert!(
+        !beta_row.contains("custom"),
+        "a pause is not a custom override: {beta_row}"
+    );
+
+    // The default command sends the resolved Model and prints its name.
+    let changed = run(&home, &credential, &["model", "default", "beta"]);
+    assert_eq!(
+        changed.trim(),
+        format!("The default Model is now {beta} (beta).")
+    );
+
+    // A Model name the Space does not offer is refused before any command is
+    // sent; a Model identifier the Space does not hold keeps its own answer.
+    let unknown_name = cli(&home, &credential, &["model", "default", "ghost"]);
+    assert!(!unknown_name.status.success());
+    assert!(
+        String::from_utf8_lossy(&unknown_name.stderr).contains("no Model is named"),
+        "{}",
+        String::from_utf8_lossy(&unknown_name.stderr)
+    );
+    let missing = neha::id::Id::new();
     let refused = cli(
         &home,
         &credential,
-        &["bot", "set", &bot, "--model", &model, "--reset-model"],
+        &["model", "default", &missing.to_string()],
     );
     assert!(!refused.status.success());
-    let stderr = String::from_utf8_lossy(&refused.stderr);
-    assert!(stderr.contains("resets or chooses its Model"), "{stderr}");
-
-    // Each reset restores one Space default and leaves the other choice.
-    let reset = run(&home, &credential, &["bot", "set", &bot, "--reset-model"]);
-    assert!(reset.contains("model: Space default"), "{reset}");
-    let shown = run(&home, &credential, &["bot", "show", &bot]);
     assert!(
-        !shown.contains("model:"),
-        "the Model reset applies:\n{shown}"
+        String::from_utf8_lossy(&refused.stderr).contains("no such Model"),
+        "{}",
+        String::from_utf8_lossy(&refused.stderr)
     );
-    assert!(shown.contains("thinking: low"), "{shown}");
 
+    // Each reset restores one Space default and prints what changed.
     let reset = run(
-        &home,
-        &credential,
-        &["bot", "set", &bot, "--reset-thinking"],
-    );
-    assert!(reset.contains("thinking: Space default"), "{reset}");
-    let shown = run(&home, &credential, &["bot", "show", &bot]);
-    assert!(
-        !shown.contains("thinking:"),
-        "the level reset applies:\n{shown}"
-    );
-
-    // Neither reset flag alone is a change the CLI accepts.
-    let empty = cli(&home, &credential, &["bot", "set", &bot]);
-    assert!(!empty.status.success());
-    let stderr = String::from_utf8_lossy(&empty.stderr);
-    assert!(stderr.contains("--reset-model"), "{stderr}");
-
-    // The resets replay from the record after a restart.
-    let port = space_port(&url);
-    drop(server);
-    let (_server, restarted_url, _invite) = serve_on(&home, port);
-    assert_eq!(
-        super::space_port(&restarted_url),
-        super::space_port(&url),
-        "the Space restarts on its own port"
-    );
-    let shown = run(&home, &credential, &["bot", "show", &bot]);
-    assert!(
-        !shown.contains("model:"),
-        "the Model reset replays:\n{shown}"
-    );
-    assert!(
-        !shown.contains("thinking:"),
-        "the level reset replays:\n{shown}"
-    );
-}
-
-#[test]
-fn a_provider_whose_default_cannot_think_leaves_the_bot_to_its_next_request() {
-    let directory = tempfile::tempdir().unwrap();
-    let (server, _url) = space_with_admin(directory.path(), None);
-    let home = directory.path().join("home");
-    let credential = directory.path().join("session").join("credential.json");
-    run(
-        &home,
-        &credential,
-        &[
-            "provider",
-            "add",
-            "--base-url",
-            "http://127.0.0.1:1/v1",
-            "--model",
-            "thinker",
-            "--thinks",
-        ],
-    );
-    let listed = run(&home, &credential, &["model", "list"]);
-    let thinker = listed
-        .lines()
-        .find(|line| line.split_whitespace().nth(1) == Some("thinker"))
-        .map(first_word)
-        .expect("thinker is listed");
-    let defaults = |listing: &str| -> Vec<String> {
-        listing
-            .lines()
-            .filter(|line| line.contains("default"))
-            .map(ToOwned::to_owned)
-            .collect()
-    };
-    let before = defaults(&listed);
-    assert_eq!(before.len(), 1, "{listed}");
-    assert!(before[0].starts_with(&thinker), "{listed}");
-
-    let created = run(
-        &home,
-        &credential,
-        &["bot", "create", "Scout", "--thinking", "high"],
-    );
-    let bot = first_word(&field(&created, "Created Bot "));
-
-    // Connecting another Provider leaves the Space's default where it was.
-    run(
-        &home,
-        &credential,
-        &[
-            "provider",
-            "add",
-            "--base-url",
-            "http://127.0.0.1:2/v1",
-            "--model",
-            "plain",
-        ],
-    );
-    let listed = run(&home, &credential, &["model", "list"]);
-    let plain = listed
-        .lines()
-        .find(|line| line.split_whitespace().nth(1) == Some("plain"))
-        .map(first_word)
-        .expect("plain is listed");
-    let after = defaults(&listed);
-    assert_eq!(after.len(), 1, "{listed}");
-    assert!(
-        after[0].starts_with(&thinker),
-        "connecting moved the default:\n{listed}"
-    );
-
-    // Choosing the Model that cannot think as the default leaves the Bot's
-    // own `high` in place, so its next request is refused.
-    run(&home, &credential, &["model", "default", "plain"]);
-    let listed = run(&home, &credential, &["model", "list"]);
-    let after = defaults(&listed);
-    assert_eq!(after.len(), 1, "{listed}");
-    assert!(
-        after[0].starts_with(&plain),
-        "the default did not move:\n{listed}"
-    );
-
-    // The Bot keeps its level, and its next message is refused.
-    let shown = run(&home, &credential, &["bot", "show", &bot]);
-    assert!(shown.contains("thinking: high"), "{shown}");
-    let sent = cli(
-        &home,
-        &credential,
-        &["chat", "send", "--bot", &bot, "hello"],
-    );
-    let said = format!(
-        "{}{}",
-        String::from_utf8_lossy(&sent.stdout),
-        String::from_utf8_lossy(&sent.stderr)
-    );
-    assert!(said.contains("cannot think"), "{said}");
-
-    // Giving up the level leaves the Bot runnable on the new default.
-    run(
-        &home,
-        &credential,
-        &["bot", "set", &bot, "--reset-thinking"],
-    );
-    let shown = run(&home, &credential, &["bot", "show", &bot]);
-    assert!(!shown.contains("thinking:"), "{shown}");
-
-    drop(server);
-}
-
-#[test]
-fn a_named_provider_refresh_keeps_its_models_and_the_bots_choice() {
-    let directory = tempfile::tempdir().unwrap();
-    let (server, _url) = space_with_admin(directory.path(), None);
-    let home = directory.path().join("home");
-    let credential = directory.path().join("session").join("credential.json");
-    let (endpoint, _served) = models_endpoint(r#"[{"id":"survivor"}]"#);
-
-    // A thinking Model the Bot picks explicitly. The endpoint lists a different
-    // Model, so a refresh that wrongly discovers would retire this one.
-    run(
-        &home,
-        &credential,
-        &[
-            "provider",
-            "add",
-            "--base-url",
-            &endpoint,
-            "--model",
-            "thinker",
-            "--thinks",
-        ],
-    );
-    let listed = run(&home, &credential, &["model", "list"]);
-    let thinker = listed
-        .lines()
-        .find(|line| line.split_whitespace().nth(1) == Some("thinker"))
-        .map(first_word)
-        .expect("thinker is listed");
-    let created = run(
         &home,
         &credential,
         &[
             "bot",
-            "create",
-            "Scout",
-            "--model",
-            &thinker,
-            "--thinking",
-            "high",
+            "set",
+            &bot.to_string(),
+            "--reset-model",
+            "--reset-thinking",
         ],
     );
-    let bot = first_word(&field(&created, "Created Bot "));
+    assert!(reset.contains("Updated Bot "), "{reset}");
+    assert!(reset.contains("  model: Space default"), "{reset}");
+    assert!(reset.contains("  thinking: Space default"), "{reset}");
 
-    // Another Provider is added, then its non-thinking Model is made the
-    // default, so the Bot no longer inherits it but would after its own Model
-    // retired.
-    run(
+    // A reset and a choice at once is refused locally.
+    let refused = cli(
         &home,
         &credential,
         &[
-            "provider",
-            "add",
-            "--base-url",
-            "http://127.0.0.1:9/v1",
+            "bot",
+            "set",
+            &bot.to_string(),
             "--model",
-            "plain",
+            &alpha.to_string(),
+            "--reset-model",
         ],
     );
-    let defaults = |listing: &str| -> Vec<String> {
-        listing
-            .lines()
-            .filter(|line| line.contains("default"))
-            .map(ToOwned::to_owned)
-            .collect()
-    };
-    run(&home, &credential, &["model", "default", "plain"]);
-    let listed = run(&home, &credential, &["model", "list"]);
-    let plain = listed
-        .lines()
-        .find(|line| line.split_whitespace().nth(1) == Some("plain"))
-        .map(first_word)
-        .expect("plain is listed");
-    let before = defaults(&listed);
-    assert_eq!(before.len(), 1, "{listed}");
-    assert!(before[0].starts_with(&plain), "{listed}");
-
-    // A Named Provider refreshes its declarations without calling `/models`.
-    let providers = run(&home, &credential, &["provider", "list"]);
-    let provider = providers
-        .lines()
-        .find(|line| line.contains(&endpoint))
-        .map(first_word)
-        .expect("the first Provider is listed");
-    run(&home, &credential, &["provider", "refresh", &provider]);
-    let listed = run(&home, &credential, &["model", "list"]);
-    assert!(listed.contains("thinker"), "{listed}");
-    assert!(!listed.contains("survivor"), "{listed}");
-    assert_eq!(defaults(&listed), before, "the default stays");
-    let shown = run(&home, &credential, &["bot", "show", &bot]);
+    assert!(!refused.status.success());
     assert!(
-        shown.contains(&format!("model: {thinker}")),
-        "the choice stays:\n{shown}"
+        String::from_utf8_lossy(&refused.stderr).contains("resets or chooses its Model"),
+        "{}",
+        String::from_utf8_lossy(&refused.stderr)
     );
-    assert!(shown.contains("thinking: high"), "{shown}");
+    let empty = cli(&home, &credential, &["bot", "set", &bot.to_string()]);
+    assert!(!empty.status.success());
+    assert!(
+        String::from_utf8_lossy(&empty.stderr).contains("--reset-model"),
+        "{}",
+        String::from_utf8_lossy(&empty.stderr)
+    );
 
-    drop(server);
+    let commands = commands.lock().unwrap();
+    assert!(
+        commands.iter().any(|command| matches!(
+            command,
+            CommandCall::ModelDefault { model } if *model == beta
+        )),
+        "the named Model is sent: {commands:?}"
+    );
+    assert_eq!(
+        commands
+            .iter()
+            .filter(|command| matches!(command, CommandCall::ModelDefault { .. }))
+            .count(),
+        2,
+        "the unknown name never reached the Space, and the missing id did: {commands:?}"
+    );
+    let resets = commands
+        .iter()
+        .filter_map(|command| match command {
+            CommandCall::BotUpdate(BotUpdate {
+                reset_model,
+                reset_thinking,
+                ..
+            }) => Some((*reset_model, *reset_thinking)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(resets, vec![(true, true), (true, false)], "{commands:?}");
+    drop(commands);
+    space.abort();
 }
 
 /// Returns the `model list` row for one exact Model name.
@@ -782,103 +625,6 @@ async fn provider_preview_and_discovery_need_no_write_and_old_flags_override() {
     assert!(old.contains("source fallback"), "{old}");
     assert!(old.contains("metadata unavailable"), "{old}");
     assert!(old.contains("  custom  "), "{old}");
-
-    drop(server);
-}
-
-#[test]
-fn provider_and_model_lists_mark_paused_and_disabled_rows() {
-    let directory = tempfile::tempdir().unwrap();
-    let (server, _url) = space_with_admin(directory.path(), None);
-    let home = directory.path().join("home");
-    let credential = directory.path().join("session").join("credential.json");
-    run(
-        &home,
-        &credential,
-        &[
-            "provider",
-            "add",
-            "--base-url",
-            "http://127.0.0.1:1/v1",
-            "--model",
-            "alpha",
-            "--model",
-            "beta",
-        ],
-    );
-    run(
-        &home,
-        &credential,
-        &[
-            "provider",
-            "add",
-            "--base-url",
-            "http://127.0.0.1:2/v1",
-            "--model",
-            "gamma",
-        ],
-    );
-
-    // A paused Model is marked disabled and claims no custom override.
-    run(&home, &credential, &["model", "disable", "beta"]);
-    let listed = run(&home, &credential, &["model", "list"]);
-    let beta = model_row(&listed, "beta");
-    assert!(beta.contains("disabled"), "{beta}");
-    assert!(
-        !beta.contains("custom"),
-        "a pause is not a custom override: {beta}"
-    );
-
-    // Resuming it clears the pause instead of keeping a redundant override.
-    run(&home, &credential, &["model", "enable", "beta"]);
-    let listed = run(&home, &credential, &["model", "list"]);
-    let beta = model_row(&listed, "beta");
-    assert!(!beta.contains("disabled"), "the Model resumes: {beta}");
-    assert!(
-        !beta.contains("custom"),
-        "resuming leaves no override: {beta}"
-    );
-
-    // The second Provider can be renamed and paused without moving the default.
-    let providers = run(&home, &credential, &["provider", "list"]);
-    let second = providers
-        .lines()
-        .find(|line| line.contains("http://127.0.0.1:2/v1"))
-        .map(first_word)
-        .unwrap_or_else(|| panic!("the second Provider is listed:\n{providers}"));
-    run(
-        &home,
-        &credential,
-        &["provider", "edit", &second, "--name", "Backup"],
-    );
-    run(&home, &credential, &["provider", "disable", &second]);
-    let providers = run(&home, &credential, &["provider", "list"]);
-    let backup = providers
-        .lines()
-        .find(|line| line.starts_with(&second))
-        .unwrap_or_else(|| panic!("the paused Provider is listed:\n{providers}"));
-    assert!(backup.contains("Backup"), "the name is printed: {backup}");
-    assert!(backup.contains("paused"), "the pause is printed: {backup}");
-    assert_eq!(
-        backup.split_whitespace().nth(2),
-        Some("Backup"),
-        "the name has its own column: {backup}"
-    );
-    assert_eq!(
-        backup.split_whitespace().nth(3),
-        Some("-"),
-        "a custom Provider names no vendor: {backup}"
-    );
-
-    // Enabling it clears the pause marker.
-    run(&home, &credential, &["provider", "enable", &second]);
-    let providers = run(&home, &credential, &["provider", "list"]);
-    let backup = providers
-        .lines()
-        .find(|line| line.starts_with(&second))
-        .unwrap_or_else(|| panic!("the enabled Provider is listed:\n{providers}"));
-    assert!(backup.contains("Backup"), "{backup}");
-    assert!(!backup.contains("paused"), "the Provider resumes: {backup}");
 
     drop(server);
 }

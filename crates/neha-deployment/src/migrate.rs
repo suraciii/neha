@@ -935,6 +935,30 @@ fn render_planned(report: &mut String, source: &SourceLayout) -> Result<(), Migr
 mod tests {
     use super::*;
 
+    use std::time::Duration;
+
+    use neha::record::{
+        Author, EventDraft, EventKind, StandingOutcome, StandingSchedule, StandingTrigger,
+        StandingWorkAdded, StandingWorkFired,
+    };
+    use neha::seq::Seq;
+    use neha::time::Timestamp;
+    use neha_host::HostStore;
+    use neha_space::store::postgres::PostgresStore;
+    use neha_space::store::{ProjectedStore, RecordBackend};
+    use neha_space::test_support::manifest_version;
+    use neha_space::test_support::postgres::{
+        RETIRED_V39_TABLES, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES, V40_TABLES, V44_TABLES,
+        V45_TABLES, due_wakeups_in, try_wake_scanner_lock,
+    };
+    use neha_space::{DeploymentMode, Home, Secrets, Store};
+    use serde_json::json;
+    use sqlx::SqliteConnection;
+    use sqlx::sqlite::SqliteConnectOptions;
+    use uuid::Uuid;
+
+    const PASSWORD: &str = "correct horse battery staple";
+
     #[test]
     fn a_source_with_a_rate_but_no_marker_keeps_its_rate_authoritative() {
         let mut columns = std::collections::BTreeSet::new();
@@ -943,5 +967,2735 @@ mod tests {
         columns.insert("hosted_compute_rate_configured".to_owned());
         assert!(!source_rate_is_authoritative(Some(&columns)));
         assert!(!source_rate_is_authoritative(None));
+    }
+
+    struct Seed {
+        root: PathBuf,
+        space: Id,
+        account: Id,
+        provider: Id,
+        vault_entry: Id,
+        vault_generation: Id,
+        vault_ciphertext: Vec<u8>,
+        master_key: Vec<u8>,
+    }
+
+    struct HostSeed {
+        space: Id,
+        owner: Id,
+    }
+
+    async fn open_sqlite_rw(path: &Path) -> SqliteConnection {
+        SqliteConnection::connect_with(
+            &SqliteConnectOptions::new()
+                .filename(path)
+                .create_if_missing(false),
+        )
+        .await
+        .unwrap()
+    }
+
+    async fn seed_space(root: &Path, id: Id) -> Seed {
+        let home = Home::open(root).unwrap();
+        let store = Arc::new(
+            Store::open_with_space(&home, Some(&id.to_string()))
+                .await
+                .unwrap(),
+        );
+        let account = Id::new();
+        let db = sqlx::SqlitePool::connect(&format!("sqlite://{}", home.db_path().display()))
+            .await
+            .unwrap();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
+        sqlx::query(
+            "INSERT INTO accounts (id, display_name, password_hash, is_admin, created_at) \
+             VALUES (?1, 'Ada', ?2, 1, ?3)",
+        )
+        .bind(account.to_string())
+        .bind(neha_host::test_support::password_hash(PASSWORD))
+        .bind(now)
+        .execute(&db)
+        .await
+        .unwrap();
+        db.close().await;
+        store
+            .append(neha_space::AppendRequest::new(
+                Id::new(),
+                "migration:fixture",
+                vec![EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(account),
+                    json!({"display_name": "Ada", "is_admin": true}),
+                )],
+            ))
+            .await
+            .unwrap();
+        let secrets = Secrets::load(&home, store.clone(), store.space_scope().to_owned())
+            .await
+            .unwrap();
+        let provider = Id::new();
+        secrets
+            .store_provider_key(provider, "provider-secret")
+            .await
+            .unwrap();
+        secrets.worker_token(Id::new()).await.unwrap();
+        let entry = Id::new();
+        let generation = Id::new();
+        let ciphertext = secrets
+            .seal_vault_value(entry, account, generation, "vault-secret")
+            .unwrap();
+        let mut database = open_sqlite_rw(&home.db_path()).await;
+        sqlx::query(
+            "INSERT INTO vault_values (entry, owner, sealed, ciphertext) VALUES (?, ?, ?, ?)",
+        )
+        .bind(entry.to_string())
+        .bind(account.to_string())
+        .bind(generation.to_string())
+        .bind(&ciphertext)
+        .execute(&mut database)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO push_subscriptions \
+             (endpoint, account_id, session_id, p256dh, auth, created_at) \
+             VALUES ('https://push.example/one', ?, NULL, 'p256dh', 'auth', 1)",
+        )
+        .bind(account.to_string())
+        .execute(&mut database)
+        .await
+        .unwrap();
+        sqlx::query("INSERT OR IGNORE INTO meta (key, value) VALUES ('legacy_import_done', '1')")
+            .execute(&mut database)
+            .await
+            .unwrap();
+        database.close().await.unwrap();
+        drop(secrets);
+        Arc::try_unwrap(store)
+            .ok()
+            .expect("the store is no longer shared")
+            .close()
+            .await
+            .unwrap();
+        let mut checkpoint = open_sqlite_rw(&home.db_path()).await;
+        sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+            .execute(&mut checkpoint)
+            .await
+            .unwrap();
+        checkpoint.close().await.unwrap();
+        let master_key = fs::read(root.join("secrets").join("master.key")).unwrap();
+        Seed {
+            root: root.to_path_buf(),
+            space: id,
+            account,
+            provider,
+            vault_entry: entry,
+            vault_generation: generation,
+            vault_ciphertext: ciphertext,
+            master_key,
+        }
+    }
+
+    async fn materialize_sqlite_projections(root: &Path, space: Id) {
+        let home = Home::open(root).unwrap();
+        let store = Store::open_with_space(&home, Some(&space.to_string()))
+            .await
+            .unwrap();
+        let projected = ProjectedStore::open(store.backend()).await.unwrap();
+        drop(projected);
+        store.close().await.unwrap();
+        let mut checkpoint = open_sqlite_rw(&home.db_path()).await;
+        sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+            .execute(&mut checkpoint)
+            .await
+            .unwrap();
+        checkpoint.close().await.unwrap();
+    }
+
+    async fn append_rich_migration_corpus(seed: &Seed) -> i64 {
+        let home = Home::open(&seed.root).unwrap();
+        let store = Store::open_with_space(&home, Some(&seed.space.to_string()))
+            .await
+            .unwrap();
+        let owner = seed.account;
+        let computer = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let file = Id::new();
+        let root = Id::new();
+        let run = Id::new();
+        let action = Id::new();
+        let approval = Id::new();
+        let question = Id::new();
+        let card_message = Id::new();
+        let page = Id::new();
+        let group = Id::new();
+        let group_root = Id::new();
+        let group_message = Id::new();
+        let task = Id::new();
+        let work = Id::new();
+        let scheduled = Timestamp::from_microseconds(1_700_000_000_000_000).unwrap();
+        let run_data = json!({
+            "run":run,"chat":chat,"bot":bot,"command":Id::new(),"message":root,
+        });
+        let work_data = StandingWorkAdded {
+            work,
+            bot,
+            conversation: chat,
+            creator: owner,
+            name: "migration-standing".to_owned(),
+            trigger: StandingTrigger::Schedule(StandingSchedule {
+                at: Some(scheduled),
+                ..StandingSchedule::default()
+            }),
+            prompt: "do the standing work".to_owned(),
+            time_zone: "UTC".to_owned(),
+        };
+        let drafts = vec![
+            EventDraft::new(
+                EventKind::ComputerCreated,
+                Author::User(owner),
+                json!({"computer":computer,"owner":owner,"kind":"hosted","workspace":"/tmp/migration"}),
+            ),
+            EventDraft::new(
+                EventKind::BotCreated,
+                Author::User(owner),
+                json!({"bot":bot,"owner":owner,"name":"Scout","computer":computer,"chat":chat}),
+            ),
+            EventDraft::new(
+                EventKind::ChatCreated,
+                Author::User(owner),
+                json!({"chat":chat,"owner":owner,"bot":bot}),
+            ),
+            EventDraft::new(
+                EventKind::FileAdded,
+                Author::User(owner),
+                json!({"file":file,"chat":chat,"name":"Grüße.csv","media_type":"text/csv","size":7,"sha256":"a".repeat(64)}),
+            ),
+            EventDraft::new(
+                EventKind::MessageAdded,
+                Author::User(owner),
+                json!({"message":root,"chat":chat,"text":"Grüße Σ 中文 %_\\"}),
+            ),
+            EventDraft::new(EventKind::RunQueued, Author::Bot(bot), run_data.clone()).acting(owner),
+            EventDraft::new(EventKind::RunStarted, Author::Bot(bot), run_data.clone()).acting(owner),
+            EventDraft::new(
+                EventKind::RunAccess,
+                Author::Bot(bot),
+                json!({"run":run,"full_access":false,"grants":[],"cwd_writable":false}),
+            ).acting(owner),
+            EventDraft::new(
+                EventKind::RunReply,
+                Author::Bot(bot),
+                json!({"run":run,"step":1,"content":"Working","calls":[{"call":"call-1","tool":"shell","arguments":{"command":"true"}}],"usage":{"uncached_input":3,"cache_read":4,"cache_write":5,"output":6,"reasoning":7}}),
+            ).acting(owner),
+            EventDraft::new(
+                EventKind::RunStep,
+                Author::Bot(bot),
+                json!({"run":run,"step":1,"tool_calls":1}),
+            ).acting(owner),
+            EventDraft::new(
+                EventKind::ActionStarted,
+                Author::Bot(bot),
+                json!({"run":run,"step":1,"action":action,"tool":"shell","arguments":{"command":"true"}}),
+            ).acting(owner),
+            EventDraft::new(
+                EventKind::ActionFinished,
+                Author::Bot(bot),
+                json!({"run":run,"step":1,"action":action,"tool":"shell","status":"succeeded","output":"ok","shell":{"exit_code":0,"stdout_sha256":"b".repeat(64),"stdout":"ok","stdout_truncated":false,"stdout_complete":true}}),
+            ).acting(owner),
+            EventDraft::new(
+                EventKind::ApprovalRequested,
+                Author::Bot(bot),
+                json!({
+                    "approval":approval,"run":run,"bot":bot,"computer":computer,
+                    "chat":chat,"acting":owner,"action":action,"index":0,"step":1,
+                    "call":"call-1","tool":"shell","arguments":{"command":"true"},
+                    "summary":"shell: true","reason":"first_use_local","lasting_scope":null,
+                    "cautions":["not_undoable"],"handoff":true,
+                }),
+            ).acting(owner),
+            EventDraft::new(
+                EventKind::ApprovalDecided,
+                Author::User(owner),
+                json!({"approval":approval,"run":run,"allow":true,"lasting":false,"user":owner}),
+            ).acting(owner),
+            EventDraft::new(
+                EventKind::MessageAdded,
+                Author::Bot(bot),
+                json!({"message":card_message,"chat":chat,"text":"Continue?","run":run,"card":{"kind":"question","question":question,"input":{"text":"Continue?"}}}),
+            ).acting(owner),
+            EventDraft::new(
+                EventKind::QuestionRequested,
+                Author::Bot(bot),
+                json!({"question":question,"message":card_message,"run":run,"chat":chat,"bot":bot,"acting":owner,"step":1,"index":0,"call":"call-1","input":{"text":"Continue?"},"expires_at":null}),
+            ).acting(owner),
+            EventDraft::new(
+                EventKind::PageCreated,
+                Author::Bot(bot),
+                json!({"page":page,"owner":owner,"bot":bot,"source_chat":chat,"title":"Report"}),
+            ).acting(owner),
+            EventDraft::new(
+                EventKind::PageSaved,
+                Author::Bot(bot),
+                json!({"page":page,"version":1,"media_type":"text/html","size":5,"sha256":"c".repeat(64)}),
+            ).acting(owner),
+            EventDraft::new(
+                EventKind::ChatCompacted,
+                Author::Bot(bot),
+                json!({"chat":chat,"bot":bot,"up_to_seq":Seq::from_i64(6).unwrap(),"summary":"Summary"}),
+            ).acting(owner),
+            EventDraft::new(
+                EventKind::GroupCreated,
+                Author::User(owner),
+                json!({"group":group,"owner":owner,"name":"Migration"}),
+            ),
+            EventDraft::new(
+                EventKind::MessageAdded,
+                Author::User(owner),
+                json!({"message":group_root,"chat":group,"text":"Group root"}),
+            ),
+            EventDraft::new(
+                EventKind::MessageAdded,
+                Author::Bot(bot),
+                json!({"message":group_message,"chat":group,"text":"Bot activity","reply_to":group_root}),
+            ).acting(owner),
+            EventDraft::new(
+                EventKind::TaskCreated,
+                Author::User(owner),
+                json!({"task":task,"group":group,"root_message":group_root,"owner":owner,"state":"ready"}),
+            ),
+            EventDraft::new(
+                EventKind::StandingWorkAdded,
+                Author::Bot(bot),
+                serde_json::to_value(work_data).unwrap(),
+            ).acting(owner),
+            EventDraft::new(
+                EventKind::StandingWorkFired,
+                Author::Bot(bot),
+                json!({"work":work,"scheduled_at":scheduled,"outcome":{"kind":"started","run":run}}),
+            ).acting(owner),
+            EventDraft::new(
+                EventKind::RunFinished,
+                Author::Bot(bot),
+                json!({"run":run,"status":"succeeded","error":null,"usage":null,"reply":null}),
+            ).acting(owner),
+        ];
+        let appended = store
+            .append(neha_space::AppendRequest::new(
+                Id::new(),
+                "migration:rich".to_owned(),
+                drafts,
+            ))
+            .await
+            .unwrap();
+        let last = appended.events.last().unwrap().seq.as_i64();
+        store.close().await.unwrap();
+        last
+    }
+
+    async fn seed_standing_work(seed: &Seed) -> Timestamp {
+        let home = Home::open(&seed.root).unwrap();
+        let store = Store::open_with_space(&home, Some(&seed.space.to_string()))
+            .await
+            .unwrap();
+        let computer = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let work = Id::new();
+        let due = Timestamp::from_microseconds(4_102_444_800_000_000).unwrap();
+        let work_data = StandingWorkAdded {
+            work,
+            bot,
+            conversation: chat,
+            creator: seed.account,
+            name: "future".to_owned(),
+            trigger: StandingTrigger::Schedule(StandingSchedule {
+                at: Some(due),
+                ..StandingSchedule::default()
+            }),
+            prompt: "do the work".to_owned(),
+            time_zone: "UTC".to_owned(),
+        };
+        store
+            .append(neha_space::AppendRequest::new(
+                Id::new(),
+                "migration:standing-work",
+                vec![
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(seed.account),
+                        json!({
+                            "computer": computer,
+                            "owner": seed.account,
+                            "kind": "hosted",
+                            "workspace": "/tmp/workspace"
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(seed.account),
+                        json!({
+                            "bot": bot,
+                            "owner": seed.account,
+                            "name": "Scout",
+                            "computer": computer,
+                            "chat": chat
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::ChatCreated,
+                        Author::User(seed.account),
+                        json!({"chat": chat, "owner": seed.account, "bot": bot}),
+                    ),
+                    EventDraft::new(
+                        EventKind::StandingWorkAdded,
+                        Author::Bot(bot),
+                        serde_json::to_value(&work_data).unwrap(),
+                    )
+                    .acting(seed.account),
+                ],
+            ))
+            .await
+            .unwrap();
+        store.close().await.unwrap();
+        due
+    }
+
+    async fn seed_overdue_standing_run(seed: &Seed, scheduled_at: Timestamp) {
+        let home = Home::open(&seed.root).unwrap();
+        let store = Store::open_with_space(&home, Some(&seed.space.to_string()))
+            .await
+            .unwrap();
+        let computer = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let work = Id::new();
+        let run = Id::new();
+        let work_data = StandingWorkAdded {
+            work,
+            bot,
+            conversation: chat,
+            creator: seed.account,
+            name: "overdue".to_owned(),
+            trigger: StandingTrigger::Schedule(StandingSchedule {
+                at: Some(scheduled_at),
+                ..StandingSchedule::default()
+            }),
+            prompt: "do the work".to_owned(),
+            time_zone: "UTC".to_owned(),
+        };
+        let firing = StandingWorkFired {
+            work,
+            scheduled_at,
+            manual: false,
+            outcome: StandingOutcome::Started { run, check: None },
+        };
+        store
+            .append(neha_space::AppendRequest::new(
+                Id::new(),
+                "migration:overdue-standing-work",
+                vec![
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(seed.account),
+                        json!({
+                            "computer": computer,
+                            "owner": seed.account,
+                            "kind": "hosted",
+                            "workspace": "/tmp/workspace"
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(seed.account),
+                        json!({
+                            "bot": bot,
+                            "owner": seed.account,
+                            "name": "Scout",
+                            "computer": computer,
+                            "chat": chat
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::ChatCreated,
+                        Author::User(seed.account),
+                        json!({"chat": chat, "owner": seed.account, "bot": bot}),
+                    ),
+                    EventDraft::new(
+                        EventKind::StandingWorkAdded,
+                        Author::Bot(bot),
+                        serde_json::to_value(&work_data).unwrap(),
+                    )
+                    .acting(seed.account),
+                    EventDraft::new(
+                        EventKind::RunQueued,
+                        Author::Bot(bot),
+                        json!({
+                            "run": run,
+                            "chat": chat,
+                            "bot": bot,
+                            "command": Id::new(),
+                            "message": Id::new(),
+                            "settles_command": false,
+                            "origin": "standing_work",
+                            "standing_work": work,
+                            "quiet": true,
+                            "standing_scheduled_at": scheduled_at
+                        }),
+                    )
+                    .acting(seed.account),
+                    EventDraft::new(
+                        EventKind::StandingWorkFired,
+                        Author::Bot(bot),
+                        serde_json::to_value(&firing).unwrap(),
+                    )
+                    .acting(seed.account),
+                ],
+            ))
+            .await
+            .unwrap();
+        store.close().await.unwrap();
+    }
+
+    async fn seed_host_deployment(
+        root: &Path,
+        email: &str,
+        address: &str,
+        pool: Option<&str>,
+        credit: Option<u64>,
+    ) -> HostSeed {
+        let host = HostStore::open(root).await.unwrap();
+        let owner = host
+            .create_account(
+                email,
+                "Owner",
+                &neha_host::test_support::password_hash(PASSWORD),
+                true,
+                1,
+            )
+            .await
+            .unwrap();
+        let space = Id::new();
+        if let Some(pool) = pool {
+            host.insert_space_in_pool(space, address, "Space", owner.id, pool)
+                .await
+                .unwrap();
+        } else {
+            host.insert_space(space, address, "Space", owner.id)
+                .await
+                .unwrap();
+        }
+        host.activate_space(space).await.unwrap();
+        host.ensure_space_member(space, owner.id, "owner")
+            .await
+            .unwrap();
+        if let Some(credit) = credit {
+            host.grant_space_credit(space, credit, Some("seed"), owner.id)
+                .await
+                .unwrap();
+        }
+        seed_space(&root.join("spaces").join(space.to_string()), space).await;
+        drop(host);
+        HostSeed {
+            space,
+            owner: owner.id,
+        }
+    }
+
+    async fn set_source_space_version(root: &Path, space: Id, version: i64) {
+        let mut source = open_sqlite_rw(
+            &root
+                .join("spaces")
+                .join(space.to_string())
+                .join("db")
+                .join(neha_space::SPACE_DATABASE_FILE),
+        )
+        .await;
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "PRAGMA user_version = {version}"
+        )))
+        .execute(&mut source)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE meta SET value = ? WHERE key = 'min_reader_version'")
+            .bind(version.to_string())
+            .execute(&mut source)
+            .await
+            .unwrap();
+        source.close().await.unwrap();
+    }
+
+    async fn ensure_pg_fixtures(url: &str) {
+        static READY: tokio::sync::OnceCell<()> = tokio::sync::OnceCell::const_new();
+        READY
+            .get_or_init(|| async {
+                let mut connection = PgConnection::connect(url).await.unwrap();
+                sqlx::raw_sql(
+                    "DO $$ BEGIN PERFORM pg_advisory_xact_lock(734_220_004); \
+                     IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'neha_migrate_reader') THEN \
+                     CREATE ROLE neha_migrate_reader LOGIN PASSWORD 'neha_migrate' NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE; \
+                     END IF; \
+                     ALTER ROLE neha_migrate_reader LOGIN PASSWORD 'neha_migrate' NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE; \
+                     END $$",
+                )
+                .execute(&mut connection)
+                .await
+                .unwrap();
+                connection.close().await.unwrap();
+                let (shared, _) = crate::postgres::test_pool_shared_host(url).await.unwrap();
+                shared.close().await;
+            })
+            .await;
+    }
+
+    struct TestTarget {
+        base: String,
+        schema: String,
+        owner_url: String,
+        runtime_url: String,
+        catalog_url: String,
+        admin: PgPool,
+        runtime: PgPool,
+    }
+
+    impl TestTarget {
+        async fn fresh(url: &str) -> Self {
+            Self::create(url, false).await
+        }
+
+        async fn initialized(url: &str) -> Self {
+            Self::create(url, true).await
+        }
+
+        async fn create(url: &str, initialized: bool) -> Self {
+            ensure_pg_fixtures(url).await;
+            let schema = format!("neha_test_migrate_{}", Uuid::new_v4().simple());
+            let mut connection = PgConnection::connect(url).await.unwrap();
+            let owner_role: String = sqlx::query_scalar("SELECT current_user")
+                .fetch_one(&mut connection)
+                .await
+                .unwrap();
+            let owner = quote_ident(&owner_role);
+            sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+                "CREATE SCHEMA {schema};\n\
+                 GRANT USAGE ON SCHEMA {schema} TO neha_runtime;\n\
+                 ALTER DEFAULT PRIVILEGES FOR ROLE {owner} IN SCHEMA {schema} \
+                   GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO neha_runtime;\n\
+                 ALTER DEFAULT PRIVILEGES FOR ROLE {owner} IN SCHEMA {schema} \
+                   GRANT USAGE, SELECT ON SEQUENCES TO neha_runtime;\n\
+                 ALTER DEFAULT PRIVILEGES FOR ROLE {owner} IN SCHEMA {schema} \
+                   GRANT EXECUTE ON FUNCTIONS TO neha_runtime;\n"
+            )))
+            .execute(&mut connection)
+            .await
+            .unwrap();
+            connection.close().await.unwrap();
+            let mut admin_url = reqwest::Url::parse(url).unwrap();
+            admin_url
+                .query_pairs_mut()
+                .append_pair("options", &format!("-c search_path={schema},public"));
+            let owner_url = admin_url.to_string();
+            let mut runtime_url = admin_url.clone();
+            runtime_url.set_username("neha_runtime").unwrap();
+            runtime_url.set_password(Some("neha_runtime")).unwrap();
+            let mut catalog_url = admin_url.clone();
+            catalog_url.set_username("neha_migrate_reader").unwrap();
+            catalog_url.set_password(Some("neha_migrate")).unwrap();
+            let admin = crate::postgres::test_admin_pool(url, &schema)
+                .await
+                .unwrap();
+            if initialized {
+                crate::postgres::initialize(&admin).await.unwrap();
+            }
+            let runtime = postgres::build_pool(runtime_url.as_str(), None)
+                .await
+                .unwrap();
+            Self {
+                base: url.to_owned(),
+                schema,
+                owner_url,
+                runtime_url: runtime_url.to_string(),
+                catalog_url: catalog_url.to_string(),
+                admin,
+                runtime,
+            }
+        }
+
+        async fn is_initialized(&self) -> bool {
+            sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 \
+                 FROM pg_catalog.pg_class c \
+                 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+                 WHERE n.nspname = current_schema() \
+                   AND c.relname = 'neha_schema' \
+                   AND c.relkind IN ('r', 'p', 'v', 'f'))",
+            )
+            .fetch_one(&self.admin)
+            .await
+            .unwrap()
+        }
+
+        async fn cleanup(self) {
+            self.admin.close().await;
+            self.runtime.close().await;
+            neha_space::postgres::drop_test_schema(&self.base, &self.schema)
+                .await
+                .unwrap();
+        }
+    }
+
+    async fn run_migration(
+        root: &Path,
+        target: &TestTarget,
+        dry_run: bool,
+        resume: bool,
+    ) -> Result<MigrationReport, MigrationError> {
+        run_migration_with_keys(root, target, dry_run, resume, None, None).await
+    }
+
+    async fn run_migration_with_keys(
+        root: &Path,
+        target: &TestTarget,
+        dry_run: bool,
+        resume: bool,
+        source_kek_bytes: Option<[u8; 32]>,
+        target_kek_bytes: Option<[u8; 32]>,
+    ) -> Result<MigrationReport, MigrationError> {
+        let roots = source_roots(root)?;
+        let _locks = lock_space_roots(&roots)?;
+        let source = SourceLayout::load(root).await?;
+        migrate_locked(
+            source,
+            MigrationConfig {
+                owner_url: target.owner_url.clone(),
+                runtime_url: target.runtime_url.clone(),
+                catalog_url: target.catalog_url.clone(),
+                runtime_role: "neha_runtime".to_owned(),
+                source_kek_bytes,
+                target_kek_bytes,
+            },
+            dry_run,
+            resume,
+            Instant::now(),
+        )
+        .await
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn invalid_targets_are_refused_before_any_target_write() {
+        let Some(url) = neha_space::postgres::test_database_url() else {
+            eprintln!(
+                "skipping PostgreSQL migration refusal test: NEHA_TEST_DATABASE_URL is not set"
+            );
+            return;
+        };
+        let target = TestTarget::initialized(&url).await;
+        for case in [
+            "host9",
+            "v37-target",
+            "minimum-null",
+            "missing-v37",
+            "missing-v38",
+            "missing-v40",
+            "missing-v44",
+            "missing-v45",
+            "missing-v46",
+            "missing-v14",
+            "missing-v15",
+            "missing-v16",
+            "stale-minimum",
+        ] {
+            let mut connection = target.admin.acquire().await.unwrap();
+            let mut transaction = connection.begin().await.unwrap();
+            match case {
+                "host9" => {
+                    sqlx::query("UPDATE host_schema SET version = 9, min_reader_version = 9")
+                        .execute(&mut *transaction)
+                        .await
+                        .unwrap();
+                }
+                "v37-target" => {
+                    sqlx::query("UPDATE neha_schema SET version = 37, min_reader_version = 37")
+                        .execute(&mut *transaction)
+                        .await
+                        .unwrap();
+                }
+                "minimum-null" => {
+                    sqlx::query("UPDATE neha_schema SET min_reader_version = NULL")
+                        .execute(&mut *transaction)
+                        .await
+                        .unwrap();
+                }
+                "missing-v37" | "missing-v38" | "missing-v40" | "missing-v44" | "missing-v45" => {
+                    sqlx::query("UPDATE neha_schema SET version = 45, min_reader_version = 45")
+                        .execute(&mut *transaction)
+                        .await
+                        .unwrap();
+                    let tables: &[&str] = match case {
+                        "missing-v37" => &V37_TABLES,
+                        "missing-v38" => &V38_TABLES,
+                        "missing-v40" => &V40_TABLES,
+                        "missing-v44" => &V44_TABLES,
+                        "missing-v45" => &V45_TABLES,
+                        _ => unreachable!(),
+                    };
+                    for table in tables {
+                        sqlx::query(sqlx::AssertSqlSafe(format!(
+                            "DROP TABLE IF EXISTS {table} CASCADE"
+                        )))
+                        .execute(&mut *transaction)
+                        .await
+                        .unwrap();
+                    }
+                }
+                "missing-v46" => {
+                    sqlx::query("UPDATE neha_schema SET version = 45, min_reader_version = 45")
+                        .execute(&mut *transaction)
+                        .await
+                        .unwrap();
+                    sqlx::query("DROP INDEX cluster_nodes_compute_pool")
+                        .execute(&mut *transaction)
+                        .await
+                        .unwrap();
+                    sqlx::query("ALTER TABLE cluster_nodes DROP COLUMN compute_pool")
+                        .execute(&mut *transaction)
+                        .await
+                        .unwrap();
+                }
+                "missing-v14" => {
+                    sqlx::query("DROP INDEX space_invitations_recipient")
+                        .execute(&mut *transaction)
+                        .await
+                        .unwrap();
+                    sqlx::query("ALTER TABLE space_invitations DROP COLUMN declined_at")
+                        .execute(&mut *transaction)
+                        .await
+                        .unwrap();
+                }
+                "missing-v15" => {
+                    sqlx::query("ALTER TABLE host_spaces DROP COLUMN compute_pool")
+                        .execute(&mut *transaction)
+                        .await
+                        .unwrap();
+                }
+                "missing-v16" => {
+                    sqlx::query("DROP TABLE host_plugin_settings CASCADE")
+                        .execute(&mut *transaction)
+                        .await
+                        .unwrap();
+                    sqlx::query("DROP TABLE host_mcp_oauth_clients CASCADE")
+                        .execute(&mut *transaction)
+                        .await
+                        .unwrap();
+                }
+                "stale-minimum" => {
+                    sqlx::query("UPDATE neha_schema SET min_reader_version = 39")
+                        .execute(&mut *transaction)
+                        .await
+                        .unwrap();
+                }
+                other => panic!("unknown target matrix case {other}"),
+            }
+            let error = verify_target_versions(&mut transaction)
+                .await
+                .expect_err("an invalid target matrix must be refused");
+            assert!(
+                error
+                    .to_string()
+                    .contains("unsupported PostgreSQL target schema"),
+                "{case}: {error}"
+            );
+            transaction.rollback().await.unwrap();
+        }
+
+        sqlx::query("UPDATE neha_schema SET min_reader_version = 39")
+            .execute(&target.admin)
+            .await
+            .unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let seed = seed_space(&directory.path().join("home"), Id::new()).await;
+        for dry_run in [true, false] {
+            let error = run_migration(&seed.root, &target, dry_run, false)
+                .await
+                .err()
+                .unwrap_or_else(|| panic!("stale minimum accepted dry_run={dry_run}"));
+            assert!(
+                error
+                    .to_string()
+                    .contains("unsupported PostgreSQL target schema"),
+                "dry_run={dry_run}: {error}"
+            );
+        }
+        for table in ["events", "accounts", "host_accounts"] {
+            let count: i64 =
+                sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
+                    .fetch_one(&target.admin)
+                    .await
+                    .unwrap();
+            assert_eq!(count, 0, "stale minimum migrated rows into {table}");
+        }
+
+        sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
+            .bind(SCHEMA_VERSION - 1)
+            .execute(&target.admin)
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE TABLE sessions \
+             (space_id UUID NOT NULL, id TEXT NOT NULL, PRIMARY KEY (space_id, id))",
+        )
+        .execute(&target.admin)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO sessions (space_id, id) VALUES ($1, 'stale')")
+            .bind(*seed.space.as_uuid())
+            .execute(&target.admin)
+            .await
+            .unwrap();
+        let refused = run_migration(&seed.root, &target, false, false)
+            .await
+            .err()
+            .expect("a retired identity row must refuse a full migration");
+        assert!(
+            refused.to_string().contains("already contains Neha data"),
+            "{refused}"
+        );
+        let refused_resume = run_migration(&seed.root, &target, false, true)
+            .await
+            .err()
+            .expect("a retired identity row must refuse --resume");
+        assert!(
+            refused_resume.to_string().contains("sessions is not empty"),
+            "{refused_resume}"
+        );
+        target.cleanup().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn host_sources_migrate_added_columns_and_compute_pools() {
+        let Some(url) = neha_space::postgres::test_database_url() else {
+            eprintln!("skipping PostgreSQL host migration test: NEHA_TEST_DATABASE_URL is not set");
+            return;
+        };
+
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("deployment");
+        let seed =
+            seed_host_deployment(&root, "previous@example.com", "previous", None, None).await;
+        {
+            let mut source = open_sqlite_rw(&root.join("host").join(HOST_DATABASE_FILE)).await;
+            sqlx::query(
+                "INSERT INTO space_invitations \
+                 (id, token_hash, space_id, created_by, created_at, expires_at) \
+                 VALUES ('previous-invitation', ?, ?, ?, 1, 2)",
+            )
+            .bind([10_u8; 32].as_slice())
+            .bind(seed.space.to_string())
+            .bind(seed.owner.to_string())
+            .execute(&mut source)
+            .await
+            .unwrap();
+            for statement in [
+                "DROP INDEX IF EXISTS space_invitations_recipient",
+                "ALTER TABLE space_invitations DROP COLUMN recipient_identifier",
+                "ALTER TABLE space_invitations DROP COLUMN declined_at",
+                "ALTER TABLE host_spaces DROP COLUMN compute_pool",
+            ] {
+                sqlx::query(statement).execute(&mut source).await.unwrap();
+            }
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "PRAGMA user_version = {}",
+                HOST_SCHEMA_VERSION - 2
+            )))
+            .execute(&mut source)
+            .await
+            .unwrap();
+            source.close().await.unwrap();
+        }
+        let target = TestTarget::fresh(&url).await;
+        run_migration(&root, &target, false, false).await.unwrap();
+        let host_version: (i64, i64) =
+            sqlx::query_as("SELECT version, min_reader_version FROM host_schema")
+                .fetch_one(&target.admin)
+                .await
+                .unwrap();
+        assert_eq!(host_version, (HOST_SCHEMA_VERSION, HOST_SCHEMA_VERSION));
+        let invitation: (Option<String>, Option<i64>) = sqlx::query_as(
+            "SELECT recipient_identifier, declined_at FROM space_invitations \
+             WHERE id = 'previous-invitation'",
+        )
+        .fetch_one(&target.admin)
+        .await
+        .unwrap();
+        assert_eq!(
+            invitation,
+            (None, None),
+            "the target supplies the added invitation columns as NULL"
+        );
+        let compute_pool: String =
+            sqlx::query_scalar("SELECT compute_pool FROM host_spaces WHERE id = $1")
+                .bind(seed.space.to_string())
+                .fetch_one(&target.admin)
+                .await
+                .unwrap();
+        assert_eq!(
+            compute_pool, "default",
+            "the target supplies the added compute pool column as its default"
+        );
+        target.cleanup().await;
+
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("deployment");
+        let seed = seed_host_deployment(
+            &root,
+            "pool-copy@example.com",
+            "pool-copy",
+            Some("pool-a"),
+            None,
+        )
+        .await;
+        let target = TestTarget::fresh(&url).await;
+        run_migration(&root, &target, false, false).await.unwrap();
+        let compute_pool: String =
+            sqlx::query_scalar("SELECT compute_pool FROM host_spaces WHERE id = $1")
+                .bind(seed.space.to_string())
+                .fetch_one(&target.admin)
+                .await
+                .unwrap();
+        assert_eq!(compute_pool, "pool-a");
+        target.cleanup().await;
+
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("deployment");
+        seed_host_deployment(&root, "bad-pool@example.com", "bad-pool", None, None).await;
+        {
+            let mut source = open_sqlite_rw(&root.join("host").join(HOST_DATABASE_FILE)).await;
+            sqlx::query("UPDATE host_spaces SET compute_pool = 'Bad Pool'")
+                .execute(&mut source)
+                .await
+                .unwrap();
+            source.close().await.unwrap();
+        }
+        let target = TestTarget::fresh(&url).await;
+        for dry_run in [true, false] {
+            let refused = run_migration(&root, &target, dry_run, false)
+                .await
+                .err()
+                .unwrap_or_else(|| panic!("invalid compute pool accepted dry_run={dry_run}"));
+            assert!(
+                refused.to_string().contains("invalid compute pool name"),
+                "dry_run={dry_run}: {refused}"
+            );
+        }
+        assert!(
+            !target.is_initialized().await,
+            "a refused compute pool source initialized the target"
+        );
+        target.cleanup().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_host_source_without_the_compute_ledger_migrates_with_billing_defaults() {
+        let Some(url) = neha_space::postgres::test_database_url() else {
+            eprintln!("skipping PostgreSQL host billing test: NEHA_TEST_DATABASE_URL is not set");
+            return;
+        };
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("deployment");
+        let seed = seed_host_deployment(
+            &root,
+            "pre-compute@example.com",
+            "pre-compute",
+            None,
+            Some(5_000_000),
+        )
+        .await;
+        {
+            let mut source = open_sqlite_rw(&root.join("host").join(HOST_DATABASE_FILE)).await;
+            sqlx::query("DROP TABLE IF EXISTS host_deployment_compute_usage")
+                .execute(&mut source)
+                .await
+                .unwrap();
+            let config_columns: Vec<String> =
+                sqlx::query_scalar("SELECT name FROM pragma_table_info('host_deployment_config')")
+                    .fetch_all(&mut source)
+                    .await
+                    .unwrap();
+            for column in [
+                "hosted_compute_rate_micro_usd_per_hour",
+                "hosted_compute_paused",
+                "hosted_compute_rate_configured",
+            ] {
+                if config_columns.iter().any(|present| present == column) {
+                    sqlx::query(sqlx::AssertSqlSafe(format!(
+                        "ALTER TABLE host_deployment_config DROP COLUMN {column}"
+                    )))
+                    .execute(&mut source)
+                    .await
+                    .unwrap();
+                }
+            }
+            let credit_columns: Vec<String> =
+                sqlx::query_scalar("SELECT name FROM pragma_table_info('host_space_credits')")
+                    .fetch_all(&mut source)
+                    .await
+                    .unwrap();
+            if credit_columns
+                .iter()
+                .any(|present| present == "compute_spent_micro_usd")
+            {
+                sqlx::query("ALTER TABLE host_space_credits DROP COLUMN compute_spent_micro_usd")
+                    .execute(&mut source)
+                    .await
+                    .unwrap();
+            }
+            sqlx::query(
+                "INSERT OR REPLACE INTO host_deployment_config \
+                 (config_key, managed_models_paused, default_initial_credit_micro_usd, \
+                  default_model_id, registration_mode, default_space_quota, updated_at) \
+                 VALUES ('default', 1, 2000000, NULL, 'invite_only', 2, 1)",
+            )
+            .execute(&mut source)
+            .await
+            .unwrap();
+            source.close().await.unwrap();
+        }
+
+        let target = TestTarget::fresh(&url).await;
+        let migrated = run_migration(&root, &target, false, false)
+            .await
+            .unwrap()
+            .to_string();
+        assert!(migrated.contains("Host tables:"), "{migrated}");
+
+        let (paused, initial_credit, registration_mode, rate, compute_paused, configured): (
+            i64,
+            i64,
+            Option<String>,
+            i64,
+            i64,
+            i64,
+        ) = sqlx::query_as(
+            "SELECT managed_models_paused, default_initial_credit_micro_usd, registration_mode, \
+                    hosted_compute_rate_micro_usd_per_hour, hosted_compute_paused, \
+                    hosted_compute_rate_configured \
+             FROM host_deployment_config WHERE config_key = 'default'",
+        )
+        .fetch_one(&target.admin)
+        .await
+        .unwrap();
+        assert_eq!(paused, 1, "the pre-compute configuration row is copied");
+        assert_eq!(initial_credit, 2_000_000);
+        assert_eq!(registration_mode.as_deref(), Some("invite_only"));
+        assert_eq!(rate, 0, "the added rate defaults to Free");
+        assert_eq!(compute_paused, 0);
+        assert_eq!(configured, 0, "an absent rate is not an explicit choice");
+
+        let (granted, spent, compute_spent): (i64, i64, i64) = sqlx::query_as(
+            "SELECT granted_micro_usd, spent_micro_usd, compute_spent_micro_usd \
+             FROM host_space_credits WHERE space_id = $1",
+        )
+        .bind(seed.space.to_string())
+        .fetch_one(&target.admin)
+        .await
+        .unwrap();
+        assert_eq!((granted, spent, compute_spent), (5_000_000, 0, 0));
+
+        let compute_rows: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM host_deployment_compute_usage")
+                .fetch_one(&target.admin)
+                .await
+                .unwrap();
+        assert_eq!(compute_rows, 0, "the target starts an empty compute ledger");
+        target.cleanup().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_host_deployment_with_two_spaces_migrates_authenticators() {
+        let Some(url) = neha_space::postgres::test_database_url() else {
+            eprintln!(
+                "skipping PostgreSQL multi-space migration test: NEHA_TEST_DATABASE_URL is not set"
+            );
+            return;
+        };
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("deployment");
+        let host = HostStore::open(&root).await.unwrap();
+        let owner = host
+            .create_account(
+                "owner@example.com",
+                "Owner",
+                &neha_host::test_support::password_hash(PASSWORD),
+                true,
+                3,
+            )
+            .await
+            .unwrap();
+        let local = host
+            .create_local_account(
+                "migrated-user",
+                "Migrated User",
+                &neha_host::test_support::password_hash(PASSWORD),
+                false,
+                1,
+            )
+            .await
+            .unwrap();
+        let first_id = Id::new();
+        let second_id = Id::new();
+        host.insert_space(first_id, "first", "First", owner.id)
+            .await
+            .unwrap();
+        host.insert_space(second_id, "second", "Second", owner.id)
+            .await
+            .unwrap();
+        host.ensure_space_member(first_id, owner.id, "owner")
+            .await
+            .unwrap();
+        host.ensure_space_member(second_id, owner.id, "owner")
+            .await
+            .unwrap();
+        seed_space(&root.join("spaces").join(first_id.to_string()), first_id).await;
+        seed_space(&root.join("spaces").join(second_id.to_string()), second_id).await;
+        drop(host);
+        let host_key = [0x42_u8; 32];
+        let host_key_path = root.join("host").join("host.key");
+        fs::write(&host_key_path, host_key).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            fs::set_permissions(&host_key_path, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let totp_seed = [0x11_u8; 20];
+        let sealed_seed =
+            crate::runtime::test_support::seal_authenticator_seed(&host_key, owner.id, &totp_seed);
+        let last_step =
+            neha_host::authenticator::unix_now() / neha_host::authenticator::PERIOD_SECS - 1;
+        let now = Timestamp::now().as_microseconds();
+        {
+            let mut host_db = open_sqlite_rw(&root.join("host").join(HOST_DATABASE_FILE)).await;
+            sqlx::query(
+                "INSERT INTO host_passkeys \
+                 (credential_id, account_id, passkey_json, name, created_at) \
+                 VALUES (?, ?, '{}', 'migrated key', ?)",
+            )
+            .bind([21_u8; 32].as_slice())
+            .bind(owner.id.to_string())
+            .bind(now)
+            .execute(&mut host_db)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO host_authenticators \
+                 (account_id, sealed_seed, confirmed, last_step, updated_at) \
+                 VALUES (?, ?, 1, ?, ?)",
+            )
+            .bind(owner.id.to_string())
+            .bind(sealed_seed.clone())
+            .bind(i64::try_from(last_step).unwrap())
+            .bind(now)
+            .execute(&mut host_db)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO host_device_logins \
+                 (device_id, code_hash, poll_hash, token_hash, client_name, status, account_id, \
+                  expires_at, created_at) \
+                 VALUES ('migrated-device', ?, ?, ?, 'migrated cli', 'pending', NULL, ?, ?)",
+            )
+            .bind([22_u8; 32].as_slice())
+            .bind([23_u8; 32].as_slice())
+            .bind([24_u8; 32].as_slice())
+            .bind(now + 15 * 60 * 1_000_000)
+            .bind(now)
+            .execute(&mut host_db)
+            .await
+            .unwrap();
+            host_db.close().await.unwrap();
+        }
+        let target = TestTarget::fresh(&url).await;
+        let migrated = run_migration(&root, &target, false, false)
+            .await
+            .unwrap()
+            .to_string();
+        assert!(
+            migrated.contains("Mode: multi-Space deployment"),
+            "{migrated}"
+        );
+        assert!(migrated.contains("Host tables:"), "{migrated}");
+        assert!(
+            migrated.contains(&format!("Space {first_id}:")),
+            "{migrated}"
+        );
+        assert!(
+            migrated.contains(&format!("Space {second_id}:")),
+            "{migrated}"
+        );
+        let host_version: (i64, i64) =
+            sqlx::query_as("SELECT version, min_reader_version FROM host_schema")
+                .fetch_one(&target.admin)
+                .await
+                .unwrap();
+        assert_eq!(host_version, (HOST_SCHEMA_VERSION, HOST_SCHEMA_VERSION));
+        let (local_email, local_username): (Option<String>, Option<String>) =
+            sqlx::query_as("SELECT email, username FROM host_accounts WHERE id = $1")
+                .bind(local.id.to_string())
+                .fetch_one(&target.admin)
+                .await
+                .unwrap();
+        assert_eq!(local_email, None);
+        assert_eq!(local_username.as_deref(), Some("migrated-user"));
+        let migrated_seed: Vec<u8> =
+            sqlx::query_scalar("SELECT sealed_seed FROM host_authenticators WHERE account_id = $1")
+                .bind(owner.id.to_string())
+                .fetch_one(&target.admin)
+                .await
+                .unwrap();
+        assert_eq!(migrated_seed, sealed_seed);
+        let passkeys: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM host_passkeys WHERE account_id = $1")
+                .bind(owner.id.to_string())
+                .fetch_one(&target.admin)
+                .await
+                .unwrap();
+        assert_eq!(passkeys, 1);
+        let devices: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM host_device_logins WHERE device_id = 'migrated-device'",
+        )
+        .fetch_one(&target.admin)
+        .await
+        .unwrap();
+        assert_eq!(devices, 1);
+        let verified = run_migration(&root, &target, true, false)
+            .await
+            .unwrap()
+            .to_string();
+        assert!(verified.contains("Existing target verified"), "{verified}");
+
+        let unknown = Id::new();
+        sqlx::query(
+            "INSERT INTO host_spaces \
+             (id, address, name, owner_account_id, status, created_at, deleted_at) \
+             VALUES ($1, 'unknown', 'Unknown', $2, 'active', 1, NULL)",
+        )
+        .bind(unknown.to_string())
+        .bind(owner.id.to_string())
+        .execute(&target.admin)
+        .await
+        .unwrap();
+        let refused = run_migration(&root, &target, true, false)
+            .await
+            .err()
+            .expect("an unknown target Space id must refuse a dry run");
+        assert!(
+            refused
+                .to_string()
+                .contains("Space ids absent from the source"),
+            "{refused}"
+        );
+        let refused = run_migration(&root, &target, false, true)
+            .await
+            .err()
+            .expect("an unknown target Space id must refuse --resume");
+        assert!(
+            refused
+                .to_string()
+                .contains("Space ids absent from the source"),
+            "{refused}"
+        );
+        target.cleanup().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn expanded_targets_keep_baselines_and_confirmed_authenticators_need_a_fresh_host() {
+        let Some(url) = neha_space::postgres::test_database_url() else {
+            eprintln!(
+                "skipping PostgreSQL expanded target test: NEHA_TEST_DATABASE_URL is not set"
+            );
+            return;
+        };
+
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("deployment");
+        let seed = seed_host_deployment(&root, "h15@example.com", "h15", None, None).await;
+        {
+            let mut source = open_sqlite_rw(&root.join("host").join(HOST_DATABASE_FILE)).await;
+            for statement in [
+                "DROP TABLE host_plugin_settings",
+                "DROP TABLE host_mcp_oauth_clients",
+            ] {
+                sqlx::query(statement).execute(&mut source).await.unwrap();
+            }
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "PRAGMA user_version = {}",
+                HOST_SCHEMA_VERSION - 1
+            )))
+            .execute(&mut source)
+            .await
+            .unwrap();
+            source.close().await.unwrap();
+        }
+        set_source_space_version(&root, seed.space, SCHEMA_VERSION - 1).await;
+        let target = TestTarget::initialized(&url).await;
+        sqlx::query("UPDATE host_schema SET version = $1, min_reader_version = $1")
+            .bind(HOST_SCHEMA_VERSION - 1)
+            .execute(&target.admin)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
+            .bind(SCHEMA_VERSION - 1)
+            .execute(&target.admin)
+            .await
+            .unwrap();
+        run_migration(&root, &target, true, false).await.unwrap();
+        run_migration(&root, &target, false, false).await.unwrap();
+        let host: (i64, i64) =
+            sqlx::query_as("SELECT version, min_reader_version FROM host_schema")
+                .fetch_one(&target.admin)
+                .await
+                .unwrap();
+        assert_eq!(host, (HOST_SCHEMA_VERSION - 1, HOST_SCHEMA_VERSION - 1));
+        let space: (i64, i64) =
+            sqlx::query_as("SELECT version, min_reader_version FROM neha_schema")
+                .fetch_one(&target.admin)
+                .await
+                .unwrap();
+        assert_eq!(space, (SCHEMA_VERSION - 1, SCHEMA_VERSION - 1));
+        let compute_pool: String =
+            sqlx::query_scalar("SELECT compute_pool FROM host_spaces WHERE id = $1")
+                .bind(seed.space.to_string())
+                .fetch_one(&target.admin)
+                .await
+                .unwrap();
+        assert_eq!(compute_pool, "default");
+        let events: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM events WHERE space_id = $1")
+            .bind(*seed.space.as_uuid())
+            .fetch_one(&target.admin)
+            .await
+            .unwrap();
+        assert!(events > 0, "the expanded target received the Space record");
+        target.cleanup().await;
+
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("deployment");
+        let seed = seed_host_deployment(&root, "h14@example.com", "h14", None, None).await;
+        {
+            let mut source = open_sqlite_rw(&root.join("host").join(HOST_DATABASE_FILE)).await;
+            for statement in [
+                "DROP INDEX IF EXISTS space_invitations_recipient",
+                "ALTER TABLE space_invitations DROP COLUMN recipient_identifier",
+                "ALTER TABLE space_invitations DROP COLUMN declined_at",
+                "ALTER TABLE host_spaces DROP COLUMN compute_pool",
+                "DROP TABLE host_plugin_settings",
+                "DROP TABLE host_mcp_oauth_clients",
+            ] {
+                sqlx::query(statement).execute(&mut source).await.unwrap();
+            }
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "PRAGMA user_version = {}",
+                HOST_SCHEMA_VERSION - 2
+            )))
+            .execute(&mut source)
+            .await
+            .unwrap();
+            source.close().await.unwrap();
+        }
+        let target = TestTarget::initialized(&url).await;
+        sqlx::query("UPDATE host_schema SET version = $1, min_reader_version = $1")
+            .bind(HOST_SCHEMA_VERSION - 2)
+            .execute(&target.admin)
+            .await
+            .unwrap();
+        run_migration(&root, &target, true, false).await.unwrap();
+        run_migration(&root, &target, false, false).await.unwrap();
+        let host: (i64, i64) =
+            sqlx::query_as("SELECT version, min_reader_version FROM host_schema")
+                .fetch_one(&target.admin)
+                .await
+                .unwrap();
+        assert_eq!(host, (HOST_SCHEMA_VERSION - 2, HOST_SCHEMA_VERSION - 2));
+        let space: (i64, i64) =
+            sqlx::query_as("SELECT version, min_reader_version FROM neha_schema")
+                .fetch_one(&target.admin)
+                .await
+                .unwrap();
+        assert_eq!(space, (SCHEMA_VERSION, SCHEMA_VERSION));
+        let compute_pool: String =
+            sqlx::query_scalar("SELECT compute_pool FROM host_spaces WHERE id = $1")
+                .bind(seed.space.to_string())
+                .fetch_one(&target.admin)
+                .await
+                .unwrap();
+        assert_eq!(compute_pool, "default");
+        let events: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM events WHERE space_id = $1")
+            .bind(*seed.space.as_uuid())
+            .fetch_one(&target.admin)
+            .await
+            .unwrap();
+        assert!(
+            events > 0,
+            "the expanded Host target received the Space record"
+        );
+        target.cleanup().await;
+
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("home");
+        let seed = seed_space(&root, Id::new()).await;
+        let target = TestTarget::initialized(&url).await;
+        sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
+            .bind(SCHEMA_VERSION - 1)
+            .execute(&target.admin)
+            .await
+            .unwrap();
+        run_migration(&seed.root, &target, false, false)
+            .await
+            .unwrap();
+        let host: (i64, i64) =
+            sqlx::query_as("SELECT version, min_reader_version FROM host_schema")
+                .fetch_one(&target.admin)
+                .await
+                .unwrap();
+        assert_eq!(host, (HOST_SCHEMA_VERSION, HOST_SCHEMA_VERSION));
+        let space: (i64, i64) =
+            sqlx::query_as("SELECT version, min_reader_version FROM neha_schema")
+                .fetch_one(&target.admin)
+                .await
+                .unwrap();
+        assert_eq!(space, (SCHEMA_VERSION - 1, SCHEMA_VERSION - 1));
+        let minimum: String = sqlx::query_scalar(
+            "SELECT value FROM meta WHERE space_id = $1 AND key = 'min_reader_version'",
+        )
+        .bind(*seed.space.as_uuid())
+        .fetch_one(&target.admin)
+        .await
+        .unwrap();
+        assert_eq!(minimum, (SCHEMA_VERSION - 1).to_string());
+        run_migration(&seed.root, &target, true, false)
+            .await
+            .unwrap();
+        target.cleanup().await;
+
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("deployment");
+        let host = HostStore::open(&root).await.unwrap();
+        let account = host
+            .create_account("totp@example.com", "TOTP", "hash", false, 1)
+            .await
+            .unwrap();
+        drop(host);
+        let host_key = [0x43_u8; 32];
+        fs::write(root.join("host").join("host.key"), host_key).unwrap();
+        let sealed = crate::runtime::test_support::seal_authenticator_seed(
+            &host_key,
+            account.id,
+            &[0x12_u8; 20],
+        );
+        let mut source = open_sqlite_rw(&root.join("host").join(HOST_DATABASE_FILE)).await;
+        sqlx::query(
+            "INSERT INTO host_authenticators \
+             (account_id, sealed_seed, confirmed, last_step, updated_at) \
+             VALUES (?, ?, 1, 0, 1)",
+        )
+        .bind(account.id.to_string())
+        .bind(sealed)
+        .execute(&mut source)
+        .await
+        .unwrap();
+        source.close().await.unwrap();
+        let target = TestTarget::initialized(&url).await;
+        for version in [HOST_SCHEMA_VERSION - 1, HOST_SCHEMA_VERSION - 2] {
+            sqlx::query("UPDATE host_schema SET version = $1, min_reader_version = $1")
+                .bind(version)
+                .execute(&target.admin)
+                .await
+                .unwrap();
+            for (dry_run, resume) in [(true, false), (false, false), (false, true)] {
+                let refused = run_migration(&root, &target, dry_run, resume)
+                    .await
+                    .err()
+                    .unwrap_or_else(|| {
+                        panic!("confirmed authenticator accepted dry_run={dry_run} resume={resume}")
+                    });
+                let expected = format!(
+                    "confirmed Host Authenticators require a fresh Host \
+                     {HOST_SCHEMA_VERSION}/{HOST_SCHEMA_VERSION} target"
+                );
+                assert!(refused.to_string().contains(&expected), "{refused}");
+                let accounts: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM host_accounts")
+                    .fetch_one(&target.admin)
+                    .await
+                    .unwrap();
+                assert_eq!(accounts, 0, "the refusal must precede target writes");
+            }
+        }
+        target.cleanup().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn space_source_versions_copy_v45_v38_data_and_refuse_v37() {
+        let Some(url) = neha_space::postgres::test_database_url() else {
+            eprintln!("skipping PostgreSQL space source test: NEHA_TEST_DATABASE_URL is not set");
+            return;
+        };
+        let directory = tempfile::tempdir().unwrap();
+        let seed = seed_space(&directory.path().join("home"), Id::new()).await;
+        let last = append_rich_migration_corpus(&seed).await;
+        materialize_sqlite_projections(&seed.root, seed.space).await;
+        let run = Id::new();
+        let database = seed.root.join("db").join(neha_space::SPACE_DATABASE_FILE);
+        let mut source = open_sqlite_rw(&database).await;
+        sqlx::query(
+            "INSERT INTO run_reasoning \
+             (run, step, text, preview, text_bytes, omitted_bytes, redacted) \
+             VALUES (?, 1, 'Consider the evidence.', 'Consider the evidence.', 21, 17, 0)",
+        )
+        .bind(run.to_string())
+        .execute(&mut source)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO run_reasoning \
+             (run, step, text, preview, text_bytes, omitted_bytes, redacted) \
+             VALUES (?, 2, NULL, 'Hidden', 0, 0, 1)",
+        )
+        .bind(run.to_string())
+        .execute(&mut source)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO run_metadata (run, model_name, thinking_level) VALUES (?, 'model', 'high')",
+        )
+        .bind(run.to_string())
+        .execute(&mut source)
+        .await
+        .unwrap();
+        for statement in [
+            "CREATE TABLE sessions (id TEXT PRIMARY KEY, token_hash BLOB NOT NULL UNIQUE, account_id TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, created_at INTEGER NOT NULL, last_seen INTEGER NOT NULL, passkey_id BLOB)",
+            "INSERT INTO sessions (id, token_hash, account_id, kind, name, created_at, last_seen, passkey_id) VALUES ('s-1', x'01', 'acc', 'browser', '', 1, 1, NULL)",
+            "CREATE TABLE device_logins (device_id TEXT PRIMARY KEY, code_hash BLOB NOT NULL, poll_hash BLOB NOT NULL, token_hash BLOB NOT NULL, client TEXT NOT NULL, source TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, tries INTEGER NOT NULL, owner TEXT, command TEXT, denied_at INTEGER)",
+            "INSERT INTO device_logins (device_id, code_hash, poll_hash, token_hash, client, source, created_at, expires_at, tries) VALUES ('d-1', x'02', x'03', x'04', 'cli', '', 1, 2, 0)",
+            "CREATE TABLE invitations (id TEXT PRIMARY KEY, secret_hash BLOB NOT NULL UNIQUE, created_by TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, claimed_by TEXT, label TEXT NOT NULL DEFAULT '')",
+            "INSERT INTO invitations (id, secret_hash, created_by, created_at, expires_at) VALUES ('inv-1', x'05', 'acc', 1, 2)",
+            "CREATE TABLE invitation_notices (command_id TEXT PRIMARY KEY, event_command TEXT NOT NULL, author TEXT NOT NULL, created_at INTEGER NOT NULL)",
+            "INSERT INTO invitation_notices (command_id, event_command, author, created_at) VALUES ('cmd-1', 'evt-1', 'acc', 1)",
+            "CREATE TABLE authenticators (account_id TEXT PRIMARY KEY, sealed BLOB NOT NULL, confirmed INTEGER NOT NULL, last_step INTEGER NOT NULL DEFAULT -1, created_at INTEGER NOT NULL)",
+            "INSERT INTO authenticators (account_id, sealed, confirmed, last_step, created_at) VALUES ('acc', x'06', 1, 0, 1)",
+            "CREATE TABLE passkeys (credential_id BLOB PRIMARY KEY, account_id TEXT NOT NULL, passkey TEXT NOT NULL, created_at INTEGER NOT NULL, name TEXT)",
+            "INSERT INTO passkeys (credential_id, account_id, passkey, created_at, name) VALUES (x'07', 'acc', '{}', 1, 'Key')",
+            "PRAGMA user_version = 45",
+            "UPDATE meta SET value = '45' WHERE key = 'min_reader_version'",
+        ] {
+            sqlx::query(statement).execute(&mut source).await.unwrap();
+        }
+        source.close().await.unwrap();
+
+        let target = TestTarget::fresh(&url).await;
+        let dry = run_migration(&seed.root, &target, true, false)
+            .await
+            .unwrap()
+            .to_string();
+        for retired in [
+            "sessions",
+            "device_logins",
+            "invitations",
+            "invitation_notices",
+            "authenticators",
+            "passkeys",
+        ] {
+            assert!(
+                dry.contains(&format!("{retired}: skipped (1 source rows)")),
+                "dry-run missing skipped count for {retired}: {dry}"
+            );
+        }
+        let migrated = run_migration(&seed.root, &target, false, false)
+            .await
+            .unwrap()
+            .to_string();
+        assert!(migrated.contains("run_reasoning: 2 -> 2"), "{migrated}");
+        assert!(migrated.contains("run_metadata: 1 -> 1"), "{migrated}");
+        assert!(
+            migrated.contains("compute_usage_records: 0 -> 0"),
+            "a migrated source starts the compute ledger empty: {migrated}"
+        );
+        for retired in [
+            "sessions",
+            "device_logins",
+            "invitations",
+            "invitation_notices",
+            "authenticators",
+            "passkeys",
+        ] {
+            assert!(
+                migrated.contains(&format!("{retired}: skipped (1 source rows")),
+                "migration report missing skipped {retired}: {migrated}"
+            );
+        }
+        for table in V37_TABLES.iter().copied().chain(V38_PROJECTION_TABLES) {
+            let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "SELECT COUNT(*) FROM {table} WHERE space_id = $1"
+            )))
+            .bind(*seed.space.as_uuid())
+            .fetch_one(&target.admin)
+            .await
+            .unwrap();
+            assert!(count > 0, "trusted v45 source left {table} empty");
+            assert!(
+                migrated.contains(&format!("{table}: {count} -> {count}")),
+                "trusted v45 source should copy {table} directly rather than rebuild: {migrated}"
+            );
+        }
+        assert!(
+            migrated.contains("background_processes: 0 -> 0"),
+            "a v45 source has no background process rows yet: {migrated}"
+        );
+        assert!(
+            migrated.contains("computer_workspace_archives: 0 -> 0"),
+            "a v45 source has no archive rows yet: {migrated}"
+        );
+        assert!(
+            migrated.matches("checksum:").count()
+                >= V37_TABLES.len()
+                    + V38_TABLES.len()
+                    + V38_PROJECTION_TABLES.len()
+                    + V40_TABLES.len()
+                    + V44_TABLES.len()
+                    + V45_TABLES.len(),
+            "{migrated}"
+        );
+        let compute_rows: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM compute_usage_records WHERE space_id = $1")
+                .bind(*seed.space.as_uuid())
+                .fetch_one(&target.admin)
+                .await
+                .unwrap();
+        assert_eq!(compute_rows, 0);
+        for table in RETIRED_V39_TABLES {
+            let present: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
+                .bind(table)
+                .fetch_one(&target.admin)
+                .await
+                .unwrap();
+            assert!(
+                !present,
+                "a fresh PostgreSQL target must not create retired {table}"
+            );
+        }
+        let marker: String = sqlx::query_scalar(
+            "SELECT value FROM meta WHERE space_id = $1 AND key = 'projection_seq'",
+        )
+        .bind(*seed.space.as_uuid())
+        .fetch_one(&target.admin)
+        .await
+        .unwrap();
+        assert_eq!(marker, last.to_string());
+
+        let stored: (Option<String>, String, i32, i64, i32) = sqlx::query_as(
+            "SELECT text, preview, text_bytes, omitted_bytes, redacted FROM run_reasoning \
+             WHERE space_id = $1 AND run = $2 AND step = 1",
+        )
+        .bind(*seed.space.as_uuid())
+        .bind(run.to_string())
+        .fetch_one(&target.admin)
+        .await
+        .unwrap();
+        assert_eq!(
+            stored,
+            (
+                Some("Consider the evidence.".to_owned()),
+                "Consider the evidence.".to_owned(),
+                21,
+                17,
+                0
+            )
+        );
+        let hidden: (Option<String>, i32) = sqlx::query_as(
+            "SELECT text, redacted FROM run_reasoning \
+             WHERE space_id = $1 AND run = $2 AND step = 2",
+        )
+        .bind(*seed.space.as_uuid())
+        .bind(run.to_string())
+        .fetch_one(&target.admin)
+        .await
+        .unwrap();
+        assert_eq!(hidden, (None, 1));
+        let metadata: (String, String) = sqlx::query_as(
+            "SELECT model_name, thinking_level FROM run_metadata WHERE space_id = $1 AND run = $2",
+        )
+        .bind(*seed.space.as_uuid())
+        .bind(run.to_string())
+        .fetch_one(&target.admin)
+        .await
+        .unwrap();
+        assert_eq!(metadata, ("model".to_owned(), "high".to_owned()));
+        run_migration(&seed.root, &target, true, false)
+            .await
+            .unwrap();
+
+        sqlx::query("UPDATE run_reasoning SET text = 'Tampered' WHERE space_id = $1 AND step = 1")
+            .bind(*seed.space.as_uuid())
+            .execute(&target.admin)
+            .await
+            .unwrap();
+        let refused = run_migration(&seed.root, &target, true, false)
+            .await
+            .err()
+            .expect("tampered reasoning must fail verification");
+        assert!(
+            refused
+                .to_string()
+                .contains("run_reasoning checksum differs"),
+            "{refused}"
+        );
+        sqlx::query(
+            "UPDATE run_reasoning SET text = 'Consider the evidence.' WHERE space_id = $1 AND step = 1",
+        )
+        .bind(*seed.space.as_uuid())
+        .execute(&target.admin)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE run_metadata SET model_name = 'tampered' WHERE space_id = $1")
+            .bind(*seed.space.as_uuid())
+            .execute(&target.admin)
+            .await
+            .unwrap();
+        let refused = run_migration(&seed.root, &target, true, false)
+            .await
+            .err()
+            .expect("tampered metadata must fail verification");
+        assert!(
+            refused
+                .to_string()
+                .contains("run_metadata checksum differs"),
+            "{refused}"
+        );
+        target.cleanup().await;
+
+        let directory = tempfile::tempdir().unwrap();
+        let seed = seed_space(&directory.path().join("home"), Id::new()).await;
+        let mut source =
+            open_sqlite_rw(&seed.root.join("db").join(neha_space::SPACE_DATABASE_FILE)).await;
+        sqlx::query("PRAGMA user_version = 37")
+            .execute(&mut source)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE meta SET value = '37' WHERE key = 'min_reader_version'")
+            .execute(&mut source)
+            .await
+            .unwrap();
+        source.close().await.unwrap();
+        let fresh = TestTarget::fresh(&url).await;
+        let refused = run_migration(&seed.root, &fresh, false, false)
+            .await
+            .err()
+            .expect("a schema 37 source must be refused");
+        assert!(
+            refused.to_string().contains(&format!(
+                "is not the supported baseline {} or {}",
+                SCHEMA_VERSION - 1,
+                SCHEMA_VERSION
+            )),
+            "{refused}"
+        );
+        assert!(!fresh.is_initialized().await);
+        fresh.cleanup().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn untrusted_v38_sources_rebuild_projections_and_copy_auxiliary_rows() {
+        let Some(url) = neha_space::postgres::test_database_url() else {
+            eprintln!("skipping PostgreSQL untrusted v38 test: NEHA_TEST_DATABASE_URL is not set");
+            return;
+        };
+        for case in ["missing", "stale", "ahead", "bad_dto"] {
+            let directory = tempfile::tempdir().unwrap();
+            let seed = seed_space(&directory.path().join("home"), Id::new()).await;
+            let database = seed.root.join("db").join(neha_space::SPACE_DATABASE_FILE);
+            let sentinel = Id::new();
+            let run = Id::new();
+            let mut source = open_sqlite_rw(&database).await;
+            sqlx::query(
+                "INSERT INTO run_reasoning \
+                 (run, step, text, preview, text_bytes, omitted_bytes, redacted) \
+                 VALUES (?, 1, 'Kept reasoning', 'Kept reasoning', 14, 0, 0)",
+            )
+            .bind(run.to_string())
+            .execute(&mut source)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO run_metadata (run, model_name, thinking_level) \
+                 VALUES (?, 'kept-model', NULL)",
+            )
+            .bind(run.to_string())
+            .execute(&mut source)
+            .await
+            .unwrap();
+            let payload = if case == "bad_dto" {
+                "{".to_owned()
+            } else {
+                json!({"entity":"user","id":sentinel}).to_string()
+            };
+            sqlx::query(
+                "INSERT INTO space_entities (kind, entity_id, dto_version, data_json, updated_seq) \
+                 VALUES ('user', ?, 1, ?, 1)",
+            )
+            .bind(sentinel.to_string())
+            .bind(payload)
+            .execute(&mut source)
+            .await
+            .unwrap();
+            let marker = match case {
+                "missing" => None,
+                "stale" => Some("0"),
+                "ahead" => Some("99"),
+                "bad_dto" => Some("1"),
+                _ => unreachable!(),
+            };
+            if let Some(marker) = marker {
+                sqlx::query(
+                    "INSERT INTO meta (key, value) VALUES ('projection_seq', ?) \
+                     ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                )
+                .bind(marker)
+                .execute(&mut source)
+                .await
+                .unwrap();
+            }
+            sqlx::query(
+                "INSERT INTO meta (key, value) VALUES \
+                 ('hot_state_manifest_version', '1'), ('max_authority_kind_version', '36') \
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            )
+            .execute(&mut source)
+            .await
+            .unwrap();
+            source.close().await.unwrap();
+
+            let target = TestTarget::fresh(&url).await;
+            run_migration(&seed.root, &target, false, false)
+                .await
+                .unwrap();
+            let sentinel_rows: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM space_entities WHERE space_id = $1 AND entity_id = $2",
+            )
+            .bind(*seed.space.as_uuid())
+            .bind(sentinel.to_string())
+            .fetch_one(&target.admin)
+            .await
+            .unwrap();
+            assert_eq!(sentinel_rows, 0, "{case} copied an untrusted cache row");
+            let entities: i64 =
+                sqlx::query_scalar("SELECT COUNT(*) FROM space_entities WHERE space_id = $1")
+                    .bind(*seed.space.as_uuid())
+                    .fetch_one(&target.admin)
+                    .await
+                    .unwrap();
+            assert_eq!(entities, 2, "{case} did not rebuild the authoritative user");
+            let reasoning: String = sqlx::query_scalar(
+                "SELECT text FROM run_reasoning WHERE space_id = $1 AND run = $2 AND step = 1",
+            )
+            .bind(*seed.space.as_uuid())
+            .bind(run.to_string())
+            .fetch_one(&target.admin)
+            .await
+            .unwrap();
+            assert_eq!(
+                reasoning, "Kept reasoning",
+                "{case} lost auxiliary reasoning"
+            );
+            let model: String = sqlx::query_scalar(
+                "SELECT model_name FROM run_metadata WHERE space_id = $1 AND run = $2",
+            )
+            .bind(*seed.space.as_uuid())
+            .bind(run.to_string())
+            .fetch_one(&target.admin)
+            .await
+            .unwrap();
+            assert_eq!(model, "kept-model", "{case} lost Run metadata");
+            let marker: String = sqlx::query_scalar(
+                "SELECT value FROM meta WHERE space_id = $1 AND key = 'projection_seq'",
+            )
+            .bind(*seed.space.as_uuid())
+            .fetch_one(&target.admin)
+            .await
+            .unwrap();
+            assert_eq!(marker, "1", "{case}");
+            target.cleanup().await;
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn old_and_empty_v38_sources_rebuild_missing_additive_projections() {
+        let Some(url) = neha_space::postgres::test_database_url() else {
+            eprintln!("skipping PostgreSQL old v38 test: NEHA_TEST_DATABASE_URL is not set");
+            return;
+        };
+        let directory = tempfile::tempdir().unwrap();
+        let seed = seed_space(&directory.path().join("home"), Id::new()).await;
+        let last = append_rich_migration_corpus(&seed).await;
+        let database = seed.root.join("db").join(neha_space::SPACE_DATABASE_FILE);
+        let mut source = open_sqlite_rw(&database).await;
+        sqlx::query("DROP TABLE proj_file_scopes")
+            .execute(&mut source)
+            .await
+            .unwrap();
+        sqlx::query("DROP TABLE proj_message_cursors")
+            .execute(&mut source)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE meta SET value = '2' WHERE key = 'hot_state_manifest_version'")
+            .execute(&mut source)
+            .await
+            .unwrap();
+        source.close().await.unwrap();
+
+        let target = TestTarget::fresh(&url).await;
+        let migrated = run_migration(&seed.root, &target, false, false)
+            .await
+            .unwrap()
+            .to_string();
+        assert!(migrated.contains("proj_file_scopes: 0 -> 1"), "{migrated}");
+        assert!(
+            migrated.contains("proj_message_cursors: 0 -> "),
+            "{migrated}"
+        );
+        assert!(migrated.contains("proj_files: 0 -> 1"), "{migrated}");
+
+        let scoped: (String, String) =
+            sqlx::query_as("SELECT chat_id, name FROM proj_file_scopes WHERE space_id = $1")
+                .bind(*seed.space.as_uuid())
+                .fetch_one(&target.admin)
+                .await
+                .unwrap();
+        assert_eq!(scoped.1, "Grüße.csv");
+        let files: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM proj_files WHERE space_id = $1")
+            .bind(*seed.space.as_uuid())
+            .fetch_one(&target.admin)
+            .await
+            .unwrap();
+        assert_eq!(files, 1, "the rebuilt download projection lost its File");
+        let cursors: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM proj_message_cursors WHERE space_id = $1")
+                .bind(*seed.space.as_uuid())
+                .fetch_one(&target.admin)
+                .await
+                .unwrap();
+        assert!(cursors > 0, "the rebuilt cursor log lost its Messages");
+        let marker: String = sqlx::query_scalar(
+            "SELECT value FROM meta WHERE space_id = $1 AND key = 'projection_seq'",
+        )
+        .bind(*seed.space.as_uuid())
+        .fetch_one(&target.admin)
+        .await
+        .unwrap();
+        assert_eq!(marker, last.to_string());
+        let manifest: String = sqlx::query_scalar(
+            "SELECT value FROM meta WHERE space_id = $1 AND key = 'hot_state_manifest_version'",
+        )
+        .bind(*seed.space.as_uuid())
+        .fetch_one(&target.admin)
+        .await
+        .unwrap();
+        assert_eq!(manifest.as_str(), manifest_version());
+        run_migration(&seed.root, &target, true, false)
+            .await
+            .unwrap();
+        target.cleanup().await;
+
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("home");
+        let home = Home::open(&root).unwrap();
+        let space = Id::new();
+        let store = Store::open_with_space(&home, Some(&space.to_string()))
+            .await
+            .unwrap();
+        store.close().await.unwrap();
+        let mut checkpoint = open_sqlite_rw(&home.db_path()).await;
+        sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+            .execute(&mut checkpoint)
+            .await
+            .unwrap();
+        sqlx::query("DROP TABLE proj_file_scopes")
+            .execute(&mut checkpoint)
+            .await
+            .unwrap();
+        let markers: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM meta WHERE key IN \
+             ('projection_seq', 'hot_state_manifest_version', 'max_authority_kind_version')",
+        )
+        .fetch_one(&mut checkpoint)
+        .await
+        .unwrap();
+        assert_eq!(markers, 0, "a seq0 fixture has no trust marker");
+        checkpoint.close().await.unwrap();
+
+        let target = TestTarget::fresh(&url).await;
+        let dry = run_migration(&root, &target, true, false)
+            .await
+            .unwrap()
+            .to_string();
+        assert!(dry.contains("proj_file_scopes: 0 -> -"), "{dry}");
+        assert!(
+            !dry.contains("no such table"),
+            "dry run read a missing table: {dry}"
+        );
+        let migrated = run_migration(&root, &target, false, false)
+            .await
+            .unwrap()
+            .to_string();
+        assert!(migrated.contains("space_entities: 0 -> 1"), "{migrated}");
+        assert!(migrated.contains("proj_files: 0 -> 0"), "{migrated}");
+        assert!(migrated.contains("proj_file_scopes: 0 -> 0"), "{migrated}");
+        let scoped: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM proj_file_scopes WHERE space_id = $1")
+                .bind(*space.as_uuid())
+                .fetch_one(&target.admin)
+                .await
+                .unwrap();
+        assert_eq!(scoped, 0);
+        let marker: String = sqlx::query_scalar(
+            "SELECT value FROM meta WHERE space_id = $1 AND key = 'projection_seq'",
+        )
+        .bind(*space.as_uuid())
+        .fetch_one(&target.admin)
+        .await
+        .unwrap();
+        assert_eq!(marker, "0");
+        let manifest: String = sqlx::query_scalar(
+            "SELECT value FROM meta WHERE space_id = $1 AND key = 'hot_state_manifest_version'",
+        )
+        .bind(*space.as_uuid())
+        .fetch_one(&target.admin)
+        .await
+        .unwrap();
+        assert_eq!(manifest.as_str(), manifest_version());
+        run_migration(&root, &target, true, false).await.unwrap();
+        target.cleanup().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_checksum_mismatch_rolls_back_the_space_transaction() {
+        let Some(url) = neha_space::postgres::test_database_url() else {
+            eprintln!(
+                "skipping PostgreSQL checksum rollback test: NEHA_TEST_DATABASE_URL is not set"
+            );
+            return;
+        };
+        let target = TestTarget::initialized(&url).await;
+        let directory = tempfile::tempdir().unwrap();
+        let seed = seed_space(&directory.path().join("home"), Id::new()).await;
+        let database = seed.root.join("db").join(neha_space::SPACE_DATABASE_FILE);
+        let mut source = open_sqlite_rw(&database).await;
+        sqlx::query(
+            "INSERT INTO run_reasoning \
+             (run, step, text, preview, text_bytes, omitted_bytes, redacted) \
+             VALUES ('rollback-run', 1, 'reasoning', 'reasoning', 9, 0, 0)",
+        )
+        .execute(&mut source)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO space_entities (kind, entity_id, dto_version, data_json, updated_seq) \
+             VALUES ('user', 'user-1', 1, '{}', 1)",
+        )
+        .execute(&mut source)
+        .await
+        .unwrap();
+        source.close().await.unwrap();
+        sqlx::query(
+            "CREATE FUNCTION tamper_entity() RETURNS trigger LANGUAGE plpgsql AS \
+             $$ BEGIN NEW.data_json = '{\"tampered\":true}'; RETURN NEW; END $$",
+        )
+        .execute(&target.admin)
+        .await
+        .unwrap();
+        sqlx::query(
+            "CREATE TRIGGER tamper_entity BEFORE INSERT ON space_entities \
+             FOR EACH ROW EXECUTE FUNCTION tamper_entity()",
+        )
+        .execute(&target.admin)
+        .await
+        .unwrap();
+        let refused = run_migration(&seed.root, &target, false, false)
+            .await
+            .err()
+            .expect("a checksum mismatch must roll back");
+        assert!(
+            refused
+                .to_string()
+                .contains("space_entities checksum differs"),
+            "{refused}"
+        );
+        for table in ["events", "accounts", "space_entities", "run_reasoning"] {
+            let count: i64 =
+                sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
+                    .fetch_one(&target.admin)
+                    .await
+                    .unwrap();
+            assert_eq!(count, 0, "checksum mismatch left rows in {table}");
+        }
+        target.cleanup().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn migration_derives_wakeups_from_standing_work_and_archive_ledger() {
+        let Some(url) = neha_space::postgres::test_database_url() else {
+            eprintln!(
+                "skipping PostgreSQL wakeup migration test: NEHA_TEST_DATABASE_URL is not set"
+            );
+            return;
+        };
+        let directory = tempfile::tempdir().unwrap();
+        let seed = seed_space(&directory.path().join("home"), Id::new()).await;
+        let due = seed_standing_work(&seed).await;
+        let target = TestTarget::fresh(&url).await;
+        let migrated = run_migration(&seed.root, &target, false, false)
+            .await
+            .unwrap()
+            .to_string();
+        assert!(
+            migrated.contains("space_next_wakeups: 0 -> 1"),
+            "{migrated}"
+        );
+        let next_due: i64 =
+            sqlx::query_scalar("SELECT next_due_at FROM space_next_wakeups WHERE space_id = $1")
+                .bind(*seed.space.as_uuid())
+                .fetch_one(&target.admin)
+                .await
+                .unwrap();
+        assert_eq!(next_due, due.as_microseconds());
+        run_migration(&seed.root, &target, true, false)
+            .await
+            .unwrap();
+        target.cleanup().await;
+
+        let directory = tempfile::tempdir().unwrap();
+        let seed = seed_space(&directory.path().join("home"), Id::new()).await;
+        let target = TestTarget::fresh(&url).await;
+        let pg_now: i64 =
+            sqlx::query_scalar("SELECT (EXTRACT(EPOCH FROM now()) * 1000000)::BIGINT")
+                .fetch_one(&target.admin)
+                .await
+                .unwrap();
+        let scheduled_at = Timestamp::from_microseconds(pg_now - 25 * 60 * 60 * 1_000_000).unwrap();
+        seed_overdue_standing_run(&seed, scheduled_at).await;
+        let migrated = run_migration(&seed.root, &target, false, false)
+            .await
+            .unwrap()
+            .to_string();
+        assert!(
+            migrated.contains("space_next_wakeups: 0 -> 1"),
+            "{migrated}"
+        );
+        let (next_due, now_after): (i64, i64) = sqlx::query_as(
+            "SELECT next_due_at, (EXTRACT(EPOCH FROM now()) * 1000000)::BIGINT \
+             FROM space_next_wakeups WHERE space_id = $1",
+        )
+        .bind(*seed.space.as_uuid())
+        .fetch_one(&target.admin)
+        .await
+        .unwrap();
+        assert!(next_due <= now_after);
+        let mut scanner = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if let Some(scanner) = try_wake_scanner_lock(&target.runtime, "default")
+                    .await
+                    .unwrap()
+                {
+                    break scanner;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the wake scanner lock becomes free");
+        let due = due_wakeups_in(&mut scanner, &[seed.space]).await.unwrap();
+        assert_eq!(due, vec![seed.space]);
+        drop(scanner);
+        target.cleanup().await;
+
+        let directory = tempfile::tempdir().unwrap();
+        let seed = seed_space(&directory.path().join("home"), Id::new()).await;
+        let computer = Id::new();
+        let key = "spaces/s/workspaces/c/gen-1-nonce.tar.gz";
+        let database = seed.root.join("db").join(neha_space::SPACE_DATABASE_FILE);
+        let mut source = open_sqlite_rw(&database).await;
+        sqlx::query(
+            "INSERT INTO computer_workspace_archives \
+             (computer_id, state, last_awake_at, unassigned_since, archive_generation, \
+              object_key, sha256, bytes, updated_at) \
+             VALUES (?, 'archiving', ?, NULL, 1, ?, NULL, NULL, ?)",
+        )
+        .bind(computer.to_string())
+        .bind(Timestamp::now().as_microseconds())
+        .bind(key)
+        .bind(Timestamp::now().as_microseconds())
+        .execute(&mut source)
+        .await
+        .unwrap();
+        source.close().await.unwrap();
+        let target = TestTarget::fresh(&url).await;
+        let before_pg: i64 =
+            sqlx::query_scalar("SELECT (EXTRACT(EPOCH FROM now()) * 1000000)::BIGINT")
+                .fetch_one(&target.admin)
+                .await
+                .unwrap();
+        run_migration(&seed.root, &target, false, false)
+            .await
+            .unwrap();
+        let after_pg: i64 =
+            sqlx::query_scalar("SELECT (EXTRACT(EPOCH FROM now()) * 1000000)::BIGINT")
+                .fetch_one(&target.admin)
+                .await
+                .unwrap();
+        let next_due: i64 =
+            sqlx::query_scalar("SELECT next_due_at FROM space_next_wakeups WHERE space_id = $1")
+                .bind(*seed.space.as_uuid())
+                .fetch_one(&target.admin)
+                .await
+                .unwrap();
+        assert!(
+            next_due >= before_pg + 60_000_000 && next_due <= after_pg + 60_000_000,
+            "in-flight resume deadline {next_due} is not anchored to migration time \
+             [{before_pg}, {after_pg}]"
+        );
+        let copied: (String, Option<String>) = sqlx::query_as(
+            "SELECT state, object_key FROM computer_workspace_archives \
+             WHERE space_id = $1 AND computer_id = $2",
+        )
+        .bind(*seed.space.as_uuid())
+        .bind(computer.to_string())
+        .fetch_one(&target.admin)
+        .await
+        .unwrap();
+        assert_eq!(
+            copied,
+            ("archiving".to_owned(), Some(key.to_owned())),
+            "the pending object key migrates with the in-flight row"
+        );
+        target.cleanup().await;
+    }
+
+    async fn assert_target_secrets_open(seed: &Seed, target: &TestTarget, kek: Option<[u8; 32]>) {
+        let store = Arc::new(
+            PostgresStore::open(target.runtime.clone(), seed.space)
+                .await
+                .unwrap(),
+        );
+        let record: Arc<dyn RecordBackend> = store.clone();
+        let home = Home::open(&seed.root).unwrap();
+        let scope = record.space_scope().to_owned();
+        let provider: Option<Arc<dyn KekProvider>> =
+            kek.map(|bytes| Arc::new(EnvKek::from_bytes(bytes)) as Arc<dyn KekProvider>);
+        let secrets =
+            Secrets::load_with_kek(&home, record, scope, DeploymentMode::Standalone, provider)
+                .await
+                .unwrap();
+        assert_eq!(
+            secrets.provider_key(seed.provider).await.unwrap(),
+            "provider-secret"
+        );
+        assert_eq!(
+            secrets
+                .open_vault_value(
+                    seed.vault_entry,
+                    seed.account,
+                    seed.vault_generation,
+                    &seed.vault_ciphertext,
+                )
+                .unwrap(),
+            "vault-secret"
+        );
+        drop(secrets);
+        store.close().await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn master_keys_are_copied_rotated_or_sealed_and_load_through_secrets() {
+        let Some(url) = neha_space::postgres::test_database_url() else {
+            eprintln!("skipping PostgreSQL master key test: NEHA_TEST_DATABASE_URL is not set");
+            return;
+        };
+        let directory = tempfile::tempdir().unwrap();
+        let seed = seed_space(&directory.path().join("copy"), Id::new()).await;
+        let source_kek = [0x11_u8; 32];
+        let target_kek = [0x22_u8; 32];
+        let source_master_key: [u8; 32] = seed.master_key.as_slice().try_into().unwrap();
+        let source_ciphertext = neha_space::kek::seal_master_key(
+            &source_kek,
+            &seed.space.to_string(),
+            &source_master_key,
+        )
+        .unwrap();
+        {
+            let mut source =
+                open_sqlite_rw(&seed.root.join("db").join(neha_space::SPACE_DATABASE_FILE)).await;
+            sqlx::query(
+                "INSERT INTO space_master_keys (space_id, ciphertext, created_at, kek_version) \
+                 VALUES (?, ?, 1, 1)",
+            )
+            .bind(seed.space.to_string())
+            .bind(&source_ciphertext)
+            .execute(&mut source)
+            .await
+            .unwrap();
+            source.close().await.unwrap();
+        }
+        fs::remove_file(seed.root.join("secrets").join("master.key")).unwrap();
+
+        let copy = TestTarget::fresh(&url).await;
+        run_migration_with_keys(
+            &seed.root,
+            &copy,
+            false,
+            false,
+            Some(source_kek),
+            Some(source_kek),
+        )
+        .await
+        .unwrap();
+        let copied: Vec<u8> = sqlx::query_scalar("SELECT ciphertext FROM space_master_keys")
+            .fetch_one(&copy.admin)
+            .await
+            .unwrap();
+        assert_eq!(copied, source_ciphertext);
+        assert_target_secrets_open(&seed, &copy, Some(source_kek)).await;
+        copy.cleanup().await;
+
+        let rotated = TestTarget::fresh(&url).await;
+        run_migration_with_keys(
+            &seed.root,
+            &rotated,
+            false,
+            false,
+            Some(source_kek),
+            Some(target_kek),
+        )
+        .await
+        .unwrap();
+        let resealed: Vec<u8> = sqlx::query_scalar("SELECT ciphertext FROM space_master_keys")
+            .fetch_one(&rotated.admin)
+            .await
+            .unwrap();
+        assert_ne!(resealed, source_ciphertext);
+        assert_target_secrets_open(&seed, &rotated, Some(target_kek)).await;
+        rotated.cleanup().await;
+
+        let file = TestTarget::fresh(&url).await;
+        run_migration_with_keys(&seed.root, &file, false, false, Some(source_kek), None)
+            .await
+            .unwrap();
+        let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM space_master_keys")
+            .fetch_one(&file.admin)
+            .await
+            .unwrap();
+        assert_eq!(rows, 0);
+        let key_path = seed.root.join("secrets").join("master.key");
+        assert_eq!(fs::read(&key_path).unwrap(), seed.master_key);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            assert_eq!(
+                fs::metadata(&key_path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        assert_target_secrets_open(&seed, &file, None).await;
+        file.cleanup().await;
+
+        let sealed_directory = tempfile::tempdir().unwrap();
+        let sealed_seed = seed_space(&sealed_directory.path().join("sealed"), Id::new()).await;
+        let key_path = sealed_seed.root.join("secrets").join("master.key");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            fs::set_permissions(&key_path, fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        let sealed_kek = [0x33_u8; 32];
+        let sealed = TestTarget::fresh(&url).await;
+        run_migration_with_keys(
+            &sealed_seed.root,
+            &sealed,
+            false,
+            false,
+            None,
+            Some(sealed_kek),
+        )
+        .await
+        .unwrap();
+        let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM space_master_keys")
+            .fetch_one(&sealed.admin)
+            .await
+            .unwrap();
+        assert_eq!(rows, 1);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            assert_eq!(
+                fs::metadata(&key_path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        assert_target_secrets_open(&sealed_seed, &sealed, Some(sealed_kek)).await;
+        sealed.cleanup().await;
+    }
+
+    const ARCHIVE_CHILD_ENV: &str = "NEHA_TEST_ARCHIVE_MIGRATION_CHILD";
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn archive_enabled_migration_preserves_deadlines_and_expanded_versions() {
+        let Some(url) = neha_space::postgres::test_database_url() else {
+            eprintln!(
+                "skipping PostgreSQL archive migration test: NEHA_TEST_DATABASE_URL is not set"
+            );
+            return;
+        };
+        if std::env::var_os(ARCHIVE_CHILD_ENV).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "archive_enabled_migration_preserves_deadlines_and_expanded_versions",
+                    "--nocapture",
+                ])
+                .env(ARCHIVE_CHILD_ENV, "1")
+                .env("NEHA_TEST_DATABASE_URL", &url)
+                .env("NEHA_WORKSPACE_ARCHIVE_IDLE_DAYS", "7")
+                .env_remove("NEHA_WORKER_ALWAYS_ON")
+                .env_remove("NEHA_PG_RUNTIME_ROLE")
+                .env_remove("NEHA_PG_GATEWAY_ROLE")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "archive migration child failed:\n{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        let day = 86_400_000_000_i64;
+
+        let directory = tempfile::tempdir().unwrap();
+        let seed = seed_space(&directory.path().join("home"), Id::new()).await;
+        let _standing = seed_standing_work(&seed).await;
+        let now = Timestamp::now().as_microseconds();
+        let archive_due = now - 60_000_000;
+        let computer = Id::new();
+        {
+            let mut source =
+                open_sqlite_rw(&seed.root.join("db").join(neha_space::SPACE_DATABASE_FILE)).await;
+            sqlx::query(
+                "INSERT INTO computer_workspace_archives \
+                 (computer_id, state, last_awake_at, unassigned_since, archive_generation, \
+                  object_key, sha256, bytes, updated_at) \
+                 VALUES (?, 'active', ?, NULL, 0, NULL, NULL, NULL, ?)",
+            )
+            .bind(computer.to_string())
+            .bind(archive_due - 7 * day)
+            .bind(now)
+            .execute(&mut source)
+            .await
+            .unwrap();
+            source.close().await.unwrap();
+        }
+        let target = TestTarget::fresh(&url).await;
+        let migrated = run_migration(&seed.root, &target, false, false)
+            .await
+            .unwrap()
+            .to_string();
+        assert!(
+            migrated.contains("computer_workspace_archives: 1 -> 1"),
+            "{migrated}"
+        );
+        let next_due: i64 =
+            sqlx::query_scalar("SELECT next_due_at FROM space_next_wakeups WHERE space_id = $1")
+                .bind(*seed.space.as_uuid())
+                .fetch_one(&target.admin)
+                .await
+                .unwrap();
+        assert_eq!(
+            next_due, archive_due,
+            "migration must keep the archive deadline alongside the Standing Work deadline"
+        );
+        let copied: (String, i64, Option<i64>, i64) = sqlx::query_as(
+            "SELECT state, last_awake_at, unassigned_since, archive_generation \
+             FROM computer_workspace_archives WHERE space_id = $1 AND computer_id = $2",
+        )
+        .bind(*seed.space.as_uuid())
+        .bind(computer.to_string())
+        .fetch_one(&target.admin)
+        .await
+        .unwrap();
+        assert_eq!(
+            copied,
+            ("active".to_owned(), archive_due - 7 * day, None, 0)
+        );
+        target.cleanup().await;
+
+        let directory = tempfile::tempdir().unwrap();
+        let seed = seed_space(&directory.path().join("home"), Id::new()).await;
+        let archived_computer = Id::new();
+        {
+            let mut source =
+                open_sqlite_rw(&seed.root.join("db").join(neha_space::SPACE_DATABASE_FILE)).await;
+            sqlx::query(
+                "INSERT INTO computer_workspace_archives \
+                 (computer_id, state, last_awake_at, unassigned_since, archive_generation, \
+                  object_key, sha256, bytes, updated_at) \
+                 VALUES (?, 'archived', ?, NULL, 1, ?, ?, ?, ?)",
+            )
+            .bind(archived_computer.to_string())
+            .bind(1_000_i64)
+            .bind("spaces/s/workspaces/c/gen-1.tar.gz")
+            .bind("digest")
+            .bind(64_i64)
+            .bind(2_000_i64)
+            .execute(&mut source)
+            .await
+            .unwrap();
+            source.close().await.unwrap();
+        }
+        let target = TestTarget::initialized(&url).await;
+        sqlx::query("UPDATE neha_schema SET version = 45, min_reader_version = 45")
+            .execute(&target.admin)
+            .await
+            .unwrap();
+        run_migration(&seed.root, &target, true, false)
+            .await
+            .unwrap();
+        run_migration(&seed.root, &target, false, false)
+            .await
+            .unwrap();
+        let version: (i64, i64) =
+            sqlx::query_as("SELECT version, min_reader_version FROM neha_schema")
+                .fetch_one(&target.admin)
+                .await
+                .unwrap();
+        assert_eq!(version, (45, 45));
+        let minimum: String = sqlx::query_scalar(
+            "SELECT value FROM meta WHERE space_id = $1 AND key = 'min_reader_version'",
+        )
+        .bind(*seed.space.as_uuid())
+        .fetch_one(&target.admin)
+        .await
+        .unwrap();
+        assert_eq!(minimum, "45");
+        let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM events")
+            .fetch_one(&target.admin)
+            .await
+            .unwrap();
+        assert!(rows > 0, "the archiving-enabled migration copied events");
+        let archived: (String, Option<String>) = sqlx::query_as(
+            "SELECT state, object_key FROM computer_workspace_archives \
+             WHERE space_id = $1 AND computer_id = $2",
+        )
+        .bind(*seed.space.as_uuid())
+        .bind(archived_computer.to_string())
+        .fetch_one(&target.admin)
+        .await
+        .unwrap();
+        assert_eq!(
+            archived,
+            (
+                "archived".to_owned(),
+                Some("spaces/s/workspaces/c/gen-1.tar.gz".to_owned())
+            )
+        );
+        let wakeups: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM space_next_wakeups WHERE space_id = $1")
+                .bind(*seed.space.as_uuid())
+                .fetch_one(&target.admin)
+                .await
+                .unwrap();
+        assert_eq!(wakeups, 0, "an archived-only source schedules no wakeup");
+        target.cleanup().await;
+
+        for state in ["active", "archiving", "restoring"] {
+            let directory = tempfile::tempdir().unwrap();
+            let seed = seed_space(&directory.path().join("home"), Id::new()).await;
+            let computer = Id::new();
+            let now = Timestamp::now().as_microseconds();
+            let last_awake_at = now - 8 * day;
+            {
+                let mut source =
+                    open_sqlite_rw(&seed.root.join("db").join(neha_space::SPACE_DATABASE_FILE))
+                        .await;
+                sqlx::query(
+                    "INSERT INTO computer_workspace_archives \
+                     (computer_id, state, last_awake_at, unassigned_since, archive_generation, \
+                      object_key, sha256, bytes, updated_at) \
+                     VALUES (?, ?, ?, NULL, 1, ?, NULL, NULL, ?)",
+                )
+                .bind(computer.to_string())
+                .bind(state)
+                .bind(last_awake_at)
+                .bind("spaces/s/workspaces/c/gen-1-nonce.tar.gz")
+                .bind(now)
+                .execute(&mut source)
+                .await
+                .unwrap();
+                source.close().await.unwrap();
+            }
+            let target = TestTarget::initialized(&url).await;
+            sqlx::query("UPDATE neha_schema SET version = 45, min_reader_version = 45")
+                .execute(&target.admin)
+                .await
+                .unwrap();
+            run_migration(&seed.root, &target, true, false)
+                .await
+                .unwrap();
+            let before_pg: i64 =
+                sqlx::query_scalar("SELECT (EXTRACT(EPOCH FROM now()) * 1000000)::BIGINT")
+                    .fetch_one(&target.admin)
+                    .await
+                    .unwrap();
+            run_migration(&seed.root, &target, false, false)
+                .await
+                .unwrap();
+            let after_pg: i64 =
+                sqlx::query_scalar("SELECT (EXTRACT(EPOCH FROM now()) * 1000000)::BIGINT")
+                    .fetch_one(&target.admin)
+                    .await
+                    .unwrap();
+            let version: (i64, i64) =
+                sqlx::query_as("SELECT version, min_reader_version FROM neha_schema")
+                    .fetch_one(&target.admin)
+                    .await
+                    .unwrap();
+            assert_eq!(version, (45, 45));
+            let next_due: i64 = sqlx::query_scalar(
+                "SELECT next_due_at FROM space_next_wakeups WHERE space_id = $1",
+            )
+            .bind(*seed.space.as_uuid())
+            .fetch_one(&target.admin)
+            .await
+            .unwrap();
+            if state == "active" {
+                assert_eq!(
+                    next_due,
+                    last_awake_at + 7 * day,
+                    "an active row keeps its archive deadline on an expanded 45/45 target"
+                );
+            } else {
+                assert!(
+                    next_due >= before_pg + 60_000_000 && next_due <= after_pg + 60_000_000,
+                    "state {state}: the resume deadline {next_due} must be anchored to migration time \
+                     [{before_pg}, {after_pg}]"
+                );
+            }
+            let copied: (String, i64) = sqlx::query_as(
+                "SELECT state, last_awake_at FROM computer_workspace_archives \
+                 WHERE space_id = $1 AND computer_id = $2",
+            )
+            .bind(*seed.space.as_uuid())
+            .bind(computer.to_string())
+            .fetch_one(&target.admin)
+            .await
+            .unwrap();
+            assert_eq!(copied, (state.to_owned(), last_awake_at));
+            target.cleanup().await;
+        }
     }
 }

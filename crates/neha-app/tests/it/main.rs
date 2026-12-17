@@ -7,7 +7,6 @@ mod diagnostics;
 #[cfg(unix)]
 mod cli_grant;
 mod client;
-mod computer;
 mod deployment;
 #[cfg(feature = "postgres")]
 mod gateway;
