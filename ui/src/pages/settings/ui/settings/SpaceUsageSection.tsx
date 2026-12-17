@@ -1024,9 +1024,7 @@ export default function SpaceUsageSection(props: {
                         {t("settings.spaceUsage.members.limit")}
                       </th>
                       <th scope="col">
-                        <span class="space-usage__sr-only">
-                          {t("settings.spaceUsage.col.actions")}
-                        </span>
+                        <span class="sr-only">{t("settings.spaceUsage.col.actions")}</span>
                       </th>
                     </tr>
                   </thead>
@@ -1111,7 +1109,7 @@ export default function SpaceUsageSection(props: {
                                       </option>
                                     </select>
                                     <Show when={memberMode() === "custom"}>
-                                      <span class="space-usage__sr-only" id={memberHintId}>
+                                      <span class="sr-only" id={memberHintId}>
                                         {t("settings.spaceUsage.input.hint")}
                                       </span>
                                       <input

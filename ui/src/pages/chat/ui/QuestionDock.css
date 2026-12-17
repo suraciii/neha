@@ -12,7 +12,7 @@
     overflow: hidden;
     border-radius: var(--r-lg);
     background: var(--raised);
-    box-shadow: var(--shadow-card);
+    box-shadow: var(--elev-card);
   }
 
   .question-dock__head {

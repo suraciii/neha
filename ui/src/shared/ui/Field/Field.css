@@ -1,0 +1,162 @@
+@layer primitives {
+  .field {
+    display: grid;
+    gap: var(--gap-detail);
+  }
+
+  .field > .segmented {
+    justify-self: start;
+  }
+
+  .field__label {
+    font-size: var(--text-sm);
+    font-weight: 500;
+    letter-spacing: var(--tracking-label);
+    color: var(--ink-2);
+  }
+
+  .field__hint {
+    font-size: var(--text-sm);
+    line-height: 1.45;
+    color: var(--ink-4);
+  }
+
+  .field__hint--warn {
+    color: var(--attention);
+  }
+
+  .field__error {
+    margin: 0;
+    color: var(--danger);
+    font-size: var(--text-sm);
+    line-height: 1.5;
+  }
+
+  .input {
+    width: 100%;
+    height: var(--h-ctl-md);
+    padding: 0 var(--sp-3);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--r-md);
+    background: var(--raised);
+    color: var(--ink);
+    font-size: var(--text-md);
+    line-height: 1.4;
+    transition: border-color var(--dur-fast) var(--ease-soft);
+  }
+
+  /* Geist Mono sits optically taller and wider than Inter/CJK at the same pixel
+     step, so monospace field values step down to 13px to align beside 14px labels
+     and selects. */
+  .input.mono {
+    font-size: var(--text-sm);
+  }
+
+  .input:where(:hover:not(:disabled):not(:focus-visible):not([aria-invalid="true"])) {
+    border-color: var(--control-line);
+  }
+
+  /* A textarea grows to its own content: it never inherits the single-line
+     field height that once turned every one of them into a 40px slit. */
+  textarea.input {
+    height: auto;
+    min-height: 88px;
+    padding-block: 10px;
+    resize: vertical;
+  }
+
+  .input:focus-visible {
+    outline-offset: 0;
+    border-color: var(--ink);
+  }
+
+  .input::placeholder {
+    color: var(--ink-4);
+  }
+
+  .input::-webkit-search-cancel-button {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 14px;
+    height: 14px;
+    background-color: var(--ink-4);
+    -webkit-mask:
+      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14'%3E%3Cpath d='M3 3l8 8M11 3l-8 8' stroke='black' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E")
+      center / contain no-repeat;
+    mask:
+      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14'%3E%3Cpath d='M3 3l8 8M11 3l-8 8' stroke='black' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E")
+      center / contain no-repeat;
+    cursor: pointer;
+  }
+
+  .input[aria-invalid="true"] {
+    border-color: var(--danger);
+  }
+
+  /* Unavailable and locked fields keep their text readable while stepping
+     back from the active surface. */
+  .input:disabled,
+  textarea.input:disabled,
+  select.input:disabled {
+    background: var(--sunken);
+    color: var(--ink-4);
+    opacity: 0.7;
+    cursor: not-allowed;
+  }
+
+  .input[readonly] {
+    background: var(--sunken);
+    color: var(--ink-2);
+  }
+
+  .input:disabled::placeholder {
+    color: var(--ink-4);
+  }
+
+  /* Native selects share the field surface and carry one themed chevron token
+     so every dropdown across the client reads as one control family. */
+  select.input {
+    appearance: none;
+    padding-inline-end: 34px;
+    background-image: var(--select-chevron);
+    background-repeat: no-repeat;
+    background-position: right 10px center;
+    background-size: 15px 15px;
+    cursor: pointer;
+  }
+
+  .select--inline {
+    width: auto;
+    min-width: 148px;
+  }
+
+  /* A filter-bar control is `--h-ctl-sm`; a form control is `--h-ctl-md`. A
+     textarea never inherits the single-line height. */
+  .input--sm {
+    height: var(--h-ctl-sm);
+    font-size: var(--text-sm);
+  }
+
+  .input--multiline {
+    height: auto;
+    min-height: 88px;
+    padding-block: 10px;
+    resize: vertical;
+  }
+
+  @media (max-width: 900px) {
+    /* iOS zooms a focused field under 16px, then leaves the page scrolled. */
+    .input,
+    .input.mono {
+      font-size: 16px;
+    }
+
+    .input--sm:not(.input--multiline):not(textarea) {
+      height: var(--h-ctl-md);
+    }
+
+    .input--sm {
+      font-size: 16px;
+    }
+  }
+}

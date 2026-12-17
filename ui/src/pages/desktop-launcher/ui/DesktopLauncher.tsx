@@ -18,6 +18,12 @@ import SpaceList from "@/shared/ui/SpaceList";
 import "./DesktopLauncher.css";
 import RemoteAccessSection from "./RemoteAccessSection";
 import WelcomeDie from "./WelcomeDie";
+// The desktop entry bundle writes raw primitive classes on its own markup and
+// through SpaceList, so it loads the co-located primitive sheets directly.
+import "@/shared/ui/Banner/Banner.css";
+import "@/shared/ui/Field/Field.css";
+import "@/shared/ui/FilterChip/FilterChip.css";
+import "@/shared/ui/Switch/Switch.css";
 
 function hostLabel(origin: string): string {
   try {

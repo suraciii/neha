@@ -1,0 +1,162 @@
+@layer primitives {
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--sp-2);
+    flex: none;
+    min-height: var(--h-ctl-md);
+    padding: 0 14px;
+    border-radius: var(--r-md);
+    border: 1px solid transparent;
+    font-size: var(--text-sm);
+    font-weight: 500;
+    white-space: nowrap;
+    transition:
+      background-color var(--dur-fast) var(--ease-soft),
+      border-color var(--dur-fast) var(--ease-soft),
+      color var(--dur-fast) var(--ease-soft),
+      transform var(--dur-fast) var(--ease-soft);
+  }
+
+  .btn--primary {
+    background: var(--ink);
+    color: var(--bg);
+  }
+
+  .btn--primary:hover:not(:disabled) {
+    background: var(--ink-2);
+  }
+
+  .btn--wide {
+    width: 100%;
+    min-height: var(--h-ctl-lg);
+  }
+
+  .btn--icon-only {
+    width: var(--h-ctl-sm);
+    height: var(--h-ctl-sm);
+    min-height: var(--h-ctl-sm);
+    padding: 0;
+  }
+
+  .btn--quiet {
+    border-color: var(--line-strong);
+    background: var(--raised);
+    color: var(--ink-2);
+  }
+
+  .btn--quiet:hover:not(:disabled) {
+    border-color: var(--ink-4);
+    background: var(--sunken);
+  }
+
+  /* Low-noise tinted action for list and directory rows: keeps the shared
+     button geometry without repeating heavy outlines down every row. */
+  .btn--soft {
+    border-color: transparent;
+    background: var(--accent-wash);
+    color: var(--ink);
+  }
+
+  .btn--soft:hover:not(:disabled) {
+    background: var(--accent-soft);
+  }
+
+  .btn--danger {
+    border-color: var(--danger-line);
+    background: var(--raised);
+    color: var(--danger);
+  }
+
+  .btn--danger:hover:not(:disabled) {
+    border-color: var(--danger);
+    background: var(--danger-soft);
+  }
+
+  /* One text-button scale: compact (`--h-ctl-sm`), standard (`--h-ctl-md`),
+     and full-width submit (`--h-ctl-lg`). The phone raises `sm` to the 40px
+     touch floor through the control tokens. */
+  .btn--sm {
+    min-height: var(--h-ctl-sm);
+    padding: 0 10px;
+    border-radius: var(--r-sm);
+  }
+
+  .btn--lg {
+    min-height: var(--h-ctl-lg);
+    padding: 0 18px;
+  }
+
+  /* A borderless row action keeps a 40px hit width while its words stay quiet. */
+  .btn--ghost {
+    min-width: 40px;
+    border-color: transparent;
+    background: transparent;
+    color: var(--ink-3);
+  }
+
+  .btn--ghost:hover:not(:disabled) {
+    background: var(--ink-hover-soft);
+    color: var(--ink);
+  }
+
+  .btn--ghost-danger {
+    color: var(--danger);
+  }
+
+  .btn--ghost-danger:hover:not(:disabled) {
+    background: var(--danger-soft);
+    color: var(--danger);
+  }
+
+  /* A text-only action that reads as a quiet link but keeps the shared button
+     geometry: transparent ground, quiet ink, and the compact touch-aware height. */
+  .btn--link {
+    min-height: var(--h-ctl-sm);
+    padding: 2px 0;
+    border-color: transparent;
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: var(--ink-3);
+  }
+
+  .btn--link:hover:not(:disabled) {
+    background: transparent;
+    color: var(--ink);
+  }
+
+  .btn--link:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+
+  .btn[hidden] {
+    display: none;
+  }
+
+  /* A press reads the same wherever it lands: every control gives one pixel. */
+  .btn:active:not(:disabled) {
+    transform: translateY(1px);
+  }
+
+  @media (max-width: 900px) {
+    /* Keep primary form actions on the touch floor. */
+    .btn {
+      min-height: var(--h-ctl-md);
+    }
+
+    .btn--icon-only {
+      min-width: 40px;
+      min-height: 40px;
+    }
+
+    .btn--sm {
+      min-height: var(--h-ctl-md);
+    }
+
+    .btn--lg {
+      min-height: var(--h-ctl-lg);
+    }
+  }
+}

@@ -1,16 +1,32 @@
 import type { JSX } from "@solidjs/web";
 import { Show } from "solid-js";
 
+import { dataAttrs } from "@/shared/lib/dataAttrs";
+import Icon, { type IconName } from "@/shared/ui/Icon";
+import Spinner from "@/shared/ui/Spinner";
+import "./Button.css";
+
 // One text button for the whole client: primary, quiet, soft (low-noise tinted
-// fill for list/directory actions), danger, and ghost, on the 4px height grid.
-export type ButtonVariant = "primary" | "quiet" | "soft" | "danger" | "ghost";
+// fill for list/directory actions), danger, ghost, ghost-danger, and link, on
+// the 4px height grid. A loading button swaps its leading mark for a spinner
+// and refuses the press while keeping its accessible name and size.
+export type ButtonVariant =
+  | "primary"
+  | "quiet"
+  | "soft"
+  | "danger"
+  | "ghost"
+  | "ghost-danger"
+  | "link";
 export type ButtonSize = "sm" | "md" | "lg";
 
 export interface ButtonProps {
   variant?: ButtonVariant;
-  tone?: "neutral" | "danger";
   size?: ButtonSize;
   wide?: boolean;
+  icon?: IconName;
+  iconEnd?: IconName;
+  loading?: boolean;
   href?: string;
   target?: string;
   rel?: string;
@@ -27,16 +43,19 @@ export interface ButtonProps {
   ariaBusy?: boolean;
   title?: string;
   ref?: (element: HTMLButtonElement) => void;
+  anchorRef?: (element: HTMLAnchorElement) => void;
   children?: JSX.Element;
   onClick?: JSX.EventHandlerUnion<HTMLButtonElement, MouseEvent>;
   [key: `data-${string}`]: string | boolean | undefined;
 }
 
 export function buttonClass(props: ButtonProps): string {
+  const variant = props.variant ?? "quiet";
   return [
     "btn",
-    `btn--${props.variant ?? "quiet"}`,
-    props.variant === "ghost" && props.tone === "danger" ? "btn--ghost-danger" : "",
+    `btn--${variant}`,
+    // A ghost-danger button is the ghost control in the danger ink.
+    variant === "ghost-danger" ? "btn--ghost" : "",
     props.size && props.size !== "md" ? `btn--${props.size}` : "",
     props.wide ? "btn--wide" : "",
     props.class ?? "",
@@ -45,20 +64,48 @@ export function buttonClass(props: ButtonProps): string {
     .join(" ");
 }
 
-function dataAttrs(props: ButtonProps): Record<string, string | boolean | undefined> {
-  const result: Record<string, string | boolean | undefined> = {};
-  for (const key of Object.keys(props)) {
-    if (key.startsWith("data-")) {
-      Object.defineProperty(result, key, {
-        enumerable: true,
-        get: () => props[key as `data-${string}`],
-      });
-    }
+function pressBlocked(props: ButtonProps): boolean {
+  return Boolean(props.disabled || props.loading);
+}
+
+// Solid accepts either a plain handler or a bound `[handler, data]` pair; both
+// run against the control the press landed on.
+function callClick(
+  props: ButtonProps,
+  event: MouseEvent & { currentTarget: HTMLAnchorElement; target: Element },
+): void {
+  const handler = props.onClick;
+  if (handler === undefined) return;
+  if (Array.isArray(handler)) {
+    const bound = handler as unknown as [(data: unknown, event: MouseEvent) => void, unknown];
+    bound[0].call(event.currentTarget, bound[1], event);
+  } else {
+    (handler as unknown as (event: MouseEvent) => void).call(event.currentTarget, event);
   }
-  return result;
+}
+
+function buttonContent(props: ButtonProps): JSX.Element {
+  return (
+    <>
+      <Show when={props.loading}>
+        <Spinner size="sm" />
+      </Show>
+      <Show when={props.icon}>
+        {(icon) => (
+          <Show when={!props.loading}>
+            <Icon name={icon()} size="sm" />
+          </Show>
+        )}
+      </Show>
+      {props.children}
+      <Show when={props.iconEnd}>{(icon) => <Icon name={icon()} size="sm" />}</Show>
+    </>
+  );
 }
 
 export default function Button(props: ButtonProps) {
+  const busy = () => Boolean(props.loading || props.ariaBusy);
+
   return (
     <Show
       when={props.href !== undefined}
@@ -69,7 +116,7 @@ export default function Button(props: ButtonProps) {
           class={buttonClass(props)}
           type={props.type ?? "button"}
           form={props.form}
-          disabled={props.disabled}
+          disabled={pressBlocked(props)}
           hidden={props.hidden}
           aria-label={props.ariaLabel}
           aria-pressed={
@@ -80,24 +127,44 @@ export default function Button(props: ButtonProps) {
           }
           aria-controls={props.ariaControls}
           aria-describedby={props.ariaDescribedBy}
-          aria-busy={props.ariaBusy ? "true" : undefined}
+          aria-busy={busy() ? "true" : undefined}
           title={props.title}
           onClick={props.onClick}
         >
-          {props.children}
+          {buttonContent(props)}
         </button>
       }
     >
+      {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: link-shaped toggle */}
       <a
         {...dataAttrs(props)}
+        ref={(element) => props.anchorRef?.(element)}
         class={buttonClass(props)}
         href={props.href}
         target={props.target}
         rel={props.rel}
+        hidden={props.hidden}
         aria-label={props.ariaLabel}
+        aria-pressed={
+          props.ariaPressed === undefined ? undefined : props.ariaPressed ? "true" : "false"
+        }
+        aria-expanded={
+          props.ariaExpanded === undefined ? undefined : props.ariaExpanded ? "true" : "false"
+        }
+        aria-controls={props.ariaControls}
+        aria-describedby={props.ariaDescribedBy}
+        aria-busy={busy() ? "true" : undefined}
+        aria-disabled={pressBlocked(props) ? "true" : undefined}
         title={props.title}
+        onClick={(event) => {
+          if (pressBlocked(props)) {
+            event.preventDefault();
+            return;
+          }
+          callClick(props, event);
+        }}
       >
-        {props.children}
+        {buttonContent(props)}
       </a>
     </Show>
   );

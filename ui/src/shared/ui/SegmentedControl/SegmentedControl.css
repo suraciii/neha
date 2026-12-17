@@ -1,0 +1,62 @@
+@layer primitives {
+  /* A compact switch inside a stream: a sunken 32px track whose items share
+     the width, raised when chosen. */
+  .segmented {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    height: var(--h-ctl-sm);
+    min-width: 0;
+    max-width: 100%;
+    overflow-x: auto;
+    margin: 0;
+    padding: 2px;
+    border: 0;
+    border-radius: var(--r-sm);
+    background: var(--sunken);
+  }
+
+  .segmented__item {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: 1;
+    gap: 5px;
+    height: 100%;
+    padding: 0 var(--sp-3);
+    border-radius: 6px;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    white-space: nowrap;
+    transition:
+      background-color var(--dur-fast) var(--ease-soft),
+      color var(--dur-fast) var(--ease-soft),
+      transform var(--dur-fast) var(--ease-soft);
+  }
+
+  .segmented__item:hover:not(:disabled) {
+    color: var(--ink);
+  }
+
+  .segmented__item:active:not(:disabled) {
+    transform: translateY(1px);
+  }
+
+  .segmented__item[aria-pressed="true"],
+  .segmented__item[aria-selected="true"] {
+    background: var(--raised);
+    color: var(--ink);
+  }
+
+  .segmented__item:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  @media (max-width: 900px) {
+    .segmented {
+      height: var(--h-ctl-md);
+    }
+  }
+}

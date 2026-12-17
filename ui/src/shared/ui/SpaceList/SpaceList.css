@@ -64,8 +64,8 @@
     border-radius: var(--r-md);
     text-align: left;
     transition:
-      background-color 140ms var(--ease-soft),
-      transform 140ms var(--ease-soft);
+      background-color var(--dur-fast) var(--ease-soft),
+      transform var(--dur-fast) var(--ease-soft);
   }
 
   .spacelist__open:hover {
@@ -142,7 +142,7 @@
     padding-right: 6px;
     opacity: 0;
     pointer-events: none;
-    transition: opacity 140ms var(--ease-soft);
+    transition: opacity var(--dur-fast) var(--ease-soft);
   }
 
   .spacelist__row:hover .spacelist__actions,
@@ -160,9 +160,9 @@
     border-radius: var(--r-sm);
     color: var(--ink-3);
     transition:
-      background-color 140ms var(--ease-soft),
-      color 140ms var(--ease-soft),
-      transform 140ms var(--ease-soft);
+      background-color var(--dur-fast) var(--ease-soft),
+      color var(--dur-fast) var(--ease-soft),
+      transform var(--dur-fast) var(--ease-soft);
   }
 
   .spacelist__action:hover:not(:disabled) {

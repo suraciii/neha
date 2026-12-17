@@ -42,8 +42,8 @@
     line-height: 1.4;
     text-align: start;
     transition:
-      background-color 140ms var(--ease-soft),
-      color 140ms var(--ease-soft);
+      background-color var(--dur-fast) var(--ease-soft),
+      color var(--dur-fast) var(--ease-soft);
   }
 
   button.activity__head {
@@ -303,8 +303,8 @@
     line-height: 1.4;
     text-align: start;
     transition:
-      background-color 140ms var(--ease-soft),
-      color 140ms var(--ease-soft);
+      background-color var(--dur-fast) var(--ease-soft),
+      color var(--dur-fast) var(--ease-soft);
   }
 
   button.activity__row {
@@ -402,8 +402,8 @@
     line-height: 1.4;
     cursor: pointer;
     transition:
-      background-color 140ms var(--ease-soft),
-      color 140ms var(--ease-soft);
+      background-color var(--dur-fast) var(--ease-soft),
+      color var(--dur-fast) var(--ease-soft);
   }
 
   .activity__earlier:hover {
@@ -453,8 +453,8 @@
     line-height: 1.4;
     cursor: pointer;
     transition:
-      background-color 140ms var(--ease-soft),
-      color 140ms var(--ease-soft);
+      background-color var(--dur-fast) var(--ease-soft),
+      color var(--dur-fast) var(--ease-soft);
   }
 
   .activity__details:hover,
@@ -491,9 +491,7 @@
     .activity__details:focus-visible,
     .activity__view-full:focus-visible {
       outline: none;
-      box-shadow:
-        0 0 0 1px var(--control-line),
-        0 0 0 3px var(--ink-hover);
+      box-shadow: var(--focus-ring);
     }
   }
 

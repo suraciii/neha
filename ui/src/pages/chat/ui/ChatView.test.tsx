@@ -1121,7 +1121,7 @@ describe("ChatView", () => {
     // No author row repeats the header's identity; each turn keeps a hidden
     // label so assistive tech still hears who wrote it.
     expect(screen.container.querySelectorAll(".chat__author")).toHaveLength(0);
-    expect(texts(screen.container, ".chat__author-sr")).toEqual(["Scout", "Scout", "Mira"]);
+    expect(texts(screen.container, ".chat__turn > .sr-only")).toEqual(["Scout", "Scout", "Mira"]);
     // The burst sits under the day's one centred label, which states its
     // time; an author change does not open a second group.
     expect(texts(screen.container, ".chat__day")).toEqual([

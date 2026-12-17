@@ -66,6 +66,14 @@ import JoinView from "./JoinView";
 import OperatorInvitationControls from "./OperatorInvitationControls";
 import { SpaceDeleteDialog, SpaceLeaveDialog } from "./SpaceDialogs";
 import SpacesHome from "./SpacesHome";
+// The Console entry is its own bundle: its pages and the shared auth views
+// write raw primitive classes, so they load the co-located primitive sheets
+// the main entry already reaches through the component modules.
+import "@/shared/ui/Badge/Badge.css";
+import "@/shared/ui/Banner/Banner.css";
+import "@/shared/ui/Checkbox/Checkbox.css";
+import "@/shared/ui/DetailRow/DetailRow.css";
+import "@/shared/ui/Field/Field.css";
 
 type InvitationStatus = "pending" | "used" | "expired";
 

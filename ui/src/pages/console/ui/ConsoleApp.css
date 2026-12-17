@@ -116,7 +116,7 @@
   .host__section h1,
   .host__card h2 {
     margin: 0;
-    letter-spacing: -0.02em;
+    letter-spacing: var(--tracking-display);
   }
 
   /* A Host page's title carries the display step; a card's section heading stays
@@ -182,7 +182,7 @@
     color: var(--ink-2);
     font-size: var(--text-md);
     text-underline-offset: 3px;
-    transition: color 140ms var(--ease-soft);
+    transition: color var(--dur-fast) var(--ease-soft);
   }
 
   .host__forgot:hover {
@@ -325,7 +325,7 @@
     margin: 0;
     font-size: var(--text-title);
     font-weight: 600;
-    letter-spacing: -0.01em;
+    letter-spacing: var(--tracking-tight);
   }
 
   .host__verify-form {
@@ -433,7 +433,7 @@
     margin: 0;
     font-size: var(--text-title);
     font-weight: 600;
-    letter-spacing: -0.01em;
+    letter-spacing: var(--tracking-tight);
   }
 
   .host__invite-form {
@@ -603,7 +603,7 @@
     margin: 0;
     font-size: var(--text-title);
     font-weight: 600;
-    letter-spacing: -0.01em;
+    letter-spacing: var(--tracking-tight);
   }
 
   .host__space-invite-link-head p {
@@ -719,7 +719,7 @@
     margin: 0;
     font-size: var(--text-lg);
     font-weight: 600;
-    letter-spacing: -0.01em;
+    letter-spacing: var(--tracking-tight);
   }
 
   .host__admin-head p {
@@ -1078,7 +1078,7 @@
     min-height: var(--h-ctl-sm);
     padding: 4px var(--sp-2);
     border-radius: var(--r-sm);
-    transition: background-color 140ms var(--ease-soft);
+    transition: background-color var(--dur-fast) var(--ease-soft);
   }
 
   .host__billing-model-option:hover {
@@ -1218,7 +1218,7 @@
     color: var(--ink);
     font-size: var(--text-md);
     font-weight: 600;
-    letter-spacing: -0.01em;
+    letter-spacing: var(--tracking-tight);
   }
 
   .host__plugins-list {
@@ -1395,7 +1395,7 @@
     color: var(--ink);
     font-size: var(--text-md);
     font-weight: 600;
-    letter-spacing: -0.01em;
+    letter-spacing: var(--tracking-tight);
   }
 
   .host__plugins-oauth-reset {
@@ -1730,7 +1730,7 @@
   .console__brand-name {
     color: var(--ink-2);
     font-size: var(--text-sm);
-    letter-spacing: 0.01em;
+    letter-spacing: var(--tracking-label);
   }
 
   .console__back {

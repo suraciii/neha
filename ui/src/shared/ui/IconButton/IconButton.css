@@ -1,0 +1,122 @@
+@layer primitives {
+  /* One icon target: dense inline (`--h-pill-bar`), standard square
+     (`--h-ctl-sm`), input-adjacent (`--h-ctl-md`), and a navigation circle
+     (`--h-ctl-lg`, 44px on a phone) from the shared height tokens. */
+  .icon-btn {
+    display: inline-grid;
+    place-items: center;
+    flex: none;
+    width: var(--h-ctl-sm);
+    height: var(--h-ctl-sm);
+    border: 1px solid transparent;
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: var(--ink-3);
+    transition:
+      background-color var(--dur-fast) var(--ease-soft),
+      border-color var(--dur-fast) var(--ease-soft),
+      color var(--dur-fast) var(--ease-soft),
+      transform var(--dur-fast) var(--ease-soft);
+  }
+
+  .icon-btn .icon {
+    width: 16px;
+    height: 16px;
+  }
+
+  .icon-btn:hover:not(:disabled) {
+    background: var(--ink-hover-soft);
+    color: var(--ink);
+  }
+
+  .icon-btn:active:not(:disabled) {
+    transform: translateY(1px);
+  }
+
+  .icon-btn--sm {
+    width: var(--h-pill-bar);
+    height: var(--h-pill-bar);
+  }
+
+  .icon-btn--sm .icon {
+    width: 15px;
+    height: 15px;
+  }
+
+  .icon-btn--lg {
+    width: var(--h-ctl-md);
+    height: var(--h-ctl-md);
+  }
+
+  .icon-btn--lg .icon {
+    width: 18px;
+    height: 18px;
+  }
+
+  .icon-btn--circle {
+    border-radius: var(--r-pill);
+  }
+
+  .icon-btn--outline {
+    border-color: var(--line-strong);
+    background: var(--raised);
+    color: var(--ink-2);
+  }
+
+  .icon-btn--outline:hover:not(:disabled) {
+    border-color: var(--ink-4);
+    background: var(--sunken);
+    color: var(--ink);
+  }
+
+  .icon-btn--primary {
+    background: var(--ink);
+    color: var(--bg);
+  }
+
+  .icon-btn--primary:hover:not(:disabled) {
+    background: var(--ink-2);
+    color: var(--bg);
+  }
+
+  .icon-btn--soft {
+    background: var(--accent-wash);
+    color: var(--ink);
+  }
+
+  .icon-btn--soft:hover:not(:disabled) {
+    background: var(--accent-soft);
+    color: var(--ink);
+  }
+
+  /* A dangerous icon target carries its soft danger ground at rest, so the
+     warning reads before the pointer arrives. */
+  .icon-btn--danger {
+    background: var(--danger-soft);
+    color: var(--danger);
+  }
+
+  .icon-btn--danger:hover:not(:disabled) {
+    background: var(--danger-line);
+    color: var(--danger);
+  }
+
+  @media (max-width: 900px) {
+    .icon-btn,
+    .icon-btn--sm,
+    .icon-btn--lg {
+      width: var(--h-ctl-md);
+      height: var(--h-ctl-md);
+    }
+
+    .icon-btn--circle {
+      width: var(--h-ctl-lg);
+      height: var(--h-ctl-lg);
+    }
+
+    .icon-btn--circle .icon {
+      width: 18px;
+      height: 18px;
+    }
+  }
+}

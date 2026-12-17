@@ -544,7 +544,7 @@ export default function ModelSection(props: ModelSectionProps) {
                             <ModelCaps model={model} />
                           </span>
                           <Show when={model.is_default}>
-                            <span class="badge badge--default">{t("model.default")}</span>
+                            <span class="badge badge--accent">{t("model.default")}</span>
                           </Show>
                         </label>
                       )}

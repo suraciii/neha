@@ -13,11 +13,9 @@
     margin: 0 16px 12px;
     border-radius: 16px;
     background: var(--raised);
-    /* A hairline ring and one soft elevation, so the screen sits on the Chat
-       like a framed picture rather than a boxed-in panel. */
-    box-shadow:
-      0 0 0 1px var(--line),
-      var(--shadow-card);
+    /* The elevation carries its own hairline ring and soft lift, so the screen
+       sits on the Chat like a framed picture rather than a boxed-in panel. */
+    box-shadow: var(--elev-card);
     overflow: hidden;
   }
 
@@ -139,7 +137,7 @@
     position: relative;
     overflow: hidden;
     opacity: 0;
-    transition: opacity 160ms var(--ease-soft);
+    transition: opacity var(--dur-base) var(--ease-soft);
   }
 
   .screen__viewport--live .screen__view {
@@ -158,7 +156,7 @@
    removes the class before its own transform is applied. */
 
   .screen__stage--animate {
-    transition: transform 200ms var(--ease-soft);
+    transition: transform var(--dur-base) var(--ease-soft);
   }
 
   /* noVNC creates its own canvas here, so the box owns the display's size. */
@@ -282,9 +280,9 @@
     text-decoration: none;
     cursor: pointer;
     transition:
-      background-color 140ms var(--ease-soft),
-      border-color 140ms var(--ease-soft),
-      transform 140ms var(--ease-soft);
+      background-color var(--dur-fast) var(--ease-soft),
+      border-color var(--dur-fast) var(--ease-soft),
+      transform var(--dur-fast) var(--ease-soft);
   }
 
   .screen__retry:hover:not(:disabled) {
@@ -655,9 +653,9 @@
     color: var(--ink-3);
     cursor: pointer;
     transition:
-      background-color 140ms var(--ease-soft),
-      color 140ms var(--ease-soft),
-      transform 140ms var(--ease-soft);
+      background-color var(--dur-fast) var(--ease-soft),
+      color var(--dur-fast) var(--ease-soft),
+      transform var(--dur-fast) var(--ease-soft);
   }
 
   .screen__tool .icon {
@@ -730,8 +728,8 @@
     color: var(--ink-3);
     cursor: pointer;
     transition:
-      background-color 140ms var(--ease-soft),
-      color 140ms var(--ease-soft);
+      background-color var(--dur-fast) var(--ease-soft),
+      color var(--dur-fast) var(--ease-soft);
   }
 
   .screen__mode-btn .icon {
@@ -768,10 +766,10 @@
     white-space: nowrap;
     cursor: pointer;
     transition:
-      background-color 140ms var(--ease-soft),
-      border-color 140ms var(--ease-soft),
-      color 140ms var(--ease-soft),
-      transform 140ms var(--ease-soft);
+      background-color var(--dur-fast) var(--ease-soft),
+      border-color var(--dur-fast) var(--ease-soft),
+      color var(--dur-fast) var(--ease-soft),
+      transform var(--dur-fast) var(--ease-soft);
   }
 
   .screen__fit:hover:not(:disabled) {
@@ -836,9 +834,9 @@
     cursor: pointer;
     touch-action: manipulation;
     transition:
-      background-color 140ms var(--ease-soft),
-      border-color 140ms var(--ease-soft),
-      color 140ms var(--ease-soft);
+      background-color var(--dur-fast) var(--ease-soft),
+      border-color var(--dur-fast) var(--ease-soft),
+      color var(--dur-fast) var(--ease-soft);
   }
 
   .screen__key .icon {
@@ -1005,9 +1003,9 @@
     overflow-wrap: anywhere;
     cursor: pointer;
     transition:
-      background-color 140ms var(--ease-soft),
-      border-color 140ms var(--ease-soft),
-      color 140ms var(--ease-soft);
+      background-color var(--dur-fast) var(--ease-soft),
+      border-color var(--dur-fast) var(--ease-soft),
+      color var(--dur-fast) var(--ease-soft);
   }
 
   .screen__vault-field:hover {

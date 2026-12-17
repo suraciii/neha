@@ -119,8 +119,8 @@
     line-height: 1.55;
     text-align: start;
     transition:
-      background-color 140ms var(--ease-soft),
-      border-color 140ms var(--ease-soft);
+      background-color var(--dur-fast) var(--ease-soft),
+      border-color var(--dur-fast) var(--ease-soft);
   }
 
   .board-lanes__card:hover {
@@ -164,7 +164,7 @@
 
   .board-lanes__why--blocked {
     color: var(--ink);
-    font-weight: 550;
+    font-weight: 500;
   }
 
   .board-lanes__why--failed {
@@ -291,7 +291,7 @@
 
   .board-lanes--stacked .board-lanes__card-name {
     font-size: var(--text-md);
-    font-weight: 550;
+    font-weight: 500;
   }
 
   .board-lanes--stacked .board-lanes__why {
@@ -345,7 +345,7 @@
   }
 
   .board-lanes__card:hover:not(:disabled) {
-    box-shadow: var(--shadow-card);
+    box-shadow: var(--elev-card);
   }
 
   .board-lanes__card.is-selected {

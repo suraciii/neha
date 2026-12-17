@@ -2,7 +2,7 @@ import { fireEvent, render } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import TabBar from "@/shared/ui/TabBar";
+import TabBar, { Tab, TabPanel } from "@/shared/ui/TabBar";
 
 afterEach(() => {
   document.body.replaceChildren();
@@ -190,5 +190,82 @@ describe("the tab bar's boundaries", () => {
     only.focus();
     flush(() => fireEvent.keyDown(only, { key: "ArrowRight" }));
     expect(choose).not.toHaveBeenCalled();
+  });
+});
+
+describe("the Tab and TabPanel primitives", () => {
+  it("renders tab roles with controls, roving tab stops, and a linked panel", () => {
+    const [value, setValue] = createSignal<(typeof TABS)[number]>("Stream");
+    const view = render(() => (
+      <div>
+        <TabBar label="Group view">
+          {TABS.map((name) => (
+            <Tab
+              id={`tab-${name}`}
+              controls={`panel-${name}`}
+              selected={value() === name}
+              onClick={() => setValue(name)}
+            >
+              {name}
+            </Tab>
+          ))}
+        </TabBar>
+        <TabPanel id={`panel-${value()}`} labelledBy={`tab-${value()}`}>
+          {value()} panel
+        </TabPanel>
+      </div>
+    ));
+    const tabs = Array.from(view.container.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+    expect(tabs.map((tab) => tab.className)).toEqual(["tab-pill", "tab-pill", "tab-pill"]);
+    expect(tabs[0]?.id).toBe("tab-Stream");
+    expect(tabs[0]?.getAttribute("aria-controls")).toBe("panel-Stream");
+    expect(tabs.map((tab) => tab.getAttribute("aria-selected"))).toEqual([
+      "true",
+      "false",
+      "false",
+    ]);
+    expect(tabs.map((tab) => tab.getAttribute("tabindex"))).toEqual(["0", "-1", "-1"]);
+
+    const panel = view.container.querySelector<HTMLElement>('[role="tabpanel"]');
+    if (!panel) throw new Error("no tab panel");
+    expect(panel.className).toBe("tab-panel");
+    expect(panel.id).toBe("panel-Stream");
+    expect(panel.getAttribute("aria-labelledby")).toBe("tab-Stream");
+    expect(panel.getAttribute("tabindex")).toBe("0");
+
+    flush(() => fireEvent.click(tabs[1] as Element));
+    expect(value()).toBe("Threads");
+    expect(tabs[1]?.getAttribute("aria-selected")).toBe("true");
+    expect(tabs.map((tab) => tab.getAttribute("tabindex"))).toEqual(["-1", "0", "-1"]);
+    expect(view.container.querySelector('[role="tabpanel"]')?.id).toBe("panel-Threads");
+    expect(panel.getAttribute("aria-labelledby")).toBe("tab-Threads");
+  });
+
+  it("walks Tab primitives with the bar's arrow keys and skips a disabled tab", () => {
+    const [value, setValue] = createSignal<(typeof TABS)[number]>("Stream");
+    const view = render(() => (
+      <TabBar label="Group view">
+        {TABS.map((name) => (
+          <Tab
+            selected={value() === name}
+            disabled={name === "Threads"}
+            onClick={() => setValue(name)}
+          >
+            {name}
+          </Tab>
+        ))}
+      </TabBar>
+    ));
+    const stream = view.getByText("Stream");
+    stream.focus();
+    key("ArrowRight");
+    expect(value()).toBe("Canvas");
+    expect(document.activeElement?.textContent).toBe("Canvas");
+    key("ArrowLeft");
+    expect(value()).toBe("Stream");
+    key("End");
+    expect(value()).toBe("Canvas");
+    key("Home");
+    expect(value()).toBe("Stream");
   });
 });

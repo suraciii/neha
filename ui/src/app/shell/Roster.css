@@ -7,10 +7,10 @@
   .roster__new,
   .roster__account {
     transition:
-      background-color 140ms var(--ease-soft),
-      border-color 140ms var(--ease-soft),
-      color 140ms var(--ease-soft),
-      transform 140ms var(--ease-soft);
+      background-color var(--dur-fast) var(--ease-soft),
+      border-color var(--dur-fast) var(--ease-soft),
+      color var(--dur-fast) var(--ease-soft),
+      transform var(--dur-fast) var(--ease-soft);
   }
 
   /* -------------------------------------------------------------- roster --- */
@@ -82,8 +82,8 @@
     color: var(--ink);
     text-align: left;
     transition:
-      background-color 140ms var(--ease-soft),
-      transform 140ms var(--ease-soft);
+      background-color var(--dur-fast) var(--ease-soft),
+      transform var(--dur-fast) var(--ease-soft);
   }
 
   .spacechip:hover {
@@ -117,7 +117,7 @@
     white-space: nowrap;
     font-size: var(--text-md);
     font-weight: 500;
-    letter-spacing: -0.01em;
+    letter-spacing: var(--tracking-tight);
   }
 
   .spacechip__caret {
@@ -281,10 +281,10 @@
     pointer-events: none;
     transform: translateY(-50%);
     transition:
-      opacity 140ms var(--ease-soft),
-      background-color 140ms var(--ease-soft),
-      color 140ms var(--ease-soft),
-      transform 140ms var(--ease-soft);
+      opacity var(--dur-fast) var(--ease-soft),
+      background-color var(--dur-fast) var(--ease-soft),
+      color var(--dur-fast) var(--ease-soft),
+      transform var(--dur-fast) var(--ease-soft);
   }
 
   .roster__row-more .icon {
@@ -477,7 +477,7 @@
     padding: 10px 12px 11px;
     border-radius: var(--r-lg);
     background: var(--raised);
-    box-shadow: var(--shadow-pop);
+    box-shadow: var(--elev-popover);
     text-align: left;
   }
 
@@ -566,15 +566,6 @@
   .roster__peek-more[aria-expanded="true"] {
     opacity: 1;
     pointer-events: auto;
-  }
-
-  .roster__sr {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-    white-space: nowrap;
   }
 
   /* The state dot's 2px cutout ring takes the ground the picture stands on,
@@ -873,7 +864,7 @@
     padding: 6px 0;
     border-radius: var(--r-sm);
     font-size: var(--text-md);
-    transition: background-color 140ms var(--ease-soft);
+    transition: background-color var(--dur-fast) var(--ease-soft);
   }
 
   .group-sheet__choice:hover {
@@ -894,7 +885,7 @@
     min-height: 44px;
     padding: 6px 8px;
     border-radius: var(--r-sm);
-    transition: background-color 140ms var(--ease-soft);
+    transition: background-color var(--dur-fast) var(--ease-soft);
   }
 
   .group-members__row + .group-members__row {

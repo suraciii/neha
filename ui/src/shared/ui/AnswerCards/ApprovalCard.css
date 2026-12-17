@@ -47,7 +47,7 @@
     margin: 0;
     font-size: var(--text-base);
     font-weight: 600;
-    letter-spacing: -0.008em;
+    letter-spacing: var(--tracking-tight);
     line-height: 1.4;
     /* A server names its own tool, and the name can be long: the heading wraps
      it inside the card instead of widening the page. */
@@ -308,7 +308,7 @@
     border-radius: var(--r-md);
     text-align: start;
     line-height: 1.5;
-    transition: background-color 140ms var(--ease-soft);
+    transition: background-color var(--dur-fast) var(--ease-soft);
   }
 
   .question__option[aria-pressed="false"]:hover:not(:disabled) {
@@ -432,7 +432,7 @@
     color: var(--ink);
     font-size: var(--text-base);
     font-weight: 600;
-    letter-spacing: -0.008em;
+    letter-spacing: var(--tracking-tight);
     line-height: 1.35;
     overflow-wrap: anywhere;
   }
@@ -632,6 +632,23 @@
     }
     .credential__trailing {
       margin-inline-start: auto;
+    }
+  }
+}
+
+/* Standalone content shares a single elevation in Chats and Threads. The
+   Approval Card keeps the primitives layer it had in the shared sheet so the
+   card's own page rules still win where they overlap. */
+@layer primitives {
+  .approval {
+    border-radius: var(--r-xl);
+    background: var(--card-surface);
+    box-shadow: var(--elev-card);
+  }
+
+  @media (forced-colors: active) {
+    .approval {
+      outline: 1px solid CanvasText;
     }
   }
 }

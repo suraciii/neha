@@ -35,7 +35,7 @@
     left: calc(50% - 1px);
     width: 2px;
     background: transparent;
-    transition: background-color 140ms var(--ease-soft);
+    transition: background-color var(--dur-fast) var(--ease-soft);
   }
 
   .pane-resizer:hover::before {

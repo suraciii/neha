@@ -1,4 +1,5 @@
 import type { JSX } from "@solidjs/web";
+import "./TabBar.css";
 
 // A page's own navigation: a single-row scrollable list of quiet 32px tab pills
 // (40px on a phone), one selected. Items render as `.tab-pill` buttons with

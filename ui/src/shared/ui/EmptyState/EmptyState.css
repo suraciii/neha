@@ -1,0 +1,62 @@
+@layer primitives {
+  /* One empty / no-match layout shared across pages, dialogs, and sidebars:
+     14px semibold title, 13px muted description, and optional action. */
+  .empty-state {
+    display: grid;
+    gap: var(--sp-2);
+    justify-items: center;
+    text-align: center;
+    padding: var(--sp-6) var(--sp-4);
+  }
+
+  .empty-state--sm {
+    gap: var(--sp-1);
+    padding: var(--sp-4) var(--sp-3);
+  }
+
+  .empty-state--lg {
+    gap: var(--sp-3);
+    padding: var(--sp-7) var(--sp-4);
+  }
+
+  .empty-state__icon {
+    display: inline-grid;
+    place-items: center;
+    color: var(--ink-4);
+  }
+
+  .empty-state__illustration {
+    display: grid;
+    place-items: center;
+    color: var(--ink-4);
+  }
+
+  .empty-state--start {
+    justify-items: start;
+    text-align: left;
+    padding: var(--sp-4) 0;
+  }
+
+  .empty-state__title {
+    margin: 0;
+    max-width: 100%;
+    font-size: var(--text-md);
+    font-weight: 600;
+    line-height: 20px;
+    color: var(--ink);
+    overflow-wrap: anywhere;
+  }
+
+  .empty-state__description {
+    margin: 0;
+    max-width: 42ch;
+    font-size: var(--text-sm);
+    line-height: 19px;
+    color: var(--ink-4);
+    overflow-wrap: anywhere;
+  }
+
+  .empty-state__action {
+    margin-top: var(--sp-1);
+  }
+}

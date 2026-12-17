@@ -179,12 +179,12 @@
     border-radius: var(--r-sm);
     color: var(--ink-2);
     font-size: var(--text-md);
-    font-weight: 450;
+    font-weight: 500;
     text-align: start;
     transition:
-      background-color 140ms var(--ease-soft),
-      color 140ms var(--ease-soft),
-      transform 140ms var(--ease-soft);
+      background-color var(--dur-fast) var(--ease-soft),
+      color var(--dur-fast) var(--ease-soft),
+      transform var(--dur-fast) var(--ease-soft);
   }
 
   .settings__item:hover {
@@ -194,7 +194,7 @@
   .settings__item.is-active {
     background: var(--accent-soft);
     color: var(--ink);
-    font-weight: 550;
+    font-weight: 600;
   }
 
   .settings__item:active {
@@ -241,11 +241,11 @@
     border-radius: var(--r-sm);
     color: var(--ink-2);
     font-size: var(--text-md);
-    font-weight: 450;
+    font-weight: 500;
     text-decoration: none;
     transition:
-      background-color 140ms var(--ease-soft),
-      color 140ms var(--ease-soft);
+      background-color var(--dur-fast) var(--ease-soft),
+      color var(--dur-fast) var(--ease-soft);
   }
 
   .settings__nav-link:hover {
@@ -371,9 +371,9 @@
     font-size: var(--text-md);
     text-align: start;
     transition:
-      background-color 140ms var(--ease-soft),
-      border-color 140ms var(--ease-soft),
-      transform 140ms var(--ease-soft);
+      background-color var(--dur-fast) var(--ease-soft),
+      border-color var(--dur-fast) var(--ease-soft),
+      transform var(--dur-fast) var(--ease-soft);
   }
 
   .model-default:hover:not(:disabled) {
@@ -456,7 +456,7 @@
     padding: 6px;
     border-radius: var(--r-lg);
     background: var(--raised);
-    box-shadow: var(--shadow-pop);
+    box-shadow: var(--elev-popover);
   }
 
   .model-picker__body {
@@ -509,7 +509,7 @@
     border-radius: var(--r-sm);
     color: var(--ink);
     font-size: var(--text-md);
-    transition: background-color 140ms var(--ease-soft);
+    transition: background-color var(--dur-fast) var(--ease-soft);
   }
 
   .model-picker__row input {
@@ -529,7 +529,7 @@
      its label, which keeps its text above 4.5:1 in both themes and its shape
      distinct from the row. */
 
-  .model-picker__row.is-active .badge--default {
+  .model-picker__row.is-active .badge--accent {
     border-color: var(--ink);
     background: var(--ink);
     color: var(--raised);
@@ -699,7 +699,7 @@
     gap: var(--sp-3);
     padding: 8px 6px;
     border-radius: var(--r-sm);
-    transition: background-color 140ms var(--ease-soft);
+    transition: background-color var(--dur-fast) var(--ease-soft);
   }
 
   .model-row:hover {
@@ -780,7 +780,7 @@
     color: var(--ink-3);
     font-size: var(--text-sm);
     text-align: start;
-    transition: color 140ms var(--ease-soft);
+    transition: color var(--dur-fast) var(--ease-soft);
   }
 
   .model-catalog__toggle:hover {
@@ -827,7 +827,7 @@
     align-items: center;
     width: 100%;
     cursor: pointer;
-    transition: background-color 140ms var(--ease-soft);
+    transition: background-color var(--dur-fast) var(--ease-soft);
   }
 
   .settings-choice > input[type="radio"] {

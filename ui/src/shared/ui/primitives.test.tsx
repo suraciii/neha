@@ -9,6 +9,7 @@ import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import Checkbox from "@/shared/ui/Checkbox";
 import DialogShell from "@/shared/ui/DialogShell";
+import { Field, Input } from "@/shared/ui/Field";
 import IconButton from "@/shared/ui/IconButton";
 import Popover from "@/shared/ui/Popover";
 import Radio from "@/shared/ui/Radio";
@@ -129,6 +130,83 @@ describe("the dialog shell", () => {
     expect(shortcutLayerCount()).toBe(before + 1);
     closeShortcutLayer();
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("expands an expandable dialog without changing its role or labels", () => {
+    const onClose = vi.fn();
+    const view = render(() => (
+      <DialogShell
+        title="Inspect"
+        closeLabel="Close"
+        expandable
+        expandLabel="Expand dialog"
+        collapseLabel="Collapse dialog"
+        onClose={onClose}
+      >
+        <p>Body</p>
+      </DialogShell>
+    ));
+    const dialog = document.querySelector<HTMLElement>(".dialog");
+    if (!dialog) throw new Error("no dialog");
+    const toggle = document.querySelector<HTMLButtonElement>(".dialog__expand");
+    if (!toggle) throw new Error("no expand control");
+    expect(dialog.getAttribute("role")).toBe("dialog");
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(toggle.getAttribute("aria-label")).toBe("Expand dialog");
+    expect(dialog.className).not.toContain("dialog--expanded");
+
+    flush(() => fireEvent.click(toggle));
+    expect(dialog.className).toContain("dialog--expanded");
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(toggle.getAttribute("aria-label")).toBe("Collapse dialog");
+    // Expanding changes the geometry class only: the dialog role stays put.
+    expect(dialog.getAttribute("role")).toBe("dialog");
+
+    // A close request drops the expansion even while the shell stays mounted.
+    const closeButton = document.querySelector<HTMLButtonElement>(".dialog__close");
+    if (!closeButton) throw new Error("no close control");
+    flush(() => fireEvent.click(closeButton));
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(dialog.className).not.toContain("dialog--expanded");
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+
+    flush(() => fireEvent.click(toggle));
+    expect(dialog.className).toContain("dialog--expanded");
+    flush(() => fireEvent.click(toggle));
+    expect(dialog.className).not.toContain("dialog--expanded");
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    view.unmount();
+  });
+
+  it("omits the expand control unless asked and reopens collapsed", () => {
+    const plain = render(() => (
+      <DialogShell title="Plain" closeLabel="Close" onClose={() => undefined}>
+        <p>Body</p>
+      </DialogShell>
+    ));
+    expect(document.querySelector(".dialog__expand")).toBeNull();
+    plain.unmount();
+
+    const first = render(() => (
+      <DialogShell title="Inspect" closeLabel="Close" expandable onClose={() => undefined}>
+        <p>Body</p>
+      </DialogShell>
+    ));
+    const toggle = document.querySelector<HTMLButtonElement>(".dialog__expand");
+    if (!toggle) throw new Error("no expand control");
+    // Neutral fallbacks stand in when a caller passes no labels.
+    expect(toggle.getAttribute("aria-label")).toBe("Expand dialog");
+    flush(() => fireEvent.click(toggle));
+    expect(document.querySelector(".dialog")?.className).toContain("dialog--expanded");
+    first.unmount();
+
+    render(() => (
+      <DialogShell title="Inspect" closeLabel="Close" expandable onClose={() => undefined}>
+        <p>Body</p>
+      </DialogShell>
+    ));
+    expect(document.querySelector(".dialog__expand")?.getAttribute("aria-expanded")).toBe("false");
+    expect(document.querySelector(".dialog")?.className).not.toContain("dialog--expanded");
   });
 });
 
@@ -345,5 +423,47 @@ describe("the unified input, choice, status, and tab primitives", () => {
     expect(tablist.tagName).toBe("DIV");
     fireEvent.click(element(view, 'button[role="tab"][aria-selected="false"]'));
     expect(onTab).toHaveBeenCalledWith("b");
+  });
+});
+
+describe("the patched primitive contracts", () => {
+  it("links a Field's label and messages to its control without explicit ids", () => {
+    const view = render(() => (
+      <Field label="Display name" hint="Shown to others." error="Enter a name.">
+        <Input />
+      </Field>
+    ));
+    const input = element<HTMLInputElement>(view, "input");
+    const label = element(view, ".field__label");
+    const hint = element(view, ".field__hint");
+    const error = element(view, ".field__error");
+    expect(label.tagName).toBe("LABEL");
+    expect(label.getAttribute("for")).toBe(input.id);
+    expect(input.id).not.toBe("");
+    expect(hint.compareDocumentPosition(error) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+    expect(input.getAttribute("aria-describedby")).toBe(`${hint.id} ${error.id}`);
+    expect(input.getAttribute("aria-invalid")).toBe("true");
+  });
+
+  it("adds the link button and the accent badge tone beside the existing defaults", () => {
+    const view = render(() => (
+      <div>
+        <Button variant="link" loading>
+          Open
+        </Button>
+        <Badge tone="accent" dot count={2}>
+          Active
+        </Badge>
+      </div>
+    ));
+    const link = element<HTMLButtonElement>(view, "button.btn--link");
+    expect(link.getAttribute("aria-busy")).toBe("true");
+    expect(link.disabled).toBe(true);
+    expect(link.querySelector(".spinner")).toBeTruthy();
+    const badge = element(view, ".badge--accent");
+    expect(badge.querySelector(".badge__dot")).toBeTruthy();
+    expect(badge.querySelector(".badge__count")?.textContent).toBe("2");
   });
 });

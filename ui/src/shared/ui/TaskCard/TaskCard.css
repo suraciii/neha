@@ -1,4 +1,17 @@
 @layer primitives {
+  /* The Task Card shares the standalone content elevation. */
+  .task-card {
+    border-radius: var(--r-xl);
+    background: var(--card-surface);
+    box-shadow: var(--elev-card);
+  }
+
+  @media (forced-colors: active) {
+    .task-card {
+      outline: 1px solid CanvasText;
+    }
+  }
+
   .task-card {
     container-type: inline-size;
     display: grid;

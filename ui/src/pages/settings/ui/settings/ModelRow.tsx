@@ -67,7 +67,7 @@ export default function ModelRow(props: {
           <div class="model-row__title">
             <span class="model-row__name">{name()}</span>
             <Show when={model().is_default}>
-              <span class="badge badge--default">{t("model.default")}</span>
+              <span class="badge badge--accent">{t("model.default")}</span>
             </Show>
             <Show when={!enabled()}>
               <span class="badge">{t("model.disabled")}</span>

@@ -71,7 +71,7 @@
   .usage-ledger__chevron {
     flex: none;
     color: var(--ink-3);
-    transition: transform 140ms var(--ease-soft);
+    transition: transform var(--dur-fast) var(--ease-soft);
   }
 
   .usage-ledger__details[open] .usage-ledger__chevron {

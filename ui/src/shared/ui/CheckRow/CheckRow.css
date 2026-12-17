@@ -1,0 +1,22 @@
+@layer primitives {
+  /* One checkbox row: the label and note stay together, then the control keeps a
+     finger-sized target without letting the native box set the visual shape. */
+  .check-row {
+    gap: 2px var(--sp-5);
+    align-items: center;
+  }
+
+  .check-row .detail-row__label {
+    font-weight: 500;
+  }
+
+  .check-row .detail-row__value {
+    display: grid;
+    justify-items: end;
+    gap: 4px;
+  }
+
+  .check-row .check-row__feedback {
+    width: 100%;
+  }
+}

@@ -1,0 +1,35 @@
+@layer primitives {
+  .subpage-form-foot {
+    display: grid;
+    gap: var(--gap-item);
+    min-width: 0;
+    padding: var(--sp-4) 0;
+    border-top: 1px solid var(--line);
+  }
+
+  .subpage-form-foot__error {
+    margin: 0;
+  }
+
+  .subpage-form-foot__bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--gap-item);
+    min-width: 0;
+  }
+
+  .subpage-form-foot__start,
+  .subpage-form-foot__end {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--gap-cluster);
+    min-width: 0;
+  }
+
+  .subpage-form-foot__end {
+    margin-left: auto;
+  }
+}

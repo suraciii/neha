@@ -80,8 +80,7 @@
     justify-content: flex-start;
   }
 
-  .vault-field__file-input,
-  .vault-field__sr {
+  .vault-field__file-input {
     position: absolute;
     width: 1px;
     height: 1px;

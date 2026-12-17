@@ -97,7 +97,7 @@
     gap: 3px;
     padding: 10px 12px;
     border-top: 1px solid var(--line-soft);
-    transition: background-color 140ms var(--ease-soft);
+    transition: background-color var(--dur-fast) var(--ease-soft);
   }
 
   .provider-preview__row:first-child {
@@ -215,10 +215,10 @@
     font-weight: 500;
     cursor: pointer;
     transition:
-      border-color 140ms var(--ease-soft),
-      background-color 140ms var(--ease-soft),
-      color 140ms var(--ease-soft),
-      transform 140ms var(--ease-soft);
+      border-color var(--dur-fast) var(--ease-soft),
+      background-color var(--dur-fast) var(--ease-soft),
+      color var(--dur-fast) var(--ease-soft),
+      transform var(--dur-fast) var(--ease-soft);
   }
 
   .provider-quick__action:hover:not(:disabled) {
@@ -286,9 +286,9 @@
     text-align: start;
     cursor: pointer;
     transition:
-      border-color 140ms var(--ease-soft),
-      background-color 140ms var(--ease-soft),
-      transform 140ms var(--ease-soft);
+      border-color var(--dur-fast) var(--ease-soft),
+      background-color var(--dur-fast) var(--ease-soft),
+      transform var(--dur-fast) var(--ease-soft);
   }
 
   .provider-catalog__card:hover:not(:disabled) {

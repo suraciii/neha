@@ -1,0 +1,18 @@
+@layer primitives {
+  /* Every portaled surface: fixed above the dialog tier, shadow only, no edge. */
+  .popover {
+    position: fixed;
+    z-index: var(--z-portal);
+    max-height: calc(100vh - 24px);
+    overflow: auto;
+    border-radius: var(--r-lg);
+    background: var(--raised);
+    box-shadow: var(--elev-popover);
+  }
+
+  @media (forced-colors: active) {
+    .popover {
+      outline: 1px solid CanvasText;
+    }
+  }
+}

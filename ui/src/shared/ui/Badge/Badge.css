@@ -1,0 +1,59 @@
+@layer primitives {
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    width: fit-content;
+    max-width: 100%;
+    height: var(--h-badge);
+    padding: 0 8px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-pill);
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    white-space: nowrap;
+  }
+
+  .badge__dot {
+    width: 6px;
+    height: 6px;
+    flex: none;
+    border-radius: 50%;
+    background: currentColor;
+  }
+
+  .badge__count {
+    font-variant-numeric: tabular-nums;
+  }
+
+  .badge--accent {
+    border-color: var(--line-strong);
+    background: var(--accent-soft);
+    color: var(--ink);
+  }
+
+  .badge--subtle {
+    border-color: transparent;
+    background: var(--sunken);
+    color: var(--ink-2);
+  }
+
+  .badge--success {
+    border-color: var(--success-line);
+    background: var(--success-soft);
+    color: var(--success);
+  }
+
+  /* Warning stays in the neutral attention ink rather than borrowing danger. */
+  .badge--warning {
+    border-color: var(--attention-line);
+    background: var(--attention-soft);
+    color: var(--attention);
+  }
+
+  .badge--danger {
+    border-color: var(--danger-line);
+    background: var(--danger-soft);
+    color: var(--danger);
+  }
+}

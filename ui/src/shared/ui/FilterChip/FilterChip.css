@@ -1,0 +1,89 @@
+@layer primitives {
+  .chip--button {
+    transition:
+      background-color var(--dur-fast) var(--ease-soft),
+      border-color var(--dur-fast) var(--ease-soft),
+      color var(--dur-fast) var(--ease-soft),
+      transform var(--dur-fast) var(--ease-soft);
+  }
+
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    width: fit-content;
+    max-width: 100%;
+    height: var(--h-badge);
+    padding: 0 8px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-pill);
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    white-space: nowrap;
+  }
+
+  .chip--button {
+    height: auto;
+    min-height: var(--h-ctl-sm);
+    padding: 0 var(--sp-3);
+    border-radius: 999px;
+    background: var(--raised);
+    font-size: var(--text-sm);
+  }
+
+  /* A chip that wraps a checkbox is a label; the ring follows the control it
+     holds, because the label itself never takes focus. A button chip keeps the
+     global keyboard-only ring. */
+  .chip--button:where(:has(input:focus-visible)) {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  .chip--button:hover {
+    border-color: var(--line-strong);
+    background: var(--sunken);
+  }
+
+  /* A chosen filter keeps one look everywhere: the soft selected fill, a strong
+     edge, and the ink itself. It follows the hover rule so choosing a chip wins
+     over the pointer that chose it. */
+  .chip--button.is-active,
+  .chip--button[aria-pressed="true"] {
+    border-color: var(--line-strong);
+    background: var(--accent-soft);
+    color: var(--ink);
+    font-weight: 500;
+  }
+
+  .chip__count {
+    display: inline-grid;
+    place-items: center;
+    min-width: 20px;
+    height: 20px;
+    padding: 0 6px;
+    border-radius: 999px;
+    background: var(--sunken);
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .chip--default {
+    border-color: var(--accent-line);
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+
+  /* A press reads the same wherever it lands: every control gives one pixel. */
+  .chip--button:active:not(:disabled) {
+    transform: translateY(1px);
+  }
+
+  @media (max-width: 900px) {
+    .chip--button {
+      height: auto;
+      min-height: var(--h-ctl-md);
+      padding: 0 14px;
+    }
+  }
+}

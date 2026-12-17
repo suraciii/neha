@@ -3,6 +3,7 @@ import { createContext, createEffect, createSignal, untrack, useContext } from "
 
 import { moveFocusFrom } from "@/shared/lib/focusTrap";
 import Popover from "@/shared/ui/Popover";
+import "./Menu.css";
 
 // Why a menu closed. Escape and a chosen item hand the keyboard back to the
 // trigger; a press elsewhere or Tab leaves the keyboard where the User put it.

@@ -1,7 +1,10 @@
 import type { JSX } from "@solidjs/web";
 import { Show } from "solid-js";
 
+import Badge from "@/shared/ui/Badge";
 import DetailRow from "@/shared/ui/DetailRow";
+import Switch from "@/shared/ui/Switch";
+import "./CheckRow.css";
 
 interface CheckRowProps {
   label: string;
@@ -18,33 +21,27 @@ interface CheckRowProps {
 
 // One switch row: a DetailRow puts the label and its note across the readable
 // left column and the monochrome switch end-aligned on the right, so Settings
-// and Bot details share one instant-apply toggle grammar.
+// and Bot details share one instant-apply toggle grammar. The readable status
+// travels in the shared Badge, and the row drops the switch when the setting
+// is read-only and only a status remains.
 export default function CheckRow(props: CheckRowProps) {
+  const statusBadge = () => (
+    <Show when={props.status}>{(status) => <Badge tone="subtle">{status()}</Badge>}</Show>
+  );
+
   return (
     <DetailRow label={props.label} note={props.note} class="detail-row--inline check-row">
-      {props.onChange ? (
-        <label class="switch">
-          <input
-            class="switch__input"
-            type="checkbox"
-            role="switch"
-            aria-checked={props.checked ? "true" : "false"}
-            name={props.name}
-            aria-label={props.ariaLabel ?? props.label}
-            checked={props.checked}
-            disabled={props.disabled}
-            onChange={(event) => props.onChange?.(event.currentTarget.checked)}
-          />
-          <span class="switch__track" aria-hidden="true">
-            <span class="switch__thumb" />
-          </span>
-          <Show when={props.showStatus && props.status}>
-            <span class="switch__status">{props.status}</span>
-          </Show>
-        </label>
-      ) : props.status ? (
-        <span class="chip chip--default">{props.status}</span>
-      ) : null}
+      <Show when={props.onChange} fallback={statusBadge()}>
+        <Switch
+          name={props.name}
+          checked={props.checked}
+          disabled={props.disabled}
+          ariaLabel={props.ariaLabel ?? props.label}
+          onChange={(checked) => props.onChange?.(checked)}
+        >
+          <Show when={props.showStatus}>{statusBadge()}</Show>
+        </Switch>
+      </Show>
       <Show when={props.children}>
         {(children) => <div class="check-row__feedback">{children()}</div>}
       </Show>

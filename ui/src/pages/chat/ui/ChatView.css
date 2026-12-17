@@ -1,10 +1,10 @@
 @layer pages {
   .attachment__remove {
     transition:
-      background-color 140ms var(--ease-soft),
-      border-color 140ms var(--ease-soft),
-      color 140ms var(--ease-soft),
-      transform 140ms var(--ease-soft);
+      background-color var(--dur-fast) var(--ease-soft),
+      border-color var(--dur-fast) var(--ease-soft),
+      color var(--dur-fast) var(--ease-soft),
+      transform var(--dur-fast) var(--ease-soft);
   }
 
   /* ---------------------------------------------------------------- chat --- */
@@ -173,7 +173,7 @@
     font-size: var(--text-sm);
     line-height: 1.45;
     text-align: start;
-    transition: background-color 140ms var(--ease-soft);
+    transition: background-color var(--dur-fast) var(--ease-soft);
   }
 
   .group-thread-root:hover {
@@ -241,7 +241,7 @@
     padding: 12px 8px;
     border-radius: var(--r-sm);
     text-align: start;
-    transition: background-color 140ms var(--ease-soft);
+    transition: background-color var(--dur-fast) var(--ease-soft);
   }
 
   .group-threads__row:hover {
@@ -449,9 +449,9 @@
     white-space: nowrap;
     overflow: hidden;
     transition:
-      background-color 140ms var(--ease-soft),
-      border-color 140ms var(--ease-soft),
-      color 140ms var(--ease-soft);
+      background-color var(--dur-fast) var(--ease-soft),
+      border-color var(--dur-fast) var(--ease-soft),
+      color var(--dur-fast) var(--ease-soft);
   }
 
   .chat__background:hover {
@@ -659,10 +659,10 @@
     border-radius: var(--r-sm);
     color: var(--ink-3);
     transition:
-      background-color 140ms var(--ease-soft),
-      border-color 140ms var(--ease-soft),
-      color 140ms var(--ease-soft),
-      transform 140ms var(--ease-soft);
+      background-color var(--dur-fast) var(--ease-soft),
+      border-color var(--dur-fast) var(--ease-soft),
+      color var(--dur-fast) var(--ease-soft),
+      transform var(--dur-fast) var(--ease-soft);
   }
 
   .chat__back:hover:not(:disabled) {
@@ -687,7 +687,7 @@
     font-size: var(--text-md);
     line-height: 1.25;
     font-weight: 500;
-    letter-spacing: -0.005em;
+    letter-spacing: var(--tracking-tight);
   }
 
   /* A Group's one-line description sits under its name; a Group without one
@@ -748,8 +748,8 @@
     letter-spacing: inherit;
     text-align: start;
     transition:
-      background-color 140ms var(--ease-soft),
-      color 140ms var(--ease-soft);
+      background-color var(--dur-fast) var(--ease-soft),
+      color var(--dur-fast) var(--ease-soft);
   }
 
   .chat__name:hover {
@@ -788,8 +788,8 @@
     height: 15px;
     color: var(--ink-4);
     transition:
-      color 140ms var(--ease-soft),
-      transform 140ms var(--ease-soft);
+      color var(--dur-fast) var(--ease-soft),
+      transform var(--dur-fast) var(--ease-soft);
   }
 
   .chat__name:hover .chat__name-chev {
@@ -815,8 +815,8 @@
     font-weight: 500;
     white-space: nowrap;
     transition:
-      background-color 140ms var(--ease-soft),
-      transform 140ms var(--ease-soft);
+      background-color var(--dur-fast) var(--ease-soft),
+      transform var(--dur-fast) var(--ease-soft);
   }
 
   button.chat__attention:hover:not(:disabled) {
@@ -885,10 +885,10 @@
     font-weight: 500;
     white-space: nowrap;
     transition:
-      background-color 140ms var(--ease-soft),
-      border-color 140ms var(--ease-soft),
-      color 140ms var(--ease-soft),
-      transform 140ms var(--ease-soft);
+      background-color var(--dur-fast) var(--ease-soft),
+      border-color var(--dur-fast) var(--ease-soft),
+      color var(--dur-fast) var(--ease-soft),
+      transform var(--dur-fast) var(--ease-soft);
   }
 
   .chat__stop:hover:not(:disabled) {
@@ -936,10 +936,10 @@
     background: transparent;
     color: var(--ink-3);
     transition:
-      background-color 140ms var(--ease-soft),
-      border-color 140ms var(--ease-soft),
-      color 140ms var(--ease-soft),
-      transform 140ms var(--ease-soft);
+      background-color var(--dur-fast) var(--ease-soft),
+      border-color var(--dur-fast) var(--ease-soft),
+      color var(--dur-fast) var(--ease-soft),
+      transform var(--dur-fast) var(--ease-soft);
   }
 
   .chat__group-more .icon {
@@ -972,9 +972,9 @@
     font: inherit;
     cursor: pointer;
     transition:
-      background-color 140ms var(--ease-soft),
-      color 140ms var(--ease-soft),
-      transform 140ms var(--ease-soft);
+      background-color var(--dur-fast) var(--ease-soft),
+      color var(--dur-fast) var(--ease-soft),
+      transform var(--dur-fast) var(--ease-soft);
   }
 
   .chat__screen:hover:not(:disabled),
@@ -1236,8 +1236,8 @@
     text-align: start;
     overflow-wrap: anywhere;
     transition:
-      background-color 140ms var(--ease-soft),
-      color 140ms var(--ease-soft);
+      background-color var(--dur-fast) var(--ease-soft),
+      color var(--dur-fast) var(--ease-soft);
   }
 
   .chat__suggestion + .chat__suggestion {
@@ -1247,7 +1247,7 @@
   .chat__suggestion .icon {
     flex: none;
     color: var(--ink-4);
-    transition: color 140ms var(--ease-soft);
+    transition: color var(--dur-fast) var(--ease-soft);
   }
 
   .chat__suggestion:hover {
@@ -1287,18 +1287,6 @@
 
   .chat__turn--user {
     align-items: flex-end;
-  }
-
-  .chat__author-sr {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    margin: -1px;
-    padding: 0;
-    overflow: hidden;
-    clip: rect(0 0 0 0);
-    white-space: nowrap;
-    border: 0;
   }
 
   /* A Group names each Message's real author. One line opens a run of turns by
@@ -1381,7 +1369,7 @@
     background: var(--raised);
     opacity: 0;
     pointer-events: none;
-    transition: opacity 140ms var(--ease-soft);
+    transition: opacity var(--dur-fast) var(--ease-soft);
   }
 
   /* A User turn names its author at the end; the bar follows that name. */
@@ -1451,7 +1439,7 @@
     gap: 4px;
     opacity: 0;
     pointer-events: none;
-    transition: opacity 140ms var(--ease-soft);
+    transition: opacity var(--dur-fast) var(--ease-soft);
   }
 
   /* A Card-only Bot turn (for example a Question Card or a textless Page/App
@@ -1484,9 +1472,9 @@
     background: transparent;
     color: var(--ink-3);
     transition:
-      background-color 140ms var(--ease-soft),
-      color 140ms var(--ease-soft),
-      transform 140ms var(--ease-soft);
+      background-color var(--dur-fast) var(--ease-soft),
+      color var(--dur-fast) var(--ease-soft),
+      transform var(--dur-fast) var(--ease-soft);
   }
 
   .chat__message-menu {
@@ -1628,8 +1616,8 @@
     font-size: var(--text-sm);
     cursor: pointer;
     transition:
-      color 140ms var(--ease-soft),
-      transform 140ms var(--ease-soft);
+      color var(--dur-fast) var(--ease-soft),
+      transform var(--dur-fast) var(--ease-soft);
   }
 
   .chat__compacted:hover {
@@ -1660,7 +1648,7 @@
     flex: none;
     width: 15px;
     height: 15px;
-    transition: transform 140ms var(--ease-soft);
+    transition: transform var(--dur-fast) var(--ease-soft);
   }
 
   .chat__compacted[aria-expanded="false"] .chat__compacted-chev {
@@ -1767,12 +1755,10 @@
     padding: var(--sp-1);
     border-radius: calc(var(--h-composer) / 2);
     background: var(--raised);
-    box-shadow:
-      0 0 0 1px var(--line),
-      var(--shadow-composer);
+    box-shadow: var(--elev-composer);
     transition:
-      background-color 140ms var(--ease-soft),
-      box-shadow 140ms var(--ease-soft);
+      background-color var(--dur-fast) var(--ease-soft),
+      box-shadow var(--dur-fast) var(--ease-soft);
   }
 
   /* Model selection shares the send line; the draft keeps most of the room. */
@@ -1823,9 +1809,7 @@
   /* The field gains depth rather than a black outline. Buttons inside it
      keep their own keyboard feedback, without also focusing the whole pill. */
   .composer__pill:has(.composer__input:focus) {
-    box-shadow:
-      0 0 0 1px var(--line-strong),
-      var(--shadow-card);
+    box-shadow: var(--elev-composer-focus);
   }
 
   .composer--dragging .composer__pill {
@@ -1875,9 +1859,7 @@
     .activity__head:focus-visible,
     .run-details__back:focus-visible {
       outline: none;
-      box-shadow:
-        0 0 0 1px var(--control-line),
-        0 0 0 3px var(--ink-hover);
+      box-shadow: var(--focus-ring);
     }
   }
 
@@ -1892,9 +1874,9 @@
     border-radius: 50%;
     color: var(--ink);
     transition:
-      background 140ms var(--ease-soft),
-      color 140ms var(--ease-soft),
-      transform 140ms var(--ease-soft);
+      background var(--dur-fast) var(--ease-soft),
+      color var(--dur-fast) var(--ease-soft),
+      transform var(--dur-fast) var(--ease-soft);
   }
 
   .composer__mention {
@@ -1907,9 +1889,9 @@
     border-radius: 50%;
     color: var(--ink);
     transition:
-      background 140ms var(--ease-soft),
-      color 140ms var(--ease-soft),
-      transform 140ms var(--ease-soft);
+      background var(--dur-fast) var(--ease-soft),
+      color var(--dur-fast) var(--ease-soft),
+      transform var(--dur-fast) var(--ease-soft);
   }
 
   .composer__attach:hover:not(:disabled),
@@ -1994,7 +1976,7 @@
     padding: 6px;
     border-radius: var(--r-lg);
     background: var(--raised);
-    box-shadow: var(--shadow-pop);
+    box-shadow: var(--elev-popover);
   }
 
   .mention__row {
@@ -2008,7 +1990,7 @@
     color: var(--ink);
     font-size: var(--text-md);
     text-align: start;
-    transition: background-color 140ms var(--ease-soft);
+    transition: background-color var(--dur-fast) var(--ease-soft);
   }
 
   .mention__row:hover,
@@ -2781,8 +2763,8 @@
     font-weight: 500;
     white-space: nowrap;
     transition:
-      background-color 140ms var(--ease-soft),
-      color 140ms var(--ease-soft);
+      background-color var(--dur-fast) var(--ease-soft),
+      color var(--dur-fast) var(--ease-soft);
   }
 
   .chat__canvas-entry:hover,
@@ -2829,7 +2811,7 @@
     padding: 10px 16px;
     border-radius: var(--r-lg);
     background: var(--raised);
-    box-shadow: var(--shadow-card);
+    box-shadow: var(--elev-card);
     color: var(--ink-2);
     font-size: var(--text-sm);
   }
@@ -2936,7 +2918,7 @@
     width: calc(100% - clamp(54px, 6%, 76px));
     min-width: 0;
     max-width: none;
-    box-shadow: var(--shadow-pop);
+    box-shadow: var(--elev-popover);
   }
 
   .chat--thread-wide .chat__conversation {
@@ -3056,6 +3038,28 @@
 
     .group-threads__filters {
       padding-inline: var(--chat-gutter);
+    }
+  }
+}
+
+/* The Chat's own variants of shared primitives moved out of primitives.css.
+   They keep the primitives layer so the page rules above still win where the
+   two layers overlap. */
+@layer primitives {
+  /* The empty Chat shows the Bot's d20 at 40px (48px on a phone), so a Group's
+     empty state matches it instead of stacking thumbnails. */
+  .chat__empty-avatar .member-pictures {
+    --mp-size: 40px;
+  }
+
+  .banner--inchat {
+    margin: var(--sp-3) auto 0;
+    width: min(100% - 2 * var(--gutter-page), var(--measure-read));
+  }
+
+  @media (max-width: 900px) {
+    .chat__empty-avatar .member-pictures {
+      --mp-size: 48px;
     }
   }
 }

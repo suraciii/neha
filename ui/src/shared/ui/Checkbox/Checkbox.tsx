@@ -1,4 +1,5 @@
 import type { JSX } from "@solidjs/web";
+import "./Checkbox.css";
 
 export interface CheckboxProps {
   checked: boolean;

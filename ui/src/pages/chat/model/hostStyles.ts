@@ -141,7 +141,7 @@ type StyleSource = { readonly token: string } | { readonly value: string };
 // - Border width: Neha draws every standard edge at 1px; tokens.css does not
 //   name a width token.
 // - Shadows: Neha's four elevation steps map one-to-one in ascending order:
-//   composer -> hairline, card -> sm, pop -> md, dialog -> lg.
+//   composer -> hairline, card -> sm, popover -> md, dialog -> lg.
 const STYLE_SOURCES: Record<McpUiStyleVariableKey, StyleSource> = {
   "--color-background-primary": { token: "--bg" },
   "--color-background-secondary": { token: "--sidebar" },
@@ -215,10 +215,10 @@ const STYLE_SOURCES: Record<McpUiStyleVariableKey, StyleSource> = {
   "--border-radius-xl": { token: "--r-xl" },
   "--border-radius-full": { token: "--r-pill" },
   "--border-width-regular": { value: "1px" },
-  "--shadow-hairline": { token: "--shadow-composer" },
-  "--shadow-sm": { token: "--shadow-card" },
-  "--shadow-md": { token: "--shadow-pop" },
-  "--shadow-lg": { token: "--dialog-shadow" },
+  "--shadow-hairline": { token: "--elev-composer" },
+  "--shadow-sm": { token: "--elev-card" },
+  "--shadow-md": { token: "--elev-popover" },
+  "--shadow-lg": { token: "--elev-dialog" },
 };
 
 // The standardized keys as a list, in specification order, so tests and

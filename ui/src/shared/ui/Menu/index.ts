@@ -5,3 +5,4 @@ export {
   type MenuPanelProps,
   useMenu,
 } from "./MenuPanel";
+export { default as MenuSeparator, type MenuSeparatorProps } from "./MenuSeparator";

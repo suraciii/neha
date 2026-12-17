@@ -156,7 +156,7 @@
     width: 100%;
     padding: 10px 8px;
     text-align: left;
-    transition: background-color 140ms var(--ease-soft);
+    transition: background-color var(--dur-fast) var(--ease-soft);
   }
 
   .search__row:hover {

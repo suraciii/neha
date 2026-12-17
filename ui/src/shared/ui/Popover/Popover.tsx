@@ -2,7 +2,9 @@ import type { JSX } from "@solidjs/web";
 import { Portal } from "@solidjs/web";
 import { createEffect, createSignal, Show, untrack } from "solid-js";
 
+import { dataAttrs } from "@/shared/lib/dataAttrs";
 import { openShortcutLayer } from "@/shared/lib/shortcuts";
+import "./Popover.css";
 
 export interface PopoverProps {
   anchor?: HTMLElement;
@@ -22,19 +24,6 @@ export interface PopoverProps {
   onFocusOut?: JSX.EventHandlerUnion<HTMLDivElement, FocusEvent>;
   children?: JSX.Element;
   [key: `data-${string}`]: string | boolean | undefined;
-}
-
-function dataAttrs(props: PopoverProps): Record<string, string | boolean | undefined> {
-  const result: Record<string, string | boolean | undefined> = {};
-  for (const key of Object.keys(props)) {
-    if (key.startsWith("data-")) {
-      Object.defineProperty(result, key, {
-        enumerable: true,
-        get: () => props[key as `data-${string}`],
-      });
-    }
-  }
-  return result;
 }
 
 // One portaled surface under an anchor. It opens below the anchor with a 6px
