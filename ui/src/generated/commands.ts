@@ -293,7 +293,18 @@ export type AttentionListResult = {
 /**
  * Every request that waits for the caller, oldest first.
  */
-items: Array<AttentionItem>, };
+items: Array<AttentionItem>,
+/**
+ * The recent Board Task results the caller has not marked seen, newest
+ * first. A reader written before the field treats the answer as having
+ * none.
+ */
+recent_outcomes?: Array<BoardTaskOutcome>,
+/**
+ * When the caller last marked every recent Board Task result seen, when
+ * this Space process holds such a watermark.
+ */
+digest_seen_at?: string | null, };
 
 /**
  * The File removed from one Board's Library.
@@ -329,6 +340,60 @@ export type BoardResult = {
  * The Board.
  */
 board: string, };
+
+/**
+ * One Board Task that recently reached a terminal state for the caller.
+ *
+ * Only a finished or failed Task owned by the caller enters the list, and
+ * only while the caller may still read its Board. The digest watermark drops
+ * an outcome once the caller marks the backlog seen.
+ */
+export type BoardTaskOutcome = {
+/**
+ * The Board or Group that holds the Task.
+ */
+board: string,
+/**
+ * The name a reader shows for that Board or Group.
+ */
+board_name: string,
+/**
+ * The Task.
+ */
+task: string,
+/**
+ * The Task's Thread, so a Group Task opens its Group thread directly.
+ */
+thread: string,
+/**
+ * The Task's title, from the Message that headed its Thread.
+ */
+title?: string | null,
+/**
+ * Whether it finished or failed.
+ */
+state: TaskState,
+/**
+ * The last thing the Task's Bot said in its Thread, bounded for reading.
+ */
+result_hint?: string | null,
+/**
+ * The Files its Thread delivered, newest first.
+ */
+files?: Array<OutcomeFile>,
+/**
+ * The Pages its Thread delivered, newest first.
+ */
+pages?: Array<OutcomePage>,
+/**
+ * When its Thread last spoke, or when the Task was created.
+ */
+at: string,
+/**
+ * The record position that last changed the Task; the digest watermark
+ * compares against it.
+ */
+seq: string, };
 
 /**
  * The Bot, Computer, and Chat a `bot_create` made.
@@ -1249,6 +1314,50 @@ message?: string,
  * The text a withdrawal wrote.
  */
 text?: string, };
+
+/**
+ * The answer of `digest_ack`: the watermark the Space now holds.
+ */
+export type DigestAckResult = {
+/**
+ * When the caller marked the backlog seen.
+ */
+seen_at: string, };
+
+/**
+ * The answer of `digest_snapshot`: what the Primary Bot digest card shows.
+ */
+export type DigestSnapshotResult = {
+/**
+ * How many requests wait for the caller.
+ */
+waiting: number,
+/**
+ * How many recent Board Task results the caller has not marked seen.
+ */
+unread_outcomes: number,
+/**
+ * `waiting` plus `unread_outcomes`: the backlog the digest names.
+ */
+backlog: number,
+/**
+ * A short summary, present only when `backlog` is at least two.
+ */
+summary?: string | null,
+/**
+ * Where the summary came from, present with it.
+ */
+summary_source?: DigestSummarySource | null,
+/**
+ * The backlog fingerprint: it changes when the summary describes
+ * different items, so a client refreshes one card in place.
+ */
+fingerprint?: string | null, };
+
+/**
+ * Where a digest summary came from.
+ */
+export type DigestSummarySource = "model" | "fallback";
 
 /**
  * The Model Auto review uses and where that choice came from.
@@ -2222,6 +2331,32 @@ scope: NotificationScope,
  * Whether notifications for the scope are now muted.
  */
 muted: boolean, };
+
+/**
+ * One File a recently finished Board Task delivered.
+ */
+export type OutcomeFile = {
+/**
+ * The File.
+ */
+id: string,
+/**
+ * Its name, when the projection still holds it.
+ */
+name?: string | null, };
+
+/**
+ * One Page a recently finished Board Task delivered.
+ */
+export type OutcomePage = {
+/**
+ * The Page.
+ */
+id: string,
+/**
+ * Its title, when the projection still holds it.
+ */
+title?: string | null, };
 
 /**
  * The Page a delete removed.
@@ -4324,6 +4459,8 @@ export type CommandResultMap = {
   subagent_stop: SubagentStopResult;
   attention_list: AttentionListResult;
   chat_suggestions: ChatSuggestionsResult;
+  digest_snapshot: DigestSnapshotResult;
+  digest_ack: DigestAckResult;
   approval_list: Array<ApprovalCard>;
   approval_decide: ApprovalDecisionResult;
   question_decide: QuestionDecideResult;

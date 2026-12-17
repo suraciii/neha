@@ -6,12 +6,14 @@
 
 import type {
   Bot,
+  Commands,
   Computer,
   VaultBots,
   VaultEntry,
   VaultFieldSpec,
   VaultRequest,
   VaultSchema,
+  VaultSubmission,
   VaultTemplate,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
@@ -60,6 +62,36 @@ export interface CredentialSubmission {
   values?: Record<string, unknown>;
   // Whether the entry belongs to this Run alone rather than the Vault.
   ephemeral: boolean;
+}
+
+// Sends one credential answer through the authoritative command: a legacy
+// single value keeps `vault_submit`, and every other answer uses the scoped
+// submission. The sheet and a Board Task Thread share this one write path.
+export async function submitCredentialAnswer(
+  commands: Commands,
+  request: VaultRequest,
+  submission: CredentialSubmission,
+): Promise<void> {
+  const legacy =
+    submission.value !== undefined &&
+    submission.secrets === undefined &&
+    submission.values === undefined &&
+    !submission.ephemeral;
+  if (legacy) {
+    await commands.command("vault_submit", {
+      request: request.request,
+      value: submission.value ?? "",
+    });
+    return;
+  }
+  const input: VaultSubmission = {
+    request: request.request,
+    ephemeral: submission.ephemeral,
+  };
+  if (submission.value !== undefined) input.value = submission.value;
+  if (submission.secrets !== undefined) input.secrets = submission.secrets;
+  if (submission.values !== undefined) input.values = submission.values;
+  await commands.command("vault_submit_scoped", input);
 }
 
 /** Whether a field's value is write-only. */

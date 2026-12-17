@@ -585,6 +585,8 @@ export default function App() {
     activity,
     addRule,
     attentionEntries,
+    digestAck,
+    refreshAttention,
     backToList,
     chatProgress,
     chatStates,
@@ -1456,14 +1458,16 @@ export default function App() {
   // with, and the client creates no Bot before one exists.
   const canCreateBot = () =>
     shellState.providers.length > 0 && shellState.models.some((model) => model.is_default);
-  async function openTask(task: TaskView) {
-    const group = chatState.groups.find((known) => known.id === task.group);
+  // A Task opened from anywhere: a Group Task opens its Group and Thread; a
+  // standalone Board Task opens its Board and then the Task's Thread.
+  async function openTaskTarget(groupId: string, taskId: string, thread: string) {
+    const group = chatState.groups.find((known) => known.id === groupId);
     if (!group) {
       // A standalone Board's Task opens in its Board first, then the Task's
       // Thread as a second phone step. Back returns to the Board's Tasks, not
       // all the way to the All Tasks list.
-      openBoard(task.group);
-      openBoardTask(task.task);
+      openBoard(groupId);
+      openBoardTask(taskId);
       return;
     }
     setView("chats");
@@ -1477,7 +1481,10 @@ export default function App() {
       board: null,
     });
     await selectGroup(group);
-    openGroupThread(group.id, task.thread);
+    openGroupThread(group.id, thread);
+  }
+  async function openTask(task: TaskView) {
+    await openTaskTarget(task.group, task.task, task.thread);
   }
   // The shell's route carries the unified Plugins page.
   const librarySection = (): "plugins" | null => (view() === "plugins" ? "plugins" : null);
@@ -1586,6 +1593,7 @@ export default function App() {
         onOpenPlugins: () => openPluginsTab("added"),
         onOpenModelsSettings: openModelsSettings,
         onOpenApprovalsSettings: openApprovalsSettings,
+        onOpenAttentionSheet: () => boardInbox.show(),
       },
     };
   };
@@ -1697,6 +1705,8 @@ export default function App() {
                           groupWaitingOn={groupWaitingOn}
                           unread={chatState.unread}
                           attention={attentionEntries()}
+                          attentionOutcomeCount={chatState.recentOutcomes.length}
+                          onOpenAttention={() => boardInbox.show()}
                           libraryOpen={libraryView()}
                           boards={boards.active()}
                           archivedBoards={boards.archived()}
@@ -1784,13 +1794,29 @@ export default function App() {
                         <Show when={boardInbox.open()}>
                           <BoardRequestsSheet
                             entries={attentionEntries()}
+                            outcomes={chatState.recentOutcomes}
                             boards={boards.active()}
+                            groups={chatState.groups}
+                            users={chatState.users}
+                            bots={chatState.bots}
+                            computers={chatState.computers}
                             account={account()}
+                            commands={commands}
+                            vaultEntries={settingsState.vault}
+                            onOpenApprovalsSettings={openApprovalsSettings}
                             onOpen={(id, request) => {
                               boardInbox.dismiss();
                               openBoardRequest(id, request, { replace: true });
                             }}
-                            onClose={() => boardInbox.close()}
+                            onOpenOutcome={(outcome) => {
+                              boardInbox.dismiss();
+                              void openTaskTarget(outcome.board, outcome.task, outcome.thread);
+                            }}
+                            onChanged={() => refreshAttention()}
+                            onClose={() => {
+                              boardInbox.close();
+                              void digestAck();
+                            }}
                           />
                         </Show>
                         <Show when={!isMobile() && !libraryView()}>

@@ -930,7 +930,7 @@ bot: string,
 /**
  * The reader's language, `zh` or `en`; absent reads as `en`.
  */
-locale?: string, } } | { "name": "approval_list", "args": {
+locale?: string, } } | { "name": "digest_snapshot" } | { "name": "digest_ack" } | { "name": "approval_list", "args": {
 /**
  * Only this Chat's approvals, when named.
  */
@@ -4153,4 +4153,4 @@ values?: Record<string, unknown> | null,
 expected_bots?: VaultBots | null, };
 
 /** The protocol version this client states in its hello frame. */
-export const PROTOCOL_VERSION = 40;
+export const PROTOCOL_VERSION = 41;

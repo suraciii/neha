@@ -76,6 +76,9 @@ pub(crate) enum AssistKind {
     /// wire, and the usage ledger keeps attributing assist calls to the
     /// existing `review` call kind.
     ChatSuggestions,
+    /// The Primary Bot digest card's summary of waiting work and recent Board
+    /// Task results.
+    Digest,
 }
 
 impl AssistKind {
@@ -84,6 +87,7 @@ impl AssistKind {
         match self {
             Self::WechatBatch => "wechat_batch",
             Self::ChatSuggestions => "chat_suggestions",
+            Self::Digest => "digest",
         }
     }
 }

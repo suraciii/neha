@@ -12,6 +12,8 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use neha::id::Id;
+use neha::seq::Seq;
+use neha::time::Timestamp;
 
 /// How long a presence report suppresses notifications.
 pub const LEASE_TTL: Duration = Duration::from_secs(120);
@@ -103,9 +105,28 @@ pub struct Presence {
     leases: Mutex<HashMap<(Id, Id), Lease>>,
     /// Membership and zone release are atomic with respect to a new hello.
     sessions: Mutex<Sessions>,
+    /// Each User's digest watermark: the record cursor and wall time they last
+    /// marked every recent Board Task result seen. It is never recorded.
+    digest: Mutex<HashMap<Id, DigestWatermark>>,
+    /// The record cursor this Space process started from. A Task that last
+    /// changed at or before it predates this process, so it is not an unread
+    /// outcome when the User has no watermark yet. It is never recorded.
+    digest_baseline: Mutex<Option<Seq>>,
     /// Pauses a disconnect after membership removal for an interleaving test.
     #[cfg(any(test, feature = "test-support"))]
     disconnect_pause: Mutex<Option<Arc<std::sync::Barrier>>>,
+}
+
+/// One User's digest watermark.
+///
+/// The record cursor is the authority: a Task whose last change is at or before
+/// it has been seen. The wall time tells a reader when the User caught up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DigestWatermark {
+    /// The record cursor the User last marked seen.
+    pub seq: Seq,
+    /// When the User marked it seen.
+    pub at: Timestamp,
 }
 
 impl Presence {
@@ -226,6 +247,74 @@ impl Presence {
             .count()
     }
 
+    /// Returns a User's digest watermark, when this Space process holds one.
+    #[must_use]
+    pub fn digest_watermark(&self, user: Id) -> Option<DigestWatermark> {
+        self.digest
+            .lock()
+            .expect("presence digest")
+            .get(&user)
+            .copied()
+    }
+
+    /// Returns the record cursor this Space process started from, when one was
+    /// anchored.
+    #[must_use]
+    pub fn digest_baseline(&self) -> Option<Seq> {
+        *self
+            .digest_baseline
+            .lock()
+            .expect("presence digest baseline")
+    }
+
+    /// Anchors the digest baseline at the record cursor the process started at.
+    ///
+    /// It only moves forward, so a later call cannot lower it. Returns the
+    /// baseline now held.
+    pub fn anchor_digest_baseline(&self, seq: Seq) -> Seq {
+        let mut baseline = self
+            .digest_baseline
+            .lock()
+            .expect("presence digest baseline");
+        let next = baseline.map_or(seq, |current| current.max(seq));
+        *baseline = Some(next);
+        next
+    }
+
+    /// Returns the record cursor at or below which no Board Task outcome is
+    /// unread for `user`.
+    ///
+    /// A User's own watermark wins after they mark a backlog seen. With no
+    /// watermark, the process baseline keeps every outcome that already
+    /// existed when the Space started from appearing as unread.
+    #[must_use]
+    pub fn digest_floor(&self, user: Id) -> Option<Seq> {
+        let seen = self.digest_watermark(user).map(|watermark| watermark.seq);
+        match (seen, self.digest_baseline()) {
+            (Some(seen), Some(baseline)) => Some(seen.max(baseline)),
+            (seen, baseline) => seen.or(baseline),
+        }
+    }
+
+    /// Records a User's digest watermark, never moving it backwards.
+    ///
+    /// A replay or a stale call with an older cursor keeps the newer
+    /// watermark, and the wall time only moves forward. Returns the watermark
+    /// now held.
+    pub fn mark_digest_seen(&self, user: Id, seq: Seq, at: Timestamp) -> DigestWatermark {
+        let mut digest = self.digest.lock().expect("presence digest");
+        let next = match digest.get(&user).copied() {
+            Some(current) if current.seq > seq => current,
+            Some(current) => DigestWatermark {
+                seq,
+                at: current.at.max(at),
+            },
+            None => DigestWatermark { seq, at },
+        };
+        digest.insert(user, next);
+        next
+    }
+
     /// Returns a session's remembered IANA time zone.
     #[must_use]
     pub fn time_zone(&self, user: Id, session: Id) -> Option<String> {
@@ -244,6 +333,10 @@ impl Presence {
         let mut sessions = self.sessions.lock().expect("presence sessions");
         sessions.connections.clear();
         sessions.time_zones.clear();
+        // The digest baseline belongs to this process's start, not to a
+        // connection or a User's watermark: keeping it means a close and the
+        // next read cannot revive the history the baseline already covers.
+        self.digest.lock().expect("presence digest").clear();
     }
 }
 
@@ -374,5 +467,65 @@ mod tests {
         presence.clear();
         assert_eq!(presence.lease_count(user), 0);
         assert_eq!(presence.time_zone(user, session), None);
+    }
+
+    #[test]
+    fn a_digest_watermark_only_moves_forward_and_clear_forgets_it() {
+        let presence = Presence::default();
+        let user = Id::new();
+        let other = Id::new();
+        let seq = |value| Seq::from_i64(value).unwrap();
+        let at = |value| Timestamp::from_microseconds(value).unwrap();
+        assert_eq!(presence.digest_watermark(user), None);
+
+        let first = presence.mark_digest_seen(user, seq(10), at(100));
+        assert_eq!(first.seq, seq(10));
+        assert_eq!(first.at, at(100));
+        assert_eq!(presence.digest_watermark(user), Some(first));
+        assert_eq!(presence.digest_watermark(other), None);
+
+        // A stale cursor keeps the newer watermark and does not move the time.
+        let stale = presence.mark_digest_seen(user, seq(4), at(20));
+        assert_eq!(stale, first);
+        assert_eq!(presence.digest_watermark(user), Some(first));
+
+        // The same cursor only advances the wall time; a later cursor wins.
+        let same = presence.mark_digest_seen(user, seq(10), at(200));
+        assert_eq!(same.seq, seq(10));
+        assert_eq!(same.at, at(200));
+        let later = presence.mark_digest_seen(user, seq(12), at(90));
+        assert_eq!(later.seq, seq(12));
+        assert_eq!(later.at, at(200), "the wall time never moves backwards");
+
+        presence.clear();
+        assert_eq!(presence.digest_watermark(user), None);
+    }
+
+    #[test]
+    fn a_digest_baseline_only_moves_forward_and_survives_clear() {
+        let presence = Presence::default();
+        let user = Id::new();
+        let seq = |value| Seq::from_i64(value).unwrap();
+        let at = |value| Timestamp::from_microseconds(value).unwrap();
+        assert_eq!(presence.digest_baseline(), None);
+        assert_eq!(presence.digest_floor(user), None);
+
+        assert_eq!(presence.anchor_digest_baseline(seq(20)), seq(20));
+        assert_eq!(
+            presence.anchor_digest_baseline(seq(10)),
+            seq(20),
+            "a later anchor cannot lower the baseline"
+        );
+        assert_eq!(presence.digest_floor(user), Some(seq(20)));
+
+        // A User's watermark wins while it is newer than the baseline.
+        presence.mark_digest_seen(user, seq(30), at(100));
+        assert_eq!(presence.digest_floor(user), Some(seq(30)));
+
+        // Clearing forgets the watermark but keeps this process's baseline.
+        presence.clear();
+        assert_eq!(presence.digest_baseline(), Some(seq(20)));
+        assert_eq!(presence.digest_watermark(user), None);
+        assert_eq!(presence.digest_floor(user), Some(seq(20)));
     }
 }

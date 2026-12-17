@@ -17,7 +17,6 @@ import type {
   User,
   VaultEntry,
   VaultRequest,
-  VaultSubmission,
 } from "@/shared/api";
 import { unpackMessagePage } from "@/shared/api";
 import { localComputerId as readLocalComputerId } from "@/shared/desktop";
@@ -35,7 +34,7 @@ import { messageFor } from "@/shared/lib/errors";
 import { dateTimeLabel } from "@/shared/lib/format";
 import { compareSeq } from "@/shared/lib/seq";
 import { isSoloOwnerBoard } from "@/shared/lib/soloContainer";
-import type { CredentialSubmission } from "@/shared/lib/vault";
+import { type CredentialSubmission, submitCredentialAnswer } from "@/shared/lib/vault";
 import { createNarrowViewport } from "@/shared/lib/viewport";
 import ActionMenu, { type ActionMenuItem } from "@/shared/ui/ActionMenu";
 import {
@@ -571,34 +570,6 @@ export default function BoardThread(props: BoardThreadProps) {
     }
   }
 
-  // A Card answers with a saved entry, a reused one, or a decline. The secret
-  // leaves with the command and is never kept on this page.
-  async function answerCredential(
-    request: VaultRequest,
-    submission: CredentialSubmission,
-  ): Promise<void> {
-    const legacy =
-      submission.value !== undefined &&
-      submission.secrets === undefined &&
-      submission.values === undefined &&
-      !submission.ephemeral;
-    if (legacy) {
-      await props.commands.command("vault_submit", {
-        request: request.request,
-        value: submission.value ?? "",
-      });
-      return;
-    }
-    const input: VaultSubmission = {
-      request: request.request,
-      ephemeral: submission.ephemeral,
-    };
-    if (submission.value !== undefined) input.value = submission.value;
-    if (submission.secrets !== undefined) input.secrets = submission.secrets;
-    if (submission.values !== undefined) input.values = submission.values;
-    await props.commands.command("vault_submit_scoped", input);
-  }
-
   async function saveCredential(
     request: VaultRequest,
     submission: CredentialSubmission,
@@ -607,7 +578,7 @@ export default function BoardThread(props: BoardThreadProps) {
     setBusyCredential(request.request);
     setCardError(null);
     try {
-      await answerCredential(request, submission);
+      await submitCredentialAnswer(props.commands, request, submission);
       setAnsweredCredentials([...answeredCredentials(), request.request]);
       props.onVaultChanged();
       props.onTaskChanged();

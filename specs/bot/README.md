@@ -21,6 +21,7 @@ A Bot is an intimate teammate close to the human. It remembers how the User work
 - **Natural Automations, no visual workflow maze**: Users describe Schedules and Watchers in plain language; Watchers stay lightweight and alert the User only when something matters.
 - **Split by context domain and permission boundary**: Bot boundaries follow durable context and authority, not role titles. A new Bot earns its place only when its durable context or authority would otherwise dilute or overreach another's.
 - **Protect human attention**: Pull the recorded context and proceed on a stated reasonable assumption. Interrupt the User only for a high-risk Approval, a critical decision that cannot be inferred, or a real failure.
+- **One digest, not a stream**: After an absence, the Primary Bot MAY summarize waiting requests and recent Task results in one collapsible card. It never writes per-event receipt Messages into the Chat, and fewer than two items stay silent.
 
 ## Non-goals
 

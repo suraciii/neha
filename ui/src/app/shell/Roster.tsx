@@ -102,6 +102,8 @@ interface RosterProps {
   // Every approval and credential request that waits for the User. A row whose
   // Chat holds one says what waits.
   attention: AttentionEntry[];
+  // How many recent unread Board Task outcomes the SPACE named for the User.
+  attentionOutcomeCount?: number;
   // Whether the workspace's lists read at all, so an empty roster never claims
   // the Space has no Bots.
   workspaceFailed: boolean;
@@ -176,6 +178,8 @@ interface RosterProps {
   onBoards?: () => void;
   onBoard?: (board: BoardView) => void;
   onBoardRequests?: (board?: BoardView) => void;
+  // Opens the Space-wide waiting sheet from the compact bar above the list.
+  onOpenAttention?: () => void;
   onAllTasks?: () => void;
   onAutomations?: () => void;
   onSettings: () => void;
@@ -776,6 +780,21 @@ export default function Roster(props: RosterProps) {
             />
           </Show>
           <div class="roster__entries">
+            <Show when={props.attention.length + (props.attentionOutcomeCount ?? 0) > 0}>
+              <button
+                class="roster__board-requests"
+                type="button"
+                data-board-requests
+                data-attention-bar
+                onClick={() => (props.onOpenAttention ?? props.onBoardRequests)?.()}
+              >
+                <Icon name="inbox" size="sm" />
+                <span>{t("attention.bar")}</span>
+                <span class="roster__board-requests-count">
+                  {props.attention.length + (props.attentionOutcomeCount ?? 0)}
+                </span>
+              </button>
+            </Show>
             <Show
               when={props.bots.length > 0}
               fallback={

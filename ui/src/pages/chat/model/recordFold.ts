@@ -115,7 +115,10 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
       event.kind === "neha.board.grant_set" ||
       event.kind === "neha.board.grant_revoked" ||
       event.kind === "neha.board.archived" ||
-      event.kind === "neha.board.deleted"
+      event.kind === "neha.board.deleted" ||
+      // A Board Task that reached a terminal state may enter the digest's
+      // recent outcomes; one authoritative read brings its title and links.
+      event.kind === "neha.task.state_changed"
     ) {
       host.scheduler.queueAttentionRefresh();
     }

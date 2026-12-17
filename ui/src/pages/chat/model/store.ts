@@ -4,6 +4,7 @@
 import type { StoreSetter } from "solid-js";
 import type {
   Approval,
+  BoardTaskOutcome,
   Bot,
   Chat,
   Computer,
@@ -48,6 +49,31 @@ export interface AttentionIdentities {
 
 export function emptyAttentionIdentities(): AttentionIdentities {
   return { questions: {}, approvals: {}, requests: {}, takeovers: {} };
+}
+
+// What opened the one digest card: a return after being away, or the User
+// asking the Primary Bot about progress.
+export type DigestTrigger = "away" | "asked";
+
+// The Primary Bot's one digest card. New items refresh this same state in
+// place; they never add a second card or a Chat Message.
+export interface DigestCardState {
+  // The backlog fingerprint the summary describes.
+  fingerprint: string;
+  // The two or three sentence summary the card shows.
+  summary: string;
+  // Whether the shared Model wrote the summary or the Space's fallback did.
+  source: "model" | "fallback";
+  // How many requests wait for the User when the snapshot was taken.
+  waiting: number;
+  // How many recent Board Task results were unread when it was taken.
+  unreadOutcomes: number;
+  // `waiting` plus `unreadOutcomes`: the batch the action button opens.
+  backlog: number;
+  // Whether the User folded the card to its header.
+  collapsed: boolean;
+  // What opened the card.
+  trigger: DigestTrigger;
 }
 
 export interface ChatState {
@@ -146,6 +172,14 @@ export interface ChatState {
   // User. The selectors count from this table, not from a projection's
   // placeholder fields, so a Conversation read cannot take a count away.
   attention: AttentionIdentities;
+  // The recent unread Board Task outcomes the Space's attention_list last
+  // named for this User. Empty when the User is caught up.
+  recentOutcomes: BoardTaskOutcome[];
+  // Whether the authoritative attention list has answered at least once. A
+  // digest opened before that answer must not be cleared by an empty page.
+  attentionLoaded: boolean;
+  // The Primary Bot's single digest card, when one is showing.
+  digest: DigestCardState | null;
   // The takeover request whose answer is on its way to the Space.
   takeover: TakeoverPending | null;
   // The Bot details panel: the Bot on screen, the Computer it works on, the
@@ -224,6 +258,9 @@ export function emptyChatState(): ChatState {
     decidingQuestion: null,
     waits: {},
     attention: emptyAttentionIdentities(),
+    recentOutcomes: [],
+    attentionLoaded: false,
+    digest: null,
     takeover: null,
     pageBot: null,
     pageComputer: null,
