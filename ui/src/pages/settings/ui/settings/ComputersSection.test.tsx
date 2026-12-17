@@ -1955,6 +1955,11 @@ describe("ComputersSection SSH Computers", () => {
     head?.onBack?.();
     flush();
     expect(view.container.querySelector(".computers-detail")?.textContent).toContain("Build");
+    // Escape keeps its own layer while the write is pending, so a second
+    // press cannot fall through to the Settings dialog.
+    expect(closeShortcutLayer()).toBe(true);
+    flush();
+    expect(view.container.querySelector(".computers-detail")?.textContent).toContain("Build");
   });
 
   it("gives the SSH edit page a head whose Back returns to its detail page", () => {

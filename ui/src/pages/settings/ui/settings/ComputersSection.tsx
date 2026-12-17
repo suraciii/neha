@@ -936,7 +936,17 @@ export default function ComputersSection(
     () => (props.shown && !addOpen() && selectedComputer() !== null ? selectedComputer() : null),
     (computer) => {
       if (computer === null) return;
-      return openShortcutLayer({ id: "computer-detail", close: closeDetail });
+      // A pending write owns the page: Escape stays on it instead of popping
+      // the layer and letting the next press close the whole Settings.
+      const layer = {
+        id: "computer-detail",
+        close: () => {
+          if (headBusy()) release = openShortcutLayer(layer);
+          else closeDetail();
+        },
+      };
+      let release = openShortcutLayer(layer);
+      return () => release();
     },
   );
 
@@ -1116,7 +1126,32 @@ export default function ComputersSection(
       if (!stage) return;
       const pane = addBody?.closest<HTMLElement>(".settings__pane");
       if (pane) pane.scrollTop = 0;
-      return openShortcutLayer({ id: "add-computer", close: backFromAdd });
+      const layer = {
+        id: "add-computer",
+        close: () => {
+          if (headBusy()) release = openShortcutLayer(layer);
+          else backFromAdd();
+        },
+      };
+      let release = openShortcutLayer(layer);
+      return () => release();
+    },
+  );
+
+  // Editing an SSH Computer is its own one-step page above the detail page.
+  createEffect(
+    () => (props.shown && addOpen() && addOrigin() === "edit" ? addStage() : null),
+    (stage) => {
+      if (!stage) return;
+      const layer = {
+        id: "add-computer-edit",
+        close: () => {
+          if (headBusy()) release = openShortcutLayer(layer);
+          else closeSshStage();
+        },
+      };
+      let release = openShortcutLayer(layer);
+      return () => release();
     },
   );
 
