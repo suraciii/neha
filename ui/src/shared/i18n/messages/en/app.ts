@@ -1911,9 +1911,6 @@ const app = {
   "settings.computers.policy.askFirst": "Ask once",
   "settings.computers.policy.askFirst.hint":
     "One confirmation for each Bot on this computer, then that Bot runs directly.",
-  "settings.computers.policy.disabled": "Paused",
-  "settings.computers.policy.disabled.hint":
-    "This computer refuses every action until you resume it. Pairing stays connected.",
   "settings.computers.policy.hint":
     "This choice covers every Bot that acts for you on this computer.",
   "settings.computers.policy.saved": "Execution policy saved",

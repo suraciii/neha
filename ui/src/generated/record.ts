@@ -1529,7 +1529,7 @@ export type InvitationChanged = Record<symbol, never>;
  * approval mode: the policy says whether the machine's actions ask at all,
  * the mode says how the boundaries that always ask are answered.
  */
-export type LocalExecutionPolicy = "allow" | "ask_first" | "ask_every" | "disabled";
+export type LocalExecutionPolicy = "allow" | "ask_first" | "ask_every";
 
 /**
  * The data of `neha.computer.execution_policy`.

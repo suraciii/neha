@@ -99,7 +99,9 @@ pub fn recorded_computer(
         // An SSH Computer names a default remote directory, so a Run may pick
         // one there; a Hosted Computer works only in its Workspace.
         supports_cwd: local || ssh_kind,
-        execution_policy,
+        // A hydrated snapshot may predate the removal of Paused; the view it
+        // feeds never exposes the retired value.
+        execution_policy: execution_policy.map(neha::record::LocalExecutionPolicy::effective),
         path_style: Default::default(),
         // A Hosted Computer always runs in the Space's own sandbox. An SSH
         // Computer runs actions as the remote user, with no fence at all.

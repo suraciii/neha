@@ -195,8 +195,8 @@ pub fn home_computer(run: &RunView, bot: &BotView) -> Id {
 ///
 /// The same conditions hold before a card is written, when an answered card
 /// resumes, and at dispatch: the call is on the Run's Home Computer, the
-/// owner is acting in an attended Run, the machine is not SSH or paused, and
-/// its channel is live and speaks the Computer MCP version.
+/// owner is acting in an attended Run, the machine is not SSH, and its channel
+/// is live and speaks the Computer MCP version.
 #[must_use]
 pub fn computer_mcp_refusal(
     state: &State,
@@ -220,15 +220,6 @@ pub fn computer_mcp_refusal(
     }
     if view.owner != acting {
         return Some("only the Computer's owner may use its local MCP tools".to_owned());
-    }
-    if view.kind == "local"
-        && state.effective_local_execution_policy(view)
-            == neha::record::LocalExecutionPolicy::Disabled
-    {
-        return Some(format!(
-            "execution on {} is paused, so nothing runs there now. Ask its owner to change Settings -> Computers.",
-            view.name
-        ));
     }
     if !state.attended_for_management(run) {
         return Some("a Computer's local MCP tools require its owner watching this Run".to_owned());

@@ -1772,8 +1772,11 @@ async fn space_add_computer_asks_once_renames_the_claim_and_recovers_after_resta
     fixture.shutdown().await;
 }
 
+/// Space management runs in the Space, not on the Run's Home Computer. A
+/// Primary Bot whose Home is a Local Computer can still claim another Computer
+/// and move itself off that Home.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_paused_local_computer_does_not_block_approved_space_management() {
+async fn a_primary_bot_claims_and_moves_itself_off_its_home() {
     let (_directory, running, invite) = running().await;
     let (mut local, _recorded, _gates, script) = local_bot_recording_gated_script(
         &running,
@@ -1790,16 +1793,6 @@ async fn a_paused_local_computer_does_not_block_approved_space_management() {
         user_primary_bot_set(local.bot),
     )
     .await;
-    let paused = command(
-        &mut local.socket,
-        Id::new(),
-        CommandCall::ComputerExecutionPolicySet {
-            computer: local.computer,
-            policy: neha::record::LocalExecutionPolicy::Disabled,
-        },
-    )
-    .await;
-    assert_eq!(paused["execution_policy"], "disabled");
 
     let (_device, code) = pair_machine(&running).await;
     let computers = command(&mut local.socket, Id::new(), CommandCall::ComputerList).await;
@@ -1843,7 +1836,7 @@ async fn a_paused_local_computer_does_not_block_approved_space_management() {
     assert_eq!(
         claimed["computer"],
         json!(local.computer),
-        "the card names the paused Local Computer as the Run's Home"
+        "the card names the Local Computer as the Run's Home"
     );
     let approval: Id = serde_json::from_value(claimed["approval"].clone()).unwrap();
     decide_approval(&mut local.socket, approval, true, false).await;
@@ -1877,7 +1870,7 @@ async fn a_paused_local_computer_does_not_block_approved_space_management() {
     assert_eq!(
         shown["bot"]["computer"],
         json!(space_computer),
-        "the approved move left the paused Local Computer"
+        "the approved move left the Local Home Computer"
     );
     local.device.close(None).await.unwrap();
     local.socket.close(None).await.unwrap();

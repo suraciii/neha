@@ -542,6 +542,7 @@ pub async fn pair(
         "Paired Computer {} with {}.",
         config.computer, config.space_url
     );
+    print_next_step(&config.space_url);
 
     // A used ticket is dead; remove the file so a rerun cannot try it again.
     // The Space removes it too when it claims the ticket, so a missing file is
@@ -622,6 +623,7 @@ async fn pair_with_code(
         "Paired Computer {} with {}.",
         config.computer, config.space_url
     );
+    print_next_step(&config.space_url);
 
     Ok(())
 }
@@ -855,25 +857,129 @@ fn validate_pairing_workspaces(saved: &Pairings, config_directory: &Path) -> Res
     refuse_workspaces(config_directory, &workspaces)
 }
 
+/// The longest machine name a Computer reports.
+const MACHINE_NAME_LIMIT: usize = 64;
+
+/// The name a Computer reports when it has no usable name of its own.
+const DEFAULT_MACHINE_NAME: &str = "Computer";
+
 /// Returns the name this machine reports to a remote Space.
 ///
 /// The pairing names the Computer in the record, so the User sees the machine
-/// name rather than a generic one. The value is bounded and control-free
-/// because it reaches a terminal and the record.
+/// name rather than a generic one: macOS reports the Computer Name from System
+/// Settings, and every platform falls back to the OS hostname. The value is
+/// bounded and control-free because it reaches a terminal and the record.
 pub(crate) fn machine_name() -> String {
-    let name = std::env::var("HOSTNAME")
-        .or_else(|_| std::env::var("COMPUTERNAME"))
-        .unwrap_or_default();
-    let name: String = name
+    let computer_name = macos_computer_name();
+    let host_name = sysinfo::System::host_name();
+
+    machine_name_from(computer_name.as_deref(), host_name.as_deref())
+}
+
+/// Picks the first usable of the platform's names and cleans it.
+///
+/// A blank or control-only Computer Name is not a name; the hostname still
+/// tells the User which machine paired.
+fn machine_name_from(computer_name: Option<&str>, host_name: Option<&str>) -> String {
+    [computer_name, host_name]
+        .into_iter()
+        .flatten()
+        .find_map(clean_machine_name)
+        .unwrap_or_else(|| DEFAULT_MACHINE_NAME.to_owned())
+}
+
+/// Cleans one raw machine name; `None` when nothing usable is left.
+///
+/// Control characters are dropped because the name reaches a terminal, a
+/// trailing `.local` is the mDNS suffix of an OS hostname rather than part of
+/// the machine's name, and the result is bounded in characters, not bytes, so
+/// it never splits a multi-byte name.
+fn clean_machine_name(raw: &str) -> Option<String> {
+    let filtered: String = raw
         .chars()
         .filter(|character| !character.is_control())
         .collect();
-    let name = name.trim();
+    let trimmed = filtered.trim();
+    let name = trimmed.strip_suffix(".local").unwrap_or(trimmed).trim_end();
     if name.is_empty() {
-        return "Computer".to_owned();
+        return None;
     }
+    let bounded: String = name.chars().take(MACHINE_NAME_LIMIT).collect();
 
-    name.chars().take(64).collect()
+    Some(bounded.trim_end().to_owned())
+}
+
+/// Returns the User's Computer Name on macOS, the name System Settings shows.
+///
+/// A missing, failing, or slow `/usr/sbin/scutil` yields `None` so the caller
+/// silently falls back to the hostname.
+#[cfg(target_os = "macos")]
+fn macos_computer_name() -> Option<String> {
+    use std::io::Read as _;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    let mut child = Command::new("/usr/sbin/scutil")
+        .args(["--get", "ComputerName"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    };
+    if !status.success() {
+        return None;
+    }
+    let mut output = String::new();
+    child.stdout.take()?.read_to_string(&mut output).ok()?;
+
+    Some(output)
+}
+
+/// Returns the User's Computer Name on platforms that keep none apart from
+/// the hostname.
+#[cfg(not(target_os = "macos"))]
+fn macos_computer_name() -> Option<String> {
+    None
+}
+
+/// Prints the command that starts serving this Computer after a pairing.
+///
+/// The hint is static: on Linux it names both installing and restarting the
+/// service, leaving whether one is already installed to `service restart`.
+/// Reading a systemd unit to decide would put the hint in charge of state it
+/// does not own.
+fn print_next_step(space_url: &str) {
+    println!("{}", next_step(space_url, cfg!(target_os = "linux")));
+}
+
+/// Returns the next-step line for one platform.
+fn next_step(space_url: &str, linux: bool) -> String {
+    if linux {
+        format!(
+            "Next: run `neha computer service install --space {space_url}` (or \
+             `neha computer service restart` if already installed), or \
+             `neha computer run --space {space_url}`."
+        )
+    } else {
+        format!("Next: run `neha computer run --space {space_url}`.")
+    }
 }
 
 /// Returns the name a CLI Session shows beside its machine.
@@ -959,6 +1065,58 @@ pub(crate) fn display_pairing_code(code: &str) -> String {
         format!("{first}-{rest}")
     } else {
         code.to_owned()
+    }
+}
+
+#[cfg(test)]
+mod machine_name_tests {
+    use super::{clean_machine_name, machine_name_from, next_step};
+
+    #[test]
+    fn a_machine_name_prefers_the_computer_name_and_falls_back_to_the_hostname() {
+        assert_eq!(
+            machine_name_from(Some("Ada's MacBook Pro"), Some("ada-mbp.local")),
+            "Ada's MacBook Pro"
+        );
+        assert_eq!(machine_name_from(None, Some("ada-mbp.local")), "ada-mbp");
+        assert_eq!(
+            machine_name_from(Some(" \t\n "), Some("ada-mbp.local")),
+            "ada-mbp",
+            "a blank Computer Name is not a name"
+        );
+        assert_eq!(
+            machine_name_from(Some("\u{0}\u{1b}\u{7f}"), None),
+            "Computer",
+            "a control-only Computer Name is not a name"
+        );
+        assert_eq!(machine_name_from(None, None), "Computer");
+    }
+
+    #[test]
+    fn a_machine_name_is_control_free_bounded_and_never_blank() {
+        assert_eq!(clean_machine_name("  plu\nto\t").as_deref(), Some("pluto"));
+        assert_eq!(clean_machine_name("pluto.local").as_deref(), Some("pluto"));
+        assert_eq!(clean_machine_name("pluto.local ").as_deref(), Some("pluto"));
+        assert_eq!(clean_machine_name(".local"), None);
+        assert_eq!(clean_machine_name("   "), None);
+        let name = clean_machine_name(&"機".repeat(100)).unwrap();
+        assert_eq!(name.chars().count(), 64);
+        assert_eq!(clean_machine_name(&"a".repeat(100)).unwrap().len(), 64);
+    }
+
+    #[test]
+    fn the_next_step_offers_the_service_only_on_linux() {
+        let url = "https://neha.example.com";
+        assert_eq!(
+            next_step(url, true),
+            "Next: run `neha computer service install --space https://neha.example.com` \
+             (or `neha computer service restart` if already installed), or \
+             `neha computer run --space https://neha.example.com`."
+        );
+        assert_eq!(
+            next_step(url, false),
+            "Next: run `neha computer run --space https://neha.example.com`."
+        );
     }
 }
 

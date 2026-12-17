@@ -1846,8 +1846,6 @@ const app: Record<AppKey, string> = {
   "settings.computers.policy.askEvery.hint": "读取直接进行；每次执行命令或写入文件前都会询问。",
   "settings.computers.policy.askFirst": "首次确认",
   "settings.computers.policy.askFirst.hint": "每个 Bot 在这台计算机上确认一次后直接执行。",
-  "settings.computers.policy.disabled": "暂停",
-  "settings.computers.policy.disabled.hint": "在你恢复之前，这台计算机拒绝所有操作；配对保持连接。",
   "settings.computers.policy.hint": "这个选择适用于你在这台计算机上运行的所有 Bot。",
   "settings.computers.policy.saved": "执行方式已保存",
   "settings.computers.policy.title": "执行方式",

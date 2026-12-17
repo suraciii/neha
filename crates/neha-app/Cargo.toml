@@ -59,6 +59,7 @@ rustls = { workspace = true, features = ["aws-lc-rs"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 sha2.workspace = true
+sysinfo = { version = "0.38.4", default-features = false, features = ["system"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "signal"] }
 tokio-tungstenite = { workspace = true, features = ["rustls-tls-native-roots"] }

@@ -34,8 +34,6 @@ pub(super) enum PolicyValue {
     AskFirst,
     /// Read directly; ask before every execution or write.
     AskEvery,
-    /// Refuse every action on this machine until you resume it.
-    Disabled,
 }
 
 impl From<PolicyValue> for LocalExecutionPolicy {
@@ -44,7 +42,6 @@ impl From<PolicyValue> for LocalExecutionPolicy {
             PolicyValue::Allow => Self::Allow,
             PolicyValue::AskFirst => Self::AskFirst,
             PolicyValue::AskEvery => Self::AskEvery,
-            PolicyValue::Disabled => Self::Disabled,
         }
     }
 }
@@ -146,7 +143,7 @@ pub(super) enum ComputerCommand {
     Policy {
         /// The Local Computer identifier.
         computer: Id,
-        /// allow | ask-first | ask-every | disabled
+        /// allow | ask-first | ask-every
         #[arg(value_name = "POLICY")]
         policy: PolicyValue,
     },

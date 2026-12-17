@@ -1,4 +1,4 @@
-//! Command tests for a Local Computer's execution policy.
+//! Command tests for a Local Computer's execution policy and name.
 
 use super::super::fixtures::{TestSpace, account, refused};
 use super::super::*;
@@ -62,23 +62,84 @@ fn session() -> crate::identity::Session {
 }
 
 #[tokio::test]
-async fn the_owner_pauses_and_resumes_a_local_computer() {
+async fn the_owner_sets_each_remaining_policy_without_the_removed_paused_one() {
     let (space, owner, laptop, _hosted) = setup().await;
     let session = session();
 
-    let paused = execute(
+    for (policy, wire) in [
+        (LocalExecutionPolicy::Allow, "allow"),
+        (LocalExecutionPolicy::AskFirst, "ask_first"),
+        (LocalExecutionPolicy::AskEvery, "ask_every"),
+    ] {
+        let outcome = execute(
+            &space.context(),
+            &owner,
+            &session,
+            Id::new(),
+            CommandCall::ComputerExecutionPolicySet {
+                computer: laptop,
+                policy,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome.result["execution_policy"], wire);
+        assert!(
+            !outcome.result.to_string().contains("disabled"),
+            "a response never names the removed Paused policy: {}",
+            outcome.result
+        );
+        assert_eq!(
+            space
+                .plane
+                .state
+                .read()
+                .unwrap()
+                .computers
+                .get(&laptop)
+                .unwrap()
+                .execution_policy,
+            Some(policy)
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_removed_paused_policy_is_refused_without_changing_state() {
+    let (space, owner, laptop, _hosted) = setup().await;
+    let session = session();
+    execute(
         &space.context(),
         &owner,
         &session,
         Id::new(),
         CommandCall::ComputerExecutionPolicySet {
             computer: laptop,
-            policy: LocalExecutionPolicy::Disabled,
+            policy: LocalExecutionPolicy::AskEvery,
         },
     )
     .await
     .unwrap();
-    assert_eq!(paused.result["execution_policy"], "disabled");
+
+    let error = refused(
+        execute(
+            &space.context(),
+            &owner,
+            &session,
+            Id::new(),
+            CommandCall::ComputerExecutionPolicySet {
+                computer: laptop,
+                policy: LocalExecutionPolicy::Disabled,
+            },
+        )
+        .await,
+    );
+    assert_eq!(error.code(), neha::error::ErrorCode::InvalidArgument);
+    assert!(
+        error.message().contains("Paused") && error.message().contains("removed"),
+        "{}",
+        error.message()
+    );
     assert_eq!(
         space
             .plane
@@ -89,22 +150,8 @@ async fn the_owner_pauses_and_resumes_a_local_computer() {
             .get(&laptop)
             .unwrap()
             .execution_policy,
-        Some(LocalExecutionPolicy::Disabled)
+        Some(LocalExecutionPolicy::AskEvery)
     );
-
-    let resumed = execute(
-        &space.context(),
-        &owner,
-        &session,
-        Id::new(),
-        CommandCall::ComputerExecutionPolicySet {
-            computer: laptop,
-            policy: LocalExecutionPolicy::Allow,
-        },
-    )
-    .await
-    .unwrap();
-    assert_eq!(resumed.result["execution_policy"], "allow");
 }
 
 #[tokio::test]
@@ -230,4 +277,193 @@ async fn permission_guidance_is_owner_only_online_and_local() {
         .await,
     );
     assert_eq!(error.code(), neha::error::ErrorCode::Unavailable);
+}
+
+async fn space_computers() -> (TestSpace, Account, Id, Id) {
+    let space = TestSpace::open().await;
+    let owner = account(true);
+    let local_space = Id::new();
+    let hosted_space = Id::new();
+    space
+        .record(
+            Id::new(),
+            "rename-setup",
+            vec![
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(owner.id),
+                    json!({"display_name": "Ada", "is_admin": true}),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner.id),
+                    json!({
+                        "computer": local_space,
+                        "owner": owner.id,
+                        "kind": "local",
+                        "workspace": "",
+                        "name": "This computer",
+                        "sharing": "shared",
+                        "space": true,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner.id),
+                    json!({
+                        "computer": hosted_space,
+                        "owner": owner.id,
+                        "kind": "hosted",
+                        "workspace": "workspaces/space",
+                        "name": "Space Computer",
+                        "sharing": "shared",
+                        "space": true,
+                    }),
+                ),
+            ],
+            json!({"owner": owner.id}),
+        )
+        .await;
+    (space, owner, local_space, hosted_space)
+}
+
+#[tokio::test]
+async fn the_owner_renames_a_local_space_computer_but_not_the_space_computer() {
+    let (space, owner, local_space, hosted_space) = space_computers().await;
+    let session = session();
+
+    let renamed = execute(
+        &space.context(),
+        &owner,
+        &session,
+        Id::new(),
+        CommandCall::ComputerRename {
+            computer: local_space,
+            name: "  My Mac  ".to_owned(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(renamed.result["name"], "My Mac");
+    assert_eq!(
+        space
+            .plane
+            .state
+            .read()
+            .unwrap()
+            .computers
+            .get(&local_space)
+            .unwrap()
+            .name,
+        "My Mac"
+    );
+
+    let error = refused(
+        execute(
+            &space.context(),
+            &owner,
+            &session,
+            Id::new(),
+            CommandCall::ComputerRename {
+                computer: local_space,
+                name: "   ".to_owned(),
+            },
+        )
+        .await,
+    );
+    assert_eq!(error.code(), neha::error::ErrorCode::InvalidArgument);
+    assert_eq!(error.message(), "a Computer needs a name");
+
+    let error = refused(
+        execute(
+            &space.context(),
+            &owner,
+            &session,
+            Id::new(),
+            CommandCall::ComputerRename {
+                computer: local_space,
+                name: "x".repeat(65),
+            },
+        )
+        .await,
+    );
+    assert_eq!(error.code(), neha::error::ErrorCode::InvalidArgument);
+    assert_eq!(error.message(), "a Computer name is at most 64 characters");
+
+    let error = refused(
+        execute(
+            &space.context(),
+            &owner,
+            &session,
+            Id::new(),
+            CommandCall::ComputerRename {
+                computer: hosted_space,
+                name: "Other".to_owned(),
+            },
+        )
+        .await,
+    );
+    assert_eq!(error.code(), neha::error::ErrorCode::InvalidArgument);
+    assert!(
+        error.message().contains("Space Computer"),
+        "{}",
+        error.message()
+    );
+    assert_eq!(
+        space
+            .plane
+            .state
+            .read()
+            .unwrap()
+            .computers
+            .get(&hosted_space)
+            .unwrap()
+            .name,
+        "Space Computer"
+    );
+}
+
+#[tokio::test]
+async fn a_non_owner_cannot_rename_a_local_space_computer() {
+    let (space, _owner, local_space, _hosted_space) = space_computers().await;
+    let member = account(false);
+    {
+        let mut state = space.plane.state.write().unwrap();
+        state.users.insert(
+            member.id,
+            crate::state::UserView {
+                id: member.id,
+                display_name: "Bob".to_owned(),
+                role: neha::role::Role::Member,
+                authenticator: false,
+            },
+        );
+    }
+
+    let error = refused(
+        execute(
+            &space.context(),
+            &member,
+            &session(),
+            Id::new(),
+            CommandCall::ComputerRename {
+                computer: local_space,
+                name: "Bob's Mac".to_owned(),
+            },
+        )
+        .await,
+    );
+    assert_eq!(error.code(), neha::error::ErrorCode::NotFound);
+    assert_eq!(
+        space
+            .plane
+            .state
+            .read()
+            .unwrap()
+            .computers
+            .get(&local_space)
+            .unwrap()
+            .name,
+        "This computer"
+    );
 }

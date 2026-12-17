@@ -624,7 +624,7 @@ describe("Local Computer execution policy", () => {
       return undefined;
     });
 
-    expect(await settings.setComputerExecutionPolicy({ id: "c1" } as Computer, "disabled")).toBe(
+    expect(await settings.setComputerExecutionPolicy({ id: "c1" } as Computer, "ask_first")).toBe(
       false,
     );
     expect(state.managing).toBe(false);

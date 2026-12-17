@@ -7460,7 +7460,6 @@ async fn computer_mcp_settings_are_unknown_offline_and_hidden_from_other_readers
 #[tokio::test]
 async fn computer_mcp_denial_and_result_pipeline_carry_text_and_one_picture() {
     use crate::computer_link::{AccessCapabilities, ComputerLinks, ScreenDeclaration};
-    use neha::record::LocalExecutionPolicy;
     use neha_computer::channel::{
         COMPUTER_MCP_VERSION, McpContentBlock, McpToolResult, WirePicture,
     };
@@ -7499,33 +7498,6 @@ async fn computer_mcp_denial_and_result_pipeline_carry_text_and_one_picture() {
     )
     .expect("a non-owner is refused");
     assert!(reason.contains("owner"), "{reason}");
-    space
-        .plane
-        .state
-        .write()
-        .unwrap()
-        .computers
-        .get_mut(&computer)
-        .unwrap()
-        .execution_policy = Some(LocalExecutionPolicy::Disabled);
-    let reason = crate::commands::runs::computer_mcp_denial(
-        &space.plane.state,
-        owner,
-        run,
-        computer,
-        &links,
-    )
-    .expect("a paused Local Computer is refused");
-    assert!(reason.contains("paused"), "{reason}");
-    space
-        .plane
-        .state
-        .write()
-        .unwrap()
-        .computers
-        .get_mut(&computer)
-        .unwrap()
-        .execution_policy = None;
     space
         .plane
         .state
@@ -7779,35 +7751,6 @@ async fn computer_mcp_approval_is_owner_only_and_uses_local_first_use() {
         neha_loop::Authorization::Refuse(reason) => assert!(reason.contains("owner"), "{reason}"),
         _ => panic!("a non-owner is refused"),
     }
-    // A paused Local Computer refuses.
-    space
-        .plane
-        .state
-        .write()
-        .unwrap()
-        .computers
-        .get_mut(&computer)
-        .unwrap()
-        .execution_policy = Some(neha::record::LocalExecutionPolicy::Disabled);
-    let mut paused = vault_recorder(&space, &model, (owner, bot, chat, run), Vec::new());
-    paused.mcp = catalog.clone();
-    match paused
-        .approve(1, &call, Id::new(), &[], false)
-        .await
-        .unwrap()
-    {
-        neha_loop::Authorization::Refuse(reason) => assert!(reason.contains("paused"), "{reason}"),
-        _ => panic!("a paused Computer is refused"),
-    }
-    space
-        .plane
-        .state
-        .write()
-        .unwrap()
-        .computers
-        .get_mut(&computer)
-        .unwrap()
-        .execution_policy = None;
     // An older channel refuses with the upgrade reason.
     let (old_frames, _old_incoming) = tokio::sync::mpsc::channel(8);
     let _old_link = space.plane.links.connect_with_version(
@@ -8288,10 +8231,10 @@ async fn computer_mcp_ask_and_allow_rules_and_denied_calls_hold() {
 }
 
 #[tokio::test]
-async fn computer_mcp_resume_rechecks_attendance_pause_channel_and_owner() {
+async fn computer_mcp_resume_rechecks_attendance_channel_and_owner() {
     use crate::computer_link::{AccessCapabilities, ScreenDeclaration};
     use crate::state::RuleView;
-    use neha::record::{LocalExecutionPolicy, RuleEffect};
+    use neha::record::RuleEffect;
     use neha_computer::channel::COMPUTER_MCP_VERSION;
     use neha_loop::Recorder as _;
 
@@ -8413,41 +8356,6 @@ async fn computer_mcp_resume_rechecks_attendance_pause_channel_and_owner() {
         .unwrap()
         .attended_runs
         .insert(run);
-    fixture
-        .space
-        .plane
-        .state
-        .write()
-        .unwrap()
-        .computers
-        .get_mut(&computer)
-        .unwrap()
-        .execution_policy = Some(LocalExecutionPolicy::Disabled);
-    let mut paused = vault_recorder(
-        &fixture.space,
-        &model,
-        (owner, bot, chat, run),
-        vec![fixture.call.clone()],
-    );
-    paused.mcp = fixture.catalog.clone();
-    match paused
-        .authorized_action(resume_action, &fixture.call)
-        .await
-        .unwrap()
-    {
-        neha_loop::Authorization::Refuse(reason) => assert!(reason.contains("paused"), "{reason}"),
-        _ => panic!("a paused resume is refused"),
-    }
-    fixture
-        .space
-        .plane
-        .state
-        .write()
-        .unwrap()
-        .computers
-        .get_mut(&computer)
-        .unwrap()
-        .execution_policy = None;
     // Another User cannot answer on the owner's behalf at resume.
     let mut other = vault_recorder(
         &fixture.space,

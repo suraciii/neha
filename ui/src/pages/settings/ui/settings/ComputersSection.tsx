@@ -54,9 +54,9 @@ import "./ComputersSection.css";
 type AddStage = "choose" | "pair" | "ssh" | "hosted";
 
 // A Local Computer's execution policy, in the order a reader decides: run,
-// confirm once, confirm every time, stop. One row per choice, with the
-// consequence beside it and the current value checked.
-const POLICY_ORDER: LocalExecutionPolicy[] = ["allow", "ask_first", "ask_every", "disabled"];
+// confirm once, confirm every time. One row per choice, with the consequence
+// beside it and the current value checked.
+const POLICY_ORDER: LocalExecutionPolicy[] = ["allow", "ask_first", "ask_every"];
 const POLICY_CHOICES: Record<
   LocalExecutionPolicy,
   { label: MessageKey; hint: MessageKey; icon: IconName }
@@ -75,11 +75,6 @@ const POLICY_CHOICES: Record<
     label: "settings.computers.policy.askEvery",
     hint: "settings.computers.policy.askEvery.hint",
     icon: "clock",
-  },
-  disabled: {
-    label: "settings.computers.policy.disabled",
-    hint: "settings.computers.policy.disabled.hint",
-    icon: "pause",
   },
 };
 

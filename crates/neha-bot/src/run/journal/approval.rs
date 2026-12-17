@@ -504,27 +504,16 @@ fn plan_approval_bound_with_taint(
     let first_use = local
         && !state.first_use_allowed(bot.id, log.acting, computer)
         && !state.local_run_allowed(log.run);
-    // Stopping a session is cleanup, not new execution. A paused Local
-    // Computer and a shared non-owner Bot still need to end background work
-    // the machine already started; the daemon only stops a session whose
-    // Space-derived owner key matches the Run's, so no approval is needed.
+    // Stopping a session is cleanup, not new execution. A shared non-owner Bot
+    // still needs to end background work the machine already started; the
+    // daemon only stops a session whose Space-derived owner key matches the
+    // Run's, so no approval is needed.
     if local && call.tool == neha_loop::tools::PROCESS_STOP {
         return Ok(ApprovalPlan::Allow(Dispatched {
             script: None,
             mcp: None,
             computer: (computer != home).then_some(computer),
         }));
-    }
-    // A paused Local Computer refuses every new action before any policy,
-    // stored rule, or same-Run consent can allow it: this is the owner's
-    // kill switch, so it runs before every early Allow below.
-    if local
-        && state.effective_local_execution_policy(&computer_view) == LocalExecutionPolicy::Disabled
-    {
-        return Ok(ApprovalPlan::Refuse(format!(
-            "execution on {} is paused, so nothing runs there now. Ask its owner to change Settings -> Computers.",
-            computer_view.name
-        )));
     }
     // A managed session runs on a Computer this Space hosts. An SSH host has
     // no session to start or reach, and asking for approval - or recording the
@@ -698,29 +687,26 @@ fn plan_approval_bound_with_taint(
                     process_card(ApprovalReason::Rule, None, true)
                 });
             }
-            match policy {
-                LocalExecutionPolicy::Allow | LocalExecutionPolicy::AskFirst => {
-                    return Ok(ApprovalPlan::Allow(Dispatched {
-                        script: None,
-                        mcp: None,
-                        computer: (computer != home).then_some(computer),
-                    }));
-                }
-                LocalExecutionPolicy::AskEvery => {
-                    let never_ask = state.approval_mode(log.acting)
-                        == neha::record::ApprovalMode::NeverAsk
-                        && minimal_prompts_may_skip(state, &run);
-                    if never_ask {
-                        return Ok(ApprovalPlan::Allow(Dispatched {
-                            script: None,
-                            mcp: None,
-                            computer: (computer != home).then_some(computer),
-                        }));
-                    }
-                    return Ok(process_card(ApprovalReason::Rule, None, true));
-                }
-                LocalExecutionPolicy::Disabled => unreachable!("refused above"),
+            if matches!(
+                policy,
+                LocalExecutionPolicy::Allow | LocalExecutionPolicy::AskFirst
+            ) {
+                return Ok(ApprovalPlan::Allow(Dispatched {
+                    script: None,
+                    mcp: None,
+                    computer: (computer != home).then_some(computer),
+                }));
             }
+            let never_ask = state.approval_mode(log.acting) == neha::record::ApprovalMode::NeverAsk
+                && minimal_prompts_may_skip(state, &run);
+            if never_ask {
+                return Ok(ApprovalPlan::Allow(Dispatched {
+                    script: None,
+                    mcp: None,
+                    computer: (computer != home).then_some(computer),
+                }));
+            }
+            return Ok(process_card(ApprovalReason::Rule, None, true));
         }
         let cross_boundary = writes
             && crate::computer_access::requires_cross_boundary_card(
@@ -1124,39 +1110,36 @@ fn plan_approval_bound_with_taint(
         }
         // (f) The owner's per-machine policy for a clean Run the boundaries
         // above did not catch: the owner's watched, solo conversation.
-        return match policy {
-            LocalExecutionPolicy::Allow => Ok(ApprovalPlan::Allow(local_dispatched())),
-            LocalExecutionPolicy::AskFirst => {
-                // The first-use card was raised above; a later mutation runs
-                // under the owner's consent.
-                Ok(ApprovalPlan::Allow(local_dispatched()))
-            }
-            LocalExecutionPolicy::AskEvery => {
-                match rule_decision {
-                    // A stored Allow rule (or a more specific Allow than Ask)
-                    // lets the routine action run without a card.
-                    Some(Decision::Allow) => Ok(ApprovalPlan::Allow(local_dispatched())),
-                    // The explicit Ask rule was answered above; a wait rule
-                    // here is unreachable but still fails closed.
-                    Some(Decision::Wait) => Ok(local_card(ApprovalReason::Rule, None, false)),
-                    None => {
-                        // Minimal prompts skips the routine AskEvery card,
-                        // never the taint or boundary cards above.
-                        if never_ask {
-                            return Ok(ApprovalPlan::Allow(local_dispatched()));
-                        }
-                        // A first script run keeps its own derived scope
-                        // above; an ordinary mutation offers the command or
-                        // path scope a later stored Allow rule would cover.
-                        Ok(local_card(
-                            ApprovalReason::Rule,
-                            lasting_scope_at(judged, judged_cwd, style),
-                            true,
-                        ))
-                    }
+        if matches!(
+            policy,
+            LocalExecutionPolicy::Allow | LocalExecutionPolicy::AskFirst
+        ) {
+            // The first-use card was raised above; the owner's Allow and
+            // AskFirst consent let a later mutation run directly.
+            return Ok(ApprovalPlan::Allow(local_dispatched()));
+        }
+        return match rule_decision {
+            // A stored Allow rule (or a more specific Allow than Ask) lets
+            // the routine action run without a card.
+            Some(Decision::Allow) => Ok(ApprovalPlan::Allow(local_dispatched())),
+            // The explicit Ask rule was answered above; a wait rule here is
+            // unreachable but still fails closed.
+            Some(Decision::Wait) => Ok(local_card(ApprovalReason::Rule, None, false)),
+            None => {
+                // Minimal prompts skips the routine AskEvery card, never the
+                // taint or boundary cards above.
+                if never_ask {
+                    return Ok(ApprovalPlan::Allow(local_dispatched()));
                 }
+                // A first script run keeps its own derived scope above; an
+                // ordinary mutation offers the command or path scope a later
+                // stored Allow rule would cover.
+                Ok(local_card(
+                    ApprovalReason::Rule,
+                    lasting_scope_at(judged, judged_cwd, style),
+                    true,
+                ))
             }
-            LocalExecutionPolicy::Disabled => unreachable!("refused above"),
         };
     }
     if !local
@@ -1597,18 +1580,6 @@ fn transfer_precheck(
     let source = crate::computer_access::resolve_named_computer(state, run, bot, named)?;
     if source == destination {
         return Err("transfer_file needs two different Computers".to_owned());
-    }
-    // A paused Local Computer refuses to read as well as to write: the copy
-    // cannot leave a machine whose owner stopped execution, so the precheck
-    // refuses before a card can promise the source bytes.
-    if let Some(view) = state.computers.get(&source)
-        && view.kind == "local"
-        && state.effective_local_execution_policy(view) == LocalExecutionPolicy::Disabled
-    {
-        return Err(format!(
-            "execution on {} is paused, so nothing runs there now",
-            view.name
-        ));
     }
     // A read-only SSH Computer cannot receive a file: no answer could make the
     // host write it, so the check runs before the User is asked.

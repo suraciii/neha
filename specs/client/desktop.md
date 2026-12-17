@@ -13,7 +13,7 @@ Installing Neha on a laptop lets someone start chatting on their computer with o
 
 ## Principles
 
-- **No silent privilege actions**: The shell MUST NEVER silently create the Space Owner, sign in, pair this machine with another Space, or install a downloaded update on close. Opening a Local Space starts and pairs that Space's own machine; its Bots run natively only under the owner's execution policy, which the owner MAY change or pause in Settings.
+- **No silent privilege actions**: The shell MUST NEVER silently create the Space Owner, sign in, pair this machine with another Space, or install a downloaded update on close. Opening a Local Space starts and pairs that Space's own machine; its Bots run natively only under the owner's execution policy, which the owner MAY change in Settings.
 - **Narrow native folder picker**: The desktop shell MUST authorize folder picking only for a Local Space view or a Space paired to this machine. Multi-Space roots and foreign pages MUST NOT receive a folder or the native dialog.
 - **System browser for remote sign-in**: Cross-origin sign-in and invitation handoffs open in the system browser rather than inside a Space view. Host cookies and pairing tokens stay strictly out of renderers.
 - **Safe, explicit updates**: Updates come only from official GitHub Releases, require explicit User confirmation, stop running Local Computers first, and atomically back up local Space databases before replacing the app.

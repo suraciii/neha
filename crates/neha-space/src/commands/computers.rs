@@ -195,6 +195,21 @@ pub(crate) async fn computer_add(
         }
     }
 
+    // A User who already has a Primary Bot on another Computer grants it this
+    // new one in the same append, so the Bot can use the machine as soon as it
+    // appears in the Computer list.
+    let primary = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        state.primary_bot(account.id).filter(|bot| {
+            state
+                .bots
+                .get(bot)
+                .is_some_and(|view| view.computer != computer)
+        })
+    };
     let draft = EventDraft::new(
         EventKind::ComputerCreated,
         Author::User(account.id),
@@ -208,6 +223,16 @@ pub(crate) async fn computer_add(
             "space": false,
         }),
     );
+    let mut drafts = vec![draft];
+    if let Some(bot) = primary {
+        drafts.push(EventDraft::new(
+            EventKind::ComputerGrantAdded,
+            Author::User(account.id),
+            json!({"computer": computer, "bot": bot}),
+        ));
+    }
+    let mut granted_bots: Vec<Id> = primary.into_iter().collect();
+    granted_bots.sort_by_key(|id| id.to_string());
     // The pairing answer is the same view a listing shows: a machine that has
     // not greeted this Space process yet serves no access, so it must not
     // promise capabilities its first handshake may refuse.
@@ -251,7 +276,7 @@ pub(crate) async fn computer_add(
         path_style: Default::default(),
         sandboxed: None,
         home_bots: Vec::new(),
-        granted_bots: Vec::new(),
+        granted_bots,
         ssh: None,
         ssh_status: None,
     };
@@ -267,7 +292,7 @@ pub(crate) async fn computer_add(
         context.store,
         command_id,
         fingerprint.clone(),
-        vec![draft],
+        drafts,
         Some(result.clone()),
         None,
     )
@@ -2044,7 +2069,7 @@ pub(crate) async fn computer_update(
     })
 }
 
-/// Renames one of the caller's Desktops.
+/// Renames one of the caller's Computers.
 pub(crate) async fn computer_rename(
     context: &CommandContext<'_>,
     account: &Account,
@@ -2060,11 +2085,11 @@ pub(crate) async fn computer_rename(
     }
     let name = name.trim().to_owned();
     if name.is_empty() {
-        return Err(ApiError::invalid_argument("a Desktop needs a name"));
+        return Err(ApiError::invalid_argument("a Computer needs a name"));
     }
     if name.chars().count() > 64 {
         return Err(ApiError::invalid_argument(
-            "a Desktop name is at most 64 characters",
+            "a Computer name is at most 64 characters",
         ));
     }
     let current = {
@@ -2085,7 +2110,7 @@ pub(crate) async fn computer_rename(
                 "only a Hosted or Local Computer can be renamed",
             ));
         }
-        if view.space {
+        if view.space && view.kind == "hosted" {
             return Err(ApiError::invalid_argument(
                 "the Space Computer cannot be renamed",
             ));
@@ -2146,6 +2171,11 @@ pub(crate) async fn computer_execution_policy_set(
         replay_owned_computer(context.store, command_id, &fingerprint, account).await?
     {
         return Ok(outcome);
+    }
+    if policy == neha::record::LocalExecutionPolicy::Disabled {
+        return Err(ApiError::invalid_argument(
+            "the Paused execution policy was removed; use allow, ask_first, or ask_every",
+        ));
     }
     let current = {
         let state = context
