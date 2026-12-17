@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createSignal } from "solid-js";
+import { createSignal, createUniqueId } from "solid-js";
 
 import { Input } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";
@@ -48,6 +48,11 @@ export interface PasswordInputProps {
 export default function PasswordInput(props: PasswordInputProps) {
   const [visible, setVisible] = createSignal(false);
   const toggleLabel = () => (visible() ? props.hideLabel : props.showLabel);
+  // One stable id belongs to the field, whether the caller named it or not, so
+  // the toggle always names a real control. A Field around it coordinates its
+  // label to this id.
+  const generatedId = createUniqueId();
+  const inputId = () => props.id ?? generatedId;
 
   return (
     <div class={["password-input", props.class ?? ""].filter(Boolean).join(" ")}>
@@ -56,7 +61,7 @@ export default function PasswordInput(props: PasswordInputProps) {
         size={props.size}
         class="password-input__field"
         type={visible() ? "text" : "password"}
-        id={props.id}
+        id={inputId()}
         name={props.name}
         value={props.value}
         placeholder={props.placeholder}
@@ -89,7 +94,7 @@ export default function PasswordInput(props: PasswordInputProps) {
         class="password-input__toggle"
         aria-label={toggleLabel()}
         title={toggleLabel()}
-        aria-controls={props.id}
+        aria-controls={inputId()}
         disabled={props.disabled}
         onClick={() => setVisible((shown) => !shown)}
       >

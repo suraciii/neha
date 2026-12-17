@@ -100,4 +100,30 @@ describe("Tooltip", () => {
     flush();
     expect(document.querySelector('[role="tooltip"]')).toBeNull();
   });
+
+  it("keeps the trigger's existing aria-describedby tokens", () => {
+    const view = render(() => (
+      <div>
+        <Tooltip content="Rename this Bot">
+          <input aria-describedby="name-hint name-note" />
+        </Tooltip>
+        <span id="name-hint">Use your own name.</span>
+        <span id="name-note">Shown beside your messages.</span>
+      </div>
+    ));
+    const trigger = view.container.querySelector<HTMLInputElement>(".tooltip-anchor input");
+    if (!trigger) throw new Error("no tooltip trigger");
+    expect(trigger.getAttribute("aria-describedby")).toBe("name-hint name-note");
+
+    trigger.focus();
+    flush();
+    const panel = document.querySelector<HTMLElement>('[role="tooltip"]');
+    if (!panel) throw new Error("no tooltip panel");
+    expect(trigger.getAttribute("aria-describedby")).toBe(`name-hint name-note ${panel.id}`);
+
+    fireEvent.focusOut(trigger);
+    flush();
+    expect(document.querySelector('[role="tooltip"]')).toBeNull();
+    expect(trigger.getAttribute("aria-describedby")).toBe("name-hint name-note");
+  });
 });

@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { Field } from "@/shared/ui/Field";
 import PasswordInput from "./PasswordInput";
 
 afterEach(cleanup);
@@ -15,6 +16,8 @@ describe("PasswordInput", () => {
     const toggle = view.container.querySelector<HTMLButtonElement>(".password-input__toggle");
     if (!field || !toggle) throw new Error("no password input");
     expect(field.type).toBe("password");
+    expect(field.id).not.toBe("");
+    expect(toggle.getAttribute("aria-controls")).toBe(field.id);
     expect(toggle.getAttribute("aria-label")).toBe("Show password");
     expect(toggle.getAttribute("title")).toBe("Show password");
     expect(toggle.querySelector("use")?.getAttribute("href")).toBe("/sprite.svg#i-eye");
@@ -77,5 +80,22 @@ describe("PasswordInput", () => {
     expect(
       view.container.querySelector<HTMLButtonElement>(".password-input__toggle")?.disabled,
     ).toBe(true);
+  });
+
+  it("coordinates its generated id with a wrapping Field label", () => {
+    const view = render(() => (
+      <Field label="Space secret" hint="At least eight characters.">
+        <PasswordInput showLabel="Show password" hideLabel="Hide password" />
+      </Field>
+    ));
+    const field = view.container.querySelector<HTMLInputElement>(".password-input .input");
+    const label = view.container.querySelector<HTMLLabelElement>(".field__label");
+    const toggle = view.container.querySelector<HTMLButtonElement>(".password-input__toggle");
+    const hint = view.container.querySelector<HTMLElement>(".field__hint");
+    if (!field || !label || !toggle || !hint) throw new Error("no password field");
+    expect(field.id).not.toBe("");
+    expect(label.getAttribute("for")).toBe(field.id);
+    expect(toggle.getAttribute("aria-controls")).toBe(field.id);
+    expect(field.getAttribute("aria-describedby")).toBe(hint.id);
   });
 });

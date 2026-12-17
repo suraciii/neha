@@ -543,6 +543,95 @@ function isDotShape(declarations: Declaration[]): boolean {
   return small(width) && small(height) && !padded;
 }
 
+// The only sheets that own the shared badge/chip/status/tab-pill shell and may
+// declare its height or pill shape. Co-located primitive sheets are not a
+// blanket exemption: a page-shaped shared component may not clone the pill.
+const BADGE_SHELL_OWNERS = new Set([
+  "shared/styles/primitives.css",
+  "shared/ui/Badge/Badge.css",
+  "shared/ui/FilterChip/FilterChip.css",
+  "shared/ui/StatePill/StatePill.css",
+  "shared/ui/TabBar/TabBar.css",
+]);
+
+// Every box-shadow is no shadow, one elevation token, the shared focus ring,
+// or one of the explicitly whitelisted graphic/inset rings below.
+const ELEVATION_SHADOW = /^var\(--elev-[\w-]+\)$/;
+const FOCUS_RING_SHADOW = /^var\(--focus-ring\)$/;
+
+// Graphic rings that are not surface lift: the Screen picture's own edge
+// highlight and pressed control shadow, plus the avatar and member
+// cutout/selection rings.
+const GRAPHIC_SHADOWS = new Map<string, RegExp>([
+  [
+    ".screen__edge-scroll::after",
+    /^0 0 0 1px color-mix\(in srgb, var\(--screen-ground\) 55%, transparent\)$/,
+  ],
+  [".screen__mode-btn--on", /^0 1px 2px color-mix\(in srgb, var\(--ink\) 14%, transparent\)$/],
+  [".bav__dot", /^0 0 0 2px var\(--dot-cutout, var\(--sidebar\)\)$/],
+  [".bpe__colour.is-selected", /^0 0 0 2px var\(--raised\), 0 0 0 3\.5px var\(--ink\)$/],
+  [".member-pictures--pair > *", /^0 0 0 2px var\(--mp-ground\)$/],
+]);
+
+// Inset shadows are paint inside a picture, never surface lift: the Screen's
+// inner picture edge (resting and held), and the phone keyboard row's inner
+// top hairline. Each entry names the owning sheet, the exact selector, and the
+// one allowed value, so no new inset shadow can pass by borrowing a selector.
+const INSET_SHADOWS: readonly { path: string; selector: string; value: RegExp }[] = [
+  {
+    path: "pages/chat/ui/ScreenPanel.css",
+    selector: ".screen__viewport",
+    value: /^inset 0 0 0 1px color-mix\(in srgb, var\(--screen-ink\) 10%, transparent\)$/,
+  },
+  {
+    path: "pages/chat/ui/ScreenPanel.css",
+    selector: ".screen__viewport--active",
+    value: /^inset 0 0 0 1px color-mix\(in srgb, var\(--screen-ink\) 30%, transparent\)$/,
+  },
+  {
+    path: "pages/chat/ui/ScreenPanel.css",
+    selector: ".screen__keys",
+    value: /^inset 0 1px 0 var\(--line\)$/,
+  },
+];
+
+function shadowFindings(entries: FlatRule[]): string[] {
+  const findings: string[] = [];
+  for (const entry of entries) {
+    const focusVisible = entry.selectors.some((selector) => selector.includes(":focus-visible"));
+    for (const declaration of entry.declarations) {
+      if (declaration.prop !== "box-shadow") continue;
+      const value = declaration.value.replace(/\s+/g, " ").trim();
+      const where = `${entry.path}: ${entry.selectors.join(", ")} box-shadow: ${value}`;
+      if (value === "none") continue;
+      if (focusVisible) {
+        // A keyboard stop draws the shared ring, never an elevation lift and
+        // never an inset picture edge.
+        if (value !== "var(--focus-ring)") findings.push(where);
+        continue;
+      }
+      if (ELEVATION_SHADOW.test(value) || FOCUS_RING_SHADOW.test(value)) continue;
+      if (
+        entry.selectors.every((selector) => GRAPHIC_SHADOWS.get(selector)?.test(value) ?? false)
+      ) {
+        continue;
+      }
+      if (
+        INSET_SHADOWS.some(
+          (allowed) =>
+            entry.path === allowed.path &&
+            entry.selectors.every((selector) => selector === allowed.selector) &&
+            allowed.value.test(value),
+        )
+      ) {
+        continue;
+      }
+      findings.push(where);
+    }
+  }
+  return findings;
+}
+
 function normalizedSelector(selector: string): string {
   return selector.trim().replace(/\s+/g, " ");
 }
@@ -1266,45 +1355,31 @@ describe("the stylesheet invariants", () => {
     expect(findings).toEqual([]);
   });
 
-  it("draws every box-shadow from an elevation, focus ring, or graphic ring", () => {
-    // A raised surface carries its hairline ring inside its elevation token.
-    // What remains outside elevation is the Screen picture's own edge
-    // highlight and pressed control shadow, plus the avatar and member
-    // cutout/selection rings: graphics and picture rings, not surface lift.
-    const GRAPHIC_SHADOWS = new Map<string, RegExp>([
-      [
-        ".screen__edge-scroll::after",
-        /^0 0 0 1px color-mix\(in srgb, var\(--screen-ground\) 55%, transparent\)$/,
-      ],
-      [".screen__mode-btn--on", /^0 1px 2px color-mix\(in srgb, var\(--ink\) 14%, transparent\)$/],
-      [".bav__dot", /^0 0 0 2px var\(--dot-cutout, var\(--sidebar\)\)$/],
-      [".bpe__colour.is-selected", /^0 0 0 2px var\(--raised\), 0 0 0 3\.5px var\(--ink\)$/],
-      [".member-pictures--pair > *", /^0 0 0 2px var\(--mp-ground\)$/],
-    ]);
-    const ELEVATION = /^var\(--elev-[\w-]+\)$/;
-    const FOCUS_RING = /^var\(--focus-ring\)$/;
-    const findings: string[] = [];
-    for (const entry of flat) {
-      const focusVisible = entry.selectors.some((selector) => selector.includes(":focus-visible"));
-      for (const declaration of entry.declarations) {
-        if (declaration.prop !== "box-shadow") continue;
-        const value = declaration.value.replace(/\s+/g, " ").trim();
-        const where = `${entry.path}: ${entry.selectors.join(", ")} box-shadow: ${value}`;
-        if (value === "none") continue;
-        if (focusVisible) {
-          // A keyboard stop draws the shared ring, never an elevation lift.
-          if (value !== "var(--focus-ring)" && !value.startsWith("inset ")) findings.push(where);
-          continue;
-        }
-        if (ELEVATION.test(value) || FOCUS_RING.test(value) || value.startsWith("inset ")) continue;
-        const graphic = entry.selectors.some((selector) => {
-          const allowed = GRAPHIC_SHADOWS.get(selector);
-          return allowed?.test(value) ?? false;
-        });
-        if (!graphic) findings.push(where);
+  it("draws every box-shadow from an elevation, focus ring, or whitelisted ring", () => {
+    expect(shadowFindings(flat)).toEqual([]);
+
+    // An arbitrary inset, a focus ring drawn as an inset, an elevation on a
+    // focus stop, or an extra shadow layer must all be reported: the inset
+    // whitelist is exact, not a prefix.
+    const fixture = fixtureEntries(`
+      @layer primitives {
+        .probe-inset { box-shadow: inset 0 0 10px red; }
+        .probe-focus-inset:focus-visible { box-shadow: inset 0 0 10px red; }
+        .probe-focus-elevation:focus-visible { box-shadow: var(--elev-card); }
+        .probe-focus-ring:focus-visible { box-shadow: var(--focus-ring); }
+        .probe-focus-none:focus-visible { box-shadow: none; }
+        .probe-elevation { box-shadow: var(--elev-card); }
+        .probe-multi { box-shadow: var(--elev-card), 0 0 0 1px red; }
+        .probe-arbitrary { box-shadow: 0 0 10px red; }
       }
-    }
-    expect(findings).toEqual([]);
+    `);
+    expect(shadowFindings(fixture)).toEqual([
+      "fixture.css: .probe-inset box-shadow: inset 0 0 10px red",
+      "fixture.css: .probe-focus-inset:focus-visible box-shadow: inset 0 0 10px red",
+      "fixture.css: .probe-focus-elevation:focus-visible box-shadow: var(--elev-card)",
+      "fixture.css: .probe-multi box-shadow: var(--elev-card), 0 0 0 1px red",
+      "fixture.css: .probe-arbitrary box-shadow: 0 0 10px red",
+    ]);
   });
 
   it("retires every shadow-named token", () => {
@@ -1455,17 +1530,12 @@ describe("the stylesheet invariants", () => {
 
     // A private badge or status pill may not invent its own size or clone the
     // primitive's shell: that is how thirteen chip shapes grew back after the
-    // last pass. Only the shared sheet and the co-located primitive sheets in
-    // the primitives layer own the shell; controls that are not badges (the
-    // chat header's pills, the composer's field) are listed above.
+    // last pass. Only the sheets named in BADGE_SHELL_OWNERS own the shell;
+    // controls that are not badges (the chat header's pills, the composer's
+    // field) are listed above.
     const findings: string[] = [];
     for (const entry of flat) {
-      if (
-        entry.path === "shared/styles/primitives.css" ||
-        (entry.path.startsWith("shared/ui/") && entry.layer === "primitives")
-      ) {
-        continue;
-      }
+      if (BADGE_SHELL_OWNERS.has(entry.path)) continue;
       const arms = entry.selectors.filter((one) => badgeTargets(one).length > 0);
       if (arms.length === 0) continue;
       if (hasVisuallyHiddenShape(entry.declarations)) continue;

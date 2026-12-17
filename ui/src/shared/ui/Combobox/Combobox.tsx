@@ -224,13 +224,14 @@ export default function Combobox(props: ComboboxProps) {
   // The filter field is the combobox that owns the virtual focus. SearchInput
   // predates these attributes, so they are kept in sync on its input element.
   createEffect(
-    () => [inputEl(), listboxId(), props.describedBy, activeId()] as const,
-    ([input, controls, describedBy, active]) => {
+    () => [inputEl(), listboxId(), props.describedBy, activeId(), filtered().length > 0] as const,
+    ([input, controls, describedBy, active, hasOptions]) => {
       if (!input) return;
       input.setAttribute("role", "combobox");
       input.setAttribute("aria-autocomplete", "list");
       input.setAttribute("aria-expanded", "true");
-      input.setAttribute("aria-controls", controls);
+      if (hasOptions) input.setAttribute("aria-controls", controls);
+      else input.removeAttribute("aria-controls");
       if (describedBy) input.setAttribute("aria-describedby", describedBy);
       else input.removeAttribute("aria-describedby");
       if (active) input.setAttribute("aria-activedescendant", active);
@@ -333,7 +334,7 @@ export default function Combobox(props: ComboboxProps) {
           aria-label={props.label}
           aria-haspopup="dialog"
           aria-expanded={open() ? "true" : "false"}
-          aria-controls={open() ? listboxId() : undefined}
+          aria-controls={open() && filtered().length > 0 ? listboxId() : undefined}
           aria-describedby={props.describedBy}
           onClick={toggle}
         >

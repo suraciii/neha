@@ -159,4 +159,23 @@ describe("Combobox", () => {
     fireEvent.click(button as HTMLButtonElement);
     expect(field()).toBeNull();
   });
+
+  it("drops aria-controls while no matching listbox is in the document", async () => {
+    const { trigger, listbox, optionButtons, open } = picker();
+    const input = await open();
+    expect(input.getAttribute("aria-controls")).toBe(listbox()?.id);
+    expect(trigger()?.getAttribute("aria-controls")).toBe(listbox()?.id);
+
+    fireEvent.input(input, { target: { value: "zzz" } });
+    flush();
+    expect(listbox()).toBeNull();
+    expect(input.hasAttribute("aria-controls")).toBe(false);
+    expect(trigger()?.hasAttribute("aria-controls")).toBe(false);
+
+    fireEvent.input(input, { target: { value: "" } });
+    flush();
+    expect(optionButtons()).toHaveLength(4);
+    expect(input.getAttribute("aria-controls")).toBe(listbox()?.id);
+    expect(trigger()?.getAttribute("aria-controls")).toBe(listbox()?.id);
+  });
 });

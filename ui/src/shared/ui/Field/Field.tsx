@@ -1,5 +1,12 @@
 import type { JSX } from "@solidjs/web";
-import { createContext, createUniqueId, Show, useContext } from "solid-js";
+import {
+  createContext,
+  createEffect,
+  createSignal,
+  createUniqueId,
+  Show,
+  useContext,
+} from "solid-js";
 import "./Field.css";
 
 // The form family: one field wraps a label, an optional hint, and its control.
@@ -15,6 +22,8 @@ interface FieldContextValue {
   controlId: () => string;
   describedBy: () => string | undefined;
   invalid: () => boolean;
+  /** A control announces the id it chose; the returned cleanup withdraws it. */
+  registerId: (id: string | undefined) => (() => void) | undefined;
 }
 
 const FieldContext = createContext<FieldContextValue | null>(null);
@@ -27,6 +36,26 @@ function joinIds(...groups: (string | undefined)[]): string | undefined {
   const ids = groups.flatMap((group) => (group ?? "").split(/\s+/)).filter((id) => id.length > 0);
   const unique = [...new Set(ids)];
   return unique.length > 0 ? unique.join(" ") : undefined;
+}
+
+// The control's id is the caller's explicit one, else the field's shared id
+// (forId, a sibling control's registered id, or the generated one). An explicit
+// id is registered with the owning field in an effect, so the label follows it
+// and a cleared or unmounted control leaves no stale registration behind.
+function useControlId(
+  field: FieldContextValue | null,
+  explicitId: () => string | undefined,
+  generated: string,
+): () => string {
+  createEffect(
+    () => explicitId(),
+    (id) => field?.registerId(id),
+  );
+  return () => explicitId() ?? field?.controlId() ?? generated;
+}
+
+function ownId(id: string | undefined): string | undefined {
+  return id !== undefined && id !== "" ? id : undefined;
 }
 
 export interface InputProps {
@@ -66,7 +95,7 @@ export interface InputProps {
 export function Input(props: InputProps) {
   const generated = createUniqueId();
   const field = useContext(FieldContext);
-  const id = () => props.id ?? field?.controlId() ?? generated;
+  const id = useControlId(field, () => ownId(props.id), generated);
   const invalid = () => Boolean(props.ariaInvalid || field?.invalid());
 
   return (
@@ -130,7 +159,7 @@ export interface TextareaProps {
 export function Textarea(props: TextareaProps) {
   const generated = createUniqueId();
   const field = useContext(FieldContext);
-  const id = () => props.id ?? field?.controlId() ?? generated;
+  const id = useControlId(field, () => ownId(props.id), generated);
   const invalid = () => Boolean(props.ariaInvalid || field?.invalid());
 
   return (
@@ -187,7 +216,7 @@ export interface SelectProps {
 export function Select(props: SelectProps) {
   const generated = createUniqueId();
   const field = useContext(FieldContext);
-  const id = () => props.id ?? field?.controlId() ?? generated;
+  const id = useControlId(field, () => ownId(props.id), generated);
   const invalid = () => Boolean(props.ariaInvalid || field?.invalid());
 
   return (
@@ -229,7 +258,8 @@ export function Field(props: {
   children?: JSX.Element;
 }) {
   const generatedId = createUniqueId();
-  const controlId = () => props.forId ?? generatedId;
+  const [registered, setRegistered] = createSignal<{ owner: symbol; id: string } | null>(null);
+  const controlId = () => props.forId ?? registered()?.id ?? generatedId;
   const hintId = () => props.hintId ?? `${generatedId}-hint`;
   const errorId = () => props.errorId ?? `${generatedId}-error`;
   // Hints read before errors, matching the order they render below the control.
@@ -240,10 +270,19 @@ export function Field(props: {
     return ids.length > 0 ? ids.join(" ") : undefined;
   };
   const invalid = () => Boolean(props.error);
+  const registerId = (id: string | undefined): (() => void) | undefined => {
+    if (id === undefined) return undefined;
+    const owner = Symbol("field control");
+    setRegistered({ owner, id });
+    return () => {
+      setRegistered((current) => (current?.owner === owner ? null : current));
+    };
+  };
   const context: FieldContextValue = {
     controlId,
     describedBy,
     invalid,
+    registerId,
   };
 
   return (

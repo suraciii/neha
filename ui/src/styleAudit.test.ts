@@ -2,7 +2,7 @@
 // breakpoints, no uppercase kickers, shared foundation load order, Chinese
 // typography in the overrides layer, and no orphan stylesheets.
 import { readdirSync, readFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { findRules, layerOf, readAllSheets } from "@/test/cssAudit";
@@ -91,6 +91,63 @@ describe("the static style audit", () => {
         findRules(selector, { path: "shared/styles/primitives.css" }),
         `${selector} still lives in primitives.css`,
       ).toEqual([]);
+    }
+  });
+
+  it("keeps the raw-class primitive sheets imported by the standalone entry shells", () => {
+    // The main entry reaches every primitive through its component module; the
+    // Console, desktop, and spaces entries are separate bundles whose own
+    // markup and shared views write these classes raw. Each page shell imports
+    // the sheets its pages use, so losing one import silently drops styling.
+    const requirements: { shell: string; sheets: string[] }[] = [
+      {
+        shell: "pages/console/ui/ConsoleApp.tsx",
+        sheets: [
+          "shared/ui/Badge/Badge.css",
+          "shared/ui/Banner/Banner.css",
+          "shared/ui/Checkbox/Checkbox.css",
+          "shared/ui/DetailRow/DetailRow.css",
+          "shared/ui/Field/Field.css",
+        ],
+      },
+      {
+        shell: "pages/desktop-launcher/ui/DesktopLauncher.tsx",
+        sheets: [
+          "shared/ui/Banner/Banner.css",
+          "shared/ui/Field/Field.css",
+          "shared/ui/FilterChip/FilterChip.css",
+          "shared/ui/Switch/Switch.css",
+        ],
+      },
+      {
+        shell: "pages/spaces/ui/SpacesMenu.tsx",
+        sheets: ["shared/ui/Field/Field.css", "shared/ui/Switch/Switch.css"],
+      },
+    ];
+    const srcRoot = resolve(process.cwd(), "src");
+    const known = new Set(all.map(({ path }) => path));
+    for (const { shell, sheets } of requirements) {
+      const file = resolve(srcRoot, shell);
+      const source = readFileSync(file, "utf8")
+        .replace(/\/\*[\s\S]*?\*\//g, "")
+        .replace(/(^|[^:\\])\/\/[^\n]*/g, "$1");
+      const imported = new Set<string>();
+      for (const match of source.matchAll(
+        /\bimport\s+(?:[^"'`]+?\s+from\s+)?["']([^"']+\.css)["']/g,
+      )) {
+        const specifier = match[1];
+        if (!specifier) continue;
+        const target = specifier.startsWith("@/")
+          ? resolve(srcRoot, specifier.slice(2))
+          : specifier.startsWith(".")
+            ? resolve(dirname(file), specifier)
+            : null;
+        if (target !== null) imported.add(relative(srcRoot, target).split(sep).join("/"));
+      }
+      for (const sheet of sheets) {
+        expect(known.has(sheet), `${sheet} exists`).toBe(true);
+        expect(imported.has(sheet), `${shell} imports ${sheet}`).toBe(true);
+      }
     }
   });
 

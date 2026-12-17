@@ -73,12 +73,26 @@ export default function Tooltip(props: TooltipProps) {
   onCleanup(clearTimer);
 
   // The description belongs on the focusable trigger, not on this wrapper.
+  // Existing descriptions (a Field hint or error, for example) stay in place:
+  // the tooltip appends its id on open and removes only its own id on close.
   createEffect(
     () => (open() ? trigger() : undefined),
     (target) => {
       if (!target) return;
-      target.setAttribute("aria-describedby", tooltipId);
-      return () => target.removeAttribute("aria-describedby");
+      const tokens = (target.getAttribute("aria-describedby") ?? "")
+        .split(/\s+/)
+        .filter((token) => token.length > 0);
+      const describedBy = tokens.includes(tooltipId) ? tokens : [...tokens, tooltipId];
+      target.setAttribute("aria-describedby", describedBy.join(" "));
+      return () => {
+        const current = target.getAttribute("aria-describedby");
+        if (current === null) return;
+        const kept = current
+          .split(/\s+/)
+          .filter((token) => token.length > 0 && token !== tooltipId);
+        if (kept.length > 0) target.setAttribute("aria-describedby", kept.join(" "));
+        else target.removeAttribute("aria-describedby");
+      };
     },
   );
 
