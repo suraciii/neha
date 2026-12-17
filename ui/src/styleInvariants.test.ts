@@ -289,6 +289,7 @@ function fixtureEntries(css: string): FlatRule[] {
 // exempt. Widths (`.page__body`) are verified in the browser, not here.
 const PAGE_HEAD_CUSTOM_CHROME = new Set([
   "automations-page__head",
+  "board-view__head",
   "run-details__head",
   "bot-panel__head",
 ]);

@@ -454,6 +454,17 @@
     width: 100%;
   }
 
+  /* The pane supplies the horizontal gutter; the Thread head joins the body
+     column instead of adding a second inset. The docked pane cancels its own
+     padding for the full-bleed head below. */
+  .board-view__detailpane:not(.board-view__detailpane--docked) .board-thread .page__head {
+    padding-inline: 0;
+  }
+
+  .board-view__detailpane:not(.board-view__detailpane--docked) .board-thread .page__head-inner {
+    width: 100%;
+  }
+
   .board-view__detailpane--docked .board-thread .page__head {
     margin: calc(var(--sp-4) * -1) calc(var(--sp-5) * -1) var(--sp-4);
     padding-inline: var(--sp-5);
@@ -641,6 +652,16 @@
 
     .board-view__detailpane {
       padding: 0;
+    }
+
+    /* The full-screen pane gives the Thread body the page gutter, while the
+       head reads the base page-head gutter. */
+    .board-view__detailpane:not(.board-view__detailpane--docked) .board-thread .page__head {
+      padding-inline: var(--gutter-page);
+    }
+
+    .board-view__detailpane:not(.board-view__detailpane--docked) .board-thread__body {
+      padding-inline: var(--gutter-page);
     }
 
     .board-view__request-callout {
