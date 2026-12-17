@@ -152,6 +152,8 @@ mod viewer;
 
 /// How long a browser session cookie lasts: 400 days.
 const SESSION_MAX_AGE_SECONDS: u64 = 400 * 24 * 60 * 60;
+/// Maximum concurrent subscription catch-up / lag-recovery DB reads per Space.
+pub(crate) const CATCHUP_RECOVERY_PERMITS: usize = 8;
 /// How many pairing attempts one User may have in a window.
 /// A Space ready to answer clients.
 pub struct SpaceServer {
@@ -185,6 +187,11 @@ pub struct SpaceServer {
     /// Bounds anonymous pairing database work so a flood cannot queue ahead
     /// of signed-in callers for the record's connections.
     pub(crate) pair_work: tokio::sync::Semaphore,
+    /// Bounds concurrent subscription catch-up / lag-recovery DB reads so a
+    /// burst of lagging sockets cannot saturate the Record pool.
+    pub(crate) catchup_work: tokio::sync::Semaphore,
+    /// Bounded 2-second positive Session liveness cache for live fanout frames.
+    pub(crate) session_liveness: delegated::SessionLivenessCache,
     /// The ticket file this start wrote for its Admin, with its digest.
     start_ticket: Mutex<Option<crate::ticket::StartTicket>>,
     /// Set once the Space stops: no command may then start new work.
@@ -204,7 +211,7 @@ pub struct SpaceServer {
     live_sockets: AtomicU64,
     /// Provisioned worker containers, for the metrics gauge.
     pub(crate) workers_running: AtomicU64,
-    uploads: Mutex<std::collections::HashMap<Id, Arc<tokio::sync::Mutex<()>>>>,
+    uploads: Mutex<std::collections::HashMap<Id, std::sync::Weak<tokio::sync::Mutex<()>>>>,
     ui: Option<PathBuf>,
     session_cookie: String,
     /// The one external HTTPS origin a Local Space also serves, when its
@@ -1125,6 +1132,7 @@ pub mod test_support {
             .await
             .expect("test Session revocation");
         if notify {
+            running.server.session_liveness.evict_session(session);
             let _ = running.server.revocations.send(session);
         }
     }
@@ -1413,6 +1421,7 @@ pub mod test_support {
             result: None,
             delivered: false,
             tainted: None,
+            external_taint: None,
             id,
             chat: neha::id::Id::new(),
             thread_id: None,
@@ -2392,6 +2401,7 @@ pub mod test_support {
                     result: None,
                     delivered: false,
                     tainted: None,
+                    external_taint: None,
                     subagent: None,
                     subagent_title: None,
                     subagent_parent: None,

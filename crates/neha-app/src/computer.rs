@@ -119,6 +119,12 @@ pub async fn run(space: Option<String>, workspace: Option<PathBuf>) -> Result<()
             })
         })
         .collect::<Result<Vec<_>>>()?;
+    // Every selected Workspace, including one read from a hand-edited
+    // computer.json, must be a usable spelling before it is guarded or served.
+    // A recorded spelling is validated without trimming or rewriting it.
+    for config in &configs {
+        pairing::recorded_workspace_path(&config.workspace)?;
+    }
     // Validate the whole pairing table with the selected Spaces' current
     // roots: serving one Space must not leave its overridden Workspace
     // overlapping another pairing's or a directory Neha protects.
@@ -567,6 +573,9 @@ pub(crate) fn validate_service_pairing(
         pairings.spaces().len(),
         workspace,
     )?;
+    for config in &configs {
+        pairing::recorded_workspace_path(&config.workspace)?;
+    }
     pairing::refuse_service_workspaces(
         config_directory,
         user_home,
@@ -611,6 +620,7 @@ fn apply_workspace(
         return Ok(());
     };
     refuse_workspace_override(explicit_space, paired, &workspace)?;
+    let workspace = pairing::normalized_workspace_path(&workspace)?;
     let target = configs.first().map(|config| config.space_key.as_str());
     let others: Vec<PathBuf> = pairings
         .spaces()
@@ -650,7 +660,8 @@ fn resolve_workspace_override(
         return Ok(None);
     };
     refuse_workspace_override(explicit_space, paired, workspace)?;
-    let workspace = pairing::resolved_path(workspace);
+    let workspace = pairing::normalized_workspace_path(workspace)?;
+    let workspace = pairing::resolved_path(&workspace);
     pairing::refuse_service_workspaces(
         config_directory,
         user_home,

@@ -259,12 +259,16 @@ pub(crate) async fn approval_decide(
         },
         &mut result,
     )?);
-    let run = {
+    let (run, external_taint) = {
         let state = context
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        state.runs.get(&view.run).cloned()
+        let run = state.runs.get(&view.run).cloned();
+        let external = run
+            .as_ref()
+            .and_then(|run| neha_bot::run::auto_review::known_run_external_tainted(&state, run));
+        (run, external)
     };
     if !allow && run.as_ref().is_some_and(|run| run.quiet) {
         // A quiet Watcher check has no Model loop to resume after a denial, so
@@ -279,6 +283,7 @@ pub(crate) async fn approval_decide(
             neha::usage::Usage::default(),
             Some("You denied the Watcher action, so the check stopped.".to_owned()),
             run.as_ref().and_then(|run| run.tainted),
+            external_taint,
             false,
         ));
     }

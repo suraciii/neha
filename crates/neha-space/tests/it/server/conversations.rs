@@ -48,7 +48,13 @@ async fn a_chat_round_trip_writes_messages_and_a_run() {
     let messages = command(
         &mut socket,
         Id::new(),
-        CommandCall::ChatRead { chat, from: None },
+        CommandCall::ChatRead {
+            chat,
+            from: None,
+            before_seq: None,
+            limit: None,
+            message: None,
+        },
     )
     .await;
     assert_eq!(messages.as_array().unwrap().len(), 2);
@@ -164,7 +170,13 @@ async fn a_restart_keeps_the_record_and_the_sign_in() {
     let messages = command(
         &mut socket,
         Id::new(),
-        CommandCall::ChatRead { chat, from: None },
+        CommandCall::ChatRead {
+            chat,
+            from: None,
+            before_seq: None,
+            limit: None,
+            message: None,
+        },
     )
     .await;
     assert_eq!(messages.as_array().unwrap().len(), 0);
@@ -543,7 +555,13 @@ async fn a_message_send_replay_changes_nothing() {
     let messages = command(
         &mut socket,
         Id::new(),
-        CommandCall::ChatRead { chat, from: None },
+        CommandCall::ChatRead {
+            chat,
+            from: None,
+            before_seq: None,
+            limit: None,
+            message: None,
+        },
     )
     .await;
     assert_eq!(messages.as_array().unwrap().len(), 2);
@@ -663,7 +681,13 @@ async fn a_retry_while_the_run_works_returns_the_snapshot() {
     let messages = command(
         &mut first_socket,
         Id::new(),
-        CommandCall::ChatRead { chat, from: None },
+        CommandCall::ChatRead {
+            chat,
+            from: None,
+            before_seq: None,
+            limit: None,
+            message: None,
+        },
     )
     .await;
     assert_eq!(messages.as_array().unwrap().len(), 2);
@@ -702,7 +726,13 @@ async fn a_failed_provider_leaves_a_failure_message_and_run() {
     let messages = command(
         &mut socket,
         Id::new(),
-        CommandCall::ChatRead { chat, from: None },
+        CommandCall::ChatRead {
+            chat,
+            from: None,
+            before_seq: None,
+            limit: None,
+            message: None,
+        },
     )
     .await;
     assert_eq!(messages.as_array().unwrap().len(), 2);
@@ -766,7 +796,13 @@ async fn a_missing_provider_key_fails_the_next_run() {
     let messages = command(
         &mut socket,
         Id::new(),
-        CommandCall::ChatRead { chat, from: None },
+        CommandCall::ChatRead {
+            chat,
+            from: None,
+            before_seq: None,
+            limit: None,
+            message: None,
+        },
     )
     .await;
     assert_eq!(messages.as_array().unwrap().len(), 2);
@@ -780,5 +816,251 @@ async fn a_missing_provider_key_fails_the_next_run() {
     );
     socket.close(None).await.unwrap();
     provider_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn message_pagination_capability_negotiation_and_frame_budget() {
+    let (_dir, running, invite) = running().await;
+    let (mut legacy_socket, token) = admin(&running, &invite).await;
+    let bot = command(
+        &mut legacy_socket,
+        Id::new(),
+        CommandCall::BotCreate(BotCreate {
+            description: None,
+            name: "Scout".to_owned(),
+            computer: None,
+            thinking: None,
+            model: None,
+            picture: None,
+            instructions: None,
+        }),
+    )
+    .await;
+    let chat: Id = serde_json::from_value(bot["chat"]["id"].clone()).unwrap();
+    let owner_id: Id = serde_json::from_value(bot["bot"]["owner"].clone()).unwrap();
+
+    // Seed 220 messages in the Chat.
+    let drafts = (0..220usize)
+        .map(|idx| {
+            EventDraft::new(
+                EventKind::MessageAdded,
+                Author::User(owner_id),
+                json!({
+                    "message": Id::new(),
+                    "chat": chat,
+                    "text": format!("history-{idx}"),
+                }),
+            )
+        })
+        .collect::<Vec<_>>();
+    running
+        .append_for_test(AppendRequest::new(Id::new(), "seed-220", drafts))
+        .await
+        .unwrap();
+
+    // 1) Legacy socket without `message_pagination_v1` receives a bare Array capped at 200 newest messages.
+    let legacy_res = command(
+        &mut legacy_socket,
+        Id::new(),
+        CommandCall::ChatRead {
+            chat,
+            from: None,
+            before_seq: None,
+            limit: None,
+            message: None,
+        },
+    )
+    .await;
+    let legacy_arr = legacy_res
+        .as_array()
+        .expect("legacy client receives a bare array");
+    assert_eq!(legacy_arr.len(), neha::surface::MAX_MESSAGE_PAGE_LIMIT);
+    assert_eq!(legacy_arr[0]["text"], json!("history-20"));
+    assert_eq!(legacy_arr[199]["text"], json!("history-219"));
+
+    // 2) Capable socket with `message_pagination_v1` receives `MessagePage` defaulting to 50 newest messages.
+    let mut paged_socket = open_socket_with(
+        &running,
+        &token,
+        &[neha::surface::MESSAGE_PAGINATION_CAPABILITY],
+    )
+    .await;
+    let page = command(
+        &mut paged_socket,
+        Id::new(),
+        CommandCall::ChatRead {
+            chat,
+            from: None,
+            before_seq: None,
+            limit: None,
+            message: None,
+        },
+    )
+    .await;
+    let page_msgs = page["messages"].as_array().unwrap();
+    assert_eq!(page_msgs.len(), neha::surface::DEFAULT_MESSAGE_PAGE_LIMIT);
+    assert_eq!(page_msgs[0]["text"], json!("history-170"));
+    assert_eq!(page_msgs[49]["text"], json!("history-219"));
+    assert_eq!(page["has_more"], json!(true));
+    let older_cursor: Seq = serde_json::from_value(page["older_cursor"].clone()).unwrap();
+
+    let prev = command(
+        &mut paged_socket,
+        Id::new(),
+        CommandCall::ChatRead {
+            chat,
+            from: None,
+            before_seq: Some(older_cursor),
+            limit: Some(50),
+            message: None,
+        },
+    )
+    .await;
+    let prev_msgs = prev["messages"].as_array().unwrap();
+    assert_eq!(prev_msgs.len(), 50);
+    assert_eq!(prev_msgs[0]["text"], json!("history-120"));
+    assert_eq!(prev_msgs[49]["text"], json!("history-169"));
+    assert_eq!(prev["has_more"], json!(true));
+
+    // 3) Frame-budget trimmer keeps oversized message pages below `MAX_FRAME_BYTES` without killing the socket.
+    let big_text = "x".repeat(400_000);
+    let big_drafts = (0..4usize)
+        .map(|idx| {
+            EventDraft::new(
+                EventKind::MessageAdded,
+                Author::User(owner_id),
+                json!({
+                    "message": Id::new(),
+                    "chat": chat,
+                    "text": format!("big-{idx}:{big_text}"),
+                }),
+            )
+        })
+        .collect::<Vec<_>>();
+    running
+        .append_for_test(AppendRequest::new(Id::new(), "seed-big", big_drafts))
+        .await
+        .unwrap();
+    let trimmed = command(
+        &mut paged_socket,
+        Id::new(),
+        CommandCall::ChatRead {
+            chat,
+            from: None,
+            before_seq: None,
+            limit: Some(50),
+            message: None,
+        },
+    )
+    .await;
+    let trimmed_bytes = serde_json::to_vec(&trimmed).unwrap().len();
+    assert!(
+        trimmed_bytes < neha::surface::MAX_FRAME_BYTES,
+        "trimmed page {trimmed_bytes} must fit under MAX_FRAME_BYTES"
+    );
+    let trimmed_msgs = trimmed["messages"].as_array().unwrap();
+    assert!(!trimmed_msgs.is_empty() && trimmed_msgs.len() <= 2);
+    assert_eq!(trimmed["has_more"], json!(true));
+    assert!(trimmed.get("older_cursor").is_some());
+    assert!(
+        trimmed_msgs.last().unwrap()["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("big-3:")
+    );
+
+    legacy_socket.close(None).await.unwrap();
+    paged_socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ten_thousand_message_chat_opens_with_bounded_frame_and_latency() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, token) = admin(&running, &invite).await;
+    let bot = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::BotCreate(BotCreate {
+            description: None,
+            name: "Bench".to_owned(),
+            computer: None,
+            thinking: None,
+            model: None,
+            picture: None,
+            instructions: None,
+        }),
+    )
+    .await;
+    let chat: Id = serde_json::from_value(bot["chat"]["id"].clone()).unwrap();
+    let owner_id: Id = serde_json::from_value(bot["bot"]["owner"].clone()).unwrap();
+
+    for batch in 0..20usize {
+        let drafts = (0..500usize)
+            .map(|offset| {
+                let idx = batch * 500 + offset;
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner_id),
+                    json!({
+                        "message": Id::new(),
+                        "chat": chat,
+                        "text": format!("message #{idx}: steady conversation history payload"),
+                    }),
+                )
+            })
+            .collect::<Vec<_>>();
+        running
+            .append_for_test(AppendRequest::new(
+                Id::new(),
+                format!("seed-10k-{batch}"),
+                drafts,
+            ))
+            .await
+            .unwrap();
+    }
+
+    let mut paged = open_socket_with(
+        &running,
+        &token,
+        &[neha::surface::MESSAGE_PAGINATION_CAPABILITY],
+    )
+    .await;
+    let page = command(
+        &mut paged,
+        Id::new(),
+        CommandCall::ChatRead {
+            chat,
+            from: None,
+            before_seq: None,
+            limit: None,
+            message: None,
+        },
+    )
+    .await;
+    let frame_bytes = serde_json::to_vec(&page).unwrap().len();
+    let msgs = page["messages"].as_array().unwrap();
+    assert_eq!(msgs.len(), neha::surface::DEFAULT_MESSAGE_PAGE_LIMIT);
+    assert_eq!(page["has_more"], json!(true));
+    assert!(
+        msgs[0]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("message #9950:")
+    );
+    assert!(
+        msgs[49]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("message #9999:")
+    );
+    assert!(
+        frame_bytes < 200 * 1024,
+        "10k-message open frame was {frame_bytes} bytes (limit 200 KiB)"
+    );
+
+    socket.close(None).await.unwrap();
+    paged.close(None).await.unwrap();
     running.shutdown().await;
 }

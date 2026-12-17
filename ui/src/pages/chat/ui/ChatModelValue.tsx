@@ -2,7 +2,14 @@
 // owner changes it in place; another User the Bot is shared with reads the same
 // value without a control that would refuse the write. A Group has no single
 // Bot, so the Group composer shows no value at all.
-import { createMemo, createSignal, createTrackedEffect, Show } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  createTrackedEffect,
+  onCleanup,
+  Show,
+} from "solid-js";
 import type { Account, Bot, CatalogVendor, Model, Provider, ThinkingLevel } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { modelSourceLabel } from "@/shared/lib/modelPresentation";
@@ -31,6 +38,9 @@ export default function ChatModelValue(props: {
   onModel: (model: string | null, thinking: ThinkingLevel | null) => Promise<boolean>;
   // Lets the Chat view open this value's chooser from its own prompt.
   modelPicker?: ModelPickerHandle;
+  // The composer shows a refused save above its pill instead of inside the
+  // capsule; a standalone mount keeps the quiet inline alert.
+  onError?: (message: string | null) => void;
 }) {
   const owner = () => props.bot.owner === props.account.id;
   const [saving, setSaving] = createSignal(false);
@@ -62,6 +72,14 @@ export default function ChatModelValue(props: {
     model: props.bot.model ?? "",
     thinking: props.bot.thinking ?? "",
   }));
+
+  createEffect(
+    () => (refused() ? t("bot.model.saveFailed") : null),
+    (message) => {
+      props.onError?.(message);
+    },
+  );
+  onCleanup(() => props.onError?.(null));
 
   createTrackedEffect(() => {
     const held = pending();
@@ -246,7 +264,7 @@ export default function ChatModelValue(props: {
           handle={props.modelPicker}
         />
       </Show>
-      <Show when={refused()}>
+      <Show when={refused() && props.onError === undefined}>
         <span class="chat-model__error" role="alert">
           {t("bot.model.saveFailed")}
         </span>

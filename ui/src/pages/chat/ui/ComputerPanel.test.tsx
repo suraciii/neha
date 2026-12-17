@@ -217,6 +217,7 @@ function scheduleProps(standing: Partial<StandingWorkState> = {}): SidebarSchedu
 afterEach(() => {
   cleanup();
   Reflect.deleteProperty(navigator, "clipboard");
+  vi.restoreAllMocks();
   flush(() => setLocale("en-US"));
 });
 
@@ -398,11 +399,13 @@ describe("ComputerPanel screen capability", () => {
   });
 
   it("offers permission guidance only on denied permissions of the owner's online Local Computer", async () => {
+    const platform = vi.spyOn(window.navigator, "platform", "get").mockReturnValue("MacIntel");
     const command = vi.fn(async () => ({ message: "opened" }));
     const screen = view(
       {
         kind: "local",
         online: true,
+        path_style: "windows",
         permissions: [
           { kind: "accessibility", state: "denied" },
           { kind: "screen_recording", state: "denied" },
@@ -416,7 +419,7 @@ describe("ComputerPanel screen capability", () => {
     const rows = [...screen.container.querySelectorAll(".computer__permissions .computer__fact")];
     expect(rows).toHaveLength(3);
     expect(screen.container.textContent).toContain(
-      "If permissions stay denied, sign in, keep the desktop active",
+      "If permissions stay denied, sign in and keep the desktop active",
     );
     expect(rows[0]?.querySelectorAll("button")).toHaveLength(2);
     expect(rows[1]?.querySelectorAll("button")).toHaveLength(2);
@@ -450,6 +453,31 @@ describe("ComputerPanel screen capability", () => {
         open_settings: true,
       }),
     );
+    await waitFor(() =>
+      expect(
+        screen.container.querySelector(".computer__permissions [role='status']")?.textContent,
+      ).toContain(
+        "Permission settings opened. If access does not take effect right away, restart Neha.",
+      ),
+    );
+
+    // macOS and Linux target Computers never see the Windows-only hint, even
+    // when viewed from a Windows browser.
+    platform.mockReturnValue("Win32");
+    const mac = view(
+      {
+        kind: "local",
+        online: true,
+        path_style: "posix",
+        sandboxed: false,
+        permissions: [{ kind: "accessibility", state: "denied" }],
+      },
+      null,
+      bot,
+      { commands: { command } as unknown as Commands },
+    );
+    expect(mac.container.textContent).not.toContain("If permissions stay denied");
+    platform.mockRestore();
 
     // Another account, an offline Computer, or an SSH/Hosted kind gets no guide.
     for (const denied of [
@@ -631,7 +659,7 @@ describe("ComputerPanel activity and details", () => {
     ).toBe(true);
   });
 
-  it("keeps the record facts and Workspace folded in a native disclosure", () => {
+  it("keeps the record facts and Workspace folded in the shared disclosure", () => {
     const panel = view({});
     const details = element<HTMLDetailsElement>(panel.container, "details.computer__more");
     expect(details.open).toBe(false);
@@ -641,6 +669,7 @@ describe("ComputerPanel activity and details", () => {
     // The card above the fold already names the machine and its real state.
     expect(element(panel.container, ".computer__screen-state").textContent).toContain("Online");
     fireEvent.click(element(details, "summary"));
+    flush();
     expect(details.open).toBe(true);
   });
 

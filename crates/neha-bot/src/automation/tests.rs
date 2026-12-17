@@ -99,6 +99,7 @@ fn base_state() -> (neha_record::state::SharedState, Id, Id, Id) {
             plan: None,
             waiting: None,
             background: None,
+            last_message_preview: None,
         },
     );
     (
@@ -121,6 +122,7 @@ fn run_view(
         result: None,
         delivered: false,
         tainted: None,
+        external_taint: None,
         subagent: None,
         subagent_title: None,
         subagent_parent: None,

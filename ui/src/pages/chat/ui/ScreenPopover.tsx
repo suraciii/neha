@@ -1,5 +1,6 @@
 import type { JSX } from "@solidjs/web";
-import { onCleanup, onSettled } from "solid-js";
+import { onSettled } from "solid-js";
+import Popover from "@/shared/ui/Popover";
 
 // How a screen popover left the screen: a press outside it, a key (Escape), or
 // the panel closing it because its trigger can no longer show. A touch picker
@@ -7,68 +8,33 @@ import { onCleanup, onSettled } from "solid-js";
 // pick, not when a prevented outside press swallowed the completion click.
 export type ScreenPopoverDismiss = "pointer" | "key" | "panel";
 
+const FOCUSABLE =
+  'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])';
+
 // The one lightweight dialog the Screen's footer opens: the Vault blind-fill
-// picker and the desktop Keys popover share its focus loop, Escape handling,
-// outside press dismissal, and click swallowing, so the two never drift apart.
-//
-// The popover sits directly above the footer row that summoned it. It holds
-// focus while open, keeps Tab inside its own controls (and out of any enclosing
-// modal's focus trap), closes on Escape or a press elsewhere, and swallows the
-// click that completes a dismissing press so the control behind it never acts.
+// picker and the desktop Keys popover. The shared Popover owns the portaled
+// surface, placement over its trigger, elevation, Escape layer, and outside
+// press dismissal; this wrapper adds only what a screen dialog owns: focus
+// lands on its first control, Tab cycles inside its own fields, and a dismiss
+// names the reason the panel restores focus by.
 export default function ScreenPopover(props: {
+  anchor?: HTMLElement;
   class?: string;
   // The dialog's accessible name.
   label: string;
-  // A control that toggles this popover owns its own click, so a press on it
-  // must not be treated as an outside dismissal.
-  trigger: string | ((target: Element) => boolean);
-  // Called when the reader dismissed the popover; the panel then restores
-  // focus to the right place for its input mode.
+  minWidth?: number;
+  maxWidth?: number;
   onClose: (via: ScreenPopoverDismiss) => void;
   children: JSX.Element;
 }) {
   let panel: HTMLDivElement | undefined;
 
-  const focusable = () => [
-    ...(panel?.querySelectorAll<HTMLElement>(
-      'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])',
-    ) ?? []),
-  ];
-
-  function triggers(target: Element): boolean {
-    if (typeof props.trigger === "function") return props.trigger(target);
-    return target.closest(props.trigger) !== null;
-  }
-
-  // A press anywhere else closes the popover before that control acts. The
-  // listener is on the capture phase so a control that stops propagation
-  // still dismisses it.
-  function onPointerDown(event: PointerEvent) {
-    const target = event.target;
-    if (!(target instanceof Element)) return;
-    if (panel?.contains(target)) return;
-    if (triggers(target)) return;
-    // Dismissing the popover must not also press the screen or another panel
-    // control underneath it. The panel arms the one-click swallow because the
-    // press that dismissed the popover completes with a click after the
-    // popover has already unmounted.
-    event.preventDefault();
-    event.stopPropagation();
-    props.onClose("pointer");
-  }
+  const focusable = () => [...(panel?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? [])];
 
   function onKeyDown(event: KeyboardEvent) {
-    if (event.key === "Escape") {
-      event.preventDefault();
-      event.stopPropagation();
-      props.onClose("key");
-      return;
-    }
     if (event.key !== "Tab") return;
     // The popover is a dialog: Tab cycles through its fields rather than
-    // wandering onto the controls behind it. Stopping propagation at the
-    // window capture phase keeps an enclosing phone-room focus trap from
-    // seeing the key first and pulling focus onto a single-field dialog.
+    // wandering onto the controls behind it.
     event.stopPropagation();
     const list = focusable();
     const first = list[0];
@@ -87,18 +53,38 @@ export default function ScreenPopover(props: {
 
   onSettled(() => {
     focusable()[0]?.focus({ preventScroll: true });
-    window.addEventListener("pointerdown", onPointerDown, true);
-    window.addEventListener("keydown", onKeyDown, true);
-  });
-
-  onCleanup(() => {
-    window.removeEventListener("pointerdown", onPointerDown, true);
-    window.removeEventListener("keydown", onKeyDown, true);
+    // A press outside belongs to this dialog, not to the remote screen under
+    // it: swallow the pointer press in the capture phase so the canvas never
+    // sees the click that dismissed the popover. The shared Popover's own
+    // dismiss would only close after the screen already received the press.
+    const swallowOutside = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (target && (panel?.contains(target) || props.anchor?.contains(target))) return;
+      event.preventDefault();
+      event.stopPropagation();
+      props.onClose("pointer");
+    };
+    window.addEventListener("pointerdown", swallowOutside, true);
+    return () => window.removeEventListener("pointerdown", swallowOutside, true);
   });
 
   return (
-    <div ref={panel} class={props.class ?? "screen__pop"} role="dialog" aria-label={props.label}>
+    <Popover
+      anchor={props.anchor}
+      open={true}
+      onClose={(reason) => props.onClose(reason === "escape" ? "key" : "pointer")}
+      align="end"
+      minWidth={props.minWidth}
+      maxWidth={props.maxWidth}
+      role="dialog"
+      label={props.label}
+      class={["screen__pop", props.class ?? ""].filter(Boolean).join(" ")}
+      panelRef={(element) => {
+        panel = element;
+      }}
+      onKeyDown={onKeyDown}
+    >
       {props.children}
-    </div>
+    </Popover>
   );
 }

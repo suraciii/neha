@@ -96,7 +96,7 @@ impl FromDbRow for SubagentReadRow {
             error: row.get_opt_str("error")?,
             step_count: row.get_int("step_count")?,
             plan_count: row.get_int("plan_count")?,
-            tainted: row.get_opt_int("tainted")?,
+            taint_code: row.get_opt_int("tainted")?,
         })
     }
 }
@@ -251,7 +251,7 @@ impl FromDbRow for RunRow {
             input: row.get_opt_str("input")?,
             result: row.get_opt_str("result")?,
             delivered: row.get_int("delivered")?,
-            tainted: row.get_opt_int("tainted")?,
+            taint_code: row.get_opt_int("tainted")?,
         })
     }
 }
@@ -299,20 +299,6 @@ impl FromDbRow for PageRow {
             created: row.get_i64("created")?,
             updated: row.get_i64("updated")?,
             seq: row.get_i64("seq")?,
-        })
-    }
-}
-
-impl FromDbRow for RunUsageRow {
-    fn from_db_row(row: &DbRow) -> Result<Self, StoreError> {
-        Ok(Self {
-            bot_id: row.get_str("bot_id")?,
-            started_at: row.get_i64("started_at")?,
-            uncached_input: row.get_i64("uncached_input")?,
-            cache_read: row.get_i64("cache_read")?,
-            cache_write: row.get_i64("cache_write")?,
-            output: row.get_i64("output")?,
-            reasoning: row.get_i64("reasoning")?,
         })
     }
 }

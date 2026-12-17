@@ -17,6 +17,7 @@ fn finish_run_builds_one_decodable_terminal_event() {
         usage,
         None,
         None,
+        None,
         false,
     );
 

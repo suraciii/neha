@@ -28,12 +28,12 @@ use crate::store::archive::WorkspaceArchiveRow;
 use crate::store::background::BackgroundProcessRow;
 
 use super::{
-    AppendPlanner, AppendRequest, AppendResult, CommandRecord, ComputeUsageRecordRow, EventPage,
-    MemberQuotaWrite, PlannedAppend, Projection, ProjectionMetadata, QuotaPolicyWrite, ReadBackend,
-    ReasoningSummary, RecordBackend, Routing, RoutingIds, RunCostTotals, StoreError, StoreReader,
-    StoredChannelConnection, StoredMemberQuota, StoredPushSubscription, StoredQuotaPolicy,
-    StoredReasoning, StoredRunMetadata, StoredSecret, StoredVaultValue, UsageRecordRow,
-    WakeupBaseProvider, WakeupContext, preload, read,
+    AppendPlanner, AppendRequest, AppendResult, BotCostTotals, CommandRecord,
+    ComputeUsageRecordRow, EventPage, MemberQuotaWrite, PlannedAppend, Projection,
+    ProjectionMetadata, QuotaPolicyWrite, ReadBackend, ReasoningSummary, RecordBackend, Routing,
+    RoutingIds, RunCostTotals, StoreError, StoreReader, StoredChannelConnection, StoredMemberQuota,
+    StoredPushSubscription, StoredQuotaPolicy, StoredReasoning, StoredRunMetadata, StoredSecret,
+    StoredVaultValue, UsageRecordRow, WakeupBaseProvider, WakeupContext, preload, read,
 };
 
 /// The one seam a committed event crosses to reach live connections.
@@ -773,6 +773,22 @@ impl ProjectedStore {
         StoreError,
     > {
         self.inner.record.run_costs(runs.to_vec()).await
+    }
+
+    /// Aggregates caller-scoped ledger costs per Bot in SQL.
+    pub async fn bot_usage_costs(
+        &self,
+        acting_user: neha::id::Id,
+        bot: Option<neha::id::Id>,
+        now_micros: i64,
+    ) -> Result<
+        std::collections::HashMap<neha::id::Id, crate::store::rows::BotCostTotals>,
+        StoreError,
+    > {
+        self.inner
+            .record
+            .bot_usage_costs(acting_user, bot, now_micros)
+            .await
     }
 
     /// Reads the Space's monthly Member quota policy and optional Deployment default.
@@ -1754,6 +1770,16 @@ impl RecordBackend for ProjectedStore {
         runs: Vec<Id>,
     ) -> BoxFuture<'_, Result<HashMap<Id, RunCostTotals>, StoreError>> {
         self.inner.record.run_costs(runs)
+    }
+    fn bot_usage_costs(
+        &self,
+        acting_user: Id,
+        bot: Option<Id>,
+        now_micros: i64,
+    ) -> BoxFuture<'_, Result<HashMap<Id, BotCostTotals>, StoreError>> {
+        self.inner
+            .record
+            .bot_usage_costs(acting_user, bot, now_micros)
     }
     fn quota_policy(&self) -> BoxFuture<'_, Result<StoredQuotaPolicy, StoreError>> {
         self.inner.record.quota_policy()

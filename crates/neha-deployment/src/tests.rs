@@ -1246,6 +1246,7 @@ fn running_run(bot: Id, run_id: Id) -> neha_space::state::RunView {
         result: None,
         delivered: false,
         tainted: None,
+        external_taint: None,
         subagent: None,
         subagent_title: None,
         subagent_parent: None,

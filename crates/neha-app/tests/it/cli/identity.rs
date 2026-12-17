@@ -636,7 +636,7 @@ fn device_code_login_saves_a_host_session_after_approval() {
     let mut child = cli_command(&home, &terminal)
         .args(["login", "--url", &root, "--device-code"])
         .env("NEHA_SESSION_NAME", "test-terminal")
-        .env("HOSTNAME", "test-machine")
+        .env("HOSTNAME", "test machine")
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
         .spawn()
@@ -681,8 +681,29 @@ fn device_code_login_saves_a_host_session_after_approval() {
     assert!(status.success(), "device login failed: {output}");
     assert!(run(&home, &terminal, &["whoami"]).contains("Account: Owner"));
     let sessions = run(&home, &owner, &["session", "list"]);
+    // The machine part comes from the operating system, never from HOSTNAME.
     assert!(
-        sessions.contains("cli (test-machine · test-terminal)"),
+        !sessions.contains("test machine"),
+        "a stale HOSTNAME must not name the machine: {sessions}"
+    );
+    #[cfg(not(target_os = "macos"))]
+    {
+        let host = sysinfo::System::host_name().expect("the test host has a hostname");
+        let machine = host
+            .chars()
+            .filter(|character| !character.is_control())
+            .collect::<String>();
+        let machine = machine.trim();
+        let machine = machine.strip_suffix(".local").unwrap_or(machine).trim_end();
+        let machine: String = machine.chars().take(64).collect();
+        assert!(
+            sessions.contains(&format!("cli ({machine} · test-terminal)")),
+            "{sessions}"
+        );
+    }
+    #[cfg(target_os = "macos")]
+    assert!(
+        sessions.contains("cli (") && sessions.contains(" · test-terminal)"),
         "{sessions}"
     );
 }

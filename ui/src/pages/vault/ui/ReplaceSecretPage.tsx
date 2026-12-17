@@ -8,6 +8,10 @@ import { createSignal, For, Show } from "solid-js";
 import type { VaultEntry } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { isSecretField } from "@/shared/lib/vault";
+import Banner from "@/shared/ui/Banner";
+import Button from "@/shared/ui/Button";
+import Checkbox from "@/shared/ui/Checkbox";
+import SubpageFormFoot from "@/shared/ui/SubpageFormFoot";
 import VaultFieldForm, { VaultSecretInput } from "@/shared/ui/VaultFieldForm";
 import { entrySchemaSide } from "../model/templates";
 import VaultPageHead from "./VaultPageHead";
@@ -21,6 +25,7 @@ export default function ReplaceSecretPage(props: {
   entry: VaultEntry;
   busy: boolean;
   error: string | null;
+  showHead: boolean;
   onBack: () => void;
   onSubmit: (change: VaultReplaceChange) => Promise<boolean>;
 }) {
@@ -85,7 +90,13 @@ export default function ReplaceSecretPage(props: {
 
   return (
     <>
-      <VaultPageHead title={t("vault.replace.title")} onBack={props.onBack} />
+      <Show when={props.showHead}>
+        <VaultPageHead
+          backDisabled={props.busy}
+          title={t("vault.replace.title")}
+          onBack={props.onBack}
+        />
+      </Show>
       <form class="vault-page__form" novalidate onSubmit={(event) => void submit(event)}>
         <div class="vault-page__body vault-form" data-vault-replace>
           <div class="vault-form__identity">
@@ -146,23 +157,21 @@ export default function ReplaceSecretPage(props: {
                     <legend class="field__label">{t("vault.replace.optional")}</legend>
                     <For each={optionalSecrets()}>
                       {(field) => (
-                        <label class="check">
-                          <input
-                            type="checkbox"
-                            name={`vault_replace_clear_${field.key}`}
-                            checked={clear()[field.key] === true}
-                            disabled={props.busy}
-                            aria-describedby="vault-replace-clear-hint"
-                            onChange={(event) => {
-                              setClear({
-                                ...clear(),
-                                [field.key]: event.currentTarget.checked,
-                              });
-                              setError(null);
-                            }}
-                          />
+                        <Checkbox
+                          name={`vault_replace_clear_${field.key}`}
+                          checked={clear()[field.key] === true}
+                          disabled={props.busy}
+                          ariaDescribedBy="vault-replace-clear-hint"
+                          onChange={(checked) => {
+                            setClear({
+                              ...clear(),
+                              [field.key]: checked,
+                            });
+                            setError(null);
+                          }}
+                        >
                           <span>{t("vault.replace.clear", { field: field.title })}</span>
-                        </label>
+                        </Checkbox>
                       )}
                     </For>
                     <span class="field__hint" id="vault-replace-clear-hint">
@@ -176,20 +185,22 @@ export default function ReplaceSecretPage(props: {
 
           <Show when={error() ?? props.error}>
             {(text) => (
-              <p class="form__error" role="alert">
+              <Banner tone="error" role="alert">
                 {text()}
-              </p>
+              </Banner>
             )}
           </Show>
         </div>
-        <div class="vault-page__foot">
-          <button class="btn btn--quiet" type="button" disabled={props.busy} onClick={props.onBack}>
-            {t("common.cancel")}
-          </button>
-          <button class="btn btn--primary" type="submit" disabled={!ready()}>
+        <SubpageFormFoot
+          class="vault-page__foot"
+          cancelLabel={t("common.cancel")}
+          onCancel={props.onBack}
+          busy={props.busy}
+        >
+          <Button variant="primary" type="submit" disabled={!ready()}>
             {t("vault.replace.submit")}
-          </button>
-        </div>
+          </Button>
+        </SubpageFormFoot>
       </form>
     </>
   );

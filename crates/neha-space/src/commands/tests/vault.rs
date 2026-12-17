@@ -4056,6 +4056,7 @@ async fn a_recovered_read_error_never_enters_the_recorded_failure() {
         },
         &space.plane.runs,
         None,
+        None,
     )
     .await
     .unwrap();

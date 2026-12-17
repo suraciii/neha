@@ -71,6 +71,7 @@ fn run_view(id: Id, status: crate::state::RunStatus) -> crate::state::RunView {
         result: None,
         delivered: false,
         tainted: None,
+        external_taint: None,
         subagent: None,
         subagent_title: None,
         subagent_parent: None,

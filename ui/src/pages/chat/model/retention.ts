@@ -4,7 +4,10 @@
 // are kept: no read of another Chat is on its way, and a Message the page can
 // never show again must not hold memory.
 import type { Card, Message } from "@/shared/api";
+import { compareSeq } from "@/shared/lib/seq";
 import { LIVE_CARD_LIMIT, LIVE_CHAT_LIMIT, LIVE_MESSAGE_LIMIT, liveRetained } from "./reads";
+
+const NUMERIC_SEQ = /^\d+$/;
 
 export interface LiveRetention {
   /** Counts what the live maps still keep, for the test hook. */
@@ -15,6 +18,8 @@ export interface LiveRetention {
   keepCard(id: string, chat: string, card: Card): void;
   /** The reader left a Chat: no read of it is on its way. */
   forgetChat(chat: string): void;
+  /** Attaches known Cards without appending retained newest live Messages. */
+  attachCards(messages: Message[]): Message[];
   /** Attaches the Cards the record named and appends the live Messages a read predates. */
   withCards(chat: string, messages: Message[]): Message[];
 }
@@ -22,6 +27,15 @@ export interface LiveRetention {
 export function createLiveRetention(): LiveRetention {
   const cards = new Map<string, { chat: string; card: Card }>();
   const messages = new Map<string, Message>();
+
+  function attachCards(shown: Message[]): Message[] {
+    if (cards.size === 0) return shown;
+    return shown.map((message) => {
+      if (message.card) return message;
+      const kept = cards.get(message.id);
+      return kept ? { ...message, card: kept.card } : message;
+    });
+  }
 
   function note(): void {
     liveRetained.messages = messages.size;
@@ -73,24 +87,44 @@ export function createLiveRetention(): LiveRetention {
       }
       note();
     },
+    attachCards,
     withCards: (chat, listed) => {
       const rows = new Map(listed.map((message) => [message.id, message]));
-      const live = [...messages.values()].filter(
-        (message) => message.chat === chat && !rows.has(message.id),
-      );
-      const shown = live.length === 0 ? listed : [...listed, ...live];
-      for (const id of rows.keys()) {
-        messages.delete(id);
+      let maxNumericSeq: string | undefined;
+      for (const message of listed) {
+        if (
+          NUMERIC_SEQ.test(message.seq) &&
+          (maxNumericSeq === undefined || compareSeq(message.seq, maxNumericSeq) > 0)
+        ) {
+          maxNumericSeq = message.seq;
+        }
+      }
+      const live: Message[] = [];
+      for (const [id, message] of [...messages.entries()]) {
+        if (message.chat !== chat) continue;
+        if (rows.has(id)) {
+          messages.delete(id);
+          continue;
+        }
+        // Once an authoritative read reaches or passes a retained event's seq,
+        // the read supersedes it (preventing filtered-out messages from leaking).
+        if (
+          maxNumericSeq !== undefined &&
+          NUMERIC_SEQ.test(message.seq) &&
+          compareSeq(message.seq, maxNumericSeq) <= 0
+        ) {
+          messages.delete(id);
+          continue;
+        }
+        live.push(message);
+      }
+      for (const [id, message] of rows) {
         // A read that already names the Card no longer needs the event's copy.
-        if (rows.get(id)?.card) cards.delete(id);
+        if (message.card) cards.delete(id);
       }
       note();
-      if (cards.size === 0) return shown;
-      return shown.map((message) => {
-        if (message.card) return message;
-        const kept = cards.get(message.id);
-        return kept ? { ...message, card: kept.card } : message;
-      });
+      const shown = live.length === 0 ? listed : [...listed, ...live];
+      return attachCards(shown);
     },
   };
 }

@@ -64,7 +64,7 @@ describe("AutomationsPage", () => {
     expect(view.container.textContent).toContain("Scout");
     expect(view.container.textContent).toContain("Every 5 minutes");
 
-    fireEvent.click(view.getByRole("button", { name: "Pause" }));
+    fireEvent.click(view.getByRole("switch", { name: "Pause every morning" }));
     await waitFor(() =>
       expect(calls).toContainEqual({
         name: "standing_work_update",
@@ -119,7 +119,7 @@ describe("AutomationsPage", () => {
     ));
 
     await waitFor(() => expect(view.container.textContent).toContain("every morning"));
-    expect(view.queryByRole("button", { name: "Pause" })).toBeNull();
+    expect(view.queryByRole("switch")).toBeNull();
     expect(view.queryByRole("button", { name: "Run now" })).toBeNull();
     expect(view.getByRole("button", { name: "Open Bot" })).toBeTruthy();
   });

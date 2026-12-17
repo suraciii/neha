@@ -187,6 +187,7 @@ mod tests {
                 background: None,
                 canvas: None,
                 canvas_present: None,
+                last_message_preview: None,
             },
         );
         state.boards.insert(board, view);

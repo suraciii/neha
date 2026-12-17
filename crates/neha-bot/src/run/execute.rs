@@ -265,8 +265,8 @@ pub async fn finish_recovered_final(
     runs: &RunQueue,
 ) -> Result<Finished, BotError> {
     // The recovered answer ends a Run whose recorder never ran in this
-    // process, so the record rebuilds the taint the end persists.
-    let tainted = super::auto_review::run_tainted(store, state, run.id).await;
+    // process, so the record rebuilds both taint levels the end persists.
+    let taint = super::auto_review::run_taint(store, state, run.id).await;
     let _gate = runs.gate(run.bot).await;
     // The plan was built before the gate: a stop or a steer may have landed
     // since. The record under the gate decides which of the three it is.
@@ -335,7 +335,8 @@ pub async fn finish_recovered_final(
         message,
         usage,
         (!succeeded).then(|| "the Model returned an empty reply".to_owned()),
-        Some(tainted),
+        Some(taint.tainted),
+        Some(taint.external),
         subagents_pending,
     ));
     let confirmation = serde_json::json!({
@@ -423,6 +424,7 @@ pub async fn finish_completion(
     outcome: RunOutcome,
     runs: &RunQueue,
     tainted: Option<bool>,
+    external_taint: Option<bool>,
 ) -> Result<Finished, BotError> {
     let (text, usage, succeeded) = match outcome {
         RunOutcome::Reply {
@@ -490,6 +492,7 @@ pub async fn finish_completion(
         succeeded,
         silent,
         tainted,
+        external_taint,
         subagents_pending,
     )?;
     let completion = BotError::append(
@@ -563,6 +566,7 @@ fn completion_drafts(
     succeeded: bool,
     silent: bool,
     tainted: Option<bool>,
+    external_taint: Option<bool>,
     subagents_pending: bool,
 ) -> Result<(Vec<EventDraft>, Value), BotError> {
     let usage = state
@@ -601,6 +605,7 @@ fn completion_drafts(
         usage,
         (!succeeded).then(|| text.clone()),
         tainted,
+        external_taint,
         subagents_pending,
     ));
     let result = json!({
@@ -1328,7 +1333,7 @@ async fn finish_failed_completion(
 ) -> Result<Finished, BotError> {
     // The Run ends before its recorder rebuilt the live flag; the record is the
     // one source that cannot launder a tainted Run.
-    let tainted = super::auto_review::run_tainted(store, state, pending.run).await;
+    let taint = super::auto_review::run_taint(store, state, pending.run).await;
     match Box::pin(finish_completion(
         store,
         state,
@@ -1339,7 +1344,8 @@ async fn finish_failed_completion(
             succeeded: false,
         },
         runs,
-        Some(tainted),
+        Some(taint.tainted),
+        Some(taint.external),
     ))
     .await?
     {
@@ -1614,7 +1620,7 @@ pub async fn execute_run<R: RunActionRuntime>(
     }
     // A resumed Run rebuilds its taint from the record, so a restart cannot
     // launder a Run that already read untrusted text.
-    let tainted = super::auto_review::run_tainted(store, state, pending.run).await;
+    let taint = super::auto_review::run_taint(store, state, pending.run).await;
     let mut recorder = RunRecorder {
         log: log.clone(),
         model_name: pending.model.name.clone(),
@@ -1628,7 +1634,8 @@ pub async fn execute_run<R: RunActionRuntime>(
         compactor,
         trusted_mcp: TrustedMcp::default(),
         meter: review_meter,
-        tainted,
+        tainted: taint.tainted,
+        external_taint: taint.external,
         instruction: InstructionState::default(),
     };
     let tools = offered.tools;
@@ -1750,6 +1757,7 @@ pub async fn execute_run<R: RunActionRuntime>(
             outcome,
             runs,
             Some(recorder.tainted),
+            Some(recorder.external_taint),
         ))
         .await?
         {
@@ -2138,6 +2146,7 @@ mod tests {
             plan: None,
             waiting: None,
             background: None,
+            last_message_preview: None,
         };
         let model = serde_json::from_value(json!({
             "id": Id::new(),

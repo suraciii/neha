@@ -49,7 +49,6 @@ import { createNotificationMutes } from "./notifications";
 import { createPaneHandoff } from "./paneHandoff";
 import type { FrozenChat } from "./panes";
 import { createPresenceReporter } from "./presence";
-import { createPreviewLoader } from "./previewLoader";
 import { handleRecordEvent as foldRecordEvent } from "./recordFold";
 import type { RecordHost } from "./recordHost";
 import { createRefreshScheduler } from "./refreshScheduler";
@@ -62,7 +61,7 @@ import { createRunUsage } from "./runUsage";
 import { createChatSelectors } from "./selectors";
 import { createStandingWorkRuntime } from "./standingRuntime";
 import type { AttentionIdentities, ChatState } from "./store";
-import { setDraft, setWait } from "./store";
+import { compareTimestamps, setDraft, setPreview, setWait } from "./store";
 import { createTakeoverRuntime } from "./takeoverRuntime";
 import { createVaultRuntime } from "./vaultRuntime";
 
@@ -478,9 +477,6 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     muted: (scope) => notifications.muted(scope),
   });
 
-  const previews = createPreviewLoader({ commands, chat: chatState, updateChat, setChatState });
-  const { loadPreviews } = previews;
-
   const takeover = createTakeoverRuntime({
     commands,
     epochs,
@@ -699,7 +695,6 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     publishChatList,
     restoreActiveBot,
     seedChats,
-    loadPreviews,
     setView,
     remember,
     selectChat: (chat) => selectChat(chat),
@@ -758,6 +753,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     noteThreads: (messages) => noteThreads(messages),
     seedBackground,
     seedChats: (chats) => seedChats(chats),
+    attachCards: (messages) => retention.attachCards(messages),
     withCards: (chat, messages) => retention.withCards(chat, messages),
     refreshOpenComputers,
     refreshComputers,
@@ -776,6 +772,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     selectConversation,
     selectChat,
     selectGroup,
+    loadEarlierMessages,
     retireActiveChat,
     backToList,
     closeChat,
@@ -908,12 +905,40 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // Takes a Conversation snapshot's background list for the page's own record:
   // every Run it names is a Subagent, and a Run the page held for that
   // Conversation which the snapshot no longer lists has ended.
+  function seedPreview(id: string, preview: Chat["last_message_preview"]) {
+    if (preview !== undefined) {
+      const existing = chatState.previews[id];
+      if (
+        existing &&
+        "at" in existing &&
+        existing.at !== undefined &&
+        compareTimestamps(existing.at, preview.at) > 0
+      ) {
+        return;
+      }
+      setPreview(setChatState, id, {
+        text: preview.text,
+        file: preview.file,
+        card: preview.card,
+        at: preview.at,
+      });
+    } else if (chatState.previews[id] === undefined) {
+      setPreview(setChatState, id, null);
+    }
+  }
+
   function seedChats(chats: Chat[]) {
-    for (const chat of chats) seedBackground(chat.id, chat.background);
+    for (const chat of chats) {
+      seedBackground(chat.id, chat.background);
+      seedPreview(chat.id, chat.last_message_preview);
+    }
   }
 
   function seedGroups(groups: Group[]) {
-    for (const group of groups) seedBackground(group.id, group.background);
+    for (const group of groups) {
+      seedBackground(group.id, group.background);
+      seedPreview(group.id, group.last_message_preview);
+    }
   }
 
   // Whether a Conversation's background line still names this Run. The line is
@@ -1624,7 +1649,6 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     isMobile,
     remember,
     selectConversation,
-    loadPreviews,
   };
 
   return {
@@ -1719,6 +1743,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     screenOpen,
     selectChat,
     selectGroup,
+    loadEarlierMessages,
     selectPageBot,
     sendMessage,
     leaveGroup,

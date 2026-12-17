@@ -1958,6 +1958,177 @@ fn computer_run_refuses_protected_and_space_data_workspaces() {
     );
 }
 
+#[test]
+fn computer_run_refuses_unc_and_root_workspaces() {
+    let directory = tempfile::tempdir().unwrap();
+    let machine = MachineEnv::under(
+        &directory.path().join("space"),
+        &directory.path().join("machine"),
+    );
+    let credential = directory.path().join("session/credential.json");
+    let computer = "01890a5d-ac96-774b-bcce-b302099a8057";
+    let ordinary = machine.user_home.join(".neha/local");
+    write_pairings(
+        &machine,
+        &[(
+            "https://a.example.com",
+            "https://a.example.com",
+            computer,
+            &ordinary,
+        )],
+    );
+
+    // An explicit UNC --workspace is refused before the daemon starts.
+    let output = computer_command(
+        &machine,
+        &credential,
+        &[
+            "computer",
+            "run",
+            "--space",
+            "https://a.example.com",
+            "--workspace",
+            r"\\server\share",
+        ],
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "a UNC Workspace is refused");
+    assert!(
+        stderr.contains("the workspace") && stderr.contains(r"\\server\share"),
+        "stderr names the Workspace: {stderr}"
+    );
+    assert!(stderr.contains("UNC or device path"), "stderr: {stderr}");
+    assert!(
+        !String::from_utf8_lossy(&output.stdout).contains("is running for"),
+        "the daemon must not start"
+    );
+
+    // A saved pairing whose computer.json names the filesystem root is
+    // refused before it can be served.
+    write_pairings(
+        &machine,
+        &[(
+            "https://a.example.com",
+            "https://a.example.com",
+            computer,
+            Path::new("/"),
+        )],
+    );
+    let output = computer_command(&machine, &credential, &["computer", "run"]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "a root Workspace is refused");
+    assert!(
+        stderr.contains("the workspace /") && stderr.contains("root directory"),
+        "stderr: {stderr}"
+    );
+    assert!(
+        !String::from_utf8_lossy(&output.stdout).contains("is running for"),
+        "the daemon must not start"
+    );
+
+    // A normal saved root and an explicit ordinary directory still serve.
+    write_pairings(
+        &machine,
+        &[(
+            "https://a.example.com",
+            "https://a.example.com",
+            computer,
+            &ordinary,
+        )],
+    );
+    let chosen = directory.path().join("chosen-workspace");
+    let mut daemon = ComputerDaemon::spawn(
+        &machine,
+        &credential,
+        &[
+            "computer",
+            "run",
+            "--space",
+            "https://a.example.com",
+            "--workspace",
+            chosen.to_str().unwrap(),
+        ],
+    );
+    daemon.expect_line(&format!(
+        "Computer {computer} is running for https://a.example.com."
+    ));
+    daemon.expect_line(&format!(
+        "Workspace root: {}",
+        std::fs::canonicalize(&chosen).unwrap().display()
+    ));
+    drop(daemon);
+}
+
+#[test]
+fn computer_pair_refuses_a_unc_workspace() {
+    let directory = tempfile::tempdir().unwrap();
+    let machine = MachineEnv::under(
+        &directory.path().join("space"),
+        &directory.path().join("machine"),
+    );
+    let credential = directory.path().join("session/credential.json");
+    let output = computer_command(
+        &machine,
+        &credential,
+        &[
+            "computer",
+            "pair",
+            "--yes",
+            "--space",
+            "https://neha.example.com",
+            "--workspace",
+            r"\\server\share",
+        ],
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success(),
+        "a UNC Workspace is refused by pair"
+    );
+    assert!(
+        stderr.contains("the workspace") && stderr.contains(r"\\server\share"),
+        "stderr names the Workspace: {stderr}"
+    );
+    assert!(stderr.contains("UNC or device path"), "stderr: {stderr}");
+    assert!(
+        !machine.config_path().exists(),
+        "a refused pairing writes no table"
+    );
+}
+
+#[cfg(not(windows))]
+#[test]
+fn computer_run_keeps_a_saved_workspace_spelling_with_a_trailing_space() {
+    let directory = tempfile::tempdir().unwrap();
+    let machine = MachineEnv::under(
+        &directory.path().join("space"),
+        &directory.path().join("machine"),
+    );
+    let credential = directory.path().join("session/credential.json");
+    let computer = "01890a5d-ac96-774b-bcce-b302099a8057";
+    let spaced = machine.user_home.join("Neha ");
+    write_pairings(
+        &machine,
+        &[(
+            "https://a.example.com",
+            "https://a.example.com",
+            computer,
+            &spaced,
+        )],
+    );
+
+    let mut daemon = ComputerDaemon::spawn(
+        &machine,
+        &credential,
+        &["computer", "run", "--space", "https://a.example.com"],
+    );
+    daemon.expect_line(&format!(
+        "Computer {computer} is running for https://a.example.com."
+    ));
+    daemon.expect_line(&format!("Workspace root: {}", spaced.display()));
+    drop(daemon);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_loopback_pairing_code_pairs_without_the_system_proxy() {
     use std::sync::{

@@ -2,18 +2,19 @@
 
 ## Why
 
-Installing Neha on a laptop lets someone start chatting on their computer with one click—no terminal or server setup. They can also switch between Local and Hosted Spaces while keeping Local Computers paired and tray controls handy.
+Installing Neha on a laptop lets someone start chatting on their computer with one click—no terminal or server setup. They can also switch between Local and Hosted Spaces while keeping Local Computers paired and their status visible from the menu bar or tray.
 
 ## Why this way
 
 - **Zero-friction Local start**: With no saved Spaces, the app offers a calm welcome to start locally; Users can also connect remotely by address or invitation link. Opening a Local Space pairs without a startup dialog, asks for consent on a Bot's first use in Chat, and keeps a working directory in Settings → Personal Computers.
 - **Three-tier renderer isolation**: Only bundled `neha://ui` views (launcher and Space picker) are trusted with saved Space lists, Remote Access, and updater IPC. Saved Space views run sandboxed with only a narrow per-Space bridge, and Console views or foreign pages get no bridge.
-- **Background-friendly lifecycle**: Closing the window hides to the macOS menu bar or Windows tray so Local Space and Local Computers keep working; explicit quit cleanly stops both.
-- **Per-Space Local Computer isolation**: Hosted Spaces never auto-start a Local Space or Local Computer. Each paired Space owns its own credential, controller, and sibling Workspace so removing one never affects another.
+- **Background keepalive**: Neha keeps the Local Space and every Space the User explicitly added this computer to online, and the Spaces list marks each such Space as **This computer**. The tray and application menu show read-only status; Quit takes this computer offline.
+- **Close hides with a notice**: Closing the window hides Neha to the menu bar or tray; the first time, a one-time notice says Neha keeps running and how to quit. Explicit quit cleanly stops the Local Space and every Local Computer daemon.
+- **Per-Space Local Computer isolation**: Hosted Spaces never auto-start a Local Space. Each Space this computer serves owns its own credential, controller, and sibling Workspace, so switching or removing one never affects another.
 
 ## Principles
 
-- **No silent privilege actions**: The shell MUST NEVER silently create the Space Owner, sign in, pair this machine with another Space, or install a downloaded update on close. Opening a Local Space starts and pairs that Space's own machine; its Bots run natively only under the owner's execution policy, which the owner MAY change or pause in Settings.
+- **No silent privilege actions**: The shell MUST NEVER silently create the Space Owner, sign in, pair this machine with another Space, or install a downloaded update on close. Opening a Local Space starts and pairs that Space's own machine; its Bots run natively only under the owner's execution policy, which the owner MAY change in Settings.
 - **Narrow native folder picker**: The desktop shell MUST authorize folder picking only for a Local Space view or a Space paired to this machine. Multi-Space roots and foreign pages MUST NOT receive a folder or the native dialog.
 - **System browser for remote sign-in**: Cross-origin sign-in and invitation handoffs open in the system browser rather than inside a Space view. Host cookies and pairing tokens stay strictly out of renderers.
 - **Safe, explicit updates**: Updates come only from official GitHub Releases, require explicit User confirmation, stop running Local Computers first, and atomically back up local Space databases before replacing the app.

@@ -126,6 +126,7 @@ mod standing_work {
                 plan: None,
                 waiting: None,
                 background: None,
+                last_message_preview: None,
             },
         );
         (
@@ -148,6 +149,7 @@ mod standing_work {
             result: None,
             delivered: false,
             tainted: None,
+            external_taint: None,
             subagent: None,
             subagent_title: None,
             subagent_parent: None,

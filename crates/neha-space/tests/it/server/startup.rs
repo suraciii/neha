@@ -850,7 +850,7 @@ async fn a_ticket_from_the_endpoint_needs_a_session_and_pairs_once() {
 
     let paired = reqwest::Client::new()
         .post(format!("{}/api/computer/pair", running.url()))
-        .json(&json!({"ticket": ticket}))
+        .json(&json!({"ticket": ticket, "name": "Ada's Laptop"}))
         .send()
         .await
         .unwrap();
@@ -878,6 +878,11 @@ async fn a_ticket_from_the_endpoint_needs_a_session_and_pairs_once() {
     assert_eq!(created["owner"], json!(owner));
     assert_eq!(created["kind"], json!("local"));
     assert_eq!(created["workspace"], json!(""));
+    assert_eq!(
+        created["name"],
+        json!("Ada's Laptop"),
+        "the machine's own name names the Computer it pairs"
+    );
 
     // The credential opens the Computer channel.
     let mut admin = open_socket(&running, &token).await;
@@ -891,6 +896,7 @@ async fn a_ticket_from_the_endpoint_needs_a_session_and_pairs_once() {
         .find(|view| view["id"] == json!(computer))
         .expect("the paired Computer is listed");
     assert_eq!(paired_view["kind"], "local");
+    assert_eq!(paired_view["name"], json!("Ada's Laptop"));
 
     let again = reqwest::Client::new()
         .post(format!("{}/api/computer/pair", running.url()))

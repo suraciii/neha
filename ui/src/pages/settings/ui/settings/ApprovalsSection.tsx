@@ -66,20 +66,18 @@ const SOURCE_LABEL: Record<ReviewModelSource, MessageKey> = {
 };
 
 // A Local Computer's execution policy, in the order a reader decides: run,
-// confirm once, confirm every time, stop. The options are the ones the
-// Personal Computers detail uses, so both controls speak the same words.
-const POLICY_ORDER: LocalExecutionPolicy[] = ["allow", "ask_first", "ask_every", "disabled"];
+// confirm once, confirm every time. The options are the ones the Personal
+// Computers detail uses, so both controls speak the same words.
+const POLICY_ORDER: LocalExecutionPolicy[] = ["allow", "ask_first", "ask_every"];
 const POLICY_LABEL: Record<LocalExecutionPolicy, MessageKey> = {
   allow: "settings.computers.policy.allow",
   ask_first: "settings.computers.policy.askFirst",
   ask_every: "settings.computers.policy.askEvery",
-  disabled: "settings.computers.policy.disabled",
 };
 const POLICY_HINT: Record<LocalExecutionPolicy, MessageKey> = {
   allow: "settings.computers.policy.allow.hint",
   ask_first: "settings.computers.policy.askFirst.hint",
   ask_every: "settings.computers.policy.askEvery.hint",
-  disabled: "settings.computers.policy.disabled.hint",
 };
 
 type RuleCategory = "computer" | "mcp" | "skill";

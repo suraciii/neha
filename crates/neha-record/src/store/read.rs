@@ -4,7 +4,7 @@
 //! current Hot ACL after this snapshot read and recheck resource presence before
 //! answering, so a deletion that won the race fails closed.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 #[cfg(any(test, feature = "test-support"))]
 use std::sync::{Arc, LazyLock, Mutex};
 
@@ -23,8 +23,8 @@ use crate::projection::{
     ActionRow, CompactionRow, FileRow, MessageRow, PageRow, RunRow, TaskRow, ThreadRow,
 };
 use crate::state::{
-    ActionView, BotUsage, ChatStatus, CompactionView, FileView, HistoryKey, MessageView, RunView,
-    StandingWorkFireView, State, StepView, TaskView, ThreadView,
+    ActionView, BotUsage, ChatStatus, CompactionView, FileView, HistoryKey, LastMessagePreview,
+    MessageView, RunView, StandingWorkFireView, State, StepView, TaskView, ThreadView,
 };
 use neha::usage::Usage;
 
@@ -784,6 +784,42 @@ pub struct HistorySearchRequest {
     pub limit: usize,
 }
 
+/// Maximum UTF-8 byte length kept for a Conversation list's last-Message preview.
+pub const MAX_PREVIEW_TEXT_BYTES: usize = 512;
+
+/// Bounds a last-Message preview's text to a safe UTF-8 byte ceiling so
+/// conversation list responses stay well under `MAX_FRAME_BYTES`.
+#[must_use]
+pub fn truncate_preview_text(text: &str) -> String {
+    if text.len() <= MAX_PREVIEW_TEXT_BYTES {
+        return text.to_owned();
+    }
+    let mut end = MAX_PREVIEW_TEXT_BYTES;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].to_owned()
+}
+
+/// Paginated or single-Message query against `proj_messages`.
+#[derive(Clone, Debug)]
+pub struct MessagePageQuery {
+    pub chat: Id,
+    pub thread: Option<Id>,
+    pub roots_only: bool,
+    pub after: Option<Seq>,
+    pub before: Option<Seq>,
+    pub message: Option<Id>,
+    pub limit: usize,
+}
+
+/// One bounded page of Messages from SQL before Run summaries are filled.
+#[derive(Clone, Debug)]
+pub struct MessagePageRows {
+    pub messages: Vec<MessageView>,
+    pub has_more: bool,
+}
+
 /// One contiguous window of one Conversation's history.
 #[derive(Clone, Debug)]
 pub struct HistoryWindowRequest {
@@ -1043,6 +1079,10 @@ pub enum ReadRequest {
         after: Seq,
         limit: Option<usize>,
     },
+    MessagePage(MessagePageQuery),
+    LastMessagePreviews {
+        chats: Vec<Id>,
+    },
     Threads {
         group: Id,
     },
@@ -1050,9 +1090,22 @@ pub enum ReadRequest {
         chat: Id,
         after: Seq,
     },
+    FilesPage {
+        chat: Id,
+        before: Option<Seq>,
+        limit: usize,
+    },
+    FileBySha256 {
+        chat: Id,
+        sha256: String,
+        name: String,
+        media_type: String,
+    },
     Tasks {
         groups: Vec<Id>,
         ready_only: bool,
+        after_task: Option<Id>,
+        limit: Option<usize>,
     },
     Task {
         task: Id,
@@ -1081,6 +1134,10 @@ pub enum ReadRequest {
     },
     Page {
         page: Id,
+    },
+    PagesByIds {
+        ids: Vec<Id>,
+        limit: Option<usize>,
     },
     PageLibrary {
         bot: Id,
@@ -1186,6 +1243,8 @@ pub enum RunReadRequest {
 #[derive(Debug)]
 pub enum ReadResponse {
     Messages(Vec<MessageView>),
+    MessagePage(MessagePageRows),
+    LastMessagePreviews(BTreeMap<Id, LastMessagePreview>),
     Threads(Vec<ThreadSnapshot>),
     Files(Vec<FileView>),
     Tasks(Vec<TaskView>),
@@ -1199,6 +1258,7 @@ pub enum ReadResponse {
     File(Option<FileView>),
     ActionImage(Option<ActionImageSnapshot>),
     Page(Option<PageView>),
+    Pages(Vec<PageView>),
     PageLibrary(PageLibraryRows),
     PluginEvents(Vec<Event>),
     SearchMessages(Vec<MessageView>),
@@ -1247,6 +1307,27 @@ impl ReadResponse {
         match self {
             Self::Messages(rows) => Ok(rows),
             _ => Err(Self::wrong_response("messages")),
+        }
+    }
+
+    pub fn message_page(self) -> Result<MessagePageRows, StoreError> {
+        match self {
+            Self::MessagePage(page) => Ok(page),
+            _ => Err(Self::wrong_response("message page")),
+        }
+    }
+
+    pub fn last_message_previews(self) -> Result<BTreeMap<Id, LastMessagePreview>, StoreError> {
+        match self {
+            Self::LastMessagePreviews(previews) => Ok(previews),
+            _ => Err(Self::wrong_response("last message previews")),
+        }
+    }
+
+    pub fn pages(self) -> Result<Vec<PageView>, StoreError> {
+        match self {
+            Self::Pages(pages) => Ok(pages),
+            _ => Err(Self::wrong_response("pages")),
         }
     }
 
@@ -1827,6 +1908,9 @@ pub struct SubagentRun {
     pub steps: u32,
     pub plan: u32,
     pub tainted: Option<bool>,
+    /// Whether the child read content outside its Computer; a row written
+    /// before the field existed keeps `None`, which fails closed to external.
+    pub external_taint: Option<bool>,
 }
 
 /// One consistent Subagent history read.
@@ -1888,17 +1972,8 @@ pub struct SubagentReadRow {
     pub error: Option<String>,
     pub step_count: i64,
     pub plan_count: i64,
-    pub tainted: Option<i64>,
-}
-
-pub struct RunUsageRow {
-    pub bot_id: String,
-    pub started_at: i64,
-    pub uncached_input: i64,
-    pub cache_read: i64,
-    pub cache_write: i64,
-    pub output: i64,
-    pub reasoning: i64,
+    /// The raw projection code; decode with `state::taint::decode_projection`.
+    pub taint_code: Option<i64>,
 }
 
 pub fn corrupt(reason: impl Into<String>) -> StoreError {
@@ -2187,6 +2262,7 @@ impl RunRow {
             output: bytes(self.usage_output)?,
             reasoning: bytes(self.usage_reasoning)?,
         };
+        let (tainted, external_taint) = crate::state::taint::decode_projection(self.taint_code);
         Ok(RunView {
             cwd_configured: false,
             id: id(self.run_id)?,
@@ -2235,7 +2311,8 @@ impl RunRow {
             once_read_grant: None,
             computer: optional_id(self.computer_id)?,
             access: optional_json(self.access_json)?,
-            tainted: self.tainted.map(boolean).transpose()?,
+            tainted,
+            external_taint,
             steps: json::<Vec<StepDto>>(&self.steps_json)?
                 .into_iter()
                 .map(StepView::from)
@@ -2310,40 +2387,6 @@ pub fn page_summary(page: PageView, account: Id) -> PageSummary {
     }
 }
 
-pub fn bot_usages(
-    rows: Vec<RunUsageRow>,
-    now: Timestamp,
-) -> Result<HashMap<Id, BotUsage>, StoreError> {
-    const DAY_MICROS: i64 = 24 * 60 * 60 * 1_000_000;
-    let seven_days = now.as_microseconds().saturating_sub(7 * DAY_MICROS);
-    let thirty_days = now.as_microseconds().saturating_sub(30 * DAY_MICROS);
-    let mut usages: HashMap<Id, BotUsage> = HashMap::new();
-    for row in rows {
-        let bot = id(row.bot_id)?;
-        let started = timestamp(row.started_at)?;
-        let usage = Usage {
-            uncached_input: bytes(row.uncached_input)?,
-            cache_read: bytes(row.cache_read)?,
-            cache_write: bytes(row.cache_write)?,
-            output: bytes(row.output)?,
-            reasoning: bytes(row.reasoning)?,
-        };
-        let aggregate = usages.entry(bot).or_default();
-        aggregate.since = Some(aggregate.since.map_or(started, |since| since.min(started)));
-        // `Usage` addition saturates. Folding rows in Rust avoids SQLite's
-        // integer-overflow error and PostgreSQL NUMERIC-to-BIGINT overflow.
-        aggregate.total += usage;
-        let started = started.as_microseconds();
-        if started <= now.as_microseconds() && started >= thirty_days {
-            aggregate.last_30_days += usage;
-            if started >= seven_days {
-                aggregate.last_7_days += usage;
-            }
-        }
-    }
-    Ok(usages)
-}
-
 /// The Standing Work firing columns needed to rebuild its public history view.
 #[derive(Debug)]
 pub struct StandingHistoryRow {
@@ -2401,6 +2444,7 @@ pub struct MessageCursorReadRow {
 
 impl SubagentReadRow {
     pub fn into_run(self) -> Result<SubagentRun, StoreError> {
+        let (tainted, external_taint) = crate::state::taint::decode_projection(self.taint_code);
         Ok(SubagentRun {
             id: id(self.run_id)?,
             subagent: id(self.subagent)?,
@@ -2416,7 +2460,8 @@ impl SubagentReadRow {
             error: self.error,
             steps: count(self.step_count)?,
             plan: count(self.plan_count)?,
-            tainted: self.tainted.map(boolean).transpose()?,
+            tainted,
+            external_taint,
         })
     }
 }

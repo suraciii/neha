@@ -550,6 +550,20 @@ pub struct SubagentView {
     pub can_stop: Option<bool>,
 }
 
+/// Compact preview of a Conversation's latest Message for list rows.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "state.ts")]
+pub struct LastMessagePreview {
+    /// Bounded preview text (empty when the latest Message is only a File or Card).
+    pub text: String,
+    /// True when the latest Message carries a File attachment.
+    pub file: bool,
+    /// True when the latest Message carries a Card.
+    pub card: bool,
+    /// Timestamp of the latest Message.
+    pub at: Timestamp,
+}
+
 /// A Chat.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "state.ts")]
@@ -590,6 +604,10 @@ pub struct ChatView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub background: Option<Vec<SubagentView>>,
+    /// Compact preview of this Chat's latest Message, when populated by list reads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub last_message_preview: Option<LastMessagePreview>,
 }
 
 /// A Chat in the caller's roster, with the Bot identity needed to read it.
@@ -621,6 +639,10 @@ pub struct ChatListEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub background: Option<Vec<SubagentView>>,
+    /// Compact preview of this Chat's latest Message, when populated by list reads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub last_message_preview: Option<LastMessagePreview>,
 }
 
 /// A User or Bot member of a Group.
@@ -709,6 +731,10 @@ pub struct GroupView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub canvas_present: Option<bool>,
+    /// Compact preview of this Group's latest Message, when populated by list reads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub last_message_preview: Option<LastMessagePreview>,
 }
 
 /// A Group's shared Markdown Canvas.
@@ -1340,14 +1366,27 @@ pub struct RunView {
     /// or cleared it.
     #[serde(default)]
     pub plan: Vec<PlanEntry>,
-    /// Whether the Run read text it did not write.
+    /// Whether the Run read text it did not write (the aggregate level).
     ///
-    /// It is rebuilt from the record, so a restart cannot launder a tainted
-    /// Run: `false` is clean, and a missing value (a Run that has not
-    /// finished, or a record written before the field existed) is treated as
-    /// tainted.
+    /// It covers its own Computer's shell, file, screen, and Computer MCP
+    /// reads as well as content from outside that Computer. It is rebuilt from
+    /// the record, so a restart cannot launder a tainted Run: `false` is
+    /// clean, and a missing value (a Run that has not finished, or a record
+    /// written before the field existed) is treated as tainted. The narrower
+    /// [`Self::external_taint`] drives Local mutation and cross-Computer gates.
     #[serde(default)]
     pub tainted: Option<bool>,
+    /// Whether the Run read content from outside its Computer.
+    ///
+    /// This is the narrower level the Local mutation and cross-Computer gates
+    /// read: `true` means a Space MCP answer, an open-web read, a Library
+    /// Page, another Computer, a Watcher or ProcessEvent input, or a Subagent
+    /// that read one reached the Run. It is rebuilt from the record, so a
+    /// restart cannot launder a Run: `false` is clean, and a missing value (a
+    /// Run that has not finished, or a record written before the field
+    /// existed) is treated as external.
+    #[serde(default)]
+    pub external_taint: Option<bool>,
     /// Why the run stands aside, when it does.
     ///
     /// It is a wait of the live state rather than authority: a run with no

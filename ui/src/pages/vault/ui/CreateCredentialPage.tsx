@@ -13,8 +13,11 @@ import {
   vaultTemplateSchema,
   vaultValidationErrors,
 } from "@/shared/lib/vault";
+import Banner from "@/shared/ui/Banner";
+import Button from "@/shared/ui/Button";
+import Checkbox from "@/shared/ui/Checkbox";
 import { Input, Select } from "@/shared/ui/Field";
-import Icon from "@/shared/ui/Icon";
+import SubpageFormFoot from "@/shared/ui/SubpageFormFoot";
 import VaultFieldForm from "@/shared/ui/VaultFieldForm";
 import {
   CUSTOM_FIELD_TYPES,
@@ -59,6 +62,7 @@ export default function CreateCredentialPage(props: {
   entries: VaultEntry[];
   busy: boolean;
   error: string | null;
+  showHead: boolean;
   onBack: () => void;
   onSubmit: (input: VaultSet) => Promise<boolean>;
 }) {
@@ -291,7 +295,13 @@ export default function CreateCredentialPage(props: {
 
   return (
     <>
-      <VaultPageHead title={vaultCreateTitle(template())} onBack={props.onBack} />
+      <Show when={props.showHead}>
+        <VaultPageHead
+          backDisabled={props.busy}
+          title={vaultCreateTitle(template())}
+          onBack={props.onBack}
+        />
+      </Show>
       <form class="vault-page__form" novalidate onSubmit={(event) => void submit(event)}>
         <div class="vault-page__body vault-form" data-vault-create>
           <div class="vault-form__details">
@@ -560,53 +570,41 @@ export default function CreateCredentialPage(props: {
                         </div>
                       </Show>
                       <div class="vault-builder__flags">
-                        <label class="check">
-                          <input
-                            type="checkbox"
-                            name={`vault_custom_required_${row().id}`}
-                            checked={row().required}
-                            disabled={props.busy}
-                            onChange={(event) =>
-                              updateRow(row().id, { required: event.currentTarget.checked })
-                            }
-                          />
+                        <Checkbox
+                          name={`vault_custom_required_${row().id}`}
+                          checked={row().required}
+                          disabled={props.busy}
+                          onChange={(checked) => updateRow(row().id, { required: checked })}
+                        >
                           <span>{t("vault.custom.required")}</span>
-                        </label>
-                        <label class="check">
-                          <input
-                            type="checkbox"
-                            name={`vault_custom_secret_${row().id}`}
-                            checked={row().secret}
-                            disabled={props.busy}
-                            onChange={(event) =>
-                              updateRow(row().id, { secret: event.currentTarget.checked })
-                            }
-                          />
+                        </Checkbox>
+                        <Checkbox
+                          name={`vault_custom_secret_${row().id}`}
+                          checked={row().secret}
+                          disabled={props.busy}
+                          onChange={(checked) => updateRow(row().id, { secret: checked })}
+                        >
                           <span>{t("vault.custom.secret")}</span>
-                        </label>
+                        </Checkbox>
                         <Show when={row().secret && row().type === "string"}>
-                          <label class="check">
-                            <input
-                              type="checkbox"
-                              name={`vault_custom_multiline_${row().id}`}
-                              checked={row().multiline}
-                              disabled={props.busy}
-                              onChange={(event) =>
-                                updateRow(row().id, { multiline: event.currentTarget.checked })
-                              }
-                            />
+                          <Checkbox
+                            name={`vault_custom_multiline_${row().id}`}
+                            checked={row().multiline}
+                            disabled={props.busy}
+                            onChange={(checked) => updateRow(row().id, { multiline: checked })}
+                          >
                             <span>{t("vault.custom.multiline")}</span>
-                          </label>
+                          </Checkbox>
                         </Show>
-                        <button
-                          class="btn btn--quiet vault-builder__remove"
-                          type="button"
+                        <Button
+                          variant="quiet"
+                          icon="trash"
+                          class="vault-builder__remove"
                           disabled={props.busy || rows().length <= 1}
                           onClick={() => removeRow(row().id)}
                         >
-                          <Icon name="trash" size="sm" />
                           {t("vault.custom.remove")}
-                        </button>
+                        </Button>
                       </div>
                       <Show when={errorText()}>
                         {(text) => (
@@ -620,24 +618,23 @@ export default function CreateCredentialPage(props: {
                 }}
               </For>
               <div class="vault-builder__foot">
-                <button
-                  class="btn btn--quiet"
-                  type="button"
+                <Button
+                  variant="quiet"
+                  icon="plus"
                   disabled={props.busy || rows().length >= MAX_CUSTOM_FIELDS}
                   onClick={addRow}
                 >
-                  <Icon name="plus" size="sm" />
                   {t("vault.custom.add")}
-                </button>
+                </Button>
                 <span class="field__hint">
                   {t("vault.custom.limit", { max: MAX_CUSTOM_FIELDS })}
                 </span>
               </div>
               <Show when={customProblem()}>
                 {(text) => (
-                  <p class="form__error" role="alert">
+                  <Banner tone="error" role="alert">
                     {text()}
-                  </p>
+                  </Banner>
                 )}
               </Show>
             </section>
@@ -677,20 +674,20 @@ export default function CreateCredentialPage(props: {
 
           <Show when={message()}>
             {(text) => (
-              <p class="form__error" role="alert">
+              <Banner tone="error" role="alert">
                 {text()}
-              </p>
+              </Banner>
             )}
           </Show>
         </div>
-        <div class="vault-page__foot">
-          <button class="btn btn--quiet" type="button" disabled={props.busy} onClick={props.onBack}>
-            {t("common.cancel")}
-          </button>
-          <button class="btn btn--primary" type="submit" disabled={props.busy}>
-            {t("vault.create.submit")}
-          </button>
-        </div>
+        <SubpageFormFoot
+          class="vault-page__foot"
+          cancelLabel={t("common.cancel")}
+          confirmLabel={t("vault.create.submit")}
+          type="submit"
+          busy={props.busy}
+          onCancel={props.onBack}
+        />
       </form>
     </>
   );

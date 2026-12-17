@@ -33,10 +33,11 @@ export interface ShellContext {
   computerController?: (key: any) => any;
   computerEnv?: () => any;
   computerHome?: () => any;
+  computerRestartDelay?: (attempt: any) => number;
+  computerSpaceVisibility?: () => any;
   computerWorkspaceFor?: (controller: any) => any;
   connectPhoneFromMenu?: () => Promise<{ ok: boolean; message?: string }>;
   connectLocalComputer?: (key: any) => Promise<any>;
-  connectLocalComputerFromMenu?: () => any;
   controllerBusy?: (controller: any) => any;
   controllerDaemonLive?: (controller: any) => any;
   controllerInUse?: (controller: any, now?: any) => any;
@@ -81,6 +82,7 @@ export interface ShellContext {
   localComputerStatusForPage?: () => { paired: boolean; online: boolean; phase: string; message: string | null };
   log?: (...args: any[]) => any;
   logLoadError?: (message: any, origin: any, error: any) => any;
+  markKeepRunningNoticeSeen?: () => boolean;
   markLocalServiceStarted?: () => any;
   maybeCapture?: () => any;
   navigationAllowed?: (spaceKey: any, value: any, viewRoot?: any, knownRoot?: any) => any;
@@ -172,12 +174,10 @@ export interface ShellContext {
   startCatalogSync?: () => any;
   startControllerDaemon?: (controller: any, spaceUrl: any) => any;
   startLocalComputer?: (controller: any, origin: string, cookie: { name: string; value: string }, signal: AbortSignal, options?: { rePair?: boolean }) => Promise<{ ok: boolean; message?: string; status?: number; paired?: boolean }>;
-  startLocalComputerFromMenu?: (key: any) => any;
+  startSavedComputerControllers?: () => void;
   startSpace?: () => Promise<any>;
   stopAllLocalComputers?: (p0?: any) => any;
-  stopAllLocalComputersFromMenu?: () => any;
   stopController?: (controller: any, p1?: any) => any;
-  stopLocalComputerFromMenu?: (key: any) => any;
   stopSpace?: () => any;
   syncCatalog?: (force?: boolean) => any;
   syncCatalogNow?: () => Promise<any>;
@@ -215,6 +215,9 @@ export interface ShellContext {
   SPACES_URL?: any;
   SPACE_STOP_TIMEOUT_MS?: any;
   START_TIMEOUT_MS?: any;
+  COMPUTER_RESTART_BASE_MS?: any;
+  COMPUTER_RESTART_MAX_MS?: any;
+  COMPUTER_CONNECT_TIMEOUT_MS?: any;
   UI_SCHEME?: any;
   activeKey?: any;
   catalogSync?: any;
@@ -252,7 +255,6 @@ export interface ShellContext {
   server?: any;
   spaceStopTask?: any;
   spaces?: any;
-  stoppingAllFromMenu?: any;
   tray?: any;
   userQuitting?: any;
 }

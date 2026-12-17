@@ -31,7 +31,7 @@
   .roster > .connect-hint {
     flex: none;
     max-width: none;
-    margin: 0 12px var(--sp-3);
+    margin: 0 var(--sp-3) var(--sp-3);
   }
 
   .roster__head {
@@ -56,7 +56,7 @@
     height: var(--h-ctl-md);
     background: var(--raised);
     border: 1px solid var(--line);
-    border-radius: 50%;
+    border-radius: var(--r-pill);
     color: var(--ink-2);
   }
 
@@ -136,7 +136,7 @@
     min-width: 20px;
     height: 20px;
     padding: 0 6px;
-    border-radius: 999px;
+    border-radius: var(--r-pill);
     background: var(--attention);
     color: var(--attention-ink);
     font-size: var(--text-sm);
@@ -271,12 +271,6 @@
     position: absolute;
     top: 50%;
     right: 4px;
-    display: grid;
-    place-items: center;
-    width: 40px;
-    height: 40px;
-    border-radius: var(--r-sm);
-    color: var(--ink-3);
     opacity: 0;
     pointer-events: none;
     transform: translateY(-50%);
@@ -287,23 +281,12 @@
       transform var(--dur-fast) var(--ease-soft);
   }
 
-  .roster__row-more .icon {
-    width: 16px;
-    height: 16px;
-  }
-
   @media (min-width: 901px) {
     .roster__row-more {
-      top: 5px;
+      top: 4px;
       right: auto;
-      inset-inline-end: 6px;
-      width: 24px;
-      height: 24px;
+      inset-inline-end: 4px;
       transform: none;
-    }
-
-    .roster__row-more:active:not(:disabled) {
-      transform: translateY(1px);
     }
 
     .roster__item:hover .roster__row-more,
@@ -325,7 +308,7 @@
     .roster__item:not(.roster__item--primary):has(> .roster__row:focus-visible) .roster__time,
     .roster__item:not(.roster__item--primary):has(> .roster__row-more:focus-visible) .roster__time {
       visibility: visible;
-      margin-inline-end: 28px;
+      margin-inline-end: var(--sp-7);
     }
 
     .roster__item:has(> .roster__row-more[aria-expanded="true"]) .roster__time {
@@ -341,7 +324,7 @@
       .roster__top:not(:has(.roster__time)),
     .roster__item:not(.roster__item--primary):has(> .roster__row-more[aria-expanded="true"])
       .roster__top:not(:has(.roster__time)) {
-      padding-inline-end: 30px;
+      padding-inline-end: var(--sp-7);
     }
   }
 
@@ -427,9 +410,7 @@
 
   .roster__item--primary > .roster__row-more {
     top: 4px;
-    right: calc(-1 * var(--h-ctl-sm));
-    width: var(--h-ctl-sm);
-    height: var(--h-ctl-sm);
+    right: calc(-1 * var(--h-pill-bar));
     transform: none;
   }
 
@@ -442,7 +423,7 @@
     width: 18px;
     height: 18px;
     border: 2px solid var(--sidebar);
-    border-radius: 50%;
+    border-radius: var(--r-pill);
     background: var(--ink);
     color: var(--bg);
     pointer-events: none;
@@ -464,30 +445,22 @@
     text-align: center;
   }
 
-  /* The Primary Bot's preview while its Chat is not on screen. It is fixed to
-     the viewport beside the card, so the scrolling roster can never clip it,
-     and its own body is the way into the Chat. */
+  /* The Primary Bot's preview while its Chat is not on screen. The shared
+     Popover anchors it beside the card, so the scrolling roster can never
+     clip it, and its own body is the way into the Chat. */
 
   .roster__peek {
-    position: fixed;
-    z-index: var(--z-overlay);
     display: flex;
     flex-direction: column;
     width: 274px;
     padding: 10px 12px 11px;
-    border-radius: var(--r-lg);
-    background: var(--raised);
-    box-shadow: var(--elev-popover);
     text-align: left;
   }
 
-  /* Bridge the gap so moving slowly from the tile to the preview keeps it open. */
-  .roster__peek::before {
-    content: "";
-    position: absolute;
-    right: 100%;
-    width: 10px;
-    inset-block: 0;
+  .roster__peek-inner {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
   }
 
   .roster__peek-body {
@@ -504,17 +477,12 @@
     text-align: left;
   }
 
-  .roster__peek-body:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: 2px;
-  }
-
   .roster__peek-head {
     display: flex;
     align-items: center;
     gap: 6px;
     min-width: 0;
-    padding-right: 24px;
+    padding-right: var(--sp-7);
   }
 
   .roster__peek-avatar .bav {
@@ -554,10 +522,8 @@
 
   .roster__peek-more {
     position: absolute;
-    top: 7px;
-    right: 6px;
-    width: 26px;
-    height: 26px;
+    top: var(--sp-1);
+    right: var(--sp-1);
     transform: none;
   }
 
@@ -722,7 +688,7 @@
     width: var(--h-ctl-md);
     height: var(--h-ctl-md);
     border: 1px solid var(--line);
-    border-radius: 50%;
+    border-radius: var(--r-pill);
     background: var(--raised);
     color: var(--ink-2);
   }
@@ -814,7 +780,7 @@
     flex: none;
     width: 32px;
     height: 32px;
-    border-radius: 50%;
+    border-radius: var(--r-pill);
   }
 
   .roster__form-error {
@@ -972,14 +938,6 @@
     gap: var(--sp-3);
   }
 
-  .roster-create__body {
-    flex: 1;
-    min-height: 0;
-    overflow-y: auto;
-    overscroll-behavior: contain;
-    padding: var(--sp-1) var(--sp-4) var(--sp-4);
-  }
-
   /* The New Bot form is one stacked column: every row keeps the same 16px
      breath, so the roll control never presses against the field it follows
      or the colour palette it precedes. */
@@ -1034,9 +992,6 @@
     .roster {
       border-right: 0;
       background: var(--raised);
-    }
-    .roster__sections {
-      margin-inline: var(--sp-4);
     }
     .roster__list {
       gap: 2px;
@@ -1157,7 +1112,7 @@
     align-items: center;
     gap: 8px;
     width: 100%;
-    min-height: 34px;
+    min-height: var(--h-ctl-sm);
     margin: 2px 0 6px;
     padding: 0 10px;
     border: 1px solid var(--line);
@@ -1187,7 +1142,7 @@
     place-items: center;
     margin-left: auto;
     padding: 0 5px;
-    border-radius: 999px;
+    border-radius: var(--r-pill);
     background: var(--ink);
     color: var(--bg);
     font-size: var(--text-sm);
@@ -1209,13 +1164,9 @@
     transform: translateY(-50%);
     cursor: pointer;
     border: 0;
-    border-radius: 999px;
+    border-radius: var(--r-pill);
     background: transparent;
     color: inherit;
-  }
-
-  .roster__board-requests-count--row:hover:not(:disabled) {
-    background: transparent;
   }
 
   .roster__board-requests-count--row:hover:not(:disabled) .roster__board-requests-count {
@@ -1241,44 +1192,11 @@
     padding-inline: 2px;
   }
 
-  .roster__boards-filter {
-    display: flex;
-    gap: 2px;
-    min-width: 0;
-    margin: 0;
-    padding: 0;
-    border: 0;
-  }
-
-  .roster__boards-toggle {
-    min-height: var(--h-badge);
-    padding: 2px 8px;
-    border-radius: var(--r-pill);
-    color: var(--ink-4);
-    font-size: var(--text-sm);
-  }
-
-  .roster__boards-toggle.is-active {
-    background: var(--accent-soft);
-    color: var(--ink);
-  }
-
   .roster__boards-empty {
     margin: 0;
     padding: var(--sp-2) 10px;
     color: var(--ink-4);
     font-size: var(--text-sm);
-  }
-
-  .roster__preview--waiting {
-    color: var(--ink);
-    font-weight: 500;
-  }
-
-  @media (max-width: 900px) {
-    .roster__boards-toggle {
-      min-height: var(--h-ctl-md);
-    }
   }
 
   .roster__board-avatar {

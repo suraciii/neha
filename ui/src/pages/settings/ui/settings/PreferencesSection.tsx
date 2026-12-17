@@ -14,6 +14,7 @@ import {
 import { setTheme, type ThemePreference, themePreference } from "@/shared/lib/theme";
 import Banner from "@/shared/ui/Banner";
 import DetailRow from "@/shared/ui/DetailRow";
+import { Select } from "@/shared/ui/Field";
 import Icon, { type IconName } from "@/shared/ui/Icon";
 import Radio from "@/shared/ui/Radio";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
@@ -143,10 +144,11 @@ export default function PreferencesSection(props: {
   function languageRow() {
     return (
       <DetailRow label={t("settings.preferences.language")} class="detail-row--inline">
-        <select
-          class="input input--sm select--inline"
+        <Select
+          inline
+          size="sm"
           name="language"
-          aria-label={t("settings.preferences.language")}
+          ariaLabel={t("settings.preferences.language")}
           value={localePreference()}
           onChange={(event) => setLocalePreference(event.currentTarget.value as LocalePreference)}
         >
@@ -162,7 +164,7 @@ export default function PreferencesSection(props: {
               </option>
             )}
           </For>
-        </select>
+        </Select>
       </DetailRow>
     );
   }

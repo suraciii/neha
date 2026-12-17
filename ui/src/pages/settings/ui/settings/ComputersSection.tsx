@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, Show, untrack } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack } from "solid-js";
 import {
   type Account,
   type Bot,
@@ -18,8 +18,7 @@ import {
   botDisplayName,
   computerDisplayName,
   isCurrentComputer,
-  localComputerAlias,
-  setLocalComputerAlias,
+  isWindowsComputer,
 } from "@/shared/lib/computerIdentity";
 import { hostedWorkerState, hostedWorkerStateLabel } from "@/shared/lib/computerState";
 import { invalidArgumentReason, type WriteOutcome } from "@/shared/lib/errors";
@@ -33,9 +32,13 @@ import {
 } from "@/shared/lib/usage";
 import ActionMenu from "@/shared/ui/ActionMenu";
 import Badge from "@/shared/ui/Badge";
+import Banner from "@/shared/ui/Banner";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import Button from "@/shared/ui/Button";
+import CommandSnippet from "@/shared/ui/CommandSnippet";
 import DetailRow from "@/shared/ui/DetailRow";
+import Disclosure from "@/shared/ui/Disclosure";
+import EmptyState from "@/shared/ui/EmptyState";
 import { Field, Input } from "@/shared/ui/Field";
 import FolderField from "@/shared/ui/FolderField";
 import Icon, { type IconName } from "@/shared/ui/Icon";
@@ -43,21 +46,24 @@ import IconButton from "@/shared/ui/IconButton";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import Radio from "@/shared/ui/Radio";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
+import SubpageFormFoot from "@/shared/ui/SubpageFormFoot";
 import type { DesktopCapability, SettingsReadStatus } from "../../model/store";
-import CommandSnippet from "../CommandSnippet";
 import type { SettingsSectionHead } from "../SettingsDialog";
 import type { SectionProps } from "./SectionProps";
-import SettingsAction from "./SettingsAction";
 import SshComputerForm, { beginSshEdit } from "./SshComputerForm";
 import type { createComputersSectionState } from "./sectionState";
 import "./ComputersSection.css";
 
 type AddStage = "choose" | "pair" | "ssh" | "hosted";
 
+// Where a browser User downloads the desktop app that adds this machine in
+// one click. The shell's updater points at the same releases page.
+const DESKTOP_RELEASES_URL = "https://github.com/suraciii/neha/releases";
+
 // A Local Computer's execution policy, in the order a reader decides: run,
-// confirm once, confirm every time, stop. One row per choice, with the
-// consequence beside it and the current value checked.
-const POLICY_ORDER: LocalExecutionPolicy[] = ["allow", "ask_first", "ask_every", "disabled"];
+// confirm once, confirm every time. One row per choice, with the consequence
+// beside it and the current value checked.
+const POLICY_ORDER: LocalExecutionPolicy[] = ["allow", "ask_first", "ask_every"];
 const POLICY_CHOICES: Record<
   LocalExecutionPolicy,
   { label: MessageKey; hint: MessageKey; icon: IconName }
@@ -76,11 +82,6 @@ const POLICY_CHOICES: Record<
     label: "settings.computers.policy.askEvery",
     hint: "settings.computers.policy.askEvery.hint",
     icon: "clock",
-  },
-  disabled: {
-    label: "settings.computers.policy.disabled",
-    hint: "settings.computers.policy.disabled.hint",
-    icon: "pause",
   },
 };
 
@@ -185,6 +186,8 @@ export default function ComputersSection(
     mobile?: boolean;
     /** A section page that is not its list names the phone's head. */
     onHead?: (head: SettingsSectionHead | null) => void;
+    /** The name of the Space this page shows, when the Space has one. */
+    spaceName?: string | null;
     computers: Computer[];
     bots: Bot[];
     /** The signed-in Account, which owns the Local Computers it paired. */
@@ -221,7 +224,8 @@ export default function ComputersSection(
     onRunningProcesses: (computer: string) => Promise<number | null>;
     /** Follows the live process wakes while a stop or reset confirmation waits. */
     onWatchProcessChanges: (listener: (computer: string) => void) => () => void;
-    onAdd: (code: string) => Promise<boolean>;
+    /** Pairs a one-use code and answers the new Computer's id, or null. */
+    onAdd: (code: string) => Promise<string | null>;
     onRevoke: (computer: string) => Promise<boolean>;
     onGrantBot: (computer: string, bot: string) => Promise<boolean>;
     onRevokeBotGrant: (computer: string, bot: string) => Promise<boolean>;
@@ -254,8 +258,6 @@ export default function ComputersSection(
     setArmedBotGrantRevoke,
     selectedComputer,
     setSelectedComputer,
-    renameLocal,
-    setRenameLocal,
     armedSshDelete,
     setArmedSshDelete,
     addOpen,
@@ -529,15 +531,16 @@ export default function ComputersSection(
   const botRows = new Map<string, HTMLButtonElement>();
   const optionTriggers = new Map<AddStage, HTMLButtonElement>();
   const [savingRename, setSavingRename] = createSignal(false);
+  const [sshBusy, setSshBusy] = createSignal(false);
   // A policy write shows the new choice at once. A refusal puts the previous
   // value back, so the control never claims a choice the Space did not keep.
   const [policyDraft, setPolicyDraft] = createSignal<{
     computer: string;
     policy: LocalExecutionPolicy;
   } | null>(null);
-  // A browser that refuses localStorage still gets an inline error, not a
-  // silent no-op; the editor keeps the User's draft.
-  const [aliasFailed, setAliasFailed] = createSignal(false);
+  // A paired Computer opens its detail page as soon as the refreshed list
+  // names it, so a slow list answer never strands the User on the add form.
+  const [pendingDetail, setPendingDetail] = createSignal<string | null>(null);
   const [connecting, setConnecting] = createSignal(false);
   // The shell's terminal answer for this machine, only after every part of the
   // pairing transaction succeeded. A saved pairing record is not connectivity.
@@ -545,13 +548,10 @@ export default function ComputersSection(
   // The Computer id the shell says belongs to this machine. Comparing ids is
   // the only safe merge: a name, list position, or online flag proves nothing.
   const [pairedId, setPairedId] = createSignal<string | null>(null);
-  // A pairing record exists for this machine; the button reconnects rather
-  // than connecting for the first time.
+  // A pairing record exists for this machine, so the shell reconnects on its
+  // own and the first-time Connect action stays hidden.
   const [pairedHere, setPairedHere] = createSignal(false);
   const [connectFailed, setConnectFailed] = createSignal(false);
-  // The shell's own words for why the last attempt failed; kept for the log
-  // and page state, but never shown: internal diagnostics stay out of the UI.
-  const [, setConnectReason] = createSignal<string | null>(null);
   // One Computer opens its grant picker at a time: the owner chooses a Bot,
   // then grants it. The picker closes on success and stays retryable on a
   // refused write.
@@ -631,8 +631,9 @@ export default function ComputersSection(
   // the User can remove. `space` covers the server's default record; the shell
   // id covers a paired record written before that flag.
   const localSpaceOwn = (computer: Computer) =>
+    localSpacePage() &&
     computer.kind === "local" &&
-    ((localSpacePage() && computer.space === true) || isThisComputer(computer));
+    (computer.space === true || isThisComputer(computer));
   // Once the Space lists the same id, its `online` is the current truth. The
   // shell's one-shot pairing state must not outlive that record: a daemon that
   // went offline after connecting would otherwise read online forever.
@@ -651,7 +652,7 @@ export default function ComputersSection(
   );
   // A cross-device unpair arrives as a record, not as a shell event. Retire
   // the shell's old pairing and connection so neither the setup row nor the
-  // detail can offer a reconnect as if a credential still existed.
+  // detail can keep a stale connection or re-pair as if a credential existed.
   createEffect(
     () => locallyUnpaired(),
     (unpaired) => {
@@ -742,7 +743,6 @@ export default function ComputersSection(
           setConnected(status.paired && status.online);
           if (!status.online && typeof status.message === "string" && status.message !== "") {
             setConnectFailed(true);
-            setConnectReason(status.message);
           }
         })
         .catch(() => {});
@@ -764,7 +764,6 @@ export default function ComputersSection(
           setPairedHere(true);
           setConnected(true);
           setConnectFailed(false);
-          setConnectReason(null);
           props.onNote("settings.computers.connect.done");
           // The Space's own record decides Online from here on; wait for its
           // refreshed answer so the card never claims a connection it cannot
@@ -784,18 +783,14 @@ export default function ComputersSection(
           // available as soon as they ask for one.
           setConnected(false);
           setConnectFailed(false);
-          setConnectReason(null);
           setConnecting(false);
         } else {
           setConnected(false);
           setConnectFailed(true);
-          setConnectReason(
-            typeof state.message === "string" && state.message !== "" ? state.message : null,
-          );
           setConnecting(false);
           // The attempt may have written a pairing before the daemon failed;
-          // read whether one now exists so the button says Reconnect, not
-          // Connect, on the next try.
+          // read whether one now exists so the first-time Connect action does
+          // not replace the shell's automatic reconnect.
           const read = bridge()?.localComputerStatus;
           if (read && localSpacePage()) {
             void read()
@@ -810,11 +805,10 @@ export default function ComputersSection(
   async function connectThisComputer() {
     const pairing = pairingBridge();
     // The Space's record owns Online once this machine is listed; a stale
-    // shell success must not block the Reconnect the card just offered.
+    // shell success must not block the Connect the card just offered.
     if (!pairing || connecting() || thisComputerOnline()) return;
     props.onNote(null);
     setConnectFailed(false);
-    setConnectReason(null);
     setConnected(false);
     setConnecting(true);
     try {
@@ -829,7 +823,6 @@ export default function ComputersSection(
         }
         if (!result.ok) {
           setConnectFailed(true);
-          setConnectReason(result.message ?? null);
           setConnecting(false);
         }
         return;
@@ -851,13 +844,13 @@ export default function ComputersSection(
       }
       // Approving the code is not Connected: the shell still has to write the
       // pairing, mark the Space, and start the daemon, then report success.
-      if (!(await props.onAdd(result.code)) && !connectedHere()) {
+      const added = await props.onAdd(result.code);
+      if (added === null && !connectedHere()) {
         setConnectFailed(true);
         setConnecting(false);
       }
     } catch {
       setConnectFailed(true);
-      setConnectReason(null);
       setConnecting(false);
     }
   }
@@ -928,20 +921,18 @@ export default function ComputersSection(
     disarmComputerActions();
     setSelectedComputer(computer.id);
     setRenaming(null);
-    setRenameLocal(false);
-    setAliasFailed(false);
     queueMicrotask(() => {
       if (detailName?.isConnected) detailName.focus();
     });
   }
 
   function closeDetail() {
+    if (headBusy()) return;
     const computer = selectedComputer();
     disarmComputerActions();
     setSelectedComputer(null);
     setRenaming(null);
-    setRenameLocal(false);
-    setAliasFailed(false);
+    setPendingDetail(null);
     if (computer !== null) focusComputerRow(computer);
   }
 
@@ -951,7 +942,17 @@ export default function ComputersSection(
     () => (props.shown && !addOpen() && selectedComputer() !== null ? selectedComputer() : null),
     (computer) => {
       if (computer === null) return;
-      return openShortcutLayer({ id: "computer-detail", close: closeDetail });
+      // A pending write owns the page: Escape stays on it instead of popping
+      // the layer and letting the next press close the whole Settings.
+      const layer = {
+        id: "computer-detail",
+        close: () => {
+          if (headBusy()) release = openShortcutLayer(layer);
+          else closeDetail();
+        },
+      };
+      let release = openShortcutLayer(layer);
+      return () => release();
     },
   );
 
@@ -967,8 +968,7 @@ export default function ComputersSection(
       disarmComputerActions();
       setSelectedComputer(null);
       setRenaming(null);
-      setRenameLocal(false);
-      setAliasFailed(false);
+      setPendingDetail(null);
       queueMicrotask(() => {
         if (!props.shown) return;
         if (addTrigger?.isConnected) addTrigger.focus();
@@ -987,25 +987,58 @@ export default function ComputersSection(
       disarmComputerActions();
       setSelectedComputer(null);
       setRenaming(null);
-      setRenameLocal(false);
-      setAliasFailed(false);
+      setPendingDetail(null);
     },
   );
 
-  // Both widths put Back next to the title in the fixed Settings head.
+  // The list declares Add in the Settings head; a detail or an add step names
+  // the open page and its Back there for both widths. A standalone section
+  // keeps its own controls inline.
+  const listAddAction = () => (
+    <Button
+      variant="quiet"
+      class="computers-add-trigger"
+      ariaLabel={t("settings.computers.add.title")}
+      ref={(element) => {
+        addTrigger = element;
+      }}
+      onClick={() => openAdd()}
+    >
+      <Icon name="plus" size="sm" />
+      <span class="computers-add-trigger__full">{t("settings.computers.add.title")}</span>
+      <span class="computers-add-trigger__short">{t("settings.computers.add.short")}</span>
+    </Button>
+  );
+  const headBusy = () => props.busy || savingRename() || sshBusy();
+  const head = createMemo<SettingsSectionHead | null>(() => {
+    if (!props.shown) return null;
+    if (addOpen()) {
+      return {
+        title: addStageTitle(),
+        backLabel: t("common.back"),
+        onBack: addOrigin() === "add" ? backFromAdd : closeSshStage,
+        backDisabled: headBusy(),
+      };
+    }
+    if (selected()) {
+      return {
+        title: t("settings.computers.detail.title"),
+        backLabel: t("settings.computers.backToComputers"),
+        onBack: closeDetail,
+        backDisabled: headBusy(),
+      };
+    }
+    return props.onHead ? { action: listAddAction() } : null;
+  });
   createEffect(
-    () =>
-      props.shown && !addOpen() && selected()
-        ? {
-            title: t("settings.computers.detail.title"),
-            backLabel: t("settings.computers.backToComputers"),
-            onBack: closeDetail,
-          }
-        : null,
-    (head) => {
-      props.onHead?.(head);
+    () => head(),
+    (value) => {
+      props.onHead?.(value);
     },
   );
+  onCleanup(() => {
+    props.onHead?.(null);
+  });
 
   function focusAddBack() {
     queueMicrotask(() => {
@@ -1033,11 +1066,39 @@ export default function ComputersSection(
 
   function leaveAdd() {
     editReturnTo = null;
+    setPendingDetail(null);
     setAddOpen(false);
     setAddStage("choose");
     setAddOrigin("add");
     focusAddTrigger();
   }
+
+  // A paired Computer opens its detail page rather than dropping back to a
+  // grey row. The add page closes first so the detail page owns the pane.
+  function revealComputer(id: string): boolean {
+    const computer = managed().find((known) => known.id === id);
+    if (!computer) return false;
+    editReturnTo = null;
+    setAddOpen(false);
+    setAddStage("choose");
+    setAddOrigin("add");
+    openDetail(computer);
+    return true;
+  }
+
+  // The refreshed list may land just after the pair answers. Waiting on the id
+  // keeps the User headed for the new Computer's page instead of the list.
+  createEffect(
+    () => {
+      const id = pendingDetail();
+      if (id === null) return null;
+      return managed().some((known) => known.id === id) ? id : null;
+    },
+    (id) => {
+      if (id === null) return;
+      if (revealComputer(id)) setPendingDetail(null);
+    },
+  );
 
   function focusOption(stage: AddStage) {
     queueMicrotask(() => {
@@ -1071,13 +1132,40 @@ export default function ComputersSection(
       if (!stage) return;
       const pane = addBody?.closest<HTMLElement>(".settings__pane");
       if (pane) pane.scrollTop = 0;
-      return openShortcutLayer({ id: "add-computer", close: backFromAdd });
+      const layer = {
+        id: "add-computer",
+        close: () => {
+          if (headBusy()) release = openShortcutLayer(layer);
+          else backFromAdd();
+        },
+      };
+      let release = openShortcutLayer(layer);
+      return () => release();
+    },
+  );
+
+  // Editing an SSH Computer is its own one-step page above the detail page.
+  createEffect(
+    () => (props.shown && addOpen() && addOrigin() === "edit" ? addStage() : null),
+    (stage) => {
+      if (!stage) return;
+      const layer = {
+        id: "add-computer-edit",
+        close: () => {
+          if (headBusy()) release = openShortcutLayer(layer);
+          else closeSshStage();
+        },
+      };
+      let release = openShortcutLayer(layer);
+      return () => release();
     },
   );
 
   // An SSH form closes itself after Save or Cancel; Settings only returns the
   // keyboard to the menu that opened an edit, or to Add for a new Computer.
   function closeSshStage() {
+    if (headBusy()) return;
+    setSshBusy(false);
     const target = editReturnTo;
     editReturnTo = null;
     setAddOpen(false);
@@ -1101,23 +1189,8 @@ export default function ComputersSection(
 
   function beginRename(computer: Computer) {
     dialog = sectionElement?.closest<HTMLElement>(".dialog") ?? dialog;
-    setRenameLocal(false);
-    setAliasFailed(false);
     setRenaming(computer.id);
     setRenameDraft(computer.name);
-    focusRenameInput();
-  }
-
-  // A local Computer's name is a note in this browser. It never writes the
-  // Record, so the menu says whose name it changes and the editor offers the
-  // saved note (or the factory name) as its starting point.
-  function beginLocalAlias(computer: Computer) {
-    if (computer.kind !== "local") return;
-    dialog = sectionElement?.closest<HTMLElement>(".dialog") ?? dialog;
-    setRenameLocal(true);
-    setAliasFailed(false);
-    setRenaming(computer.id);
-    setRenameDraft(localComputerAlias(computer) ?? computer.name);
     focusRenameInput();
   }
 
@@ -1136,40 +1209,22 @@ export default function ComputersSection(
     const computer = renaming();
     setRenaming(null);
     setRenameDraft("");
-    setRenameLocal(false);
-    setAliasFailed(false);
     if (restoreFocus && computer !== null) focusMenuTrigger(computer);
   }
 
   async function saveRename() {
     const computer = renaming();
     const name = renameDraft().trim();
-    const local = renameLocal();
-    if (computer === null || (!local && name === "") || props.busy || savingRename()) return;
+    if (computer === null || name === "" || props.busy || savingRename()) return;
     const target = props.computers.find((known) => known.id === computer);
     // The page belongs to one identity. A read that replaced it while the
     // editor was open must not write a different machine's name.
-    if (!target || (local && target.kind !== "local")) {
+    if (!target) {
       cancelRename();
       return;
     }
-    if (local) {
-      props.onNote(null);
-      setSavingRename(true);
-      const saved = setLocalComputerAlias(target, name);
-      setSavingRename(false);
-      if (saved) {
-        setAliasFailed(false);
-        props.onNote("settings.computers.alias.saved");
-        cancelRename(true);
-      } else {
-        setAliasFailed(true);
-        if (renameEditorOwnsFocus()) focusRenameInput();
-      }
-      return;
-    }
-    // The Server accepts a new name from `computer_rename` for a Hosted
-    // Computer only; an SSH Computer's name changes through its own command.
+    // Every Computer renames on the Server, so every device reads the same
+    // name; an SSH Computer's name changes through its own command.
     const ssh = target.kind === "ssh";
     props.onNote(null);
     setSavingRename(true);
@@ -1216,11 +1271,11 @@ export default function ComputersSection(
     const code = pairingCode().trim();
     if (code === "" || props.busy) return;
     props.onNote(null);
-    if (await props.onAdd(code)) {
-      setPairingCode("");
-      props.onNote("settings.computers.add.done");
-      leaveAdd();
-    }
+    const id = await props.onAdd(code);
+    if (id === null) return;
+    setPairingCode("");
+    props.onNote("settings.computers.add.done");
+    if (!revealComputer(id)) setPendingDetail(id);
   }
 
   async function revokeComputer(computer: string) {
@@ -1236,10 +1291,9 @@ export default function ComputersSection(
         setPairedHere(false);
         setPairedId(null);
         setConnectFailed(false);
-        setConnectReason(null);
         setConnecting(false);
       }
-      props.onNote("settings.computers.revoke.done");
+      props.onNote("settings.computers.remove.done");
     }
   }
 
@@ -1492,15 +1546,15 @@ export default function ComputersSection(
               </Show>
               <div class="computer-bot__actions">
                 <Show when={computerOffersScreen(computer) && !granted}>
-                  <button
-                    class="btn btn--quiet btn--sm"
-                    type="button"
+                  <Button
+                    variant="quiet"
+                    size="sm"
                     disabled={props.busy}
                     onClick={() => props.onOpenDesktop(known.id)}
                   >
                     <Icon name="monitor" size="sm" />
                     {t("settings.computers.bot.openScreen", { name: name() })}
-                  </button>
+                  </Button>
                 </Show>
                 <Show when={granted}>
                   {/* One instance owns both the Revoke trigger and its
@@ -1539,7 +1593,7 @@ export default function ComputersSection(
   }
 
   const addStageTitle = (): string => {
-    if (addStage() === "pair") return t("settings.computers.add.option.pair");
+    if (addStage() === "pair") return t("settings.computers.add.pair.title");
     if (addStage() === "hosted") return t("settings.computers.add.hosted");
     if (addStage() === "ssh") {
       return addOrigin() === "edit"
@@ -1549,10 +1603,20 @@ export default function ComputersSection(
     return t("settings.computers.add.title");
   };
 
+  // The Space this page shows, when the Space reports a name. The Add card and
+  // the Remove action name it so a User with several Spaces never guesses.
+  const currentSpaceName = () => props.spaceName?.trim() || null;
+
+  const removeFromLabel = (): string => {
+    const space = currentSpaceName();
+    return space === null
+      ? t("settings.computers.removeFrom.thisSpace")
+      : t("settings.computers.removeFrom", { space });
+  };
+
   // First-time setup is the one thing a reader must not hunt for: this machine
-  // can join the Space before any Computer is listed. A pairing record that the
-  // list does not name yet keeps the row, so Reconnect stays visible; once the
-  // Space lists the same id, the Computer's own page owns status and reconnect.
+  // can join the Space before any Computer is listed. Once the Space lists the
+  // same id, the Computer's own page owns its status.
   const showThisComputerSetup = () => pairingBridge() !== null && thisComputer() === null;
 
   const canGrant = (computer: Computer): boolean =>
@@ -1578,14 +1642,14 @@ export default function ComputersSection(
   };
 
   const removalLabel = (removal: Removal): string => {
-    if (removal === "revoke") return t("settings.computers.revoke");
+    if (removal === "revoke") return removeFromLabel();
     if (removal === "ssh") return t("settings.computers.ssh.delete");
     return t("settings.computers.desktop.delete");
   };
 
   const removalConfirm = (removal: Removal, computer: Computer): string => {
     if (removal === "revoke") {
-      return t("settings.computers.revoke.armed", { name: displayName(computer) });
+      return removeFromLabel();
     }
     if (removal === "ssh") {
       return t("settings.computers.ssh.delete.armed", { name: displayName(computer) });
@@ -1595,11 +1659,7 @@ export default function ComputersSection(
 
   const removalHint = (removal: Removal, computer: Computer): string => {
     if (removal === "revoke") {
-      return t(
-        computer.space
-          ? "settings.computers.revoke.hint.default"
-          : "settings.computers.revoke.hint.other",
-      );
+      return t("settings.computers.remove.hint");
     }
     if (removal === "ssh") return t("settings.computers.ssh.delete.hint");
     return t("settings.computers.desktop.delete.hint");
@@ -1612,46 +1672,24 @@ export default function ComputersSection(
   };
 
   function renderRenameEditor(computer: Computer) {
-    const local = renameLocal();
-    // The field's own hint and error, so the control names what a reader must
-    // know and what went wrong; a rename field has no hint of its own.
     const inputId = `computer-rename-${computer.id}`;
-    const hintId = `${inputId}-hint`;
-    const errorId = `${inputId}-error`;
-    // Kept lazy: reading the failure here would make the whole editor a
-    // tracked expression, and a refusal would replace the field the reader is
-    // typing in instead of updating it.
-    const failed = () => local && aliasFailed();
-    const describedBy = () =>
-      [local ? hintId : null, failed() ? errorId : null].filter((id): id is string => id !== null);
     return (
       <Show when={renaming() === computer.id}>
         <fieldset
           class="computer-device__rename"
-          aria-label={local ? t("settings.computers.alias.title") : t("settings.computers.rename")}
+          aria-label={t("settings.computers.rename")}
           ref={(element) => {
             renameForm = element;
           }}
           onKeyDown={onRenameEditorKey}
         >
-          <Field
-            label={
-              local ? t("settings.computers.alias.label") : t("settings.computers.rename.name")
-            }
-            forId={inputId}
-            hint={local ? t("settings.computers.alias.hint") : undefined}
-            hintId={local ? hintId : undefined}
-            error={failed() ? t("settings.computers.alias.failed") : undefined}
-            errorId={failed() ? errorId : undefined}
-          >
+          <Field label={t("settings.computers.rename.name")} forId={inputId}>
             <Input
               ref={setRenameInput}
               id={inputId}
               name="computer_rename"
               maxlength={64}
               value={renameDraft()}
-              ariaInvalid={failed()}
-              ariaDescribedBy={describedBy().length > 0 ? describedBy().join(" ") : undefined}
               onInput={(event) => setRenameDraft(event.currentTarget.value)}
               onKeyDown={(event) => {
                 if (event.key !== "Enter") return;
@@ -1660,22 +1698,14 @@ export default function ComputersSection(
               }}
             />
           </Field>
-          <div class="panel__foot panel__foot--end">
-            <Button
-              variant="quiet"
-              disabled={props.busy || savingRename()}
-              onClick={() => cancelRename()}
-            >
-              {t("common.cancel")}
-            </Button>
-            <Button
-              variant="primary"
-              disabled={props.busy || savingRename() || (!local && renameDraft().trim() === "")}
-              onClick={() => void saveRename()}
-            >
-              {t("common.save")}
-            </Button>
-          </div>
+          <SubpageFormFoot
+            cancelLabel={t("common.cancel")}
+            onCancel={() => cancelRename()}
+            confirmLabel={t("common.save")}
+            busy={props.busy || savingRename()}
+            confirmDisabled={renameDraft().trim() === ""}
+            onConfirm={() => void saveRename()}
+          />
         </fieldset>
       </Show>
     );
@@ -2125,9 +2155,12 @@ export default function ComputersSection(
                   </For>
                 </ul>
                 <Show
-                  when={(computer.permissions ?? []).some((permission) =>
-                    canGuidePermission(computer, permission),
-                  )}
+                  when={
+                    isWindowsComputer(computer) &&
+                    (computer.permissions ?? []).some((permission) =>
+                      canGuidePermission(computer, permission),
+                    )
+                  }
                 >
                   <p class="computer-device__permission-hint">
                     {t("computer.permissions.windowsHint")}
@@ -2167,12 +2200,15 @@ export default function ComputersSection(
     const showsWorkspace = computer.kind !== "local" && computer.workspace.trim() !== "";
     return (
       <Show when={computer.kind === "ssh" || showsWorkspace}>
-        <details class="computer-device__details">
-          <summary>
-            <Icon name="info" size="sm" />
-            <span>{t("settings.computers.details")}</span>
-            <Icon name="chevron-down" size="sm" class="computer-device__details-chevron" />
-          </summary>
+        <Disclosure
+          class="computer-device__details"
+          summary={
+            <>
+              <Icon name="info" size="sm" />
+              <span>{t("settings.computers.details")}</span>
+            </>
+          }
+        >
           <div class="computer-device__facts">
             <Show when={showsWorkspace}>
               <DetailRow label={t("bot.computer.workspace")}>
@@ -2183,7 +2219,7 @@ export default function ComputersSection(
               <DetailRow label={t("computer.appControl.access")}>{sshAccess(computer)}</DetailRow>
             </Show>
           </div>
-        </details>
+        </Disclosure>
       </Show>
     );
   }
@@ -2363,6 +2399,19 @@ export default function ComputersSection(
     );
   }
 
+  // The pair's Next step, shared by the add form and an offline Local
+  // Computer's detail page. The commands stay code literals, never catalog
+  // copy, so the same words reach every locale.
+  function onlineCommands(before: string) {
+    return (
+      <>
+        {before} <code class="mono">neha computer service install</code>{" "}
+        {t("settings.computers.pair.next.linux")} <code class="mono">neha computer run</code>{" "}
+        {t("settings.computers.pair.next.after")}
+      </>
+    );
+  }
+
   function menuItems(computer: Computer) {
     const name = displayName(computer);
     return [
@@ -2382,23 +2431,14 @@ export default function ComputersSection(
             },
           ]
         : []),
-      ...((computer.kind === "hosted" || computer.kind === "ssh") && !computer.space
+      ...(computer.kind === "local" ||
+      ((computer.kind === "hosted" || computer.kind === "ssh") && !computer.space)
         ? [
             {
               label: t("settings.computers.rename"),
               ariaLabel: rowActionLabel(t("settings.computers.rename"), name),
               disabled: props.busy,
               onSelect: () => beginRename(computer),
-            },
-          ]
-        : []),
-      ...(computer.kind === "local"
-        ? [
-            {
-              label: t("settings.computers.alias.action"),
-              ariaLabel: rowActionLabel(t("settings.computers.alias.action"), name),
-              disabled: props.busy,
-              onSelect: () => beginLocalAlias(computer),
             },
           ]
         : []),
@@ -2448,9 +2488,9 @@ export default function ComputersSection(
   }
 
   function renderDetail(computer: Computer) {
-    // Both the alias revision and a pending write change what this page shows
-    // without a new Computer record. Read them through accessors so the open
-    // page updates instead of freezing its first render.
+    // A pending write changes what this page shows without a new Computer
+    // record. Read through accessors so the open page updates instead of
+    // freezing its first render.
     const name = () => displayName(computer);
     const items = () => menuItems(computer);
     return (
@@ -2487,6 +2527,18 @@ export default function ComputersSection(
                 <Badge>{t("settings.computers.thisComputer")}</Badge>
               </Show>
             </div>
+            <Show
+              when={
+                computer.kind === "local" &&
+                !computer.online &&
+                !localSpaceOwn(computer) &&
+                !isThisComputer(computer)
+              }
+            >
+              <p class="row__meta computer-device__meta">
+                {onlineCommands(t("settings.computers.detail.offline.before"))}
+              </p>
+            </Show>
             <p class="row__meta computer-device__meta">
               {kindOf(computer)} · {sharingOf(computer)}
             </p>
@@ -2523,43 +2575,11 @@ export default function ComputersSection(
             <Show when={computer.kind === "ssh"}>
               <p class="row__meta computer-device__meta mono">{sshAddress(computer)}</p>
             </Show>
-            <Show
-              when={
-                isThisComputer(computer) &&
-                !thisComputerOnline() &&
-                (pairingBridge() !== null || connecting() || connectFailed())
-              }
-            >
+            <Show when={isThisComputer(computer) && connectFailed() && !thisComputerOnline()}>
               <div class="computer-device__connect">
-                <Show
-                  when={!connecting()}
-                  fallback={
-                    <span class="field__hint" role="status">
-                      {t("settings.computers.connect.confirming")}
-                    </span>
-                  }
-                >
-                  <Show when={pairingBridge() !== null}>
-                    <Button
-                      variant="quiet"
-                      size="sm"
-                      disabled={props.busy}
-                      ariaLabel={rowActionLabel(
-                        t("settings.computers.connect.reconnectShort"),
-                        name(),
-                      )}
-                      onClick={() => void connectThisComputer()}
-                    >
-                      <Icon name="repeat" size="sm" />
-                      {t("settings.computers.connect.reconnectShort")}
-                    </Button>
-                  </Show>
-                </Show>
-                <Show when={connectFailed()}>
-                  <span class="field__error" role="alert">
-                    {t("settings.computers.connect.failed")}
-                  </span>
-                </Show>
+                <span class="field__error" role="alert">
+                  {t("settings.computers.connect.failed")}
+                </span>
               </div>
             </Show>
           </div>
@@ -2601,7 +2621,7 @@ export default function ComputersSection(
   function renderList() {
     return (
       <>
-        <SettingsAction>
+        <Show when={!props.onHead}>
           <Button
             variant="quiet"
             class="computers-add-trigger"
@@ -2615,7 +2635,7 @@ export default function ComputersSection(
             <span class="computers-add-trigger__full">{t("settings.computers.add.title")}</span>
             <span class="computers-add-trigger__short">{t("settings.computers.add.short")}</span>
           </Button>
-        </SettingsAction>
+        </Show>
 
         <Show when={props.status === "idle" || props.status === "loading"}>
           <p class="rows__empty" role="status">
@@ -2623,14 +2643,14 @@ export default function ComputersSection(
           </p>
         </Show>
         <Show when={props.status === "error"}>
-          <div class="settings-error-bar">
-            <p class="panel__note" role="alert">
-              {t("settings.read.error")}
-            </p>
-            <Button variant="quiet" disabled={props.busy} onClick={() => void props.onRefresh()}>
-              {t("common.retry")}
-            </Button>
-          </div>
+          <Banner
+            tone="error"
+            retryLabel={t("common.retry")}
+            retryDisabled={props.busy}
+            onRetry={() => void props.onRefresh()}
+          >
+            {t("settings.read.error")}
+          </Banner>
         </Show>
 
         <Show when={showThisComputerSetup()}>
@@ -2642,6 +2662,13 @@ export default function ComputersSection(
               <h3 class="computer-setup__title" id="computer-setup-title">
                 {t("settings.computers.setup.title")}
               </h3>
+              <Show when={!localSpacePage() ? currentSpaceName() : null}>
+                {(space) => (
+                  <p class="row__meta computer-setup__space">
+                    {t("settings.computers.setup.space", { space: space() })}
+                  </p>
+                )}
+              </Show>
               <Show when={connecting()}>
                 <span class="field__hint" role="status">
                   {t("settings.computers.connect.confirming")}
@@ -2657,32 +2684,56 @@ export default function ComputersSection(
                   {t("settings.computers.connect.failed")}
                 </span>
               </Show>
-              <Show when={!connectedHere() && !connecting() && pairedHereNow()}>
-                <span class="field__hint">{t("settings.computers.status.pairedOffline")}</span>
-              </Show>
             </div>
-            <Show when={!connectedHere()}>
+            <Show when={!connectedHere() && !(localSpacePage() && pairedHereNow())}>
               <Button
                 variant="primary"
                 class="computer-setup__action"
                 disabled={props.busy || connecting()}
+                ariaLabel={
+                  connecting()
+                    ? t("settings.computers.connect.working")
+                    : localSpacePage()
+                      ? t("settings.computers.connect.action")
+                      : currentSpaceName() === null
+                        ? t("settings.computers.setup.add")
+                        : t("settings.computers.setup.addTo", {
+                            space: currentSpaceName() ?? "",
+                          })
+                }
                 onClick={() => void connectThisComputer()}
               >
-                {connecting()
-                  ? t("settings.computers.connect.working")
-                  : pairedHereNow()
-                    ? t("settings.computers.connect.reconnect")
-                    : t("settings.computers.connect.action")}
+                {connecting() ? (
+                  t("settings.computers.connect.working")
+                ) : localSpacePage() ? (
+                  t("settings.computers.connect.action")
+                ) : currentSpaceName() === null ? (
+                  t("settings.computers.setup.add")
+                ) : (
+                  <>
+                    <span class="computer-setup__action-full">
+                      {t("settings.computers.setup.addTo", {
+                        space: currentSpaceName() ?? "",
+                      })}
+                    </span>
+                    <span class="computer-setup__action-short">
+                      {t("settings.computers.setup.add")}
+                    </span>
+                  </>
+                )}
               </Button>
             </Show>
           </section>
         </Show>
 
         <Show when={props.status === "ready" && managed().length === 0 && !showThisComputerSetup()}>
-          <div class="side-empty">
-            <p class="side-empty__title">{t("settings.computers.empty.title")}</p>
-            <p class="side-empty__text">{t("settings.computers.empty.body")}</p>
-          </div>
+          <EmptyState
+            class="computers-empty"
+            title={t("settings.computers.empty.title")}
+            description={t("settings.computers.empty.body")}
+            size="sm"
+            align="start"
+          />
         </Show>
 
         <Show when={managed().length > 0}>
@@ -2744,9 +2795,13 @@ export default function ComputersSection(
       >
         <Show
           when={addOrigin() !== "edit"}
-          fallback={<h3 class="computers-add__title">{addStageTitle()}</h3>}
+          fallback={
+            <Show when={!props.onHead}>
+              <h3 class="computers-add__title">{addStageTitle()}</h3>
+            </Show>
+          }
         >
-          <SettingsAction>
+          <Show when={!props.onHead}>
             <div class="computers-add__head">
               <IconButton
                 icon="chevron-left"
@@ -2761,11 +2816,40 @@ export default function ComputersSection(
                 {addStageTitle()}
               </h2>
             </div>
-          </SettingsAction>
+          </Show>
         </Show>
 
         <Show when={addStage() === "choose"}>
           <div class="computers-add__options">
+            <Show when={bridge() === null}>
+              <section
+                class="computers-add__option computers-add__option--recommended"
+                aria-labelledby="computers-add-this-title"
+              >
+                <span class="computers-add__icon" aria-hidden="true">
+                  <Icon name="monitor" />
+                </span>
+                <span class="computers-add__option-text">
+                  <span class="computers-add__option-title" id="computers-add-this-title">
+                    {t("settings.computers.add.thisComputer")}
+                  </span>
+                  <span class="computers-add__option-note">
+                    {t("settings.computers.add.thisComputer.desc")}
+                  </span>
+                  <Button
+                    variant="soft"
+                    size="sm"
+                    class="computers-add__download"
+                    href={DESKTOP_RELEASES_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    <Icon name="download" size="sm" />
+                    {t("settings.computers.add.thisComputer.download")}
+                  </Button>
+                </span>
+              </section>
+            </Show>
             <button
               class="computers-add__option"
               type="button"
@@ -2831,6 +2915,7 @@ export default function ComputersSection(
               command={`neha computer pair --space ${location.origin}`}
               description="settings.computers.pair.commandHint"
             />
+            <p class="field__hint">{onlineCommands(t("settings.computers.pair.next.before"))}</p>
             <div class="settings-inline-add">
               <Field label={t("settings.computers.add.code")} forId="computer-pairing-code">
                 <Input
@@ -2938,19 +3023,16 @@ export default function ComputersSection(
             <Show when={props.computersCapability.always_on}>
               <span class="field__hint">{t("settings.computers.admin.alwaysOn")}</span>
             </Show>
-            <div class="panel__foot panel__foot--end">
-              <Button variant="quiet" onClick={() => backFromAdd()}>
-                {t("common.cancel")}
-              </Button>
-              <Button
-                variant="primary"
-                type="submit"
-                disabled={props.busy || computerName().trim() === "" || desktopQuotaFull()}
-              >
-                {props.busy ? t("common.working") : t("settings.computers.create.action")}
-                <Icon name="arrow-right" size="sm" />
-              </Button>
-            </div>
+            <SubpageFormFoot
+              cancelLabel={t("common.cancel")}
+              onCancel={() => backFromAdd()}
+              confirmLabel={
+                props.busy ? t("common.working") : t("settings.computers.create.action")
+              }
+              type="submit"
+              busy={props.busy}
+              confirmDisabled={computerName().trim() === "" || desktopQuotaFull()}
+            />
           </form>
         </Show>
 
@@ -2960,6 +3042,7 @@ export default function ComputersSection(
               state={props.state}
               computers={props.computers}
               busy={props.busy}
+              onPendingChange={setSshBusy}
               onProbe={props.onProbeSsh}
               publicHostsOnly={props.publicHostsOnly === true}
               onCreate={props.onCreateSsh}
@@ -2988,7 +3071,9 @@ export default function ComputersSection(
         aria-busy={props.status === "idle" || props.status === "loading" ? "true" : "false"}
       >
         <h2 class="settings-section__title">{t("settings.section.computers")}</h2>
-        <p class="settings-section__meta">{t("settings.computers.intro")}</p>
+        <Show when={!addOpen() && selected() === null}>
+          <p class="settings-section__meta">{t("settings.computers.intro")}</p>
+        </Show>
         <Show
           when={addOpen()}
           fallback={

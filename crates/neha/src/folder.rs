@@ -179,6 +179,26 @@ pub fn normalize_workspace_for(path: &str, style: PathStyle) -> Result<String, F
     Ok(normalized)
 }
 
+/// Normalizes one Workspace path that was already recorded or chosen by a
+/// machine, keeping its component names exactly as written.
+///
+/// A recorded POSIX path may end in a space; that space names its own folder
+/// and is not formatting. Relative paths, roots, UNC/device forms, `..`,
+/// control characters, and unsafe Windows components are still refused.
+pub fn normalize_recorded_workspace_for(
+    path: &str,
+    style: PathStyle,
+) -> Result<String, FolderError> {
+    let normalized = normalize_recorded_for(path, style)?;
+    if normalized.chars().any(char::is_control) {
+        return Err(FolderError::Control);
+    }
+    if style == PathStyle::Posix && normalized == "/" {
+        return Err(FolderError::Root);
+    }
+    Ok(normalized)
+}
+
 /// Returns whether a name is a safe single folder component for a Bot.
 ///
 /// A Bot folder is one path component on every platform the Computer may run,
@@ -586,8 +606,8 @@ mod tests {
     use super::{
         FolderError, MAX_BOT_FOLDER_BYTES, PathStyle, derive_bot_workspace_dir,
         has_safe_components, is_safe_bot_folder_name, lexical, lexical_for, normalize_folder,
-        normalize_folder_for, normalize_recorded, normalize_recorded_for, normalize_workspace_for,
-        parent_for, path_is_within,
+        normalize_folder_for, normalize_recorded, normalize_recorded_for,
+        normalize_recorded_workspace_for, normalize_workspace_for, parent_for, path_is_within,
     };
     use crate::id::Id;
 
@@ -794,6 +814,35 @@ mod tests {
                 "{path:?} ({style:?})"
             );
         }
+    }
+
+    #[test]
+    fn a_recorded_workspace_keeps_its_component_names_exactly() {
+        assert_eq!(
+            normalize_recorded_workspace_for("/var/tmp/logs ", PathStyle::Posix),
+            Ok("/var/tmp/logs ".to_owned()),
+            "a recorded POSIX path may end in a space"
+        );
+        assert_eq!(
+            normalize_recorded_workspace_for("/", PathStyle::Posix),
+            Err(FolderError::Root)
+        );
+        assert_eq!(
+            normalize_recorded_workspace_for("/var/tmp/\nlogs", PathStyle::Posix),
+            Err(FolderError::Control)
+        );
+        assert_eq!(
+            normalize_recorded_workspace_for(r"\\server\share", PathStyle::Windows),
+            Err(FolderError::Unsupported)
+        );
+        assert_eq!(
+            normalize_recorded_workspace_for(r"C:\", PathStyle::Windows),
+            Err(FolderError::DriveRoot)
+        );
+        assert_eq!(
+            normalize_recorded_workspace_for(r"C:\Users\Ada\Neha", PathStyle::Windows),
+            Ok(r"C:\Users\Ada\Neha".to_owned())
+        );
     }
 
     #[test]

@@ -1,13 +1,9 @@
-/* The Vault section takes the whole pane: a phone reads it as one light page
-   with a white card, a wide pane keeps the Settings surface and adds its own
-   title row. The page's own head, body, and footer come from VaultForm.css so
-   forms, details, and the listing share one rhythm. */
+/* The Vault section lives inside the Settings pane: flat rows separated by
+   hairlines, with the pane's own padding as the one gutter. The page's head,
+   body, and footer come from VaultForm.css so forms, details, and the listing
+   share one rhythm. */
 
 @layer pages {
-  .settings__pane:has(> .vault) {
-    padding: 0;
-  }
-
   .vault.settings-section {
     display: flex;
     flex-direction: column;
@@ -32,7 +28,7 @@
     display: flex;
     align-items: center;
     gap: var(--sp-2);
-    padding: var(--sp-4) var(--sp-6);
+    padding: var(--sp-4) 0;
   }
 
   .vault__tools {
@@ -47,101 +43,29 @@
     color: var(--ink);
   }
 
-  .vault__add {
-    gap: var(--sp-1);
-    border-radius: var(--r-pill);
-    padding-inline: var(--sp-3) 10px;
-  }
-
   .vault__note,
   .vault__error,
   .vault__status {
-    margin: var(--sp-3) var(--sp-6) 0;
-    font-size: var(--text-sm);
-    line-height: 1.5;
+    margin-top: var(--sp-3);
   }
 
-  .vault__note {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-2);
-    color: var(--ink-3);
-  }
-
-  .vault__error {
-    color: var(--danger);
-  }
-
-  .vault__status {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--sp-3);
-    padding: var(--sp-3);
-    border: 1px solid var(--line);
-    border-radius: var(--r-lg);
-  }
-
-  /* The group row: quiet words with one count each, and a light pill only on
-     the group that is showing. */
+  /* The group row: the shared filter chips, each carrying its reachable count. */
   .vault-groups {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 2px;
+    gap: var(--sp-1);
     min-width: 0;
-    padding: 0;
     margin: 0;
+    padding: 0;
     border: 0;
-  }
-
-  .vault-group {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 5px;
-    min-width: var(--h-tab);
-    min-height: var(--h-tab);
-    padding: 0 10px;
-    border: 0;
-    border-radius: var(--r-pill);
-    background: none;
-    color: var(--ink-3);
-    font-size: var(--text-sm);
-    white-space: nowrap;
-    cursor: pointer;
-    flex: none;
-    transition:
-      background-color var(--dur-fast) var(--ease-soft),
-      color var(--dur-fast) var(--ease-soft);
-  }
-
-  .vault-group__count {
-    color: var(--ink-4);
-    font-variant-numeric: tabular-nums;
-  }
-
-  .vault-group[aria-pressed="true"] {
-    background: var(--accent-wash);
-    color: var(--ink);
-    font-weight: 500;
-  }
-
-  .vault-group[aria-pressed="true"] .vault-group__count {
-    color: var(--ink-3);
-    font-weight: 400;
-  }
-
-  .vault-group:hover:not([aria-pressed="true"]) {
-    background: var(--ink-hover-soft);
-    color: var(--ink);
   }
 
   .vault-search {
     display: flex;
     align-items: center;
     gap: var(--sp-2);
-    margin: 0 var(--sp-6) var(--sp-3);
+    margin: 0 0 var(--sp-3);
   }
 
   .vault-search__input {
@@ -156,41 +80,38 @@
     text-overflow: ellipsis;
   }
 
-  /* The entries: one white card, hairline rules that start after the mark. */
+  /* The entries: flat rows with one hairline between them. */
   .vault-rows {
     display: flex;
     flex-direction: column;
-    margin: 0 var(--sp-6);
+    margin: 0;
     padding: 0;
-    border: 1px solid var(--line);
-    border-radius: var(--r-xl);
-    background: var(--raised);
     list-style: none;
-    overflow: hidden;
   }
 
-  .vault-entry + .vault-entry {
-    position: relative;
+  .vault-entry + .vault-entry,
+  .vault-rows > .vault-entry:first-child,
+  .vault-rows > .vault-entry:last-child {
+    border-top: 1px solid var(--line-soft);
   }
 
-  .vault-entry + .vault-entry::before {
-    content: "";
-    position: absolute;
-    inset: 0 0 auto calc(var(--sp-4) + 18px + var(--sp-3));
-    height: 1px;
-    background: var(--line-soft);
+  .vault-rows > .vault-entry:last-child {
+    border-bottom: 1px solid var(--line-soft);
   }
 
   .vault-entry__button {
     display: flex;
     align-items: center;
+    justify-content: flex-start;
     gap: var(--sp-3);
     width: 100%;
-    min-height: 62px;
-    padding: var(--sp-2) var(--sp-4);
+    min-height: 56px;
+    padding: var(--sp-3) var(--sp-2);
     border: 0;
+    border-radius: 0;
     background: none;
     color: inherit;
+    font: inherit;
     text-align: start;
     cursor: pointer;
     transition: background-color var(--dur-fast) var(--ease-soft);
@@ -259,7 +180,7 @@
   }
 
   .vault-empty {
-    margin: auto var(--sp-6);
+    margin: auto 0;
     gap: 2px;
     padding-block: var(--sp-8);
   }
@@ -278,10 +199,7 @@
   }
 
   .vault-empty__line {
-    margin: var(--sp-4) var(--sp-6);
-    color: var(--ink-3);
-    font-size: var(--text-md);
-    line-height: 1.5;
+    margin: var(--sp-4) 0;
   }
 
   /* Server credentials that belong to Plugins, set apart from the personal
@@ -290,7 +208,7 @@
     display: flex;
     flex-direction: column;
     gap: var(--sp-2);
-    margin: 0 var(--sp-6) var(--sp-6);
+    margin: var(--sp-5) 0 var(--sp-6);
     padding: var(--sp-5) 0 0;
     border-top: 1px solid var(--line);
   }
@@ -308,7 +226,7 @@
     display: flex;
     align-items: center;
     gap: var(--sp-3);
-    padding: var(--sp-3) var(--sp-4);
+    padding: var(--sp-3) var(--sp-2);
     min-height: 62px;
   }
 
@@ -354,10 +272,8 @@
 
   .vault-detail__group {
     margin: 0;
-    border: 1px solid var(--line);
-    border-radius: var(--r-xl);
-    background: var(--raised);
-    overflow: hidden;
+    border-top: 1px solid var(--line-soft);
+    border-bottom: 1px solid var(--line-soft);
   }
 
   .vault-detail__row {
@@ -365,7 +281,7 @@
     align-items: start;
     justify-content: space-between;
     gap: var(--sp-4);
-    padding: var(--sp-3) var(--sp-4);
+    padding: var(--sp-3) var(--sp-2);
     font-size: var(--text-sm);
     line-height: 1.5;
   }
@@ -390,16 +306,12 @@
   }
 
   .vault-detail__alert {
-    display: flex;
-    align-items: flex-start;
-    gap: var(--sp-2);
-    padding: var(--sp-3) var(--sp-4);
-    border: 1px solid var(--danger-line);
-    border-radius: var(--r-lg);
-    background: var(--danger-soft);
-    color: var(--danger);
-    font-size: var(--text-sm);
-    line-height: 1.5;
+    margin: 0;
+  }
+
+  .vault-detail__alert .banner__text {
+    display: grid;
+    gap: 2px;
   }
 
   .vault-detail__alert-text {
@@ -409,24 +321,21 @@
   .vault-detail__actions {
     display: flex;
     flex-direction: column;
-    border: 1px solid var(--line);
-    border-radius: var(--r-xl);
-    background: var(--raised);
-    overflow: hidden;
+    border-top: 1px solid var(--line-soft);
+    border-bottom: 1px solid var(--line-soft);
   }
 
   .vault-detail__action {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-3);
+    width: 100%;
+    justify-content: flex-start;
     min-height: 52px;
-    padding: 0 var(--sp-4);
+    padding: 0 var(--sp-2);
     border: 0;
+    border-radius: 0;
     background: none;
-    color: inherit;
+    color: var(--ink);
     font-size: var(--text-md);
     text-align: start;
-    cursor: pointer;
     transition: background-color var(--dur-fast) var(--ease-soft);
   }
 
@@ -455,43 +364,35 @@
       display: none;
     }
 
-    .vault.settings-section {
-      background: var(--sidebar);
-    }
-
     .vault-toolbar {
-      padding: var(--sp-3) var(--sp-4);
-    }
-
-    .vault-group[aria-pressed="true"] {
-      background: var(--accent-soft);
+      padding: var(--sp-3) 0;
     }
 
     .vault__note,
     .vault__error,
     .vault__status {
-      margin-inline: var(--sp-4);
+      margin-top: var(--sp-3);
     }
 
     .vault-search {
-      margin: 0 var(--sp-4) var(--sp-3);
+      margin: 0 0 var(--sp-3);
     }
 
     .vault-rows {
-      margin: 0 var(--sp-4);
+      margin: 0;
     }
 
     .vault-empty {
-      margin-inline: var(--sp-4);
+      margin-inline: 0;
       padding-block: var(--sp-6);
     }
 
     .vault-empty__line {
-      margin: var(--sp-4);
+      margin: var(--sp-4) 0;
     }
 
     .vault-mcp {
-      margin-inline: var(--sp-4);
+      margin-inline: 0;
       padding: var(--sp-4) 0 0;
     }
 
@@ -500,18 +401,13 @@
     }
 
     .vault-detail__row {
-      padding-inline: var(--sp-4);
+      padding-inline: var(--sp-2);
     }
   }
 
   @media (max-width: 560px) {
     .vault-toolbar {
-      padding-inline: var(--sp-2);
-    }
-
-    .vault-group {
-      padding-inline: 6px;
-      gap: var(--sp-1);
+      padding-inline: 0;
     }
 
     .vault-search {
@@ -528,50 +424,8 @@
   }
 
   @media (max-width: 360px) {
-    .vault-groups {
-      width: 100%;
-    }
-
-    .vault-group {
-      flex: 1 0 auto;
-      flex-direction: column;
-      gap: 0;
-      padding: var(--sp-1);
-      border-radius: var(--r-md);
-    }
-
     .vault-entry__button {
-      padding-inline: var(--sp-3);
+      padding-inline: var(--sp-2);
     }
-  }
-}
-
-@layer pages {
-  .vault-add__pop {
-    /* The menu's 4px inset + 12px row padding is the whole 16px track from the
-       panel edge to its icons. */
-    box-shadow: var(--elev-popover);
-    border-radius: var(--r-xl);
-  }
-
-  .vault-add__pop .action-menu__item {
-    color: var(--ink-2);
-    font-size: var(--text-md);
-  }
-
-  .vault-add__pop .icon {
-    color: var(--ink-4);
-  }
-}
-
-@layer pages {
-  .vault-detail__error {
-    padding: var(--sp-3) var(--sp-4);
-    border: 1px solid var(--danger-line);
-    border-radius: var(--r-lg);
-    background: var(--danger-soft);
-    color: var(--danger);
-    font-size: var(--text-sm);
-    line-height: 1.5;
   }
 }

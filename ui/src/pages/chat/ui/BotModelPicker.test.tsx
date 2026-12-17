@@ -275,7 +275,7 @@ describe("BotModelPicker", () => {
 
   it("offers the levels the chosen Model accepts as one segmented row", () => {
     const onThinking = vi.fn();
-    renderPicker({ model: "claude", onThinking });
+    renderPicker({ model: "claude", onThinking, levels: ["off", "low", "medium"] });
     const surface = open();
     const follow = [...surface.querySelectorAll<HTMLButtonElement>(".segmented__item")];
     expect(follow.map((item) => item.textContent)).toEqual([
@@ -283,10 +283,45 @@ describe("BotModelPicker", () => {
       "Off",
       "Low",
       "Medium",
-      "High",
     ]);
     flush(() => fireEvent.click(follow[2] as HTMLButtonElement));
     expect(onThinking).toHaveBeenCalledWith("low");
+  });
+
+  it("degrades more than four effort choices to one compact radio column", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const onThinking = vi.fn();
+    const allLevels: ThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "max"];
+    try {
+      renderPicker({ model: "claude", onThinking, levels: allLevels });
+      const surface = open();
+      expect(surface.querySelector(".bot-model__segmented")).toBeNull();
+      expect(surface.querySelector(".bot-model__levels")).toBeTruthy();
+      const rows = [...surface.querySelectorAll<HTMLLabelElement>(".bot-model__level-row")];
+      expect(rows.map((row) => row.textContent)).toEqual([
+        "Follow default",
+        "Off",
+        "Minimal",
+        "Low",
+        "Medium",
+        "High",
+        "Max",
+      ]);
+      expect(warn).not.toHaveBeenCalled();
+
+      const high = rows.find((row) => row.textContent === "High");
+      if (!high) throw new Error("no High row");
+      flush(() => fireEvent.click(high.querySelector('input[type="radio"]') as HTMLInputElement));
+      expect(onThinking).toHaveBeenCalledWith("high");
+
+      // Arrow keys stay within the effort column and never cross into Models.
+      const radios = [...surface.querySelectorAll<HTMLInputElement>(".bot-model__level-row input")];
+      radios[0]?.focus();
+      fireEvent.keyDown(radios[0] as HTMLInputElement, { key: "ArrowDown" });
+      expect(document.activeElement).toBe(radios[1]);
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it("omits the effort row when the Model has no thinking levels", () => {
@@ -387,13 +422,17 @@ describe("BotModelPicker", () => {
     await waitFor(() => expect(document.activeElement).toBe(search));
 
     fireEvent.keyDown(search, { key: "ArrowDown" });
-    const radios = [...surface.querySelectorAll<HTMLInputElement>('input[type="radio"]')];
+    const radios = [
+      ...surface.querySelectorAll<HTMLInputElement>('.bot-model__list--models input[type="radio"]'),
+    ];
     const available = radios.filter((radio) => !radio.disabled);
     expect(document.activeElement).toBe(available[0]);
 
     search.focus();
     fireEvent.keyDown(search, { key: "ArrowUp" });
     expect(document.activeElement).toBe(available.at(-1));
+    // The effort radios live outside the Model list; search never lands there.
+    expect(available.at(-1)?.closest(".bot-model__levels")).toBeNull();
   });
 
   it("says the Bot's Model is disabled in the capsule and the chooser", () => {

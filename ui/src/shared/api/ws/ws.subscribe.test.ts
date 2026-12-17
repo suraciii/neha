@@ -286,6 +286,7 @@ describe("record subscription", () => {
         "provider_management",
         "cursor_expiry",
         "run_working_dir",
+        "message_pagination_v1",
       ],
     });
     await commands.close();
@@ -452,6 +453,7 @@ describe("record subscription", () => {
         "provider_management",
         "cursor_expiry",
         "run_working_dir",
+        "message_pagination_v1",
       ],
     });
     expect(socket.sent.find((frame) => frame.type === "subscribe")).toMatchObject({

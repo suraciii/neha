@@ -2289,6 +2289,7 @@ fn a_chat_view_crosses_the_wire_with_its_state() {
         plan: Some(PlanProgress { done: 2, total: 5 }),
         waiting: None,
         background: None,
+        last_message_preview: None,
     };
     let value = serde_json::to_value(&view).unwrap();
     assert_eq!(value["id"], serde_json::json!(id));
@@ -3342,7 +3343,7 @@ fn space_reads_leave_a_run_clean_and_an_external_result_taints_it() {
 }
 
 #[test]
-fn a_computer_mcp_action_taints_only_when_read_on_another_computer() {
+fn a_home_computer_mcp_action_is_aggregate_taint_but_not_external() {
     let owner = Id::new();
     let bot_id = Id::new();
     let (computer, chat, run) = (Id::new(), Id::new(), Id::new());
@@ -3430,8 +3431,12 @@ fn a_computer_mcp_action_taints_only_when_read_on_another_computer() {
         ))
         .unwrap();
     assert!(
-        !crate::state::taint::run_tainted_hot(&state, run),
-        "a Computer MCP answer read on the Home Computer is the machine's own"
+        crate::state::taint::run_tainted_hot(&state, run),
+        "a Home Computer MCP answer is still untrusted text for durable writes and Subagent inheritance"
+    );
+    assert!(
+        !crate::state::taint::run_external_tainted_hot(&state, run),
+        "a Home Computer MCP answer adds no Local mutation or cross-Computer card"
     );
 
     let external = Id::new();
@@ -3480,6 +3485,10 @@ fn a_computer_mcp_action_taints_only_when_read_on_another_computer() {
         .unwrap();
     assert!(
         crate::state::taint::run_tainted_hot(&state, run),
+        "a Computer MCP answer read on another Computer is untrusted text"
+    );
+    assert!(
+        crate::state::taint::run_external_tainted_hot(&state, run),
         "a Computer MCP answer read on another Computer is external text"
     );
 }
@@ -3931,6 +3940,216 @@ fn an_ended_run_without_a_taint_flag_fails_closed() {
         crate::state::taint::run_tainted_hot(&state, run),
         "an end that cannot prove itself clean reads as tainted"
     );
+}
+
+#[test]
+fn the_external_level_is_recorded_and_a_missing_one_fails_closed() {
+    for (ended, tainted, external, hot_external) in [
+        // Records written before the external field existed fail closed on
+        // the external axis even when their aggregate flag is clean.
+        (serde_json::json!({"status": "succeeded"}), None, None, true),
+        (
+            serde_json::json!({"status": "succeeded", "tainted": false}),
+            Some(false),
+            None,
+            true,
+        ),
+        (
+            serde_json::json!({"status": "succeeded", "tainted": true}),
+            Some(true),
+            None,
+            true,
+        ),
+        (
+            serde_json::json!({
+                "status": "succeeded", "tainted": false, "external_taint": false,
+            }),
+            Some(false),
+            Some(false),
+            false,
+        ),
+        // Own-Computer reads are aggregate taint only, never external.
+        (
+            serde_json::json!({
+                "status": "succeeded", "tainted": true, "external_taint": false,
+            }),
+            Some(true),
+            Some(false),
+            false,
+        ),
+        (
+            serde_json::json!({
+                "status": "succeeded", "tainted": false, "external_taint": true,
+            }),
+            Some(false),
+            Some(true),
+            true,
+        ),
+    ] {
+        let (mut state, owner, bot, chat) = bot_state(1);
+        let run = Id::new();
+        let data = run_data(chat, bot, run);
+        state
+            .apply(&acted_event(
+                EventKind::RunQueued,
+                Author::Bot(bot),
+                owner,
+                data.clone(),
+                4,
+            ))
+            .unwrap();
+        state
+            .apply(&acted_event(
+                EventKind::RunStarted,
+                Author::Bot(bot),
+                owner,
+                data,
+                5,
+            ))
+            .unwrap();
+        let mut finished = ended;
+        finished["run"] = serde_json::json!(run);
+        state
+            .apply(&acted_event(
+                EventKind::RunFinished,
+                Author::Bot(bot),
+                owner,
+                finished,
+                6,
+            ))
+            .unwrap();
+        assert_eq!(state.runs[&run].tainted, tainted);
+        assert_eq!(state.runs[&run].external_taint, external);
+        assert_eq!(
+            crate::state::taint::run_external_tainted_hot(&state, run),
+            hot_external
+        );
+    }
+}
+
+#[test]
+fn an_own_computer_read_is_aggregate_taint_but_an_open_web_read_is_external() {
+    let (mut state, owner, bot_id, chat) = bot_state(1);
+    let run = Id::new();
+    let data = run_data(chat, bot_id, run);
+    let bot = Author::Bot(bot_id);
+    state
+        .apply(&acted_event(
+            EventKind::RunQueued,
+            bot,
+            owner,
+            data.clone(),
+            4,
+        ))
+        .unwrap();
+    state
+        .apply(&acted_event(EventKind::RunStarted, bot, owner, data, 5))
+        .unwrap();
+    for (seq, tool) in [
+        (6, "read_file"),
+        (9, "app_observe"),
+        (12, "browser_snapshot"),
+    ] {
+        let action = Id::new();
+        state
+            .apply(&acted_event(
+                EventKind::ActionStarted,
+                bot,
+                owner,
+                serde_json::json!({
+                    "run": run, "step": 1, "action": action, "tool": tool,
+                    "server": null, "arguments": {},
+                    "skill": null, "script": null, "script_sha256": null,
+                    "decision": null,
+                }),
+                seq,
+            ))
+            .unwrap();
+        state
+            .apply(&acted_event(
+                EventKind::ActionFinished,
+                bot,
+                owner,
+                serde_json::json!({
+                    "run": run, "step": 1, "action": action, "tool": tool,
+                    "server": null, "status": "succeeded", "output": "output",
+                    "error": null,
+                }),
+                seq + 1,
+            ))
+            .unwrap();
+        assert!(
+            crate::state::taint::run_tainted_hot(&state, run),
+            "{tool} still taints the aggregate level"
+        );
+        assert_eq!(
+            crate::state::taint::run_external_tainted_hot(&state, run),
+            tool == "browser_snapshot",
+            "{tool} must be external only when it read the open web"
+        );
+    }
+}
+
+#[test]
+fn a_parents_external_level_is_recorded_and_missing_external_ends_fail_closed() {
+    for (end, expected_tainted, expected_external) in [
+        // A new clean end records both levels.
+        (
+            serde_json::json!({
+                "status": "succeeded", "tainted": false, "external_taint": false,
+            }),
+            false,
+            false,
+        ),
+        // A new own-Computer-read parent is aggregate taint only.
+        (
+            serde_json::json!({
+                "status": "succeeded", "tainted": true, "external_taint": false,
+            }),
+            true,
+            false,
+        ),
+        // A legacy clean end without the external field fails closed.
+        (
+            serde_json::json!({"status": "succeeded", "tainted": false}),
+            false,
+            true,
+        ),
+        // A parent that read outside content is tainted on both levels.
+        (
+            serde_json::json!({
+                "status": "succeeded", "tainted": true, "external_taint": true,
+            }),
+            true,
+            true,
+        ),
+    ] {
+        let (mut state, owner, bot_id, chat) = bot_state(1);
+        let parent = Id::new();
+        let bot = Author::Bot(bot_id);
+        let parent_data = run_data(chat, bot_id, parent);
+        for (seq, kind, data) in [
+            (4, EventKind::RunQueued, parent_data.clone()),
+            (5, EventKind::RunStarted, parent_data.clone()),
+        ] {
+            state
+                .apply(&acted_event(kind, bot, owner, data, seq))
+                .unwrap();
+        }
+        let mut end = end;
+        end["run"] = serde_json::json!(parent);
+        state
+            .apply(&acted_event(EventKind::RunFinished, bot, owner, end, 6))
+            .unwrap();
+        assert_eq!(
+            crate::state::taint::parent_hot_taint(&state, parent).0,
+            expected_tainted
+        );
+        assert_eq!(
+            crate::state::taint::parent_hot_external_taint(&state, parent).0,
+            expected_external
+        );
+    }
 }
 
 #[test]

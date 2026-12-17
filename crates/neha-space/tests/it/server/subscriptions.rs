@@ -2220,3 +2220,101 @@ async fn overflow_recovery_revocation_sends_no_snapshot() {
 async fn skipped_gap_recovery_revocation_sends_no_snapshot() {
     recovery_revoke_is_fail_closed(false).await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cursor_none_non_tail_subscription_uses_bounded_recovery() {
+    let (_dir, running, invite) = running().await;
+    let (mut writer, token) = admin(&running, &invite).await;
+    let bot = command(
+        &mut writer,
+        Id::new(),
+        CommandCall::BotCreate(BotCreate {
+            description: None,
+            name: "Bounded".to_owned(),
+            computer: None,
+            thinking: None,
+            model: None,
+            picture: None,
+            instructions: None,
+        }),
+    )
+    .await;
+    let chat: Id = serde_json::from_value(bot["chat"]["id"].clone()).unwrap();
+    let owner_id: Id = serde_json::from_value(bot["bot"]["owner"].clone()).unwrap();
+
+    // Seed 2,005 events so `Seq::ZERO` exceeds the 2,000-event recovery window.
+    let drafts = (0..2005usize)
+        .map(|idx| {
+            EventDraft::new(
+                EventKind::MessageAdded,
+                Author::User(owner_id),
+                json!({
+                    "message": Id::new(),
+                    "chat": chat,
+                    "text": format!("evt-{idx}"),
+                }),
+            )
+        })
+        .collect::<Vec<_>>();
+    running
+        .append_for_test(AppendRequest::new(Id::new(), "seed-gap", drafts))
+        .await
+        .unwrap();
+    let last = running.test_fields().store.last_seq().await.unwrap();
+
+    // 1) Client declaring `cursor_expiry` receives `CursorExpired` instead of unbounded seq=0 replay.
+    let mut capable =
+        open_socket_with(&running, &token, &[neha::surface::CURSOR_EXPIRY_CAPABILITY]).await;
+    capable
+        .send(Message::Text(
+            serde_json::to_string(&ClientFrame::Subscribe {
+                id: Id::new(),
+                cursor: None,
+                tail: false,
+                limit: Some(256),
+            })
+            .unwrap()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    assert!(matches!(
+        next_frame(&mut capable, None).await,
+        ServerFrame::Error {
+            id: None,
+            code: ErrorCode::CursorExpired,
+            ..
+        }
+    ));
+
+    // 2) Legacy client without `cursor_expiry` degrades to an empty tail snapshot at `last_seq`.
+    let mut legacy = open_socket(&running, &token).await;
+    legacy
+        .send(Message::Text(
+            serde_json::to_string(&ClientFrame::Subscribe {
+                id: Id::new(),
+                cursor: None,
+                tail: false,
+                limit: Some(256),
+            })
+            .unwrap()
+            .into(),
+        ))
+        .await
+        .unwrap();
+    match next_frame(&mut legacy, None).await {
+        ServerFrame::Snapshot { cursor, events } => {
+            assert_eq!(cursor, last);
+            assert!(
+                events.is_empty(),
+                "legacy cursor:None should tail instead of replaying >2000 events"
+            );
+        }
+        other => panic!("expected tail snapshot fallback, got {other:?}"),
+    }
+
+    writer.close(None).await.unwrap();
+    capable.close(None).await.unwrap();
+    legacy.close(None).await.unwrap();
+    running.shutdown().await;
+}

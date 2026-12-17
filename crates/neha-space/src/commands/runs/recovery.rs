@@ -595,6 +595,7 @@ mod tests {
             plan: None,
             waiting: None,
             background: None,
+            last_message_preview: None,
         };
         bot.chat = chat.id;
         let mut run = crate::commands::fixtures::run_view(None);

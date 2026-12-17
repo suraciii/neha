@@ -504,6 +504,7 @@ function emptyModel() {
     roots: [],
     last: null,
     quitOnClose: false,
+    keepRunningNoticeSeen: false,
     locale: null,
     timeZone: null,
     remoteAccess: emptyRemoteAccess(),
@@ -1061,6 +1062,7 @@ function readV3(body) {
   const model = readV2(body);
   if (!model) return null;
   model.quitOnClose = body.quitOnClose === true;
+  model.keepRunningNoticeSeen = body.keepRunningNoticeSeen === true;
   model.locale = validLocale(body.locale);
   model.timeZone = validTimeZone(body.timeZone);
   const dismissed = new Set(model.dismissed);
@@ -1182,6 +1184,7 @@ function readLast(value, model) {
 function serialize(model) {
   const body = { version: 3 };
   if (model.quitOnClose === true) body.quitOnClose = true;
+  if (model.keepRunningNoticeSeen === true) body.keepRunningNoticeSeen = true;
   if (validLocale(model.locale) !== null) body.locale = model.locale;
   if (validTimeZone(model.timeZone) !== null) body.timeZone = model.timeZone;
   body.remoteAccess = readRemoteAccess(model.remoteAccess);
@@ -1207,6 +1210,11 @@ function serialize(model) {
 /** Sets whether closing the last window quits instead of hiding the app. */
 function setQuitOnClose(model, value) {
   return { ...model, quitOnClose: value === true };
+}
+
+/** Records that closing to the tray has already explained how to go offline. */
+function setKeepRunningNoticeSeen(model, value) {
+  return { ...model, keepRunningNoticeSeen: value === true };
 }
 
 /**
@@ -1542,11 +1550,15 @@ function spaceHost(url) {
  * first when one is saved, then the remote Spaces.
  *
  * `state` carries what only the shell knows: the active key, each key's waiting
- * count, and whether a key's session still reaches it.
+ * count, whether a key's session still reaches it, and the shell's Local
+ * Computer view: `thisComputer` (this machine is joined to the Space) and
+ * `computerOnline` (that Space's daemon is connected) maps keyed like `waiting`.
  */
 function spaceEntries(model, state = {}) {
   const waiting = state.waiting ?? {};
   const online = state.online ?? {};
+  const thisComputer = state.thisComputer ?? {};
+  const computerOnline = state.computerOnline ?? {};
   const entries = [];
   if (model.local) {
     entries.push({
@@ -1557,6 +1569,9 @@ function spaceEntries(model, state = {}) {
       active: state.activeKey === LOCAL_KEY,
       waiting: waiting[LOCAL_KEY] ?? 0,
       online: online[LOCAL_KEY] !== false,
+      // The Local Space is this computer by definition.
+      thisComputer: true,
+      computerOnline: computerOnline[LOCAL_KEY] === true,
     });
   }
   for (const entry of model.remotes) {
@@ -1570,6 +1585,8 @@ function spaceEntries(model, state = {}) {
       active: state.activeKey === key,
       waiting: waiting[key] ?? 0,
       online: online[key] !== false,
+      thisComputer: thisComputer[key] === true,
+      computerOnline: computerOnline[key] === true,
     });
   }
   return entries;
@@ -1689,6 +1706,7 @@ module.exports = {
   setLocale,
   setTimeZone,
   setQuitOnClose,
+  setKeepRunningNoticeSeen,
   setRemoteBootstrap,
   sameRemoteAccess,
   settledRemoteUrl,

@@ -467,7 +467,7 @@ describe("the mobile client", () => {
     expect(view.baseElement.querySelector('[name="pairing_code"]')).toBeNull();
     const settings = within(element<HTMLElement>(view, ".settings"));
     flush(() => fireEvent.click(settings.getByRole("button", { name: "Add a computer" })));
-    flush(() => fireEvent.click(settings.getByRole("button", { name: /pair/i })));
+    flush(() => fireEvent.click(settings.getByRole("button", { name: /command line/i })));
     expect(view.baseElement.querySelector('[name="pairing_code"]')).toBeTruthy();
     expect(view.baseElement.querySelector('[name="desktop_quotas_per_user"]')).toBeNull();
     expect(history.length).toBe(before);
@@ -804,7 +804,7 @@ describe("the mobile client", () => {
     const skills = renderApp();
     await waitFor(() => expect(element(skills, ".library__head h1").textContent).toBe("Added"));
     await waitFor(() =>
-      expect(skills.container.querySelector('[data-plugins-tab="added"]')).toBeTruthy(),
+      expect(skills.baseElement.querySelector('[data-plugins-tab="added"]')).toBeTruthy(),
     );
     expect(space.asked).toContain("skill_list");
     cleanup();
@@ -815,7 +815,7 @@ describe("the mobile client", () => {
       expect(element(integrations, ".library__head h1").textContent).toBe("Plugins"),
     );
     await waitFor(() =>
-      expect(integrations.container.querySelector('[data-plugins-tab="discover"]')).toBeTruthy(),
+      expect(integrations.baseElement.querySelector('[data-plugins-tab="discover"]')).toBeTruthy(),
     );
     expect(space.asked).toContain("plugin_browse");
   });

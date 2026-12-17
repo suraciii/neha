@@ -34,7 +34,6 @@ function feedWith(overrides: { calibrate: () => Promise<void>; apply: () => void
     isMobile: () => false,
     remember: vi.fn(),
     selectConversation: vi.fn(async () => {}),
-    loadPreviews: vi.fn(),
   });
 }
 

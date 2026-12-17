@@ -144,13 +144,13 @@ Settings → Approvals.
 The daemon starts only after the local Space has a signed-in session. The shell
 asks the Space for a one-use ticket with that session and pairs this machine.
 
-A Hosted Space offers **Connect this computer** in Settings → Personal →
-Personal Computers and in the native **Local Computer** menu. The main process
-derives the Space from the page that asked, shows an operating-system
-confirmation that names the Space and the Workspace, and only then starts a
-pairing. The machine's token and polling secret stay in the main process; the
-Space page receives only the one-use code it approves through its signed-in
-session.
+A Hosted Space offers **Add this computer to {space}** in Settings → Personal →
+Personal Computers. The main process derives the Space from the page that
+asked, shows an operating-system confirmation that names the Space and the
+Workspace, and only then starts a pairing. The machine's token and polling
+secret stay in the main process; the Space page receives only the one-use code
+it approves through its signed-in session. The same explicit action repairs a
+pairing the Space dropped (for example after a Remove from another client).
 
 Each paired Space has its own daemon, credential, and Workspace. The Local Space
 keeps `<userData>/workspace`; a Hosted Space uses
@@ -158,13 +158,17 @@ keeps `<userData>/workspace`; a Hosted Space uses
 has its saved pairing URL refreshed before the daemon starts, so the port never
 strands the pairing.
 
-The **Local Computer** menu reads every managed daemon's structured connection,
-viewer and control events from stderr. It names the active Space's state and
-offers **Connect this computer…**, **Start for <Space>**, or **Stop for
-<Space>**; with more than one Space running it adds each Space's Stop action and
-**Stop All Local Computers**. **Stop** closes the selected daemon's stdin so it
-releases held input and ends its screen sessions before it exits. Chat remains
-available.
+While Neha runs, the shell starts a daemon for every saved remote Space this
+computer was explicitly added to and keeps them online across Space switches.
+A daemon that exits or times out retries with bounded backoff; only a credential
+refusal or Quit stops it. A Space without a saved pairing is never paired or
+started automatically.
+
+The **Local Computer** menu and tray read every managed daemon's structured
+connection, viewer and control events from stderr and show read-only status:
+the active Space's state and, with more than one Space running, the aggregate
+state. **Quit Neha** closes each daemon's stdin so it releases held input and
+ends its screen sessions before exiting. Chat remains available.
 
 Removing a Space stops that Space's Local Computer and forgets only its own
 pairing.
@@ -291,8 +295,9 @@ the menu and tray checkboxes stay in sync. On Windows the packaged tray uses
 
 The menu bar has one **Neha** menu, then **Spaces**, **Local Computer**,
 **Remote Access**, **Edit**, and **Window**. The menu bar status item shows the
-highest Local Computer state across Spaces and offers **Show Neha**, each
-running Space's Stop action, **Stop All Local Computers**, and **Quit Neha**.
+highest Local Computer state across Spaces and offers **Show Neha** and **Quit
+Neha**. Closing the window to the tray shows a one-time notice that Neha keeps
+running in the background until Quit or the tray's Quit action.
 
 On every platform the **Remote Access** menu shows
 `Remote access: Off`, `Remote access: On (relay)` for relay mode, or

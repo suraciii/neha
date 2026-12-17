@@ -12,7 +12,8 @@ use neha::diagnostics::scrub_error;
 use neha::error::ErrorCode;
 use neha::id::Id;
 use neha::surface::{CURSOR_EXPIRY_CAPABILITY, MAX_FRAME_BYTES, ServerFrame};
-use tokio::sync::mpsc;
+use rand::RngExt as _;
+use tokio::sync::{broadcast, mpsc};
 use tokio::task::JoinHandle;
 
 use crate::audience::{
@@ -21,10 +22,12 @@ use crate::audience::{
 use crate::state::SharedState;
 use crate::store::StoreReader;
 
-use super::super::fanout::{LiveItem, SubscriptionQueue};
+use super::super::fanout::{LiveEvent, SubscriptionQueue};
 use super::{SpaceServer, send};
 
 pub(super) const HEARTBEAT: Duration = Duration::from_secs(30);
+/// Upper bound of random jitter before a lagged connection hits the Record.
+const RECOVERY_JITTER_MAX_MS: u64 = 50;
 
 #[cfg(any(test, feature = "test-support"))]
 type LivePause = (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
@@ -256,27 +259,62 @@ pub(super) fn spawn_forwarder(
             capabilities: &capabilities,
             visibility: VisibilitySource::Hot(&server.state),
         };
-        let mut cursor =
-            match start_subscription(server.store.as_ref(), &context, cursor, tail).await {
-                Ok(Some(cursor)) => cursor,
-                Ok(None) => return ForwarderEnd::Completed,
-                Err(StreamError::Oversized(event)) => {
-                    let _ = out.send(oversized_event_frame(event)).await;
-                    return ForwarderEnd::Completed;
-                }
-                Err(StreamError::Closed) => return ForwarderEnd::Completed,
-                Err(StreamError::SessionGone) => return ForwarderEnd::SessionGone,
-                Err(StreamError::Store) => return ForwarderEnd::StoreFailed,
-            };
+        let mut cursor = match start_subscription(
+            server.store.as_ref(),
+            &context,
+            &mut revocations,
+            cursor,
+            tail,
+        )
+        .await
+        {
+            Ok(Some(cursor)) => cursor,
+            Ok(None) => return ForwarderEnd::Completed,
+            Err(StreamError::Oversized(event)) => {
+                let _ = out.send(oversized_event_frame(event)).await;
+                return ForwarderEnd::Completed;
+            }
+            Err(StreamError::Closed) => return ForwarderEnd::Completed,
+            Err(StreamError::SessionGone) => return ForwarderEnd::SessionGone,
+            Err(StreamError::Store) => return ForwarderEnd::StoreFailed,
+        };
         #[cfg(any(test, feature = "test-support"))]
         live_pause(account).await;
         loop {
             if !queue.is_current() {
                 return ForwarderEnd::Completed;
             }
-            if queue.take_overflow() {
+            if let Some(recovery_cursor) = queue.take_overflow(cursor) {
                 crate::metrics::install().ws_events_lagged();
-                match recover_subscription(server.store.as_ref(), &context, cursor).await {
+                match recover_subscription(
+                    server.store.as_ref(),
+                    &context,
+                    &mut revocations,
+                    recovery_cursor,
+                )
+                .await
+                {
+                    Ok(Some(next)) => cursor = next,
+                    Ok(None) => return ForwarderEnd::Completed,
+                    Err(StreamError::Oversized(event)) => {
+                        let _ = out.send(oversized_event_frame(event)).await;
+                        return ForwarderEnd::Completed;
+                    }
+                    Err(StreamError::Store) => return ForwarderEnd::StoreFailed,
+                    Err(StreamError::Closed) => return ForwarderEnd::Completed,
+                    Err(StreamError::SessionGone) => return ForwarderEnd::SessionGone,
+                }
+                continue;
+            }
+            if queue.take_gap() {
+                match recover_subscription(
+                    server.store.as_ref(),
+                    &context,
+                    &mut revocations,
+                    cursor,
+                )
+                .await
+                {
                     Ok(Some(next)) => cursor = next,
                     Ok(None) => return ForwarderEnd::Completed,
                     Err(StreamError::Oversized(event)) => {
@@ -290,6 +328,7 @@ pub(super) fn spawn_forwarder(
                 continue;
             }
             let received = tokio::select! {
+                biased;
                 revoked = revocations.recv() => {
                     if super::super::sessions::revocation_ends(&server, account, &session, revoked).await {
                         return ForwarderEnd::SessionGone;
@@ -300,44 +339,52 @@ pub(super) fn spawn_forwarder(
                 _ = queue.notify.notified() => continue,
             };
             match received {
-                Some(LiveItem::Skipped(seq)) => {
-                    if seq <= cursor {
-                        continue;
-                    }
-                    if cursor.next() != Some(seq) {
-                        match recover_subscription(server.store.as_ref(), &context, cursor).await {
-                            Ok(Some(next)) => cursor = next,
-                            Ok(None) => return ForwarderEnd::Completed,
-                            Err(StreamError::Oversized(event)) => {
-                                let _ = out.send(oversized_event_frame(event)).await;
-                                return ForwarderEnd::Completed;
-                            }
-                            Err(StreamError::Store) => return ForwarderEnd::StoreFailed,
-                            Err(StreamError::Closed) => return ForwarderEnd::Completed,
-                            Err(StreamError::SessionGone) => {
-                                return ForwarderEnd::SessionGone;
-                            }
-                        }
-                        continue;
-                    }
-                    cursor = seq;
-                }
-                Some(LiveItem::Event(event, routing)) => {
+                Some(LiveEvent {
+                    event,
+                    routing,
+                    contiguous_from,
+                }) => {
                     if event.seq <= cursor {
                         continue;
                     }
-                    match server.session_is_live_with_source(account, &session).await {
+                    let mut revocation_lagged = false;
+                    loop {
+                        match revocations.try_recv() {
+                            Ok(ended) if ended == session.id => return ForwarderEnd::SessionGone,
+                            Ok(_) => {}
+                            Err(broadcast::error::TryRecvError::Lagged(_)) => {
+                                revocation_lagged = true;
+                            }
+                            Err(
+                                broadcast::error::TryRecvError::Empty
+                                | broadcast::error::TryRecvError::Closed,
+                            ) => break,
+                        }
+                    }
+                    let live = if revocation_lagged {
+                        server.session_is_live_with_source(account, &session).await
+                    } else {
+                        server.session_is_live_cached(account, &session).await
+                    };
+                    match live {
                         Ok(true) => {}
                         Ok(false) => return ForwarderEnd::SessionGone,
                         Err(_) => return ForwarderEnd::SessionCheckFailed,
                     }
                     // Publishers append and then broadcast independently, so a
                     // later sequence may arrive first. Drain the ordered record
-                    // instead of advancing the cursor over an earlier event the
-                    // client may still be shown: a skipped event must never
-                    // hide a visible one that precedes it.
-                    if cursor.next() != Some(event.seq) {
-                        match recover_subscription(server.store.as_ref(), &context, cursor).await {
+                    // whenever the router cannot prove every intermediate
+                    // sequence was contiguously published and skipped while
+                    // this subscription was active.
+                    if !queue.is_contiguous(cursor, event.seq, contiguous_from) {
+                        match recover_subscription(
+                            server.store.as_ref(),
+                            &context,
+                            &mut revocations,
+                            cursor,
+                        )
+                        .await
+                        {
                             Ok(Some(next)) => cursor = next,
                             Ok(None) => return ForwarderEnd::Completed,
                             Err(StreamError::Oversized(event)) => {
@@ -475,8 +522,89 @@ async fn send_tail(
     Ok(last_seq)
 }
 
+async fn acquire_catchup_permit<'a>(
+    server: &'a SpaceServer,
+    account: Id,
+    session: &crate::identity::Session,
+    revocations: Option<&mut broadcast::Receiver<Id>>,
+) -> Result<tokio::sync::SemaphorePermit<'a>, StreamError> {
+    let Some(revocations) = revocations else {
+        return server
+            .catchup_work
+            .acquire()
+            .await
+            .map_err(|_| StreamError::Closed);
+    };
+    loop {
+        tokio::select! {
+            biased;
+            revoked = revocations.recv() => {
+                match revoked {
+                    Ok(ended) if ended == session.id => return Err(StreamError::SessionGone),
+                    Ok(_) => continue,
+                    Err(broadcast::error::RecvError::Lagged(_)) => {
+                        match server.session_is_live_with_source(account, session).await {
+                            Ok(true) => continue,
+                            Ok(false) => return Err(StreamError::SessionGone),
+                            Err(_) => return Err(StreamError::Store),
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Closed) => {
+                        return server
+                            .catchup_work
+                            .acquire()
+                            .await
+                            .map_err(|_| StreamError::Closed);
+                    }
+                }
+            }
+            permit = server.catchup_work.acquire() => {
+                return permit.map_err(|_| StreamError::Closed);
+            }
+        }
+    }
+}
+
+async fn recovery_jitter(
+    server: &SpaceServer,
+    account: Id,
+    session: &crate::identity::Session,
+    revocations: &mut broadcast::Receiver<Id>,
+) -> Result<(), StreamError> {
+    let delay_ms = rand::rng().random_range(0..=RECOVERY_JITTER_MAX_MS);
+    if delay_ms == 0 {
+        return Ok(());
+    }
+    let sleep = tokio::time::sleep(Duration::from_millis(delay_ms));
+    tokio::pin!(sleep);
+    loop {
+        tokio::select! {
+            biased;
+            revoked = revocations.recv() => {
+                match revoked {
+                    Ok(ended) if ended == session.id => return Err(StreamError::SessionGone),
+                    Ok(_) => continue,
+                    Err(broadcast::error::RecvError::Lagged(_)) => {
+                        match server.session_is_live_with_source(account, session).await {
+                            Ok(true) => continue,
+                            Ok(false) => return Err(StreamError::SessionGone),
+                            Err(_) => return Err(StreamError::Store),
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Closed) => {
+                        sleep.await;
+                        return Ok(());
+                    }
+                }
+            }
+            () = &mut sleep => return Ok(()),
+        }
+    }
+}
+
 async fn recover_at(
     context: &CatchUp<'_>,
+    revocations: Option<&mut broadcast::Receiver<Id>>,
     last_seq: neha::seq::Seq,
     cursor: neha::seq::Seq,
 ) -> Result<Option<neha::seq::Seq>, StreamError> {
@@ -490,6 +618,7 @@ async fn recover_at(
             context.capabilities,
             context.visibility,
             Some((context.server, context.account, context.session)),
+            revocations,
         )
         .await
         .map(Some),
@@ -521,6 +650,7 @@ async fn recover_at(
 async fn start_subscription(
     store: &dyn crate::store::RecordBackend,
     context: &CatchUp<'_>,
+    revocations: &mut broadcast::Receiver<Id>,
     cursor: Option<neha::seq::Seq>,
     tail: bool,
 ) -> Result<Option<neha::seq::Seq>, StreamError> {
@@ -528,7 +658,16 @@ async fn start_subscription(
     if take_subscription_read_failure(context.account) {
         return Err(StreamError::Store);
     }
-    let last_seq = record_last_seq(store).await?;
+    let last_seq = {
+        let _permit = acquire_catchup_permit(
+            context.server,
+            context.account,
+            context.session,
+            Some(revocations),
+        )
+        .await?;
+        record_last_seq(store).await?
+    };
     if tail {
         return send_tail(
             context.out,
@@ -538,26 +677,19 @@ async fn start_subscription(
         .await
         .map(Some);
     }
-    match cursor {
-        Some(cursor) => recover_at(context, last_seq, cursor).await,
-        None => catch_up_checked(
-            context.reader,
-            context.out,
-            neha::seq::Seq::ZERO,
-            context.limit,
-            context.account,
-            context.capabilities,
-            context.visibility,
-            Some((context.server, context.account, context.session)),
-        )
-        .await
-        .map(Some),
-    }
+    recover_at(
+        context,
+        Some(revocations),
+        last_seq,
+        cursor.unwrap_or(neha::seq::Seq::ZERO),
+    )
+    .await
 }
 
 async fn recover_subscription(
     store: &dyn crate::store::RecordBackend,
     context: &CatchUp<'_>,
+    revocations: &mut broadcast::Receiver<Id>,
     cursor: neha::seq::Seq,
 ) -> Result<Option<neha::seq::Seq>, StreamError> {
     note_recovery(context.account);
@@ -565,8 +697,24 @@ async fn recover_subscription(
     if take_subscription_read_failure(context.account) {
         return Err(StreamError::Store);
     }
-    let last_seq = record_last_seq(store).await?;
-    recover_at(context, last_seq, cursor).await
+    recovery_jitter(
+        context.server,
+        context.account,
+        context.session,
+        revocations,
+    )
+    .await?;
+    let last_seq = {
+        let _permit = acquire_catchup_permit(
+            context.server,
+            context.account,
+            context.session,
+            Some(revocations),
+        )
+        .await?;
+        record_last_seq(store).await?
+    };
+    recover_at(context, Some(revocations), last_seq, cursor).await
 }
 
 #[derive(Debug)]
@@ -610,6 +758,7 @@ pub(crate) async fn catch_up(
         capabilities,
         VisibilitySource::Hook(visibility),
         None,
+        None,
     )
     .await
 }
@@ -635,6 +784,7 @@ pub(crate) async fn catch_up_with_state(
         capabilities,
         VisibilitySource::Hot(state),
         None,
+        None,
     )
     .await
 }
@@ -650,26 +800,46 @@ async fn catch_up_checked(
     capabilities: &HashSet<String>,
     visibility: VisibilitySource<'_>,
     live: Option<LiveSession<'_>>,
+    mut revocations: Option<&mut broadcast::Receiver<Id>>,
 ) -> Result<neha::seq::Seq, StreamError> {
     let page_size = limit.unwrap_or(256).clamp(1, 256);
     let mut cursor = cursor;
     let mut sent = false;
     loop {
-        let page = reader
-            .events_from(cursor, page_size)
-            .await
-            .map_err(|error| {
-                crate::metrics::install().store_error("subscription_read");
-                tracing::error!(
-                    target: "neha::store",
-                    event = "store.fail",
-                    operation = "subscription_read",
-                    error_message = scrub_error(&error.to_string()).as_str(),
-                    "a subscription read failed"
-                );
-                StreamError::Store
-            })?;
-        let (routing, view) = visibility.authorize(reader, account, &page.events).await?;
+        // Hold a catchup_work permit only across the Record and routing reads;
+        // always drop it before `send_checked` so slow sockets or test pauses
+        // never starve other recovering subscriptions.
+        let (page, routing, view) = {
+            let _permit = if let Some((server, live_account, session)) = live {
+                Some(
+                    acquire_catchup_permit(
+                        server,
+                        live_account,
+                        session,
+                        revocations.as_deref_mut(),
+                    )
+                    .await?,
+                )
+            } else {
+                None
+            };
+            let page = reader
+                .events_from(cursor, page_size)
+                .await
+                .map_err(|error| {
+                    crate::metrics::install().store_error("subscription_read");
+                    tracing::error!(
+                        target: "neha::store",
+                        event = "store.fail",
+                        operation = "subscription_read",
+                        error_message = scrub_error(&error.to_string()).as_str(),
+                        "a subscription read failed"
+                    );
+                    StreamError::Store
+                })?;
+            let (routing, view) = visibility.authorize(reader, account, &page.events).await?;
+            (page, routing, view)
+        };
         // Read the access after the page and its routing rows, not before
         // them: an event another socket wrote while those reads were in
         // flight is judged by the access that holds now.
@@ -877,7 +1047,7 @@ mod tests {
     use super::*;
     use crate::audience::{AudienceContext, Visibility, project_for_viewer};
     use crate::commit::CommitRoutingMeta;
-    use crate::server::fanout::{ConnectionId, FanoutRouter, LiveItem, publish_with_routing};
+    use crate::server::fanout::{ConnectionId, FanoutRouter, LiveEvent, publish_with_routing};
     use crate::state::{
         ApprovalView, BoardView, BotView, ChatView, FatalHandlers, GroupView, PageRecord,
         QuestionView, RunView, SharedState, State, TaskView, UserView,
@@ -1591,8 +1761,8 @@ mod tests {
             std::slice::from_ref(event),
             routing,
         );
-        match queue.receiver.try_recv().expect("one live item") {
-            LiveItem::Event(event, routing) => {
+        match queue.receiver.try_recv() {
+            Ok(LiveEvent { event, routing, .. }) => {
                 let view = {
                     let state = state.read().expect("the test never poisons State");
                     Visibility::for_events(
@@ -1606,7 +1776,10 @@ mod tests {
                 };
                 project_for_viewer(account, (*event).clone(), &view, capabilities)
             }
-            LiveItem::Skipped(_) => None,
+            Err(mpsc::error::TryRecvError::Empty) => None,
+            Err(mpsc::error::TryRecvError::Disconnected) => {
+                panic!("the live queue unexpectedly closed")
+            }
         }
     }
 
@@ -2474,7 +2647,11 @@ mod tests {
         );
         let (sender, mut receiver) = mpsc::channel(1);
         sender
-            .try_send(LiveItem::Event(Arc::new(saved.clone()), None))
+            .try_send(LiveEvent {
+                event: Arc::new(saved.clone()),
+                routing: None,
+                contiguous_from: saved.seq,
+            })
             .expect("queue the event while the member may read the Page");
 
         // The body may be gone and the SQL route may still be stale; only the
@@ -2492,9 +2669,7 @@ mod tests {
             .get_mut(&fixture.page)
             .unwrap()
             .access = neha::record::PageAccess::OwnerOnly;
-        let LiveItem::Event(saved, _) = receiver.try_recv().unwrap() else {
-            panic!("the queued item is an event");
-        };
+        let LiveEvent { event: saved, .. } = receiver.try_recv().unwrap();
         let view = Visibility::for_events(
             &AudienceContext::FullState(&fixture.state),
             fixture.member,
@@ -2576,7 +2751,7 @@ mod tests {
         // the gap recovery used by an out-of-order Skipped item.
         for cursor in [Seq::ZERO, Seq::from_i64(last.as_i64() - 2).unwrap()] {
             assert!(matches!(
-                recover_at(&context, last, cursor).await,
+                recover_at(&context, None, last, cursor).await,
                 Err(StreamError::SessionGone)
             ));
             assert!(frames.try_recv().is_err());
@@ -2869,6 +3044,234 @@ mod tests {
         .await
         .expect("the socket closes instead of heartbeating forever");
         assert!(saw_error, "the socket reports why it is closing");
+        running.shutdown().await;
+    }
+
+    #[cfg(feature = "test-support")]
+    #[tokio::test]
+    async fn private_events_for_other_user_trigger_zero_recoveries_and_deliver_later_visible_event()
+    {
+        use crate::store::AppendRequest;
+        use neha::record::EventDraft;
+
+        let directory = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open(directory.path()).unwrap();
+        let running = crate::server::start(home, 0).await.unwrap();
+        let signed_in_a = crate::server::test_support::sign_in(&running, "Ada").await;
+        let signed_in_b = crate::server::test_support::sign_in(&running, "Bob").await;
+        let account_a: crate::identity::Account =
+            serde_json::from_value(signed_in_a["account"].clone()).unwrap();
+        let account_b: crate::identity::Account =
+            serde_json::from_value(signed_in_b["account"].clone()).unwrap();
+        let session_b = crate::server::test_support::authenticated(
+            &running,
+            signed_in_b["token"].as_str().unwrap(),
+        )
+        .await
+        .session;
+        {
+            let mut state = running.server.state.write().unwrap();
+            state.users.insert(
+                account_a.id,
+                UserView {
+                    id: account_a.id,
+                    display_name: "Ada".to_owned(),
+                    role: neha::role::Role::Owner,
+                    authenticator: false,
+                },
+            );
+            state.users.insert(
+                account_b.id,
+                UserView {
+                    id: account_b.id,
+                    display_name: "Bob".to_owned(),
+                    role: neha::role::Role::Member,
+                    authenticator: false,
+                },
+            );
+        }
+
+        let conn_b = ConnectionId::new();
+        let session_b_id = session_b.id;
+        running.server.fanout.register(
+            conn_b,
+            account_b.id,
+            session_b_id,
+            Arc::new(HashSet::new()),
+        );
+        let queue_b = running
+            .server
+            .fanout
+            .subscribe(conn_b, Arc::new(HashSet::new()))
+            .unwrap();
+        let (out, mut frames) = mpsc::channel(16);
+        let forwarder = spawn_forwarder(
+            queue_b,
+            Arc::clone(&running.server),
+            out,
+            SubscriptionRequest {
+                cursor: None,
+                tail: true,
+                limit: Some(256),
+            },
+            (account_b.id, session_b),
+            HashSet::new(),
+        );
+        let initial = tokio::time::timeout(Duration::from_secs(5), frames.recv())
+            .await
+            .expect("initial snapshot")
+            .expect("frame");
+        assert!(matches!(initial, ServerFrame::Snapshot { .. }));
+
+        // Publish 500 admin-only events (visible only to Owner A, not Member B)
+        // followed by 1 Space-wide event visible to both.
+        let mut drafts: Vec<EventDraft> = (0..500)
+            .map(|_| {
+                EventDraft::new(
+                    EventKind::InvitationChanged,
+                    Author::User(account_a.id),
+                    json!({}),
+                )
+            })
+            .collect();
+        drafts.push(EventDraft::new(
+            EventKind::SpaceUpdated,
+            Author::User(account_a.id),
+            json!({"welcome_bot": false, "standing_work_paused": false}),
+        ));
+        let appended = running
+            .server
+            .store
+            .append(AppendRequest::new(Id::new(), "private-burst", drafts))
+            .await
+            .unwrap();
+        let final_seq = appended.events.last().unwrap().seq;
+
+        let delivered = tokio::time::timeout(Duration::from_secs(5), frames.recv())
+            .await
+            .expect("user B receives the visible event")
+            .expect("frame");
+        assert!(
+            matches!(delivered, ServerFrame::Event { ref event } if event.seq == final_seq),
+            "expected live Event at {final_seq}, got {delivered:?}"
+        );
+        assert_eq!(
+            recovery_count_for_test(account_b.id),
+            0,
+            "contiguous private events for another user must trigger zero record recoveries"
+        );
+
+        // Immediate revocation evicts the cached 2s liveness entry and exits the forwarder.
+        running.server.end_delegated_session(session_b_id).await;
+        let end = tokio::time::timeout(Duration::from_secs(5), forwarder)
+            .await
+            .expect("revoked forwarder exits promptly")
+            .unwrap();
+        assert_eq!(end, ForwarderEnd::SessionGone);
+        running.shutdown().await;
+    }
+
+    #[cfg(feature = "test-support")]
+    #[tokio::test]
+    async fn catchup_work_bounds_concurrent_reads_and_releases_permit_before_send_checked() {
+        use crate::store::AppendRequest;
+        use neha::record::EventDraft;
+
+        let directory = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open(directory.path()).unwrap();
+        let running = crate::server::start(home, 0).await.unwrap();
+        let signed_in = crate::server::test_support::sign_in(&running, "Ada").await;
+        let account: crate::identity::Account =
+            serde_json::from_value(signed_in["account"].clone()).unwrap();
+        let session = crate::server::test_support::authenticated(
+            &running,
+            signed_in["token"].as_str().unwrap(),
+        )
+        .await
+        .session;
+        running.server.state.write().unwrap().users.insert(
+            account.id,
+            UserView {
+                id: account.id,
+                display_name: "Ada".to_owned(),
+                role: neha::role::Role::Owner,
+                authenticator: false,
+            },
+        );
+        running
+            .server
+            .store
+            .append(AppendRequest::new(
+                Id::new(),
+                "seed-catchup-permit",
+                vec![EventDraft::new(
+                    EventKind::SpaceUpdated,
+                    Author::User(account.id),
+                    json!({"welcome_bot": false, "standing_work_paused": false}),
+                )],
+            ))
+            .await
+            .unwrap();
+
+        // Hold all CATCHUP_RECOVERY_PERMITS: a new catch-up must wait rather than
+        // exceed the concurrency bound.
+        let permits = running
+            .server
+            .catchup_work
+            .acquire_many(crate::server::CATCHUP_RECOVERY_PERMITS as u32)
+            .await
+            .unwrap();
+        let (pause_reached, pause_release) = pause_recovery_for_test(account.id);
+        let (out, mut frames) = mpsc::channel(8);
+        let server = Arc::clone(&running.server);
+        let task = tokio::spawn(async move {
+            let reader = server.store.reader();
+            let capabilities = HashSet::new();
+            let context = CatchUp {
+                reader: &reader,
+                out: &out,
+                server: &server,
+                session: &session,
+                limit: Some(256),
+                account: account.id,
+                capabilities: &capabilities,
+                visibility: VisibilitySource::Hot(&server.state),
+            };
+            let mut revocations = server.revocations.subscribe();
+            start_subscription(
+                server.store.as_ref(),
+                &context,
+                &mut revocations,
+                Some(Seq::ZERO),
+                false,
+            )
+            .await
+        });
+        tokio::task::yield_now().await;
+        assert!(
+            !task.is_finished(),
+            "catch-up must block while all catchup_work permits are held"
+        );
+
+        // Release all permits; the catch-up performs its DB reads, drops its permit,
+        // and reaches pause_recovery_for_test inside send_checked with ALL permits free.
+        drop(permits);
+        tokio::time::timeout(Duration::from_secs(5), pause_reached.notified())
+            .await
+            .expect("catch-up reaches send_checked pause");
+        assert_eq!(
+            running.server.catchup_work.available_permits(),
+            crate::server::CATCHUP_RECOVERY_PERMITS,
+            "catchup_work permit must be released before send_checked so slow clients never starve DB reads"
+        );
+
+        pause_release.notify_one();
+        let frame = tokio::time::timeout(Duration::from_secs(5), frames.recv())
+            .await
+            .expect("snapshot arrives")
+            .expect("frame");
+        assert!(matches!(frame, ServerFrame::Snapshot { .. }));
+        task.await.unwrap().unwrap();
         running.shutdown().await;
     }
 }

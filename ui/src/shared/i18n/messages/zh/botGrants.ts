@@ -13,7 +13,7 @@ const botGrants: Record<BotGrantsKey, string> = {
   "botGrants.remove": "移除对 {computer} 的授权",
   "botGrants.remove.failed": "无法移除这次电脑授权。",
   "botGrants.rules.computer": "电脑",
-  "botGrants.rules.choose": "重新选择电脑",
+  "botGrants.rules.choose": "重新选择一台电脑",
   "botGrants.rules.home": "{computer}（主电脑）",
   "botGrants.rules.saved.gone": "目标电脑已移除 · 暂不生效",
   "botGrants.rules.saved.goneComputer": "已移除的电脑",

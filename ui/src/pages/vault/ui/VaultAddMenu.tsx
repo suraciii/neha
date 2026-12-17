@@ -4,8 +4,9 @@ import { createSignal, For } from "solid-js";
 import type { VaultTemplate } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { vaultTemplateLabel } from "@/shared/lib/vault";
-import Icon, { type IconName } from "@/shared/ui/Icon";
-import { MenuItem, MenuPanel } from "@/shared/ui/Menu";
+import Button from "@/shared/ui/Button";
+import type { IconName } from "@/shared/ui/Icon";
+import { MenuItem, MenuPanel, MenuSeparator } from "@/shared/ui/Menu";
 import { OTHER_TEMPLATES, PRIMARY_TEMPLATES } from "../model/templates";
 
 /** The mark a credential carries wherever a row or a menu shows its type. */
@@ -37,13 +38,15 @@ export default function VaultAddMenu(props: {
 
   return (
     <>
-      <button
+      <Button
         ref={setAnchor}
-        type="button"
-        class="btn btn--primary btn--sm vault__add"
-        aria-label={t("vault.add")}
-        aria-haspopup="menu"
-        aria-expanded={open() ? "true" : "false"}
+        variant="primary"
+        size="sm"
+        class="vault__add"
+        ariaLabel={t("vault.add")}
+        ariaHasPopup="menu"
+        ariaExpanded={open()}
+        iconEnd="chevron-down"
         onClick={() => setOpen(!open())}
         onKeyDown={(event) => {
           // A keyboard reader opens the list from the control it stands on.
@@ -53,8 +56,7 @@ export default function VaultAddMenu(props: {
         }}
       >
         {props.label}
-        <Icon name="chevron-down" size="sm" />
-      </button>
+      </Button>
       <MenuPanel
         anchor={anchor()}
         open={open()}
@@ -65,7 +67,7 @@ export default function VaultAddMenu(props: {
         class="vault-add__pop"
       >
         <For each={PRIMARY_TEMPLATES}>{choice}</For>
-        <hr class="action-menu__sep" />
+        <MenuSeparator />
         <For each={OTHER_TEMPLATES}>{choice}</For>
       </MenuPanel>
     </>

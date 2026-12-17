@@ -101,9 +101,10 @@ function threadView(
     onSend?: Parameters<typeof ThreadView>[0]["onSend"];
     holdRead?: Promise<void>;
     parentMessages?: Message[];
+    onRead?: (args?: Record<string, unknown>) => Promise<unknown>;
   } = {},
 ) {
-  const command = vi.fn(async (name: string, args?: { subagent?: string; thread?: string }) => {
+  const command = vi.fn(async (name: string, args?: Record<string, unknown>) => {
     // A list answer is a fresh wire object every time, never the fixture the
     // previous answer handed back.
     if (name === "process_session_list") {
@@ -130,6 +131,7 @@ function threadView(
       };
     }
     if (name === "conversation_read") {
+      if (options.onRead) return await options.onRead(args);
       if (options.holdRead) await options.holdRead;
       return options.messages ?? [root];
     }
@@ -157,6 +159,7 @@ function threadView(
   const commands = { command } as unknown as Commands;
   const [thread, setThread] = createSignal("t1");
   const [threadBackground, setThreadBackground] = createSignal(options.background ?? background);
+  const [groupMessageVersion, setGroupMessageVersion] = createSignal(0);
   const viewer = options.account ?? account;
   const decideQuestion = vi.fn(options.decideQuestion ?? (() => undefined));
   const base = {
@@ -229,6 +232,7 @@ function threadView(
     <ThreadView
       {...base}
       thread={thread()}
+      groupMessageVersion={groupMessageVersion()}
       summaries={[summary("t1", threadBackground()), summary("t2", [])]}
       tasks={[]}
       onPromoteTask={() => {}}
@@ -242,7 +246,15 @@ function threadView(
       mobile={options.mobile}
     />
   );
-  return { ...render(Harness), command, commands, setThread, setThreadBackground, decideQuestion };
+  return {
+    ...render(Harness),
+    command,
+    commands,
+    setThread,
+    setThreadBackground,
+    setGroupMessageVersion,
+    decideQuestion,
+  };
 }
 
 afterEach(() => {
@@ -785,5 +797,64 @@ describe("ThreadView background processes", () => {
       expect(panel.querySelector(".process-screen")?.textContent).toContain("all green"),
     );
     expect(panel.querySelector(".process-expand")?.getAttribute("aria-expanded")).toBe("true");
+  });
+
+  it("completes Load earlier cleanly when a live Thread refresh lands in flight", async () => {
+    let releaseEarlier!: () => void;
+    const earlierGate = new Promise<void>((resolve) => {
+      releaseEarlier = resolve;
+    });
+    const newerReply: Message = {
+      ...root,
+      id: "r2",
+      thread_id: "t1",
+      text: "Newest reply",
+      seq: "20",
+    };
+    const olderReply: Message = {
+      ...root,
+      id: "r1",
+      thread_id: "t1",
+      text: "Earlier reply",
+      seq: "10",
+    };
+    let liveArrived = false;
+    const liveReply: Message = {
+      ...root,
+      id: "r3",
+      thread_id: "t1",
+      text: "Live reply",
+      seq: "30",
+    };
+    const view = threadView({
+      onRead: async (args) => {
+        if (args?.before_seq === "20") {
+          await earlierGate;
+          return { messages: [olderReply], has_more: false };
+        }
+        return {
+          messages: liveArrived ? [newerReply, liveReply] : [newerReply],
+          has_more: true,
+          older_cursor: "20",
+        };
+      },
+    });
+
+    await waitFor(() =>
+      expect(view.container.querySelector(".chat__load-earlier-btn")).toBeTruthy(),
+    );
+    const btn = element<HTMLButtonElement>(view.container, ".chat__load-earlier-btn");
+    flush(() => fireEvent.click(btn));
+    expect(btn.disabled).toBe(true);
+
+    // Trigger a concurrent live refresh while loadEarlier is still in flight.
+    liveArrived = true;
+    flush(() => view.setGroupMessageVersion((v) => v + 1));
+    await waitFor(() => expect(view.container.textContent).toContain("Live reply"));
+
+    // Completing loadEarlier must still prepend the older page and clear loading state.
+    releaseEarlier();
+    await waitFor(() => expect(view.container.textContent).toContain("Earlier reply"));
+    expect(view.container.querySelector(".chat__load-earlier-btn")).toBeNull();
   });
 });

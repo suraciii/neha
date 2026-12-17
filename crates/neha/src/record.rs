@@ -2205,12 +2205,31 @@ pub enum LocalExecutionPolicy {
     AskFirst,
     /// Reads run directly; every execution and write asks first.
     AskEvery,
-    /// The machine is paused: every action is refused until the owner resumes
-    /// it. The pairing stays connected.
+    /// Legacy only: a record written while the Paused policy existed still
+    /// carries `"disabled"`.
+    ///
+    /// The variant stays so those records load, and every reader folds it
+    /// through [`Self::effective`] to [`Self::AskEvery`]. It is hidden from the
+    /// wire type and no current command writes it.
+    #[doc(hidden)]
+    #[ts(skip)]
     Disabled,
 }
 
 impl LocalExecutionPolicy {
+    /// Returns the policy a machine actually runs under.
+    ///
+    /// Pausing was removed from the product. A historical `Disabled` record
+    /// maps to `AskEvery` so an old record never widens a machine's consent:
+    /// the owner gets a card before every execution or write instead.
+    #[must_use]
+    pub const fn effective(self) -> Self {
+        match self {
+            Self::Disabled => Self::AskEvery,
+            policy => policy,
+        }
+    }
+
     /// Returns the wire name.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
@@ -2229,7 +2248,6 @@ impl LocalExecutionPolicy {
             "allow" => Some(Self::Allow),
             "ask_first" => Some(Self::AskFirst),
             "ask_every" => Some(Self::AskEvery),
-            "disabled" => Some(Self::Disabled),
             _ => None,
         }
     }

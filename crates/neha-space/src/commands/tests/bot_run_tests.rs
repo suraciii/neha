@@ -421,6 +421,7 @@ mod approval {
         child.subagent = Some(Id::new());
         child.status = RunStatus::Succeeded;
         child.tainted = Some(tainted);
+        child.external_taint = Some(tainted);
         let mut state = panel.space.state.write().expect("the Space state");
         state.runs.insert(child.id, child.clone());
         state.replies.insert(
@@ -452,6 +453,7 @@ mod approval {
             "subagent": "00000000-0000-0000-0000-000000000000",
             "output": "the child found 42",
             "tainted": tainted,
+            "external_taint": tainted,
         })
         .to_string();
         let mut state = panel.space.state.write().expect("the Space state");
@@ -1013,8 +1015,7 @@ mod approval {
     async fn a_local_transfer_card_records_and_seals_its_source() {
         // Local → Local: the destination is the Local Home Computer and the
         // source is a granted Local Computer. Every Local card path carries
-        // the resolved source, so resume can recheck a pause and dispatch
-        // cannot follow a rename.
+        // the resolved source, so dispatch cannot follow a rename.
         let panel = panel_with("local", false, None).await;
         let source = panel.grant_local("Laptop", "/home/ada/laptop");
         for with_ask_rule in [false, true] {
@@ -1617,32 +1618,6 @@ mod approval {
     }
 
     #[tokio::test]
-    async fn a_disabled_policy_refuses_every_action() {
-        let panel = panel_with("local", false, None).await;
-        panel.set_policy(LocalExecutionPolicy::Disabled);
-
-        for (tool, arguments) in [
-            ("read_file", json!({"path": "notes.txt"})),
-            ("write_file", json!({"path": "notes.txt", "content": "x"})),
-            ("shell", json!({"command": "pwd"})),
-            ("process_read", json!({"session_id": "bg-1"})),
-            ("process_list", json!({})),
-        ] {
-            match panel.plan(tool, arguments) {
-                ApprovalPlan::Refuse(reason) => {
-                    assert!(reason.contains("Settings -> Computers"), "{reason}");
-                }
-                _ => panic!("a Disabled machine refuses {tool}"),
-            }
-        }
-        // Ending a running session is cleanup, not new execution.
-        assert!(matches!(
-            panel.plan("process_stop", json!({"session_id": "bg-1"})),
-            ApprovalPlan::Allow(_)
-        ));
-    }
-
-    #[tokio::test]
     async fn a_solo_group_carries_the_same_trust_as_a_chat() {
         let panel = panel_with("local", false, None).await;
         panel.set_policy(LocalExecutionPolicy::Allow);
@@ -1801,9 +1776,7 @@ mod approval {
             }
         }
         // Stopping a session is cleanup the daemon owner-key check alone
-        // governs, so it reaches the Computer even in an unanswerable Chat and
-        // on a paused machine.
-        panel.set_policy(LocalExecutionPolicy::Disabled);
+        // governs, so it reaches the Computer even in an unanswerable Chat.
         assert!(matches!(
             panel.plan("process_stop", json!({"session_id": "bg-1"})),
             ApprovalPlan::Allow(_)
@@ -1880,27 +1853,6 @@ mod approval {
         assert_eq!(card.reason, ApprovalReason::Rule);
         assert!(card.auto_review);
         assert_eq!(card.lasting_scope, None);
-    }
-
-    #[tokio::test]
-    async fn a_paused_local_source_refuses_a_transfer_before_its_card() {
-        let panel = panel_with("local", false, None).await;
-        let destination = panel.grant_ssh("Build Box", "/srv");
-        panel.set_policy(LocalExecutionPolicy::Disabled);
-
-        match panel.plan(
-            neha_loop::tools::TRANSFER_FILE,
-            json!({
-                "computer": destination.to_string(),
-                "from_path": "/home/ada/source.txt",
-                "to_path": "/srv/source.txt",
-            }),
-        ) {
-            ApprovalPlan::Refuse(reason) => {
-                assert!(reason.contains("paused"), "{reason}");
-            }
-            _ => panic!("a paused Local source must refuse the transfer"),
-        }
     }
 
     #[tokio::test]
@@ -2236,6 +2188,246 @@ mod approval {
             wait_card(panel.plan("write_file", json!({"path": "notes.txt", "content": "x"})));
         assert_eq!(card.reason, ApprovalReason::Review);
         assert!(card.auto_review);
+    }
+
+    #[tokio::test]
+    async fn evicted_consumed_deliveries_and_parent_resolve_taint_from_projection() {
+        let panel = panel(false).await;
+        write_path_rule(&panel, panel.computer, RuleEffect::Allow, "/srv");
+        let ssh_config = panel
+            .space
+            .state
+            .read()
+            .unwrap()
+            .computers
+            .get(&panel.computer)
+            .unwrap()
+            .ssh
+            .clone()
+            .expect("SSH computer config");
+
+        let append_terminal_run = |run_id: Id, subagent: Option<Id>, tainted: bool| {
+            let space = &panel.space;
+            let chat = panel.bot.chat;
+            let bot = panel.bot.id;
+            let acting = panel.acting;
+            let message = Id::new();
+            async move {
+                let mut queued = json!({
+                    "run": run_id,
+                    "chat": chat,
+                    "bot": bot,
+                    "command": Id::new(),
+                    "message": message,
+                    "settles_command": false,
+                });
+                if let Some(sub) = subagent {
+                    queued["origin"] = json!("subagent");
+                    queued["subagent"] = json!(sub);
+                    queued["subagent_title"] = json!("Child");
+                }
+                let drafts = vec![
+                    neha::record::EventDraft::new(
+                        neha::record::EventKind::RunQueued,
+                        neha::record::Author::Bot(bot),
+                        queued,
+                    )
+                    .acting(acting),
+                    neha::record::EventDraft::new(
+                        neha::record::EventKind::RunStarted,
+                        neha::record::Author::Bot(bot),
+                        json!({
+                            "run": run_id,
+                            "chat": chat,
+                            "bot": bot,
+                            "command": Id::new(),
+                            "message": message,
+                        }),
+                    )
+                    .acting(acting),
+                    neha::record::EventDraft::new(
+                        neha::record::EventKind::RunFinished,
+                        neha::record::Author::Bot(bot),
+                        json!({
+                            "run": run_id,
+                            "status": "succeeded",
+                            "reply": null,
+                            "usage": null,
+                            "error": null,
+                            "tainted": tainted,
+                            "external_taint": tainted,
+                        }),
+                    )
+                    .acting(acting),
+                ];
+                space
+                    .record(
+                        Id::new(),
+                        &format!("taint-child:{run_id}"),
+                        drafts,
+                        json!({}),
+                    )
+                    .await;
+                // Evict the terminal Run from Hot state so only `proj_runs` holds its durable flag.
+                space.state.write().unwrap().runs.remove(&run_id);
+            }
+        };
+
+        let clean_child = Id::new();
+        let tainted_child = Id::new();
+        let evicted_clean_parent = Id::new();
+        let evicted_tainted_parent = Id::new();
+        append_terminal_run(clean_child, Some(Id::new()), false).await;
+        append_terminal_run(tainted_child, Some(Id::new()), true).await;
+        append_terminal_run(evicted_clean_parent, None, false).await;
+        append_terminal_run(evicted_tainted_parent, None, true).await;
+
+        let write_call = call("write_file", json!({"path": "notes.txt", "content": "ok"}));
+
+        // 1. Evicted CLEAN consumed delivery: sync Hot-only scan fails closed,
+        // while async approval + bound SSH recheck resolve `tainted == Some(false)`
+        // from `proj_runs` and keep the lasting Allow rule active.
+        panel.space.state.write().unwrap().replies.insert(
+            panel.run.id,
+            vec![neha::record::RunReply {
+                run: panel.run.id,
+                step: 1,
+                consumed_steers: Vec::new(),
+                content: None,
+                calls: Vec::new(),
+                usage: None,
+                decision: None,
+                consumed_deliveries: vec![clean_child],
+            }],
+        );
+        {
+            let state = panel.space.state.read().unwrap();
+            assert!(
+                neha_bot::computer_access::tainted_outside_computer(
+                    &state,
+                    &panel.run,
+                    panel.computer
+                ),
+                "synchronous Hot-only scan stays fail-closed without projection access"
+            );
+        }
+        assert!(
+            matches!(
+                panel
+                    .plan_async("write_file", json!({"path": "notes.txt", "content": "ok"}))
+                    .await,
+                ApprovalPlan::Allow(_)
+            ),
+            "evicted clean child delivery must not false-positive as tainted"
+        );
+        let log = panel.log();
+        assert!(
+            neha_bot::run::journal::bound_ssh_decision_holds(
+                &log,
+                &write_call,
+                (&ssh_config, "/srv"),
+            )
+            .await
+            .unwrap(),
+            "bound SSH recheck must also resolve evicted clean child delivery"
+        );
+
+        // 2. Evicted TAINTED consumed delivery: both async approval and bound
+        // SSH recheck fail closed and require CrossComputerPivot.
+        panel
+            .space
+            .state
+            .write()
+            .unwrap()
+            .replies
+            .get_mut(&panel.run.id)
+            .unwrap()[0]
+            .consumed_deliveries = vec![tainted_child];
+        let card = wait_card(
+            panel
+                .plan_async("write_file", json!({"path": "notes.txt", "content": "ok"}))
+                .await,
+        );
+        assert_eq!(card.reason, ApprovalReason::CrossComputerPivot);
+        let log = panel.log();
+        assert!(
+            !neha_bot::run::journal::bound_ssh_decision_holds(
+                &log,
+                &write_call,
+                (&ssh_config, "/srv"),
+            )
+            .await
+            .unwrap(),
+            "evicted tainted child delivery must revoke direct SSH allow"
+        );
+
+        // 3a. Evicted CLEAN parent of a Subagent: sync Hot-only scan fails
+        // closed (cannot prove an evicted parent clean without projection),
+        // while async approval and bound SSH recheck resolve `tainted == Some(false)`.
+        {
+            let mut state = panel.space.state.write().unwrap();
+            state.replies.remove(&panel.run.id);
+            let run = state.runs.get_mut(&panel.run.id).unwrap();
+            run.subagent = Some(Id::new());
+            run.subagent_parent = Some(evicted_clean_parent);
+        }
+        {
+            let state = panel.space.state.read().unwrap();
+            let current = state.runs.get(&panel.run.id).unwrap();
+            assert!(
+                neha_bot::computer_access::tainted_outside_computer(
+                    &state,
+                    current,
+                    panel.computer
+                ),
+                "synchronous Hot-only scan must fail closed when subagent_parent left Hot"
+            );
+        }
+        assert!(
+            matches!(
+                panel
+                    .plan_async("write_file", json!({"path": "notes.txt", "content": "ok"}))
+                    .await,
+                ApprovalPlan::Allow(_)
+            ),
+            "evicted clean parent must not false-positive once projection proves it clean"
+        );
+        let log = panel.log();
+        assert!(
+            neha_bot::run::journal::bound_ssh_decision_holds(
+                &log,
+                &write_call,
+                (&ssh_config, "/srv"),
+            )
+            .await
+            .unwrap(),
+            "bound SSH recheck must allow evicted clean parent"
+        );
+
+        // 3b. Evicted TAINTED parent of a Subagent: both sync and async fail
+        // closed, never laundering an evicted tainted parent.
+        {
+            let mut state = panel.space.state.write().unwrap();
+            let run = state.runs.get_mut(&panel.run.id).unwrap();
+            run.subagent_parent = Some(evicted_tainted_parent);
+        }
+        let card = wait_card(
+            panel
+                .plan_async("write_file", json!({"path": "notes.txt", "content": "ok"}))
+                .await,
+        );
+        assert_eq!(card.reason, ApprovalReason::CrossComputerPivot);
+        let log = panel.log();
+        assert!(
+            !neha_bot::run::journal::bound_ssh_decision_holds(
+                &log,
+                &write_call,
+                (&ssh_config, "/srv"),
+            )
+            .await
+            .unwrap(),
+            "evicted tainted parent must fail closed on bound SSH recheck"
+        );
     }
 }
 
@@ -2788,7 +2980,9 @@ mod resolution {
 
 mod taint {
     use neha::id::Id;
-    use neha_record::state::taint::{run_tainted, run_tainted_with};
+    use neha_record::state::taint::{
+        run_external_tainted, run_external_tainted_with, run_tainted, run_tainted_with,
+    };
     use serde_json::json;
 
     /// Appends one finished `space_read_context` Action to a recorded Run.
@@ -3232,6 +3426,251 @@ mod taint {
         assert!(
             replayed_taint(&space, run).await,
             "a Page body the Run did not write marks a replayed Run tainted"
+        );
+    }
+
+    /// A new child or parent projection carries the external level; a legacy
+    /// end without the field fails closed to external even after it leaves
+    /// Hot, and a clean external child stays clean when read cold.
+    #[tokio::test]
+    async fn subagent_external_levels_replay_and_legacy_ends_fail_closed() {
+        use neha::record::{Author, EventDraft, EventKind};
+        use neha_record::store::AppendRequest;
+
+        let space = crate::commands::fixtures::TestSpace::open().await;
+        let (owner, computer, bot, chat, message) =
+            (Id::new(), Id::new(), Id::new(), Id::new(), Id::new());
+        let mut events: Vec<EventDraft> = Vec::new();
+        let user = |kind: EventKind, data: serde_json::Value| {
+            EventDraft::new(kind, Author::User(owner), data)
+        };
+        events.push(user(
+            EventKind::UserJoined,
+            json!({"display_name": "Ada", "is_admin": true}),
+        ));
+        events.push(user(
+            EventKind::ComputerCreated,
+            json!({
+                "computer": computer, "owner": owner, "kind": "hosted",
+                "workspace": "/tmp/workspace",
+            }),
+        ));
+        events.push(user(
+            EventKind::BotCreated,
+            json!({
+                "bot": bot, "owner": owner, "name": "Scout",
+                "computer": computer, "chat": chat,
+            }),
+        ));
+        events.push(user(
+            EventKind::ChatCreated,
+            json!({"chat": chat, "owner": owner, "bot": bot}),
+        ));
+        events.push(user(
+            EventKind::MessageAdded,
+            json!({"message": message, "chat": chat, "text": "check"}),
+        ));
+        let mut push = |kind: EventKind, data: serde_json::Value| {
+            events.push(EventDraft::new(kind, Author::Bot(bot), data).acting(owner));
+        };
+        let start_run = |push: &mut dyn FnMut(EventKind, serde_json::Value), run: Id| {
+            push(
+                EventKind::RunQueued,
+                json!({
+                    "run": run, "chat": chat, "bot": bot,
+                    "command": run, "message": message,
+                }),
+            );
+            push(
+                EventKind::RunStarted,
+                json!({
+                    "run": run, "chat": chat, "bot": bot,
+                    "command": run, "message": message,
+                }),
+            );
+        };
+        let start_subagent = |push: &mut dyn FnMut(EventKind, serde_json::Value),
+                              child: Id,
+                              subagent: Id,
+                              parent: Id| {
+            push(
+                EventKind::RunQueued,
+                json!({
+                    "run": child, "chat": chat, "bot": bot,
+                    "command": child, "message": message,
+                    "origin": "subagent", "subagent": subagent,
+                    "subagent_title": "Research", "subagent_parent": parent,
+                    "input": "check status",
+                }),
+            );
+            push(
+                EventKind::RunStarted,
+                json!({
+                    "run": child, "chat": chat, "bot": bot,
+                    "command": child, "message": message, "subagent": subagent,
+                }),
+            );
+        };
+        // Parent A read only its own Computer: aggregate taint, no external.
+        let (own_parent, own_child) = (Id::new(), Id::new());
+        start_run(&mut push, own_parent);
+        push(
+            EventKind::RunFinished,
+            json!({
+                "run": own_parent, "status": "succeeded",
+                "tainted": true, "external_taint": false,
+            }),
+        );
+        start_subagent(&mut push, own_child, Id::new(), own_parent);
+        // Parent B is a legacy clean end without the external field.
+        let (legacy_parent, legacy_child) = (Id::new(), Id::new());
+        start_run(&mut push, legacy_parent);
+        push(
+            EventKind::RunFinished,
+            json!({"run": legacy_parent, "status": "succeeded", "tainted": false}),
+        );
+        start_subagent(&mut push, legacy_child, Id::new(), legacy_parent);
+        // A new child with external=false, and a legacy child without the
+        // external field, each delivered to a live receiver Run.
+        let (clean_child, legacy_delivered, clean_receiver, legacy_receiver) =
+            (Id::new(), Id::new(), Id::new(), Id::new());
+        let finish_child = |push: &mut dyn FnMut(EventKind, serde_json::Value),
+                            child: Id,
+                            subagent: Id,
+                            end: serde_json::Value| {
+            push(
+                EventKind::RunQueued,
+                json!({
+                    "run": child, "chat": chat, "bot": bot,
+                    "command": child, "message": message,
+                    "origin": "subagent", "subagent": subagent,
+                    "subagent_title": "Research", "subagent_parent": legacy_parent,
+                    "input": "check status",
+                }),
+            );
+            push(
+                EventKind::RunStarted,
+                json!({
+                    "run": child, "chat": chat, "bot": bot,
+                    "command": child, "message": message, "subagent": subagent,
+                }),
+            );
+            let mut end = end;
+            end["run"] = json!(child);
+            push(EventKind::RunFinished, end);
+        };
+        finish_child(
+            &mut push,
+            clean_child,
+            Id::new(),
+            json!({"status": "succeeded", "tainted": true, "external_taint": false}),
+        );
+        finish_child(
+            &mut push,
+            legacy_delivered,
+            Id::new(),
+            json!({"status": "succeeded", "tainted": false}),
+        );
+        for (receiver, child) in [
+            (clean_receiver, clean_child),
+            (legacy_receiver, legacy_delivered),
+        ] {
+            start_run(&mut push, receiver);
+            push(
+                EventKind::RunReply,
+                json!({
+                    "run": receiver, "step": 1, "content": "the child answered",
+                    "calls": [], "consumed_deliveries": [child],
+                }),
+            );
+        }
+        drop(push);
+        space
+            .plane
+            .store
+            .append(AppendRequest::new(
+                Id::new(),
+                "pr4-external-setup".to_owned(),
+                events,
+            ))
+            .await
+            .unwrap();
+
+        // New own-read parent: aggregate taint is inherited, external is not.
+        assert!(
+            run_tainted(space.plane.store.as_ref(), &space.state, own_child).await,
+            "an own-read parent still taints its child at the aggregate level"
+        );
+        assert!(
+            !run_external_tainted(space.plane.store.as_ref(), &space.state, own_child).await,
+            "an own-read parent leaves its child clean on the external level"
+        );
+        assert!(
+            run_external_tainted(space.plane.store.as_ref(), &space.state, legacy_child).await,
+            "a legacy parent end fails closed to external for its child"
+        );
+        assert!(
+            !run_external_tainted(space.plane.store.as_ref(), &space.state, clean_receiver).await,
+            "a clean external child delivery carries no external taint"
+        );
+        assert!(
+            run_external_tainted(space.plane.store.as_ref(), &space.state, legacy_receiver).await,
+            "a legacy child delivery fails closed to external"
+        );
+
+        // Evict the parents and the children from Hot: the projection row
+        // still carries the recorded external level, and the legacy rows
+        // keep failing closed.
+        {
+            let mut state = space.state.write().unwrap();
+            for run in [own_parent, legacy_parent, clean_child, legacy_delivered] {
+                state.runs.remove(&run);
+            }
+        }
+        assert!(
+            !run_external_tainted(space.plane.store.as_ref(), &space.state, own_child).await,
+            "an own-read parent row stays external-clean after eviction"
+        );
+        assert!(
+            run_external_tainted(space.plane.store.as_ref(), &space.state, legacy_child).await,
+            "a legacy parent row fails closed after it leaves Hot"
+        );
+        assert!(
+            !run_external_tainted(space.plane.store.as_ref(), &space.state, clean_receiver).await,
+            "a clean external child row stays clean when read cold"
+        );
+        assert!(
+            run_external_tainted(space.plane.store.as_ref(), &space.state, legacy_receiver).await,
+            "a legacy child row fails closed when read cold"
+        );
+        let clean_row = space
+            .plane
+            .store
+            .reader()
+            .run_by_id(clean_child)
+            .await
+            .unwrap()
+            .expect("the clean child keeps its projection row");
+        assert_eq!(clean_row.tainted, Some(true));
+        assert_eq!(clean_row.external_taint, Some(false));
+        let legacy_row = space
+            .plane
+            .store
+            .reader()
+            .run_by_id(legacy_delivered)
+            .await
+            .unwrap()
+            .expect("the legacy child keeps its projection row");
+        assert_eq!(legacy_row.external_taint, None);
+
+        // Replaying the events into a fresh State reproduces both levels.
+        let mut replayed = neha_record::state::State::default();
+        space.plane.store.replay(&mut replayed).await.unwrap();
+        assert!(
+            !run_external_tainted_with(&space.plane.store.reader(), &replayed, own_child).await
+        );
+        assert!(
+            run_external_tainted_with(&space.plane.store.reader(), &replayed, legacy_child).await
         );
     }
 }
@@ -3757,6 +4196,7 @@ mod journal {
             },
             trusted_mcp: neha_bot::run::TrustedMcp::default(),
             tainted: false,
+            external_taint: false,
             instruction: neha_bot::run::InstructionState::default(),
         };
 
@@ -3884,6 +4324,7 @@ mod lifecycle {
                 plan: None,
                 waiting: None,
                 background: None,
+                last_message_preview: None,
             }),
             bot: BotView {
                 workspace_dir: None,

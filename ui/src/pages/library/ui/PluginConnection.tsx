@@ -1,7 +1,10 @@
 import { createEffect, createSignal, For, Show } from "solid-js";
 import type { McpServer } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { createCopyFeedback, selectElementText } from "@/shared/lib/copyFeedback";
+import { selectElementText } from "@/shared/lib/copyFeedback";
+import Button from "@/shared/ui/Button";
+import CopyButton from "@/shared/ui/CopyButton";
+import { Field, Input } from "@/shared/ui/Field";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 import Switch from "@/shared/ui/Switch";
@@ -60,10 +63,6 @@ export default function PluginConnection(props: PluginConnectionProps) {
   const [oauthSendResource, setOAuthSendResource] = createSignal(true);
   const [clearArmed, setClearArmed] = createSignal(false);
   let redirectCode: HTMLElement | undefined;
-  const copyFeedback = createCopyFeedback({
-    resetOnFail: false,
-    fallbackElement: () => redirectCode,
-  });
   const canChooseScope = () =>
     props.isAdmin && props.servers.some((server) => server.scope === "space");
   const connectionScope = (server: McpServer): "space" | "user" =>
@@ -123,7 +122,6 @@ export default function PluginConnection(props: PluginConnectionProps) {
 
   function toggleOAuth(server: McpServer) {
     if (props.busy) return;
-    copyFeedback.reset();
     const open = oauthOpen() === server.server;
     setOAuthOpen(open ? null : server.server);
     setClearArmed(false);
@@ -267,27 +265,21 @@ export default function PluginConnection(props: PluginConnectionProps) {
                     class="plugin-connections__token"
                     onSubmit={(event) => void connect(event, server)}
                   >
-                    <label class="field">
-                      <span class="field__label">{t("integrations.token")}</span>
-                      <input
+                    <Field label={t("integrations.token")}>
+                      <Input
                         ref={(input) => queueMicrotask(() => input.focus())}
-                        class="input"
                         name={`connection_token_${server.server}`}
                         type="password"
                         autocomplete="off"
                         value={token()}
                         onInput={(event) => setToken(event.currentTarget.value)}
                       />
-                    </label>
-                    <button
-                      class="btn btn--quiet"
-                      type="submit"
-                      disabled={props.busy || token() === ""}
-                    >
+                    </Field>
+                    <Button variant="quiet" type="submit" disabled={props.busy || token() === ""}>
                       {personal(server)
                         ? t("integrations.replaceCredential")
                         : t("integrations.connect")}
-                    </button>
+                    </Button>
                   </form>
                 </Show>
               </div>
@@ -300,9 +292,9 @@ export default function PluginConnection(props: PluginConnectionProps) {
                       (server.scope === "space" && !personal(server) && !props.isAdmin))
                   }
                 >
-                  <button
-                    class="btn btn--quiet btn--sm"
-                    type="button"
+                  <Button
+                    variant="quiet"
+                    size="sm"
                     disabled={props.busy}
                     onClick={() =>
                       run(() => props.onSignIn(server.server, connectionScope(server)))
@@ -313,7 +305,7 @@ export default function PluginConnection(props: PluginConnectionProps) {
                       : personal(server)
                         ? t("plugins.connection.signInAgain")
                         : t("integrations.signIn")}
-                  </button>
+                  </Button>
                 </Show>
                 <Show
                   when={
@@ -322,40 +314,40 @@ export default function PluginConnection(props: PluginConnectionProps) {
                     (server.reason === "unreachable" || server.reason === "failed")
                   }
                 >
-                  <button
-                    class="btn btn--quiet btn--sm"
-                    type="button"
+                  <Button
+                    variant="quiet"
+                    size="sm"
                     disabled={props.busy}
                     onClick={() => run(() => props.onRetry(server.server))}
                   >
                     {t("common.retry")}
-                  </button>
+                  </Button>
                 </Show>
                 <Show when={connectable(server)}>
-                  <button
-                    class="btn btn--quiet btn--sm"
-                    type="button"
-                    aria-expanded={connecting() === server.server ? "true" : "false"}
+                  <Button
+                    variant="quiet"
+                    size="sm"
+                    ariaExpanded={connecting() === server.server}
                     disabled={props.busy}
                     onClick={() => toggle(server.server)}
                   >
                     {personal(server)
                       ? t("integrations.replaceCredential")
                       : t("plugins.connection.useToken")}
-                  </button>
+                  </Button>
                 </Show>
                 <Show when={oauthSettings(server)}>
-                  <button
-                    class="btn btn--quiet btn--sm"
-                    type="button"
-                    aria-expanded={oauthOpen() === server.server ? "true" : "false"}
-                    aria-controls={`oauth-client-settings-${server.server}`}
+                  <Button
+                    variant="quiet"
+                    size="sm"
+                    ariaExpanded={oauthOpen() === server.server}
+                    ariaControls={`oauth-client-settings-${server.server}`}
                     data-oauth-toggle={server.server}
                     disabled={props.busy}
                     onClick={() => toggleOAuth(server)}
                   >
                     {t("plugins.connection.oauth.title")}
-                  </button>
+                  </Button>
                 </Show>
               </div>
             </div>
@@ -459,35 +451,14 @@ export default function PluginConnection(props: PluginConnectionProps) {
                             >
                               {info().redirect_uri}
                             </code>
-                            <button
-                              class="btn btn--quiet btn--sm"
-                              type="button"
-                              disabled={copyFeedback.state() === "working"}
-                              onClick={() => void copyFeedback.copy(info().redirect_uri)}
-                            >
-                              {copyFeedback.state() === "working"
-                                ? t("common.working")
-                                : copyFeedback.state() === "copied"
-                                  ? t("plugins.connection.oauth.copied")
-                                  : t("plugins.connection.oauth.copy")}
-                            </button>
+                            <CopyButton
+                              value={info().redirect_uri}
+                              label={t("plugins.connection.oauth.copy")}
+                              copiedLabel={t("plugins.connection.oauth.copied")}
+                              failedLabel={t("plugins.connection.oauth.copyFailed")}
+                              fallbackElement={() => redirectCode}
+                            />
                           </div>
-                          <Show
-                            when={
-                              copyFeedback.state() === "copied" || copyFeedback.state() === "failed"
-                            }
-                          >
-                            <span
-                              class="field__hint"
-                              role="status"
-                              aria-live="polite"
-                              data-copy-state={copyFeedback.state()}
-                            >
-                              {copyFeedback.state() === "copied"
-                                ? t("plugins.connection.oauth.copied")
-                                : t("plugins.connection.oauth.copyFailed")}
-                            </span>
-                          </Show>
                         </>
                       )}
                     </Show>
@@ -499,20 +470,20 @@ export default function PluginConnection(props: PluginConnectionProps) {
                   onSubmit={(event) => void saveOAuth(event, server)}
                 >
                   <div class="field-row">
-                    <label class="field">
-                      <span class="field__label">{t("plugins.connection.oauth.clientId")}</span>
-                      <input
-                        class="input"
+                    <Field label={t("plugins.connection.oauth.clientId")}>
+                      <Input
                         name={`oauth_client_id_${server.server}`}
                         autocomplete="off"
                         value={oauthClientId()}
                         onInput={(event) => setOAuthClientId(event.currentTarget.value)}
                       />
-                    </label>
-                    <label class="field">
-                      <span class="field__label">{t("plugins.connection.oauth.clientSecret")}</span>
-                      <input
-                        class="input"
+                    </Field>
+                    <Field
+                      label={t("plugins.connection.oauth.clientSecret")}
+                      hint={secretHint()}
+                      hintWarn={needsSecret()}
+                    >
+                      <Input
                         name={`oauth_client_secret_${server.server}`}
                         type="password"
                         autocomplete="off"
@@ -520,13 +491,12 @@ export default function PluginConnection(props: PluginConnectionProps) {
                         value={oauthSecret()}
                         onInput={(event) => setOAuthSecret(event.currentTarget.value)}
                       />
-                      <span class={needsSecret() ? "field__hint field__hint--warn" : "field__hint"}>
-                        {secretHint()}
-                      </span>
-                    </label>
+                    </Field>
                   </div>
-                  <div class="field">
-                    <span class="field__label">{t("plugins.connection.oauth.authMethod")}</span>
+                  <Field
+                    label={t("plugins.connection.oauth.authMethod")}
+                    hint={t("plugins.connection.oauth.authMethodHint")}
+                  >
                     <SegmentedControl<OAuthAuthMethod>
                       label={t("plugins.connection.oauth.authMethod")}
                       value={oauthAuthMethod()}
@@ -547,39 +517,37 @@ export default function PluginConnection(props: PluginConnectionProps) {
                       ]}
                       onChange={chooseAuthMethod}
                     />
-                    <span class="field__hint">{t("plugins.connection.oauth.authMethodHint")}</span>
-                  </div>
-                  <div class="field">
-                    <span class="field__label">{t("plugins.connection.oauth.sendResource")}</span>
+                  </Field>
+                  <Field
+                    label={t("plugins.connection.oauth.sendResource")}
+                    hint={t("plugins.connection.oauth.sendResourceHint")}
+                  >
                     <Switch
                       checked={oauthSendResource()}
                       disabled={props.busy}
                       ariaLabel={t("plugins.connection.oauth.sendResource")}
                       onChange={setOAuthSendResource}
                     />
-                    <span class="field__hint">
-                      {t("plugins.connection.oauth.sendResourceHint")}
-                    </span>
-                  </div>
-                  <label class="field">
-                    <span class="field__label">{t("plugins.connection.oauth.scopes")}</span>
-                    <input
-                      class="input"
+                  </Field>
+                  <Field
+                    label={t("plugins.connection.oauth.scopes")}
+                    hint={t("plugins.connection.oauth.scopesHint")}
+                  >
+                    <Input
                       name={`oauth_client_scopes_${server.server}`}
                       autocomplete="off"
                       value={oauthScopes()}
                       onInput={(event) => setOAuthScopes(event.currentTarget.value)}
                     />
-                    <span class="field__hint">{t("plugins.connection.oauth.scopesHint")}</span>
-                  </label>
+                  </Field>
                   <div class="plugin-connections__oauth-actions">
-                    <button
-                      class="btn btn--quiet"
+                    <Button
+                      variant="quiet"
                       type="submit"
                       disabled={props.busy || oauthClientId().trim() === "" || needsSecret()}
                     >
                       {props.busy ? t("common.working") : t("plugins.connection.oauth.save")}
-                    </button>
+                    </Button>
                     <Show when={server.oauth_client?.source === "space"}>
                       <InlineConfirm
                         armed={clearArmed()}

@@ -10,13 +10,16 @@ import {
   type RunActivity,
 } from "@/shared/api";
 import { permissionKind, permissionState, t } from "@/shared/i18n";
-import { computerDisplayName, isCurrentComputer } from "@/shared/lib/computerIdentity";
+import {
+  computerDisplayName,
+  isCurrentComputer,
+  isWindowsComputer,
+} from "@/shared/lib/computerIdentity";
 import {
   type HostedWorkerState,
   hostedWorkerState,
   hostedWorkerStateLabel,
 } from "@/shared/lib/computerState";
-import { createCopyFeedback } from "@/shared/lib/copyFeedback";
 import {
   createProcessList,
   runningProcesses,
@@ -30,8 +33,15 @@ import {
   formatHourlyRate,
 } from "@/shared/lib/usage";
 import { BackgroundProcessSection } from "@/shared/ui/BackgroundProcesses";
+import Banner from "@/shared/ui/Banner";
+import Button from "@/shared/ui/Button";
+import CopyButton from "@/shared/ui/CopyButton";
+import Disclosure from "@/shared/ui/Disclosure";
 import Icon from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
+import Meter from "@/shared/ui/Meter";
+import { LoadingState } from "@/shared/ui/Spinner";
+import StatePill from "@/shared/ui/StatePill";
 import {
   computerKind,
   computerSharing,
@@ -312,25 +322,6 @@ export default function ComputerPanel(props: ComputerPanelProps) {
   const processResetKey = () =>
     `${props.conversationId ?? ""}\u0000${props.bot?.id ?? ""}\u0000${chosen()?.id ?? ""}`;
   let workspaceRef: HTMLSpanElement | undefined;
-  const copyFeedback = createCopyFeedback({
-    fallbackElement: () => workspaceRef,
-  });
-  createEffect(
-    () => chosen()?.computer.workspace ?? "",
-    () => {
-      copyFeedback.reset();
-    },
-  );
-  const copyWorkspaceLabel = () =>
-    copyFeedback.state() === "copied"
-      ? t("computer.panel.workspace.copied")
-      : copyFeedback.state() === "failed"
-        ? t("chat.message.copyFailed")
-        : t("computer.panel.workspace.copy");
-  const percent = () => {
-    const { done, total } = plan();
-    return total === 0 ? 0 : Math.round((done / total) * 100);
-  };
   const screenOffered = () => computerOffersScreen(props.computer);
   // A Computer with a screen opens it from the preview frame; while the Screen
   // is open the frame is gone rather than duplicated beside the conversation.
@@ -654,6 +645,12 @@ export default function ComputerPanel(props: ComputerPanelProps) {
       preloadScreenPanel();
     }
   };
+  // The preview card and the Watch control warm the Screen's chunk while the
+  // press is still coming, then open it only on the real press.
+  const warmOnEnter = (element: HTMLButtonElement) => {
+    element.addEventListener("pointerenter", warmScreen);
+    element.addEventListener("focus", warmScreen);
+  };
 
   return (
     <>
@@ -666,23 +663,29 @@ export default function ComputerPanel(props: ComputerPanelProps) {
           <h3 class="computer__work-title" id="computer-work-title">
             {t("computer.work.title")}
           </h3>
-          <p class={`computer__state computer__state--${props.status}`}>{statusOf(props.status)}</p>
+          <StatePill
+            class="computer__state"
+            state={
+              props.status === "working"
+                ? "running"
+                : props.status === "failed"
+                  ? "failed"
+                  : "attention"
+            }
+            label={statusOf(props.status)}
+          />
           <Show when={plan().total > 0}>
             <div class="computer__progress">
-              <span
+              <Meter
                 class="computer__bar"
-                role="progressbar"
-                aria-label={t("bot.activity.plan")}
-                aria-valuemin={0}
-                aria-valuemax={plan().total}
-                aria-valuenow={plan().done}
-                aria-valuetext={t("chat.activity.progress", {
+                value={plan().done}
+                max={plan().total}
+                label={t("bot.activity.plan")}
+                valueText={t("chat.activity.progress", {
                   done: plan().done,
                   total: plan().total,
                 })}
-              >
-                <span class="computer__bar-fill" style={{ width: `${percent()}%` }} />
-              </span>
+              />
               <span class="computer__count">
                 {t("chat.activity.plan.count", { done: plan().done, total: plan().total })}
               </span>
@@ -746,10 +749,10 @@ export default function ComputerPanel(props: ComputerPanelProps) {
         <fieldset class="computer__targets" aria-label={t("chat.target.label")}>
           <For each={targets()}>
             {(target) => (
-              <button
-                type="button"
+              <Button
+                variant="ghost"
                 class={`computer__target${chosen()?.id === target.id ? " computer__target--selected" : ""}${actingId() === target.id ? " computer__target--acting" : ""}`}
-                aria-pressed={chosen()?.id === target.id ? "true" : "false"}
+                ariaPressed={chosen()?.id === target.id}
                 data-computer={target.id}
                 onClick={() => setPinned(target.id)}
               >
@@ -767,7 +770,7 @@ export default function ComputerPanel(props: ComputerPanelProps) {
                     </span>
                   </Show>
                 </span>
-              </button>
+              </Button>
             )}
           </For>
         </fieldset>
@@ -779,11 +782,7 @@ export default function ComputerPanel(props: ComputerPanelProps) {
         </h2>
         <Show
           when={chosen()}
-          fallback={
-            <p class="computer__loading" role="status">
-              {t("chat.loading")}
-            </p>
-          }
+          fallback={<LoadingState class="computer__loading" label={t("chat.loading")} />}
         >
           {(target) => (
             <>
@@ -819,12 +818,11 @@ export default function ComputerPanel(props: ComputerPanelProps) {
                   card says the name and the real phase; the action is the card's
                   own label rather than a second copy of the state. */}
               <Show when={target().home && preview()}>
-                <button
+                <Button
+                  variant="ghost"
                   class="computer__screen computer__screen--button"
-                  type="button"
+                  ref={warmOnEnter}
                   onClick={props.onWatch}
-                  onPointerEnter={warmScreen}
-                  onFocus={warmScreen}
                 >
                   <span class="computer__screen-meta">
                     <span class="computer__screen-title">{targetTitle(target())}</span>
@@ -839,7 +837,7 @@ export default function ComputerPanel(props: ComputerPanelProps) {
                   <span class="computer__thumb" aria-hidden="true">
                     <Icon name="monitor" size="md" />
                   </span>
-                </button>
+                </Button>
               </Show>
               <Show when={target().home}>
                 {/* A draining Computer is winding down after its usage ran out;
@@ -871,21 +869,20 @@ export default function ComputerPanel(props: ComputerPanelProps) {
                 </Show>
                 <Show when={canRetryWake()}>
                   <div class="computer__controls">
-                    <button
-                      class="btn btn--quiet btn--sm computer__wake"
-                      type="button"
+                    <Button
+                      variant="quiet"
+                      size="sm"
+                      class="computer__wake"
+                      icon="play"
                       disabled={waking()}
                       onClick={() => void wakeComputer()}
                     >
-                      <Icon name="play" size="sm" />
                       {waking() ? t("computer.panel.waking") : t("computer.panel.retryWakeAction")}
-                    </button>
+                    </Button>
                   </div>
                 </Show>
                 <Show when={wakeFailed()}>
-                  <p class="computer__notice computer__notice--danger" role="alert">
-                    {t("computer.panel.wakeFailed")}
-                  </p>
+                  <Banner tone="error">{t("computer.panel.wakeFailed")}</Banner>
                 </Show>
                 <Show when={canStopComputer()}>
                   <div class="computer__controls">
@@ -909,9 +906,7 @@ export default function ComputerPanel(props: ComputerPanelProps) {
                   </div>
                 </Show>
                 <Show when={stopFailed()}>
-                  <p class="computer__notice computer__notice--danger" role="alert">
-                    {t("computer.panel.stopFailed")}
-                  </p>
+                  <Banner tone="error">{t("computer.panel.stopFailed")}</Banner>
                 </Show>
                 <Show when={props.computer?.kind === "local" && props.computer.screen === true}>
                   <Show when={viewers() > 0}>
@@ -922,16 +917,15 @@ export default function ComputerPanel(props: ComputerPanelProps) {
                     </p>
                   </Show>
                   <Show when={localWatchable()}>
-                    <button
-                      class="btn btn--quiet computer__watch"
-                      type="button"
+                    <Button
+                      variant="quiet"
+                      class="computer__watch"
+                      icon="monitor"
+                      ref={warmOnEnter}
                       onClick={props.onWatch}
-                      onPointerEnter={warmScreen}
-                      onFocus={warmScreen}
                     >
-                      <Icon name="monitor" size="sm" />
                       {t("computer.panel.watch")}
-                    </button>
+                    </Button>
                   </Show>
                 </Show>
               </Show>
@@ -943,19 +937,11 @@ export default function ComputerPanel(props: ComputerPanelProps) {
       {/* The record's low-frequency facts, the platform permissions, and the
           steady-state screen explanation stay one native disclosure. It opens
           in place, so the Workspace can still be read and copied. */}
-      <details class="computer__more">
-        <summary>
-          {t("computer.panel.details")}
-          <Icon name="chevron-down" size="sm" />
-        </summary>
+      <Disclosure class="computer__more" title={t("computer.panel.details")}>
         <div class="computer__more-body">
           <Show
             when={chosen()}
-            fallback={
-              <p class="computer__loading" role="status">
-                {t("chat.loading")}
-              </p>
-            }
+            fallback={<LoadingState class="computer__loading" label={t("chat.loading")} />}
           >
             {(target) => (
               <>
@@ -1017,30 +1003,14 @@ export default function ComputerPanel(props: ComputerPanelProps) {
                         >
                           {target().computer.workspace}
                         </span>
-                        <button
+                        <CopyButton
                           class="computer__copy"
-                          type="button"
-                          aria-label={copyWorkspaceLabel()}
-                          title={copyWorkspaceLabel()}
-                          data-state={copyFeedback.state()}
-                          onClick={() => void copyFeedback.copy(target().computer.workspace)}
-                        >
-                          <Icon
-                            name={
-                              copyFeedback.state() === "copied"
-                                ? "check"
-                                : copyFeedback.state() === "failed"
-                                  ? "alert"
-                                  : "copy"
-                            }
-                            size="sm"
-                          />
-                        </button>
-                        <span class="sr-only" role="status" aria-live="polite">
-                          {copyFeedback.state() === "copied" || copyFeedback.state() === "failed"
-                            ? copyWorkspaceLabel()
-                            : ""}
-                        </span>
+                          value={target().computer.workspace}
+                          label={t("computer.panel.workspace.copy")}
+                          copiedLabel={t("computer.panel.workspace.copied")}
+                          failedLabel={t("chat.message.copyFailed")}
+                          fallbackElement={() => workspaceRef}
+                        />
                       </dd>
                     </div>
                   </Show>
@@ -1091,8 +1061,8 @@ export default function ComputerPanel(props: ComputerPanelProps) {
                                   </span>
                                   <Show when={canGuidePermission(permission)}>
                                     <span class="computer__permission-actions">
-                                      <button
-                                        type="button"
+                                      <Button
+                                        variant="link"
                                         class="computer__permission-action"
                                         disabled={permissionBusy() !== null}
                                         onClick={() =>
@@ -1102,9 +1072,9 @@ export default function ComputerPanel(props: ComputerPanelProps) {
                                         {permissionBusy() === guideKey()
                                           ? t("computer.permissions.opening")
                                           : t("computer.permissions.request")}
-                                      </button>
-                                      <button
-                                        type="button"
+                                      </Button>
+                                      <Button
+                                        variant="link"
                                         class="computer__permission-action"
                                         disabled={permissionBusy() !== null}
                                         onClick={() =>
@@ -1114,7 +1084,7 @@ export default function ComputerPanel(props: ComputerPanelProps) {
                                         {permissionBusy() === settingsKey()
                                           ? t("computer.permissions.opening")
                                           : t("computer.permissions.openSettings")}
-                                      </button>
+                                      </Button>
                                     </span>
                                   </Show>
                                 </span>
@@ -1125,9 +1095,12 @@ export default function ComputerPanel(props: ComputerPanelProps) {
                       </For>
                     </dl>
                     <Show
-                      when={(target().computer.permissions ?? []).some((permission) =>
-                        canGuidePermission(permission),
-                      )}
+                      when={
+                        isWindowsComputer(target().computer) &&
+                        (target().computer.permissions ?? []).some((permission) =>
+                          canGuidePermission(permission),
+                        )
+                      }
                     >
                       <p class="computer__note">{t("computer.permissions.windowsHint")}</p>
                     </Show>
@@ -1148,7 +1121,7 @@ export default function ComputerPanel(props: ComputerPanelProps) {
             )}
           </Show>
         </div>
-      </details>
+      </Disclosure>
     </>
   );
 }

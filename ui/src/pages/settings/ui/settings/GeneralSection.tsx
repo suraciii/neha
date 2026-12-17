@@ -1,7 +1,10 @@
 import { createEffect, createSignal, Show } from "solid-js";
 import { type Account, type DeploymentConfig, isLocalDeployment } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
+import Banner from "@/shared/ui/Banner";
+import Button from "@/shared/ui/Button";
 import CheckRow from "@/shared/ui/CheckRow";
+import { Input } from "@/shared/ui/Field";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import type { SettingsReadStatus } from "../../model/store";
 import type { createMembersSectionState } from "./sectionState";
@@ -108,17 +111,14 @@ export default function GeneralSection(props: {
         <h2 class="settings-section__title">{t("settings.section.general")}</h2>
 
         <Show when={props.status === "error"}>
-          <div class="settings-error-bar">
-            <p class="panel__note">{t("settings.read.error")}</p>
-            <button
-              class="btn btn--quiet"
-              type="button"
-              disabled={props.status === "loading"}
-              onClick={() => void props.onRefresh()}
-            >
-              {t("common.retry")}
-            </button>
-          </div>
+          <Banner
+            tone="error"
+            retryLabel={t("common.retry")}
+            retryDisabled={props.status === "loading"}
+            onRetry={() => void props.onRefresh()}
+          >
+            {t("settings.read.error")}
+          </Banner>
         </Show>
 
         <Show when={currentSpaceName() !== null}>
@@ -132,10 +132,12 @@ export default function GeneralSection(props: {
                     <span class="row__name">{currentSpaceName()}</span>
                   </div>
                   <Show when={canRenameSpace()}>
-                    <button
-                      class="btn btn--quiet btn--sm"
-                      type="button"
-                      ref={edit}
+                    <Button
+                      variant="quiet"
+                      size="sm"
+                      ref={(element) => {
+                        edit = element;
+                      }}
                       disabled={props.busy}
                       onClick={() => {
                         setNameDraft(currentSpaceName());
@@ -143,38 +145,29 @@ export default function GeneralSection(props: {
                       }}
                     >
                       {t("settings.models.edit")}
-                    </button>
+                    </Button>
                   </Show>
                 </div>
               }
             >
               <form class="settings-general__name-row" onSubmit={(e) => void saveSpaceName(e)}>
-                <input
-                  ref={nameInput}
-                  class="input"
-                  type="text"
-                  aria-label={t("settings.general.spaceName")}
+                <Input
+                  ref={(element) => {
+                    nameInput = element;
+                  }}
+                  ariaLabel={t("settings.general.spaceName")}
                   name="space_name"
                   maxlength={64}
                   value={nameDraft() ?? ""}
                   disabled={props.busy}
                   onInput={(event) => setNameDraft(event.currentTarget.value)}
                 />
-                <button
-                  class="btn btn--ghost"
-                  type="button"
-                  disabled={props.busy}
-                  onClick={finishRename}
-                >
+                <Button variant="ghost" disabled={props.busy} onClick={finishRename}>
                   {t("common.cancel")}
-                </button>
-                <button
-                  class="btn btn--primary"
-                  type="submit"
-                  disabled={props.busy || !nameChanged()}
-                >
+                </Button>
+                <Button variant="primary" type="submit" disabled={props.busy || !nameChanged()}>
                   {props.busy ? t("common.working") : t("common.save")}
-                </button>
+                </Button>
               </form>
             </Show>
           </div>

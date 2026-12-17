@@ -1,6 +1,8 @@
 import { createSignal, Show } from "solid-js";
 import type { SkillDetailScript } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import Banner from "@/shared/ui/Banner";
+import Button from "@/shared/ui/Button";
 
 export interface SkillScriptViewProps {
   skill: string;
@@ -16,7 +18,7 @@ export default function SkillScriptView(props: SkillScriptViewProps) {
   const [loading, setLoading] = createSignal(false);
   const [failed, setFailed] = createSignal(false);
   let textField: HTMLPreElement | undefined;
-  let alertField: HTMLParagraphElement | undefined;
+  let alertField: HTMLDivElement | undefined;
 
   async function load() {
     if (loading()) return;
@@ -39,15 +41,14 @@ export default function SkillScriptView(props: SkillScriptViewProps) {
       <Show
         when={content() !== undefined}
         fallback={
-          <button
-            class="btn btn--quiet"
-            type="button"
-            aria-label={t("plugins.skills.loadScriptNamed", { name: props.script.name })}
+          <Button
+            variant="quiet"
+            ariaLabel={t("plugins.skills.loadScriptNamed", { name: props.script.name })}
             disabled={loading()}
             onClick={() => void load()}
           >
             {loading() ? t("plugins.skills.loadingScript") : t("plugins.skills.loadScript")}
-          </button>
+          </Button>
         }
       >
         <pre
@@ -61,16 +62,16 @@ export default function SkillScriptView(props: SkillScriptViewProps) {
         </pre>
       </Show>
       <Show when={failed()}>
-        <p
-          class="banner banner--error"
+        <Banner
+          tone="error"
           role="alert"
-          tabindex={-1}
+          tabIndex={-1}
           ref={(field) => {
             alertField = field;
           }}
         >
           {t("plugins.skills.scriptLoadFailed")}
-        </p>
+        </Banner>
       </Show>
     </div>
   );

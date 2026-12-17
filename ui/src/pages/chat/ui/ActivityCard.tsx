@@ -27,8 +27,10 @@ import {
 import { toolDisplayName } from "@/shared/lib/toolNames";
 import { createNarrowViewport } from "@/shared/lib/viewport";
 import BotAvatar from "@/shared/ui/BotAvatar";
+import Button from "@/shared/ui/Button";
 import FileCard from "@/shared/ui/FileCard";
 import Icon from "@/shared/ui/Icon";
+import Spinner from "@/shared/ui/Spinner";
 import {
   isFreeIntentSummary,
   localizeResultHint,
@@ -282,11 +284,13 @@ export default function ActivityCard(props: ActivityCardProps) {
   // A Group's non-acting viewer sees only coarse state: no plan, actions,
   // Files, or failure details of someone else's Run.
   const observer = () => Boolean(props.showBot) && !props.onOpenRun;
-  // Why the Run failed: its own reason, else the last action that failed.
+  // Why the Run failed: its own reason, else the last action that failed. Only
+  // a failed Run names a failure reason; an intermediate tool error during a
+  // working, completed, or stopped Run belongs to that action row, not the Run.
   // A Local Computer that is offline answers with a server sentence meant for
   // the Model; the reader gets the same fact in their own language instead.
   const reason = () => {
-    if (observer()) return null;
+    if (observer() || !props.failed) return null;
     const why = runFailure(props.activity);
     if (!why) return null;
     const homeId = props.homeComputer ?? props.homeComputerView?.id ?? null;
@@ -642,17 +646,17 @@ export default function ActivityCard(props: ActivityCardProps) {
         }
       >
         {(open) => (
-          <button
-            type="button"
+          <Button
+            variant="ghost"
             class={rowClass()}
             data-action={first()?.action}
             data-status={status()}
-            data-count={row.item.items.length > 1 ? row.item.items.length : undefined}
+            data-count={row.item.items.length > 1 ? String(row.item.items.length) : undefined}
             onClick={(event) => open()(props.activity.run, event.currentTarget, first()?.action)}
           >
             {body()}
             <Icon name="chevron-down" size="sm" class="activity__row-chev" />
-          </button>
+          </Button>
         )}
       </Show>
     );
@@ -698,8 +702,8 @@ export default function ActivityCard(props: ActivityCardProps) {
         }
       >
         {(open) => (
-          <button
-            type="button"
+          <Button
+            variant="ghost"
             class={rowClass()}
             data-subagent={row.node.run}
             data-status={status()}
@@ -707,7 +711,7 @@ export default function ActivityCard(props: ActivityCardProps) {
           >
             {body()}
             <Icon name="chevron-down" size="sm" class="activity__row-chev" />
-          </button>
+          </Button>
         )}
       </Show>
     );
@@ -729,16 +733,16 @@ export default function ActivityCard(props: ActivityCardProps) {
             </div>
           }
         >
-          <button
+          <Button
+            variant="ghost"
             class="activity__head"
-            type="button"
-            aria-expanded={props.expanded ? "true" : "false"}
-            aria-controls={panelId}
+            ariaExpanded={props.expanded}
+            ariaControls={panelId}
             onClick={() => props.onExpandChange?.(!props.expanded)}
           >
             <Summary />
             <Icon name="chevron-down" size="sm" class="activity__chev" />
-          </button>
+          </Button>
         </Show>
       </div>
       <Show when={props.expanded && hasDetails()}>
@@ -784,11 +788,15 @@ export default function ActivityCard(props: ActivityCardProps) {
           </Show>
           <div class="activity__stream">
             <Show when={earlierCount() > 0 && !earlierOpen()}>
-              <button type="button" class="activity__earlier" onClick={() => setEarlierOpen(true)}>
+              <Button
+                variant="ghost"
+                class="activity__earlier"
+                onClick={() => setEarlierOpen(true)}
+              >
                 {t(earlierCount() === 1 ? "chat.activity.earlier.one" : "chat.activity.earlier", {
                   count: earlierCount(),
                 })}
-              </button>
+              </Button>
             </Show>
             <Show when={visibleEntries().length > 0}>
               <ol class="activity__flow">
@@ -821,30 +829,28 @@ export default function ActivityCard(props: ActivityCardProps) {
             )}
           </Show>
           <Show when={props.failed && needsModelsSettings() && props.onOpenSettingsModels}>
-            <button
-              type="button"
+            <Button
+              variant="ghost"
               class="activity__details"
               onClick={() => props.onOpenSettingsModels?.()}
             >
               {t("runDetails.openModels")}
-            </button>
+            </Button>
           </Show>
           <Show when={showLive()}>
             <p class="activity__live">
-              <span class="activity__live-mark" aria-hidden="true">
-                ◌
-              </span>
+              <Spinner size="sm" class="activity__live-mark" />
               <span>{liveText()}</span>
             </p>
           </Show>
           <Show when={props.onOpenRun}>
-            <button
-              type="button"
+            <Button
+              variant="ghost"
               class="activity__view-full"
               onClick={(event) => props.onOpenRun?.(props.activity.run, event.currentTarget)}
             >
               {t("chat.activity.viewFull")}
-            </button>
+            </Button>
           </Show>
         </div>
       </Show>

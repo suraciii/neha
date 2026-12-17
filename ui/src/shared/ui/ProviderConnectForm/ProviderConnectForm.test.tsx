@@ -275,7 +275,7 @@ describe("ProviderConnectForm", () => {
       expect(view.getByRole("alert").textContent).toBe("Enter a base URL to test the connection.");
       flush(() => fireEvent.input(address, { target: { value: "https://api.acme.test/v1" } }));
       expect(view.queryByRole("alert")).toBeNull();
-      expect(address.getAttribute("aria-invalid")).toBe("false");
+      expect(address.getAttribute("aria-invalid")).toBeNull();
     },
   );
 
@@ -407,7 +407,7 @@ describe("ProviderConnectForm", () => {
     submit(view.container);
     const key = view.container.querySelector<HTMLInputElement>('input[name="api_key"]');
     const model = view.container.querySelector<HTMLTextAreaElement>('textarea[name="model"]');
-    expect(key?.getAttribute("aria-invalid")).toBe("false");
+    expect(key?.getAttribute("aria-invalid")).toBeNull();
     expect(model?.getAttribute("aria-invalid")).toBe("true");
 
     input(view.container, "base_url", "");
@@ -417,7 +417,7 @@ describe("ProviderConnectForm", () => {
         .querySelector<HTMLInputElement>('input[name="base_url"]')
         ?.getAttribute("aria-invalid"),
     ).toBe("true");
-    expect(key?.getAttribute("aria-invalid")).toBe("false");
+    expect(key?.getAttribute("aria-invalid")).toBeNull();
   });
 
   it("shows a structured probe answer and keeps the entered key", async () => {

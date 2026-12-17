@@ -195,6 +195,25 @@ pub(crate) async fn computer_add(
         }
     }
 
+    // A User who already has a Primary Bot on another Computer grants it this
+    // new one in the same append, so the Bot can use the machine as soon as it
+    // appears in the Computer list. The decisions lock holds that Primary Bot
+    // choice still from the read through the append: a concurrent Primary
+    // switch or Bot deletion must not point the grant at a Bot that no longer
+    // qualifies, nor fail the pairing after the claim was finalized.
+    let decisions = context.locks.approvals().await;
+    let primary = {
+        let state = context
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        state.primary_bot(account.id).filter(|bot| {
+            state
+                .bots
+                .get(bot)
+                .is_some_and(|view| view.computer != computer)
+        })
+    };
     let draft = EventDraft::new(
         EventKind::ComputerCreated,
         Author::User(account.id),
@@ -208,6 +227,16 @@ pub(crate) async fn computer_add(
             "space": false,
         }),
     );
+    let mut drafts = vec![draft];
+    if let Some(bot) = primary {
+        drafts.push(EventDraft::new(
+            EventKind::ComputerGrantAdded,
+            Author::User(account.id),
+            json!({"computer": computer, "bot": bot}),
+        ));
+    }
+    let mut granted_bots: Vec<Id> = primary.into_iter().collect();
+    granted_bots.sort_by_key(|id| id.to_string());
     // The pairing answer is the same view a listing shows: a machine that has
     // not greeted this Space process yet serves no access, so it must not
     // promise capabilities its first handshake may refuse.
@@ -250,7 +279,7 @@ pub(crate) async fn computer_add(
         path_style: Default::default(),
         sandboxed: None,
         home_bots: Vec::new(),
-        granted_bots: Vec::new(),
+        granted_bots,
         ssh: None,
         ssh_status: None,
     };
@@ -266,7 +295,7 @@ pub(crate) async fn computer_add(
         context.store,
         command_id,
         fingerprint.clone(),
-        vec![draft],
+        drafts,
         Some(result.clone()),
         None,
     )
@@ -291,6 +320,7 @@ pub(crate) async fn computer_add(
             return Err(error);
         }
     };
+    drop(decisions);
     if appended.existing {
         // A replayed command already recorded its Computer; this claim cannot
         // be the one the record names, so give it back.
@@ -348,6 +378,10 @@ async fn approve_pairing(
     else {
         return Err(invalid_pairing_code());
     };
+    // A pairing started before the workspace rules existed may carry a root,
+    // a relative path, or a UNC/device path. Refuse it here, before the claim
+    // is reserved, so approving an old code writes no Computer or credential.
+    let workspace = normalize_pairing_workspace(&workspace)?;
     let computer = Id::new();
     if !context
         .identity
@@ -359,6 +393,21 @@ async fn approve_pairing(
     }
 
     Ok((machine, workspace, computer))
+}
+
+/// Normalizes one pairing workspace and refuses roots, relative paths, UNC and
+/// device paths, and control characters.
+///
+/// Both pairing paths share this rule: a pairing start stores the directory the
+/// machine reports, and a code approved after an upgrade rechecks the stored
+/// value before a Computer is recorded. The path is a machine-reported
+/// directory, so its component names are kept exactly as written: a trailing
+/// space on a POSIX path names its own folder.
+pub(crate) fn normalize_pairing_workspace(workspace: &str) -> Result<String, ApiError> {
+    let workspace = workspace.strip_prefix(r"\\?\").unwrap_or(workspace);
+    let style = neha::folder::workspace_path_style(workspace);
+    neha::folder::normalize_recorded_workspace_for(workspace, style)
+        .map_err(|error| ApiError::invalid_argument(format!("the workspace {}", error.reason())))
 }
 
 /// Returns the Computers a User owns, in creation order.
@@ -2252,6 +2301,7 @@ async fn ssh_workspace_update(
 }
 
 /// Renames one of the caller's Desktops.
+/// Renames one of the caller's Computers.
 pub(crate) async fn computer_rename(
     context: &CommandContext<'_>,
     account: &Account,
@@ -2267,11 +2317,11 @@ pub(crate) async fn computer_rename(
     }
     let name = name.trim().to_owned();
     if name.is_empty() {
-        return Err(ApiError::invalid_argument("a Desktop needs a name"));
+        return Err(ApiError::invalid_argument("a Computer needs a name"));
     }
     if name.chars().count() > 64 {
         return Err(ApiError::invalid_argument(
-            "a Desktop name is at most 64 characters",
+            "a Computer name is at most 64 characters",
         ));
     }
     let current = {
@@ -2292,7 +2342,7 @@ pub(crate) async fn computer_rename(
                 "only a Hosted or Local Computer can be renamed",
             ));
         }
-        if view.space {
+        if view.space && view.kind == "hosted" {
             return Err(ApiError::invalid_argument(
                 "the Space Computer cannot be renamed",
             ));
@@ -2353,6 +2403,11 @@ pub(crate) async fn computer_execution_policy_set(
         replay_owned_computer(context.store, command_id, &fingerprint, account).await?
     {
         return Ok(outcome);
+    }
+    if policy == neha::record::LocalExecutionPolicy::Disabled {
+        return Err(ApiError::invalid_argument(
+            "the Paused execution policy was removed; use allow, ask_first, or ask_every",
+        ));
     }
     let current = {
         let state = context
@@ -4130,9 +4185,11 @@ async fn computer_delete_with_space(
     )
     .await?;
     if appended.existing {
+        context.links.clear_metadata(computer);
         finish_hosted_delete(context, computer, deleted_archive).await;
         return recorded_outcome(context.store, command_id).await;
     }
+    context.links.clear_metadata(computer);
     if kind == "hosted" {
         finish_hosted_delete(context, computer, deleted_archive).await;
     }
@@ -4735,6 +4792,11 @@ pub(crate) fn viewed_computer(
         {
             computer.workspace = reported;
         }
+        // A historical pause record folds to the current policy: a view never
+        // names the retired `disabled`.
+        computer.execution_policy = computer
+            .execution_policy
+            .map(neha::record::LocalExecutionPolicy::effective);
         computer.supports_local_viewing = links.supports_local_viewing(computer.id);
         computer.supports_local_control = links.supports_local_control(computer.id);
         computer.screen_viewers = Some(links.screen_viewers(computer.id));
@@ -4937,6 +4999,59 @@ mod tests {
             "space": false,
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn pairing_workspace_rules_refuse_roots_unc_relative_and_control_paths() {
+        for refused in [
+            r"\\server\share",
+            "/",
+            r"C:\",
+            "project",
+            "a/../b",
+            "/Users/ada/\u{7}Neha",
+            "",
+        ] {
+            assert!(
+                normalize_pairing_workspace(refused).is_err(),
+                "{refused:?} must be refused"
+            );
+        }
+        for (raw, expected) in [
+            ("/Users/ada/Neha", "/Users/ada/Neha"),
+            ("/var/tmp/Neha ", "/var/tmp/Neha "),
+            (r"C:\Users\Ada\Neha", r"C:\Users\Ada\Neha"),
+            (r"\\?\C:\Users\Ada\Neha", r"C:\Users\Ada\Neha"),
+        ] {
+            assert_eq!(
+                normalize_pairing_workspace(raw).unwrap(),
+                expected,
+                "{raw:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_local_view_folds_the_retired_paused_policy() {
+        let (space, _account) = computer_space().await;
+        let context = space.context();
+        let mut local = computer("local", "/home/ada/Neha");
+        local.execution_policy = Some(neha::record::LocalExecutionPolicy::Disabled);
+        let links = ComputerLinks::new();
+        let view = viewed_computer(
+            &local,
+            context.runtime,
+            &links,
+            context.ssh,
+            context.worker,
+            context.compute_meter(),
+        );
+        let serialized = serde_json::to_value(&view).unwrap();
+        assert_eq!(
+            serialized["execution_policy"],
+            json!("ask_every"),
+            "a view never names the retired paused policy"
+        );
     }
 
     #[tokio::test]

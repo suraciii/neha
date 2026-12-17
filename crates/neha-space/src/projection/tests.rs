@@ -3062,6 +3062,7 @@ fn owned_chat(id: Id, owner: Id) -> ChatView {
         plan: None,
         waiting: None,
         background: None,
+        last_message_preview: None,
     }
 }
 
@@ -4023,6 +4024,14 @@ async fn sqlite_subagent_answer_and_finished_fields_survive_an_existing_v37_relo
         .execute(&legacy_pool)
         .await
         .unwrap();
+    sqlx::query("DROP INDEX IF EXISTS proj_runs_chat_thread_seq")
+        .execute(&legacy_pool)
+        .await
+        .unwrap();
+    sqlx::query("DROP INDEX IF EXISTS proj_runs_subagent_parent")
+        .execute(&legacy_pool)
+        .await
+        .unwrap();
     for column in [
         "delivered",
         "result",
@@ -4380,7 +4389,7 @@ fn run_row_with_origin(
         input: None,
         result: None,
         delivered: 0,
-        tainted: None,
+        taint_code: None,
     }
 }
 
@@ -4921,7 +4930,10 @@ async fn postgres_projection_writes_are_atomic_rls_scoped_and_chunked() {
     .fetch_one(&admin)
     .await
     .unwrap();
-    assert_eq!(gin_indexes, 0, "must not create a PostgreSQL GIN index");
+    assert_eq!(
+        gin_indexes, 1,
+        "PostgreSQL creates the composite pg_trgm GIN index on proj_messages"
+    );
 
     sqlx::query("CREATE COLLATION neha_projection_en_us (provider = icu, locale = 'en-US')")
         .execute(&admin)

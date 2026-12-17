@@ -15,12 +15,6 @@
     display: none;
   }
 
-  .computer-rows {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    min-width: 0;
-  }
-
   .computer-device {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
@@ -460,7 +454,7 @@
     color: var(--ink-3);
   }
 
-  .computer-device__details > summary {
+  .computer-device__details > .disclosure__trigger {
     display: flex;
     align-items: center;
     gap: var(--sp-2);
@@ -468,26 +462,14 @@
     padding: var(--sp-2) 0;
     color: var(--ink-2);
     font-size: var(--text-md);
-    cursor: pointer;
-    list-style: none;
   }
 
-  .computer-device__details > summary::-webkit-details-marker {
-    display: none;
+  .computer-device__details > .disclosure__content {
+    padding: 0;
   }
 
-  .computer-device__details > summary > .icon:first-child {
+  .computer-device__details > .disclosure__trigger > .disclosure__summary > .icon:first-child {
     color: var(--ink-3);
-  }
-
-  .computer-device__details-chevron {
-    margin-inline-start: auto;
-    color: var(--ink-4);
-    transition: transform var(--dur-fast) var(--ease-soft);
-  }
-
-  .computer-device__details[open] .computer-device__details-chevron {
-    transform: rotate(180deg);
   }
 
   .computer-device__permission-detail {
@@ -593,6 +575,15 @@
     flex: none;
   }
 
+  .computer-setup__space {
+    display: none;
+    margin: 0;
+  }
+
+  .computer-setup__action-short {
+    display: none;
+  }
+
   /* The chooser and each step replace the pane's normal heading. */
 
   .computers-add {
@@ -607,12 +598,6 @@
     align-items: center;
     gap: var(--sp-2);
     min-width: 0;
-  }
-
-  .settings--adding-computer .settings__actions {
-    flex: 1;
-    max-width: none;
-    margin-inline-start: var(--sp-4);
   }
 
   .computers-add__back {
@@ -645,6 +630,10 @@
     transition: background-color var(--dur-fast) var(--ease-soft);
   }
 
+  .computers-add__option--recommended {
+    align-items: start;
+  }
+
   button.computers-add__option:hover {
     background: var(--ink-hover-soft);
   }
@@ -671,6 +660,17 @@
     line-height: 1.35;
   }
 
+  .computers-add__option-note {
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+  }
+
+  .computers-add__download {
+    justify-self: start;
+    margin-top: var(--sp-1);
+  }
+
   .computers-add__chevron {
     color: var(--ink-4);
   }
@@ -682,15 +682,6 @@
   }
 
   @media (max-width: 900px) {
-    .settings.settings--adding-computer > .dialog__head > .dialog__title {
-      display: none;
-    }
-
-    .settings--adding-computer > .dialog__head .settings__actions {
-      margin-inline-start: 0;
-      max-width: none;
-    }
-
     .computers-add__back {
       min-width: var(--h-ctl-lg);
       min-height: var(--h-ctl-lg);
@@ -714,6 +705,18 @@
 
     .computer-setup {
       align-items: flex-start;
+    }
+
+    .computer-setup__space {
+      display: block;
+    }
+
+    .computer-setup__action-full {
+      display: none;
+    }
+
+    .computer-setup__action-short {
+      display: inline;
     }
   }
 

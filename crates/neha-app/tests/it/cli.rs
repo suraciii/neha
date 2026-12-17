@@ -5211,11 +5211,19 @@ async fn a_chat_send_follows_every_resumed_target() {
             };
             Ok(finished_run_view(run, reply))
         }
-        CommandCall::ChatRead { .. } | CommandCall::ConversationRead { .. } => {
-            Ok(serde_json::json!([
-                message_view(first_reply, "first done"),
-                message_view(second_reply, "second done"),
-            ]))
+        CommandCall::ChatRead { message, .. } | CommandCall::ConversationRead { message, .. } => {
+            let messages = match message {
+                Some(id) if id == first_reply => vec![message_view(first_reply, "first done")],
+                Some(id) if id == second_reply => vec![message_view(second_reply, "second done")],
+                _ => vec![
+                    message_view(first_reply, "first done"),
+                    message_view(second_reply, "second done"),
+                ],
+            };
+            Ok(serde_json::json!({
+                "messages": messages,
+                "has_more": false,
+            }))
         }
         other => Err((
             neha::error::ErrorCode::InvalidArgument,
@@ -5301,10 +5309,16 @@ async fn a_takeover_request_is_answered_not_now_on_a_terminal() {
                     serde_json::json!({"run": run, "user": neha::id::Id::new(), "status": "declined"}),
                 )
             }
-            CommandCall::ChatRead { .. } => Ok(serde_json::json!([message_view(
-                reply,
-                "The Bot signed in another way."
-            )])),
+            CommandCall::ChatRead { message, .. } => {
+                assert_eq!(message, Some(reply));
+                Ok(serde_json::json!({
+                    "messages": [message_view(
+                        reply,
+                        "The Bot signed in another way."
+                    )],
+                    "has_more": false,
+                }))
+            }
             other => Err((
                 neha::error::ErrorCode::InvalidArgument,
                 format!("the fake Space did not expect {other:?}"),
@@ -5392,10 +5406,16 @@ async fn a_run_waiting_for_control_keeps_following() {
                     Ok(finished_run_view(run, reply))
                 }
             }
-            CommandCall::ChatRead { .. } => Ok(serde_json::json!([message_view(
-                reply,
-                "The Bot continued after the User finished."
-            ),])),
+            CommandCall::ChatRead { message, .. } => {
+                assert_eq!(message, Some(reply));
+                Ok(serde_json::json!({
+                    "messages": [message_view(
+                        reply,
+                        "The Bot continued after the User finished."
+                    )],
+                    "has_more": false,
+                }))
+            }
             other => Err((
                 neha::error::ErrorCode::InvalidArgument,
                 format!("the fake Space did not expect {other:?}"),

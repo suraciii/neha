@@ -99,6 +99,7 @@ import type {
   User,
 } from "@/shared/api";
 import { compareBotIds } from "@/shared/lib/domain/botOrder";
+import { compareSeq } from "@/shared/lib/seq";
 import { boardTaskCommand, resetBoardTask } from "./fakeSpace/boards";
 import { groupCommand, resetGroups } from "./fakeSpace/groups";
 import { providerCommand, providerState, resetProviders } from "./fakeSpace/providers";
@@ -1133,11 +1134,23 @@ function project(known: Chat): ChatListEntry {
   const plan = active == null ? undefined : space.runs[active]?.plan;
   const waiting = active == null ? undefined : space.waiting[active];
   const bot = botFor(known.bot);
+  const messages = known.id === space.chat.id ? space.messages : space.otherMessages;
+  const latest = messages.at(-1);
   return {
     ...known,
     bot_name: bot.name,
     bot_picture: bot.picture ?? null,
     bot_usable: canUseBot(bot),
+    ...(latest === undefined
+      ? {}
+      : {
+          last_message_preview: {
+            text: latest.text,
+            file: latest.file !== null,
+            card: latest.card != null,
+            at: latest.at,
+          },
+        }),
     ...(status === undefined ? {} : { status }),
     ...(active === undefined ? {} : { active_run: active }),
     ...(waiting === undefined ? {} : { waiting }),
@@ -2016,6 +2029,7 @@ export const space = {
   // The Hosted Computers the Space was asked to create, and the sharing
   // changes it was asked to make.
   computerCreates: [] as { name: string; sharing: Computer["sharing"] }[],
+  computerAdds: [] as { code: string }[],
   computerRenames: [] as { computer: string; name: string }[],
   spaceQuotasUpdates: [] as {
     desktops_per_user: number;
@@ -2307,6 +2321,7 @@ export const space = {
     space.hosted = false;
     space.yourSpacesUrl = null;
     space.computerCreates = [];
+    space.computerAdds = [];
     space.computerRenames = [];
     space.spaceQuotasUpdates = [];
     space.computerWakes = [];
@@ -3268,16 +3283,55 @@ export class FakeCommands {
         } satisfies CommandResultMap["group_delete"];
       }
       case "conversation_read": {
-        const asked = args as { conversation: string; thread?: string };
-        const snapshot = space.groupMessages.filter(
-          (message) =>
-            message.chat === asked.conversation &&
-            (asked.thread === undefined ||
-              message.thread_id === asked.thread ||
-              message.id === asked.thread),
-        );
+        const asked = args as {
+          conversation: string;
+          thread?: string;
+          from?: string;
+          before_seq?: string;
+          limit?: number;
+          roots_only?: boolean;
+          message?: string;
+        };
+        let snapshot = space.groupMessages.filter((message) => {
+          if (message.chat !== asked.conversation) return false;
+          if (asked.message !== undefined) return message.id === asked.message;
+          if (asked.thread !== undefined) {
+            return message.thread_id === asked.thread || message.id === asked.thread;
+          }
+          if (asked.roots_only) {
+            return message.thread_id == null || message.thread_id === message.id;
+          }
+          return true;
+        });
         if (asked.thread && space.threadReadDelay) await space.threadReadDelay();
-        return JSON.parse(JSON.stringify(snapshot)) satisfies CommandResultMap["conversation_read"];
+        let hasMore = false;
+        let olderCursor: string | undefined;
+        if (asked.message === undefined) {
+          const limit = Math.min(asked.limit ?? 50, 200);
+          if (asked.from !== undefined) {
+            const after = asked.from;
+            snapshot = snapshot.filter((message) => compareSeq(message.seq, after) > 0);
+            if (snapshot.length > limit) {
+              hasMore = true;
+              snapshot = snapshot.slice(0, limit);
+            }
+          } else {
+            if (asked.before_seq !== undefined) {
+              const before = asked.before_seq;
+              snapshot = snapshot.filter((message) => compareSeq(message.seq, before) < 0);
+            }
+            if (snapshot.length > limit) {
+              hasMore = true;
+              snapshot = snapshot.slice(snapshot.length - limit);
+              olderCursor = snapshot[0]?.seq;
+            }
+          }
+        }
+        return {
+          messages: JSON.parse(JSON.stringify(snapshot)),
+          has_more: hasMore,
+          ...(olderCursor === undefined ? {} : { older_cursor: olderCursor }),
+        } satisfies CommandResultMap["conversation_read"];
       }
       case "search": {
         const asked = args as { query: string };
@@ -3288,16 +3342,52 @@ export class FakeCommands {
         }) satisfies CommandResultMap["search"];
       }
       case "chat_read": {
-        const asked = args as { chat: string };
+        const asked = args as {
+          chat: string;
+          from?: string;
+          before_seq?: string;
+          limit?: number;
+          message?: string;
+        };
         // The answer describes the record as it was when the read was sent, so
         // a held answer can be overtaken by a live event a test fires while it
         // waits. Like the Space's JSON, each answer carries its own copies: a
         // page that keys rows by object identity must keep its own state
         // across a refresh that answers with the same record.
-        const snapshot =
+        let snapshot =
           asked.chat === space.chat.id ? [...space.messages] : [...space.otherMessages];
+        if (asked.message !== undefined) {
+          snapshot = snapshot.filter((message) => message.id === asked.message);
+        }
         await space.chatDelay?.(asked.chat);
-        return JSON.parse(JSON.stringify(snapshot)) satisfies CommandResultMap["chat_read"];
+        let hasMore = false;
+        let olderCursor: string | undefined;
+        if (asked.message === undefined) {
+          const limit = Math.min(asked.limit ?? 50, 200);
+          if (asked.from !== undefined) {
+            const after = asked.from;
+            snapshot = snapshot.filter((message) => compareSeq(message.seq, after) > 0);
+            if (snapshot.length > limit) {
+              hasMore = true;
+              snapshot = snapshot.slice(0, limit);
+            }
+          } else {
+            if (asked.before_seq !== undefined) {
+              const before = asked.before_seq;
+              snapshot = snapshot.filter((message) => compareSeq(message.seq, before) < 0);
+            }
+            if (snapshot.length > limit) {
+              hasMore = true;
+              snapshot = snapshot.slice(snapshot.length - limit);
+              olderCursor = snapshot[0]?.seq;
+            }
+          }
+        }
+        return {
+          messages: JSON.parse(JSON.stringify(snapshot)),
+          has_more: hasMore,
+          ...(olderCursor === undefined ? {} : { older_cursor: olderCursor }),
+        } satisfies CommandResultMap["chat_read"];
       }
       case "file_list":
         return [...space.files] satisfies CommandResultMap["file_list"];
@@ -3681,6 +3771,47 @@ export class FakeCommands {
           space: created.space,
         });
         return { ...created } satisfies CommandResultMap["computer_create"];
+      }
+      case "computer_add": {
+        // A paired Local Computer joins the list offline until its daemon
+        // answers; the owner's Primary Bot is granted in the same step.
+        const asked = args as { code: string };
+        space.computerAdds.push(asked);
+        const primary = primaryBotId();
+        const id = `p${space.computers.length + 20}`;
+        const created: Computer = {
+          id,
+          owner: space.account.id,
+          kind: "local",
+          online: false,
+          workspace: `/paired/${asked.code}`,
+          name: "Paired Computer",
+          sharing: "shared",
+          space: false,
+          screen: false,
+          app_control: false,
+          permissions: [],
+          asleep: false,
+          starting: false,
+          supports_grants: true,
+          supports_full_access: true,
+          supports_cwd: true,
+          path_style: "posix" as const,
+          sandboxed: true,
+          paired: true,
+          granted_bots: primary !== null && botFor(primary).computer !== id ? [primary] : [],
+        };
+        space.computers = [...space.computers, created];
+        emit("neha.computer.created", {
+          computer: created.id,
+          owner: created.owner,
+          kind: created.kind,
+          workspace: created.workspace,
+          name: created.name,
+          sharing: created.sharing,
+          space: created.space,
+        });
+        return { ...created } satisfies CommandResultMap["computer_add"];
       }
       case "computer_update": {
         const asked = args as {
@@ -5868,7 +5999,6 @@ export class FakeCommands {
         type UnsupportedCommandName =
           | "group_threads_list"
           | "group_canvas_save"
-          | "computer_add"
           | "space_info"
           | "computer_grant_add"
           | "computer_grant_remove"

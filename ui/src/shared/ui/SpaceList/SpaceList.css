@@ -125,6 +125,36 @@
     font-family: var(--font-sans);
   }
 
+  /* The Space this computer serves: the bundled Local Space, and every remote
+     Space this machine was added to. It sits on the metadata line as a quiet
+     dot and, for a remote Space, the words that name the relationship. The
+     dot spends success ink while the Local Computer is online and settles to
+     quiet ink when it is not. */
+
+  .spacelist__computer {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+    color: var(--ink-3);
+    white-space: nowrap;
+  }
+
+  .spacelist__computer.is-offline {
+    color: var(--ink-4);
+  }
+
+  .spacelist__computer-dot {
+    flex: none;
+    width: 6px;
+    height: 6px;
+    border-radius: var(--r-pill);
+    background: var(--success);
+  }
+
+  .spacelist__computer.is-offline .spacelist__computer-dot {
+    background: var(--ink-4);
+  }
+
   .spacelist__waiting {
     color: var(--attention);
     font-weight: 500;

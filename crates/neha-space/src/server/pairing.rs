@@ -73,13 +73,14 @@ pub(super) async fn computer_pair_start(
     }
     // Windows canonicalizes a directory with a verbatim `\\?\` prefix; the
     // machine and the record use the drive-letter spelling of the same path.
-    let workspace = request.workspace.trim();
+    let workspace = request.workspace.as_str();
     let workspace = workspace.strip_prefix(r"\\?\").unwrap_or(workspace);
-    if !is_absolute_path(workspace) || !is_pairing_text(workspace) {
+    if !is_pairing_text(workspace) {
         return Err(ApiError::invalid_argument(
             "the workspace is not usable: it must be an absolute path of at most 256 bytes with no control characters",
         ));
     }
+    let workspace = crate::commands::computers::normalize_pairing_workspace(workspace)?;
     if !is_pairing_secret(&request.token) || !is_pairing_secret(&request.poll_secret) {
         return Err(ApiError::invalid_argument(
             "the token and poll_secret must be 32 bytes of URL-safe base64",
@@ -102,7 +103,7 @@ pub(super) async fn computer_pair_start(
         .begin_pairing_from(
             &source.to_string(),
             machine,
-            workspace,
+            &workspace,
             &request.token,
             &request.poll_secret,
         )
@@ -271,6 +272,10 @@ pub(super) struct PairTicketRequest {
     /// field existed omits it and the record keeps its placeholder.
     #[serde(default)]
     workspace: Option<String>,
+    /// The machine's own name, when it sent one. Older CLIs send none and the
+    /// Computer keeps the default name.
+    #[serde(default)]
+    name: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -298,6 +303,18 @@ pub(super) async fn computer_pair(
             StatusCode::TOO_MANY_REQUESTS,
             ErrorCode::RateLimited,
             "too many pairing attempts",
+        ));
+    }
+    let requested_name = request
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty());
+    if let Some(name) = requested_name
+        && !is_pairing_text(name)
+    {
+        return Err(ApiError::invalid_argument(
+            "the machine name is not usable: it must be at most 256 bytes and carry no control characters",
         ));
     }
     let start_ticket = server
@@ -418,11 +435,13 @@ pub(super) async fn computer_pair(
             "kind": "local",
             "workspace": workspace.clone().unwrap_or_default(),
         });
-        // Only the default record carries the extra fields, so a normal local
-        // pairing keeps the event shape it always had.
+        // The default record keeps its generic name and Space flag; any other
+        // pairing records the machine name it sent when it has one.
         if is_default {
             record["name"] = serde_json::json!("This computer");
             record["space"] = serde_json::json!(true);
+        } else if let Some(name) = requested_name {
+            record["name"] = serde_json::json!(name);
         }
         let draft = EventDraft::new(EventKind::ComputerCreated, Author::User(owner), record);
         match server

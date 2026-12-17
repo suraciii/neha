@@ -20,6 +20,10 @@ async fn group_members_share_history_and_memory_while_outsiders_are_refused() {
             conversation: fixture.group,
             from: None,
             thread: None,
+            before_seq: None,
+            limit: None,
+            roots_only: false,
+            message: None,
         },
     )
     .await;
@@ -43,6 +47,10 @@ async fn group_members_share_history_and_memory_while_outsiders_are_refused() {
                 conversation: fixture.group,
                 from: None,
                 thread: None,
+                before_seq: None,
+                limit: None,
+                roots_only: false,
+                message: None,
             },
         )
         .await
@@ -65,6 +73,10 @@ async fn group_members_share_history_and_memory_while_outsiders_are_refused() {
             conversation: fixture.group,
             from: None,
             thread: None,
+            before_seq: None,
+            limit: None,
+            roots_only: false,
+            message: None,
         },
     )
     .await;
@@ -75,6 +87,10 @@ async fn group_members_share_history_and_memory_while_outsiders_are_refused() {
             conversation: fixture.group,
             from: None,
             thread: None,
+            before_seq: None,
+            limit: None,
+            roots_only: false,
+            message: None,
         },
     )
     .await;
@@ -231,6 +247,10 @@ async fn a_public_group_reads_to_every_user_and_posts_only_with_the_post_role() 
                 conversation: group,
                 from: None,
                 thread: None,
+                before_seq: None,
+                limit: None,
+                roots_only: false,
+                message: None,
             },
         )
         .await
@@ -287,6 +307,10 @@ async fn a_public_group_reads_to_every_user_and_posts_only_with_the_post_role() 
             conversation: group,
             from: None,
             thread: None,
+            before_seq: None,
+            limit: None,
+            roots_only: false,
+            message: None,
         },
     )
     .await;
@@ -310,6 +334,10 @@ async fn a_public_group_reads_to_every_user_and_posts_only_with_the_post_role() 
             conversation: group,
             from: None,
             thread: None,
+            before_seq: None,
+            limit: None,
+            roots_only: false,
+            message: None,
         },
     )
     .await;
@@ -363,6 +391,10 @@ async fn a_public_group_reads_to_every_user_and_posts_only_with_the_post_role() 
                 conversation: group,
                 from: None,
                 thread: None,
+                before_seq: None,
+                limit: None,
+                roots_only: false,
+                message: None,
             },
         )
         .await
@@ -462,6 +494,10 @@ async fn a_group_thread_keeps_every_reply_under_its_root() {
             conversation: fixture.group,
             from: None,
             thread: Some(root),
+            before_seq: None,
+            limit: None,
+            roots_only: false,
+            message: None,
         },
     )
     .await;
@@ -478,6 +514,10 @@ async fn a_group_thread_keeps_every_reply_under_its_root() {
                 conversation: fixture.group,
                 from: None,
                 thread: Some(nested),
+                before_seq: None,
+                limit: None,
+                roots_only: false,
+                message: None,
             },
         )
         .await
@@ -1218,6 +1258,8 @@ async fn group_tasks_promote_reassign_and_refuse_unauthorized_assignment() {
         CommandCall::TaskList {
             group: Some(fixture.group),
             board: None,
+            after_task: None,
+            limit: None,
         },
     )
     .await;
@@ -1259,6 +1301,8 @@ async fn group_tasks_promote_reassign_and_refuse_unauthorized_assignment() {
         CommandCall::TaskList {
             group: Some(fixture.group),
             board: None,
+            after_task: None,
+            limit: None,
         },
     )
     .await;
@@ -1287,6 +1331,8 @@ async fn group_tasks_promote_reassign_and_refuse_unauthorized_assignment() {
         CommandCall::TaskList {
             group: Some(fixture.group),
             board: None,
+            after_task: None,
+            limit: None,
         },
     )
     .await;
@@ -1316,6 +1362,8 @@ async fn group_tasks_promote_reassign_and_refuse_unauthorized_assignment() {
         CommandCall::TaskList {
             group: Some(fixture.group),
             board: None,
+            after_task: None,
+            limit: None,
         },
     )
     .await;
@@ -1372,6 +1420,8 @@ async fn group_tasks_promote_reassign_and_refuse_unauthorized_assignment() {
         CommandCall::TaskList {
             group: Some(fixture.group),
             board: None,
+            after_task: None,
+            limit: None,
         },
     )
     .await;
@@ -1418,6 +1468,8 @@ async fn group_tasks_promote_reassign_and_refuse_unauthorized_assignment() {
         CommandCall::TaskList {
             group: Some(fixture.group),
             board: None,
+            after_task: None,
+            limit: None,
         },
     )
     .await;
@@ -1470,6 +1522,8 @@ async fn group_tasks_promote_reassign_and_refuse_unauthorized_assignment() {
         CommandCall::TaskList {
             group: Some(fixture.group),
             board: None,
+            after_task: None,
+            limit: None,
         },
     )
     .await;
@@ -1766,6 +1820,8 @@ async fn a_group_board_claims_tasks_and_unlocks_dependencies() {
         CommandCall::TaskList {
             group: Some(fixture.group),
             board: None,
+            after_task: None,
+            limit: None,
         },
     )
     .await;
@@ -1812,6 +1868,8 @@ async fn a_group_board_claims_tasks_and_unlocks_dependencies() {
         CommandCall::TaskList {
             group: Some(fixture.group),
             board: Some(board),
+            after_task: None,
+            limit: None,
         },
     )
     .await;
@@ -1959,6 +2017,10 @@ async fn downgrading_a_user_stops_that_users_runs_and_keeps_read_access() {
                 conversation: fixture.group,
                 from: None,
                 thread: None,
+                before_seq: None,
+                limit: None,
+                roots_only: false,
+                message: None,
             },
         )
         .await
@@ -2353,6 +2415,10 @@ async fn removing_group_members_ends_runs_but_revoking_global_access_does_not() 
                 conversation: fixture.group,
                 from: None,
                 thread: None,
+                before_seq: None,
+                limit: None,
+                roots_only: false,
+                message: None,
             },
         )
         .await

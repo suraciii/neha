@@ -422,6 +422,9 @@ async fn a_question_card_answer_message_and_resume_round_trip() {
         CommandCall::ChatRead {
             chat: fixture.local.chat,
             from: None,
+            before_seq: None,
+            limit: None,
+            message: None,
         },
     )
     .await;
@@ -520,6 +523,9 @@ async fn an_option_with_free_text_answers_and_an_unknown_option_is_refused() {
         CommandCall::ChatRead {
             chat: fixture.local.chat,
             from: None,
+            before_seq: None,
+            limit: None,
+            message: None,
         },
     )
     .await;
@@ -579,6 +585,9 @@ async fn only_the_acting_user_answers_and_skip_continues_without_a_message() {
         CommandCall::ChatRead {
             chat: fixture.local.chat,
             from: None,
+            before_seq: None,
+            limit: None,
+            message: None,
         },
     )
     .await;

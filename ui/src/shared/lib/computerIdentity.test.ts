@@ -1,11 +1,12 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setLocale } from "@/shared/i18n";
 import { space } from "@/test/fakeSpace";
 import {
   botDisplayName,
   computerDisplayName,
   computerNameOf,
-  setLocalComputerAlias,
+  isWindowsComputer,
+  isWindowsPlatform,
 } from "./computerIdentity";
 
 const first = { ...space.computer, id: "rack-e2345", name: "Computer", paired: true };
@@ -13,7 +14,11 @@ const second = { ...first, id: "rack-f2345", name: "Ｃomputer", online: false }
 
 describe("Computer identities", () => {
   beforeEach(() => setLocale("en-US"));
-  afterEach(() => localStorage.clear());
+  afterEach(() => {
+    localStorage.clear();
+    Reflect.deleteProperty(window, "nehaDesktop");
+    vi.restoreAllMocks();
+  });
 
   it("keeps names consistent across ordering, offline status, literal suffixes and reassignment", () => {
     const literal = { ...first, id: "third", name: "Computer · e2345" };
@@ -27,16 +32,65 @@ describe("Computer identities", () => {
     expect(computerDisplayName(old, [old, second])).not.toBe(first.name);
   });
 
-  it("uses a local nickname for the owner's records only and never reuses it by name", () => {
+  it("names a default Local Computer from its record and falls back when it has no name", () => {
     const home = { ...first, space: true, name: "This computer" };
     expect(computerDisplayName(home, [home])).toBe("Default Computer");
-    expect(setLocalComputerAlias(home, "  Studio  ")).toBe(true);
-    expect(computerDisplayName(home, [home])).toBe("Studio");
-    expect(computerDisplayName(home, [])).toBe("Default Computer");
     const replacement = { ...home, id: "new" };
     expect(computerDisplayName(replacement, [replacement])).toBe("Default Computer");
-    expect(setLocalComputerAlias(home, "")).toBe(true);
-    expect(computerDisplayName(home, [home])).toBe("Default Computer");
+    const renamed = { ...home, id: "renamed", name: "Ada's Laptop" };
+    expect(computerDisplayName(renamed, [renamed])).toBe("Ada's Laptop");
+    const hosted = { ...home, id: "hosted", kind: "hosted", name: "Work" };
+    expect(computerDisplayName(hosted, [hosted])).toBe("Default Computer");
+    const unnamed = { ...first, id: "unnamed", name: "   " };
+    expect(computerDisplayName(unnamed, [unnamed])).toBe("Computer");
+    expect(Object.keys(localStorage).some((key) => key.startsWith("neha.computerAlias."))).toBe(
+      false,
+    );
+  });
+
+  it("knows Windows from the shell's platform, or from the browser without a shell", () => {
+    Object.defineProperty(window, "nehaDesktop", {
+      configurable: true,
+      writable: true,
+      value: { platform: "win32" },
+    });
+    expect(isWindowsPlatform()).toBe(true);
+    Object.defineProperty(window, "nehaDesktop", {
+      configurable: true,
+      writable: true,
+      value: { platform: "darwin" },
+    });
+    expect(isWindowsPlatform()).toBe(false);
+    Reflect.deleteProperty(window, "nehaDesktop");
+
+    const platform = vi.spyOn(window.navigator, "platform", "get").mockReturnValue("Win32");
+    expect(isWindowsPlatform()).toBe(true);
+    platform.mockReturnValue("MacIntel");
+    const agent = vi
+      .spyOn(window.navigator, "userAgent", "get")
+      .mockReturnValue("Mozilla/5.0 (Windows NT 10.0)");
+    expect(isWindowsPlatform()).toBe(true);
+    agent.mockReturnValue("Mozilla/5.0 (X11; Linux x86_64)");
+    expect(isWindowsPlatform()).toBe(false);
+  });
+
+  it("judges a target Computer by its own path_style before falling back to the viewer platform", () => {
+    const platform = vi.spyOn(window.navigator, "platform", "get").mockReturnValue("MacIntel");
+    const agent = vi
+      .spyOn(window.navigator, "userAgent", "get")
+      .mockReturnValue("Mozilla/5.0 (Macintosh)");
+    // A Mac viewer inspecting a Windows Computer sees Windows.
+    expect(isWindowsComputer({ path_style: "windows" })).toBe(true);
+    // A Windows viewer inspecting a POSIX Computer does not see Windows.
+    platform.mockReturnValue("Win32");
+    agent.mockReturnValue("Mozilla/5.0 (Windows NT 10.0)");
+    expect(isWindowsComputer({ path_style: "posix" })).toBe(false);
+    // Older records that omit path_style fall back to the viewer's platform.
+    expect(isWindowsComputer({ path_style: undefined })).toBe(true);
+    expect(isWindowsComputer({ path_style: null })).toBe(true);
+    platform.mockReturnValue("Linux x86_64");
+    agent.mockReturnValue("Mozilla/5.0 (X11; Linux x86_64)");
+    expect(isWindowsComputer({ path_style: undefined })).toBe(false);
   });
 
   it("distinguishes matching Bots by Home or by their own identity if Home is not enough", () => {

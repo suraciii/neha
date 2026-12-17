@@ -1917,6 +1917,31 @@ mod linux {
         }
 
         #[test]
+        fn validate_service_pairing_refuses_an_unsafe_saved_workspace() {
+            let directory = tempfile::tempdir().unwrap();
+            let config = directory.path().join("config");
+            let home = directory.path().join("home");
+            fs::create_dir_all(&home).unwrap();
+            for bad in [PathBuf::from("/"), PathBuf::from(r"\\server\share")] {
+                write_pairings(&config, &[("https://a.example.com", &bad)]);
+                let error = crate::computer::validate_service_pairing(
+                    &config,
+                    Some(&home),
+                    Some("https://a.example.com"),
+                    None,
+                )
+                .unwrap_err();
+                let error = format!("{error:#}");
+                assert!(
+                    error.contains("unusable Workspace")
+                        && (error.contains("root directory")
+                            || error.contains("UNC or device path")),
+                    "{bad:?}: {error}"
+                );
+            }
+        }
+
+        #[test]
         fn validate_service_pairing_refuses_several_spaces_without_a_space() {
             let directory = tempfile::tempdir().unwrap();
             let config = directory.path().join("config");

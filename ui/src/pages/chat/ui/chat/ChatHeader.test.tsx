@@ -151,6 +151,7 @@ function header(
     onScreenToggle: vi.fn(),
     onBack: vi.fn(),
     onBot: vi.fn(),
+    onBotSettings: vi.fn(),
     onJumpToWait: vi.fn(),
     canJumpToWait: () => options.canJump ?? true,
     onOpenMembers: vi.fn(),
@@ -578,5 +579,94 @@ describe("ChatHeader background processes", () => {
       expect(view.command).toHaveBeenCalledWith("process_session_list", { chat: "h1" }),
     );
     expect(view.container.querySelector(".chat__processes")).toBeNull();
+  });
+});
+
+describe("ChatHeader unified control geometry", () => {
+  const screenComputer = {
+    id: "p1",
+    owner: "u1",
+    kind: "local",
+    screen: true,
+    online: true,
+    supports_local_viewing: true,
+    supports_local_control: true,
+  } as unknown as Computer;
+  const group: Group = {
+    id: "g1",
+    owner: "u1",
+    name: "Launch",
+    created: "2026-01-01T00:00:00.000Z",
+    members: [{ member: { kind: "user", id: "u1" } }],
+    status: "idle",
+    active_runs: [],
+  };
+
+  it("draws the round icon actions with IconButton and keeps their names", () => {
+    const view = header({ computer: screenComputer, group });
+    const back = element<HTMLButtonElement>(view.container, ".chat__back");
+    expect(back.classList.contains("icon-btn")).toBe(true);
+    expect(back.classList.contains("icon-btn--circle")).toBe(true);
+    expect(back.getAttribute("aria-label")).toBe(t("chat.back"));
+    expect(back.querySelector("use")?.getAttribute("href")).toBe("/sprite.svg#i-chevron-left");
+
+    const settings = element<HTMLButtonElement>(view.container, ".chat__bot-settings");
+    expect(settings.classList.contains("icon-btn--circle")).toBe(true);
+    expect(settings.getAttribute("aria-label")).toBe("Bot settings");
+    expect(settings.querySelector("use")?.getAttribute("href")).toBe("/sprite.svg#i-gear");
+
+    const more = element<HTMLButtonElement>(view.container, ".chat__group-more");
+    expect(more.classList.contains("icon-btn--circle")).toBe(true);
+    expect(more.getAttribute("aria-haspopup")).toBe("menu");
+    expect(more.getAttribute("aria-label")).toBe("More actions for Launch");
+    expect(more.querySelector("use")?.getAttribute("href")).toBe("/sprite.svg#i-more");
+  });
+
+  it("keeps the labeled Screen and Stop controls as capsule buttons in the header", () => {
+    const view = header({
+      computer: screenComputer,
+      status: "working",
+      busy: true,
+      canStop: true,
+    });
+    const screen = element<HTMLButtonElement>(view.container, ".chat__screen");
+    expect(screen.classList.contains("icon-btn")).toBe(false);
+    expect(screen.textContent).toContain("Screen");
+    expect(screen.getAttribute("aria-label")).toBe("Screen");
+    expect(screen.querySelector("use")?.getAttribute("href")).toBe("/sprite.svg#i-monitor");
+
+    // Stop stays in the header (never moved into the composer) and is the
+    // shared quiet Button in the header's capsule geometry.
+    const stop = element<HTMLButtonElement>(view.container, ".chat__stop");
+    expect(stop.closest(".chat__head")).toBeTruthy();
+    expect(stop.closest(".composer")).toBeNull();
+    expect(stop.classList.contains("btn")).toBe(true);
+    expect(stop.classList.contains("btn--quiet")).toBe(true);
+    expect(stop.textContent).toContain("Stop");
+    expect(stop.getAttribute("aria-label")).toBe("Stop Scout");
+    expect(stop.querySelector("use")?.getAttribute("href")).toBe("/sprite.svg#i-stop");
+  });
+
+  it("shows the failed state as the shared StatePill with the status role", () => {
+    const view = header({ status: "failed" });
+    const wrap = element<HTMLElement>(view.container, ".chat__state-wrap");
+    expect(wrap.getAttribute("role")).toBe("status");
+    expect(wrap.getAttribute("aria-label")).toBe("Failed");
+    const pill = element(wrap, ".state-pill--failed");
+    expect(pill.classList.contains("chat__state--failed")).toBe(true);
+    expect(pill.textContent).toBe("Failed");
+  });
+
+  it("shows a jumpable wait as a primary Button and an unjumpable wait as a status label", () => {
+    const jumpable = header({ status: "waiting" });
+    const button = element<HTMLButtonElement>(jumpable.container, ".chat__attention");
+    expect(button.tagName).toBe("BUTTON");
+    expect(button.classList.contains("btn--primary")).toBe(true);
+    expect(button.querySelector("use")?.getAttribute("href")).toBe("/sprite.svg#i-alert");
+
+    const fixed = header({ status: "waiting", canJump: false });
+    const label = element(fixed.container, ".chat__attention");
+    expect(label.tagName).not.toBe("BUTTON");
+    expect(label.getAttribute("role")).toBe("status");
   });
 });

@@ -691,7 +691,13 @@ async fn two_clients_on_one_chat_take_turns() {
     let messages = command(
         &mut first,
         Id::new(),
-        CommandCall::ChatRead { chat, from: None },
+        CommandCall::ChatRead {
+            chat,
+            from: None,
+            before_seq: None,
+            limit: None,
+            message: None,
+        },
     )
     .await;
     let messages = messages.as_array().unwrap().clone();
@@ -1809,7 +1815,13 @@ async fn a_computer_that_cannot_start_fails_the_run() {
     let messages = command(
         &mut socket,
         Id::new(),
-        CommandCall::ChatRead { chat, from: None },
+        CommandCall::ChatRead {
+            chat,
+            from: None,
+            before_seq: None,
+            limit: None,
+            message: None,
+        },
     )
     .await;
     let last = messages.as_array().unwrap().last().unwrap();
@@ -1855,7 +1867,13 @@ async fn a_retried_model_call_keeps_every_attempt_usage() {
     let messages = command(
         &mut socket,
         Id::new(),
-        CommandCall::ChatRead { chat, from: None },
+        CommandCall::ChatRead {
+            chat,
+            from: None,
+            before_seq: None,
+            limit: None,
+            message: None,
+        },
     )
     .await;
     let bot_messages: Vec<_> = messages
@@ -1997,7 +2015,13 @@ async fn a_queued_run_uses_the_default_it_sees_at_start() {
     let messages = command(
         &mut socket,
         Id::new(),
-        CommandCall::ChatRead { chat, from: None },
+        CommandCall::ChatRead {
+            chat,
+            from: None,
+            before_seq: None,
+            limit: None,
+            message: None,
+        },
     )
     .await;
     assert_eq!(messages[1]["text"], "Hello from fake");
@@ -2119,7 +2143,13 @@ async fn a_started_run_keeps_its_provider_snapshot_after_a_removal() {
     let messages = command(
         &mut socket,
         Id::new(),
-        CommandCall::ChatRead { chat, from: None },
+        CommandCall::ChatRead {
+            chat,
+            from: None,
+            before_seq: None,
+            limit: None,
+            message: None,
+        },
     )
     .await;
     assert_eq!(messages[1]["text"], "Hello from A");
@@ -2310,7 +2340,13 @@ async fn a_queued_run_fails_when_its_provider_is_removed_before_start() {
     let messages = command(
         &mut socket,
         Id::new(),
-        CommandCall::ChatRead { chat, from: None },
+        CommandCall::ChatRead {
+            chat,
+            from: None,
+            before_seq: None,
+            limit: None,
+            message: None,
+        },
     )
     .await;
     let reply = messages.as_array().unwrap().last().unwrap()["text"]

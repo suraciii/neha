@@ -45,20 +45,20 @@ async function openAdded(view: View) {
   await openPlugins(view);
   click(element(view, '[data-plugins-tab-button="added"]'));
   await waitFor(() =>
-    expect(view.container.querySelector('[data-plugins-tab="added"]')).toBeTruthy(),
+    expect(view.baseElement.querySelector('[data-plugins-tab="added"]')).toBeTruthy(),
   );
 }
 
 async function openManual(view: View) {
   await openPlugins(view);
   click(button(view, "Manual add"));
-  await waitFor(() => expect(view.container.querySelector("[data-manual-add]")).toBeTruthy());
+  await waitFor(() => expect(view.baseElement.querySelector("[data-manual-add]")).toBeTruthy());
   // Manual add is one scrollable page body, and the head names the surface.
   expect(element(view, "[data-manual-add]").closest(".library-scroll")).toBeTruthy();
   expect(element(view, ".library__head h1").textContent).toBe("Manual add");
   // A nested surface owns the page: the list's tabs and Manual add step away.
-  expect(view.container.querySelector("[data-plugins-tab-button]")).toBeNull();
-  expect(view.container.querySelector("[data-plugins-manual-add]")).toBeNull();
+  expect(view.baseElement.querySelector("[data-plugins-tab-button]")).toBeNull();
+  expect(view.baseElement.querySelector("[data-plugins-manual-add]")).toBeNull();
 }
 
 describe("Plugins Added and Manual add", () => {
@@ -88,8 +88,10 @@ describe("Plugins Added and Manual add", () => {
     expect(space.asked).not.toContain("skill_detail");
 
     click(element(view, '[data-server="s1"] .plugin-row__action'));
-    await waitFor(() => expect(view.container.querySelector("[data-manage-server]")).toBeTruthy());
-    expect(view.container.querySelector("[data-manage-server]")?.textContent).toContain(
+    await waitFor(() =>
+      expect(view.baseElement.querySelector("[data-manage-server]")).toBeTruthy(),
+    );
+    expect(view.baseElement.querySelector("[data-manage-server]")?.textContent).toContain(
       "Connected by",
     );
   });
@@ -101,8 +103,8 @@ describe("Plugins Added and Manual add", () => {
     const view = renderApp();
     await openManual(view);
 
-    expect(view.container.textContent).not.toContain("From a repository or URL");
-    expect(view.container.querySelector('fieldset[aria-label="Connection access"]')).toBeNull();
+    expect(view.baseElement.textContent).not.toContain("From a repository or URL");
+    expect(view.baseElement.querySelector('fieldset[aria-label="Connection access"]')).toBeNull();
     type(element<HTMLInputElement>(view, 'input[name="server_name"]'), "Docs");
     type(
       element<HTMLInputElement>(view, 'input[name="server_url"]'),
@@ -120,7 +122,7 @@ describe("Plugins Added and Manual add", () => {
       credential: "member-secret",
     });
     expect(token.value).toBe("");
-    expect(view.container.innerHTML).not.toContain("member-secret");
+    expect(view.baseElement.innerHTML).not.toContain("member-secret");
   });
 
   it("creates a custom Skill in the Member's Bot library", async () => {
@@ -153,7 +155,7 @@ describe("Plugins Added and Manual add", () => {
     expect(added.document).toContain("daily-notes");
     expect(added.document).toContain("Write one note.");
     expect(added.scripts).toEqual([{ name: "daily.py", content: 'print("daily")' }]);
-    await waitFor(() => expect(view.container.querySelector("[data-manual-add]")).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector("[data-manual-add]")).toBeNull());
     expect(element(view, ".library__head h1").textContent).toBe("Added");
   });
 
@@ -180,7 +182,7 @@ describe("Plugins Added and Manual add", () => {
     const edit = button(view, "Edit Skill");
     click(edit);
     await waitFor(() =>
-      expect(view.container.querySelector('input[name="skill_edit_description"]')).toBeTruthy(),
+      expect(view.baseElement.querySelector('input[name="skill_edit_description"]')).toBeTruthy(),
     );
     expect(document.activeElement).toBe(element(view, 'input[name="skill_edit_description"]'));
     expect(space.frames).toContainEqual({ name: "skill_detail", args: { skill: "k2" } });
@@ -201,7 +203,7 @@ describe("Plugins Added and Manual add", () => {
       body: "Write one daily note.",
     });
     await waitFor(() =>
-      expect(view.container.querySelector('[data-form="skill-edit"]')).toBeNull(),
+      expect(view.baseElement.querySelector('[data-form="skill-edit"]')).toBeNull(),
     );
     await waitFor(() => expect(document.activeElement).toBe(edit));
     expect(element<HTMLInputElement>(view, '[data-plugin-bot="b1"] input').checked).toBe(true);
@@ -209,7 +211,7 @@ describe("Plugins Added and Manual add", () => {
     const detailReads = space.frames.filter((frame) => frame.name === "skill_detail").length;
     click(button(view, "Edit Skill"));
     await waitFor(() =>
-      expect(view.container.querySelector('input[name="skill_edit_description"]')).toBeTruthy(),
+      expect(view.baseElement.querySelector('input[name="skill_edit_description"]')).toBeTruthy(),
     );
     click(button(view, "Edit scripts"));
     expect(button(view, "Edit scripts").getAttribute("aria-pressed")).toBe("true");
@@ -236,7 +238,7 @@ describe("Plugins Added and Manual add", () => {
       }),
     );
     await waitFor(() =>
-      expect(view.container.querySelector('[data-form="skill-edit"]')).toBeNull(),
+      expect(view.baseElement.querySelector('[data-form="skill-edit"]')).toBeNull(),
     );
     expect(element(view, '[data-manage-skill="k2"]').textContent).toContain("daily.py");
     expect(space.frames.filter((frame) => frame.name === "skill_detail").length).toBeGreaterThan(
@@ -245,7 +247,7 @@ describe("Plugins Added and Manual add", () => {
 
     click(button(view, "Edit Skill"));
     await waitFor(() =>
-      expect(view.container.querySelector('input[name="skill_edit_description"]')).toBeTruthy(),
+      expect(view.baseElement.querySelector('input[name="skill_edit_description"]')).toBeTruthy(),
     );
     click(button(view, "Edit scripts"));
     click(button(view, "Add a script"));
@@ -255,14 +257,14 @@ describe("Plugins Added and Manual add", () => {
       'print("extra")',
     );
     const removeFirst = [
-      ...view.container.querySelectorAll<HTMLButtonElement>('button[aria-label="Remove script"]'),
+      ...view.baseElement.querySelectorAll<HTMLButtonElement>('button[aria-label="Remove script"]'),
     ][0];
     if (!removeFirst) throw new Error("no script remove button");
     click(removeFirst);
     expect(element<HTMLInputElement>(view, 'input[name="skill_edit_script_name_0"]').value).toBe(
       "extra.py",
     );
-    expect(view.container.querySelectorAll('button[aria-label="Remove script"]')).toHaveLength(1);
+    expect(view.baseElement.querySelectorAll('button[aria-label="Remove script"]')).toHaveLength(1);
     click(button(view, "Clear all scripts"));
     flush(() => fireEvent.submit(element(view, '[data-form="skill-edit"]')));
     await waitFor(() =>
@@ -274,7 +276,7 @@ describe("Plugins Added and Manual add", () => {
       }),
     );
     await waitFor(() =>
-      expect(view.container.querySelector('[data-form="skill-edit"]')).toBeNull(),
+      expect(view.baseElement.querySelector('[data-form="skill-edit"]')).toBeNull(),
     );
     expect(element(view, '[data-manage-skill="k2"]').textContent).not.toContain("Script files");
   });
@@ -300,11 +302,11 @@ describe("Plugins Added and Manual add", () => {
     click(element(view, '[data-skill="k2"] .plugin-row__action'));
     click(button(view, "Edit Skill"));
     await waitFor(() =>
-      expect(view.container.querySelector('input[name="skill_edit_description"]')).toBeTruthy(),
+      expect(view.baseElement.querySelector('input[name="skill_edit_description"]')).toBeTruthy(),
     );
     click(button(view, "Edit scripts"));
 
-    expect(view.container.textContent).toContain("Some script contents are not loaded.");
+    expect(view.baseElement.textContent).toContain("Some script contents are not loaded.");
     const row = element(view, '[data-form="skill-edit"] [data-script-name="script-20.py"]');
     const load = [...row.querySelectorAll("button")].find(
       (known) => known.textContent?.trim() === "Load",
@@ -361,7 +363,7 @@ describe("Plugins Added and Manual add", () => {
     click(element(view, '[data-skill="k2"] .plugin-row__action'));
     click(button(view, "Edit Skill"));
     await waitFor(() =>
-      expect(view.container.querySelector('input[name="skill_edit_description"]')).toBeTruthy(),
+      expect(view.baseElement.querySelector('input[name="skill_edit_description"]')).toBeTruthy(),
     );
     click(button(view, "Edit scripts"));
 
@@ -390,7 +392,7 @@ describe("Plugins Added and Manual add", () => {
     click(element(view, '[data-skill="k2"] .plugin-row__action'));
     click(button(view, "Edit Skill"));
     await waitFor(() =>
-      expect(view.container.querySelector('input[name="skill_edit_description"]')).toBeTruthy(),
+      expect(view.baseElement.querySelector('input[name="skill_edit_description"]')).toBeTruthy(),
     );
     flush(() => fireEvent.submit(element(view, '[data-form="skill-edit"]')));
 
@@ -402,7 +404,7 @@ describe("Plugins Added and Manual add", () => {
     expect(description.getAttribute("aria-invalid")).toBe("true");
     expect(description.getAttribute("aria-describedby")).toBe(alert.id);
     await waitFor(() => expect(document.activeElement).toBe(alert));
-    expect(view.container.querySelector('[data-form="skill-edit"]')).toBeTruthy();
+    expect(view.baseElement.querySelector('[data-form="skill-edit"]')).toBeTruthy();
     expect(element<HTMLInputElement>(view, '[data-plugin-bot="b1"] input').checked).toBe(true);
     expect(space.skills.find((skill) => skill.id === "k2")?.description).toBe(
       "Keeps notes for its own Bot.",
@@ -432,7 +434,9 @@ describe("Plugins Added and Manual add", () => {
     type(element<HTMLInputElement>(view, 'input[name="plugin_source"]'), source);
     flush(() => fireEvent.submit(element(view, 'form[data-form="source-install"]')));
 
-    await waitFor(() => expect(view.container.querySelector("[data-package-detail]")).toBeTruthy());
+    await waitFor(() =>
+      expect(view.baseElement.querySelector("[data-package-detail]")).toBeTruthy(),
+    );
     expect(element(view, ".library__head h1").textContent).toBe("custom");
     expect(space.asked).toContain("plugin_preview");
     click(button(view, "Install"));
@@ -442,7 +446,7 @@ describe("Plugins Added and Manual add", () => {
       source,
       digest: space.sourcePreviews[source]?.digest,
     });
-    await waitFor(() => expect(view.container.querySelector("[data-add-flow]")).toBeTruthy());
+    await waitFor(() => expect(view.baseElement.querySelector("[data-add-flow]")).toBeTruthy());
     expect(element(view, "[data-add-flow]").closest(".library-scroll")).toBeTruthy();
     expect(element(view, ".library__head h1").textContent).toBe("custom");
   });
@@ -469,10 +473,12 @@ describe("Plugins Added and Manual add", () => {
     click(button(view, "From a repository or URL"));
     type(element<HTMLInputElement>(view, 'input[name="plugin_source"]'), source);
     flush(() => fireEvent.submit(element(view, 'form[data-form="source-install"]')));
-    await waitFor(() => expect(view.container.querySelector("[data-package-detail]")).toBeTruthy());
+    await waitFor(() =>
+      expect(view.baseElement.querySelector("[data-package-detail]")).toBeTruthy(),
+    );
 
     click(element(view, "[data-plugins-back]"));
-    await waitFor(() => expect(view.container.querySelector("[data-manual-add]")).toBeTruthy());
+    await waitFor(() => expect(view.baseElement.querySelector("[data-manual-add]")).toBeTruthy());
     expect(button(view, "From a repository or URL").getAttribute("aria-pressed")).toBe("true");
     expect(element<HTMLInputElement>(view, 'input[name="plugin_source"]').value).toBe(source);
   });
@@ -500,11 +506,13 @@ describe("Plugins Added and Manual add", () => {
     type(element<HTMLInputElement>(view, 'input[name="plugin_source"]'), source);
     flush(() => fireEvent.submit(element(view, 'form[data-form="source-install"]')));
 
-    await waitFor(() => expect(view.container.querySelector("[data-package-detail]")).toBeTruthy());
-    expect(view.container.querySelector("[data-package-detail]")?.textContent).toContain(
+    await waitFor(() =>
+      expect(view.baseElement.querySelector("[data-package-detail]")).toBeTruthy(),
+    );
+    expect(view.baseElement.querySelector("[data-package-detail]")?.textContent).toContain(
       "A package with this name is already added.",
     );
-    expect(view.container.querySelector("[data-package-detail]")?.textContent).toContain(
+    expect(view.baseElement.querySelector("[data-package-detail]")?.textContent).toContain(
       "Use its directory entry to update it.",
     );
     expect(maybeButton(view, "Install")).toBeNull();
@@ -541,8 +549,10 @@ describe("Plugins Added and Manual add", () => {
     type(element<HTMLInputElement>(view, 'input[name="plugin_source"]'), source);
     flush(() => fireEvent.submit(element(view, 'form[data-form="source-install"]')));
 
-    await waitFor(() => expect(view.container.querySelector("[data-package-detail]")).toBeTruthy());
-    const text = view.container.querySelector("[data-package-detail]")?.textContent ?? "";
+    await waitFor(() =>
+      expect(view.baseElement.querySelector("[data-package-detail]")).toBeTruthy(),
+    );
+    const text = view.baseElement.querySelector("[data-package-detail]")?.textContent ?? "";
     expect(text).toContain("A package with this name is already added.");
     expect(text).not.toContain("Use its directory entry to update it.");
   });
@@ -571,8 +581,10 @@ describe("Plugins Added and Manual add", () => {
     type(element<HTMLInputElement>(view, 'input[name="plugin_source"]'), source);
     flush(() => fireEvent.submit(element(view, 'form[data-form="source-install"]')));
 
-    await waitFor(() => expect(view.container.querySelector("[data-package-detail]")).toBeTruthy());
-    expect(view.container.querySelector("[data-package-detail]")?.textContent).toContain(
+    await waitFor(() =>
+      expect(view.baseElement.querySelector("[data-package-detail]")).toBeTruthy(),
+    );
+    expect(view.baseElement.querySelector("[data-package-detail]")?.textContent).toContain(
       "Installed packages could not be confirmed.",
     );
     expect(maybeButton(view, "Install")).toBeNull();
@@ -600,28 +612,32 @@ describe("Plugins Added and Manual add", () => {
     space.signInState = "finished";
     await waitFor(() => expect(space.asked).toContain("mcp_sign_in_status"), { timeout: 4000 });
     await waitFor(() => expect(space.servers.some((server) => server.name === "Docs")).toBe(true));
-    await waitFor(() => expect(view.container.querySelector("[data-sign-in-fallback]")).toBeNull());
+    await waitFor(() =>
+      expect(view.baseElement.querySelector("[data-sign-in-fallback]")).toBeNull(),
+    );
   });
 
   it("keeps the Added summary and offers a retry when a detail read fails", async () => {
     const view = renderApp();
     await openPlugins(view);
-    await waitFor(() => expect(view.container.querySelector('[data-package="g1"]')).toBeTruthy());
-    await waitFor(() => expect(view.container.querySelector("[data-browse-name]")).toBeTruthy());
+    await waitFor(() => expect(view.baseElement.querySelector('[data-package="g1"]')).toBeTruthy());
+    await waitFor(() => expect(view.baseElement.querySelector("[data-browse-name]")).toBeTruthy());
 
     space.refuse.plugin_detail = new Error("detail unavailable");
     click(element(view, '[data-package="g1"] .plugin-row__action'));
-    await waitFor(() => expect(view.container.querySelector(".banner--error")).toBeTruthy());
+    await waitFor(() => expect(view.baseElement.querySelector(".banner--error")).toBeTruthy());
     // The known rows and the path to management stay put.
-    expect(view.container.querySelector('[data-package="g1"]')).toBeTruthy();
-    expect(view.container.querySelector('[data-plugins-tab-button="added"]')).toBeTruthy();
+    expect(view.baseElement.querySelector('[data-package="g1"]')).toBeTruthy();
+    expect(view.baseElement.querySelector('[data-plugins-tab-button="added"]')).toBeTruthy();
 
     space.refuse.plugin_detail = undefined;
     click(element(view, ".banner--error button"));
-    await waitFor(() => expect(view.container.querySelector(".banner--error")).toBeNull());
+    await waitFor(() => expect(view.baseElement.querySelector(".banner--error")).toBeNull());
     // Try again repeats the failed detail read rather than only refreshing
     // the list around it.
-    await waitFor(() => expect(view.container.querySelector("[data-package-detail]")).toBeTruthy());
+    await waitFor(() =>
+      expect(view.baseElement.querySelector("[data-package-detail]")).toBeTruthy(),
+    );
   });
 
   it("previews an Admin's Space URL first and installs the pinned package", async () => {
@@ -637,9 +653,9 @@ describe("Plugins Added and Manual add", () => {
 
     // The Admin's Space form is URL-first: a name is optional and no token is
     // asked for before the server's own sign-in.
-    expect(view.container.querySelector('form[data-form="mcp-url-preview"]')).toBeTruthy();
-    expect(view.container.querySelector('form[data-form="mcp-add"]')).toBeNull();
-    expect(view.container.querySelector('input[name="server_token"]')).toBeNull();
+    expect(view.baseElement.querySelector('form[data-form="mcp-url-preview"]')).toBeTruthy();
+    expect(view.baseElement.querySelector('form[data-form="mcp-add"]')).toBeNull();
+    expect(view.baseElement.querySelector('input[name="server_token"]')).toBeNull();
     expect(button(view, "Preview & Add").disabled).toBe(true);
     type(element<HTMLInputElement>(view, 'input[name="server_url"]'), url);
     flush(() => fireEvent.submit(element(view, 'form[data-form="mcp-url-preview"]')));
@@ -649,8 +665,10 @@ describe("Plugins Added and Manual add", () => {
       url,
       from_public_directory: false,
     });
-    await waitFor(() => expect(view.container.querySelector("[data-package-detail]")).toBeTruthy());
-    const detail = view.container.querySelector("[data-package-detail]");
+    await waitFor(() =>
+      expect(view.baseElement.querySelector("[data-package-detail]")).toBeTruthy(),
+    );
+    const detail = view.baseElement.querySelector("[data-package-detail]");
     expect(element(view, ".library__head h1").textContent).toBe("drawio");
     expect(detail?.textContent).toContain("Create and edit diagrams.");
     expect(detail?.textContent).toContain("Sign-in required");
@@ -668,11 +686,11 @@ describe("Plugins Added and Manual add", () => {
       expected_digest: preview.package.digest,
     });
     await waitFor(() =>
-      expect(view.container.querySelector("[data-add-flow]")?.getAttribute("data-add-flow")).toBe(
+      expect(view.baseElement.querySelector("[data-add-flow]")?.getAttribute("data-add-flow")).toBe(
         "connect",
       ),
     );
-    expect(view.container.textContent).toContain("Connect drawio");
+    expect(view.baseElement.textContent).toContain("Connect drawio");
   });
 
   it("sends the optional name with a URL preview and keeps the URL response on failure", async () => {
@@ -689,7 +707,9 @@ describe("Plugins Added and Manual add", () => {
       name: "Docs",
       from_public_directory: false,
     });
-    await waitFor(() => expect(view.container.querySelector("[data-package-detail]")).toBeTruthy());
+    await waitFor(() =>
+      expect(view.baseElement.querySelector("[data-package-detail]")).toBeTruthy(),
+    );
   });
 
   it("hides the custom MCP URL form when the Deployment disables custom URLs", async () => {
@@ -699,9 +719,9 @@ describe("Plugins Added and Manual add", () => {
     expect(element(view, "[data-mcp-url-disabled]").textContent).toContain(
       "Custom MCP URLs are turned off by this deployment.",
     );
-    expect(view.container.querySelector('form[data-form="mcp-url-preview"]')).toBeNull();
-    expect(view.container.querySelector('form[data-form="mcp-add"]')).toBeNull();
-    expect(view.container.querySelector('input[name="server_url"]')).toBeNull();
+    expect(view.baseElement.querySelector('form[data-form="mcp-url-preview"]')).toBeNull();
+    expect(view.baseElement.querySelector('form[data-form="mcp-add"]')).toBeNull();
+    expect(view.baseElement.querySelector('input[name="server_url"]')).toBeNull();
     // Skills and source packages keep their own manual paths.
     expect(button(view, "Custom Skills")).toBeTruthy();
     expect(button(view, "From a repository or URL")).toBeTruthy();
@@ -714,8 +734,8 @@ describe("Plugins Added and Manual add", () => {
     const view = renderApp();
     await openManual(view);
     expect(element(view, "[data-mcp-url-disabled]")).toBeTruthy();
-    expect(view.container.querySelector('input[name="server_url"]')).toBeNull();
-    expect(view.container.querySelector('input[name="server_token"]')).toBeNull();
+    expect(view.baseElement.querySelector('input[name="server_url"]')).toBeNull();
+    expect(view.baseElement.querySelector('input[name="server_token"]')).toBeNull();
   });
 
   it("defaults an Admin in a one-member Space to Space scope", async () => {
@@ -727,8 +747,8 @@ describe("Plugins Added and Manual add", () => {
     expect(scopeButtons[0]?.getAttribute("aria-pressed")).toBe("true");
     // The Space choice opens the URL-first package form rather than the
     // personal token form.
-    expect(view.container.querySelector('form[data-form="mcp-url-preview"]')).toBeTruthy();
-    expect(view.container.querySelector('form[data-form="mcp-add"]')).toBeNull();
+    expect(view.baseElement.querySelector('form[data-form="mcp-url-preview"]')).toBeTruthy();
+    expect(view.baseElement.querySelector('form[data-form="mcp-add"]')).toBeNull();
   });
 
   it("keeps an Admin's personal choice on the legacy token form", async () => {
@@ -738,7 +758,7 @@ describe("Plugins Added and Manual add", () => {
     const scopeGroup = element(view, 'fieldset[aria-label="Connection access"]');
     const personal = Array.from(scopeGroup.querySelectorAll<HTMLButtonElement>("button"))[1];
     flush(() => fireEvent.click(personal as HTMLButtonElement));
-    expect(view.container.querySelector('form[data-form="mcp-url-preview"]')).toBeNull();
+    expect(view.baseElement.querySelector('form[data-form="mcp-url-preview"]')).toBeNull();
     const form = element(view, 'form[data-form="mcp-add"]');
     type(
       element<HTMLInputElement>(view, 'form[data-form="mcp-add"] input[name="server_name"]'),

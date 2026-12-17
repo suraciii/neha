@@ -322,6 +322,15 @@ describe("App roster", () => {
       ).toBe("The Primary Bot could not be changed."),
     );
     expect(view.baseElement.querySelector("[data-bot-menu-panel]")).toBeTruthy();
+    const panel = view.baseElement.querySelector<HTMLElement>("[data-bot-menu-panel]");
+    if (!panel) throw new Error("no Bot menu panel");
+    // The refusal leaves the keyboard inside the still-open menu: the next
+    // arrow keeps walking its items instead of starting from the row.
+    expect(panel.contains(document.activeElement)).toBe(true);
+    const beforeArrow = document.activeElement;
+    flush(() => fireEvent.keyDown(beforeArrow as Element, { key: "ArrowDown" }));
+    expect(panel.contains(document.activeElement)).toBe(true);
+    expect(document.activeElement).not.toBe(beforeArrow);
 
     // Choosing another Chat clears the refusal: the next menu never shows the
     // previous Chat's error.
@@ -951,6 +960,28 @@ describe("App roster", () => {
     await waitFor(() => expect(view.baseElement.querySelector(".roster__peek")).toBeNull());
     expect(document.activeElement).toBe(primaryRow);
     expect(element(view, ".chat__name-text").textContent).toBe("Scout");
+
+    // Tab from the row steps into the portaled preview; Shift+Tab from its
+    // first control returns to the row, and Tab off its last control closes
+    // the preview and leaves the keyboard where the reader started.
+    await Promise.resolve();
+    primaryRow.blur();
+    flush(() => primaryRow.focus());
+    await waitFor(() => expect(element(view, ".roster__peek")).toBeTruthy());
+    flush(() => fireEvent.keyDown(primaryRow, { key: "Tab" }));
+    const peekBody = element<HTMLButtonElement>(view, ".roster__peek-body");
+    expect(document.activeElement).toBe(peekBody);
+    flush(() => fireEvent.keyDown(peekBody, { key: "Tab", shiftKey: true }));
+    expect(document.activeElement).toBe(primaryRow);
+    flush(() => peekBody.focus());
+    const peekMore = element<HTMLButtonElement>(view, ".roster__peek-more");
+    flush(() => peekMore.focus());
+    expect(document.activeElement).toBe(peekMore);
+    flush(() => fireEvent.keyDown(peekMore, { key: "Tab" }));
+    await waitFor(() => expect(view.baseElement.querySelector(".roster__peek")).toBeNull());
+    expect(document.activeElement).toBe(primaryRow);
+    // The programmatic return settles before the reader's next Tab.
+    await Promise.resolve();
 
     // Scrolling the roster closes it too.
     primaryRow.blur();

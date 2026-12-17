@@ -27,44 +27,11 @@
     letter-spacing: var(--tracking-tight);
   }
 
-  .added__count {
-    display: inline-grid;
-    place-items: center;
-    min-width: 20px;
-    height: 20px;
-    padding: 0 6px;
-    border-radius: var(--r-pill);
-    background: var(--accent-wash);
-    color: var(--ink-3);
-    font-size: var(--text-sm);
-    font-weight: 500;
-    font-variant-numeric: tabular-nums;
-  }
-
   /* Manage is a quiet text action with a 40px line; the chevron says it leaves
    the compact list for the management screen. */
 
   .added__manage-button {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    min-height: var(--h-ctl-md);
     margin-right: -6px;
-    padding: 0 6px;
-    border-radius: var(--r-sm);
-    color: var(--ink-3);
-    font-size: var(--text-sm);
-    font-weight: 500;
-    white-space: nowrap;
-  }
-
-  .added__manage-button:hover:not(:disabled) {
-    background: var(--ink-hover-soft);
-    color: var(--ink);
-  }
-
-  .added__manage-button .icon {
-    color: var(--ink-4);
   }
 
   .added__list {
@@ -173,14 +140,9 @@
   .added__stack .bav {
     --bav-size: 24px;
     --bav-dot: 5px;
-    --bav-ground: var(--bg);
+    --bav-ground: var(--raised);
     overflow: hidden;
     border-radius: 50%;
-    background: var(--bg);
-  }
-
-  .library-layer--floating .added__stack .bav {
-    --bav-ground: var(--raised);
     background: var(--raised);
   }
 
@@ -241,8 +203,8 @@
   }
 
   .added__row > .plugin-row__action:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: 2px;
+    outline: none;
+    box-shadow: var(--focus-ring);
   }
 
   .added__row > .plugin-row__action:hover:not(:disabled) {
@@ -263,8 +225,7 @@
     border-bottom: 1px solid var(--line-soft);
   }
 
-  .added__manage > .btn,
-  .added__manage > .link-btn {
+  .added__manage > .btn {
     justify-self: start;
   }
 
@@ -276,7 +237,6 @@
 
   .added__empty-line {
     margin-top: var(--sp-4);
-    font-size: var(--text-sm);
   }
 
   /* The management screen narrows its own list. The search field mirrors
@@ -299,13 +259,7 @@
   }
 
   .added__no-match {
-    display: grid;
-    justify-items: start;
-    gap: var(--sp-3);
     margin-top: var(--sp-5);
-    padding: var(--sp-5) 0;
-    color: var(--ink-4);
-    font-size: var(--text-sm);
   }
 
   .added__group {

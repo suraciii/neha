@@ -1513,7 +1513,7 @@ export type InvitationChanged = Record<symbol, never>;
  * approval mode: the policy says whether the machine's actions ask at all,
  * the mode says how the boundaries that always ask are answered.
  */
-export type LocalExecutionPolicy = "allow" | "ask_first" | "ask_every" | "disabled";
+export type LocalExecutionPolicy = "allow" | "ask_first" | "ask_every";
 
 /**
  * The data of `neha.computer.execution_policy`.
@@ -2872,14 +2872,28 @@ usage: Usage | null,
  */
 error: string | null,
 /**
- * Whether the Run read text it did not write.
+ * Whether the Run read text it did not write (the aggregate level).
  *
- * `false` is a Run that read only the Conversation itself, `true` one
- * that read external untrusted text, and a missing value a record written
- * before the field existed. A reader treats a missing value as tainted,
- * so an old end can never launder a Run.
+ * `true` covers both its own Computer's shell, file, screen, and Computer
+ * MCP reads and content from outside that Computer. It is the level
+ * durable Space writes and Subagent inheritance respect; Local mutations
+ * use [`Self::external_taint`]. `false` is a Run that read only the
+ * Conversation itself, and a missing value is a record written before the
+ * field existed. A reader treats a missing value as tainted, so an old
+ * end can never launder a Run.
  */
 tainted: boolean | null,
+/**
+ * Whether the Run read content from outside its Computer.
+ *
+ * `true` means a Space MCP answer, an open-web read, a Library Page,
+ * another Computer, a Watcher or ProcessEvent input, or a Subagent that
+ * read one reached the Run. A missing value is a record written before
+ * the field existed: a reader treats it as external, so an old end can
+ * never launder a Run on the external axis either. Every new end records
+ * this value explicitly.
+ */
+external_taint: boolean | null,
 /**
  * Whether Subagents this Run spawned were still active or awaiting
  * delivery when it ended.

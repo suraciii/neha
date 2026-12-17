@@ -32,10 +32,10 @@ import { botStateOf } from "@/shared/lib/botState";
 import { canManageGroup, compareBotIds } from "@/shared/lib/domain";
 import { plainPreview, timeOfDay } from "@/shared/lib/format";
 import { botModelReadiness } from "@/shared/lib/modelPresentation";
-import { openShortcutLayer } from "@/shared/lib/shortcuts";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import Icon from "@/shared/ui/Icon";
-import { MenuItem, MenuPanel } from "@/shared/ui/Menu";
+import IconButton from "@/shared/ui/IconButton";
+import { type MenuCloseReason, MenuItem, MenuPanel, MenuSeparator } from "@/shared/ui/Menu";
 import Popover from "@/shared/ui/Popover";
 import type { ConsoleLinks } from "./consoleLinks";
 import { GroupRow, NewGroupSheet } from "./Groups";
@@ -45,7 +45,6 @@ import RosterAccountMenu from "./RosterAccountMenu";
 import RosterAppsMenu from "./RosterAppsMenu";
 import RosterBoardsSection from "./RosterBoardsSection";
 import RosterNewMenu from "./RosterNewMenu";
-import { onMenuKeydown } from "./rosterMenu";
 import "./Roster.css";
 
 // The views beside the roster. Settings opens over the current view.
@@ -203,8 +202,7 @@ export default function Roster(props: RosterProps) {
   // It is a read-only look at the Chat's latest Message: opening it neither
   // switches the Chat nor clears its unread mark.
   const [peek, setPeek] = createSignal<HTMLButtonElement | null>(null);
-  const [peekAt, setPeekAt] = createSignal<{ left: number; top: number } | null>(null);
-  let peekCard: HTMLDivElement | undefined;
+  let peekPanel: HTMLDivElement | undefined;
   let peekTimer: ReturnType<typeof setTimeout> | undefined;
   let peekHideTimer: ReturnType<typeof setTimeout> | undefined;
   let suppressPeekFocus = false;
@@ -455,27 +453,7 @@ export default function Roster(props: RosterProps) {
 
   function closePeek() {
     clearPeekTimers();
-    setPeekAt(null);
     setPeek(null);
-  }
-
-  // The preview is fixed to the viewport beside its card, so the scrolling
-  // list never clips it. It is measured once rendered, then clamped inside the
-  // window on both axes.
-  function placePeek() {
-    const row = peek();
-    const card = peekCard;
-    if (!row || !card) return;
-    const box = row.getBoundingClientRect();
-    const width = card.offsetWidth || 272;
-    const height = card.offsetHeight || 96;
-    setPeekAt({
-      left: Math.min(Math.max(12, box.right + 10), Math.max(12, window.innerWidth - width - 12)),
-      top: Math.max(
-        12,
-        Math.min(window.innerHeight - height - 12, box.top + (box.height - height) / 2),
-      ),
-    });
   }
 
   function openPeek(row: HTMLButtonElement) {
@@ -485,8 +463,12 @@ export default function Roster(props: RosterProps) {
     const box = row.getBoundingClientRect();
     if (box.top < 0 || box.bottom > window.innerHeight) return;
     clearPeekTimers();
-    setPeekAt(null);
     setPeek(row);
+  }
+
+  function cancelPeekHide() {
+    clearTimeout(peekHideTimer);
+    peekHideTimer = undefined;
   }
 
   function hidePeekSoon() {
@@ -496,7 +478,10 @@ export default function Roster(props: RosterProps) {
     peekHideTimer = setTimeout(() => {
       peekHideTimer = undefined;
       if (peek() === null) return;
-      if (!peek()?.parentElement?.contains(document.activeElement)) closePeek();
+      const active = document.activeElement;
+      if (peek()?.parentElement?.contains(active) || peekPanel?.contains(active)) return;
+      if (peekPanel?.matches(":hover")) return;
+      closePeek();
     }, PEEK_HIDE_MS);
   }
 
@@ -511,38 +496,14 @@ export default function Roster(props: RosterProps) {
     });
   }
 
-  // Escape, a scroll, a resize, or a window that loses focus all put the
-  // preview away; none of them touches the Chat underneath.
   createEffect(
     () => peek(),
     (row) => {
       if (!row) return;
-      queueMicrotask(placePeek);
-      const release = openShortcutLayer({
-        id: "roster-peek",
-        close: () => {
-          if (peekCard?.contains(document.activeElement)) focusQuiet(row);
-          closePeek();
-        },
-      });
-      const onPointerDown = (event: PointerEvent) => {
-        const target = event.target;
-        if (!(target instanceof Node)) return;
-        if (peekCard?.contains(target) || row.contains(target)) return;
-        closePeek();
-      };
-      const onScroll = () => closePeek();
-      document.addEventListener("pointerdown", onPointerDown, true);
-      window.addEventListener("scroll", onScroll, true);
-      window.addEventListener("resize", closePeek);
+      // A window that loses focus puts the preview away; none of it touches
+      // the Chat underneath.
       window.addEventListener("blur", closePeek);
-      return () => {
-        release();
-        document.removeEventListener("pointerdown", onPointerDown, true);
-        window.removeEventListener("scroll", onScroll, true);
-        window.removeEventListener("resize", closePeek);
-        window.removeEventListener("blur", closePeek);
-      };
+      return () => window.removeEventListener("blur", closePeek);
     },
   );
 
@@ -593,6 +554,14 @@ export default function Roster(props: RosterProps) {
     } else if (id !== null) {
       botMenuTrigger = undefined;
     }
+  }
+
+  // The menu panel closes itself on Escape, an outside press, or Tab; a
+  // chosen item waits for its own action to close the menu, so a refused
+  // Mute or Primary Bot change keeps its explanation on screen.
+  function onBotMenuClose(reason: MenuCloseReason) {
+    if (reason === "select") return;
+    closeBotMenu(reason === "escape");
   }
 
   function openGroupMenu(group: Group, trigger: HTMLElement) {
@@ -666,18 +635,6 @@ export default function Roster(props: RosterProps) {
     if (!props.canCreateBot || naming()) return;
     nameBot();
   });
-
-  createEffect(
-    () => botMenu(),
-    (id) => {
-      if (id === null) return;
-      queueMicrotask(() => {
-        document
-          .querySelector<HTMLElement>(`[data-bot-menu-panel="${id}"] [role="menuitem"]`)
-          ?.focus();
-      });
-    },
-  );
 
   // A row menu names one Chat. Leaving that Chat clears any refusal the menu
   // showed, so the next Bot's menu never opens on the previous Chat's error.
@@ -922,6 +879,11 @@ export default function Roster(props: RosterProps) {
                   const isPrimary = () => bot.primary === true && bot.owner === props.account.id;
                   let primaryRow: HTMLButtonElement | undefined;
                   const peeked = () => isPrimary() && peek() === primaryRow;
+                  const peekFocusable = () => [
+                    ...(peekPanel?.querySelectorAll<HTMLElement>(
+                      "button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled])",
+                    ) ?? []),
+                  ];
                   const previewPrimary = () => {
                     if (primaryRow && isPrimary() && !active()) openPeek(primaryRow);
                   };
@@ -954,7 +916,11 @@ export default function Roster(props: RosterProps) {
                       onFocusOut={(event) => {
                         if (!isPrimary()) return;
                         const next = event.relatedTarget;
-                        if (next instanceof Node && event.currentTarget.contains(next)) return;
+                        if (
+                          next instanceof Node &&
+                          (event.currentTarget.contains(next) || peekPanel?.contains(next))
+                        )
+                          return;
                         closePeek();
                       }}
                     >
@@ -997,6 +963,23 @@ export default function Roster(props: RosterProps) {
                           openBotMenu(bot, event.currentTarget);
                         }}
                         onKeyDown={(event) => {
+                          // The preview is portaled to the end of the body, so
+                          // Tab from the row steps into it instead of skipping
+                          // past the controls only a pointer could otherwise
+                          // reach.
+                          if (
+                            event.key === "Tab" &&
+                            !event.shiftKey &&
+                            peeked() &&
+                            event.target === event.currentTarget
+                          ) {
+                            const first = peekFocusable()[0];
+                            if (first) {
+                              event.preventDefault();
+                              first.focus();
+                              return;
+                            }
+                          }
                           if (
                             event.key !== "ContextMenu" &&
                             !(event.shiftKey && event.key === "F10")
@@ -1066,15 +1049,46 @@ export default function Roster(props: RosterProps) {
                           </Show>
                         </span>
                       </button>
-                      <Show when={peeked()}>
+                      <Popover
+                        anchor={primaryRow}
+                        open={peeked()}
+                        onClose={(reason) => {
+                          if (reason === "escape" && peekPanel?.contains(document.activeElement)) {
+                            focusQuiet(primaryRow);
+                          }
+                          closePeek();
+                        }}
+                        align="start"
+                        minWidth={274}
+                        maxWidth={274}
+                        role="dialog"
+                        label={bot.name}
+                        class="roster__peek"
+                        panelRef={(element) => {
+                          peekPanel = element;
+                        }}
+                        onKeyDown={(event) => {
+                          if (event.key !== "Tab") return;
+                          const controls = peekFocusable();
+                          const first = controls[0];
+                          const last = controls[controls.length - 1];
+                          const active = document.activeElement;
+                          if (event.shiftKey && active === first) {
+                            event.preventDefault();
+                            focusQuiet(primaryRow);
+                            return;
+                          }
+                          if (!event.shiftKey && active === last) {
+                            event.preventDefault();
+                            closePeek();
+                            focusQuiet(primaryRow);
+                          }
+                        }}
+                      >
                         <div
-                          class="roster__peek"
-                          ref={peekCard}
-                          style={{
-                            left: `${peekAt()?.left ?? 0}px`,
-                            top: `${peekAt()?.top ?? 0}px`,
-                            opacity: peekAt() ? "1" : "0",
-                          }}
+                          class="roster__peek-inner"
+                          onPointerEnter={cancelPeekHide}
+                          onPointerLeave={hidePeekSoon}
                         >
                           <button
                             class="roster__peek-body"
@@ -1103,30 +1117,30 @@ export default function Roster(props: RosterProps) {
                             </span>
                             <span class="roster__peek-text">{preview()}</span>
                           </button>
-                          <button
+                          <IconButton
+                            icon="more"
+                            label={t("notify.rowMenu", { name: bot.name })}
+                            size="sm"
                             class="roster__row-more roster__peek-more"
-                            type="button"
                             data-bot-menu={bot.id}
-                            aria-label={t("notify.rowMenu", { name: bot.name })}
-                            aria-haspopup="menu"
-                            aria-expanded={botMenu() === bot.id ? "true" : "false"}
+                            ariaHasPopup="menu"
+                            ariaExpanded={botMenu() === bot.id}
                             onClick={() => {
                               const row = primaryRow;
                               if (row) openBotMenu(bot, row);
                             }}
-                          >
-                            <Icon name="more" />
-                          </button>
+                          />
                         </div>
-                      </Show>
+                      </Popover>
                       <Show when={!peeked()}>
-                        <button
+                        <IconButton
+                          icon="more"
+                          label={t("notify.rowMenu", { name: bot.name })}
+                          size="sm"
                           class={`roster__row-more${props.mobile ? " roster__row-more--always" : ""}`}
-                          type="button"
                           data-bot-menu={bot.id}
-                          aria-label={t("notify.rowMenu", { name: bot.name })}
-                          aria-haspopup="menu"
-                          aria-expanded={botMenu() === bot.id ? "true" : "false"}
+                          ariaHasPopup="menu"
+                          ariaExpanded={botMenu() === bot.id}
                           onClick={(event) => {
                             if (botMenu() === bot.id) {
                               closeBotMenu();
@@ -1134,51 +1148,46 @@ export default function Roster(props: RosterProps) {
                             }
                             openBotMenu(bot, event.currentTarget);
                           }}
-                        >
-                          <Icon name="more" />
-                        </button>
+                        />
                       </Show>
-                      <Popover
+                      <MenuPanel
                         anchor={botMenuAnchor()}
                         open={botMenu() === bot.id}
-                        onClose={(reason) => closeBotMenu(reason === "escape")}
+                        onClose={onBotMenuClose}
+                        retainFocusOnSelect
                         align="start"
                         minWidth={200}
                         maxWidth={248}
-                        role="menu"
                         label={t("notify.rowMenu", { name: bot.name })}
-                        id={`bot-menu-${bot.id}`}
-                        class="action-menu"
-                        data-bot-menu={bot.id}
-                        data-bot-menu-panel={bot.id}
-                        onKeyDown={onMenuKeydown}
+                        panelRef={(element) => {
+                          element.id = `bot-menu-${bot.id}`;
+                          element.dataset.botMenu = bot.id;
+                          element.dataset.botMenuPanel = bot.id;
+                        }}
                       >
-                        <button
-                          class="action-menu__item"
-                          type="button"
-                          role="menuitem"
-                          aria-label={t("roster.menu.detailsFor", { name: bot.name })}
-                          onClick={() => {
+                        <MenuItem
+                          icon="info"
+                          label={t("roster.menu.details")}
+                          ariaLabel={t("roster.menu.detailsFor", { name: bot.name })}
+                          onSelect={() => {
                             closeBotMenu();
                             props.onDetails(bot);
                           }}
-                        >
-                          <Icon name="info" size="sm" />
-                          {t("roster.menu.details")}
-                        </button>
-                        <button
-                          class="action-menu__item"
-                          type="button"
-                          role="menuitem"
+                        />
+                        <MenuItem
+                          icon="bell"
+                          label={
+                            props.notificationMuted({ kind: "bot", bot: bot.id })
+                              ? t("notify.bot.unmute", { name: bot.name })
+                              : t("notify.bot.mute", { name: bot.name })
+                          }
                           data-mute-action={bot.id}
-                          disabled={props.notificationBusy({ kind: "bot", bot: bot.id })}
-                          onClick={() => void toggleBotMute(bot)}
-                        >
-                          <Icon name="bell" size="sm" />
-                          {props.notificationMuted({ kind: "bot", bot: bot.id })
-                            ? t("notify.bot.unmute", { name: bot.name })
-                            : t("notify.bot.mute", { name: bot.name })}
-                        </button>
+                          ariaDisabled={props.notificationBusy({ kind: "bot", bot: bot.id })}
+                          onSelect={() => {
+                            if (props.notificationBusy({ kind: "bot", bot: bot.id })) return;
+                            void toggleBotMute(bot);
+                          }}
+                        />
                         <Show when={botMuteError()}>
                           <p class="field__error" role="alert">
                             {t("notify.error")}
@@ -1191,17 +1200,13 @@ export default function Roster(props: RosterProps) {
                             props.onPrimaryBot
                           }
                         >
-                          <button
-                            class="action-menu__item"
-                            type="button"
-                            role="menuitem"
+                          <MenuItem
+                            icon="arrow-up"
+                            label={t("roster.primary.set", { name: bot.name })}
+                            ariaLabel={t("roster.primary.setFor", { name: bot.name })}
                             data-primary-action={bot.id}
-                            aria-label={t("roster.primary.setFor", { name: bot.name })}
-                            onClick={() => void setPrimary(bot)}
-                          >
-                            <Icon name="arrow-up" size="sm" />
-                            {t("roster.primary.set", { name: bot.name })}
-                          </button>
+                            onSelect={() => void setPrimary(bot)}
+                          />
                           <Show when={botPrimaryError()}>
                             <p class="field__error" role="alert">
                               {t("roster.primary.error")}
@@ -1209,22 +1214,19 @@ export default function Roster(props: RosterProps) {
                           </Show>
                         </Show>
                         <Show when={bot.owner === props.account.id}>
-                          <hr class="action-menu__sep" />
-                          <button
-                            class="action-menu__item action-menu__item--danger"
-                            type="button"
-                            role="menuitem"
+                          <MenuSeparator />
+                          <MenuItem
+                            icon="trash"
+                            danger
+                            label={t("roster.menu.delete", { name: bot.name })}
                             data-delete-action={bot.id}
-                            onClick={() => {
+                            onSelect={() => {
                               closeBotMenu();
                               props.onDelete(bot);
                             }}
-                          >
-                            <Icon name="trash" size="sm" />
-                            {t("roster.menu.delete", { name: bot.name })}
-                          </button>
+                          />
                         </Show>
-                      </Popover>
+                      </MenuPanel>
                     </div>
                   );
                 }}
@@ -1286,13 +1288,14 @@ export default function Roster(props: RosterProps) {
                       }
                     />
                     <Show when={props.onGroupSettings && canManageGroup(group, props.account)}>
-                      <button
+                      <IconButton
+                        icon="more"
+                        label={t("group.more", { name: group.name })}
+                        size="sm"
                         class={`roster__row-more${props.mobile ? " roster__row-more--always" : ""}`}
-                        type="button"
                         data-group-menu={group.id}
-                        aria-label={t("group.more", { name: group.name })}
-                        aria-haspopup="menu"
-                        aria-expanded={groupMenu() === group.id ? "true" : "false"}
+                        ariaHasPopup="menu"
+                        ariaExpanded={groupMenu() === group.id}
                         onClick={(event) => {
                           if (groupMenu() === group.id) {
                             closeGroupMenu();
@@ -1300,9 +1303,7 @@ export default function Roster(props: RosterProps) {
                           }
                           openGroupMenu(group, event.currentTarget);
                         }}
-                      >
-                        <Icon name="more" />
-                      </button>
+                      />
                     </Show>
                     <MenuPanel
                       anchor={groupMenuAnchor()}

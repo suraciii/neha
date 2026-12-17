@@ -78,6 +78,7 @@ import type {
   GroupMemberView,
   GroupRunSummary,
   GroupView,
+  LastMessagePreview,
   MemoryView,
   MessageView,
   ModelView,
@@ -245,6 +246,7 @@ export type {
   Handoff,
   IndexEntryView,
   InFlightMode,
+  LastMessagePreview,
   LocalExecutionPolicy,
   MemberQuotaMode,
   MemberQuotaStatus,
@@ -853,7 +855,17 @@ export type {
 export type ChannelSyncMode = "smart" | "wechat_only";
 
 // The command answers, generated from the Rust response types.
-import type { ComputerCapability, VaultRequest } from "@/generated/commands";
+import type { ComputerCapability, MessagePage, VaultRequest } from "@/generated/commands";
+
+// Normalizes a `chat_read` / `conversation_read` response across paginated and
+// legacy array shapes so callers always work with one typed page.
+export function unpackMessagePage(
+  raw: MessagePage | MessageView[] | null | undefined,
+): MessagePage {
+  if (Array.isArray(raw)) return { messages: raw, has_more: false };
+  if (raw && Array.isArray(raw.messages)) return raw;
+  return { messages: [], has_more: false };
+}
 
 export type {
   ApprovalCard,
@@ -881,6 +893,7 @@ export type {
   McpToolsResult,
   MemoryEntry,
   MemoryListResult as MemoryList,
+  MessagePage,
   NotificationListResult as NotificationList,
   PreviewModel,
   ProviderPreviewResult,

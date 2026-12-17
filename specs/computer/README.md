@@ -15,7 +15,7 @@ A Bot runs actions on a Hosted Computer, a Local Computer the User controls, or 
 - **Allow runs directly**: On the owner's attended Chat or a single-owner private Group or standalone, unarchived Board, Allow runs routine mutations without an Approval. A Run that read external content still asks before a mutation; reads and proven read-only shell pipelines stay direct.
 - **Resident native application control**: macOS and Windows x64 Local Computers prefer a verified, signed DSH Computer Use helper; Linux and Windows arm64 keep the `agent-desktop` driver. A Bot observes an application accessibility tree (`app_observe`) and runs bounded action batches (`app_act`) against refs from that observation, which a newer observation invalidates.
 - **Only guards that prevent real harm**: Local application control MUST refuse Neha's own application, desktop, and helper processes. Screenshots stay bounded memory-only pictures, blind Vault fills MUST NOT return value or length, and unconfirmed held-input cleanup blocks input until the desktop is inspected.
-- **One execution policy per machine**: The owner chooses Allow, Ask first, Ask every, or Paused for each Local Computer. Machines start at Ask first; Allow comes from first use or Settings, Ask first asks once per Bot, Ask every asks before each execution or write, and Paused refuses actions.
+- **One execution policy per machine**: The owner chooses Allow, Ask first, or Ask every for each Local Computer. Machines start at Ask first; Allow comes from first use or Settings, Ask first asks once per Bot, and Ask every asks before each execution or write.
 - **One working directory per Computer**: A Local Computer's owner sets one working directory, its Workspace root; a Bot has no own folder setting, and only a Run MAY name one. Each Bot works in a folder locked at creation from its name, beside an as-needed shared folder, as on a Hosted Computer.
 - **What still guards a Local Computer**: Process-tree cleanup, environment hygiene, and the built-in file tools' refusal of Neha's own configuration directories always apply. A Run that read external content MUST pass an Approval before it mutates the machine; its own commands, reads, and proven read-only shell pipelines stay clean.
 - **Background processes are terminals**: A Bot MAY leave a long-running command or an interactive terminal running past its Run. The Computer keeps its output and wakes the Bot when the process exits or goes quiet.
@@ -41,7 +41,7 @@ A Bot runs actions on a Hosted Computer, a Local Computer the User controls, or 
 - Wayland capture takes one portal screenshot per frame instead of a PipeWire stream.
 - Local Wayland control has no process-isolation protection: the compositor routes input to whatever window has focus, so Neha cannot exclude its own windows. The portal's user permission is the security boundary; control stays read-only unless the machine's owner accepts that unfenced risk and enables it.
 - Workspace save/restore and Workspace cleanup on Bot deletion are not yet implemented.
-- Full physical-machine verification for Local application control (macOS/Windows DSH CUA helper and Linux/Windows arm64 `agent-desktop` fallback), Wayland viewing/control, and Windows/macOS Screen viewing and input remains incomplete.
+- Physical-machine acceptance for Local app control (DSH helper and agent-desktop fallback), Wayland, Windows/macOS Screen input remains pending. Linux tests cover Local screen/app, browser, MCP, taint, review targets; Hosted-worker noVNC needs Docker.
 
 ## User stories
 

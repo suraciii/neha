@@ -52,7 +52,7 @@ export interface SettingsPageProps {
   onClose: () => void;
   // The app composes the Vault slice here only while its section is visible.
   vaultPanel: () => JSX.Element;
-  // A section that opens pages of its own names the open one in a phone's head.
+  // The Vault section names the open page through this head at both widths.
   sectionHead?: () => SettingsSectionHead | null;
   // A shell request that the Account pane open the Connect phone dialog when it
   // shows, from the desktop menu's "Connect phone…" entry.

@@ -99,18 +99,16 @@ pub enum ApprovalPlan {
     Wait(Box<ApprovalCard>),
 }
 
-/// Decides one action with the outside-taint evidence read from the record.
+/// Reads any cold external-taint evidence (Subagent history or evicted consumed
+/// deliveries) for `log.run` outside the State lock.
 ///
-/// A Subagent continuation replays earlier turns that may have left Hot, so
-/// the synchronous projection alone cannot prove its private history clean.
-pub async fn plan_approval_async(
+/// The approval boundary reads the external level: a parent, earlier turn, or
+/// consumed child delivery that only read its own Computer leaves no external
+/// content.
+async fn resolve_run_outside_taint(
     log: &RunLog<'_>,
-    call: &LoopCall,
-) -> Result<ApprovalPlan, LoopError> {
-    // Read only the continuation identity and Hot flags, then release the lock
-    // for the record query. The plan itself is built from a fresh State below
-    // so a drain or rule written during the query is not lost.
-    let history = {
+) -> Result<Option<crate::computer_access::ResolvedOutsideTaint>, LoopError> {
+    let evidence = {
         let state = log
             .state()
             .read()
@@ -120,14 +118,29 @@ pub async fn plan_approval_async(
             .get(&log.run)
             .ok_or_else(|| LoopError::Record("the run is gone".to_owned()))?
             .clone();
-        crate::computer_access::subagent_history(&state, &run)
+        crate::computer_access::cold_outside_taint(&state, &run)
     };
-    let outside = match history {
-        Some(history) => {
-            crate::computer_access::subagent_history_tainted(&log.store().reader(), &history).await
-        }
-        None => false,
-    };
+    match evidence {
+        Some(evidence) => Ok(Some(
+            crate::computer_access::resolve_outside_taint(&log.store().reader(), &evidence).await,
+        )),
+        None => Ok(None),
+    }
+}
+
+/// Decides one action with the outside-taint evidence read from the record.
+///
+/// A Subagent continuation replays earlier turns that may have left Hot, and a
+/// Run's consumed deliveries may have been evicted from Hot, so the synchronous
+/// projection alone cannot resolve cold taint evidence.
+pub async fn plan_approval_async(
+    log: &RunLog<'_>,
+    call: &LoopCall,
+) -> Result<ApprovalPlan, LoopError> {
+    // Read only the cold evidence keys under the State lock, then release it
+    // for the record query. The plan itself is built from a fresh State below
+    // so a drain or rule written during the query is not lost.
+    let outside = resolve_run_outside_taint(log).await?;
     // A `process_write` into a background session another Run started is a
     // cross-Run reach: the row's anchor names the Run that started it, while a
     // wake Run's own anchor is the same Message. Read that evidence outside
@@ -148,7 +161,7 @@ pub async fn plan_approval_async(
             log,
             call,
             None,
-            Some(outside),
+            outside.as_ref(),
             cross_run_background,
         )?
     };
@@ -196,6 +209,22 @@ pub fn plan_approval_bound(
     bound: Option<(&SshComputerConfig, &str)>,
 ) -> Result<ApprovalPlan, LoopError> {
     plan_approval_bound_with_taint(state, log, call, bound, None, false)
+}
+
+/// Asynchronous counterpart to [`plan_approval_bound`] that resolves cold
+/// Subagent history and evicted consumed deliveries from the projection before
+/// evaluating the approval policy against a fresh State snapshot.
+pub async fn plan_approval_bound_async(
+    log: &RunLog<'_>,
+    call: &LoopCall,
+    bound: Option<(&SshComputerConfig, &str)>,
+) -> Result<ApprovalPlan, LoopError> {
+    let outside = resolve_run_outside_taint(log).await?;
+    let state = log
+        .state()
+        .read()
+        .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+    plan_approval_bound_with_taint(&state, log, call, bound, outside.as_ref(), false)
 }
 
 /// Whether a `process_write` targets a background session another Run started.
@@ -316,7 +345,7 @@ fn plan_approval_bound_with_taint(
     log: &RunLog<'_>,
     call: &LoopCall,
     bound: Option<(&SshComputerConfig, &str)>,
-    outside_taint: Option<bool>,
+    outside_external: Option<&crate::computer_access::ResolvedOutsideTaint>,
     cross_run_background: bool,
 ) -> Result<ApprovalPlan, LoopError> {
     // A denied call never asks again in the same Run: repeating it is refused
@@ -491,11 +520,16 @@ fn plan_approval_bound_with_taint(
     // has no fence to consent to, so its own guard below decides every action.
     let local = computer_view.kind == "local";
     let ssh = computer_view.kind == "ssh";
-    // Whether this Run read text the target Computer did not produce. A Local
+    // Whether this Run read content from outside the target Computer. A Local
     // Computer now runs natively, so this is also the one prompt-injection
-    // boundary that gates its mutations.
-    let tainted = outside_taint.unwrap_or(false)
-        || crate::computer_access::tainted_outside_computer(state, &run, computer);
+    // boundary that gates its mutations. A Run's own commands, file reads,
+    // and screen never set it, so they add no card to the next action.
+    let external = crate::computer_access::tainted_outside_computer_with_cold(
+        state,
+        &run,
+        computer,
+        outside_external,
+    );
     // A Group's FirstUseLocal answer covers its own Run only, so it counts
     // beside the lasting first-use allowance and never writes one. The
     // process-write gate below uses it too: a background process outlives the
@@ -504,27 +538,16 @@ fn plan_approval_bound_with_taint(
     let first_use = local
         && !state.first_use_allowed(bot.id, log.acting, computer)
         && !state.local_run_allowed(log.run);
-    // Stopping a session is cleanup, not new execution. A paused Local
-    // Computer and a shared non-owner Bot still need to end background work
-    // the machine already started; the daemon only stops a session whose
-    // Space-derived owner key matches the Run's, so no approval is needed.
+    // Stopping a session is cleanup, not new execution. A shared non-owner Bot
+    // still needs to end background work the machine already started; the
+    // daemon only stops a session whose Space-derived owner key matches the
+    // Run's, so no approval is needed.
     if local && call.tool == neha_loop::tools::PROCESS_STOP {
         return Ok(ApprovalPlan::Allow(Dispatched {
             script: None,
             mcp: None,
             computer: (computer != home).then_some(computer),
         }));
-    }
-    // A paused Local Computer refuses every new action before any policy,
-    // stored rule, or same-Run consent can allow it: this is the owner's
-    // kill switch, so it runs before every early Allow below.
-    if local
-        && state.effective_local_execution_policy(&computer_view) == LocalExecutionPolicy::Disabled
-    {
-        return Ok(ApprovalPlan::Refuse(format!(
-            "execution on {} is paused, so nothing runs there now. Ask its owner to change Settings -> Computers.",
-            computer_view.name
-        )));
     }
     // A managed session runs on a Computer this Space hosts. An SSH host has
     // no session to start or reach, and asking for approval - or recording the
@@ -685,7 +708,7 @@ fn plan_approval_bound_with_taint(
             // terminal on it: the write asks once, and no lasting answer
             // covers it. A reviewer Model may judge the write but never waive
             // the card.
-            if tainted {
+            if external {
                 return Ok(process_card(ApprovalReason::Review, None, true));
             }
             if !solo {
@@ -698,29 +721,26 @@ fn plan_approval_bound_with_taint(
                     process_card(ApprovalReason::Rule, None, true)
                 });
             }
-            match policy {
-                LocalExecutionPolicy::Allow | LocalExecutionPolicy::AskFirst => {
-                    return Ok(ApprovalPlan::Allow(Dispatched {
-                        script: None,
-                        mcp: None,
-                        computer: (computer != home).then_some(computer),
-                    }));
-                }
-                LocalExecutionPolicy::AskEvery => {
-                    let never_ask = state.approval_mode(log.acting)
-                        == neha::record::ApprovalMode::NeverAsk
-                        && minimal_prompts_may_skip(state, &run);
-                    if never_ask {
-                        return Ok(ApprovalPlan::Allow(Dispatched {
-                            script: None,
-                            mcp: None,
-                            computer: (computer != home).then_some(computer),
-                        }));
-                    }
-                    return Ok(process_card(ApprovalReason::Rule, None, true));
-                }
-                LocalExecutionPolicy::Disabled => unreachable!("refused above"),
+            if matches!(
+                policy,
+                LocalExecutionPolicy::Allow | LocalExecutionPolicy::AskFirst
+            ) {
+                return Ok(ApprovalPlan::Allow(Dispatched {
+                    script: None,
+                    mcp: None,
+                    computer: (computer != home).then_some(computer),
+                }));
             }
+            let never_ask = state.approval_mode(log.acting) == neha::record::ApprovalMode::NeverAsk
+                && minimal_prompts_may_skip(state, &run);
+            if never_ask {
+                return Ok(ApprovalPlan::Allow(Dispatched {
+                    script: None,
+                    mcp: None,
+                    computer: (computer != home).then_some(computer),
+                }));
+            }
+            return Ok(process_card(ApprovalReason::Rule, None, true));
         }
         let cross_boundary = writes
             && crate::computer_access::requires_cross_boundary_card(
@@ -728,7 +748,7 @@ fn plan_approval_bound_with_taint(
                 granted,
                 computer == home && ssh,
                 local || ssh,
-                tainted,
+                external,
             );
         if cross_boundary {
             // A managed session's card names no source, no directory, and no
@@ -1028,7 +1048,7 @@ fn plan_approval_bound_with_taint(
             ));
         }
         if crate::computer_access::requires_cross_boundary_card(
-            &call.tool, granted, false, true, tainted,
+            &call.tool, granted, false, true, external,
         ) {
             // A granted Computer reached with outside content keeps the
             // existing one-time pivot card.
@@ -1088,7 +1108,7 @@ fn plan_approval_bound_with_taint(
         // (e) A Run that read external content may keep reading, but it may
         // not change the machine on the strength of the Allow policy. A
         // read-only pipeline still passes.
-        if tainted && tainted_mutation {
+        if external && tainted_mutation {
             return Ok(local_card(ApprovalReason::Review, None, true));
         }
         // (c) A shared container never inherits the owner's Allow shortcut:
@@ -1124,39 +1144,36 @@ fn plan_approval_bound_with_taint(
         }
         // (f) The owner's per-machine policy for a clean Run the boundaries
         // above did not catch: the owner's watched, solo conversation.
-        return match policy {
-            LocalExecutionPolicy::Allow => Ok(ApprovalPlan::Allow(local_dispatched())),
-            LocalExecutionPolicy::AskFirst => {
-                // The first-use card was raised above; a later mutation runs
-                // under the owner's consent.
-                Ok(ApprovalPlan::Allow(local_dispatched()))
-            }
-            LocalExecutionPolicy::AskEvery => {
-                match rule_decision {
-                    // A stored Allow rule (or a more specific Allow than Ask)
-                    // lets the routine action run without a card.
-                    Some(Decision::Allow) => Ok(ApprovalPlan::Allow(local_dispatched())),
-                    // The explicit Ask rule was answered above; a wait rule
-                    // here is unreachable but still fails closed.
-                    Some(Decision::Wait) => Ok(local_card(ApprovalReason::Rule, None, false)),
-                    None => {
-                        // Minimal prompts skips the routine AskEvery card,
-                        // never the taint or boundary cards above.
-                        if never_ask {
-                            return Ok(ApprovalPlan::Allow(local_dispatched()));
-                        }
-                        // A first script run keeps its own derived scope
-                        // above; an ordinary mutation offers the command or
-                        // path scope a later stored Allow rule would cover.
-                        Ok(local_card(
-                            ApprovalReason::Rule,
-                            lasting_scope_at(judged, judged_cwd, style),
-                            true,
-                        ))
-                    }
+        if matches!(
+            policy,
+            LocalExecutionPolicy::Allow | LocalExecutionPolicy::AskFirst
+        ) {
+            // The first-use card was raised above; the owner's Allow and
+            // AskFirst consent let a later mutation run directly.
+            return Ok(ApprovalPlan::Allow(local_dispatched()));
+        }
+        return match rule_decision {
+            // A stored Allow rule (or a more specific Allow than Ask) lets
+            // the routine action run without a card.
+            Some(Decision::Allow) => Ok(ApprovalPlan::Allow(local_dispatched())),
+            // The explicit Ask rule was answered above; a wait rule here is
+            // unreachable but still fails closed.
+            Some(Decision::Wait) => Ok(local_card(ApprovalReason::Rule, None, false)),
+            None => {
+                // Minimal prompts skips the routine AskEvery card, never the
+                // taint or boundary cards above.
+                if never_ask {
+                    return Ok(ApprovalPlan::Allow(local_dispatched()));
                 }
+                // A first script run keeps its own derived scope above; an
+                // ordinary mutation offers the command or path scope a later
+                // stored Allow rule would cover.
+                Ok(local_card(
+                    ApprovalReason::Rule,
+                    lasting_scope_at(judged, judged_cwd, style),
+                    true,
+                ))
             }
-            LocalExecutionPolicy::Disabled => unreachable!("refused above"),
         };
     }
     if !local
@@ -1244,7 +1261,7 @@ fn plan_approval_bound_with_taint(
         granted,
         home_ssh,
         local || ssh,
-        tainted,
+        external,
     );
     let (reason, rule, ambiguous) = if cross_boundary {
         // A Granted SSH Computer joins the cross-boundary guard: the Run read
@@ -1597,18 +1614,6 @@ fn transfer_precheck(
     let source = crate::computer_access::resolve_named_computer(state, run, bot, named)?;
     if source == destination {
         return Err("transfer_file needs two different Computers".to_owned());
-    }
-    // A paused Local Computer refuses to read as well as to write: the copy
-    // cannot leave a machine whose owner stopped execution, so the precheck
-    // refuses before a card can promise the source bytes.
-    if let Some(view) = state.computers.get(&source)
-        && view.kind == "local"
-        && state.effective_local_execution_policy(view) == LocalExecutionPolicy::Disabled
-    {
-        return Err(format!(
-            "execution on {} is paused, so nothing runs there now",
-            view.name
-        ));
     }
     // A read-only SSH Computer cannot receive a file: no answer could make the
     // host write it, so the check runs before the User is asked.

@@ -165,7 +165,13 @@ async fn bot_message(socket: &mut Socket, chat: Id, run: Id) -> Value {
     let messages = command(
         socket,
         Id::new(),
-        CommandCall::ChatRead { chat, from: None },
+        CommandCall::ChatRead {
+            chat,
+            from: None,
+            before_seq: None,
+            limit: None,
+            message: None,
+        },
     )
     .await;
     messages

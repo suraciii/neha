@@ -14,19 +14,19 @@ import TimeZonePicker from "./TimeZonePicker";
 
 function popover(): HTMLElement {
   // The picker is portaled, so it lives beside the rendered view.
-  const element = document.querySelector<HTMLElement>(".time-zone-picker__popover");
+  const element = document.querySelector<HTMLElement>(".combobox__popover");
   if (!element) throw new Error("no time zone popover");
   return element;
 }
 
 function searchField(): HTMLInputElement {
-  const input = popover().querySelector<HTMLInputElement>('input[type="search"]');
+  const input = popover().querySelector<HTMLInputElement>('input[role="combobox"]');
   if (!input) throw new Error("no search field");
   return input;
 }
 
-function choiceIds(): string[] {
-  return [...popover().querySelectorAll<HTMLElement>(".time-zone-picker__id")].map(
+function optionLabels(): string[] {
+  return [...popover().querySelectorAll<HTMLElement>(".combobox__option-label")].map(
     (node) => node.textContent ?? "",
   );
 }
@@ -71,6 +71,7 @@ function mockDeviceWithoutTimeZone(): () => void {
 
 afterEach(() => {
   cleanup();
+  document.body.replaceChildren();
   applyDesktopTimeZone(null, null);
   flush(() => refreshSystemTimeZone());
   flush(() => setLocale("en-US"));
@@ -88,19 +89,21 @@ describe("TimeZonePicker", () => {
     );
 
     typeSearch("new york");
-    expect(choiceIds()).toContain("America/New_York");
+    expect(optionLabels().some((label) => label.includes("America/New_York"))).toBe(true);
 
     typeSearch("china standard");
-    expect(choiceIds()).toContain("Asia/Shanghai");
-    expect(choiceIds()).not.toContain("America/New_York");
+    expect(optionLabels().some((label) => label.includes("Asia/Shanghai"))).toBe(true);
+    expect(optionLabels().some((label) => label.includes("America/New_York"))).toBe(false);
 
     // A quarter-hour offset no zone name spells appears through its label.
     typeSearch("+08:45");
-    expect(choiceIds()).toContain("Australia/Eucla");
+    expect(optionLabels().some((label) => label.includes("Australia/Eucla"))).toBe(true);
 
     typeSearch("zzzz");
-    expect(choiceIds()).toHaveLength(0);
-    expect(within(document.body).getByRole("status").textContent).toBe("No matches for “zzzz”.");
+    expect(optionLabels()).toHaveLength(0);
+    expect(popover().querySelector(".empty-state__title")?.textContent).toBe(
+      "No matches for “zzzz”.",
+    );
 
     // The words for the default answer find it too.
     typeSearch("current system time zone");
@@ -115,7 +118,7 @@ describe("TimeZonePicker", () => {
 
       const view = render(() => <TimeZonePicker />);
       expect(view.getByRole("button", { name: "Time zone" }).textContent).toMatch(
-        /^Follow system \(America\/New_York · UTC[+-]0[45]:00\)$/,
+        /^Follow system \(America\/New_York · UTC[+-]0[45]:00\)/,
       );
     } finally {
       restore();
@@ -127,7 +130,7 @@ describe("TimeZonePicker", () => {
   it("pins a zone, marks it selected, and returns to following the system", async () => {
     const view = render(() => <TimeZonePicker />);
     const trigger = view.getByRole<HTMLButtonElement>("button", { name: "Time zone" });
-    expect(trigger.textContent).toMatch(/^Follow system \(.+ · UTC[+-]\d{2}:\d{2}\)$/);
+    expect(trigger.textContent).toMatch(/^Follow system \(.+ · UTC[+-]\d{2}:\d{2}\)/);
     expect(trigger.getAttribute("aria-expanded")).toBe("false");
 
     openPicker(view);
@@ -135,14 +138,14 @@ describe("TimeZonePicker", () => {
     flush(() => fireEvent.click(within(popover()).getByRole("option", { name: /Asia\/Shanghai/ })));
     expect(timeZonePreference()).toBe("Asia/Shanghai");
     expect(localStorage.getItem("neha.time_zone")).toBe("Asia/Shanghai");
-    expect(trigger.textContent).toBe("Asia/Shanghai · UTC+08:00");
+    expect(trigger.textContent).toContain("Asia/Shanghai · UTC+08:00");
     expect(trigger.getAttribute("aria-expanded")).toBe("false");
     await waitFor(() => expect(document.activeElement).toBe(trigger));
 
     flush(() => fireEvent.click(trigger));
     const picked = within(popover()).getByRole("option", { name: /Asia\/Shanghai/ });
     expect(picked.getAttribute("aria-selected")).toBe("true");
-    expect(picked.querySelector(".time-zone-picker__check")).not.toBeNull();
+    expect(picked.querySelector(".combobox__check")).not.toBeNull();
     const follow = within(popover()).getByRole("option", { name: /Follow system/ });
     expect(follow.getAttribute("aria-selected")).toBe("false");
 
@@ -156,36 +159,30 @@ describe("TimeZonePicker", () => {
     const view = render(() => <TimeZonePicker />);
     const { trigger, search } = openPicker(view);
 
-    // An empty search starts on Follow system, the list's first row.
-    flush(() => fireEvent.keyDown(search, { key: "ArrowDown" }));
+    // An empty search starts highlighted on Follow system, the current choice.
     expect(popover().querySelector('[role="option"][data-active="true"]')?.textContent).toContain(
       "Follow system",
     );
 
-    // Typing resets the highlight; one ArrowDown lands on the only match.
+    // Typing resets the highlight to the only match.
     typeSearch("shanghai");
-    flush(() => fireEvent.keyDown(search, { key: "ArrowDown" }));
     expect(popover().querySelector('[role="option"][data-active="true"]')?.textContent).toContain(
       "Asia/Shanghai",
     );
 
     flush(() => fireEvent.keyDown(search, { key: "Enter" }));
     expect(timeZonePreference()).toBe("Asia/Shanghai");
-    expect(document.querySelector(".time-zone-picker__popover")).toBeNull();
+    expect(document.querySelector(".combobox__popover")).toBeNull();
     await waitFor(() => expect(document.activeElement).toBe(trigger));
   });
 
-  it("clears the search on the first Escape and closes on the second", async () => {
+  it("closes on Escape and returns focus to the trigger", async () => {
     const view = render(() => <TimeZonePicker />);
     const { trigger, search } = openPicker(view);
     typeSearch("shanghai");
 
     flush(() => fireEvent.keyDown(search, { key: "Escape" }));
-    expect(search.value).toBe("");
-    expect(document.querySelector(".time-zone-picker__popover")).not.toBeNull();
-
-    flush(() => fireEvent.keyDown(search, { key: "Escape" }));
-    expect(document.querySelector(".time-zone-picker__popover")).toBeNull();
+    expect(document.querySelector(".combobox__popover")).toBeNull();
     await waitFor(() => expect(document.activeElement).toBe(trigger));
   });
 
@@ -210,24 +207,24 @@ describe("TimeZonePicker", () => {
       // typed query nor bubble up to close the picker.
       flush(() => fireEvent.keyDown(search, { key: "Escape", isComposing: true }));
       expect(search.value).toBe("shanghai");
-      expect(document.querySelector(".time-zone-picker__popover")).not.toBeNull();
+      expect(document.querySelector(".combobox__popover")).not.toBeNull();
       flush(() => fireEvent.keyDown(search, { key: "Escape", keyCode: 229 }));
       expect(search.value).toBe("shanghai");
-      expect(document.querySelector(".time-zone-picker__popover")).not.toBeNull();
+      expect(document.querySelector(".combobox__popover")).not.toBeNull();
       expect(settingsEscape).not.toHaveBeenCalled();
       typeSearch("");
       flush(() => fireEvent.keyDown(search, { key: "Escape", isComposing: true }));
-      expect(document.querySelector(".time-zone-picker__popover")).not.toBeNull();
+      expect(document.querySelector(".combobox__popover")).not.toBeNull();
 
       // Enter confirms the composition; a highlighted row must not be chosen.
       flush(() => fireEvent.keyDown(search, { key: "ArrowDown" }));
       expect(popover().querySelector('[role="option"][data-active="true"]')).not.toBeNull();
       flush(() => fireEvent.keyDown(search, { key: "Enter", isComposing: true }));
       expect(timeZonePreference()).toBe("system");
-      expect(document.querySelector(".time-zone-picker__popover")).not.toBeNull();
+      expect(document.querySelector(".combobox__popover")).not.toBeNull();
       flush(() => fireEvent.keyDown(search, { key: "Enter", keyCode: 229 }));
       expect(timeZonePreference()).toBe("system");
-      expect(document.querySelector(".time-zone-picker__popover")).not.toBeNull();
+      expect(document.querySelector(".combobox__popover")).not.toBeNull();
       expect(settingsEscape).not.toHaveBeenCalled();
     } finally {
       document.removeEventListener("keydown", onKeyDown);
@@ -242,13 +239,13 @@ describe("TimeZonePicker", () => {
     try {
       const view = render(() => <TimeZonePicker />);
       const trigger = view.getByRole("button", { name: "时区" });
-      expect(trigger.textContent).toBe("Asia/Tokyo · UTC+09:00");
+      expect(trigger.textContent).toContain("Asia/Tokyo · UTC+09:00");
       expect(spy).not.toHaveBeenCalled();
-      expect(document.querySelector(".time-zone-picker__popover")).toBeNull();
+      expect(document.querySelector(".combobox__popover")).toBeNull();
 
       flush(() => fireEvent.click(trigger));
       expect(spy).toHaveBeenCalled();
-      expect(choiceIds().length).toBeGreaterThan(300);
+      expect(optionLabels().length).toBeGreaterThan(300);
     } finally {
       spy.mockRestore();
     }

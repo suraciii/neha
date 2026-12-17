@@ -387,6 +387,7 @@ fn main() {
         neha_space_api::state::GroupMemberView,
         neha_space_api::state::GroupRunSummary,
         neha_space_api::state::GroupView,
+        neha_space_api::state::LastMessagePreview,
         neha_space_api::state::MemoryView,
         neha_space_api::state::MessageView,
         neha_space_api::state::ModelView,

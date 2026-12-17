@@ -3909,6 +3909,7 @@ async fn a_finished_actions_picture_is_stored_and_named_by_its_digest() {
         },
         trusted_mcp: neha_bot::run::TrustedMcp::default(),
         tainted: false,
+        external_taint: false,
         instruction: neha_bot::run::InstructionState::default(),
     };
     let action = Id::new();
@@ -5013,7 +5014,7 @@ async fn subagent_list_show_and_tool_prefer_waiting_over_queued_continuation() {
         role: neha::role::Role::Owner,
     };
     let context = space.context();
-    let listed = crate::commands::subagents::list(&context, &account, chat)
+    let listed = crate::commands::subagents::list(&context, &account, chat, None)
         .await
         .unwrap();
     assert_eq!(listed.result["subagents"][0]["status"], json!("waiting"));
@@ -6180,6 +6181,7 @@ mod read_details {
                         plan: None,
                         waiting: None,
                         background: None,
+                        last_message_preview: None,
                     },
                 );
                 state.runs.insert(run.id, run.clone());
@@ -6456,6 +6458,7 @@ mod read_details {
                 background: None,
                 canvas: None,
                 canvas_present: None,
+                last_message_preview: None,
             },
         );
         let mut group_run = details.run.clone();
@@ -7190,6 +7193,7 @@ mod read_details {
                     background: None,
                     canvas: None,
                     canvas_present: None,
+                    last_message_preview: None,
                 },
             );
         }
@@ -7217,11 +7221,18 @@ mod read_details {
                     conversation: group,
                     from: None,
                     thread: None,
+                    before_seq: None,
+                    limit: None,
+                    roots_only: false,
+                    message: None,
                 },
             )
             .await
             .unwrap();
-        assert_eq!(owner_read[0]["run_summary"]["has_details"], json!(true));
+        assert_eq!(
+            owner_read["messages"][0]["run_summary"]["has_details"],
+            json!(true)
+        );
         let spectator_read = details
             .call(
                 &outsider,
@@ -7229,12 +7240,16 @@ mod read_details {
                     conversation: group,
                     from: None,
                     thread: None,
+                    before_seq: None,
+                    limit: None,
+                    roots_only: false,
+                    message: None,
                 },
             )
             .await
             .unwrap();
         assert_eq!(
-            spectator_read[0].get("run_summary"),
+            spectator_read["messages"][0].get("run_summary"),
             None,
             "a group reader never reads another User's Run entry: {spectator_read}"
         );
@@ -7390,12 +7405,21 @@ mod read_details {
                 CommandCall::ChatRead {
                     chat: details.chat,
                     from: None,
+                    before_seq: None,
+                    limit: None,
+                    message: None,
                 },
             )
             .await
             .unwrap();
-        assert_eq!(read[0]["run_summary"]["has_details"], json!(false));
-        assert_eq!(read[0]["run_summary"]["has_reasoning"], json!(false));
+        assert_eq!(
+            read["messages"][0]["run_summary"]["has_details"],
+            json!(false)
+        );
+        assert_eq!(
+            read["messages"][0]["run_summary"]["has_reasoning"],
+            json!(false)
+        );
 
         let mut run = details.run.clone();
         run.actions
@@ -7425,15 +7449,25 @@ mod read_details {
                     conversation: details.chat,
                     from: None,
                     thread: None,
+                    before_seq: None,
+                    limit: None,
+                    roots_only: false,
+                    message: None,
                 },
             )
             .await
             .unwrap();
-        assert_eq!(read[0]["run_summary"]["action_count"], json!(1));
-        assert_eq!(read[0]["run_summary"]["has_reasoning"], json!(true));
-        assert_eq!(read[0]["run_summary"]["has_details"], json!(true));
+        assert_eq!(read["messages"][0]["run_summary"]["action_count"], json!(1));
+        assert_eq!(
+            read["messages"][0]["run_summary"]["has_reasoning"],
+            json!(true)
+        );
+        assert_eq!(
+            read["messages"][0]["run_summary"]["has_details"],
+            json!(true)
+        );
         assert!(
-            read[1].get("run_summary").is_none(),
+            read["messages"][1].get("run_summary").is_none(),
             "the User's own Message has no Run entry"
         );
     }
@@ -7469,13 +7503,22 @@ mod read_details {
                 CommandCall::ChatRead {
                     chat: details.chat,
                     from: None,
+                    before_seq: None,
+                    limit: None,
+                    message: None,
                 },
             )
             .await
             .unwrap();
-        assert_eq!(read[0]["run_summary"]["action_count"], json!(0));
-        assert_eq!(read[0]["run_summary"]["has_reasoning"], json!(true));
-        assert_eq!(read[0]["run_summary"]["has_details"], json!(true));
+        assert_eq!(read["messages"][0]["run_summary"]["action_count"], json!(0));
+        assert_eq!(
+            read["messages"][0]["run_summary"]["has_reasoning"],
+            json!(true)
+        );
+        assert_eq!(
+            read["messages"][0]["run_summary"]["has_details"],
+            json!(true)
+        );
     }
 
     #[tokio::test]
@@ -7555,15 +7598,19 @@ mod read_details {
                     conversation: details.chat,
                     from: None,
                     thread: None,
+                    before_seq: None,
+                    limit: None,
+                    roots_only: false,
+                    message: None,
                 },
             )
             .await
             .unwrap();
         assert!(
-            read[0].get("run_summary").is_none(),
+            read["messages"][0].get("run_summary").is_none(),
             "an intermediate Message repeats no Run entry: {read}"
         );
-        let summary = &read[1]["run_summary"];
+        let summary = &read["messages"][1]["run_summary"];
         assert_eq!(summary["action_count"], json!(1));
         assert_eq!(summary["actions"][0]["tool"], json!("write_file"));
         assert_eq!(summary["actions"][0]["path"], json!("report.md"));
@@ -7697,11 +7744,15 @@ mod read_details {
                     conversation: details.chat,
                     from: None,
                     thread: None,
+                    before_seq: None,
+                    limit: None,
+                    roots_only: false,
+                    message: None,
                 },
             )
             .await
             .unwrap();
-        let summary = &read[0]["run_summary"];
+        let summary = &read["messages"][0]["run_summary"];
         assert_eq!(summary["action_count"], json!(34));
         assert_eq!(
             summary["created_bots"],
@@ -7940,11 +7991,15 @@ mod read_details {
                     conversation: details.chat,
                     from: None,
                     thread: None,
+                    before_seq: None,
+                    limit: None,
+                    roots_only: false,
+                    message: None,
                 },
             )
             .await
             .unwrap();
-        let summary = &read[0]["run_summary"];
+        let summary = &read["messages"][0]["run_summary"];
         assert_eq!(summary["action_count"], json!(6));
         assert_eq!(summary["failed_count"], json!(2));
         assert!(
@@ -8262,11 +8317,15 @@ mod read_details {
                     conversation: details.chat,
                     from: None,
                     thread: None,
+                    before_seq: None,
+                    limit: None,
+                    roots_only: false,
+                    message: None,
                 },
             )
             .await
             .unwrap();
-        let summary = &read[0]["run_summary"];
+        let summary = &read["messages"][0]["run_summary"];
         assert_eq!(summary["action_count"], json!(15));
         assert_eq!(summary["failed_count"], json!(1));
         let actions = summary["actions"].as_array().unwrap();
@@ -8516,11 +8575,15 @@ mod read_details {
                     conversation: details.chat,
                     from: None,
                     thread: None,
+                    before_seq: None,
+                    limit: None,
+                    roots_only: false,
+                    message: None,
                 },
             )
             .await
             .unwrap();
-        let summary = &read[0]["run_summary"];
+        let summary = &read["messages"][0]["run_summary"];
         assert_eq!(summary["action_count"], json!(28));
         assert_eq!(summary["actions"].as_array().unwrap().len(), 24);
         assert_eq!(summary["failed_count"], json!(3));
@@ -8596,12 +8659,19 @@ mod read_details {
                     conversation: details.chat,
                     from: None,
                     thread: None,
+                    before_seq: None,
+                    limit: None,
+                    roots_only: false,
+                    message: None,
                 },
             )
             .await
             .unwrap();
-        assert_eq!(read[0]["automation"]["id"], json!(automation));
-        assert_eq!(read[0]["automation"]["name"], json!("Stretch break"));
+        assert_eq!(read["messages"][0]["automation"]["id"], json!(automation));
+        assert_eq!(
+            read["messages"][0]["automation"]["name"],
+            json!("Stretch break")
+        );
     }
 
     #[tokio::test]

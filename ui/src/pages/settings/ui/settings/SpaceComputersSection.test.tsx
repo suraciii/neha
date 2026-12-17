@@ -135,7 +135,7 @@ describe("SpaceComputersSection quotas", () => {
     const { perUser, perSpace } = quotaInputs(view);
     expect(perUser.value).toBe("3");
     expect(perSpace.value).toBe("5");
-    expect(perUser.getAttribute("aria-invalid")).toBe("false");
+    expect(perUser.getAttribute("aria-invalid")).toBeNull();
     expect(perUser.hasAttribute("aria-describedby")).toBe(false);
 
     flush(() => fireEvent.input(perUser, { target: { value: "2" } }));
@@ -272,7 +272,7 @@ describe("SpaceComputersSection quotas", () => {
     expect(error.closest("label")).toBe(invalidInput.closest("label"));
     expect(invalidInput.getAttribute("aria-invalid")).toBe("true");
     expect(invalidInput.getAttribute("aria-describedby")).toBe(error.id);
-    expect(validInput.getAttribute("aria-invalid")).toBe("false");
+    expect(validInput.getAttribute("aria-invalid")).toBeNull();
     expect(validInput.hasAttribute("aria-describedby")).toBe(false);
     expect(view.queryByText(relationMessage)).toBeNull();
     fireEvent.keyDown(inputs.perUser, { key: "Enter" });

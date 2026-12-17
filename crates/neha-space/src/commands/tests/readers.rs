@@ -456,7 +456,7 @@ impl Fixture {
         }
     }
 
-    async fn run_query_plans(&self) -> (String, String, String) {
+    async fn run_query_plans(&self) -> (String, String, String, String, String, String, String) {
         match self {
             Self::Sqlite { home, .. } => {
                 let options = sqlx::sqlite::SqliteConnectOptions::new()
@@ -498,10 +498,52 @@ impl Fixture {
                        AND acting_id = 'acting' AND subagent IS NOT NULL ORDER BY seq DESC",
                 )
                 .await;
-                (history, subagent, thread)
+                let approvals_run = plan(
+                    &mut connection,
+                    "EXPLAIN QUERY PLAN SELECT approval_id FROM proj_approvals \
+                     WHERE run_id = 'run'",
+                )
+                .await;
+                let chat_thread = plan(
+                    &mut connection,
+                    "EXPLAIN QUERY PLAN SELECT run_id FROM proj_runs \
+                     INDEXED BY proj_runs_chat_thread_seq \
+                     WHERE chat_id = 'chat' AND thread_id = 'thread' AND subagent IS NULL \
+                     ORDER BY seq DESC LIMIT 1",
+                )
+                .await;
+                let subagent_parent = plan(
+                    &mut connection,
+                    "EXPLAIN QUERY PLAN SELECT run_id FROM proj_runs \
+                     WHERE subagent_parent = 'parent' AND subagent IS NOT NULL",
+                )
+                .await;
+                let file_sha256 = plan(
+                    &mut connection,
+                    "EXPLAIN QUERY PLAN SELECT file_id FROM proj_files \
+                     INDEXED BY proj_files_sha256 \
+                     WHERE sha256 = 'abc' AND chat_id = 'chat' AND name = 'a.txt' \
+                       AND media_type = 'text/plain' ORDER BY seq ASC LIMIT 1",
+                )
+                .await;
+                (
+                    history,
+                    subagent,
+                    thread,
+                    approvals_run,
+                    chat_thread,
+                    subagent_parent,
+                    file_sha256,
+                )
             }
             #[cfg(feature = "postgres")]
-            Self::Postgres { _pool, space, .. } => {
+            Self::Postgres {
+                _pool,
+                space,
+                url,
+                schema,
+                ..
+            } => {
                 let mut tx = crate::db::ScopedPgTx::begin_read(_pool, *space)
                     .await
                     .unwrap();
@@ -562,7 +604,100 @@ impl Fixture {
                     vec!["chat".to_owned(), "bot".to_owned(), "acting".to_owned()],
                 )
                 .await;
-                (history, subagent, thread)
+                let approvals_run = plan(
+                    tx.conn_mut(),
+                    *space,
+                    "EXPLAIN (FORMAT TEXT) SELECT approval_id FROM proj_approvals \
+                     WHERE space_id = $1 AND run_id = $2",
+                    vec!["run".to_owned()],
+                )
+                .await;
+                let chat_thread = plan(
+                    tx.conn_mut(),
+                    *space,
+                    "EXPLAIN (FORMAT TEXT) SELECT run_id FROM proj_runs \
+                     WHERE space_id = $1 AND chat_id = $2 AND thread_id = $3 \
+                       AND subagent IS NULL ORDER BY seq DESC LIMIT 1",
+                    vec!["chat".to_owned(), "thread".to_owned()],
+                )
+                .await;
+                drop(tx);
+                // Seed realistic Subagent parent and File sha256 cardinality in
+                // a rolled-back admin transaction and ANALYZE so PostgreSQL's
+                // real cost model chooses `proj_runs_subagent_parent` over
+                // `proj_runs_subagent_thread` and `proj_files_sha256` over
+                // `proj_files_chat_seq`.
+                let admin = crate::postgres::test_admin_pool(url, schema).await.unwrap();
+                let mut atx = admin.begin().await.unwrap();
+                sqlx::query(
+                    "INSERT INTO proj_runs \
+                     (space_id, run_id, chat_id, thread_id, bot_id, acting_id, command_id, \
+                      message_id, origin, quiet, status, seq, usage_seq, cwd_writable, \
+                      usage_uncached_input, usage_cache_read, usage_cache_write, usage_output, \
+                      usage_reasoning, steps_json, actions_json, plan_json, subagent, \
+                      subagent_parent) \
+                     SELECT $1, 'synth-sub-' || i, 'chat-' || (i % 5), NULL, 'bot', 'acting', \
+                            'cmd', 'msg', 'subagent', 0, 'succeeded', 100000 + i, 0, 0, \
+                            0, 0, 0, 0, 0, '[]', '[]', '[]', 'sub-' || i, 'parent-' || i \
+                     FROM generate_series(1, 300) AS i",
+                )
+                .bind(*space.as_uuid())
+                .execute(&mut *atx)
+                .await
+                .unwrap();
+                sqlx::query(
+                    "INSERT INTO proj_files \
+                     (space_id, file_id, chat_id, name, name_folded, media_type, sha256, \
+                      size, author, at, seq) \
+                     SELECT $1, 'synth-file-' || i, 'chat', 'a.txt', 'a.txt', 'text/plain', \
+                            'sha-' || i, 10, '{\"user\":\"u\"}', i, 100000 + i \
+                     FROM generate_series(1, 300) AS i",
+                )
+                .bind(*space.as_uuid())
+                .execute(&mut *atx)
+                .await
+                .unwrap();
+                sqlx::query("ANALYZE proj_runs, proj_files")
+                    .execute(&mut *atx)
+                    .await
+                    .unwrap();
+                sqlx::query("SET LOCAL enable_seqscan = off")
+                    .execute(&mut *atx)
+                    .await
+                    .unwrap();
+                let subagent_parent = plan(
+                    &mut atx,
+                    *space,
+                    "EXPLAIN (FORMAT TEXT) SELECT run_id FROM proj_runs \
+                     WHERE space_id = $1 AND subagent_parent = $2 AND subagent IS NOT NULL",
+                    vec!["parent-42".to_owned()],
+                )
+                .await;
+                let file_sha256 = plan(
+                    &mut atx,
+                    *space,
+                    "EXPLAIN (FORMAT TEXT) SELECT file_id FROM proj_files \
+                     WHERE space_id = $1 AND sha256 = $2 AND chat_id = $3 \
+                       AND name = $4 AND media_type = $5 ORDER BY seq ASC LIMIT 1",
+                    vec![
+                        "sha-42".to_owned(),
+                        "chat".to_owned(),
+                        "a.txt".to_owned(),
+                        "text/plain".to_owned(),
+                    ],
+                )
+                .await;
+                atx.rollback().await.unwrap();
+                admin.close().await;
+                (
+                    history,
+                    subagent,
+                    thread,
+                    approvals_run,
+                    chat_thread,
+                    subagent_parent,
+                    file_sha256,
+                )
             }
         }
     }
@@ -1673,6 +1808,8 @@ async fn board_readers_contract(fixture: &Fixture) {
             CommandCall::TaskList {
                 group: Some(base.group),
                 board: None,
+                after_task: None,
+                limit: None,
             },
         )
         .await;
@@ -1722,6 +1859,8 @@ async fn board_readers_contract(fixture: &Fixture) {
                 CommandCall::TaskList {
                     group: Some(base.group),
                     board: None,
+                    after_task: None,
+                    limit: None,
                 },
             )
             .await
@@ -1819,6 +1958,8 @@ async fn board_readers_contract(fixture: &Fixture) {
             CommandCall::TaskList {
                 group: Some(base.group),
                 board: None,
+                after_task: None,
+                limit: None,
             },
         )
         .await;
@@ -1924,6 +2065,8 @@ async fn board_readers_contract(fixture: &Fixture) {
             CommandCall::TaskList {
                 group: None,
                 board: Some(board),
+                after_task: None,
+                limit: None,
             },
         )
         .await;
@@ -2125,10 +2268,13 @@ async fn content_contract(fixture: &Fixture) {
             CommandCall::ChatRead {
                 chat: base.chat,
                 from: None,
+                before_seq: None,
+                limit: None,
+                message: None,
             },
         )
         .await;
-    let messages = messages.as_array().unwrap();
+    let messages = messages["messages"].as_array().unwrap();
     assert_eq!(messages.len(), 3);
     assert_eq!(messages[0]["compacted"], false);
     assert_eq!(messages[1]["compacted"], false);
@@ -2140,11 +2286,14 @@ async fn content_contract(fixture: &Fixture) {
             CommandCall::ChatRead {
                 chat: base.chat,
                 from: Some(events[0].seq),
+                before_seq: None,
+                limit: None,
+                message: None,
             },
         )
         .await;
-    assert_eq!(after.as_array().unwrap().len(), 1);
-    assert_eq!(after[0]["id"], json!(second));
+    assert_eq!(after["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(after["messages"][0]["id"], json!(second));
 
     let root = Id::new();
     let reply = Id::new();
@@ -2218,10 +2367,14 @@ async fn content_contract(fixture: &Fixture) {
                 conversation: base.group,
                 from: None,
                 thread: Some(root),
+                before_seq: None,
+                limit: None,
+                roots_only: false,
+                message: None,
             },
         )
         .await;
-    let thread_messages = thread_messages.as_array().unwrap();
+    let thread_messages = thread_messages["messages"].as_array().unwrap();
     assert_eq!(thread_messages.len(), 2);
     assert_eq!(thread_messages[0]["id"], json!(root));
     assert_eq!(thread_messages[1]["id"], json!(reply));
@@ -2237,11 +2390,15 @@ async fn content_contract(fixture: &Fixture) {
                 conversation: base.group,
                 from: Some(group_events[0].seq),
                 thread: Some(root),
+                before_seq: None,
+                limit: None,
+                roots_only: false,
+                message: None,
             },
         )
         .await;
-    assert_eq!(from_thread.as_array().unwrap().len(), 1);
-    assert_eq!(from_thread[0]["id"], json!(reply));
+    assert_eq!(from_thread["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(from_thread["messages"][0]["id"], json!(reply));
 
     let chat_file = add_file(
         fixture,
@@ -2271,7 +2428,14 @@ async fn content_contract(fixture: &Fixture) {
     )
     .await;
     let files = fixture
-        .command_ok(&base.owner, CommandCall::FileList { chat: base.chat })
+        .command_ok(
+            &base.owner,
+            CommandCall::FileList {
+                chat: base.chat,
+                before_seq: None,
+                limit: None,
+            },
+        )
         .await;
     assert_eq!(files[0]["id"], json!(chat_file));
     assert_eq!(files[1]["id"], json!(bot_file));
@@ -2423,6 +2587,10 @@ async fn content_contract(fixture: &Fixture) {
                     conversation: base.group,
                     from: None,
                     thread: None,
+                    before_seq: None,
+                    limit: None,
+                    roots_only: false,
+                    message: None,
                 },
             )
             .await
@@ -2430,7 +2598,14 @@ async fn content_contract(fixture: &Fixture) {
     );
     assert!(
         fixture
-            .command(&base.member, CommandCall::FileList { chat: base.group },)
+            .command(
+                &base.member,
+                CommandCall::FileList {
+                    chat: base.group,
+                    before_seq: None,
+                    limit: None,
+                },
+            )
             .await
             .is_err()
     );
@@ -2583,13 +2758,20 @@ async fn search_contract(fixture: &Fixture) {
                 CommandCall::ChatRead {
                     chat: base.chat,
                     from: None,
+                    before_seq: None,
+                    limit: None,
+                    message: None,
                 },
             )
             .await;
         assert!(
-            history.as_array().unwrap().iter().any(|message| {
-                message["id"] == json!(nul_message) && message["text"] == json!("before\0after")
-            }),
+            history["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|message| {
+                    message["id"] == json!(nul_message) && message["text"] == json!("before\0after")
+                }),
             "normalization preserves the original Message text"
         );
     }
@@ -3019,25 +3201,135 @@ async fn sqlite_projection_search_contract() {
 
 #[cfg(feature = "postgres")]
 #[tokio::test(flavor = "multi_thread")]
-async fn postgres_projection_search_like_without_trgm_contract() {
-    let Some(fixture) = Fixture::postgres().await else {
+async fn postgres_projection_search_trgm_contract() {
+    let Some(fixture) = Fixture::postgres_isolated().await else {
         return;
     };
-    let Fixture::Postgres { _pool, .. } = &fixture else {
+    let Fixture::Postgres {
+        _pool,
+        space,
+        url,
+        schema,
+        ..
+    } = &fixture
+    else {
         unreachable!("the PostgreSQL fixture owns this assertion")
     };
-    let has_trgm: bool =
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_extension WHERE extname = 'pg_trgm')")
-            .fetch_one(&**_pool)
-            .await
-            .unwrap();
-    assert!(
-        !has_trgm,
-        "the LIKE-only contract expects a database without pg_trgm"
+    let installed: Vec<String> = sqlx::query_scalar(
+        "SELECT extname FROM pg_extension WHERE extname IN ('pg_trgm', 'btree_gin') ORDER BY extname",
+    )
+    .fetch_all(&**_pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        installed,
+        vec!["btree_gin".to_owned(), "pg_trgm".to_owned()],
+        "PostgreSQL search contract expects btree_gin and pg_trgm extensions"
     );
     search_contract(&fixture).await;
+    {
+        // Seed 3000 rows per search table inside a rolled-back admin transaction
+        // and ANALYZE so PostgreSQL's real cost model chooses the GIN trigram
+        // indexes with `~~` pushed into `Index Cond`.
+        let admin = crate::postgres::test_admin_pool(url, schema).await.unwrap();
+        let mut tx = admin.begin().await.unwrap();
+        sqlx::query(
+            "INSERT INTO proj_messages \
+             (space_id, message_id, chat_id, author, text, text_folded, at, seq, \
+              runs_json, mentions_json, all_bots, compacted) \
+             SELECT $1, 'synth-msg-' || i, 'chat', '{\"user\":\"u\"}', \
+                    'sample entry ' || i || ' alpha beta gamma', \
+                    'sample entry ' || i || ' alpha beta gamma', i, 100000 + i, \
+                    '[]', '[]', 0, 0 \
+             FROM generate_series(1, 3000) AS i",
+        )
+        .bind(*space.as_uuid())
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO proj_files \
+             (space_id, file_id, chat_id, name, name_folded, media_type, sha256, \
+              size, author, at, seq) \
+             SELECT $1, 'synth-file-' || i, 'chat', 'archive-' || i || '.txt', \
+                    'archive-' || i || '.txt', 'text/plain', 'sha-' || i, 10, \
+                    '{\"user\":\"u\"}', i, 100000 + i \
+             FROM generate_series(1, 3000) AS i",
+        )
+        .bind(*space.as_uuid())
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO proj_file_scopes \
+             (space_id, chat_id, file_id, name, name_folded, media_type, sha256, \
+              size, author, at, seq) \
+             SELECT $1, 'chat', 'synth-scope-' || i, 'archive-' || i || '.txt', \
+                    'archive-' || i || '.txt', 'text/plain', 'sha-' || i, 10, \
+                    '{\"user\":\"u\"}', i, 100000 + i \
+             FROM generate_series(1, 3000) AS i",
+        )
+        .bind(*space.as_uuid())
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        // Flush GIN fastupdate pending lists so PostgreSQL's real cost model
+        // prices the GIN tree rather than a pending-list linear scan.
+        for gin_index in [
+            "proj_messages_text_trgm",
+            "proj_files_name_trgm",
+            "proj_file_scopes_name_trgm",
+        ] {
+            sqlx::query("SELECT gin_clean_pending_list($1::regclass)")
+                .bind(gin_index)
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+        }
+        sqlx::query("ANALYZE proj_messages, proj_files, proj_file_scopes")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        sqlx::query("SET LOCAL enable_seqscan = off")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        for (index, sql) in [
+            (
+                "proj_messages_text_trgm",
+                "EXPLAIN (FORMAT TEXT) SELECT message_id FROM proj_messages \
+                 WHERE space_id = $1 AND text_folded LIKE '%needle%' ESCAPE '\\'",
+            ),
+            (
+                "proj_files_name_trgm",
+                "EXPLAIN (FORMAT TEXT) SELECT file_id FROM proj_files \
+                 WHERE space_id = $1 AND name_folded LIKE '%report%' ESCAPE '\\'",
+            ),
+            (
+                "proj_file_scopes_name_trgm",
+                "EXPLAIN (FORMAT TEXT) SELECT file_id FROM proj_file_scopes \
+                 WHERE space_id = $1 AND name_folded LIKE '%report%' ESCAPE '\\'",
+            ),
+        ] {
+            let plan: String = sqlx::query(sql)
+                .bind(*space.as_uuid())
+                .fetch_all(&mut *tx)
+                .await
+                .unwrap()
+                .iter()
+                .map(|row| row.get::<String, _>("QUERY PLAN"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(
+                plan.contains(index) && plan.contains("~~"),
+                "expected PostgreSQL search plan to use {index} with trigram Index Cond:\n{plan}"
+            );
+        }
+        tx.rollback().await.unwrap();
+        admin.close().await;
+    }
     fixture.assert_wrong_space_is_invisible(Id::new()).await;
-    fixture.shutdown().await;
+    fixture.shutdown_and_drop_schema().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -3541,7 +3833,13 @@ async fn group_image_contract(fixture: &Fixture, base: &Base) {
     );
     assert!(
         fixture
-            .command(&base.owner, CommandCall::SubagentList { chat: group },)
+            .command(
+                &base.owner,
+                CommandCall::SubagentList {
+                    chat: group,
+                    limit: None,
+                },
+            )
             .await
             .is_err()
     );
@@ -3611,7 +3909,13 @@ async fn subagent_contract(fixture: &Fixture, base: &Base) {
     )
     .await;
     let listed = fixture
-        .command_ok(&base.owner, CommandCall::SubagentList { chat: base.chat })
+        .command_ok(
+            &base.owner,
+            CommandCall::SubagentList {
+                chat: base.chat,
+                limit: None,
+            },
+        )
         .await;
     let item = listed["subagents"]
         .as_array()
@@ -3663,7 +3967,15 @@ async fn subagent_contract(fixture: &Fixture, base: &Base) {
         .await;
     assert_eq!(repeated["status"], json!("cancelled"));
     assert!(repeated.get("runs").is_none());
-    let (history_plan, subagent_plan, thread_plan) = fixture.run_query_plans().await;
+    let (
+        history_plan,
+        subagent_plan,
+        thread_plan,
+        approvals_run_plan,
+        chat_thread_plan,
+        subagent_parent_plan,
+        file_sha256_plan,
+    ) = fixture.run_query_plans().await;
     assert!(history_plan.contains("proj_runs_history"), "{history_plan}");
     assert!(
         subagent_plan.contains("proj_runs_subagent_history"),
@@ -3672,6 +3984,22 @@ async fn subagent_contract(fixture: &Fixture, base: &Base) {
     assert!(
         thread_plan.contains("proj_runs_subagent_thread"),
         "{thread_plan}"
+    );
+    assert!(
+        approvals_run_plan.contains("proj_approvals_run"),
+        "{approvals_run_plan}"
+    );
+    assert!(
+        chat_thread_plan.contains("proj_runs_chat_thread_seq"),
+        "{chat_thread_plan}"
+    );
+    assert!(
+        subagent_parent_plan.contains("proj_runs_subagent_parent"),
+        "{subagent_parent_plan}"
+    );
+    assert!(
+        file_sha256_plan.contains("proj_files_sha256"),
+        "{file_sha256_plan}"
     );
     let group_message = Id::new();
     let removed_run = Id::new();
@@ -3748,7 +4076,13 @@ async fn subagent_contract(fixture: &Fixture, base: &Base) {
     );
     assert!(
         fixture
-            .command(&base.member, CommandCall::SubagentList { chat: base.group },)
+            .command(
+                &base.member,
+                CommandCall::SubagentList {
+                    chat: base.group,
+                    limit: None,
+                },
+            )
             .await
             .is_err()
     );
@@ -3783,7 +4117,13 @@ async fn subagent_contract(fixture: &Fixture, base: &Base) {
     );
     assert!(
         fixture
-            .command(&base.owner, CommandCall::SubagentList { chat: base.chat },)
+            .command(
+                &base.owner,
+                CommandCall::SubagentList {
+                    chat: base.chat,
+                    limit: None,
+                },
+            )
             .await
             .is_err()
     );
@@ -4337,6 +4677,232 @@ async fn usage_and_plugin_contract(fixture: &Fixture) {
     fixture.set_run_usage(twenty, i64::MAX).await;
     let aggregate = fixture.reader().bot_usage(base.bot, now).await.unwrap();
     assert_eq!(aggregate.total.uncached_input, u64::MAX);
+    fixture.set_run_usage(old, -1).await;
+    assert!(
+        matches!(
+            fixture.reader().bot_usage(base.bot, now).await,
+            Err(neha_record::store::StoreError::Corrupt(_))
+        ),
+        "negative usage counts must surface as StoreError::Corrupt"
+    );
+    fixture.set_run_usage(old, 1).await;
+
+    // Billing `bot_usage_costs` SQL aggregation: window cutoffs, acting-user
+    // isolation, bot_filter, unpriced counts, and saturating `i64::MAX` sum.
+    let store = fixture.running().test_fields().store.clone();
+    let other_bot = Id::new();
+    let make_usage_row = |id_key: &str,
+                          acting_user: Id,
+                          bot_id: Id,
+                          created_at: i64,
+                          cost: u64,
+                          savings: u64,
+                          status: neha::usage::PricingStatus| {
+        neha_record::store::rows::UsageRecordRow {
+            id: Id::new(),
+            idempotency_key: id_key.to_owned(),
+            created_at,
+            month_key: "2026-04".to_owned(),
+            day_key: "2026-04-01".to_owned(),
+            acting_user_id: acting_user,
+            bot_id: Some(bot_id),
+            bot_name: Some("Bot".to_owned()),
+            run_id: None,
+            call_kind: neha::usage::UsageCallKind::Chat,
+            provider_scope: neha::usage::ProviderScope::Space,
+            provider_id: Id::new(),
+            provider_name: "Test".to_owned(),
+            model_name: "test-model".to_owned(),
+            usage: neha::usage::Usage::default(),
+            cost_micro_usd: cost,
+            cache_savings_micro_usd: savings,
+            pricing_status: status,
+            deployment_synced: false,
+        }
+    };
+    let now_us = now.as_microseconds();
+    for row in [
+        make_usage_row(
+            "cost-old",
+            base.owner.account.id,
+            base.bot,
+            now_us - 31 * DAY,
+            100,
+            10,
+            neha::usage::PricingStatus::Priced,
+        ),
+        make_usage_row(
+            "cost-20d",
+            base.owner.account.id,
+            base.bot,
+            now_us - 20 * DAY,
+            200,
+            20,
+            neha::usage::PricingStatus::Unpriced,
+        ),
+        make_usage_row(
+            "cost-1d",
+            base.owner.account.id,
+            base.bot,
+            now_us - DAY,
+            400,
+            40,
+            neha::usage::PricingStatus::Priced,
+        ),
+        make_usage_row(
+            "cost-future",
+            base.owner.account.id,
+            base.bot,
+            now_us + DAY,
+            800,
+            80,
+            neha::usage::PricingStatus::Priced,
+        ),
+        make_usage_row(
+            "cost-other-user",
+            base.member.account.id,
+            base.bot,
+            now_us - DAY,
+            9_000,
+            900,
+            neha::usage::PricingStatus::Priced,
+        ),
+        make_usage_row(
+            "cost-other-bot",
+            base.owner.account.id,
+            other_bot,
+            now_us - DAY,
+            555,
+            55,
+            neha::usage::PricingStatus::Priced,
+        ),
+    ] {
+        store.record_usage(&row).await.unwrap();
+    }
+    let all_costs = store
+        .bot_usage_costs(base.owner.account.id, None, now_us)
+        .await
+        .unwrap();
+    assert_eq!(all_costs.len(), 2);
+    let primary = all_costs[&base.bot];
+    assert_eq!(primary.total_cost_micro_usd, 1_500);
+    assert_eq!(primary.last_30_days_cost_micro_usd, 600);
+    assert_eq!(primary.last_7_days_cost_micro_usd, 400);
+    assert_eq!(primary.cache_savings_micro_usd, 150);
+    let filtered_costs = store
+        .bot_usage_costs(base.owner.account.id, Some(base.bot), now_us)
+        .await
+        .unwrap();
+    assert_eq!(filtered_costs.len(), 1);
+    assert_eq!(filtered_costs[&base.bot], primary);
+    // Overflow saturation: two `i64::MAX` rows saturate cleanly to `u64::MAX`.
+    for key in ["cost-sat-1", "cost-sat-2"] {
+        store
+            .record_usage(&make_usage_row(
+                key,
+                base.owner.account.id,
+                other_bot,
+                now_us - DAY,
+                i64::MAX as u64,
+                i64::MAX as u64,
+                neha::usage::PricingStatus::Priced,
+            ))
+            .await
+            .unwrap();
+    }
+    let saturated = store
+        .bot_usage_costs(base.owner.account.id, Some(other_bot), now_us)
+        .await
+        .unwrap();
+    assert_eq!(saturated[&other_bot].total_cost_micro_usd, u64::MAX);
+    assert_eq!(saturated[&other_bot].last_7_days_cost_micro_usd, u64::MAX);
+    assert_eq!(saturated[&other_bot].cache_savings_micro_usd, u64::MAX);
+
+    // Indexed `file_by_sha256` lookup returns the earliest matching File in the
+    // target Chat and ignores other Chats, names, or media types.
+    let (file_first, file_second, file_other_chat) = (Id::new(), Id::new(), Id::new());
+    let digest = "f".repeat(64);
+    fixture
+        .append(
+            vec![
+                draft(
+                    EventKind::FileAdded,
+                    Author::User(base.owner.account.id),
+                    json!({
+                        "file": file_first,
+                        "chat": base.chat,
+                        "name": "spec.txt",
+                        "media_type": "text/plain",
+                        "size": 12,
+                        "sha256": digest,
+                    }),
+                ),
+                draft(
+                    EventKind::FileAdded,
+                    Author::User(base.owner.account.id),
+                    json!({
+                        "file": file_second,
+                        "chat": base.chat,
+                        "name": "spec.txt",
+                        "media_type": "text/plain",
+                        "size": 12,
+                        "sha256": digest,
+                    }),
+                ),
+                draft(
+                    EventKind::FileAdded,
+                    Author::User(base.owner.account.id),
+                    json!({
+                        "file": file_other_chat,
+                        "chat": base.group,
+                        "name": "spec.txt",
+                        "media_type": "text/plain",
+                        "size": 12,
+                        "sha256": digest,
+                    }),
+                ),
+            ],
+            None,
+        )
+        .await;
+    let found = fixture
+        .reader()
+        .file_by_sha256(
+            base.chat,
+            digest.clone(),
+            "spec.txt".to_owned(),
+            "text/plain".to_owned(),
+        )
+        .await
+        .unwrap()
+        .expect("matching File row");
+    assert_eq!(found.id, file_first);
+    assert!(
+        fixture
+            .reader()
+            .file_by_sha256(
+                base.chat,
+                digest.clone(),
+                "other.txt".to_owned(),
+                "text/plain".to_owned(),
+            )
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        fixture
+            .reader()
+            .file_by_sha256(
+                base.chat,
+                digest,
+                "spec.txt".to_owned(),
+                "application/octet-stream".to_owned(),
+            )
+            .await
+            .unwrap()
+            .is_none()
+    );
 
     let plugin = Id::new();
     let installed = fixture
@@ -4741,5 +5307,599 @@ async fn postgres_ssh_computer_keeps_its_sealed_credential_across_a_restart() {
     let after = fixture.command_ok(&owner, probe(computer)).await;
     assert_eq!(after["auth_ok"], true, "{after}");
     assert_eq!(after["sftp_ok"], true, "{after}");
+    fixture.shutdown().await;
+}
+
+async fn assert_message_pagination_previews_and_bounded_reads(fixture: &Fixture) {
+    let base = base(fixture).await;
+    let owner_author = Author::User(base.owner.account.id);
+
+    // Empty group omits `last_message_preview`; seeded `base.chat` reflects its anchor message.
+    let initial_groups = fixture
+        .command_ok(&base.owner, CommandCall::GroupList)
+        .await;
+    let initial_group = initial_groups
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["id"] == json!(base.group))
+        .unwrap();
+    assert!(initial_group.get("last_message_preview").is_none());
+
+    let initial_chats = fixture.command_ok(&base.owner, CommandCall::ChatList).await;
+    let initial_chat = initial_chats
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["id"] == json!(base.chat))
+        .unwrap();
+    assert_eq!(
+        initial_chat["last_message_preview"]["text"],
+        json!("anchor")
+    );
+
+    // Seed 7 more Chat messages (8 total including `base.message`), ending with a >512-byte
+    // multi-byte UTF-8 message carrying a File and Card.
+    let file_id = add_file(
+        fixture,
+        &base,
+        base.chat,
+        owner_author,
+        "brief.txt",
+        b"hello",
+    )
+    .await;
+    let mut chat_messages = vec![base.message];
+    let long_utf8 = format!("{}{}", "界".repeat(200), "tail");
+    for idx in 1..8usize {
+        let message_id = Id::new();
+        chat_messages.push(message_id);
+        let mut payload = json!({
+            "message": message_id,
+            "chat": base.chat,
+            "text": if idx == 7 { long_utf8.clone() } else { format!("msg-{idx}") },
+        });
+        if idx == 7 {
+            payload["file"] = json!(file_id);
+            payload["card"] = json!({"kind": "app", "file": file_id});
+        }
+        fixture
+            .append(
+                vec![draft(EventKind::MessageAdded, owner_author, payload)],
+                Some(Timestamp::from_microseconds(NOW_MICROS + (idx as i64) * 1_000).unwrap()),
+            )
+            .await;
+    }
+
+    // 1) Chat tail pagination, backward cursor walk, forward catch-up, and O(1) single-message lookup.
+    let page1 = fixture
+        .command_ok(
+            &base.owner,
+            CommandCall::ChatRead {
+                chat: base.chat,
+                from: None,
+                before_seq: None,
+                limit: Some(3),
+                message: None,
+            },
+        )
+        .await;
+    let p1_msgs = page1["messages"].as_array().unwrap();
+    assert_eq!(p1_msgs.len(), 3);
+    assert_eq!(p1_msgs[0]["id"], json!(chat_messages[5]));
+    assert_eq!(p1_msgs[2]["id"], json!(chat_messages[7]));
+    assert_eq!(page1["has_more"], json!(true));
+    let cursor1: Seq = serde_json::from_value(page1["older_cursor"].clone()).unwrap();
+    assert_eq!(
+        cursor1,
+        serde_json::from_value::<Seq>(p1_msgs[0]["seq"].clone()).unwrap()
+    );
+
+    let page2 = fixture
+        .command_ok(
+            &base.owner,
+            CommandCall::ChatRead {
+                chat: base.chat,
+                from: None,
+                before_seq: Some(cursor1),
+                limit: Some(3),
+                message: None,
+            },
+        )
+        .await;
+    let p2_msgs = page2["messages"].as_array().unwrap();
+    assert_eq!(p2_msgs.len(), 3);
+    assert_eq!(p2_msgs[0]["id"], json!(chat_messages[2]));
+    assert_eq!(p2_msgs[2]["id"], json!(chat_messages[4]));
+    assert_eq!(page2["has_more"], json!(true));
+    let cursor2: Seq = serde_json::from_value(page2["older_cursor"].clone()).unwrap();
+
+    let page3 = fixture
+        .command_ok(
+            &base.owner,
+            CommandCall::ChatRead {
+                chat: base.chat,
+                from: None,
+                before_seq: Some(cursor2),
+                limit: Some(3),
+                message: None,
+            },
+        )
+        .await;
+    let p3_msgs = page3["messages"].as_array().unwrap();
+    assert_eq!(p3_msgs.len(), 2);
+    assert_eq!(p3_msgs[0]["id"], json!(chat_messages[0]));
+    assert_eq!(p3_msgs[1]["id"], json!(chat_messages[1]));
+    assert_eq!(page3["has_more"], json!(false));
+    assert!(page3.get("older_cursor").is_none());
+
+    // Forward catch-up using `from`.
+    let forward = fixture
+        .command_ok(
+            &base.owner,
+            CommandCall::ChatRead {
+                chat: base.chat,
+                from: Some(cursor2),
+                before_seq: None,
+                limit: Some(2),
+                message: None,
+            },
+        )
+        .await;
+    let fwd_msgs = forward["messages"].as_array().unwrap();
+    assert_eq!(fwd_msgs.len(), 2);
+    assert_eq!(fwd_msgs[0]["id"], json!(chat_messages[3]));
+    assert_eq!(fwd_msgs[1]["id"], json!(chat_messages[4]));
+    assert_eq!(forward["has_more"], json!(true));
+    assert!(forward.get("older_cursor").is_none());
+
+    // Single-message O(1) lookup by ID.
+    let single = fixture
+        .command_ok(
+            &base.owner,
+            CommandCall::ChatRead {
+                chat: base.chat,
+                from: None,
+                before_seq: None,
+                limit: None,
+                message: Some(chat_messages[1]),
+            },
+        )
+        .await;
+    let single_msgs = single["messages"].as_array().unwrap();
+    assert_eq!(single_msgs.len(), 1);
+    assert_eq!(single_msgs[0]["id"], json!(chat_messages[1]));
+    assert_eq!(single["has_more"], json!(false));
+
+    // Parameter validation rejects invalid/mutually-exclusive combinations.
+    for invalid in [
+        CommandCall::ChatRead {
+            chat: base.chat,
+            from: None,
+            before_seq: None,
+            limit: Some(0),
+            message: None,
+        },
+        CommandCall::ChatRead {
+            chat: base.chat,
+            from: Some(cursor2),
+            before_seq: Some(cursor1),
+            limit: Some(5),
+            message: None,
+        },
+        CommandCall::ChatRead {
+            chat: base.chat,
+            from: None,
+            before_seq: None,
+            limit: Some(5),
+            message: Some(chat_messages[0]),
+        },
+        CommandCall::ConversationRead {
+            conversation: base.group,
+            from: None,
+            thread: Some(base.message),
+            before_seq: None,
+            limit: Some(5),
+            roots_only: true,
+            message: None,
+        },
+    ] {
+        let err = fixture
+            .command(&base.owner, invalid)
+            .await
+            .err()
+            .expect("invalid message pagination params must be rejected");
+        assert_eq!(err.code(), ErrorCode::InvalidArgument, "{err:?}");
+    }
+
+    // 2) Group `roots_only: true` stays immune to a busy Thread with 60 replies.
+    let first_root = Id::new();
+    let second_root = Id::new();
+    let mut group_drafts = vec![
+        draft(
+            EventKind::MessageAdded,
+            owner_author,
+            json!({"message": first_root, "chat": base.group, "text": "First root"}),
+        ),
+        draft(
+            EventKind::MessageAdded,
+            owner_author,
+            json!({"message": second_root, "chat": base.group, "text": "Second root"}),
+        ),
+    ];
+    for reply_idx in 0..60usize {
+        group_drafts.push(draft(
+            EventKind::MessageAdded,
+            owner_author,
+            json!({
+                "message": Id::new(),
+                "chat": base.group,
+                "reply_to": first_root,
+                "text": format!("reply-{reply_idx}"),
+            }),
+        ));
+    }
+    fixture.append(group_drafts, None).await;
+
+    let group_roots = fixture
+        .command_ok(
+            &base.owner,
+            CommandCall::ConversationRead {
+                conversation: base.group,
+                from: None,
+                thread: None,
+                before_seq: None,
+                limit: Some(50),
+                roots_only: true,
+                message: None,
+            },
+        )
+        .await;
+    let root_ids: Vec<Id> = group_roots["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| serde_json::from_value(m["id"].clone()).unwrap())
+        .collect();
+    assert_eq!(root_ids, vec![first_root, second_root]);
+    assert_eq!(group_roots["has_more"], json!(false));
+
+    let thread_page = fixture
+        .command_ok(
+            &base.owner,
+            CommandCall::ConversationRead {
+                conversation: base.group,
+                from: None,
+                thread: Some(first_root),
+                before_seq: None,
+                limit: Some(20),
+                roots_only: false,
+                message: None,
+            },
+        )
+        .await;
+    assert_eq!(thread_page["messages"].as_array().unwrap().len(), 20);
+    assert_eq!(thread_page["has_more"], json!(true));
+    assert!(thread_page.get("older_cursor").is_some());
+
+    // 3) Batched `last_message_preview` across `chat_list`, `conversation_list`, and `group_list`.
+    let chats = fixture.command_ok(&base.owner, CommandCall::ChatList).await;
+    let chat_preview = &chats
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["id"] == json!(base.chat))
+        .unwrap()["last_message_preview"];
+    let preview_text = chat_preview["text"].as_str().unwrap();
+    assert!(
+        preview_text.len() <= neha_record::store::read::MAX_PREVIEW_TEXT_BYTES,
+        "preview bytes {} exceeded 512",
+        preview_text.len()
+    );
+    assert!(preview_text.starts_with("界界界"));
+    assert_eq!(chat_preview["file"], json!(true));
+    assert_eq!(chat_preview["card"], json!(true));
+    assert!(chat_preview["at"].as_str().is_some());
+
+    let groups = fixture
+        .command_ok(&base.owner, CommandCall::GroupList)
+        .await;
+    let group_preview = &groups
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["id"] == json!(base.group))
+        .unwrap()["last_message_preview"];
+    assert_eq!(group_preview["text"], json!("reply-59"));
+    assert_eq!(group_preview["file"], json!(false));
+    assert_eq!(group_preview["card"], json!(false));
+
+    let conversations = fixture
+        .command_ok(&base.owner, CommandCall::ConversationList)
+        .await;
+    let conv_chat = conversations
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["id"] == json!(base.chat))
+        .unwrap();
+    assert_eq!(conv_chat["last_message_preview"]["file"], json!(true));
+    let conv_group = conversations
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["id"] == json!(base.group))
+        .unwrap();
+    assert_eq!(
+        conv_group["last_message_preview"]["text"],
+        json!("reply-59")
+    );
+
+    // 4) Bounded `file_list`, `task_list`, `subagent_list`, and batched `board_library`.
+    let _f2 = add_file(fixture, &base, base.chat, owner_author, "two.txt", b"2").await;
+    let _f3 = add_file(fixture, &base, base.chat, owner_author, "three.txt", b"3").await;
+    let files_page = fixture
+        .command_ok(
+            &base.owner,
+            CommandCall::FileList {
+                chat: base.chat,
+                before_seq: None,
+                limit: Some(2),
+            },
+        )
+        .await;
+    let files_arr = files_page.as_array().unwrap();
+    assert_eq!(files_arr.len(), 2);
+    assert_eq!(files_arr[0]["name"], json!("two.txt"));
+    assert_eq!(files_arr[1]["name"], json!("three.txt"));
+    let first_file_seq: Seq = serde_json::from_value(files_arr[0]["seq"].clone()).unwrap();
+    let older_files = fixture
+        .command_ok(
+            &base.owner,
+            CommandCall::FileList {
+                chat: base.chat,
+                before_seq: Some(first_file_seq),
+                limit: Some(2),
+            },
+        )
+        .await;
+    assert_eq!(older_files.as_array().unwrap().len(), 1);
+    assert_eq!(older_files[0]["name"], json!("brief.txt"));
+
+    let board: Id = serde_json::from_value(
+        fixture
+            .command_ok(
+                &base.owner,
+                CommandCall::BoardCreate {
+                    description: None,
+                    name: "Paged Board".to_owned(),
+                    users: vec![],
+                    bots: vec![base.bot],
+                    claimants: vec![base.bot],
+                    tags: vec![],
+                    public: false,
+                },
+            )
+            .await["board"]
+            .clone(),
+    )
+    .unwrap();
+    // Append 5 tasks with `created` timestamps running in reverse of `task_id` order
+    // so keyset pagination proves consistent `task_id ASC` ordering with zero duplicates/skips.
+    let mut expected_task_ids = Vec::new();
+    for idx in 0..5usize {
+        let root = Id::new();
+        let task = Id::new();
+        expected_task_ids.push(task);
+        let at = Timestamp::from_microseconds(NOW_MICROS + ((10 - idx) as i64) * 1_000).unwrap();
+        fixture
+            .append(
+                vec![
+                    draft(
+                        EventKind::MessageAdded,
+                        owner_author,
+                        json!({"chat": board, "message": root, "text": format!("task-{idx}")}),
+                    ),
+                    draft(
+                        EventKind::TaskCreated,
+                        owner_author,
+                        json!({"task": task, "group": board, "root_message": root, "owner": base.owner.account.id, "state": "ready"}),
+                    ),
+                ],
+                Some(at),
+            )
+            .await;
+    }
+    expected_task_ids.sort_unstable();
+    let mut collected_task_ids = Vec::new();
+    let mut after_task = None;
+    loop {
+        let page = fixture
+            .command_ok(
+                &base.owner,
+                CommandCall::TaskList {
+                    group: Some(board),
+                    board: None,
+                    after_task,
+                    limit: Some(2),
+                },
+            )
+            .await;
+        let rows = page.as_array().unwrap();
+        if rows.is_empty() {
+            break;
+        }
+        assert!(rows.len() <= 2);
+        for row in rows {
+            collected_task_ids.push(serde_json::from_value::<Id>(row["task"].clone()).unwrap());
+        }
+        after_task = collected_task_ids.last().copied();
+    }
+    assert_eq!(collected_task_ids, expected_task_ids);
+
+    // Cross-page `fill_run_summaries`: an intermediate Bot File message on an older page
+    // must NOT receive `run_summary` when the Run's final `reply` sits on a newer page.
+    let prompt_msg = Id::new();
+    let intermediate_msg = Id::new();
+    let final_reply_msg = Id::new();
+    let run_id = Id::new();
+    let cmd_id = Id::new();
+    let run_file = add_file(
+        fixture,
+        &base,
+        base.chat,
+        Author::Bot(base.bot),
+        "out.txt",
+        b"ok",
+    )
+    .await;
+    fixture
+        .append(
+            vec![
+                draft(
+                    EventKind::MessageAdded,
+                    owner_author,
+                    json!({"message": prompt_msg, "chat": base.chat, "text": "run me"}),
+                ),
+                draft(
+                    EventKind::RunQueued,
+                    Author::Bot(base.bot),
+                    json!({"run": run_id, "chat": base.chat, "bot": base.bot, "command": cmd_id, "message": prompt_msg}),
+                )
+                .acting(base.owner.account.id),
+                draft(
+                    EventKind::RunStarted,
+                    Author::Bot(base.bot),
+                    json!({"run": run_id, "chat": base.chat, "bot": base.bot, "command": cmd_id, "message": prompt_msg}),
+                )
+                .acting(base.owner.account.id),
+                draft(
+                    EventKind::MessageAdded,
+                    Author::Bot(base.bot),
+                    json!({"message": intermediate_msg, "chat": base.chat, "text": "here is a file", "file": run_file, "run": run_id}),
+                )
+                .acting(base.owner.account.id),
+                draft(
+                    EventKind::MessageAdded,
+                    Author::Bot(base.bot),
+                    json!({"message": final_reply_msg, "chat": base.chat, "text": "all done", "run": run_id}),
+                )
+                .acting(base.owner.account.id),
+                draft(
+                    EventKind::RunFinished,
+                    Author::Bot(base.bot),
+                    json!({"run": run_id, "status": "succeeded", "reply": final_reply_msg, "usage": null, "error": null}),
+                )
+                .acting(base.owner.account.id),
+            ],
+            Some(Timestamp::from_microseconds(NOW_MICROS + 20_000).unwrap()),
+        )
+        .await;
+    let newest_one = fixture
+        .command_ok(
+            &base.owner,
+            CommandCall::ChatRead {
+                chat: base.chat,
+                from: None,
+                before_seq: None,
+                limit: Some(1),
+                message: None,
+            },
+        )
+        .await;
+    assert_eq!(newest_one["messages"][0]["id"], json!(final_reply_msg));
+    assert!(
+        newest_one["messages"][0]["run_summary"].is_object(),
+        "final reply must carry run_summary"
+    );
+    let reply_cursor: Seq = serde_json::from_value(newest_one["older_cursor"].clone()).unwrap();
+    let older_one = fixture
+        .command_ok(
+            &base.owner,
+            CommandCall::ChatRead {
+                chat: base.chat,
+                from: None,
+                before_seq: Some(reply_cursor),
+                limit: Some(1),
+                message: None,
+            },
+        )
+        .await;
+    assert_eq!(older_one["messages"][0]["id"], json!(intermediate_msg));
+    assert!(
+        older_one["messages"][0].get("run_summary").is_none(),
+        "intermediate message on older page must not repeat run_summary when reply exists on another page"
+    );
+
+    // `board_library` uses batched `pages_by_ids` + bounded `files_page`.
+    let page_a = Id::new();
+    let page_b = Id::new();
+    let digest = "a".repeat(64);
+    fixture
+        .append(
+            vec![
+                draft(
+                    EventKind::PageCreated,
+                    Author::Bot(base.bot),
+                    json!({"page": page_a, "source_chat": board, "owner": base.owner.account.id, "bot": base.bot, "title": "First"}),
+                )
+                .acting(base.owner.account.id),
+                draft(
+                    EventKind::PageSaved,
+                    Author::Bot(base.bot),
+                    json!({"page": page_a, "version": 1, "media_type": "text/html", "size": 10, "sha256": digest}),
+                )
+                .acting(base.owner.account.id),
+                draft(
+                    EventKind::PageCreated,
+                    Author::Bot(base.bot),
+                    json!({"page": page_b, "source_chat": board, "owner": base.owner.account.id, "bot": base.bot, "title": "Second"}),
+                )
+                .acting(base.owner.account.id),
+                draft(
+                    EventKind::PageSaved,
+                    Author::Bot(base.bot),
+                    json!({"page": page_b, "version": 1, "media_type": "text/html", "size": 10, "sha256": digest}),
+                )
+                .acting(base.owner.account.id),
+            ],
+            Some(Timestamp::from_microseconds(NOW_MICROS + 10_000).unwrap()),
+        )
+        .await;
+    let _board_file = add_file(fixture, &base, board, owner_author, "spec.md", b"spec").await;
+    let library = fixture
+        .command_ok(&base.owner, CommandCall::BoardLibrary { board })
+        .await;
+    assert_eq!(library["pages"].as_array().unwrap().len(), 2);
+    assert_eq!(library["files"].as_array().unwrap().len(), 1);
+
+    let subagent_err = fixture
+        .command(
+            &base.owner,
+            CommandCall::SubagentList {
+                chat: base.chat,
+                limit: Some(0),
+            },
+        )
+        .await
+        .err()
+        .expect("subagent_list limit=0 must be rejected");
+    assert_eq!(subagent_err.code(), ErrorCode::InvalidArgument);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn message_pagination_previews_and_bounded_reads_sqlite() {
+    let fixture = Fixture::sqlite().await;
+    assert_message_pagination_previews_and_bounded_reads(&fixture).await;
+    fixture.shutdown().await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn message_pagination_previews_and_bounded_reads_postgres() {
+    let Some(fixture) = Fixture::postgres().await else {
+        return;
+    };
+    assert_message_pagination_previews_and_bounded_reads(&fixture).await;
     fixture.shutdown().await;
 }

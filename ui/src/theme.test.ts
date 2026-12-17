@@ -431,7 +431,7 @@ describe("the theme's palette", () => {
     for (const field of [
       ".input::placeholder",
       ".composer__input::placeholder",
-      ".search__input::placeholder",
+      ".search-input__field::placeholder",
     ]) {
       const rule = findRules(field)[0];
       expect(rule, `${field} asks a token for its colour`).toBeTruthy();

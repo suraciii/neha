@@ -524,7 +524,13 @@ async fn a_file_is_sent_with_a_message_and_downloaded() {
     let messages = command(
         &mut socket,
         Id::new(),
-        CommandCall::ChatRead { chat, from: None },
+        CommandCall::ChatRead {
+            chat,
+            from: None,
+            before_seq: None,
+            limit: None,
+            message: None,
+        },
     )
     .await;
     assert_eq!(messages[0]["file"], json!(file));
@@ -617,7 +623,16 @@ async fn a_file_stays_with_the_account_of_its_chat() {
     assert_eq!(foreign.status(), reqwest::StatusCode::NOT_FOUND);
     let mut grace_socket = open_socket(&running, &grace).await;
     assert!(matches!(
-        try_command(&mut grace_socket, Id::new(), CommandCall::FileList { chat }).await,
+        try_command(
+            &mut grace_socket,
+            Id::new(),
+            CommandCall::FileList {
+                chat,
+                before_seq: None,
+                limit: None,
+            }
+        )
+        .await,
         Err((ErrorCode::NotFound, _))
     ));
 
@@ -1038,7 +1053,13 @@ async fn a_bot_page_save_posts_a_card_and_serves_current_html() {
     let messages = command(
         &mut socket,
         Id::new(),
-        CommandCall::ChatRead { chat, from: None },
+        CommandCall::ChatRead {
+            chat,
+            from: None,
+            before_seq: None,
+            limit: None,
+            message: None,
+        },
     )
     .await;
     let message = messages
@@ -1225,7 +1246,13 @@ async fn a_bot_file_message_names_the_run_that_sent_it() {
     let messages = command(
         &mut socket,
         Id::new(),
-        CommandCall::ChatRead { chat, from: None },
+        CommandCall::ChatRead {
+            chat,
+            from: None,
+            before_seq: None,
+            limit: None,
+            message: None,
+        },
     )
     .await;
     let wire = messages
@@ -1280,7 +1307,13 @@ async fn a_message_from_before_runs_were_named_still_reads() {
     let messages = command(
         &mut socket,
         Id::new(),
-        CommandCall::ChatRead { chat, from: None },
+        CommandCall::ChatRead {
+            chat,
+            from: None,
+            before_seq: None,
+            limit: None,
+            message: None,
+        },
     )
     .await;
     let read = messages

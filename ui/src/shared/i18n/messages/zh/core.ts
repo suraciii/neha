@@ -284,7 +284,7 @@ const core: Record<CoreKey, string> = {
   "common.working": "处理中…",
   "connect.approved.hint": "正在打开 Neha…",
   "connect.approved.title": "已连接",
-  "connect.denied.hint": "电脑拒绝了这次请求。请重新获取连接码再试。",
+  "connect.denied.hint": "这台电脑拒绝了这次请求。请重新获取连接码再试。",
   "connect.denied.title": "请求已被拒绝",
   "connect.expired.hint": "连接码只在短时间内有效，请重新获取。",
   "connect.expired.title": "连接码已过期",

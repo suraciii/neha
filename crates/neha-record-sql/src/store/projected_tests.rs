@@ -1732,6 +1732,7 @@ async fn standing_wakeup_from_the_plan_matches_the_full_state() {
             plan: None,
             waiting: None,
             background: None,
+            last_message_preview: None,
         },
     );
     let projected = ProjectedStore::from_state(record, base.clone(), Seq::ZERO).unwrap();

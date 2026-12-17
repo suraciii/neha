@@ -619,8 +619,8 @@ async fn execute_inner(
             conversation,
         } => presence_report(context, account, active, conversation),
         CommandCall::StandingWorkList { bot } => standing_list(context, account.id, bot),
-        CommandCall::SubagentList { chat } => {
-            crate::commands::subagents::list(context, account, chat).await
+        CommandCall::SubagentList { chat, limit } => {
+            crate::commands::subagents::list(context, account, chat, limit).await
         }
         CommandCall::SubagentShow { subagent } => {
             crate::commands::subagents::show(context, account, subagent).await
@@ -790,15 +790,15 @@ async fn execute_inner(
         }
         CommandCall::BotList => bot_list(context, account).await,
         CommandCall::BotShow { bot } => bot_show(context, account, bot).await,
-        CommandCall::ChatList => chat_list(context, account),
-        CommandCall::ConversationList => conversation_list(context, account),
+        CommandCall::ChatList => chat_list(context, account).await,
+        CommandCall::ConversationList => conversation_list(context, account).await,
         CommandCall::GroupCreate(arguments) => {
             group_create(context, account, command_id, fingerprint, arguments).await
         }
         CommandCall::GroupUpdate(arguments) => {
             group_update(context, account, command_id, fingerprint, arguments).await
         }
-        CommandCall::GroupList => group_list(context, account),
+        CommandCall::GroupList => group_list(context, account).await,
         CommandCall::GroupShow { group } => group_show(context, account, group),
         CommandCall::GroupGrantSet {
             group,
@@ -916,9 +916,12 @@ async fn execute_inner(
             )
             .await
         }
-        CommandCall::TaskList { group, board } => {
-            board::task_list(context, account, group, board).await
-        }
+        CommandCall::TaskList {
+            group,
+            board,
+            after_task,
+            limit,
+        } => board::task_list(context, account, group, board, after_task, limit).await,
         CommandCall::TaskShow { task } => board::task_show(context, account, task).await,
         CommandCall::TaskCancel { task } => {
             board::task_cancel(context, account, command_id, fingerprint, task).await
@@ -1077,7 +1080,11 @@ async fn execute_inner(
         CommandCall::ChatOpen { bot } => {
             chat_open(context, account, command_id, fingerprint, bot).await
         }
-        CommandCall::FileList { chat } => file_list(context, account, chat).await,
+        CommandCall::FileList {
+            chat,
+            before_seq,
+            limit,
+        } => file_list(context, account, chat, before_seq, limit).await,
         CommandCall::PageShow { page } => page_show(context, account, page).await,
         CommandCall::PageLibrary { bot } => page_library(context, account, bot).await,
         CommandCall::PageRename { page, title } => {
@@ -1089,12 +1096,35 @@ async fn execute_inner(
         CommandCall::PageDelete { page } => {
             page_delete(context, account, command_id, fingerprint, page).await
         }
-        CommandCall::ChatRead { chat, from } => chat_read(context, account, chat, from).await,
+        CommandCall::ChatRead {
+            chat,
+            from,
+            before_seq,
+            limit,
+            message,
+        } => chat_read(context, account, chat, from, before_seq, limit, message).await,
         CommandCall::ConversationRead {
             conversation,
             from,
             thread,
-        } => conversation_read(context, account, conversation, from, thread).await,
+            before_seq,
+            limit,
+            roots_only,
+            message,
+        } => {
+            conversation_read(
+                context,
+                account,
+                conversation,
+                from,
+                thread,
+                before_seq,
+                limit,
+                roots_only,
+                message,
+            )
+            .await
+        }
         CommandCall::Search(arguments) => {
             let result = search(context, account.id, &arguments).await?;
             Ok(Outcome {
@@ -2364,6 +2394,8 @@ pub(crate) async fn existing_outcome(
         Some(_) => await_completion(store, command_id).await?,
         None => await_completion(store, command_id).await?,
     };
+    let mut result = result;
+    settle_retired_policy(&mut result);
 
     Ok(Outcome {
         // `record_command_result` stores zero when a command wrote no event.
@@ -2374,6 +2406,34 @@ pub(crate) async fn existing_outcome(
         queued: Vec::new(),
         events: Vec::new(),
     })
+}
+
+/// Folds a retired execution-policy value in a replayed command result.
+///
+/// A result recorded before Paused was removed can still carry
+/// `execution_policy: "disabled"`. Every view the Space answers with names
+/// only the current policies, so a replayed result reads as the same
+/// `ask_every` the record itself folds to.
+fn settle_retired_policy(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            if map.get("execution_policy").and_then(Value::as_str) == Some("disabled") {
+                map.insert(
+                    "execution_policy".to_owned(),
+                    Value::String("ask_every".to_owned()),
+                );
+            }
+            for child in map.values_mut() {
+                settle_retired_policy(child);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                settle_retired_policy(item);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Returns a recorded command's outcome, but only to the User who ran it.
@@ -2664,6 +2724,7 @@ mod prompt_tests {
                 background: None,
                 canvas: None,
                 canvas_present: None,
+                last_message_preview: None,
             },
         );
         let acting = message(
@@ -2764,6 +2825,7 @@ mod prompt_tests {
                 background: None,
                 canvas: None,
                 canvas_present: None,
+                last_message_preview: None,
             },
         );
         let mut handoff = message(
@@ -2852,6 +2914,7 @@ mod prompt_tests {
                 background: None,
                 canvas: None,
                 canvas_present: None,
+                last_message_preview: None,
             },
         );
         let reply_id = reply.id;
@@ -2972,6 +3035,7 @@ mod prompt_tests {
                 background: None,
                 canvas: None,
                 canvas_present: None,
+                last_message_preview: None,
             },
         );
         let memory = |id: Id,

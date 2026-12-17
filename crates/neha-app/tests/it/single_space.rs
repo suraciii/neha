@@ -710,9 +710,10 @@ async fn local_space_without_hosted_sandbox_offers_primary_bot_after_localhost_t
     let ticket = neha_app::client::request_ticket(origin, session_token)
         .await
         .expect("request_ticket succeeds against *.localhost");
-    let paired = neha_app::client::pair_with_ticket(origin, &ticket, &pairing_workspace())
-        .await
-        .expect("pair_with_ticket succeeds against *.localhost");
+    let paired =
+        neha_app::client::pair_with_ticket(origin, &ticket, "test-machine", &pairing_workspace())
+            .await
+            .expect("pair_with_ticket succeeds against *.localhost");
 
     // The ticket attached the daemon to the Computer Neha already lives on,
     // instead of recording a second one and leaving Neha behind.
@@ -732,9 +733,14 @@ async fn local_space_without_hosted_sandbox_offers_primary_bot_after_localhost_t
     let second_ticket = neha_app::client::request_ticket(origin, session_token)
         .await
         .expect("a second ticket is issued");
-    let repaired = neha_app::client::pair_with_ticket(origin, &second_ticket, &pairing_workspace())
-        .await
-        .expect("the second pairing succeeds");
+    let repaired = neha_app::client::pair_with_ticket(
+        origin,
+        &second_ticket,
+        "test-machine",
+        &pairing_workspace(),
+    )
+    .await
+    .expect("the second pairing succeeds");
     assert_eq!(
         repaired.computer, paired.computer,
         "a second ticket resumes the same default Computer"
@@ -793,9 +799,10 @@ async fn a_local_ticket_first_records_one_default_computer() {
     let ticket = neha_app::client::request_ticket(origin, session_token)
         .await
         .expect("request_ticket succeeds against *.localhost");
-    let paired = neha_app::client::pair_with_ticket(origin, &ticket, &pairing_workspace())
-        .await
-        .expect("pair_with_ticket succeeds against *.localhost");
+    let paired =
+        neha_app::client::pair_with_ticket(origin, &ticket, "test-machine", &pairing_workspace())
+            .await
+            .expect("pair_with_ticket succeeds against *.localhost");
 
     let mut socket = open_space_socket(origin, session_token).await;
     let bots = list_bots(&mut socket).await;
@@ -807,9 +814,14 @@ async fn a_local_ticket_first_records_one_default_computer() {
     let second_ticket = neha_app::client::request_ticket(origin, session_token)
         .await
         .expect("a second ticket is issued");
-    let repaired = neha_app::client::pair_with_ticket(origin, &second_ticket, &pairing_workspace())
-        .await
-        .expect("the second pairing succeeds");
+    let repaired = neha_app::client::pair_with_ticket(
+        origin,
+        &second_ticket,
+        "test-machine",
+        &pairing_workspace(),
+    )
+    .await
+    .expect("the second pairing succeeds");
     assert_eq!(
         repaired.computer, paired.computer,
         "a second ticket resumes the same default Computer"

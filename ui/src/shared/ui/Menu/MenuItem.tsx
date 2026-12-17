@@ -16,6 +16,10 @@ export interface MenuItemProps {
   count?: number;
   danger?: boolean;
   disabled?: boolean;
+  /** Unavailable while a request settles, without losing the keyboard: the
+   * item stays focusable and refuses its choice instead of turning a native
+   * disabled button (which would drop focus to the document body). */
+  ariaDisabled?: boolean;
   class?: string;
   href?: string;
   target?: string;
@@ -60,8 +64,12 @@ export default function MenuItem(props: MenuItemProps) {
           role="menuitem"
           aria-label={props.ariaLabel}
           aria-keyshortcuts={props.ariaKeyshortcuts}
+          aria-disabled={props.ariaDisabled ? "true" : undefined}
           disabled={props.disabled}
-          onClick={() => menu.choose(() => props.onSelect?.())}
+          onClick={() => {
+            if (props.disabled || props.ariaDisabled) return;
+            menu.choose(() => props.onSelect?.());
+          }}
         >
           <MenuItemContent
             label={props.label}
@@ -81,9 +89,9 @@ export default function MenuItem(props: MenuItemProps) {
         rel={props.rel}
         aria-label={props.ariaLabel}
         aria-keyshortcuts={props.ariaKeyshortcuts}
-        aria-disabled={props.disabled ? "true" : undefined}
+        aria-disabled={props.disabled || props.ariaDisabled ? "true" : undefined}
         onClick={(event) => {
-          if (props.disabled) {
+          if (props.disabled || props.ariaDisabled) {
             event.preventDefault();
             return;
           }

@@ -1,7 +1,7 @@
 import { Show } from "solid-js";
 import type { ScreenIntent } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import Icon from "@/shared/ui/Icon";
+import IconButton from "@/shared/ui/IconButton";
 import type { TouchMode } from "../model/trackpad";
 import {
   CURSOR_HOTSPOT_X,
@@ -97,6 +97,8 @@ export default function ScreenOverlays(props: {
         </Show>
       </Show>
       <Show when={props.edgeScrollVisible}>
+        {/* A 24px gesture strip, not a control: its pointer drags turn into
+            wheel turns, so it stays a bare button with its own pointer keys. */}
         <button
           class="screen__edge-scroll"
           type="button"
@@ -133,16 +135,14 @@ export default function ScreenOverlays(props: {
         </div>
       </Show>
       <Show when={props.landscapeCollapsed}>
-        <button
+        <IconButton
+          icon="chevron-left"
+          label={t("screen.chrome.show")}
+          size="lg"
           class="screen__handle"
-          type="button"
-          aria-label={t("screen.chrome.show")}
-          title={t("screen.chrome.show")}
-          aria-expanded="false"
+          ariaExpanded={false}
           onClick={props.onExpandChrome}
-        >
-          <Icon name="chevron-left" size="sm" />
-        </button>
+        />
       </Show>
     </>
   );

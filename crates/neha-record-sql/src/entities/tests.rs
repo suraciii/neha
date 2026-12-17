@@ -127,6 +127,7 @@ fn run(id: Id) -> RunView {
         result: None,
         delivered: false,
         tainted: None,
+        external_taint: None,
         seq: seq(1),
         started: Some(seq(2)),
         started_at: Some(Timestamp::UNIX_EPOCH),
@@ -1961,6 +1962,7 @@ fn materializer_rejects_duplicate_ids_and_keeps_group_history() {
             background: None,
             canvas: None,
             canvas_present: None,
+            last_message_preview: None,
         },
     );
     base.tasks.insert(

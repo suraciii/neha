@@ -864,6 +864,7 @@ mod tests {
             plan: None,
             waiting: None,
             background: None,
+            last_message_preview: None,
         }
     }
 
@@ -1208,15 +1209,16 @@ mod tests {
     /// on a Bot, Board, or Group, a Local Computer's owner-chosen execution
     /// policy, the Space's chosen review Model, the host key fingerprint an
     /// SSH Computer create card pins, a Hosted Computer's screen size, the
-    /// configured working folders of a Bot and a Local Computer, and a Run's
-    /// pinned working directory source.
+    /// configured working folders of a Bot and a Local Computer, a Run's
+    /// pinned working directory source, and the external taint level of an
+    /// active Run.
     /// Older writers cannot certify them, so their snapshots are untrusted and
     /// rebuild instead of hydrating stale or incompatible rows.
     #[test]
     fn the_writer_manifest_covers_board_dto_and_delete_cleanup() {
-        assert_eq!(HOT_STATE_MANIFEST_VERSION, "31");
+        assert_eq!(HOT_STATE_MANIFEST_VERSION, "32");
         for older in [
-            "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30",
+            "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31",
         ] {
             assert!(
                 projection_snapshot(Some("1"), Some(older)).is_err(),

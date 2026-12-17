@@ -260,37 +260,32 @@
   .screen__pulse {
     width: 8px;
     height: 8px;
-    border-radius: 999px;
+    border-radius: var(--r-pill);
     background: var(--screen-note);
     opacity: 0.35;
     animation: screen-pulse 1.4s ease-in-out infinite;
   }
 
   .screen__retry {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
     min-height: var(--h-ctl-sm);
     padding: 0 12px;
     border: 1px solid var(--screen-line);
     border-radius: var(--r-sm);
     background: var(--screen-control);
     color: inherit;
-    font: inherit;
+    font-weight: 400;
     text-decoration: none;
-    cursor: pointer;
-    transition:
-      background-color var(--dur-fast) var(--ease-soft),
-      border-color var(--dur-fast) var(--ease-soft),
-      transform var(--dur-fast) var(--ease-soft);
+  }
+
+  .screen__retry:focus-visible {
+    outline: 2px solid var(--screen-ink);
+    outline-offset: 2px;
   }
 
   .screen__retry:hover:not(:disabled) {
     border-color: var(--screen-note);
-  }
-
-  .screen__retry:active:not(:disabled) {
-    transform: translateY(1px);
+    background: var(--screen-control);
+    color: inherit;
   }
 
   /* The phone's virtual pointer, the click ripple, and the long-press ring.
@@ -301,7 +296,7 @@
     position: absolute;
     top: 0;
     left: 0;
-    z-index: 3;
+    z-index: var(--z-sticky);
     width: 22px;
     height: 22px;
     pointer-events: none;
@@ -312,7 +307,7 @@
     position: absolute;
     top: 0;
     left: 0;
-    z-index: 3;
+    z-index: var(--z-sticky);
     width: 0;
     height: 0;
     pointer-events: none;
@@ -325,7 +320,7 @@
     width: 44px;
     height: 44px;
     border: 2px solid var(--screen-ink);
-    border-radius: 999px;
+    border-radius: var(--r-pill);
     outline: 1px solid color-mix(in srgb, var(--screen-ground) 45%, transparent);
     animation: screen-ripple 600ms ease-out forwards;
   }
@@ -338,7 +333,7 @@
     position: absolute;
     top: 0;
     left: 0;
-    z-index: 3;
+    z-index: var(--z-sticky);
     width: 0;
     height: 0;
     pointer-events: none;
@@ -378,10 +373,10 @@
     position: absolute;
     top: 10px;
     left: 10px;
-    z-index: 3;
+    z-index: var(--z-sticky);
     max-width: calc(100% - 20px);
     padding: 4px 10px;
-    border-radius: 999px;
+    border-radius: var(--r-pill);
     background: color-mix(in srgb, var(--screen-ground) 72%, transparent);
     color: var(--screen-ink);
     font-size: var(--text-sm);
@@ -396,7 +391,7 @@
     position: absolute;
     top: 0;
     left: 0;
-    z-index: 3;
+    z-index: var(--z-sticky);
     width: 0;
     height: 0;
     pointer-events: none;
@@ -409,7 +404,7 @@
     width: 36px;
     height: 36px;
     border: 2px solid var(--screen-ink);
-    border-radius: 999px;
+    border-radius: var(--r-pill);
     outline: 1px solid color-mix(in srgb, var(--screen-ground) 45%, transparent);
     opacity: 0.75;
     animation: screen-intent 600ms ease-out forwards;
@@ -422,7 +417,7 @@
   .screen__workbench {
     position: absolute;
     inset: 0;
-    z-index: 3;
+    z-index: var(--z-sticky);
     display: flex;
     flex-direction: column;
     min-width: 0;
@@ -471,20 +466,18 @@
     line-height: 1.3;
   }
 
-  .screen__workbench-toggle--on {
-    background: var(--accent-soft);
-    color: var(--ink);
-  }
-
   /* The workbench entry names itself and shows how many background processes
      are running, instead of leaving a bare columns glyph to guess at. */
 
   .screen__workbench-toggle {
-    display: inline-flex;
-    align-items: center;
     gap: 6px;
     width: auto;
     padding: 0 8px;
+  }
+
+  .screen__workbench-toggle--on {
+    background: var(--accent-soft);
+    color: var(--ink);
   }
 
   .screen__workbench-label {
@@ -500,7 +493,7 @@
     min-width: 18px;
     height: 18px;
     padding: 0 5px;
-    border-radius: 999px;
+    border-radius: var(--r-pill);
     background: var(--accent-soft);
     color: var(--ink);
     font-size: var(--text-sm);
@@ -519,10 +512,10 @@
     position: absolute;
     top: 50%;
     left: 50%;
-    z-index: 3;
+    z-index: var(--z-sticky);
     max-width: calc(100% - 24px);
     padding: 6px 12px;
-    border-radius: 999px;
+    border-radius: var(--r-pill);
     background: color-mix(in srgb, var(--screen-ground) 72%, transparent);
     color: var(--screen-ink);
     font-size: var(--text-sm);
@@ -542,7 +535,7 @@
     top: 0;
     right: 0;
     bottom: 0;
-    z-index: 2;
+    z-index: var(--z-sticky);
     width: 24px;
     padding: 0;
     border: 0;
@@ -557,7 +550,7 @@
     right: 4px;
     width: 3px;
     height: 48px;
-    border-radius: 999px;
+    border-radius: var(--r-pill);
     background: color-mix(in srgb, var(--screen-ink) 45%, transparent);
     box-shadow: 0 0 0 1px color-mix(in srgb, var(--screen-ground) 55%, transparent);
     content: "";
@@ -640,64 +633,6 @@
     justify-content: center;
   }
 
-  .screen__tool {
-    display: grid;
-    flex: none;
-    place-items: center;
-    width: var(--h-ctl-sm);
-    height: var(--h-ctl-sm);
-    padding: 0;
-    border: 0;
-    border-radius: var(--r-sm);
-    background: transparent;
-    color: var(--ink-3);
-    cursor: pointer;
-    transition:
-      background-color var(--dur-fast) var(--ease-soft),
-      color var(--dur-fast) var(--ease-soft),
-      transform var(--dur-fast) var(--ease-soft);
-  }
-
-  .screen__tool .icon {
-    width: 16px;
-    height: 16px;
-  }
-
-  .screen__tool:hover:not(:disabled) {
-    color: var(--ink);
-    background: var(--ink-hover-soft);
-  }
-
-  .screen__tool:active:not(:disabled) {
-    transform: translateY(1px);
-  }
-
-  .screen__tool:disabled {
-    color: var(--ink-4);
-    cursor: default;
-    opacity: 0.45;
-  }
-
-  /* Paste, the keyboard toggle, the desktop Keys popover, and the Vault picker
-   act on the screen instead of changing the view, so they carry a quiet fill
-   inside the same tool row. */
-
-  .screen__paste,
-  .screen__keyboard,
-  .screen__keys-btn,
-  .screen__vault-btn {
-    background: var(--sunken);
-    color: var(--ink-2);
-  }
-
-  .screen__paste:hover:not(:disabled),
-  .screen__keyboard:hover:not(:disabled),
-  .screen__keys-btn:hover:not(:disabled),
-  .screen__vault-btn:hover:not(:disabled) {
-    background: var(--ink-hover);
-    color: var(--ink);
-  }
-
   /* The two touch modes read as one compact switch; whichever is on carries a
    raised paper tone and ink icon. */
 
@@ -716,25 +651,11 @@
   }
 
   .screen__mode-btn {
-    display: grid;
-    flex: none;
-    place-items: center;
     width: 30px;
     height: 100%;
     padding: 0;
     border: 0;
-    border-radius: 6px;
-    background: transparent;
-    color: var(--ink-3);
-    cursor: pointer;
-    transition:
-      background-color var(--dur-fast) var(--ease-soft),
-      color var(--dur-fast) var(--ease-soft);
-  }
-
-  .screen__mode-btn .icon {
-    width: 16px;
-    height: 16px;
+    border-radius: var(--r-sm);
   }
 
   .screen__mode-btn:hover {
@@ -755,31 +676,10 @@
   .screen__fit {
     flex: none;
     min-width: 56px;
-    height: var(--h-ctl-sm);
     padding: 0 10px;
-    border: 1px solid var(--line);
-    border-radius: 999px;
-    background: var(--raised);
-    color: var(--ink-2);
-    font-size: var(--text-sm);
+    border-radius: var(--r-pill);
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
-    cursor: pointer;
-    transition:
-      background-color var(--dur-fast) var(--ease-soft),
-      border-color var(--dur-fast) var(--ease-soft),
-      color var(--dur-fast) var(--ease-soft),
-      transform var(--dur-fast) var(--ease-soft);
-  }
-
-  .screen__fit:hover:not(:disabled) {
-    border-color: var(--line-strong);
-    background: var(--sunken);
-    color: var(--ink);
-  }
-
-  .screen__fit:active:not(:disabled) {
-    transform: translateY(1px);
   }
 
   .screen__fit--on {
@@ -787,10 +687,6 @@
     background: var(--accent-soft);
     color: var(--ink);
     font-weight: 500;
-  }
-
-  .screen__fit--on:hover:not(:disabled) {
-    background: var(--accent-soft);
   }
 
   /* The phone's extended key row sits where the foot was while the system
@@ -816,10 +712,7 @@
 
   .screen__key {
     position: relative;
-    display: inline-flex;
     flex: none;
-    align-items: center;
-    justify-content: center;
     min-width: 44px;
     height: 44px;
     padding: 0 10px;
@@ -827,24 +720,14 @@
     border-radius: var(--r-sm);
     background: var(--raised);
     color: var(--ink-2);
-    font: inherit;
     font-size: var(--text-sm);
     line-height: 1;
     white-space: nowrap;
     cursor: pointer;
     touch-action: manipulation;
-    transition:
-      background-color var(--dur-fast) var(--ease-soft),
-      border-color var(--dur-fast) var(--ease-soft),
-      color var(--dur-fast) var(--ease-soft);
   }
 
-  .screen__key .icon {
-    width: 16px;
-    height: 16px;
-  }
-
-  .screen__key:hover:not(:disabled) {
+  .screen__key:hover {
     border-color: var(--line-strong);
     background: var(--sunken);
     color: var(--ink);
@@ -862,10 +745,6 @@
     font-weight: 500;
   }
 
-  .screen__vault-key {
-    gap: 6px;
-  }
-
   /* A locked modifier keeps the pressed look after the finger lifts; the dot
    marks the lock rather than a one-shot press. */
 
@@ -875,14 +754,14 @@
     right: 6px;
     width: 6px;
     height: 6px;
-    border-radius: 999px;
+    border-radius: var(--r-pill);
     background: var(--ink);
     content: "";
   }
 
-  /* The footer and its overlays share one positioned box so the Vault picker
-   and the desktop Keys popover open directly above the row that summoned
-   them, in the card, the room, and the landscape pill alike. */
+  /* The footer and its overlays share one positioned box. The Vault picker
+   and the desktop Keys popover are portaled by the shared Popover, anchored
+   to the control that summoned them. */
 
   .screen__chrome {
     position: relative;
@@ -890,26 +769,11 @@
   }
 
   .screen__pop {
-    position: absolute;
-    right: 8px;
-    bottom: calc(100% + 8px);
-    left: 8px;
-    z-index: 5;
-    /* Landscape chrome disables pointer events on its box; the popover is a
-       dialog of its own and must receive the presses meant for its options. */
-    pointer-events: auto;
     display: flex;
     flex-direction: column;
     gap: 8px;
-    max-width: 320px;
     max-height: min(calc(var(--viewport-height, 100vh) - 112px), 320px);
-    margin-inline: auto;
     padding: 10px;
-    border: 1px solid var(--line);
-    border-radius: var(--r-lg);
-    background: var(--raised);
-    overflow-x: hidden;
-    overflow-y: auto;
     overscroll-behavior: contain;
   }
 
@@ -927,23 +791,6 @@
     margin: 0;
     padding: 0;
     list-style: none;
-  }
-
-  .screen__vault-filter {
-    width: 100%;
-    min-height: var(--h-ctl-sm);
-    padding: 0 10px;
-    border: 1px solid var(--line);
-    border-radius: var(--r-sm);
-    background: var(--raised);
-    color: var(--ink);
-    font: inherit;
-    font-size: 16px;
-    line-height: 1.2;
-  }
-
-  .screen__vault-filter::placeholder {
-    color: var(--ink-3);
   }
 
   .screen__vault-empty {
@@ -987,35 +834,12 @@
   }
 
   .screen__vault-field {
-    display: inline-flex;
-    align-items: center;
     max-width: 100%;
-    min-height: var(--h-ctl-sm);
-    padding: 0 10px;
-    border: 1px solid var(--line);
-    border-radius: var(--r-sm);
-    background: var(--raised);
-    color: var(--ink-2);
-    font: inherit;
-    font-size: var(--text-sm);
+    justify-content: flex-start;
     line-height: 1.2;
     text-align: left;
+    white-space: normal;
     overflow-wrap: anywhere;
-    cursor: pointer;
-    transition:
-      background-color var(--dur-fast) var(--ease-soft),
-      border-color var(--dur-fast) var(--ease-soft),
-      color var(--dur-fast) var(--ease-soft);
-  }
-
-  .screen__vault-field:hover {
-    border-color: var(--line-strong);
-    background: var(--sunken);
-    color: var(--ink);
-  }
-
-  .screen__vault-field:active {
-    transform: translateY(1px);
   }
 
   .screen__keypad {
@@ -1059,21 +883,6 @@
   .screen--room .screen__back {
     width: 44px;
     height: 44px;
-    border: 1px solid var(--line);
-    border-radius: 999px;
-    background: var(--raised);
-    color: var(--ink);
-  }
-
-  .screen--room .screen__back .icon {
-    width: 18px;
-    height: 18px;
-  }
-
-  .screen--room .screen__back:hover:not(:disabled) {
-    border-color: var(--line-strong);
-    background: var(--sunken);
-    color: var(--ink);
   }
 
   .screen--room .screen__control:not(.screen__control--readonly),
@@ -1191,7 +1000,7 @@
       top: calc(8px + var(--safe-top));
       right: calc(8px + var(--safe-right));
       left: calc(8px + var(--safe-left));
-      z-index: 4;
+      z-index: var(--z-overlay);
       min-height: 44px;
       padding: 0 6px 0 8px;
       border-bottom: 0;
@@ -1212,7 +1021,7 @@
       right: 0;
       bottom: calc(8px + var(--safe-bottom));
       left: 0;
-      z-index: 4;
+      z-index: var(--z-overlay);
       pointer-events: none;
     }
 
@@ -1245,11 +1054,6 @@
       min-height: 40px;
     }
 
-    .screen.screen--room .screen__chrome .screen__pop {
-      bottom: calc(100% + 8px);
-      pointer-events: auto;
-    }
-
     /* The floating head covers the top of the picture, so the Bot's caption
        and the workbench sheet start below it; collapsed chrome leaves the
        same quiet offset rather than jumping. */
@@ -1274,7 +1078,7 @@
       top: calc(60px + var(--safe-top));
       right: calc(8px + var(--safe-right));
       left: calc(8px + var(--safe-left));
-      z-index: 5;
+      z-index: var(--z-dialog);
       padding: 6px 10px;
       border: 1px solid var(--danger-line);
       border-radius: var(--r-md);
@@ -1293,9 +1097,7 @@
     position: absolute;
     right: calc(8px + var(--safe-right));
     bottom: calc(8px + var(--safe-bottom));
-    z-index: 5;
-    display: grid;
-    place-items: center;
+    z-index: var(--z-overlay);
     width: 44px;
     height: 44px;
     padding: 0;
@@ -1304,12 +1106,6 @@
     background: color-mix(in srgb, var(--raised) 78%, transparent);
     backdrop-filter: blur(12px);
     color: var(--ink);
-    cursor: pointer;
-  }
-
-  .screen__handle .icon {
-    width: 18px;
-    height: 18px;
   }
 
   .screen__chrome-toggle {

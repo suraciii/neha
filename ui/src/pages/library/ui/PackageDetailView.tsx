@@ -1,7 +1,10 @@
 import { createEffect, createSignal, For, Match, onCleanup, Show, Switch, untrack } from "solid-js";
 import type { Bot, McpServer, PackageView, UrlToolView } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import Icon from "@/shared/ui/Icon";
+import Badge from "@/shared/ui/Badge";
+import Banner from "@/shared/ui/Banner";
+import Button from "@/shared/ui/Button";
+import Disclosure from "@/shared/ui/Disclosure";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import StatePill from "@/shared/ui/StatePill";
 import type { ServerToolsRead, SkillDetailRead } from "../model/capabilities";
@@ -91,14 +94,15 @@ function ToolDescription(props: { text: string }) {
         {props.text}
       </p>
       <Show when={long()}>
-        <button
-          class="link-btn package-detail__tool-toggle"
-          type="button"
-          aria-expanded={open() ? "true" : "false"}
+        <Button
+          variant="link"
+          size="sm"
+          class="package-detail__tool-toggle"
+          ariaExpanded={open()}
           onClick={() => setOpen((current) => !current)}
         >
           {open() ? t("plugins.tools.less") : t("plugins.tools.more")}
-        </button>
+        </Button>
       </Show>
     </>
   );
@@ -179,10 +183,9 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
       aria-busy={props.busy ? "true" : undefined}
     >
       <Show when={props.error}>
-        <p class="banner banner--error" role="alert">
-          <Icon name="alert" size="sm" />
+        <Banner tone="error" role="alert">
           {props.error}
-        </p>
+        </Banner>
       </Show>
 
       <header class="package-detail__intro">
@@ -204,42 +207,39 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
           </Show>
           <div class="package-detail__badges">
             <Show when={!preview() && enabled() !== null}>
-              <span class={`badge${enabled() ? " browse__installed" : ""}`}>
+              <Badge tone={enabled() ? "success" : "neutral"}>
                 {enabled() ? t("package.enabled") : t("package.disabled")}
-              </span>
+              </Badge>
             </Show>
             <Show when={!preview() && props.updateAvailable}>
-              <span class="badge">{t("plugins.updateAvailable")}</span>
+              <Badge tone="warning">{t("plugins.updateAvailable")}</Badge>
             </Show>
           </div>
         </div>
         <Show when={preview() ? props.onInstall !== undefined : props.isAdmin}>
           <div class="library__actions">
             <Show when={preview() && !confirming()}>
-              <button
-                ref={installButton}
-                class="btn btn--primary"
-                type="button"
+              <Button
+                ref={(element) => {
+                  installButton = element;
+                }}
+                variant="primary"
+                loading={props.installBusy}
                 disabled={props.installBusy}
                 onClick={askInstall}
               >
                 {props.installBusy ? t("package.installing") : t("package.install")}
-              </button>
+              </Button>
             </Show>
             <Show when={!preview() && props.onEnabled}>
-              <button
-                class="btn btn--quiet btn--sm"
-                type="button"
-                disabled={props.busy}
-                onClick={toggle}
-              >
+              <Button variant="quiet" size="sm" disabled={props.busy} onClick={toggle}>
                 {enabled() ? t("integrations.disable") : t("integrations.enable")}
-              </button>
+              </Button>
             </Show>
             <Show when={!preview() && props.isAdmin && props.updateAvailable && props.onUpdate}>
-              <button
-                class="btn btn--primary btn--sm"
-                type="button"
+              <Button
+                variant="primary"
+                size="sm"
                 disabled={props.busy}
                 onClick={() => {
                   const plugin = view().plugin;
@@ -248,7 +248,7 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
                 }}
               >
                 {t("plugins.update")}
-              </button>
+              </Button>
             </Show>
           </div>
         </Show>
@@ -466,14 +466,15 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
                         </span>
                       </Show>
                       <Show when={tools().length > 0}>
-                        <button
-                          class="btn btn--quiet btn--sm package-detail__server-toggle"
-                          type="button"
-                          aria-expanded={open() ? "true" : "false"}
+                        <Button
+                          variant="quiet"
+                          size="sm"
+                          class="package-detail__server-toggle"
+                          ariaExpanded={open()}
                           onClick={() => toggleTools(server.server)}
                         >
                           {open() ? t("plugins.tools.collapse") : t("plugins.tools.expand")}
-                        </button>
+                        </Button>
                       </Show>
                     </div>
                     <Switch>
@@ -488,66 +489,81 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
                         <p class="muted" role="status">
                           {t("plugins.tools.authRequired")}
                         </p>
-                        <button
-                          class="btn btn--quiet btn--sm"
-                          type="button"
+                        <Button
+                          variant="quiet"
+                          size="sm"
                           aria-label={t("plugins.tools.signInNamed", { name: server.name })}
                           onClick={signIn}
                         >
                           {t("integrations.signIn")}
-                        </button>
+                        </Button>
                       </Match>
                       <Match
                         when={result()?.connected === false && result()?.reason === "unreachable"}
                       >
-                        <p class="banner banner--error" role="alert">
-                          {t("plugins.tools.unreachable")}
-                        </p>
-                        <button
-                          class="btn btn--quiet btn--sm"
-                          type="button"
-                          aria-label={t("plugins.tools.retryNamed", { name: server.name })}
-                          onClick={retry}
+                        <Banner
+                          tone="error"
+                          role="alert"
+                          action={
+                            <Button
+                              variant="quiet"
+                              size="sm"
+                              ariaLabel={t("plugins.tools.retryNamed", { name: server.name })}
+                              onClick={retry}
+                            >
+                              {t("common.retry")}
+                            </Button>
+                          }
                         >
-                          {t("common.retry")}
-                        </button>
+                          {t("plugins.tools.unreachable")}
+                        </Banner>
                       </Match>
                       <Match when={result()?.connected === false && result()?.reason === "failed"}>
-                        <p class="banner banner--error" role="alert">
-                          {t("plugins.tools.connectionFailed")}
-                        </p>
-                        <button
-                          class="btn btn--quiet btn--sm"
-                          type="button"
-                          aria-label={t("plugins.tools.retryNamed", { name: server.name })}
-                          onClick={retry}
+                        <Banner
+                          tone="error"
+                          role="alert"
+                          action={
+                            <Button
+                              variant="quiet"
+                              size="sm"
+                              ariaLabel={t("plugins.tools.retryNamed", { name: server.name })}
+                              onClick={retry}
+                            >
+                              {t("common.retry")}
+                            </Button>
+                          }
                         >
-                          {t("common.retry")}
-                        </button>
+                          {t("plugins.tools.connectionFailed")}
+                        </Banner>
                       </Match>
                       <Match when={read()?.status === "error"}>
-                        <p class="banner banner--error" role="alert">
-                          {read()?.error ?? t("plugins.tools.failed")}
-                        </p>
-                        <button
-                          class="btn btn--quiet btn--sm"
-                          type="button"
-                          aria-label={t("plugins.tools.retryNamed", { name: server.name })}
-                          onClick={reload}
+                        <Banner
+                          tone="error"
+                          role="alert"
+                          action={
+                            <Button
+                              variant="quiet"
+                              size="sm"
+                              ariaLabel={t("plugins.tools.retryNamed", { name: server.name })}
+                              onClick={reload}
+                            >
+                              {t("common.retry")}
+                            </Button>
+                          }
                         >
-                          {t("common.retry")}
-                        </button>
+                          {read()?.error ?? t("plugins.tools.failed")}
+                        </Banner>
                       </Match>
                       <Match when={result()?.connected === false}>
                         <p class="muted">{t("plugins.tools.connect")}</p>
-                        <button
-                          class="btn btn--quiet btn--sm"
-                          type="button"
-                          aria-label={t("plugins.tools.signInNamed", { name: server.name })}
+                        <Button
+                          variant="quiet"
+                          size="sm"
+                          ariaLabel={t("plugins.tools.signInNamed", { name: server.name })}
                           onClick={signIn}
                         >
                           {t("integrations.signIn")}
-                        </button>
+                        </Button>
                       </Match>
                       <Match when={result() !== null && result()?.tools.length === 0}>
                         <p class="muted">{t("plugins.tools.empty")}</p>
@@ -603,19 +619,26 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
                         </p>
                       </Match>
                       <Match when={read()?.status === "error"}>
-                        <p class="banner banner--error" role="alert">
+                        <Banner
+                          tone="error"
+                          role="alert"
+                          action={
+                            <Show when={skill.skill !== null}>
+                              <Button variant="quiet" size="sm" onClick={retry}>
+                                {t("common.retry")}
+                              </Button>
+                            </Show>
+                          }
+                        >
                           {read()?.error ?? t("plugins.skills.failed")}
-                        </p>
-                        <Show when={skill.skill !== null}>
-                          <button class="btn btn--quiet btn--sm" type="button" onClick={retry}>
-                            {t("common.retry")}
-                          </button>
-                        </Show>
+                        </Banner>
                       </Match>
                       <Match when={detail()}>
                         {(held) => (
-                          <details class="package-detail__skill">
-                            <summary>{t("plugins.skills.details")}</summary>
+                          <Disclosure
+                            class="package-detail__skill"
+                            title={t("plugins.skills.details")}
+                          >
                             <p class="package-detail__body">{held().body}</p>
                             <Show when={held().references.length > 0}>
                               <div class="fact">
@@ -654,7 +677,7 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
                                 </For>
                               </div>
                             </Show>
-                          </details>
+                          </Disclosure>
                         )}
                       </Match>
                     </Switch>
@@ -721,11 +744,11 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
         </section>
       </Show>
 
-      <details class="package-detail__technical" data-technical-details>
-        <summary>
-          {t("plugins.technical")}
-          <Icon name="chevron-down" size="sm" />
-        </summary>
+      <Disclosure
+        class="package-detail__technical"
+        data-technical-details
+        title={t("plugins.technical")}
+      >
         <div class="facts">
           <div class="fact">
             <span class="fact__label">{t("package.source")}</span>
@@ -766,7 +789,7 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
             </div>
           </Show>
         </div>
-      </details>
+      </Disclosure>
 
       <Show when={!preview() && props.isAdmin && props.onRemove}>
         <div class="package-detail__admin">

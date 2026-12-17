@@ -3,6 +3,8 @@ import type { CatalogStatus } from "@/shared/api";
 import type { MessageKey } from "@/shared/i18n";
 import { locale, t } from "@/shared/i18n";
 import { dayLabel } from "@/shared/lib/format";
+import Banner from "@/shared/ui/Banner";
+import Button from "@/shared/ui/Button";
 import Icon from "@/shared/ui/Icon";
 import type { SettingsReadStatus } from "../../model/store";
 
@@ -86,30 +88,22 @@ export default function CatalogSection(props: {
           <span class="model-catalog__summary">{summary()}</span>
         </button>
         <Show when={props.admin}>
-          <button
-            class="btn btn--ghost btn--sm"
-            type="button"
-            disabled={props.busy}
-            onClick={() => void refresh()}
-          >
+          <Button variant="ghost" size="sm" disabled={props.busy} onClick={() => void refresh()}>
             {props.busy ? t("common.working") : t("settings.catalog.refresh")}
-          </button>
+          </Button>
         </Show>
       </div>
       <Show when={open()}>
         <div id="model-catalog" aria-busy={props.status === "loading" ? "true" : "false"}>
           <Show when={props.status === "error"}>
-            <div class="settings-error-bar">
-              <p class="panel__note">{t("settings.read.error")}</p>
-              <button
-                class="btn btn--quiet"
-                type="button"
-                disabled={props.busy || props.status === "loading"}
-                onClick={() => void props.onRefresh()}
-              >
-                {t("common.retry")}
-              </button>
-            </div>
+            <Banner
+              tone="error"
+              retryLabel={t("common.retry")}
+              retryDisabled={props.busy || props.status === "loading"}
+              onRetry={() => void props.onRefresh()}
+            >
+              {t("settings.read.error")}
+            </Banner>
           </Show>
           <Show
             when={props.catalog}

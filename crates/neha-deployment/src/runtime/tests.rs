@@ -855,6 +855,7 @@ async fn a_handoff_checkpoints_removes_closes_and_wakes_in_that_order() {
             result: None,
             delivered: false,
             tainted: None,
+            external_taint: None,
             subagent: None,
             subagent_title: None,
             subagent_parent: None,
@@ -1052,6 +1053,7 @@ async fn a_standalone_restart_drain_never_fires_a_gateway_wake_even_with_gateway
             result: None,
             delivered: false,
             tainted: None,
+            external_taint: None,
             subagent: None,
             subagent_title: None,
             subagent_parent: None,
@@ -2714,4 +2716,37 @@ async fn a_rejoin_that_races_shutdown_is_not_published() {
     neha_space::postgres::drop_test_schema(&url, &schema)
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn shutdown_lock_reclaims_dropped_entries_and_reuses_active_ones() {
+    let (_directory, hosting, _space) = deployment_with_space("shutdown-lock-reclaim").await;
+    let first_id = Id::new();
+    let second_id = Id::new();
+    let third_id = Id::new();
+
+    let first = hosting.shutdown_lock(first_id).await;
+    let first_again = hosting.shutdown_lock(first_id).await;
+    assert!(
+        Arc::ptr_eq(&first, &first_again),
+        "concurrent callers for the same Space share one shutdown mutex"
+    );
+    let second = hosting.shutdown_lock(second_id).await;
+    assert_eq!(hosting.shutdowns.lock().await.len(), 2);
+
+    drop(first);
+    drop(first_again);
+    let third = hosting.shutdown_lock(third_id).await;
+    let remaining = hosting.shutdowns.lock().await;
+    assert_eq!(
+        remaining.len(),
+        2,
+        "dropped shutdown locks must be pruned on later acquisitions"
+    );
+    assert!(!remaining.contains_key(&first_id));
+    assert!(remaining.contains_key(&second_id));
+    assert!(remaining.contains_key(&third_id));
+    drop(remaining);
+    drop(second);
+    drop(third);
 }

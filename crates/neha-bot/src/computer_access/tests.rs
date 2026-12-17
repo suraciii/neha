@@ -51,6 +51,7 @@ fn run_view(access: Option<AccessView>) -> RunView {
         result: None,
         delivered: false,
         tainted: None,
+        external_taint: None,
         subagent: None,
         subagent_title: None,
         subagent_parent: None,
@@ -186,6 +187,7 @@ fn group(state: &mut State, owner: Id) -> Id {
             background: None,
             canvas: None,
             canvas_present: None,
+            last_message_preview: None,
         },
     );
     id
@@ -676,6 +678,7 @@ fn outside_taint_reads_subagent_deliveries_detail_reads_and_watcher_triggers() {
     child.subagent = Some(Id::new());
     child.status = neha::record::RunStatus::Succeeded;
     child.tainted = Some(false);
+    child.external_taint = Some(false);
     let clean = child.id;
     state.runs.insert(clean, child.clone());
     state.replies.insert(
@@ -696,10 +699,24 @@ fn outside_taint_reads_subagent_deliveries_detail_reads_and_watcher_triggers() {
         "a clean delivery is content the target may trust"
     );
 
+    // A child that read only its own Computer is aggregate taint, never
+    // external content: its delivery does not make the target ask.
+    child.id = Id::new();
+    child.tainted = Some(true);
+    child.external_taint = Some(false);
+    let own_read_child = child.id;
+    state.runs.insert(own_read_child, child.clone());
+    state.replies.get_mut(&run.id).unwrap()[0].consumed_deliveries = vec![own_read_child];
+    assert!(
+        !tainted_outside_computer(&state, &run, laptop),
+        "an own-Computer read is not external for the target"
+    );
+
     // A tainted child's delivered answer reaches the Run from outside the
     // target Computer.
     child.id = Id::new();
     child.tainted = Some(true);
+    child.external_taint = Some(true);
     let tainted_child = child.id;
     state.runs.insert(tainted_child, child);
     state.replies.get_mut(&run.id).unwrap()[0].consumed_deliveries = vec![tainted_child];
@@ -743,6 +760,46 @@ fn outside_taint_reads_subagent_deliveries_detail_reads_and_watcher_triggers() {
         "a tainted detail read is outside the target"
     );
 
+    // A detail read whose child read only its own Computer is aggregate taint
+    // only; a legacy answer with no external field still fails closed.
+    state.subagent_answers.insert(
+        (run.id, 1, "detail-call".to_owned()),
+        json!({
+            "subagent": "00000000-0000-0000-0000-000000000000",
+            "output": "the child found 42",
+            "tainted": true,
+            "external_taint": false,
+        })
+        .to_string(),
+    );
+    assert!(
+        !tainted_outside_computer(&state, &run, laptop),
+        "an own-Computer detail read is not external"
+    );
+    state.subagent_answers.insert(
+        (run.id, 1, "detail-call".to_owned()),
+        json!({
+            "subagent": "00000000-0000-0000-0000-000000000000",
+            "output": "the child found 42",
+            "tainted": false,
+        })
+        .to_string(),
+    );
+    assert!(
+        tainted_outside_computer(&state, &run, laptop),
+        "a detail answer written before the external field fails closed"
+    );
+    state.subagent_answers.insert(
+        (run.id, 1, "detail-call".to_owned()),
+        json!({
+            "subagent": "00000000-0000-0000-0000-000000000000",
+            "output": "the child found 42",
+            "tainted": true,
+            "external_taint": true,
+        })
+        .to_string(),
+    );
+
     // A Watcher trigger's quiet check output reaches the Run outside any
     // Action, so it is outside the target too.
     let work = Id::new();
@@ -774,13 +831,27 @@ fn a_subagent_continuation_reads_the_taint_of_its_earlier_turn() {
     prior.id = Id::new();
     prior.seq = neha::seq::Seq::from_i64(continuation.seq.as_i64().saturating_sub(1)).unwrap();
     prior.tainted = Some(true);
-    state.runs.insert(prior.id, prior);
+    let prior_id = prior.id;
+    state.runs.insert(prior_id, prior);
     state.runs.insert(continuation.id, continuation.clone());
     state.computer_grants.insert((laptop, bot.id));
 
     assert!(
         tainted_outside_computer(&state, &continuation, laptop),
         "a continuation whose earlier turn read outside is external history"
+    );
+    // An earlier turn that only read its own Computer is aggregate taint and
+    // stays clean on the external level.
+    state.runs.get_mut(&prior_id).unwrap().external_taint = Some(false);
+    assert!(
+        !tainted_outside_computer(&state, &continuation, laptop),
+        "an own-Computer earlier turn is not external history"
+    );
+    // A legacy earlier turn without the external field fails closed.
+    state.runs.get_mut(&prior_id).unwrap().external_taint = None;
+    assert!(
+        tainted_outside_computer(&state, &continuation, laptop),
+        "a legacy earlier turn fails closed to external"
     );
 }
 
@@ -801,6 +872,19 @@ fn a_subagent_inherits_its_parents_taint_for_cross_computer_pivot() {
     assert!(
         !tainted_outside_computer(&state, &child, laptop),
         "a clean parent does not taint its Subagent"
+    );
+
+    // A parent that read only its own Home Computer is not external for the
+    // Subagent on Home.
+    state
+        .runs
+        .get_mut(&parent.id)
+        .unwrap()
+        .actions
+        .push(action(None, None));
+    assert!(
+        !tainted_outside_computer(&state, &child, home),
+        "an own-read parent leaves the Subagent clean on Home"
     );
 
     // Once the parent reads from an MCP server or another Computer, its

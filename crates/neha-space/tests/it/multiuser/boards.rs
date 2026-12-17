@@ -20,6 +20,10 @@ fn read(board: Id) -> CommandCall {
         conversation: board,
         from: None,
         thread: None,
+        before_seq: None,
+        limit: None,
+        roots_only: false,
+        message: None,
     }
 }
 
@@ -368,6 +372,8 @@ async fn promoting_to_a_board_writes_a_new_root_and_preserves_the_source_group()
         CommandCall::TaskList {
             group: None,
             board: Some(board),
+            after_task: None,
+            limit: None,
         },
     )
     .await;

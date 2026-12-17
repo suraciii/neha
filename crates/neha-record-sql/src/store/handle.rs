@@ -23,7 +23,8 @@ use neha_record::state::State;
 use neha_record::store::archive::WorkspaceArchiveRow;
 use neha_record::store::background::BackgroundProcessRow;
 use neha_record::store::rows::{
-    ComputeUsageRecordRow, RunCostTotals, StoredMemberQuota, StoredQuotaPolicy, UsageRecordRow,
+    BotCostTotals, ComputeUsageRecordRow, RunCostTotals, StoredMemberQuota, StoredQuotaPolicy,
+    UsageRecordRow,
 };
 
 #[cfg(feature = "postgres")]
@@ -366,6 +367,18 @@ impl Store {
             return Ok(HashMap::new());
         }
         self.backend.run_costs(runs.to_vec()).await
+    }
+
+    /// Aggregates caller-scoped ledger costs per Bot directly in SQL.
+    pub async fn bot_usage_costs(
+        &self,
+        acting_user: Id,
+        bot: Option<Id>,
+        now_micros: i64,
+    ) -> Result<HashMap<Id, BotCostTotals>, StoreError> {
+        self.backend
+            .bot_usage_costs(acting_user, bot, now_micros)
+            .await
     }
 
     /// Saves the Space's monthly Member quota policy and optional Deployment default.
@@ -1111,6 +1124,14 @@ impl RecordBackend for Store {
         runs: Vec<Id>,
     ) -> BoxFuture<'_, Result<HashMap<Id, RunCostTotals>, StoreError>> {
         self.backend.run_costs(runs)
+    }
+    fn bot_usage_costs(
+        &self,
+        acting_user: Id,
+        bot: Option<Id>,
+        now_micros: i64,
+    ) -> BoxFuture<'_, Result<HashMap<Id, BotCostTotals>, StoreError>> {
+        self.backend.bot_usage_costs(acting_user, bot, now_micros)
     }
     fn quota_policy(&self) -> BoxFuture<'_, Result<StoredQuotaPolicy, StoreError>> {
         self.backend.quota_policy()

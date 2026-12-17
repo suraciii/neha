@@ -1891,6 +1891,26 @@ impl ComputerLinks {
         crate::locks::LockGuard::single(&self.revocations, crate::locks::Rank::Revocations).await
     }
 
+    /// Removes cached handshake metadata for a forgotten or deleted Computer.
+    ///
+    /// Transient disconnects intentionally preserve these maps so an offline
+    /// Local Computer retains its last declared capabilities and isolation
+    /// report until it reconnects, is revoked, or is deleted.
+    pub fn clear_metadata(&self, computer: Id) {
+        self.access
+            .lock()
+            .expect("computer access lock")
+            .remove(&computer);
+        self.origins
+            .lock()
+            .expect("computer origins lock")
+            .remove(&computer);
+        self.read_isolation
+            .lock()
+            .expect("computer read isolation lock")
+            .remove(&computer);
+    }
+
     /// Removes every channel and capability the Computer had.
     ///
     /// A revoked Computer owns no live link: its daemon is refused a new one,
@@ -1920,14 +1940,7 @@ impl ComputerLinks {
                 }
             }
         };
-        self.access
-            .lock()
-            .expect("computer access lock")
-            .remove(&computer);
-        self.origins
-            .lock()
-            .expect("computer origins lock")
-            .remove(&computer);
+        self.clear_metadata(computer);
         let Some(link) = link else {
             // A revoked or replaced credential has no live channel to close,
             // but the Computer clients show did change. Tell subscribers so
@@ -2693,5 +2706,62 @@ mod tests {
             "a channel whose writer went away is closed, so no rebind reuses it"
         );
         assert_eq!(link.pending_actions(), 0, "the request is forgotten");
+    }
+
+    #[tokio::test]
+    async fn disconnect_preserves_metadata_while_forget_and_clear_metadata_reclaim_read_isolation()
+    {
+        let links = ComputerLinks::default();
+        let computer = Id::new();
+        let report = neha_computer::channel::ReadIsolationReport {
+            workspace: Some("/workspace".to_owned()),
+            ..Default::default()
+        };
+
+        let (frames, _rx) = mpsc::channel(4);
+        let link = links.connect_with_origin(
+            computer,
+            frames,
+            AccessCapabilities::SUPPORTED,
+            Some("https://space.example".to_owned()),
+            Some(report.clone()),
+            ScreenDeclaration::default(),
+        );
+        assert_eq!(
+            links.origin(computer).as_deref(),
+            Some("https://space.example")
+        );
+        assert_eq!(links.read_isolation(computer), Some(report.clone()));
+        assert!(links.access_capabilities(computer).is_some());
+
+        // Transient disconnect must keep access, origin, and read_isolation for offline Computers.
+        assert!(links.disconnect(&link));
+        assert_eq!(
+            links.origin(computer).as_deref(),
+            Some("https://space.example")
+        );
+        assert_eq!(links.read_isolation(computer), Some(report.clone()));
+        assert!(links.access_capabilities(computer).is_some());
+
+        // Revoking via forget clears all three metadata maps.
+        assert!(links.forget(computer).await);
+        assert!(links.origin(computer).is_none());
+        assert!(links.read_isolation(computer).is_none());
+        assert!(links.access_capabilities(computer).is_none());
+
+        // Explicit clear_metadata (used by computer_delete) clears all three too.
+        let (frames, _rx) = mpsc::channel(4);
+        let _link = links.connect_with_origin(
+            computer,
+            frames,
+            AccessCapabilities::SUPPORTED,
+            Some("https://space.example".to_owned()),
+            Some(report),
+            ScreenDeclaration::default(),
+        );
+        links.clear_metadata(computer);
+        assert!(links.origin(computer).is_none());
+        assert!(links.read_isolation(computer).is_none());
+        assert!(links.access_capabilities(computer).is_none());
     }
 }

@@ -130,7 +130,13 @@ async fn a_long_chat_compacts_before_the_run() {
     let chat_messages = command(
         &mut socket,
         Id::new(),
-        CommandCall::ChatRead { chat, from: None },
+        CommandCall::ChatRead {
+            chat,
+            from: None,
+            before_seq: None,
+            limit: None,
+            message: None,
+        },
     )
     .await;
     let chat_messages = chat_messages.as_array().unwrap().clone();
@@ -175,6 +181,9 @@ async fn a_long_chat_compacts_before_the_run() {
         CommandCall::ChatRead {
             chat,
             from: Some(after),
+            before_seq: None,
+            limit: None,
+            message: None,
         },
     )
     .await;
@@ -233,7 +242,13 @@ async fn a_long_chat_compacts_before_the_run() {
     let replayed = command(
         &mut socket,
         Id::new(),
-        CommandCall::ChatRead { chat, from: None },
+        CommandCall::ChatRead {
+            chat,
+            from: None,
+            before_seq: None,
+            limit: None,
+            message: None,
+        },
     )
     .await;
     let replayed = replayed.as_array().unwrap().clone();
@@ -335,7 +350,13 @@ async fn a_provider_that_says_the_input_is_too_long_compacts_and_retries() {
     let chat_messages = command(
         &mut socket,
         Id::new(),
-        CommandCall::ChatRead { chat, from: None },
+        CommandCall::ChatRead {
+            chat,
+            from: None,
+            before_seq: None,
+            limit: None,
+            message: None,
+        },
     )
     .await;
     let chat_messages = chat_messages.as_array().unwrap().clone();
@@ -384,7 +405,13 @@ async fn a_chat_with_no_span_to_compact_sends_only_the_run() {
     let chat_messages = command(
         &mut socket,
         Id::new(),
-        CommandCall::ChatRead { chat, from: None },
+        CommandCall::ChatRead {
+            chat,
+            from: None,
+            before_seq: None,
+            limit: None,
+            message: None,
+        },
     )
     .await;
     assert!(

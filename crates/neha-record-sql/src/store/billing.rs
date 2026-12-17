@@ -12,11 +12,13 @@ use neha::usage::ProviderScope;
 use crate::db::{DbExec, DbVal, batch_chunks};
 
 use super::rows::{
-    ComputeUsageRecordRow, RunCostTotals, StoredMemberQuota, StoredQuotaPolicy, UsageRecordRow,
-    compute_usage_record_from_row, usage_record_from_row,
+    BotCostTotals, ComputeUsageRecordRow, RunCostTotals, StoredMemberQuota, StoredQuotaPolicy,
+    UsageRecordRow, compute_usage_record_from_row, usage_record_from_row,
 };
 use super::sql_error::SqlError as StoreError;
-use super::{CommandRecord, MemberQuotaWrite, QuotaPolicyWrite};
+use super::{
+    CommandRecord, MemberQuotaWrite, QuotaPolicyWrite, push_saturating_sum, read_saturating_sum,
+};
 
 /// The portable column list of `usage_records`.
 const USAGE_RECORD_COLUMNS: &str = "id, idempotency_key, created_at, month_key, day_key, \
@@ -239,6 +241,109 @@ pub async fn run_costs(
                 },
             );
         }
+    }
+    Ok(totals)
+}
+
+/// Aggregates caller-scoped ledger cost totals per Bot directly in SQL.
+pub async fn bot_usage_costs(
+    exec: &mut DbExec<'_>,
+    acting_user: Id,
+    bot_filter: Option<Id>,
+    now_micros: i64,
+) -> Result<HashMap<Id, BotCostTotals>, StoreError> {
+    const DAY_MICROS: i64 = 24 * 60 * 60 * 1_000_000;
+    let week_cutoff = now_micros.saturating_sub(7 * DAY_MICROS);
+    let month_cutoff = now_micros.saturating_sub(30 * DAY_MICROS);
+    let dialect = exec.dialect();
+    let mut q = exec.sql();
+    q.push("WITH bounds(now_at, cut_30, cut_7) AS (SELECT CAST(")
+        .bind(now_micros)
+        .push(" AS BIGINT), CAST(")
+        .bind(month_cutoff)
+        .push(" AS BIGINT), CAST(")
+        .bind(week_cutoff)
+        .push(" AS BIGINT)) SELECT bot_id");
+    push_saturating_sum(
+        &mut q,
+        dialect,
+        "CASE WHEN cost_micro_usd > 0 THEN cost_micro_usd ELSE 0 END",
+        "total_cost",
+        "total_cost_hi",
+        "total_cost_lo",
+    );
+    push_saturating_sum(
+        &mut q,
+        dialect,
+        "CASE WHEN cache_savings_micro_usd > 0 THEN cache_savings_micro_usd ELSE 0 END",
+        "cache_savings",
+        "cache_savings_hi",
+        "cache_savings_lo",
+    );
+    push_saturating_sum(
+        &mut q,
+        dialect,
+        "CASE WHEN created_at <= bounds.now_at AND created_at >= bounds.cut_30 AND cost_micro_usd > 0 THEN cost_micro_usd ELSE 0 END",
+        "month_cost",
+        "month_cost_hi",
+        "month_cost_lo",
+    );
+    push_saturating_sum(
+        &mut q,
+        dialect,
+        "CASE WHEN created_at <= bounds.now_at AND created_at >= bounds.cut_7 AND cost_micro_usd > 0 THEN cost_micro_usd ELSE 0 END",
+        "week_cost",
+        "week_cost_hi",
+        "week_cost_lo",
+    );
+    q.push(" FROM usage_records CROSS JOIN bounds WHERE ")
+        .where_space()
+        .push("acting_user_id = ")
+        .bind(acting_user)
+        .push(" AND bot_id IS NOT NULL");
+    if let Some(bot) = bot_filter {
+        q.push(" AND bot_id = ").bind(bot);
+    }
+    q.push(" GROUP BY bot_id");
+    let mut totals = HashMap::new();
+    for row in exec.fetch_all(q).await? {
+        let bot_id = row
+            .get_str("bot_id")?
+            .parse::<Id>()
+            .map_err(|_| corrupt("usage bot_id"))?;
+        totals.insert(
+            bot_id,
+            BotCostTotals {
+                total_cost_micro_usd: read_saturating_sum(
+                    &row,
+                    dialect,
+                    "total_cost",
+                    "total_cost_hi",
+                    "total_cost_lo",
+                )?,
+                cache_savings_micro_usd: read_saturating_sum(
+                    &row,
+                    dialect,
+                    "cache_savings",
+                    "cache_savings_hi",
+                    "cache_savings_lo",
+                )?,
+                last_30_days_cost_micro_usd: read_saturating_sum(
+                    &row,
+                    dialect,
+                    "month_cost",
+                    "month_cost_hi",
+                    "month_cost_lo",
+                )?,
+                last_7_days_cost_micro_usd: read_saturating_sum(
+                    &row,
+                    dialect,
+                    "week_cost",
+                    "week_cost_hi",
+                    "week_cost_lo",
+                )?,
+            },
+        );
     }
     Ok(totals)
 }

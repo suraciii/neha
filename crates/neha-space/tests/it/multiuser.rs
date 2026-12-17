@@ -734,6 +734,10 @@ async fn group_history(fixture: &mut GroupFixture) -> Vec<Value> {
             conversation: fixture.group,
             from: None,
             thread: None,
+            before_seq: None,
+            limit: None,
+            roots_only: false,
+            message: None,
         },
     )
     .await

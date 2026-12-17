@@ -418,8 +418,15 @@ async fn a_bot_owner_shares_it_with_a_member() {
         CommandCall::ChatRead {
             chat: member_chat,
             from: None,
+            before_seq: None,
+            limit: None,
+            message: None,
         },
-        CommandCall::FileList { chat: member_chat },
+        CommandCall::FileList {
+            chat: member_chat,
+            before_seq: None,
+            limit: None,
+        },
     ] {
         assert_eq!(
             try_command(&mut owner, refused).await.unwrap_err().0,
@@ -427,11 +434,18 @@ async fn a_bot_owner_shares_it_with_a_member() {
         );
     }
     assert!(
-        command(&mut member, CommandCall::FileList { chat: member_chat })
-            .await
-            .as_array()
-            .unwrap()
-            .is_empty()
+        command(
+            &mut member,
+            CommandCall::FileList {
+                chat: member_chat,
+                before_seq: None,
+                limit: None,
+            }
+        )
+        .await
+        .as_array()
+        .unwrap()
+        .is_empty()
     );
     let shown = command(&mut member, CommandCall::BotShow { bot }).await;
     assert_eq!(shown["chat"]["id"], member_chat.to_string());
@@ -441,6 +455,9 @@ async fn a_bot_owner_shares_it_with_a_member() {
             CommandCall::ChatRead {
                 chat: member_chat,
                 from: None,
+                before_seq: None,
+                limit: None,
+                message: None,
             },
         )
         .await
@@ -564,6 +581,9 @@ async fn a_bot_owner_shares_it_with_a_member() {
         CommandCall::ChatRead {
             chat: member_chat,
             from: None,
+            before_seq: None,
+            limit: None,
+            message: None,
         },
     )
     .await;
@@ -581,7 +601,15 @@ async fn a_bot_owner_shares_it_with_a_member() {
         .find(|message| message["text"] == "retained notes")
         .unwrap()["id"]
         .clone();
-    let files = command(&mut member, CommandCall::FileList { chat: member_chat }).await;
+    let files = command(
+        &mut member,
+        CommandCall::FileList {
+            chat: member_chat,
+            before_seq: None,
+            limit: None,
+        },
+    )
+    .await;
     assert_eq!(files.as_array().unwrap().len(), 1);
     assert_eq!(files[0]["id"], file.to_string());
     let found = group_search(&mut member, "notes", true).await;
@@ -1009,6 +1037,8 @@ async fn a_group_file_uploads_sends_lists_and_searches_only_for_members() {
         &mut fixture.owner,
         CommandCall::FileList {
             chat: fixture.group,
+            before_seq: None,
+            limit: None,
         },
     )
     .await;
@@ -1017,7 +1047,9 @@ async fn a_group_file_uploads_sends_lists_and_searches_only_for_members() {
         command(
             &mut fixture.member,
             CommandCall::FileList {
-                chat: fixture.group
+                chat: fixture.group,
+                before_seq: None,
+                limit: None,
             }
         )
         .await,
@@ -1057,7 +1089,9 @@ async fn a_group_file_uploads_sends_lists_and_searches_only_for_members() {
         try_command(
             &mut outsider,
             CommandCall::FileList {
-                chat: fixture.group
+                chat: fixture.group,
+                before_seq: None,
+                limit: None,
             }
         )
         .await
@@ -1133,6 +1167,10 @@ async fn leaving_stops_only_its_user_and_deletion_ends_everyone_and_notifies_mem
                 conversation: fixture.group,
                 from: None,
                 thread: None,
+                before_seq: None,
+                limit: None,
+                roots_only: false,
+                message: None,
             },
         )
         .await
@@ -1215,6 +1253,10 @@ async fn leaving_stops_only_its_user_and_deletion_ends_everyone_and_notifies_mem
                     conversation: fixture.group,
                     from: None,
                     thread: None,
+                    before_seq: None,
+                    limit: None,
+                    roots_only: false,
+                    message: None,
                 },
             )
             .await
@@ -1404,6 +1446,8 @@ async fn deleting_a_bot_ends_its_work_but_keeps_group_history_and_files_after_re
         &mut fixture.owner,
         CommandCall::FileList {
             chat: fixture.group,
+            before_seq: None,
+            limit: None,
         },
     )
     .await;
@@ -1489,7 +1533,9 @@ async fn deleting_a_bot_ends_its_work_but_keeps_group_history_and_files_after_re
         command(
             &mut fixture.member,
             CommandCall::FileList {
-                chat: fixture.group
+                chat: fixture.group,
+                before_seq: None,
+                limit: None,
             }
         )
         .await,
@@ -1515,6 +1561,9 @@ async fn deleting_a_bot_ends_its_work_but_keeps_group_history_and_files_after_re
             CommandCall::ChatRead {
                 chat: private_chat,
                 from: None,
+                before_seq: None,
+                limit: None,
+                message: None,
             },
         )
         .await
@@ -1609,6 +1658,10 @@ async fn deleting_a_bot_ends_its_work_but_keeps_group_history_and_files_after_re
                     conversation: group,
                     from: None,
                     thread: None,
+                    before_seq: None,
+                    limit: None,
+                    roots_only: false,
+                    message: None,
                 },
             )
             .await
@@ -1616,7 +1669,15 @@ async fn deleting_a_bot_ends_its_work_but_keeps_group_history_and_files_after_re
         without_run_summary(json!(history))
     );
     assert_eq!(
-        command(&mut member, CommandCall::FileList { chat: group }).await,
+        command(
+            &mut member,
+            CommandCall::FileList {
+                chat: group,
+                before_seq: None,
+                limit: None,
+            }
+        )
+        .await,
         files
     );
     assert_eq!(

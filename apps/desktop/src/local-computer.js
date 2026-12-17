@@ -420,14 +420,58 @@ function randomSecret() {
   return randomBytes(32).toString("base64url");
 }
 
-/** The name this machine reports to a Space, bounded and control-free. */
-function machineName() {
-  const raw = process.env.HOSTNAME || process.env.COMPUTERNAME || os.hostname() || "";
-  const name = raw
-    .replace(/[\u0000-\u001f\u007f]/g, "")
-    .trim()
-    .slice(0, 64);
-  return name === "" ? "Computer" : name;
+const MACHINE_NAME_MAX = 64;
+const MACHINE_NAME_FALLBACK = "Computer";
+const SCUTIL_PATH = "/usr/sbin/scutil";
+const SCUTIL_TIMEOUT_MS = 2_000;
+
+/** A hostname-shaped name: control-free, trimmed, and at most 64 characters. */
+function cleanMachineName(raw) {
+  const text = String(raw ?? "")
+    .replace(/[\u0000-\u001f\u007f-\u009f]/g, "")
+    .trim();
+  // Truncate by code point so a surrogate pair is never split, then trim the
+  // cut: trailing whitespace at the boundary would otherwise survive.
+  return [...text].slice(0, MACHINE_NAME_MAX).join("").trim();
+}
+
+/** macOS's human-readable computer name, or "" when scutil cannot answer. */
+function scutilComputerName(run) {
+  try {
+    const result = run(SCUTIL_PATH, ["--get", "ComputerName"], {
+      encoding: "utf8",
+      timeout: SCUTIL_TIMEOUT_MS,
+      windowsHide: true,
+    });
+    if (!result || result.error || result.status !== 0) return "";
+    return String(result.stdout ?? "").trim();
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * The name this machine reports to a Space, bounded and control-free.
+ *
+ * macOS prefers the human-readable ComputerName scutil knows; everywhere the
+ * operating system host name is the fallback, without the `.local` suffix
+ * Bonjour appends. Both stay silent on failure so pairing never blocks on a
+ * missing tool. The `runner` and `hostname` hooks exist so the policy can be
+ * unit-tested without reading the host's own identity.
+ */
+function machineName({ platform = process.platform, runner = spawnSync, hostname = os.hostname } = {}) {
+  if (platform === "darwin") {
+    const named = cleanMachineName(scutilComputerName(runner));
+    if (named !== "") return named;
+  }
+  let host = "";
+  try {
+    host = hostname() ?? "";
+  } catch {
+    host = "";
+  }
+  const name = cleanMachineName(String(host).replace(/\.local\.?$/i, ""));
+  return name === "" ? MACHINE_NAME_FALLBACK : name;
 }
 
 function pairingDevice(value) {

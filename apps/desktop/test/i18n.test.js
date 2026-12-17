@@ -107,7 +107,17 @@ test("the Chinese native menus use the same Space term as the rest of the produc
   assert.equal(chinese.menuYourSpaces, "你的 Space");
 });
 
-test("native dialog failures use calm user-facing copy and keep older keys", () => {
+test("native pairing dialogs use Add wording in both locales", () => {
+  const english = messages("en-US");
+  assert.equal(english.pairConnect, "Add this computer");
+  assert.equal(english.pairMessage, "Add this computer to this Space?");
+
+  const chinese = messages("zh-CN");
+  assert.equal(chinese.pairConnect, "添加这台电脑");
+  assert.equal(chinese.pairMessage, "将这台电脑添加到这个 Space？");
+});
+
+test("native dialog failures use calm user-facing copy", () => {
   const stringKeys = [
     "archiveTitle",
     "archiveMessage",
@@ -115,8 +125,6 @@ test("native dialog failures use calm user-facing copy and keep older keys", () 
     "updateFailedMessage",
     "releaseNotesFailedTitle",
     "releaseNotesFailedMessage",
-    "connectFailedTitle",
-    "connectFailedMessage",
     "startFailureTitle",
     "startFailureDefault",
     "loadFailedTitle",
@@ -131,6 +139,5 @@ test("native dialog failures use calm user-facing copy and keep older keys", () 
     }
     // The older keys stay present for callers that still reference them.
     assert.equal(copy.logsLabel("/tmp/neha-desktop.log"), `${locale === "zh-CN" ? "日志：" : "Logs: "}/tmp/neha-desktop.log`);
-    assert.equal(typeof copy.pairingDidNotStart, "string");
   }
 });

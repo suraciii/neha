@@ -22,7 +22,9 @@ import {
   thinkingOverrideFromRows,
 } from "@/shared/lib/modelThinking";
 import { microUsdToInput, parseUsdInputToMicroUsd, pricingIsFree } from "@/shared/lib/usage";
-import DialogShell from "@/shared/ui/DialogShell";
+import Button from "@/shared/ui/Button";
+import Checkbox from "@/shared/ui/Checkbox";
+import { Input } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
@@ -278,11 +280,12 @@ export default function ModelConfigDialog(props: ModelConfigDialogProps) {
   // and Model it resets, so several rows never share one name.
   const resetButton = (name: ModelOverrideField, label: string) => (
     <Show when={customized(name)}>
-      <button
-        class="btn btn--ghost btn--sm model-config__reset"
-        type="button"
-        aria-pressed={reset(name) ? "true" : "false"}
-        aria-label={t("model.field.resetFor", {
+      <Button
+        variant="ghost"
+        size="sm"
+        class="model-config__reset"
+        ariaPressed={reset(name)}
+        ariaLabel={t("model.field.resetFor", {
           field: label,
           name: model().display_name ?? model().name,
         })}
@@ -291,27 +294,17 @@ export default function ModelConfigDialog(props: ModelConfigDialogProps) {
       >
         <Icon name="repeat" size="sm" />
         {t("settings.models.config.resetField")}
-      </button>
+      </Button>
     </Show>
   );
 
   return (
-    <DialogShell
-      title={model().display_name ?? model().name}
-      closeLabel={t("common.close")}
-      busy={props.busy}
+    <form
       class="model-config"
-      onClose={props.onClose}
+      aria-busy={props.busy ? "true" : "false"}
       onSubmit={(event) => {
         event.preventDefault();
         void save();
-      }}
-      footer={{
-        cancel: { label: t("common.cancel"), onClick: props.onClose, disabled: props.busy },
-        confirm: {
-          label: t("settings.models.config.save"),
-          disabled: saveDisabled(),
-        },
       }}
     >
       <Show when={model().display_name && model().display_name !== model().name}>
@@ -323,18 +316,18 @@ export default function ModelConfigDialog(props: ModelConfigDialogProps) {
         <h3 class="model-config__heading">{t("settings.models.config.specs")}</h3>
         <div class="model-config__grid">
           <div class="model-config__field">
-            <label class="field">
+            <label class="field" for="model-context-limit">
               <span class="field__label">
                 {t("setup.contextLimit")}
                 {field("context_limit")}
               </span>
-              <input
-                class="input mono"
+              <Input
+                id="model-context-limit"
+                class="mono"
                 name="model_context_limit"
-                type="text"
                 inputmode="numeric"
                 value={reset("context_limit") ? "" : context()}
-                aria-invalid={!contextValid() ? "true" : "false"}
+                ariaInvalid={!contextValid()}
                 disabled={props.busy || reset("context_limit")}
                 onInput={(event) => setContext(event.currentTarget.value)}
               />
@@ -358,18 +351,18 @@ export default function ModelConfigDialog(props: ModelConfigDialogProps) {
             {resetButton("context_limit", t("model.field.context_limit"))}
           </div>
           <div class="model-config__field">
-            <label class="field">
+            <label class="field" for="model-max-output">
               <span class="field__label">
                 {t("setup.maxOutput")}
                 {field("max_output")}
               </span>
-              <input
-                class="input mono"
+              <Input
+                id="model-max-output"
+                class="mono"
                 name="model_max_output"
-                type="text"
                 inputmode="numeric"
                 value={reset("max_output") ? "" : maxOutput()}
-                aria-invalid={!outputValid() ? "true" : "false"}
+                ariaInvalid={!outputValid()}
                 disabled={props.busy || reset("max_output")}
                 onInput={(event) => setMaxOutput(event.currentTarget.value)}
               />
@@ -391,29 +384,27 @@ export default function ModelConfigDialog(props: ModelConfigDialogProps) {
 
       <section class="model-config__section" aria-label={t("settings.models.config.capabilities")}>
         <h3 class="model-config__heading">{t("settings.models.config.capabilities")}</h3>
-        <label class="check model-config__check">
-          <input
-            type="checkbox"
-            name="model_reads_images"
-            checked={reset("reads_images") ? false : readsImages()}
-            disabled={props.busy || reset("reads_images")}
-            onChange={(event) => setReadsImages(event.currentTarget.checked)}
-          />
+        <Checkbox
+          class="model-config__check"
+          name="model_reads_images"
+          checked={reset("reads_images") ? false : readsImages()}
+          disabled={props.busy || reset("reads_images")}
+          onChange={setReadsImages}
+        >
           <span>{t("bot.model.readsImages")}</span>
           {field("reads_images")}
-        </label>
+        </Checkbox>
         {resetButton("reads_images", t("model.field.reads_images"))}
-        <label class="check model-config__check">
-          <input
-            type="checkbox"
-            name="model_tools"
-            checked={reset("tools") ? false : tools()}
-            disabled={props.busy || reset("tools") || model().is_default}
-            onChange={(event) => setTools(event.currentTarget.checked)}
-          />
+        <Checkbox
+          class="model-config__check"
+          name="model_tools"
+          checked={reset("tools") ? false : tools()}
+          disabled={props.busy || reset("tools") || model().is_default}
+          onChange={setTools}
+        >
           <span>{t("bot.model.callsTools")}</span>
           {field("tools")}
-        </label>
+        </Checkbox>
         {resetButton("tools", t("model.field.tools"))}
         <Show when={model().is_default}>
           <p class="field__hint field__hint--warn">{t("model.metadata.defaultTools")}</p>
@@ -446,24 +437,20 @@ export default function ModelConfigDialog(props: ModelConfigDialogProps) {
               <For each={THINKING_LEVELS}>
                 {(level) => (
                   <div class="model-config__level">
-                    <label class="check">
-                      <input
-                        type="checkbox"
-                        name={`thinking_offered_${level}`}
-                        checked={row(level).offered}
-                        disabled={props.busy}
-                        onChange={(event) =>
-                          patchRow(level, { offered: event.currentTarget.checked })
-                        }
-                      />
+                    <Checkbox
+                      name={`thinking_offered_${level}`}
+                      checked={row(level).offered}
+                      disabled={props.busy}
+                      onChange={(offered) => patchRow(level, { offered })}
+                    >
                       <span>{t(`level.${level}`)}</span>
-                    </label>
-                    <input
-                      class="input mono"
+                    </Checkbox>
+                    <Input
+                      class="mono"
                       name={`thinking_api_${level}`}
                       value={level === "off" ? t("settings.models.thinking.off") : row(level).api}
                       placeholder={t("settings.models.thinking.value")}
-                      aria-label={t("settings.models.thinking.valueFor", {
+                      ariaLabel={t("settings.models.thinking.valueFor", {
                         level: t(`level.${level}`),
                       })}
                       disabled={props.busy || level === "off" || !row(level).offered}
@@ -486,25 +473,24 @@ export default function ModelConfigDialog(props: ModelConfigDialogProps) {
       <section class="model-config__section" aria-label={t("settings.models.pricing.title")}>
         <h3 class="model-config__heading">{t("settings.models.pricing.title")}</h3>
         <p class="caption">{t("settings.models.config.pricingHint")}</p>
-        <label class="check model-config__check">
-          <input
-            type="checkbox"
-            name="model_pricing_free"
-            checked={free()}
-            disabled={props.busy || reset("pricing")}
-            onChange={(event) => setFree(event.currentTarget.checked)}
-          />
+        <Checkbox
+          class="model-config__check"
+          name="model_pricing_free"
+          checked={free()}
+          disabled={props.busy || reset("pricing")}
+          onChange={setFree}
+        >
           <span>{t("settings.models.pricing.free")}</span>
           {field("pricing")}
-        </label>
+        </Checkbox>
         <Show when={!free() && !reset("pricing")}>
           <div class="model-config__grid">
-            <label class="field">
+            <label class="field" for="model-pricing-input">
               <span class="field__label">{t("settings.models.pricing.input")}</span>
-              <input
-                class="input mono"
+              <Input
+                id="model-pricing-input"
+                class="mono"
                 name="model_pricing_input"
-                type="text"
                 inputmode="decimal"
                 placeholder="0.00"
                 value={priceInput()}
@@ -512,12 +498,12 @@ export default function ModelConfigDialog(props: ModelConfigDialogProps) {
                 onInput={(event) => setPriceInput(event.currentTarget.value)}
               />
             </label>
-            <label class="field">
+            <label class="field" for="model-pricing-output">
               <span class="field__label">{t("settings.models.pricing.output")}</span>
-              <input
-                class="input mono"
+              <Input
+                id="model-pricing-output"
+                class="mono"
                 name="model_pricing_output"
-                type="text"
                 inputmode="decimal"
                 placeholder="0.00"
                 value={priceOutput()}
@@ -531,24 +517,25 @@ export default function ModelConfigDialog(props: ModelConfigDialogProps) {
               {t("settings.models.pricing.invalid")}
             </p>
           </Show>
-          <button
-            class="btn btn--ghost btn--sm model-config__disclosure"
-            type="button"
-            aria-expanded={showCache() ? "true" : "false"}
+          <Button
+            variant="ghost"
+            size="sm"
+            class="model-config__disclosure"
+            ariaExpanded={showCache()}
             disabled={props.busy}
             onClick={() => setShowCache(!showCache())}
           >
             <Icon name={showCache() ? "chevron-up" : "chevron-down"} size="sm" />
             {t("settings.models.pricing.advanced")}
-          </button>
+          </Button>
           <Show when={showCache()}>
             <div class="model-config__grid">
-              <label class="field">
+              <label class="field" for="model-pricing-cache-read">
                 <span class="field__label">{t("settings.models.pricing.cacheRead")}</span>
-                <input
-                  class="input mono"
+                <Input
+                  id="model-pricing-cache-read"
+                  class="mono"
                   name="model_pricing_cache_read"
-                  type="text"
                   inputmode="decimal"
                   placeholder="0.00"
                   value={cacheRead()}
@@ -556,12 +543,12 @@ export default function ModelConfigDialog(props: ModelConfigDialogProps) {
                   onInput={(event) => setCacheRead(event.currentTarget.value)}
                 />
               </label>
-              <label class="field">
+              <label class="field" for="model-pricing-cache-write">
                 <span class="field__label">{t("settings.models.pricing.cacheWrite")}</span>
-                <input
-                  class="input mono"
+                <Input
+                  id="model-pricing-cache-write"
+                  class="mono"
                   name="model_pricing_cache_write"
-                  type="text"
                   inputmode="decimal"
                   placeholder="0.00"
                   value={cacheWrite()}
@@ -595,6 +582,14 @@ export default function ModelConfigDialog(props: ModelConfigDialogProps) {
           />
         </div>
       </Show>
-    </DialogShell>
+      <footer class="model-config__foot">
+        <Button variant="quiet" disabled={props.busy} onClick={() => props.onClose()}>
+          {t("common.cancel")}
+        </Button>
+        <Button variant="primary" type="submit" disabled={saveDisabled()}>
+          {t("settings.models.config.save")}
+        </Button>
+      </footer>
+    </form>
   );
 }

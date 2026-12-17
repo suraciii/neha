@@ -11,7 +11,8 @@ use axum::response::Response;
 use futures_util::{SinkExt, StreamExt};
 use neha::error::ErrorCode;
 use neha::surface::{
-    BOT_PICTURE_GUMMY_CAPABILITY, ClientFrame, CommandCall, MAX_FRAME_BYTES, MIN_PROTOCOL_VERSION,
+    BOT_PICTURE_GUMMY_CAPABILITY, ClientFrame, CommandCall, MAX_FRAME_BYTES,
+    MAX_MESSAGE_PAGE_LIMIT, MESSAGE_PAGINATION_CAPABILITY, MIN_PROTOCOL_VERSION,
     PROCESS_EVENTS_CAPABILITY, PROTOCOL_VERSION, SUBSCRIBE_TAIL_CAPABILITY, ServerFrame,
     VAULT_SECURE_FORMS_CAPABILITY, protocol_version_supported,
 };
@@ -560,7 +561,7 @@ async fn handle_socket(
                             capabilities.clone(),
                         ));
                     }
-                    Ok(ClientFrame::Command { id, command }) => {
+                    Ok(ClientFrame::Command { id, mut command }) => {
                         if server.is_closed() {
                             if !server.pod_draining() {
                                 let _ = send(
@@ -668,6 +669,27 @@ async fn handle_socket(
                         // as compatible dice pictures on wire answers.
                         let gummy_bot_picture_projection =
                             projects_gummy_bot_pictures(&capabilities, &command);
+                        // A client that does not declare `message_pagination_v1`
+                        // still receives a bare `Array<MessageView>` safely
+                        // capped to the newest `MAX_MESSAGE_PAGE_LIMIT` entries.
+                        let legacy_message_list =
+                            !capabilities.contains(MESSAGE_PAGINATION_CAPABILITY)
+                                && matches!(
+                                    &command,
+                                    CommandCall::ChatRead { .. }
+                                        | CommandCall::ConversationRead { .. }
+                                );
+                        if legacy_message_list {
+                            match &mut command {
+                                CommandCall::ChatRead { limit, message, .. }
+                                | CommandCall::ConversationRead { limit, message, .. }
+                                    if limit.is_none() && message.is_none() =>
+                                {
+                                    *limit = Some(MAX_MESSAGE_PAGE_LIMIT);
+                                }
+                                _ => {}
+                            }
+                        }
                         let outcome = commands::execute(&context, &account, &session, id, command)
                             .instrument(command_span.clone())
                             .await;
@@ -720,6 +742,12 @@ async fn handle_socket(
                         }
                         if gummy_bot_picture_projection {
                             crate::audience::degrade_gummy_bot_pictures(&mut result);
+                        }
+                        if legacy_message_list
+                            && let Some(messages) =
+                                result.get_mut("messages").map(serde_json::Value::take)
+                        {
+                            result = messages;
                         }
                         if send(&out, ServerFrame::Confirmed { id, result }).await.is_err() {
                             break;

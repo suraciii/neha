@@ -372,11 +372,66 @@ describe("App computer management", () => {
     // The choice of how to connect simply has no Hosted option at all.
     openAdd(view);
     expect(
-      within(view.baseElement).getByRole("button", { name: "Pair another computer" }),
+      within(view.baseElement).getByRole("button", {
+        name: "Add another computer or server (command line)",
+      }),
     ).toBeTruthy();
     expect(
       within(view.baseElement).queryByRole("button", { name: "Create a Hosted Computer" }),
     ).toBeNull();
+  });
+
+  it("leads a browser's Add page with the desktop app, then the command line", async () => {
+    const view = await openSettings("Personal Computers", "computers");
+    openAdd(view);
+
+    const options = [...view.baseElement.querySelectorAll(".computers-add__options > *")];
+    expect(options[0]?.classList.contains("computers-add__option--recommended")).toBe(true);
+    expect(view.baseElement.textContent).toContain("Add this computer (recommended)");
+    expect(view.baseElement.textContent).toContain("no command line needed");
+    const download = within(view.baseElement).getByRole("link", {
+      name: /Download Neha for desktop/,
+    });
+    expect(download.getAttribute("href")).toBe("https://github.com/suraciii/neha/releases");
+
+    flush(() =>
+      fireEvent.click(
+        within(view.baseElement).getByRole("button", {
+          name: "Add another computer or server (command line)",
+        }),
+      ),
+    );
+    expect(view.baseElement.querySelector(".command-snippet__code")?.textContent).toBe(
+      `neha computer pair --space ${location.origin}`,
+    );
+    expect(view.baseElement.textContent).toContain("neha computer service install");
+    expect(view.baseElement.textContent).toContain("neha computer run");
+  });
+
+  it("opens a newly paired Computer's details with its granted Bot and offline next step", async () => {
+    const view = await openSettings("Personal Computers", "computers");
+    openAdd(view);
+    flush(() =>
+      fireEvent.click(
+        within(view.baseElement).getByRole("button", {
+          name: "Add another computer or server (command line)",
+        }),
+      ),
+    );
+    flush(() =>
+      fireEvent.input(field<HTMLInputElement>(view, "pairing_code"), {
+        target: { value: "ABCD-2345" },
+      }),
+    );
+    press(view, "Add computer");
+
+    await waitFor(() => expect(space.computerAdds).toEqual([{ code: "ABCD-2345" }]));
+    const detail = await waitFor(() => element<HTMLElement>(view, ".computers-detail"));
+    expect(detail.querySelector(".computers-detail__name")?.textContent).toBe("Paired Computer");
+    expect(detail.textContent).toContain("This computer is offline. On that machine, run");
+    expect(detail.textContent).toContain("neha computer service install");
+    expect(detail.textContent).toContain("Scout");
+    expect(element(view, ".dialog__note").textContent).toBe("Computer added");
   });
 
   it("lets an Admin set the Space's Hosted Computer quotas", async () => {
@@ -942,7 +997,7 @@ describe("App computer management", () => {
     await openComputer(view, "p1");
     await openComputerMenu(view);
     expect(() => menuButton("Reset Workspace")).toThrow();
-    fireEvent.keyDown(menuButton("Name on this device"), { key: "Escape" });
+    fireEvent.keyDown(menuButton("Rename"), { key: "Escape" });
     await waitFor(() => expect(document.activeElement).toBe(menuTrigger(view)));
     flush(() => fireEvent.click(sheetBack(view)));
     await waitFor(() => expect(view.baseElement.querySelector(".computers-detail")).toBeNull());
@@ -961,27 +1016,33 @@ describe("App computer management", () => {
     );
   });
 
-  it("disconnects a Local Computer and hides it from the list", async () => {
+  it("removes a Local Computer from the named Space and hides it from the list", async () => {
     space.hostedComputer.space = false;
-    const view = await openSettings("Personal Computers", "computers");
+    const view = renderApp({ deployment: { space_name: "Core Space" } });
+    await openComputers(view);
     await openComputer(view, "p1");
 
     // Only a Local Computer has a credential to withdraw, and the action is
     // its own bottom line rather than a menu item beside harmless edits.
     await openComputerMenu(view);
-    expect(() => menuButton("Unpair computer")).toThrow();
-    fireEvent.keyDown(menuButton("Name on this device"), { key: "Escape" });
+    expect(() => menuButton("Remove from Core Space")).toThrow();
+    fireEvent.keyDown(menuButton("Rename"), { key: "Escape" });
     await waitFor(() => expect(document.activeElement).toBe(menuTrigger(view)));
-    expect(removalButton(view, /^Unpair computer/).textContent).toBe("Unpair computer");
+    expect(removalButton(view, /^Remove from Core Space/).textContent).toBe(
+      "Remove from Core Space",
+    );
 
-    flush(() => fireEvent.click(removalButton(view, /^Unpair computer/)));
+    flush(() => fireEvent.click(removalButton(view, /^Remove from Core Space/)));
     expect(space.revoked).toHaveLength(0);
-    await waitFor(() => expect(button(view, "Unpair Workstation?")).toBeTruthy());
+    await waitFor(() => expect(button(view, "Remove from Core Space")).toBeTruthy());
+    expect(view.baseElement.textContent).toContain(
+      "After removal, this computer disconnects from the current Space; any Bot that ran on it needs another computer.",
+    );
 
-    press(view, "Unpair Workstation?");
+    press(view, "Remove from Core Space");
     await waitFor(() => expect(space.revoked).toEqual(["p1"]));
     await waitFor(() =>
-      expect(element(view, ".dialog__note").textContent).toBe("Computer unpaired"),
+      expect(element(view, ".dialog__note").textContent).toBe("Computer removed"),
     );
     // The record keeps its Bots and Workspace but leaves the current list.
     expect(space.computer.paired).toBe(false);
@@ -989,25 +1050,28 @@ describe("App computer management", () => {
     expect(() => computerRow(view, "p1")).toThrow();
   });
 
-  it("keeps a Local Computer's browser name on this device only", async () => {
-    // A nickname is a note in this browser: the Space's record keeps its own
-    // name and no rename is written.
+  it("renames a Local Computer across the Space, never as a browser-only note", async () => {
     const view = await openSettings("Personal Computers", "computers");
     await openComputer(view, "p1");
     await openComputerMenu(view);
-    flush(() => fireEvent.click(menuButton("Name on this device")));
+    flush(() => fireEvent.click(menuButton("Rename")));
     await waitFor(() =>
       expect(view.baseElement.querySelector('[name="computer_rename"]')).toBeTruthy(),
     );
     type(view, "computer_rename", "Ada's PC");
     fireEvent.keyDown(field<HTMLInputElement>(view, "computer_rename"), { key: "Enter" });
+    await waitFor(() =>
+      expect(space.computerRenames).toEqual([{ computer: "p1", name: "Ada's PC" }]),
+    );
     await waitFor(() => expect(document.activeElement).toBe(menuTrigger(view)));
 
     await waitFor(() =>
       expect(element(view, ".computers-detail__name").textContent).toBe("Ada's PC"),
     );
-    expect(space.computerRenames).toEqual([]);
-    expect((space.computer as { name: string }).name).toBe("Workstation");
+    expect((space.computer as { name: string }).name).toBe("Ada's PC");
+    expect(localStorage.getItem("neha.computerAlias.u1.p1")).toBeNull();
+    flush(() => fireEvent.click(sheetBack(view)));
+    await waitFor(() => expect(computerRow(view, "p1").textContent).toContain("Ada's PC"));
   });
 });
 

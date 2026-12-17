@@ -16,8 +16,8 @@ use neha::surface::MessageSendResult;
 use neha::surface::{
     BOT_PICTURE_GUMMY_CAPABILITY, ClientFrame, CommandCall, ENTITY_DESCRIPTION_CAPABILITY,
     FileSummary, MCP_OAUTH_CLIENT_CAPABILITY, MCP_SERVER_AUTH_REQUIRED_CAPABILITY,
-    MODEL_PRICING_CAPABILITY, PROCESS_EVENTS_CAPABILITY, PROTOCOL_VERSION,
-    STANDING_WORK_CAPABILITY, ServerFrame, VAULT_SECURE_FORMS_CAPABILITY,
+    MESSAGE_PAGINATION_CAPABILITY, MODEL_PRICING_CAPABILITY, PROCESS_EVENTS_CAPABILITY,
+    PROTOCOL_VERSION, STANDING_WORK_CAPABILITY, ServerFrame, VAULT_SECURE_FORMS_CAPABILITY,
 };
 use neha_space::channel::api::{
     ChannelAuthPoll, ChannelAuthStarted, ChannelSummary, ChannelsResponse,
@@ -719,17 +719,18 @@ pub(crate) fn random_secret() -> String {
 
 /// Exchanges one local ticket for this machine's Computer and credential.
 ///
-/// `workspace` is the Workspace root the paired Computer serves, which the
-/// Space records with the Computer.
+/// `name` is the machine's own name, and `workspace` is the Workspace root the
+/// paired Computer serves; the Space records both with the Computer.
 pub async fn pair_with_ticket(
     space_url: &str,
     ticket: &str,
+    name: &str,
     workspace: &str,
 ) -> Result<PairedComputer> {
     let body: Value = accepted_pairing(
         local_pairing_client(space_url)?
             .post(pair_url(space_url))
-            .json(&pair_body(ticket, workspace))
+            .json(&pair_body(ticket, name, workspace))
             .send()
             .await
             .context(SPACE_UNREACHABLE)?,
@@ -755,10 +756,10 @@ fn pair_url(space_url: &str) -> String {
     format!("{}/api/computer/pair", space_url.trim_end_matches('/'))
 }
 
-/// The body a machine pairs with: the one-use ticket and the Workspace root it
-/// serves.
-fn pair_body(ticket: &str, workspace: &str) -> Value {
-    serde_json::json!({"ticket": ticket, "workspace": workspace})
+/// The body a machine pairs with: the one-use ticket, the machine's name, and
+/// the Workspace root it serves.
+fn pair_body(ticket: &str, name: &str, workspace: &str) -> Value {
+    serde_json::json!({"ticket": ticket, "name": name, "workspace": workspace})
 }
 
 /// Reads a string field out of a Space's answer.
@@ -1642,8 +1643,8 @@ pub mod test_support {
     }
 
     /// The body a machine pairs with.
-    pub fn pair_body(ticket: &str, workspace: &str) -> Value {
-        super::pair_body(ticket, workspace)
+    pub fn pair_body(ticket: &str, name: &str, workspace: &str) -> Value {
+        super::pair_body(ticket, name, workspace)
     }
 
     /// Checks one start-response pairing code against the Space's alphabet.
@@ -1705,6 +1706,7 @@ fn hello_capabilities() -> Vec<String> {
         PROCESS_EVENTS_CAPABILITY.to_owned(),
         ENTITY_DESCRIPTION_CAPABILITY.to_owned(),
         BOT_PICTURE_GUMMY_CAPABILITY.to_owned(),
+        MESSAGE_PAGINATION_CAPABILITY.to_owned(),
     ]
 }
 

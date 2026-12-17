@@ -113,7 +113,13 @@ async fn a_stop_ends_a_working_run_and_records_the_stopped_end() {
     let messages = command(
         &mut socket,
         Id::new(),
-        CommandCall::ChatRead { chat, from: None },
+        CommandCall::ChatRead {
+            chat,
+            from: None,
+            before_seq: None,
+            limit: None,
+            message: None,
+        },
     )
     .await;
     let listed = messages.as_array().unwrap();

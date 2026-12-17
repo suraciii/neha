@@ -547,6 +547,9 @@ pub fn subagent_catalog_answer(
             // did not write. A record written before the flag existed fails
             // closed to tainted.
             "tainted": latest.tainted != Some(false),
+            // The external level is narrower; a record written before it
+            // existed fails closed to external.
+            "external_taint": latest.external_taint != Some(false),
         })
         .to_string();
     }
@@ -646,6 +649,7 @@ fn subagent_list_answer_from<'a>(
             "runs": runs.len(),
             "output": latest.result,
             "tainted": latest.tainted != Some(false),
+            "external_taint": latest.external_taint != Some(false),
         })
         .to_string();
     }

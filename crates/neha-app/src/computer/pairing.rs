@@ -12,7 +12,7 @@ use crate::client::{self, Credential};
 use neha::diagnostics::scrub_error;
 use neha_computer::daemon::{
     Config, config_directory, is_loopback_space_url, normalized_any_space_url,
-    normalized_space_url, space_key_for, space_key_of, standard_config_directory, usable_workspace,
+    normalized_space_url, space_key_for, space_key_of, standard_config_directory,
 };
 
 /// Loads the one pairing saved at one path.
@@ -64,8 +64,8 @@ fn validate(config: &Config) -> Result<()> {
     if !usable_token(&config.token) {
         bail!("the saved computer configuration has an unusable token");
     }
-    if !usable_workspace(&config.workspace) {
-        bail!("the saved computer configuration has an unusable Workspace");
+    if let Err(error) = recorded_workspace_path(&config.workspace) {
+        bail!("the saved computer configuration has an unusable Workspace: {error}");
     }
 
     Ok(())
@@ -389,7 +389,8 @@ pub async fn pair(
     // a Space.
     let config_directory = config_directory()?;
     if let Some(workspace) = workspace.as_deref() {
-        refuse_workspace_among(&config_directory, &[], workspace)?;
+        let workspace = normalized_workspace_path(workspace)?;
+        refuse_workspace_among(&config_directory, &[], &workspace)?;
     }
     let pairings = Pairings::load_optional()?.unwrap_or_default();
 
@@ -536,7 +537,8 @@ pub async fn pair(
     let workspace_text = workspace_text
         .strip_prefix(r"\\?\")
         .unwrap_or(workspace_text);
-    let paired = client::pair_with_ticket(&space_url, &ticket, workspace_text)
+    let machine = machine_name();
+    let paired = client::pair_with_ticket(&space_url, &ticket, &machine, workspace_text)
         .await
         .context("this Computer could not pair with the Space")?;
     let config = Config {
@@ -551,6 +553,7 @@ pub async fn pair(
         "Paired Computer {} with {}.",
         config.computer, config.space_url
     );
+    print_next_step(&config.space_url);
 
     // A used ticket is dead; remove the file so a rerun cannot try it again.
     // The Space removes it too when it claims the ticket, so a missing file is
@@ -631,6 +634,7 @@ async fn pair_with_code(
         "Paired Computer {} with {}.",
         config.computer, config.space_url
     );
+    print_next_step(&config.space_url);
 
     Ok(())
 }
@@ -767,8 +771,8 @@ fn apply_pairing_update_at(
             if !usable_token(&token) {
                 bail!("the pairing token is empty or carries surrounding whitespace");
             }
-            if !usable_workspace(&workspace) {
-                bail!("the pairing Workspace must be an absolute path without ..");
+            if let Err(error) = recorded_workspace_path(&workspace) {
+                bail!("the pairing Workspace is not usable: {error}");
             }
             let expected_key = space_key.clone();
             let config = normalized(Config {
@@ -864,25 +868,129 @@ fn validate_pairing_workspaces(saved: &Pairings, config_directory: &Path) -> Res
     refuse_workspaces(config_directory, &workspaces)
 }
 
+/// The longest machine name a Computer reports.
+const MACHINE_NAME_LIMIT: usize = 64;
+
+/// The name a Computer reports when it has no usable name of its own.
+const DEFAULT_MACHINE_NAME: &str = "Computer";
+
 /// Returns the name this machine reports to a remote Space.
 ///
 /// The pairing names the Computer in the record, so the User sees the machine
-/// name rather than a generic one. The value is bounded and control-free
-/// because it reaches a terminal and the record.
+/// name rather than a generic one: macOS reports the Computer Name from System
+/// Settings, and every platform falls back to the OS hostname. The value is
+/// bounded and control-free because it reaches a terminal and the record.
 pub(crate) fn machine_name() -> String {
-    let name = std::env::var("HOSTNAME")
-        .or_else(|_| std::env::var("COMPUTERNAME"))
-        .unwrap_or_default();
-    let name: String = name
+    let computer_name = macos_computer_name();
+    let host_name = sysinfo::System::host_name();
+
+    machine_name_from(computer_name.as_deref(), host_name.as_deref())
+}
+
+/// Picks the first usable of the platform's names and cleans it.
+///
+/// A blank or control-only Computer Name is not a name; the hostname still
+/// tells the User which machine paired.
+fn machine_name_from(computer_name: Option<&str>, host_name: Option<&str>) -> String {
+    [computer_name, host_name]
+        .into_iter()
+        .flatten()
+        .find_map(clean_machine_name)
+        .unwrap_or_else(|| DEFAULT_MACHINE_NAME.to_owned())
+}
+
+/// Cleans one raw machine name; `None` when nothing usable is left.
+///
+/// Control characters are dropped because the name reaches a terminal, a
+/// trailing `.local` is the mDNS suffix of an OS hostname rather than part of
+/// the machine's name, and the result is bounded in characters, not bytes, so
+/// it never splits a multi-byte name.
+fn clean_machine_name(raw: &str) -> Option<String> {
+    let filtered: String = raw
         .chars()
         .filter(|character| !character.is_control())
         .collect();
-    let name = name.trim();
+    let trimmed = filtered.trim();
+    let name = trimmed.strip_suffix(".local").unwrap_or(trimmed).trim_end();
     if name.is_empty() {
-        return "Computer".to_owned();
+        return None;
     }
+    let bounded: String = name.chars().take(MACHINE_NAME_LIMIT).collect();
 
-    name.chars().take(64).collect()
+    Some(bounded.trim_end().to_owned())
+}
+
+/// Returns the User's Computer Name on macOS, the name System Settings shows.
+///
+/// A missing, failing, or slow `/usr/sbin/scutil` yields `None` so the caller
+/// silently falls back to the hostname.
+#[cfg(target_os = "macos")]
+fn macos_computer_name() -> Option<String> {
+    use std::io::Read as _;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    let mut child = Command::new("/usr/sbin/scutil")
+        .args(["--get", "ComputerName"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    };
+    if !status.success() {
+        return None;
+    }
+    let mut output = String::new();
+    child.stdout.take()?.read_to_string(&mut output).ok()?;
+
+    Some(output)
+}
+
+/// Returns the User's Computer Name on platforms that keep none apart from
+/// the hostname.
+#[cfg(not(target_os = "macos"))]
+fn macos_computer_name() -> Option<String> {
+    None
+}
+
+/// Prints the command that starts serving this Computer after a pairing.
+///
+/// The hint is static: on Linux it names both installing and restarting the
+/// service, leaving whether one is already installed to `service restart`.
+/// Reading a systemd unit to decide would put the hint in charge of state it
+/// does not own.
+fn print_next_step(space_url: &str) {
+    println!("{}", next_step(space_url, cfg!(target_os = "linux")));
+}
+
+/// Returns the next-step line for one platform.
+fn next_step(space_url: &str, linux: bool) -> String {
+    if linux {
+        format!(
+            "Next: run `neha computer service install --space {space_url}` (or \
+             `neha computer service restart` if already installed), or \
+             `neha computer run --space {space_url}`."
+        )
+    } else {
+        format!("Next: run `neha computer run --space {space_url}`.")
+    }
 }
 
 /// Returns the name a CLI Session shows beside its machine.
@@ -968,6 +1076,58 @@ pub(crate) fn display_pairing_code(code: &str) -> String {
         format!("{first}-{rest}")
     } else {
         code.to_owned()
+    }
+}
+
+#[cfg(test)]
+mod machine_name_tests {
+    use super::{clean_machine_name, machine_name_from, next_step};
+
+    #[test]
+    fn a_machine_name_prefers_the_computer_name_and_falls_back_to_the_hostname() {
+        assert_eq!(
+            machine_name_from(Some("Ada's MacBook Pro"), Some("ada-mbp.local")),
+            "Ada's MacBook Pro"
+        );
+        assert_eq!(machine_name_from(None, Some("ada-mbp.local")), "ada-mbp");
+        assert_eq!(
+            machine_name_from(Some(" \t\n "), Some("ada-mbp.local")),
+            "ada-mbp",
+            "a blank Computer Name is not a name"
+        );
+        assert_eq!(
+            machine_name_from(Some("\u{0}\u{1b}\u{7f}"), None),
+            "Computer",
+            "a control-only Computer Name is not a name"
+        );
+        assert_eq!(machine_name_from(None, None), "Computer");
+    }
+
+    #[test]
+    fn a_machine_name_is_control_free_bounded_and_never_blank() {
+        assert_eq!(clean_machine_name("  plu\nto\t").as_deref(), Some("pluto"));
+        assert_eq!(clean_machine_name("pluto.local").as_deref(), Some("pluto"));
+        assert_eq!(clean_machine_name("pluto.local ").as_deref(), Some("pluto"));
+        assert_eq!(clean_machine_name(".local"), None);
+        assert_eq!(clean_machine_name("   "), None);
+        let name = clean_machine_name(&"機".repeat(100)).unwrap();
+        assert_eq!(name.chars().count(), 64);
+        assert_eq!(clean_machine_name(&"a".repeat(100)).unwrap().len(), 64);
+    }
+
+    #[test]
+    fn the_next_step_offers_the_service_only_on_linux() {
+        let url = "https://neha.example.com";
+        assert_eq!(
+            next_step(url, true),
+            "Next: run `neha computer service install --space https://neha.example.com` \
+             (or `neha computer service restart` if already installed), or \
+             `neha computer run --space https://neha.example.com`."
+        );
+        assert_eq!(
+            next_step(url, false),
+            "Next: run `neha computer run --space https://neha.example.com`."
+        );
     }
 }
 
@@ -1673,8 +1833,8 @@ fn resolve_pairing_workspace_with_home(
         .find(|saved| saved.space_key == space_key);
     let others = other_workspaces(pairings, &space_key);
     let (workspace, secure) = match (workspace, saved) {
-        (Some(workspace), _) => (workspace, false),
-        (None, Some(saved)) => (saved.workspace.clone(), false),
+        (Some(workspace), _) => (normalized_workspace_path(&workspace)?, false),
+        (None, Some(saved)) => (recorded_workspace_path(&saved.workspace)?, false),
         (None, None) if others.is_empty() => (space_workspace_from(user_home, &space_key)?, true),
         (None, None) => (space_workspace_among(user_home, &space_key, &others)?, true),
     };
@@ -1695,12 +1855,13 @@ fn other_workspaces(pairings: &Pairings, space_key: &str) -> Vec<PathBuf> {
 
 /// Creates and resolves a Workspace root a pairing will serve.
 fn prepare_workspace(workspace: &Path, secure: bool) -> Result<PathBuf> {
-    std::fs::create_dir_all(workspace)
+    let workspace = recorded_workspace_path(workspace)?;
+    std::fs::create_dir_all(&workspace)
         .with_context(|| format!("cannot create {}", workspace.display()))?;
     if secure {
-        client::restrict(workspace, 0o700)?;
+        client::restrict(&workspace, 0o700)?;
     }
-    std::fs::canonicalize(workspace)
+    std::fs::canonicalize(&workspace)
         .map(|path| workspace_spelling(&path))
         .with_context(|| format!("cannot resolve {}", workspace.display()))
 }
@@ -1719,6 +1880,43 @@ fn workspace_spelling(path: &Path) -> PathBuf {
     } else {
         path.to_path_buf()
     }
+}
+
+/// Normalizes and checks a Workspace spelling before it is created or served.
+///
+/// The path style is inferred from the spelling; a Windows verbatim
+/// `\\?\C:\...` path is folded to its drive-letter form first. A UNC or
+/// device path, a filesystem root, a relative path, or `..` is refused with a
+/// sentence naming the Workspace.
+pub(super) fn normalized_workspace_path(workspace: &Path) -> Result<PathBuf> {
+    let spelling = workspace_spelling(workspace);
+    let text = spelling
+        .to_str()
+        .context("the Workspace path is not valid UTF-8; choose a path this machine can name")?;
+    let style = neha::folder::workspace_path_style(text);
+    let normalized = neha::folder::normalize_workspace_for(text, style)
+        .map_err(|error| anyhow::anyhow!("the workspace {text} {}", error.reason()))?;
+
+    Ok(PathBuf::from(normalized))
+}
+
+/// Validates a Workspace spelling already recorded on disk or sent by a
+/// client, without trimming or rewriting its components.
+///
+/// A POSIX path may end in a space, so this check never trims. Only a Windows
+/// verbatim `\\?\` prefix is folded to its drive-letter spelling, which is
+/// returned unchanged otherwise. UNC or device paths, roots, relative paths,
+/// `..`, control characters, and unsafe Windows components are refused.
+pub(super) fn recorded_workspace_path(workspace: &Path) -> Result<PathBuf> {
+    let spelling = workspace_spelling(workspace);
+    let text = spelling
+        .to_str()
+        .context("the Workspace path is not valid UTF-8; choose a path this machine can name")?;
+    let style = neha::folder::workspace_path_style(text);
+    neha::folder::normalize_recorded_workspace_for(text, style)
+        .map_err(|error| anyhow::anyhow!("the workspace {text} {}", error.reason()))?;
+
+    Ok(spelling)
 }
 
 /// Returns a stable, readable, filesystem-safe directory name for one Space.
@@ -2009,10 +2207,10 @@ pub(super) fn denied_paths() -> Result<Vec<PathBuf>> {
 /// Returns the deny list for known paths plus a Space's `NEHA_HOME`, when
 /// this daemon shares its environment with a Space.
 ///
-/// `NEHA_HOME` holds the Space's record, secrets, and tickets. It is denied
-/// rather than hidden so a Workspace nested under it still opens: the runtime
-/// exempts the Bot's own folder from a denied ancestor. The path is resolved
-/// even when missing, so a directory created later is covered.
+/// `NEHA_HOME` holds the Space's record, secrets, and tickets. It is denied so
+/// the runtime file tools protect it; choosing a Workspace inside it is
+/// separately refused by the protected-root checks. The path is resolved even
+/// when missing, so a directory created later is covered.
 pub(super) fn denied_paths_for(
     config_path: Option<PathBuf>,
     credential_path: PathBuf,
@@ -2247,7 +2445,8 @@ fn refuse_protected_workspace_against(
     workspace: &Path,
     others: &[PathBuf],
 ) -> Result<()> {
-    let workspace = resolved_path(workspace);
+    let workspace = recorded_workspace_path(workspace)?;
+    let workspace = resolved_path(&workspace);
     for root in protected {
         refuse_containment(&workspace, &root.path, root.label, host_path_style())?;
     }
@@ -2273,11 +2472,12 @@ pub(super) fn refuse_protected_workspace_in(
     workspace: &Path,
     others: &[PathBuf],
 ) -> Result<()> {
+    let workspace = recorded_workspace_path(workspace)?;
     // The Computer's configuration directory is reported first, with its own
     // words, as it always has been.
-    refuse_workspace(config_directory, workspace)?;
+    refuse_workspace(config_directory, &workspace)?;
     let protected = protected_roots(config_directory, &[], &[]);
-    refuse_protected_workspace_against(&protected, workspace, others)
+    refuse_protected_workspace_against(&protected, &workspace, others)
 }
 
 /// Refuses a Workspace that overlaps any protected directory or any of
@@ -2441,8 +2641,9 @@ mod pairings_tests {
     use std::path::{Path, PathBuf};
 
     use super::{
-        Config, PairingUpdate, Pairings, apply_pairing_update_at, persist_workspace_at,
-        protected_roots_for, refuse_protected_workspace_against, refuse_workspace_among,
+        Config, PairingUpdate, Pairings, apply_pairing_update_at, normalized_workspace_path,
+        persist_workspace_at, prepare_workspace, protected_roots_for, recorded_workspace_path,
+        refuse_protected_workspace_against, refuse_workspace_among,
         resolve_pairing_workspace_with_home, save_pairing_into, space_key_for,
         space_workspace_among, space_workspace_from, workspace_slug,
     };
@@ -3355,6 +3556,172 @@ mod pairings_tests {
         }
     }
 
+    #[test]
+    fn a_workspace_spelling_is_checked_before_it_is_created() {
+        let home = PathBuf::from("/home/ada");
+        for accepted in [
+            home.join(".neha/local"),
+            home.join(".neha/neha-example-com-3617011258ab1008"),
+            PathBuf::from("/tmp/work"),
+        ] {
+            assert_eq!(normalized_workspace_path(&accepted).unwrap(), accepted);
+        }
+        // A recorded POSIX spelling ending in a space is valid and is not
+        // trimmed by the recorded check.
+        let spaced = PathBuf::from("/tmp/Neha ");
+        assert_eq!(recorded_workspace_path(&spaced).unwrap(), spaced);
+        for bad in [
+            PathBuf::from("/"),
+            PathBuf::from("/tmp/../etc"),
+            PathBuf::from(r"\\server\share"),
+        ] {
+            assert!(recorded_workspace_path(&bad).is_err(), "{bad:?}");
+        }
+
+        // An explicit `--workspace` spelling is still trimmed.
+        let directory = tempfile::tempdir().unwrap();
+        let configuration = directory.path().join(".config/neha");
+        let chosen = directory.path().join("work ");
+        let (workspace, _) = resolve_pairing_workspace_with_home(
+            &Pairings::default(),
+            &configuration,
+            "https://a.example.com",
+            Some(chosen),
+            Some(directory.path().join("home")),
+        )
+        .unwrap();
+        assert_eq!(workspace, directory.path().join("work"));
+
+        for (bad, shown, words) in [
+            (r"\\server\share", r"\\server\share", "UNC or device path"),
+            (
+                r"\\?\UNC\server\share",
+                r"\\server\share",
+                "UNC or device path",
+            ),
+            ("/", "/", "cannot be a root directory"),
+            (r"C:\", r"C:\", "cannot be a drive root"),
+            ("/tmp/../etc", "/tmp/../etc", "cannot contain `..`"),
+            ("relative/path", "relative/path", "must be an absolute path"),
+        ] {
+            let error = normalized_workspace_path(Path::new(bad))
+                .expect_err("an unusable Workspace spelling is refused")
+                .to_string();
+            assert!(
+                error.contains(shown) && error.contains(words),
+                "{bad:?}: {error}"
+            );
+        }
+
+        // `prepare_workspace` refuses an unusable spelling before creating it.
+        let error = prepare_workspace(Path::new(r"\\server\share"), false)
+            .expect_err("a UNC Workspace is refused before creation")
+            .to_string();
+        assert!(error.contains("UNC or device path"), "{error}");
+
+        // A normal explicit directory is still created and resolved.
+        let work = directory.path().join("work");
+        let prepared = prepare_workspace(&work, true).unwrap();
+        assert_eq!(
+            std::fs::canonicalize(&prepared).unwrap(),
+            std::fs::canonicalize(&work).unwrap()
+        );
+        assert!(work.is_dir());
+    }
+
+    #[test]
+    fn a_saved_workspace_spelling_is_validated_on_load_and_upsert() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("computer.json");
+        let document = |workspace: &str| {
+            serde_json::json!({
+                "version": 2,
+                "spaces": [{
+                    "space_key": "https://a.example.com",
+                    "space_url": "https://a.example.com",
+                    "computer": "01890a5d-ac96-774b-bcce-b302099a8057",
+                    "token": "machine-token",
+                    "workspace": workspace,
+                }]
+            })
+        };
+        for bad in ["/", r"\\server\share", "relative/path", "/tmp/../etc"] {
+            std::fs::write(&path, document(bad).to_string()).unwrap();
+            let error = format!("{:#}", Pairings::load_from(&path).unwrap_err());
+            assert!(
+                error.contains("unusable Workspace") && error.contains(bad),
+                "{bad}: {error}"
+            );
+        }
+        // A normal default root still loads with its spelling unchanged.
+        let default = directory.path().join("home/.neha/local");
+        std::fs::write(&path, document(default.to_str().unwrap()).to_string()).unwrap();
+        assert_eq!(
+            Pairings::load_from(&path).unwrap().spaces()[0].workspace,
+            default
+        );
+        // A saved POSIX path ending in a space keeps that spelling.
+        #[cfg(not(windows))]
+        {
+            let spaced = directory.path().join("Neha ");
+            std::fs::write(&path, document(spaced.to_str().unwrap()).to_string()).unwrap();
+            assert_eq!(
+                Pairings::load_from(&path).unwrap().spaces()[0].workspace,
+                spaced
+            );
+            let (resolved, _) = resolve_pairing_workspace_with_home(
+                &Pairings::single(config("https://a.example.com", spaced.to_str().unwrap())),
+                &directory.path().join("config"),
+                "https://a.example.com",
+                None,
+                Some(directory.path().join("home")),
+            )
+            .unwrap();
+            assert_eq!(
+                resolved, spaced,
+                "an old pairing keeps its recorded spelling"
+            );
+        }
+
+        // A desktop upsert refuses an unsafe Workspace and writes no table.
+        let config_directory = directory.path().join("config");
+        std::fs::create_dir_all(&config_directory).unwrap();
+        let table = config_directory.join("computer.json");
+        for bad in [Path::new("/"), Path::new(r"\\server\share")] {
+            let error = apply_pairing_update_at(
+                &table,
+                &config_directory,
+                desktop_record("https://a.example.com", bad, "token-a"),
+            )
+            .unwrap_err()
+            .to_string();
+            assert!(
+                error.contains("Workspace") || error.contains("workspace"),
+                "{bad:?}: {error}"
+            );
+        }
+        assert!(!table.exists(), "a refused upsert writes no table");
+
+        // A valid legacy spelling is written back unchanged.
+        #[cfg(not(windows))]
+        {
+            let spaced_directory = directory.path().join("spaced-config");
+            std::fs::create_dir_all(&spaced_directory).unwrap();
+            let spaced_table = spaced_directory.join("computer.json");
+            let spaced = directory.path().join("Neha ");
+            apply_pairing_update_at(
+                &spaced_table,
+                &spaced_directory,
+                desktop_record("https://a.example.com", &spaced, "token-a"),
+            )
+            .unwrap();
+            assert_eq!(
+                Pairings::load_from(&spaced_table).unwrap().spaces()[0].workspace,
+                spaced
+            );
+        }
+    }
+
     fn desktop_record(url: &str, workspace: &Path, token: &str) -> PairingUpdate {
         PairingUpdate::Upsert {
             space_key: space_key_for(url).unwrap(),
@@ -3433,7 +3800,7 @@ mod pairings_tests {
         )
         .unwrap_err()
         .to_string();
-        assert!(error.contains("without .."), "{error}");
+        assert!(error.contains("cannot contain `..`"), "{error}");
         assert!(!path.exists());
     }
 

@@ -32,7 +32,6 @@ export interface BotActionsDeps {
   closeBotPage(): void;
   restoreActiveBot(chat: Chat): Promise<void>;
   seedChats(chats: Chat[]): void;
-  loadPreviews(chats: Chat[]): Promise<void>;
   setView(view: ChatView): void;
   remember(screen: ChatRouteScreen, force?: boolean): void;
   selectChat(chat: Chat): Promise<void>;
@@ -114,12 +113,12 @@ export function createBotActions(deps: BotActionsDeps) {
       skills: [],
       mcps: [],
     };
+    deps.seedChats([opened]);
     deps.updateChat({
       bots: orderBots([...deps.chat.bots, createdBot]),
       chats: [...deps.chat.chats, opened].sort((left, right) => left.id.localeCompare(right.id)),
     });
     deps.updateShell({ busy: false });
-    await deps.loadPreviews([opened]);
     // The Chat the Space opened with the Bot is the one that opens, the way the
     // first run's own create leaves the User in it, from wherever the create was
     // asked for.

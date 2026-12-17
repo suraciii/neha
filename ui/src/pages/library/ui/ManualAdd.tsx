@@ -2,8 +2,8 @@ import { createEffect, createSignal, createUniqueId, For, Show } from "solid-js"
 import type { Bot } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { botDisplayName } from "@/shared/lib/computerIdentity";
-import { Field, Select } from "@/shared/ui/Field";
-import Icon from "@/shared/ui/Icon";
+import Button from "@/shared/ui/Button";
+import { Field, Input, Select, Textarea } from "@/shared/ui/Field";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 
 export interface ManualAddProps {
@@ -131,21 +131,18 @@ function CustomMcp(props: {
         fallback={
           <form data-form="mcp-add" onSubmit={submit}>
             <div class="field-row">
-              <label class="field">
-                <span class="field__label">{t("integrations.name")}</span>
-                <input
-                  class="input"
+              <Field label={t("integrations.name")}>
+                <Input
                   name="server_name"
                   maxlength={64}
                   required
                   value={name()}
                   onInput={(event) => setName(event.currentTarget.value)}
                 />
-              </label>
-              <label class="field">
-                <span class="field__label">{t("integrations.address")}</span>
-                <input
-                  class="input mono"
+              </Field>
+              <Field label={t("integrations.address")}>
+                <Input
+                  class="mono"
                   name="server_url"
                   inputmode="url"
                   placeholder="https://mcp.example.com"
@@ -153,42 +150,33 @@ function CustomMcp(props: {
                   value={url()}
                   onInput={(event) => setUrl(event.currentTarget.value)}
                 />
-              </label>
+              </Field>
             </div>
-            <label class="field">
-              <span class="field__label">{t("integrations.token")}</span>
-              <input
-                class="input"
+            <Field label={t("integrations.token")}>
+              <Input
                 name="server_token"
                 type="password"
                 autocomplete="off"
                 value={token()}
                 onInput={(event) => setToken(event.currentTarget.value)}
               />
-            </label>
+            </Field>
             <div class="plugin-manual__actions">
-              <button
-                class="btn btn--quiet"
-                type="button"
-                disabled={props.busy || !ready()}
-                onClick={signIn}
-              >
+              <Button variant="quiet" disabled={props.busy || !ready()} onClick={signIn}>
                 {t("integrations.signInWithServer")}
-              </button>
-              <button class="btn btn--primary" type="submit" disabled={props.busy || !ready()}>
-                <Icon name="plus" size="sm" />
+              </Button>
+              <Button variant="primary" type="submit" icon="plus" disabled={props.busy || !ready()}>
                 {t("integrations.add")}
-              </button>
+              </Button>
             </div>
           </form>
         }
       >
         <form data-form="mcp-url-preview" onSubmit={previewUrl}>
           <div class="field-row">
-            <label class="field">
-              <span class="field__label">{t("integrations.address")}</span>
-              <input
-                class="input mono"
+            <Field label={t("integrations.address")} hint={t("plugins.manual.url.hint")}>
+              <Input
+                class="mono"
                 name="server_url"
                 inputmode="url"
                 placeholder="https://mcp.example.com/mcp"
@@ -196,24 +184,25 @@ function CustomMcp(props: {
                 value={url()}
                 onInput={(event) => setUrl(event.currentTarget.value)}
               />
-              <span class="field__hint">{t("plugins.manual.url.hint")}</span>
-            </label>
-            <label class="field">
-              <span class="field__label">{t("plugins.manual.url.nameOptional")}</span>
-              <input
-                class="input"
+            </Field>
+            <Field label={t("plugins.manual.url.nameOptional")}>
+              <Input
                 name="server_name"
                 maxlength={64}
                 value={name()}
                 onInput={(event) => setName(event.currentTarget.value)}
               />
-            </label>
+            </Field>
           </div>
           <div class="plugin-manual__actions">
-            <button class="btn btn--primary" type="submit" disabled={props.busy || !urlReady()}>
-              <Icon name="search" size="sm" />
+            <Button
+              variant="primary"
+              type="submit"
+              icon="search"
+              disabled={props.busy || !urlReady()}
+            >
               {t("plugins.manual.url.preview")}
-            </button>
+            </Button>
           </div>
         </form>
       </Show>
@@ -281,40 +270,34 @@ function CustomSkill(props: {
     <Show when={canAdd()} fallback={<p class="muted">{t("skills.add.needBot")}</p>}>
       <form data-form="skill-add" onSubmit={submit}>
         <div class="field-row">
-          <label class="field">
-            <span class="field__label">{t("skills.name")}</span>
-            <input
-              class="input"
+          <Field label={t("skills.name")} hint={t("skills.nameHint")}>
+            <Input
               name="skill_name"
               maxlength={64}
               required
               value={name()}
               onInput={(event) => setName(event.currentTarget.value)}
             />
-            <span class="field__hint">{t("skills.nameHint")}</span>
-          </label>
-          <label class="field">
-            <span class="field__label">{t("skills.description")}</span>
-            <input
-              class="input"
+          </Field>
+          <Field label={t("skills.description")}>
+            <Input
               name="skill_description"
               maxlength={1024}
               required
               value={description()}
               onInput={(event) => setDescription(event.currentTarget.value)}
             />
-          </label>
+          </Field>
         </div>
-        <label class="field">
-          <span class="field__label">{t("skills.instructions")}</span>
-          <textarea
-            class="input library__textarea"
+        <Field label={t("skills.instructions")}>
+          <Textarea
+            class="library__textarea"
             name="skill_body"
             rows={6}
             value={body()}
             onInput={(event) => setBody(event.currentTarget.value)}
           />
-        </label>
+        </Field>
         <Field forId={libraryId} label={t("skills.library")}>
           <Select
             id={libraryId}
@@ -335,20 +318,18 @@ function CustomSkill(props: {
           <For each={scripts()}>
             {(script, index) => (
               <div class="library__script" data-script-id={script.id}>
-                <label class="field">
-                  <span class="field__label">{t("skills.script.name")}</span>
-                  <input
-                    class="input mono"
+                <Field label={t("skills.script.name")}>
+                  <Input
+                    class="mono"
                     name={`script_name_${index()}`}
                     maxlength={255}
                     value={script.name}
                     onInput={(event) => updateScript(script.id, "name", event.currentTarget.value)}
                   />
-                </label>
-                <label class="field">
-                  <span class="field__label">{t("skills.script.content")}</span>
-                  <textarea
-                    class="input mono library__script__content"
+                </Field>
+                <Field label={t("skills.script.content")}>
+                  <Textarea
+                    class="mono library__script__content"
                     name={`script_content_${index()}`}
                     rows={3}
                     value={script.content}
@@ -356,37 +337,34 @@ function CustomSkill(props: {
                       updateScript(script.id, "content", event.currentTarget.value)
                     }
                   />
-                </label>
-                <button
-                  class="btn btn--quiet"
-                  type="button"
-                  aria-label={t("skills.script.remove")}
+                </Field>
+                <Button
+                  variant="quiet"
+                  icon="minus"
+                  ariaLabel={t("skills.script.remove")}
                   onClick={() =>
                     setScripts((current) =>
                       current.filter((candidate) => candidate.id !== script.id),
                     )
                   }
-                >
-                  <Icon name="minus" size="sm" />
-                </button>
+                />
               </div>
             )}
           </For>
-          <button
-            class="link-btn"
-            type="button"
+          <Button
+            variant="link"
+            size="sm"
+            icon="plus"
             onClick={() => setScripts((current) => [...current, draft()])}
           >
-            <Icon name="plus" size="sm" />
             {t("skills.addScript")}
-          </button>
+          </Button>
         </div>
         <div class="plugin-manual__actions">
           <span class="panel__note">{t("skills.add.scriptsNote")}</span>
-          <button class="btn btn--primary" type="submit" disabled={props.busy || !ready()}>
-            <Icon name="plus" size="sm" />
+          <Button variant="primary" type="submit" icon="plus" disabled={props.busy || !ready()}>
             {t("skills.add")}
-          </button>
+          </Button>
         </div>
       </form>
     </Show>
@@ -407,10 +385,9 @@ function SourceInstall(props: {
   }
   return (
     <form data-form="source-install" onSubmit={submit}>
-      <label class="field">
-        <span class="field__label">{t("plugins.manual.source.label")}</span>
-        <input
-          class="input mono"
+      <Field label={t("plugins.manual.source.label")} hint={t("plugins.manual.source.hint")}>
+        <Input
+          class="mono"
           name="plugin_source"
           inputmode="url"
           placeholder="https://github.com/example/plugin@<commit>"
@@ -418,12 +395,11 @@ function SourceInstall(props: {
           value={props.source}
           onInput={(event) => props.onSource(event.currentTarget.value)}
         />
-        <span class="field__hint">{t("plugins.manual.source.hint")}</span>
-      </label>
+      </Field>
       <div class="plugin-manual__actions">
-        <button class="btn btn--primary" type="submit" disabled={props.busy || !ready()}>
+        <Button variant="primary" type="submit" disabled={props.busy || !ready()}>
           {t("plugins.manual.source.review")}
-        </button>
+        </Button>
       </div>
     </form>
   );

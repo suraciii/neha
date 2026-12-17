@@ -857,6 +857,7 @@ export class Commands {
             "provider_management",
             "cursor_expiry",
             "run_working_dir",
+            "message_pagination_v1",
           ],
         };
         const release = pageRelease();

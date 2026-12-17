@@ -178,11 +178,13 @@ fn task_result(task: &crate::state::TaskView) -> serde_json::Value {
     json!(task)
 }
 
-async fn tasks_for_groups(
+async fn tasks_for_groups_page(
     store: &crate::store::ProjectedStore,
     state: crate::state::StateRef<'_>,
     groups: Vec<Id>,
     account: Id,
+    after_task: Option<Id>,
+    limit: Option<usize>,
 ) -> Result<Vec<TaskView>, ApiError> {
     let mut groups = groups;
     groups.sort_unstable();
@@ -198,14 +200,24 @@ async fn tasks_for_groups(
     }
     let mut tasks = store
         .reader()
-        .tasks_for_groups(&groups, false)
+        .tasks_page(&groups, after_task, limit)
         .await
         .map_err(store_error)?;
-    tasks.sort_by_key(|task| (task.created, task.task));
     let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
     tasks.retain(|task| {
         state.tasks.contains_key(&task.task) && state.reads_container(task.group, account)
     });
+    Ok(tasks)
+}
+
+async fn tasks_for_groups(
+    store: &crate::store::ProjectedStore,
+    state: crate::state::StateRef<'_>,
+    groups: Vec<Id>,
+    account: Id,
+) -> Result<Vec<TaskView>, ApiError> {
+    let mut tasks = tasks_for_groups_page(store, state, groups, account, None, None).await?;
+    tasks.sort_by_key(|task| (task.created, task.task));
     Ok(tasks)
 }
 
@@ -766,7 +778,15 @@ pub(super) async fn task_list(
     account: &Account,
     group: Option<Id>,
     board: Option<Id>,
+    after_task: Option<Id>,
+    limit: Option<usize>,
 ) -> Result<Outcome, ApiError> {
+    if limit == Some(0) {
+        return Err(ApiError::invalid_argument("limit must be at least 1"));
+    }
+    let effective_limit = limit
+        .unwrap_or(neha::surface::DEFAULT_TASK_LIST_LIMIT)
+        .min(neha::surface::MAX_TASK_LIST_LIMIT);
     let scoped: Result<(Vec<Id>, Option<crate::state::BoardView>), ApiError> = {
         let state = context
             .state
@@ -807,7 +827,21 @@ pub(super) async fn task_list(
         }
     };
     let (groups, board) = scoped?;
-    let mut tasks = tasks_for_groups(context.store, context.state, groups, account.id).await?;
+    // Tag-filtered legacy Boards need filtering before truncating to `effective_limit`;
+    // standalone/unfiltered lists push `LIMIT` straight to SQL.
+    let sql_limit = match &board {
+        Some(view) if !view.tags.is_empty() => None,
+        _ => Some(effective_limit),
+    };
+    let mut tasks = tasks_for_groups_page(
+        context.store,
+        context.state,
+        groups,
+        account.id,
+        after_task,
+        sql_limit,
+    )
+    .await?;
     if let Some(board) = board {
         read(context.state, |state| {
             let board = state
@@ -824,6 +858,7 @@ pub(super) async fn task_list(
                         && (board.tags.is_empty()
                             || task.tags.iter().any(|tag| board.tags.contains(tag)))
             });
+            tasks.truncate(effective_limit);
             Ok(json!(tasks))
         })
     } else {

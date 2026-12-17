@@ -203,6 +203,7 @@ async fn push_pair(second_login: bool, record_id: &str) -> PushPair {
                 plan: None,
                 waiting: None,
                 background: None,
+                last_message_preview: None,
             },
         );
         state.runs.insert(
@@ -212,6 +213,7 @@ async fn push_pair(second_login: bool, record_id: &str) -> PushPair {
                 result: None,
                 delivered: false,
                 tainted: None,
+                external_taint: None,
                 subagent: None,
                 subagent_title: None,
                 subagent_parent: None,
@@ -479,6 +481,7 @@ async fn a_finished_run_reaches_its_subscribed_device() {
                 plan: None,
                 waiting: None,
                 background: None,
+                last_message_preview: None,
             },
         );
         state.runs.insert(
@@ -488,6 +491,7 @@ async fn a_finished_run_reaches_its_subscribed_device() {
                 result: None,
                 delivered: false,
                 tainted: None,
+                external_taint: None,
                 subagent: None,
                 subagent_title: None,
                 subagent_parent: None,

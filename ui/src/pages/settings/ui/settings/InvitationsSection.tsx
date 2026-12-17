@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createUniqueId, For, Show } from "solid-js";
+import { createEffect, createMemo, createUniqueId, For, onCleanup, Show } from "solid-js";
 import { QrCode } from "@/shared/account";
 import type {
   CreatedSpaceInvitation,
@@ -10,6 +10,7 @@ import { locale, type MessageKey, t } from "@/shared/i18n";
 import { createCopyFeedback } from "@/shared/lib/copyFeedback";
 import { dayLabel, timeOfDay } from "@/shared/lib/format";
 import { openShortcutLayer } from "@/shared/lib/shortcuts";
+import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import { Field, Input, Select } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";
@@ -19,7 +20,6 @@ import { reachesOnlyLocally } from "../../model/reach";
 import type { SettingsReadStatus } from "../../model/store";
 import type { SettingsSectionHead } from "../SettingsDialog";
 import type { SectionProps } from "./SectionProps";
-import SettingsAction from "./SettingsAction";
 import type { createInvitationsSectionState } from "./sectionState";
 import "./MembersSection.css";
 
@@ -376,19 +376,66 @@ export default function InvitationsSection(
     props.onNote(null);
   }
 
-  createEffect(
-    () =>
-      props.shown && page()
+  // The header action and the invitation page's head come from one declaration:
+  // the Settings head paints whichever controls the page currently offers.
+  const actionView = () => {
+    if (created() !== null) {
+      return (
+        <Button
+          ref={(element) => {
+            doneButton = element;
+          }}
+          variant="primary"
+          onClick={finish}
+          ariaLabel={t("settings.people.invite.done")}
+        >
+          <Icon name="check" size="sm" />
+          <span class="settings-invites__action-label">{t("settings.people.invite.done")}</span>
+        </Button>
+      );
+    }
+    if (composing()) {
+      return props.onHead ? undefined : (
+        <Button onClick={finish}>{t("settings.people.invite.cancel")}</Button>
+      );
+    }
+    return (
+      <Button
+        ref={(element) => {
+          startButton = element;
+        }}
+        variant="primary"
+        onClick={startComposing}
+        ariaLabel={t("settings.people.invite.action")}
+      >
+        <Icon name="plus" size="sm" />
+        <span class="settings-invites__action-label">{t("settings.people.invite.action")}</span>
+      </Button>
+    );
+  };
+  const head = createMemo<SettingsSectionHead | null>(() => {
+    if (!props.shown) return null;
+    const action = actionView();
+    return {
+      ...(page()
         ? {
             title: heading(),
             backLabel: t("settings.people.invite.back"),
             onBack: finish,
           }
-        : null,
-    (head) => {
-      props.onHead?.(head);
+        : {}),
+      ...(action === undefined ? {} : { action }),
+    };
+  });
+  createEffect(
+    () => head(),
+    (value) => {
+      props.onHead?.(value);
     },
   );
+  onCleanup(() => {
+    props.onHead?.(null);
+  });
   createEffect(
     () => props.shown && !!props.onHead && page(),
     (open) => {
@@ -470,47 +517,9 @@ export default function InvitationsSection(
 
   return (
     <Show when={props.shown}>
-      <SettingsAction>
-        <Show
-          when={created() !== null}
-          fallback={
-            <Show
-              when={composing()}
-              fallback={
-                <Button
-                  ref={(element) => {
-                    startButton = element;
-                  }}
-                  variant="primary"
-                  onClick={startComposing}
-                  ariaLabel={t("settings.people.invite.action")}
-                >
-                  <Icon name="plus" size="sm" />
-                  <span class="settings-invites__action-label">
-                    {t("settings.people.invite.action")}
-                  </span>
-                </Button>
-              }
-            >
-              <Show when={!props.onHead}>
-                <Button onClick={finish}>{t("settings.people.invite.cancel")}</Button>
-              </Show>
-            </Show>
-          }
-        >
-          <Button
-            ref={(element) => {
-              doneButton = element;
-            }}
-            variant="primary"
-            onClick={finish}
-            ariaLabel={t("settings.people.invite.done")}
-          >
-            <Icon name="check" size="sm" />
-            <span class="settings-invites__action-label">{t("settings.people.invite.done")}</span>
-          </Button>
-        </Show>
-      </SettingsAction>
+      <Show when={!props.onHead}>
+        <div class="settings-invites__head-action">{actionView()}</div>
+      </Show>
 
       <Show when={hasContent()}>
         <section
@@ -533,16 +542,14 @@ export default function InvitationsSection(
           </Show>
 
           <Show when={props.status === "error"}>
-            <div class="settings-error-bar">
-              <p class="panel__note">{t("settings.read.error")}</p>
-              <Button
-                variant="quiet"
-                disabled={props.status === "loading"}
-                onClick={() => void props.onRefresh()}
-              >
-                {t("common.retry")}
-              </Button>
-            </div>
+            <Banner
+              tone="error"
+              retryLabel={t("common.retry")}
+              retryDisabled={props.status === "loading"}
+              onRetry={() => void props.onRefresh()}
+            >
+              {t("settings.read.error")}
+            </Banner>
           </Show>
           <Show when={props.status === "idle" || props.status === "loading"}>
             <p class="rows__empty" role="status">

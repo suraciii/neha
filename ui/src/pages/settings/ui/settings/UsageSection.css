@@ -13,26 +13,6 @@
     min-width: 0;
   }
 
-  /* A read that failed keeps its retry beside the error; it never replaces the
-     data of a read that succeeded. */
-
-  .usage-status {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--sp-2);
-    color: var(--ink-3);
-    font-size: var(--text-sm);
-  }
-
-  .usage-status > .icon {
-    flex: none;
-  }
-
-  .usage-status > .btn {
-    margin-inline-start: auto;
-  }
-
   .usage-note {
     margin: 0;
     color: var(--ink-3);
@@ -111,27 +91,6 @@
     font-variant-numeric: tabular-nums;
   }
 
-  .usage-quota__meter,
-  .usage-credit__meter {
-    height: 6px;
-    border-radius: var(--r-pill);
-    background: var(--sunken);
-    overflow: hidden;
-  }
-
-  .usage-quota__fill,
-  .usage-credit__fill {
-    height: 100%;
-    border-radius: var(--r-pill);
-    background: var(--ink);
-    transition: width var(--dur-fast) var(--ease-soft);
-  }
-
-  .usage-quota__fill--danger,
-  .usage-credit__fill--danger {
-    background: var(--danger);
-  }
-
   /* A single day is one line, not a full-width bar that looks like a limit. A
      longer trend folds to its peak and shows the date and amount beside every
      bar once opened. */
@@ -143,27 +102,26 @@
     border-top: 1px solid var(--line-soft);
   }
 
-  .usage-daily__head {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto auto;
-    align-items: center;
-    gap: var(--sp-1) var(--sp-3);
-    min-height: var(--h-ctl-md);
+  .usage-daily > .disclosure__trigger {
     padding: var(--sp-1) 0;
     color: var(--ink-2);
-    list-style: none;
-    cursor: pointer;
   }
 
-  .usage-daily__head::-webkit-details-marker {
-    display: none;
+  .usage-daily > .disclosure__content {
+    padding: 0;
   }
 
-  .usage-daily__head::marker {
-    content: "";
+  .usage-daily__head {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    gap: var(--sp-1) var(--sp-3);
+    min-width: 0;
   }
 
   .usage-daily__title {
+    flex: 1;
+    min-width: 0;
     color: var(--ink);
     font-size: var(--text-md);
     font-weight: 600;
@@ -173,16 +131,6 @@
     color: var(--ink-3);
     font-size: var(--text-sm);
     font-variant-numeric: tabular-nums;
-  }
-
-  .usage-daily__disclosure {
-    flex: none;
-    color: var(--ink-3);
-    transition: transform var(--dur-fast) var(--ease-soft);
-  }
-
-  .usage-daily[open] > .usage-daily__head .usage-daily__disclosure {
-    transform: rotate(180deg);
   }
 
   .usage-daily__body {
@@ -313,23 +261,16 @@
   /* A day with more than one paid source opens to name each amount; a day with
      one source needs no second line. */
 
-  .usage-daily__item > summary {
-    list-style: none;
-    cursor: pointer;
-    /* The disclosure is a touch target, not a bare text row. */
-    min-height: var(--h-ctl-sm);
+  .usage-daily__item > .disclosure__trigger {
+    padding: var(--sp-1) 0;
   }
 
-  .usage-daily__item > summary::-webkit-details-marker {
-    display: none;
+  .usage-daily__item > .disclosure__content {
+    padding: 0;
   }
 
-  .usage-daily__item > summary::marker {
-    content: "";
-  }
-
-  .usage-daily__item[open] > .usage-daily__row .usage-daily__disclosure {
-    transform: rotate(180deg);
+  .usage-daily__item .usage-daily__row {
+    flex: 1;
   }
 
   .usage-daily__split {
@@ -410,14 +351,6 @@
 
     .usage-daily__split {
       padding-inline-start: 0;
-    }
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    .usage-quota__fill,
-    .usage-credit__fill,
-    .usage-daily__disclosure {
-      transition: none;
     }
   }
 }

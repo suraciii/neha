@@ -110,17 +110,18 @@ describe("notification mutes", () => {
     await waitFor(() => expect(toggle.disabled).toBe(true));
     flush(() => fireEvent.contextMenu(rosterRow(view, "Scout"), { button: 2 }));
     const item = element<HTMLButtonElement>(view, "[data-mute-action]");
-    expect(item.disabled).toBe(true);
+    expect(item.disabled).toBe(false);
+    expect(item.getAttribute("aria-disabled")).toBe("true");
 
     releaseFirst();
     await waitFor(() => expect(toggle.disabled).toBe(false));
-    await waitFor(() => expect(item.disabled).toBe(false));
+    await waitFor(() => expect(item.getAttribute("aria-disabled")).toBeNull());
     expect(toggle.checked).toBe(true);
 
     flush(() => fireEvent.click(item));
-    await waitFor(() => expect(item.disabled).toBe(true));
+    await waitFor(() => expect(item.getAttribute("aria-disabled")).toBe("true"));
     releaseSecond();
-    await waitFor(() => expect(item.disabled).toBe(false));
+    await waitFor(() => expect(item.getAttribute("aria-disabled")).toBeNull());
     expect(toggle.disabled).toBe(false);
     expect(toggle.checked).toBe(true);
     expect(space.notificationMutes).toEqual([]);
@@ -155,11 +156,21 @@ describe("notification mutes", () => {
     space.refuse.notification_mute = new Error("the Space said no");
     const view = await openChat();
     flush(() => fireEvent.contextMenu(rosterRow(view, "Scout"), { button: 2 }));
-    flush(() => fireEvent.click(element(view, "[data-mute-action]")));
+    // Let the panel's own open focus land before the reader moves to Mute.
+    await Promise.resolve();
+    await Promise.resolve();
+    const muteItem = element<HTMLButtonElement>(view, "[data-mute-action]");
+    flush(() => muteItem.focus());
+    flush(() => fireEvent.click(muteItem));
 
     await waitFor(() => expect(element(view, "[data-bot-menu-panel] [role='alert']")).toBeTruthy());
     expect(element(view, "[data-bot-menu-panel]").textContent).toContain("Mute notifications");
     expect(space.notificationMutes).toEqual([]);
+    // The busy item never turns a native disabled button, so the keyboard
+    // stays in the still-open menu through the refusal.
+    expect(document.activeElement).toBe(muteItem);
+    expect(muteItem.hasAttribute("disabled")).toBe(false);
+    expect(muteItem.getAttribute("aria-disabled")).toBeNull();
   });
 
   it("mutes one Group from its header and follows external events", async () => {
