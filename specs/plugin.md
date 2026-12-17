@@ -10,7 +10,7 @@ Users want their Bots to reach external services, follow reusable workflows, and
 - **Aligned tools and instructions**: Bundling MCP servers with companion Skills in one Plugin keeps tool schemas paired with the workflow guidance Bots need to use them well.
 - **Zero-setup official catalog plus local Skills**: An embedded read-only official Plugin index gives every Space first-party capabilities immediately. Users and Admins can also author Space Skills or connect custom MCP servers.
 - **Deployment-governed catalog**: An Operator sets the Deployment's official catalog, approved indexes and sources, public directory policy, and Deployment OAuth clients in the Control Plane. Every Space reads the current settings without reopening, while the embedded catalog stays a replaceable default.
-- **Library as a projection**: A Bot's Library and a Board's Library project authored Pages and Space-held Files directly from the Record. They never create a second file store or leak Workspace internals.
+- **Library as a view**: A Bot's Library and a Board's Library surface authored Pages and Space-held Files directly from the Record. They never create a second file store or leak Workspace internals.
 
 ## Principles
 
