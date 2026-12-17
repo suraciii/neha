@@ -1,5 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { Show } from "solid-js";
+import { dataAttrs } from "@/shared/lib/dataAttrs";
 import Icon, { type IconName } from "@/shared/ui/Icon";
 import "./Badge.css";
 
@@ -15,12 +16,14 @@ export interface BadgeProps {
   icon?: IconName;
   class?: string;
   children?: JSX.Element;
+  [key: `data-${string}`]: string | boolean | undefined;
 }
 
 export default function Badge(props: BadgeProps) {
   const tone = () => props.tone ?? "neutral";
   return (
     <span
+      {...dataAttrs(props)}
       class={["badge", tone() !== "neutral" ? `badge--${tone()}` : "", props.class ?? ""]
         .filter(Boolean)
         .join(" ")}

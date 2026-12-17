@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, onCleanup, Show } from "solid-js";
 import type {
   CatalogPreview,
   CatalogVendor,
@@ -11,17 +11,22 @@ import type {
   ProviderTestResult,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { modelEnabled } from "@/shared/lib/modelPresentation";
+import { modelEnabled, modelLabel } from "@/shared/lib/modelPresentation";
+import { openShortcutLayer } from "@/shared/lib/shortcuts";
+import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
+import EmptyState from "@/shared/ui/EmptyState";
 import Icon from "@/shared/ui/Icon";
 import ProviderConnectForm, {
   type CustomProviderInput,
   type ProviderConnectInput,
   type ProviderPreviewInput,
 } from "@/shared/ui/ProviderConnectForm";
+import SubpageHeader from "@/shared/ui/SubpageHeader";
 import type { SettingsReadStatus } from "../../model/store";
+import ModelConfigDialog from "../ModelConfigDialog";
+import type { SettingsSectionHead } from "../SettingsDialog";
 import ConnectedProviderCards from "./ConnectedProviderCards";
-import SettingsAction from "./SettingsAction";
 
 // The Personal Models section: the Providers this User connected for their own
 // private Bots. It uses the same Provider card as the Space list, so a reader
@@ -30,6 +35,8 @@ export default function PersonalModelsSection(props: {
   shown: boolean;
   // The unified Models workbench owns the section heading.
   embedded?: boolean;
+  /** Declares Add Provider in the Settings head instead of the list row. */
+  onHead?: (head: SettingsSectionHead | null) => void;
   providers: Provider[];
   models: Model[];
   vendors: CatalogVendor[];
@@ -89,8 +96,93 @@ export default function PersonalModelsSection(props: {
     setOpenProvider(provider);
   };
   const [note, setNote] = createSignal<string | null>(null);
+  const [configuring, setConfiguring] = createSignal<Model | null>(null);
   let addTrigger: HTMLButtonElement | undefined;
   let addForm: HTMLDivElement | undefined;
+  let configRoot: HTMLDivElement | undefined;
+
+  const providerOf = (model: Model) => props.providers.find((entry) => entry.id === model.provider);
+  function openConfig(model: Model) {
+    setAdding(false);
+    setConfiguring(model);
+  }
+  function closeConfig() {
+    if (props.busy) return;
+    const model = configuring();
+    setConfiguring(null);
+    if (!model) return;
+    queueMicrotask(() => {
+      const row = Array.from(document.querySelectorAll<HTMLElement>(".model-row")).find(
+        (element) => element.dataset.model === model.id,
+      );
+      row?.querySelector<HTMLButtonElement>('button[aria-label^="Configure "]')?.focus();
+    });
+  }
+  const head = createMemo<SettingsSectionHead | null>(() => {
+    if (!props.onHead) return null;
+    const model = configuring();
+    if (model) {
+      return {
+        title: modelLabel(model),
+        backLabel: t("settings.models.config.back"),
+        onBack: closeConfig,
+        backDisabled: props.busy,
+      };
+    }
+    if (!props.allowPersonalProviders || adding()) return null;
+    return {
+      action: (
+        <Button
+          ref={(element) => {
+            addTrigger = element;
+          }}
+          variant="quiet"
+          disabled={props.busy || props.providersStatus === "loading"}
+          onClick={() => {
+            setNote(null);
+            setAdding(true);
+          }}
+        >
+          <Icon name="plus" size="sm" />
+          {t("settings.providers.add")}
+        </Button>
+      ),
+    };
+  });
+  createEffect(
+    () => head(),
+    (value) => {
+      props.onHead?.(value);
+    },
+  );
+  onCleanup(() => {
+    props.onHead?.(null);
+  });
+  createEffect(
+    () => configuring(),
+    (model) => {
+      if (!model) return;
+      queueMicrotask(() => {
+        configRoot?.querySelector<HTMLElement>("input, select, textarea, button")?.focus();
+      });
+      const layer = {
+        id: "model-config",
+        close: () => {
+          if (props.busy) release = openShortcutLayer(layer);
+          else closeConfig();
+        },
+      };
+      let release = openShortcutLayer(layer);
+      return () => release();
+    },
+  );
+  // Disabling Personal Providers removes the permission that opened the editor.
+  createEffect(
+    () => props.allowPersonalProviders,
+    (allowed) => {
+      if (!allowed) setConfiguring(null);
+    },
+  );
 
   // The Add action sits in the dialog head on a phone; opening the form brings
   // it into view, and Cancel gives the keyboard back to that action.
@@ -134,7 +226,7 @@ export default function PersonalModelsSection(props: {
     queueMicrotask(() => addTrigger?.focus());
   }
 
-  const content = () => (
+  const normalContent = () => (
     <>
       <Show when={!props.embedded}>
         <div class="model-head">
@@ -148,17 +240,14 @@ export default function PersonalModelsSection(props: {
       </Show>
 
       <Show when={props.providersStatus === "error"}>
-        <div class="settings-error-bar">
-          <p class="panel__note">{t("settings.read.error")}</p>
-          <button
-            class="btn btn--quiet"
-            type="button"
-            disabled={props.busy || props.providersStatus === "loading"}
-            onClick={() => void props.onRefreshProviders()}
-          >
-            {t("common.retry")}
-          </button>
-        </div>
+        <Banner
+          tone="error"
+          retryLabel={t("common.retry")}
+          retryDisabled={props.busy || props.providersStatus === "loading"}
+          onRetry={() => void props.onRefreshProviders()}
+        >
+          {t("settings.read.error")}
+        </Banner>
       </Show>
       <Show when={props.providersStatus === "idle" || props.providersStatus === "loading"}>
         <p class="rows__empty" role="status">
@@ -182,23 +271,21 @@ export default function PersonalModelsSection(props: {
               {t("settings.models.connected.count", { count: personalProviders().length })}
             </h3>
           </Show>
-          <Show when={props.allowPersonalProviders && !adding()}>
-            <SettingsAction>
-              <Button
-                ref={(element) => {
-                  addTrigger = element;
-                }}
-                variant="quiet"
-                disabled={props.busy || props.providersStatus === "loading"}
-                onClick={() => {
-                  setNote(null);
-                  setAdding(true);
-                }}
-              >
-                <Icon name="plus" size="sm" />
-                {t("settings.providers.add")}
-              </Button>
-            </SettingsAction>
+          <Show when={props.allowPersonalProviders && !adding() && !props.onHead}>
+            <Button
+              ref={(element) => {
+                addTrigger = element;
+              }}
+              variant="quiet"
+              disabled={props.busy || props.providersStatus === "loading"}
+              onClick={() => {
+                setNote(null);
+                setAdding(true);
+              }}
+            >
+              <Icon name="plus" size="sm" />
+              {t("settings.providers.add")}
+            </Button>
           </Show>
         </div>
       </Show>
@@ -207,7 +294,7 @@ export default function PersonalModelsSection(props: {
         when={personalProviders().length > 0}
         fallback={
           <Show when={!adding() && props.providersStatus === "ready"}>
-            <p class="rows__empty">{t("settings.personalModels.empty")}</p>
+            <EmptyState title={t("settings.personalModels.empty")} size="sm" align="start" />
           </Show>
         }
       >
@@ -232,6 +319,7 @@ export default function PersonalModelsSection(props: {
           onEdit={props.onEdit}
           onSet={props.onSet}
           onReset={props.onReset}
+          onConfigure={openConfig}
           modelsFor={(id) => modelsOf(id)}
           totalFor={(id) => modelsOf(id).length}
           enabledFor={(id) => modelsOf(id).filter((model) => modelEnabled(model)).length}
@@ -283,6 +371,39 @@ export default function PersonalModelsSection(props: {
           </div>
         </Show>
       </Show>
+    </>
+  );
+
+  const content = () => (
+    <>
+      <Show when={configuring()}>
+        {(model) => (
+          <div
+            class="model-config-page"
+            ref={(element) => {
+              configRoot = element;
+            }}
+          >
+            <Show when={!props.onHead}>
+              <SubpageHeader
+                title={modelLabel(model())}
+                backLabel={t("settings.models.config.back")}
+                onBack={closeConfig}
+              />
+            </Show>
+            <ModelConfigDialog
+              model={model()}
+              vendor={providerOf(model())?.vendor ?? null}
+              protocol={providerOf(model())?.protocol ?? "chat_completions"}
+              busy={props.busy}
+              onClose={closeConfig}
+              onSet={props.onSet}
+              onReset={props.onReset}
+            />
+          </div>
+        )}
+      </Show>
+      <Show when={!configuring()}>{normalContent()}</Show>
     </>
   );
 

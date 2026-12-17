@@ -94,4 +94,23 @@ describe("SubpageFormFoot", () => {
     fireEvent.click(view.getByRole("button", { name: "Connect" }));
     expect(onCustom).toHaveBeenCalledTimes(1);
   });
+
+  it("can disable only the confirm action and hide the left action", () => {
+    const onConfirm = vi.fn();
+    const view = render(() => (
+      <SubpageFormFoot
+        showCancel={false}
+        cancelLabel="Cancel"
+        confirmLabel="Save"
+        confirmDisabled
+        onCancel={() => undefined}
+        onConfirm={onConfirm}
+      />
+    ));
+    expect(view.queryByRole("button", { name: "Cancel" })).toBeNull();
+    const save = view.getByRole<HTMLButtonElement>("button", { name: "Save" });
+    expect(save.disabled).toBe(true);
+    fireEvent.click(save);
+    expect(onConfirm).not.toHaveBeenCalled();
+  });
 });

@@ -178,4 +178,37 @@ describe("Combobox", () => {
     expect(input.getAttribute("aria-controls")).toBe(listbox()?.id);
     expect(trigger()?.getAttribute("aria-controls")).toBe(listbox()?.id);
   });
+
+  it("matches keywords, builds a query-aware empty state, and reports open changes", async () => {
+    const opened = vi.fn();
+    const onChange = vi.fn();
+    const view = render(() => (
+      <Combobox
+        label="Zone"
+        value=""
+        onChange={onChange}
+        emptyLabel={(query) => `No zone for ${query}`}
+        onOpenChange={opened}
+        items={[{ value: "sh", label: "Shanghai", keywords: "china standard" }]}
+      />
+    ));
+    const trigger = view.container.querySelector<HTMLButtonElement>(".combobox__trigger");
+    fireEvent.click(trigger as HTMLButtonElement);
+    const input = await waitFor(() => {
+      const field = document.querySelector<HTMLInputElement>('input[role="combobox"]');
+      if (!field) throw new Error("no filter field");
+      return field;
+    });
+    expect(opened).toHaveBeenLastCalledWith(true);
+    fireEvent.input(input, { target: { value: "china" } });
+    flush();
+    const options = [...document.querySelectorAll<HTMLButtonElement>('[role="option"]')];
+    expect(options.map((option) => option.textContent)).toEqual(["Shanghai"]);
+    fireEvent.input(input, { target: { value: "nowhere" } });
+    flush();
+    expect(document.querySelector(".empty-state__title")?.textContent).toBe("No zone for nowhere");
+    fireEvent.keyDown(input, { key: "Escape" });
+    flush();
+    expect(opened).toHaveBeenLastCalledWith(false);
+  });
 });

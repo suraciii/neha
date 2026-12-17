@@ -255,6 +255,8 @@ export function Field(props: {
   label?: string;
   forId?: string;
   hint?: string;
+  /** Renders the hint in the warning tone for a missing required value. */
+  hintWarn?: boolean;
   hintId?: string;
   error?: string;
   errorId?: string;
@@ -303,7 +305,12 @@ export function Field(props: {
         {props.children}
         <Show when={props.hint}>
           {(hint) => (
-            <span class="field__hint" id={hintId()}>
+            <span
+              class={["field__hint", props.hintWarn ? "field__hint--warn" : ""]
+                .filter(Boolean)
+                .join(" ")}
+              id={hintId()}
+            >
               {hint()}
             </span>
           )}

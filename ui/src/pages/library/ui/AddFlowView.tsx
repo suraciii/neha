@@ -1,6 +1,8 @@
 import { Show } from "solid-js";
 import { t } from "@/shared/i18n";
-import Icon from "@/shared/ui/Icon";
+import Banner from "@/shared/ui/Banner";
+import Button from "@/shared/ui/Button";
+import { LoadingState } from "@/shared/ui/Spinner";
 import StatePill from "@/shared/ui/StatePill";
 import type { createInstallFlow } from "../model/installFlow";
 import type { ServerOAuthInfo } from "../model/library";
@@ -40,19 +42,16 @@ export default function AddFlowView(props: AddFlowViewProps) {
   return (
     <section class="library__group plugin-flow" data-add-flow={props.flow.step()}>
       <Show when={props.flow.error()}>
-        <p class="banner banner--error" role="alert">
-          <Icon name="alert" size="sm" />
+        <Banner tone="error" role="alert">
           {props.flow.error()}
-        </p>
+        </Banner>
       </Show>
 
       <Show when={props.flow.step() === "installing"}>
         <div class="library-section__head">
           <h2>{t("plugins.add.installingTitle", { name: props.flow.displayName() })}</h2>
         </div>
-        <p class="muted library__loading" role="status">
-          {t("plugins.add.installing")}
-        </p>
+        <LoadingState class="library__loading" label={t("plugins.add.installing")} />
       </Show>
 
       <Show when={props.flow.step() === "failed"}>
@@ -61,9 +60,9 @@ export default function AddFlowView(props: AddFlowViewProps) {
         </div>
         <p class="library__description">{t("plugins.add.failedHint")}</p>
         <div class="library__actions plugin-flow__actions">
-          <button class="btn btn--quiet btn--sm" type="button" onClick={done}>
+          <Button variant="quiet" size="sm" onClick={done}>
             {t("plugins.add.back")}
-          </button>
+          </Button>
         </div>
       </Show>
 
@@ -112,15 +111,15 @@ export default function AddFlowView(props: AddFlowViewProps) {
                 />
                 <Show when={props.flow.bots().length > 1}>
                   <div class="library__actions plugin-flow__actions">
-                    <button
-                      class="btn btn--quiet btn--sm"
-                      type="button"
+                    <Button
+                      variant="quiet"
+                      size="sm"
+                      icon="check"
                       disabled={props.busy}
                       onClick={() => void props.flow.actions.enableAll()}
                     >
-                      <Icon name="check" size="sm" />
                       {t("plugins.bots.enableAll")}
-                    </button>
+                    </Button>
                   </div>
                 </Show>
               </Show>
@@ -129,14 +128,14 @@ export default function AddFlowView(props: AddFlowViewProps) {
             {(bot) => (
               <div class="plugin-flow__enabled" role="status">
                 <StatePill state="connected" label={t("plugins.add.enabledFor", { bot: bot() })} />
-                <button
-                  class="btn btn--quiet btn--sm"
-                  type="button"
+                <Button
+                  variant="quiet"
+                  size="sm"
                   disabled={props.busy}
                   onClick={() => void props.flow.actions.undoAutomatic()}
                 >
                   {t("plugins.add.undo")}
-                </button>
+                </Button>
               </div>
             )}
           </Show>
@@ -145,19 +144,14 @@ export default function AddFlowView(props: AddFlowViewProps) {
 
       <Show when={props.flow.step() === "enable" || props.flow.step() === "connect"}>
         <div class="library__actions plugin-flow__actions">
-          <button class="btn btn--quiet btn--sm" type="button" disabled={props.busy} onClick={done}>
+          <Button variant="quiet" size="sm" disabled={props.busy} onClick={done}>
             {t("plugins.add.done")}
-          </button>
+          </Button>
           <Show when={props.flow.packageView()?.plugin}>
             {(_plugin) => (
-              <button
-                class="btn btn--quiet btn--sm"
-                type="button"
-                disabled={props.busy}
-                onClick={() => viewDetails()}
-              >
+              <Button variant="quiet" size="sm" disabled={props.busy} onClick={() => viewDetails()}>
                 {t("plugins.add.viewDetails")}
-              </button>
+              </Button>
             )}
           </Show>
         </div>

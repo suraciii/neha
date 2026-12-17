@@ -1949,6 +1949,76 @@ describe("ComputersSection SSH Computers", () => {
     await waitFor(() => expect(onNote).toHaveBeenCalledWith("settings.computers.ssh.updated"));
   });
 
+  it("keeps the detail page open when its write is pending and Back is pressed", () => {
+    const heads: Array<{ title?: string; backDisabled?: boolean; onBack?: () => void } | null> = [];
+    const view = renderSection({
+      computers: [sshComputer()],
+      busy: true,
+      onHead: (value) => {
+        heads.push(value);
+      },
+    });
+    openDetail(view, "Build");
+    flush();
+    const head = heads.at(-1);
+    expect(head?.backDisabled).toBe(true);
+    head?.onBack?.();
+    flush();
+    expect(view.container.querySelector(".computers-detail")?.textContent).toContain("Build");
+    // Escape keeps its own layer while the write is pending, so a second
+    // press cannot fall through to the Settings dialog.
+    expect(closeShortcutLayer()).toBe(true);
+    flush();
+    expect(view.container.querySelector(".computers-detail")?.textContent).toContain("Build");
+  });
+
+  it("keeps a pending add step on screen when Escape is pressed", () => {
+    const view = renderSection({ computers: [], busy: true });
+    openAdd(view);
+    expect(view.container.querySelector(".computers-add")).toBeTruthy();
+    // The chooser's layer stays registered instead of falling through to
+    // Settings while the add is pending.
+    expect(closeShortcutLayer()).toBe(true);
+    flush();
+    expect(view.container.querySelector(".computers-add")).toBeTruthy();
+  });
+
+  it("gives the SSH edit page its own Escape layer above the detail page", () => {
+    const view = renderSection({ computers: [sshComputer()] });
+    openDetail(view, "Build");
+    rowMenu(view, "Build");
+    press(menuItem(view, "Edit connection Build"));
+    flush();
+    expect(view.container.querySelector(".computers-add")).toBeTruthy();
+    expect(closeShortcutLayer()).toBe(true);
+    flush();
+    // One Escape closes only the edit page and leaves the detail page open.
+    expect(view.container.querySelector(".computers-add")).toBeNull();
+    expect(view.container.querySelector(".computers-detail")?.textContent).toContain("Build");
+  });
+
+  it("gives the SSH edit page a head whose Back returns to its detail page", () => {
+    const heads: Array<{ title?: string; backLabel?: string; onBack?: () => void } | null> = [];
+    const view = renderSection({
+      computers: [sshComputer()],
+      onHead: (value) => {
+        heads.push(value);
+      },
+    });
+    openDetail(view, "Build");
+    rowMenu(view, "Build");
+    press(menuItem(view, "Edit connection Build"));
+    flush();
+    const head = heads.at(-1);
+    expect(head?.title).toBe("Edit SSH connection");
+    expect(head?.backLabel).toBe("Back");
+    head?.onBack?.();
+    flush();
+    // Closing the editor lands on the SSH Computer's own page, not the list.
+    expect(view.container.querySelector(".computers-add")).toBeNull();
+    expect(view.container.querySelector(".computers-detail")?.textContent).toContain("Build");
+  });
+
   it("tests an edited SSH Computer with its stored credential", async () => {
     const onProbeSsh = vi.fn(async () => ({
       reachable: true,

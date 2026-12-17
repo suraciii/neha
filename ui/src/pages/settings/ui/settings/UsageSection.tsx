@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import type { UsagePeriod, UsageSummaryResult } from "@/shared/api";
 import { locale, type MessageKey, t } from "@/shared/i18n";
 import { dateTimeLabel } from "@/shared/lib/format";
@@ -13,9 +13,15 @@ import {
   type UsageKind,
   usageEntityNames,
 } from "@/shared/lib/usage";
+import Banner from "@/shared/ui/Banner";
+import Button from "@/shared/ui/Button";
+import Disclosure from "@/shared/ui/Disclosure";
+import EmptyState from "@/shared/ui/EmptyState";
 import Icon from "@/shared/ui/Icon";
+import Meter from "@/shared/ui/Meter";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 import type { SettingsReadStatus } from "../../model/store";
+import type { SettingsSectionHead } from "../SettingsDialog";
 import UsageBill, { type UsageBillFact, type UsageBillSource } from "./UsageBill";
 import UsageLedger, { type UsageLedgerRow } from "./UsageLedger";
 import UsagePeriodPicker from "./UsagePeriodPicker";
@@ -67,6 +73,8 @@ function dayText(day: string, withYear: boolean): string {
 
 export default function UsageSection(props: {
   shown: boolean;
+  /** Declares the period control in the Settings head instead of the pane. */
+  onHead?: (head: SettingsSectionHead | null) => void;
   period: UsagePeriod;
   /** Which usage family the read aggregates: Models, Computers, or both. */
   kind: UsageKind;
@@ -83,6 +91,28 @@ export default function UsageSection(props: {
   onRefresh: () => Promise<void>;
 }) {
   const [dimension, setDimension] = createSignal<Dimension>("bot");
+  const head = createMemo<SettingsSectionHead | null>(() =>
+    props.onHead && props.shown
+      ? {
+          action: (
+            <UsagePeriodPicker
+              period={props.period}
+              disabled={props.status === "loading"}
+              onPeriod={props.onPeriod}
+            />
+          ),
+        }
+      : null,
+  );
+  createEffect(
+    () => (props.shown ? head() : null),
+    (value) => {
+      props.onHead?.(value);
+    },
+  );
+  onCleanup(() => {
+    props.onHead?.(null);
+  });
 
   // A read answers one query. Showing a summary from another scope or period
   // would label old numbers with the new choice, so only the matching answer
@@ -357,21 +387,6 @@ export default function UsageSection(props: {
     return computerRows();
   };
 
-  const quotaPct = (): number => {
-    const quota = current()?.my_quota;
-    if (!quota || quota.limit_micro_usd == null) return 0;
-    if (quota.limit_micro_usd === 0) return 100;
-    return Math.min(100, Math.round((quota.spent_micro_usd / quota.limit_micro_usd) * 100));
-  };
-
-  const creditPct = (): number => {
-    const credit = current()?.deployment_credit;
-    if (!credit) return 0;
-    // A zero grant is exhausted, not an empty bar: the whole meter is spent.
-    if (credit.granted_micro_usd <= 0) return 100;
-    return Math.min(100, Math.round((credit.spent_micro_usd / credit.granted_micro_usd) * 100));
-  };
-
   const daily = () => current()?.daily ?? [];
   const [visibleCount, setVisibleCount] = createSignal(DAILY_STEP);
   // The chosen window is per read: a new period or family starts bounded again.
@@ -591,20 +606,22 @@ export default function UsageSection(props: {
         aria-busy={props.status === "loading" ? "true" : undefined}
       >
         <h2 class="settings-section__title">{t("settings.usage.title")}</h2>
-        <UsagePeriodPicker
-          period={props.period}
-          disabled={props.status === "loading"}
-          onPeriod={props.onPeriod}
-        />
+        <Show when={!props.onHead}>
+          <UsagePeriodPicker
+            period={props.period}
+            disabled={props.status === "loading"}
+            onPeriod={props.onPeriod}
+          />
+        </Show>
 
         <Show when={props.status === "error"}>
-          <div class="usage-status" role="alert">
-            <Icon name="alert" size="sm" />
-            <span>{t("settings.read.error")}</span>
-            <button class="btn btn--quiet" type="button" onClick={() => void props.onRefresh()}>
-              {t("common.retry")}
-            </button>
-          </div>
+          <Banner
+            tone="error"
+            retryLabel={t("common.retry")}
+            onRetry={() => void props.onRefresh()}
+          >
+            {t("settings.read.error")}
+          </Banner>
         </Show>
 
         <Show when={props.status === "loading" && current() == null}>
@@ -621,17 +638,19 @@ export default function UsageSection(props: {
           {(summary) => (
             <>
               <Show when={empty(summary())}>
-                <p class="rows__empty">{t("settings.usage.daily.empty")}</p>
-                <Show when={showModel() && props.onOpenPersonalModels}>
-                  <button
-                    class="usage-bill__link"
-                    type="button"
-                    onClick={() => props.onOpenPersonalModels?.()}
-                  >
-                    {t("settings.usage.source.manageModels")}
-                    <Icon name="chevron-right" size="sm" />
-                  </button>
-                </Show>
+                <EmptyState
+                  title={t("settings.usage.daily.empty")}
+                  size="sm"
+                  align="start"
+                  action={
+                    showModel() && props.onOpenPersonalModels ? (
+                      <Button variant="link" onClick={() => props.onOpenPersonalModels?.()}>
+                        {t("settings.usage.source.manageModels")}
+                        <Icon name="chevron-right" size="sm" />
+                      </Button>
+                    ) : undefined
+                  }
+                />
               </Show>
 
               <Show when={!empty(summary()) && showBill()}>
@@ -710,12 +729,24 @@ export default function UsageSection(props: {
                       </span>
                     </div>
                     <Show when={quota().limit_micro_usd != null}>
-                      <div class="usage-quota__meter" aria-hidden="true">
-                        <div
-                          class={`usage-quota__fill${quota().exhausted ? " usage-quota__fill--danger" : ""}`}
-                          style={{ width: `${quotaPct()}%` }}
-                        />
-                      </div>
+                      <Meter
+                        class="usage-quota__meter"
+                        label={t("settings.usage.quota.limitLabel")}
+                        value={quota().spent_micro_usd}
+                        max={quota().limit_micro_usd ?? 0}
+                        zeroMax="full"
+                        tone={quota().exhausted ? "danger" : "accent"}
+                        valueText={t(
+                          showModel() && hasCompute()
+                            ? "settings.usage.quota.progressMerged"
+                            : "settings.usage.quota.progress",
+                          {
+                            spent: formatMicroUsd(quota().spent_micro_usd),
+                            limit: formatMicroUsd(quota().limit_micro_usd ?? 0),
+                            resets: dateTimeLabel(quota().resets_at),
+                          },
+                        )}
+                      />
                     </Show>
                     <Show when={quota().exhausted}>
                       <p class="usage-note usage-note--danger">
@@ -744,12 +775,18 @@ export default function UsageSection(props: {
                         })}
                       </span>
                     </div>
-                    <div class="usage-credit__meter" aria-hidden="true">
-                      <div
-                        class={`usage-credit__fill${credit().exhausted ? " usage-credit__fill--danger" : ""}`}
-                        style={{ width: `${creditPct()}%` }}
-                      />
-                    </div>
+                    <Meter
+                      class="usage-credit__meter"
+                      label={t("settings.spaceUsage.credit.title")}
+                      value={credit().spent_micro_usd}
+                      max={credit().granted_micro_usd}
+                      zeroMax="full"
+                      tone={credit().exhausted ? "danger" : "accent"}
+                      valueText={t("settings.spaceUsage.credit.detail", {
+                        spent: formatMicroUsd(credit().spent_micro_usd),
+                        granted: formatMicroUsd(credit().granted_micro_usd),
+                      })}
+                    />
                     <Show when={showModel() && showCompute() && !props.isLocalDeployment}>
                       <p class="usage-note">
                         {t("settings.spaceUsage.credit.split", {
@@ -783,20 +820,23 @@ export default function UsageSection(props: {
                 when={singleDay()}
                 fallback={
                   <Show when={visibleDays().length > 1}>
-                    <details class="usage-daily">
-                      <summary class="usage-daily__head">
-                        <span class="usage-daily__title">
-                          {t(
-                            runtimeOnly()
-                              ? "settings.usage.daily.runtimeTitle"
-                              : "settings.usage.daily.title",
-                          )}
+                    <Disclosure
+                      class="usage-daily"
+                      summary={
+                        <span class="usage-daily__head">
+                          <span class="usage-daily__title">
+                            {t(
+                              runtimeOnly()
+                                ? "settings.usage.daily.runtimeTitle"
+                                : "settings.usage.daily.title",
+                            )}
+                          </span>
+                          <Show when={peakLabel()}>
+                            {(peak) => <span class="usage-daily__meta">{peak()}</span>}
+                          </Show>
                         </span>
-                        <Show when={peakLabel()}>
-                          {(peak) => <span class="usage-daily__meta">{peak()}</span>}
-                        </Show>
-                        <Icon name="chevron-down" size="sm" class="usage-daily__disclosure" />
-                      </summary>
+                      }
+                    >
                       <div class="usage-daily__body">
                         <Show when={legendItems().length > 0}>
                           <div class="usage-daily__legend">
@@ -867,16 +907,7 @@ export default function UsageSection(props: {
                                       </Show>
                                     </span>
                                   </Show>
-                                  <span class="usage-daily__val">
-                                    {dayAmount(point)}
-                                    <Show when={multiSourceDay(point)}>
-                                      <Icon
-                                        name="chevron-down"
-                                        size="sm"
-                                        class="usage-daily__disclosure"
-                                      />
-                                    </Show>
-                                  </span>
+                                  <span class="usage-daily__val">{dayAmount(point)}</span>
                                 </>
                               );
                               return (
@@ -891,15 +922,21 @@ export default function UsageSection(props: {
                                   }
                                 >
                                   <li>
-                                    <details class="usage-daily__item">
-                                      <summary
-                                        class={`usage-daily__row${runtimeOnly() ? " usage-daily__row--runtime" : ""}`}
-                                      >
-                                        {content}
-                                        <span class="sr-only">
-                                          {t("settings.usage.daily.showBreakdown")}
-                                        </span>
-                                      </summary>
+                                    <Disclosure
+                                      class="usage-daily__item"
+                                      summary={
+                                        <>
+                                          <span
+                                            class={`usage-daily__row${runtimeOnly() ? " usage-daily__row--runtime" : ""}`}
+                                          >
+                                            {content}
+                                          </span>
+                                          <span class="sr-only">
+                                            {t("settings.usage.daily.showBreakdown")}
+                                          </span>
+                                        </>
+                                      }
+                                    >
                                       <dl class="usage-daily__split">
                                         <For each={daySources(point)}>
                                           {(source) => (
@@ -910,7 +947,7 @@ export default function UsageSection(props: {
                                           )}
                                         </For>
                                       </dl>
-                                    </details>
+                                    </Disclosure>
                                   </li>
                                 </Show>
                               );
@@ -925,9 +962,8 @@ export default function UsageSection(props: {
                                 total: String(daily().length),
                               })}
                             </p>
-                            <button
-                              class="btn btn--quiet"
-                              type="button"
+                            <Button
+                              variant="quiet"
                               onClick={() => {
                                 setVisibleCount((count) =>
                                   Math.min(daily().length, count + DAILY_STEP),
@@ -940,11 +976,11 @@ export default function UsageSection(props: {
                                   : "settings.usage.daily.showEarlier",
                                 { count: earlierCount() },
                               )}
-                            </button>
+                            </Button>
                           </div>
                         </Show>
                       </div>
-                    </details>
+                    </Disclosure>
                   </Show>
                 }
               >
@@ -963,17 +999,20 @@ export default function UsageSection(props: {
                     }
                   >
                     <div class="usage-daily usage-daily--single">
-                      <details class="usage-daily__item">
-                        <summary class="usage-daily__single">
-                          <span class="usage-daily__single-day">
-                            {dayText(point().day, showYear())}
-                          </span>
-                          <span class="usage-daily__single-value">
-                            {dayAmount(point())}
-                            <Icon name="chevron-down" size="sm" class="usage-daily__disclosure" />
-                          </span>
-                          <span class="sr-only">{t("settings.usage.daily.showBreakdown")}</span>
-                        </summary>
+                      <Disclosure
+                        class="usage-daily__item"
+                        summary={
+                          <>
+                            <span class="usage-daily__single">
+                              <span class="usage-daily__single-day">
+                                {dayText(point().day, showYear())}
+                              </span>
+                              <span class="usage-daily__single-value">{dayAmount(point())}</span>
+                            </span>
+                            <span class="sr-only">{t("settings.usage.daily.showBreakdown")}</span>
+                          </>
+                        }
+                      >
                         <dl class="usage-daily__split">
                           <For each={daySources(point())}>
                             {(source) => (
@@ -984,7 +1023,7 @@ export default function UsageSection(props: {
                             )}
                           </For>
                         </dl>
-                      </details>
+                      </Disclosure>
                     </div>
                   </Show>
                 )}

@@ -66,10 +66,11 @@ vi.mock("@/shared/api", async (importOriginal) => ({
   Commands: (await import("@/test/fakeSpace")).FakeCommands,
 }));
 
-// One Model's configuration is a portaled dialog: its fields live beside the
-// rendered view. These open it from the row's own gear and read or write it.
+// One Model's configuration is an in-pane subpage: it replaces the Models
+// list inside the Settings pane. These open it from the row's own gear and
+// read or write it.
 function configDialog(): HTMLElement {
-  const dialog = document.querySelector<HTMLElement>(".dialog.model-config");
+  const dialog = document.querySelector<HTMLElement>(".model-config");
   if (!dialog) throw new Error("no Model configuration dialog");
   return dialog;
 }
@@ -136,7 +137,7 @@ function vendorCard(view: View, name: string): HTMLButtonElement {
 
 // The default Model's chooser is a portaled popover too.
 function defaultPicker(): HTMLElement | null {
-  return document.querySelector<HTMLElement>(".model-picker");
+  return document.querySelector<HTMLElement>(".combobox__popover");
 }
 
 describe("App management", () => {
@@ -1175,7 +1176,9 @@ describe("App management", () => {
     ];
     const view = await openSettings();
 
-    expect(element(view, ".side-empty__title").textContent).toBe("No Provider yet");
+    expect(element(view, ".settings-models__empty .empty-state__title").textContent).toBe(
+      "No Provider yet",
+    );
     // The form is one action under the list, never a form that sits open.
     expect(view.baseElement.querySelector(".provider-connect")).toBeNull();
     press(view, "Add Provider");
@@ -1645,7 +1648,7 @@ describe("App management", () => {
     const connectForm = view.baseElement.querySelector<HTMLFormElement>("form.provider-connect");
     if (!connectForm) throw new Error("no connect form");
     fireEvent.submit(connectForm);
-    await waitFor(() => expect(element(view, ".field__error")).toBeTruthy());
+    await waitFor(() => expect(element(view, ".provider-connect__error")).toBeTruthy());
     type(view, "api_key", "sk-openai");
 
     // Another vendor remains, so the mode stays catalog. The removed vendor's
@@ -1799,16 +1802,14 @@ describe("App management", () => {
     // The Settings dialog's focus trap lets the portaled popover own the
     // keyboard, so opening the chooser lands on its search field.
     await waitFor(() =>
-      expect(document.activeElement).toBe(
-        document.querySelector('input[name="default_model_search"]'),
-      ),
+      expect(document.activeElement).toBe(document.querySelector('input[role="combobox"]')),
     );
-    const radios = () => document.querySelectorAll<HTMLInputElement>('input[name="default_model"]');
-    expect(radios()).toHaveLength(2);
-    expect(radios()[0]?.checked).toBe(true);
-    expect(radios()[1]?.checked).toBe(false);
+    const options = () => document.querySelectorAll<HTMLButtonElement>('[role="option"]');
+    expect(options()).toHaveLength(2);
+    expect(options()[0]?.getAttribute("aria-selected")).toBe("true");
+    expect(options()[1]?.getAttribute("aria-selected")).toBe("false");
 
-    flush(() => fireEvent.click(radios()[1] as HTMLInputElement));
+    flush(() => fireEvent.click(options()[1] as HTMLButtonElement));
     await waitFor(() => expect(space.defaults).toEqual(["m2"]));
     await waitFor(() =>
       expect(element(view, ".settings-models__note").textContent).toBe("Default Model saved"),
@@ -1899,7 +1900,9 @@ describe("App management", () => {
     press(view, "Remove Provider");
     await waitFor(() => expect(space.removals).toEqual(["v1"]));
     await waitFor(() =>
-      expect(element(view, ".side-empty__title").textContent).toBe("No Provider yet"),
+      expect(element(view, ".settings-models__empty .empty-state__title").textContent).toBe(
+        "No Provider yet",
+      ),
     );
     expect(element(view, ".model-default").textContent).toContain("No default Model");
   });
@@ -1943,7 +1946,7 @@ describe("App management", () => {
     await openSettingsSurface(view);
     flush(() => fireEvent.click(button(view, "Models")));
     await waitFor(() =>
-      expect(element(view, ".settings__pane .side-empty__title").textContent).toBe(
+      expect(element(view, ".settings__pane .empty-state__title").textContent).toBe(
         "No Provider yet",
       ),
     );
@@ -2215,13 +2218,14 @@ describe("App management", () => {
     expect(element(view, ".model-default-card").textContent).toContain("Space default");
     flush(() => fireEvent.click(element(view, ".model-default")));
     await waitFor(() => expect(defaultPicker()).toBeTruthy());
-    const radios = document.querySelectorAll<HTMLInputElement>('input[name="default_model"]');
-    expect(radios[0]?.checked).toBe(true);
+    const options = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="option"]'));
+    expect(options).toHaveLength(2);
+    expect(options[0]?.getAttribute("aria-selected")).toBe("true");
     // The quiet Model cannot answer a Chat, so the Space would refuse it: its
     // choice stays out of reach and says why.
-    const offer = radios[1] as HTMLInputElement;
+    const offer = options[1] as HTMLButtonElement;
     expect(offer.disabled).toBe(true);
-    expect(offer.closest("label")?.title).toBe(
+    expect(offer.textContent).toContain(
       "This Model cannot call tools, so it cannot be the default.",
     );
     // A press on it is a browser's press on a disabled control: it selects
@@ -2229,7 +2233,7 @@ describe("App management", () => {
     flush(() => offer.click());
     await drain();
     expect(space.defaults).toEqual([]);
-    expect(radios[0]?.checked).toBe(true);
+    expect(options[0]?.getAttribute("aria-selected")).toBe("true");
   });
 
   it("names a Model the Space no longer offers and marks it unavailable", async () => {

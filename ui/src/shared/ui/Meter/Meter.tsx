@@ -8,6 +8,9 @@ export interface MeterProps {
   /** Names what the bar measures for a reader. */
   label: string;
   tone?: "accent" | "danger" | "success";
+  /** A zero whole has no arithmetic fraction. "full" keeps the legacy
+   * exhausted reading of a zero limit or a zero grant; the default is empty. */
+  zeroMax?: "empty" | "full";
   /** Optional spoken reading, such as "3 of 5 GB used". */
   valueText?: string;
   class?: string;
@@ -24,6 +27,12 @@ export default function Meter(props: MeterProps) {
     return Math.min(Math.max(current, 0), whole());
   };
   const percent = () => (whole() === 0 ? 0 : (amount() / whole()) * 100);
+  const zeroFull = () => whole() === 0 && props.zeroMax === "full";
+  const fillPercent = () => (whole() === 0 ? (zeroFull() ? 100 : 0) : percent());
+  // A progressbar with max=0 is an invalid range; a zero whole reads as 0..100
+  // so a zero limit or grant still reports a meaningful, valid reading.
+  const ariaMax = () => (whole() === 0 ? 100 : whole());
+  const ariaNow = () => (whole() === 0 ? (zeroFull() ? 100 : 0) : amount());
   const tone = () => props.tone ?? "accent";
 
   return (
@@ -34,11 +43,11 @@ export default function Meter(props: MeterProps) {
       role="progressbar"
       aria-label={props.label}
       aria-valuemin={0}
-      aria-valuemax={whole()}
-      aria-valuenow={amount()}
+      aria-valuemax={ariaMax()}
+      aria-valuenow={ariaNow()}
       aria-valuetext={props.valueText}
     >
-      <div class="meter__fill" style={{ width: `${percent()}%` }} />
+      <div class="meter__fill" style={{ width: `${fillPercent()}%` }} />
     </div>
   );
 }

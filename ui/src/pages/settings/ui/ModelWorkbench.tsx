@@ -6,6 +6,7 @@ import type { Provider } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 import ModelSection, { type ModelSectionProps } from "./ModelSection";
+import type { SettingsSectionHead } from "./SettingsDialog";
 import PersonalModelsSection from "./settings/PersonalModelsSection";
 
 // Whether a Member has a Personal Models scope to manage: they already hold
@@ -25,6 +26,8 @@ export function personalModelsAvailable(
 
 export default function ModelWorkbench(props: {
   model: ModelSectionProps;
+  /** Declares the current scope's Add Provider action in the Settings head. */
+  onHead?: (head: SettingsSectionHead | null) => void;
   allowPersonalProviders: boolean;
   memberCount: number;
   // Read separately from the workbench's static model props so a connect's
@@ -92,6 +95,7 @@ export default function ModelWorkbench(props: {
       <Show when={shownScope() === "space"}>
         <ModelSection
           state={props.model.state}
+          onHead={props.onHead}
           providers={props.model.providers}
           models={props.model.models}
           vendors={props.model.vendors}
@@ -130,6 +134,7 @@ export default function ModelWorkbench(props: {
         <PersonalModelsSection
           shown
           embedded
+          onHead={props.onHead}
           providers={props.model.providers}
           models={props.model.models}
           vendors={props.model.vendors}

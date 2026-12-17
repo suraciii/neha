@@ -1,7 +1,7 @@
 import { For, Show } from "solid-js";
 import type { Usage } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import Icon from "@/shared/ui/Icon";
+import Disclosure from "@/shared/ui/Disclosure";
 import UsageCounts from "@/shared/ui/UsageCounts";
 import "./UsageBill.css";
 
@@ -23,7 +23,7 @@ export interface UsageBillFact {
 /**
  * The bill's one presentation across Personal and Space Usage: the amount
  * first, then its non-overlapping sources, then the supporting totals behind
- * one disclosure. Both surfaces share the tokens and controls here, so a
+ * one Disclosure. Both surfaces share the tokens and controls here, so a
  * reader does not have to learn the same figure twice.
  */
 export default function UsageBill(props: {
@@ -70,11 +70,10 @@ export default function UsageBill(props: {
         <Show when={props.note}>{(note) => <p class="usage-bill__note">{note()}</p>}</Show>
       </div>
       <Show when={props.facts.length > 0 || props.usage}>
-        <details class="usage-bill__fold">
-          <summary class="usage-bill__fold-summary">
-            <span class="usage-bill__fold-title">{t("settings.usage.detail.title")}</span>
-            <Icon name="chevron-down" size="sm" class="usage-bill__fold-icon" />
-          </summary>
+        <Disclosure
+          class="usage-bill__fold"
+          summary={<span class="usage-bill__fold-title">{t("settings.usage.detail.title")}</span>}
+        >
           <div class="usage-bill__fold-body">
             <Show when={props.facts.length > 0}>
               <dl class="usage-bill__facts">
@@ -90,7 +89,7 @@ export default function UsageBill(props: {
             </Show>
             <Show when={props.usage}>{(usage) => <UsageCounts usage={usage()} />}</Show>
           </div>
-        </details>
+        </Disclosure>
       </Show>
     </>
   );

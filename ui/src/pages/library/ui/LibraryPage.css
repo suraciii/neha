@@ -5,90 +5,40 @@
 
   /* ------------------------------------------------------------- library --- */
 
-  .library-layer,
-  .library-frame {
-    display: flex;
-    min-width: 0;
-    min-height: 0;
-  }
-
-  .library-layer {
-    position: relative;
-    z-index: var(--z-overlay);
-  }
-
   .library-frame {
     --library-measure: var(--measure-wide);
-    --library-gutter: var(--gutter-page);
-    flex-direction: column;
-    width: 100%;
-    background: var(--bg);
-    outline: none;
-    overflow: hidden;
+    --library-gutter: var(--inset-dialog-inline);
   }
 
   .library-frame--read {
     --library-measure: var(--measure-read);
   }
 
-  .library-layer--floating {
-    position: fixed;
-    inset: 0;
-    z-index: var(--z-dialog);
-    align-items: center;
-    justify-content: center;
-    padding: var(--sp-6);
-    background: var(--scrim);
-  }
-
-  .library-layer--floating .library-frame {
-    --library-gutter: clamp(28px, 3vw, 36px);
-    width: min(100%, 1000px);
-    height: min(100%, 720px);
-    border-radius: var(--r-xl);
-    background: var(--raised);
-    box-shadow: var(--elev-dialog);
-  }
-
-  @media (max-height: 640px) {
-    .library-layer--floating .library-frame {
-      height: calc(100% - 32px);
-    }
-  }
-
   .library__head {
     display: flex;
-    flex: none;
-    min-height: var(--h-head-page);
-    border-bottom: 1px solid var(--line);
+    align-items: center;
+    flex: 1;
+    min-width: 0;
+    gap: var(--sp-2);
   }
 
-  .library-layer--floating .library__head {
-    margin-top: 0;
-  }
-
-  .library__head-inner {
+  .library__back {
     display: flex;
     align-items: center;
-    gap: var(--sp-1);
-    width: min(100% - 2 * var(--library-gutter), var(--library-measure));
-    margin: 0 auto;
-    padding: 8px 0;
-  }
-
-  .library__head-inner .icon-btn:last-child {
-    margin-inline-end: calc(-1 * var(--sp-2));
+    flex: none;
   }
 
   .library__head h1 {
     flex: 1;
     min-width: 0;
+    margin: 0;
     overflow: hidden;
     white-space: nowrap;
     text-overflow: ellipsis;
     font-size: var(--text-lg);
-    line-height: 1.3;
+    line-height: 1.2;
     font-weight: 600;
+    letter-spacing: var(--tracking-tight);
   }
 
   /* One body owns the page's scrolling: a detail, Manual add, and the install
@@ -105,15 +55,6 @@
     width: min(100% - 2 * var(--library-gutter), var(--library-measure));
     margin: 0 auto;
     padding: var(--sp-4) 0 var(--sp-8);
-  }
-
-  .library-layer--floating .library-scroll__column {
-    padding-top: var(--sp-1);
-    padding-bottom: var(--sp-6);
-  }
-
-  .library-layer--floating .library__head h1 {
-    font-size: var(--text-title);
   }
 
   /* The surface under the head is a pass-through; the column owns the measure. */
@@ -136,15 +77,7 @@
   }
 
   .library__error {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--sp-2);
-  }
-
-  .library__error > span {
-    flex: 1;
-    min-width: 0;
+    margin-top: var(--sp-3);
   }
 
   /* A sign-in the browser would not open stays reachable as a link. */
@@ -213,38 +146,6 @@
     color: var(--ink-3);
     font-size: var(--text-sm);
     text-align: right;
-  }
-
-  /* A row action is a text control with a 40px touch line. The line is the hit
-   area, not a filled box: four Adds down a list must not read as four primary
-   actions. */
-
-  .plugin-row__action {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    min-height: 40px;
-    padding: 0 6px;
-    border: 0;
-    border-radius: var(--r-sm);
-    background: transparent;
-    color: var(--ink-2);
-    font-size: var(--text-sm);
-    font-weight: 500;
-  }
-
-  .plugin-row__action:hover:not(:disabled) {
-    background: var(--ink-hover-soft);
-    color: var(--ink);
-  }
-
-  .plugin-row__action:active:not(:disabled) {
-    transform: translateY(1px);
-  }
-
-  .plugin-row__action--muted {
-    color: var(--ink-4);
-    cursor: default;
   }
 
   /* A Member sees one quiet line that says what they cannot do, not the same
@@ -429,8 +330,7 @@
   }
 
   .library__signin {
-    width: 100%;
-    margin: var(--sp-3) 0 0;
+    margin-top: var(--sp-3);
   }
 
   .library__row {
@@ -451,8 +351,7 @@
   /* A button inside the text column keeps its own width; a grid would otherwise
    stretch a compact action across the whole row. */
 
-  .library__server > .btn,
-  .library__server > .link-btn {
+  .library__server > .btn {
     justify-self: start;
   }
 
@@ -660,10 +559,6 @@
 
   .package-detail__tool-toggle {
     justify-self: start;
-    min-height: 24px;
-    padding: 0;
-    color: var(--ink-3);
-    font-size: var(--text-sm);
   }
 
   .package-detail__body {
@@ -725,32 +620,12 @@
     margin-top: 16px;
   }
 
-  /* An index the Space could not read is the browse page's quiet warning: the
-   packages the indexes that answered offered still list below it. */
-
-  .browse__index-warning {
-    display: flex;
-    align-items: flex-start;
-    gap: 8px;
-    margin: 0;
-    color: var(--ink-3);
-    font-size: var(--text-sm);
-    line-height: 1.5;
-  }
-
-  .browse__index-warning .icon {
-    flex: none;
-    margin-top: 2px;
-    color: var(--attention);
-  }
-
   .browse__index-url {
     overflow-wrap: anywhere;
   }
 
   .browse__empty {
-    margin-top: 16px;
-    font-size: var(--text-sm);
+    margin-top: var(--sp-4);
   }
 
   /* A browse answer that left packages out says so in one quiet line. */
@@ -760,12 +635,6 @@
     color: var(--ink-3);
     font-size: var(--text-sm);
     line-height: 1.5;
-  }
-
-  .browse__installed {
-    border-color: var(--accent-line);
-    background: var(--accent-wash);
-    color: var(--accent);
   }
 
   /* The preview page's install question: one line on what installing from an
@@ -800,42 +669,23 @@
   }
 
   .package-detail__server-toggle {
-    min-height: 40px;
     margin-left: auto;
   }
 
   /* A Skill's body, references, assets, and scripts stay folded: the row names
    the Skill, and a reader opens the details when they need them. */
 
-  .package-detail__skill > summary {
-    display: flex;
-    align-items: center;
-    min-height: 40px;
-    color: var(--ink-2);
-    font-size: var(--text-sm);
-    font-weight: 500;
-    cursor: pointer;
-  }
-
   .package-detail__skill[open] > summary {
     margin-bottom: var(--sp-2);
   }
 
   @media (max-width: 900px) {
-    .library__head-inner h1 {
+    .library__head h1 {
       font-size: var(--text-title);
-    }
-
-    .package-detail__tool-toggle {
-      min-height: 40px;
     }
 
     .library-scroll__column {
       padding-top: var(--sp-3);
-    }
-
-    .plugin-row__action {
-      min-height: 40px;
     }
 
     .plugin-row__member-note {
@@ -894,10 +744,6 @@
 
     .plugin-manual__actions .panel__note {
       flex-basis: 100%;
-    }
-
-    .plugin-manual .link-btn {
-      min-height: 40px;
     }
   }
 }

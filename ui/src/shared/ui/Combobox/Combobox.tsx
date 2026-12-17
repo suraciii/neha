@@ -10,6 +10,8 @@ export interface ComboboxOption {
   value: string;
   label: string;
   description?: string;
+  /** Extra searchable words that stay out of the visible row, such as aliases. */
+  keywords?: string;
   disabled?: boolean;
 }
 
@@ -31,16 +33,20 @@ export interface ComboboxProps {
   /** Placeholder for the filter field (defaults to the label). */
   searchPlaceholder?: string;
   /** Empty-state title shown when no option matches the query. */
-  emptyLabel: string;
+  emptyLabel: string | ((query: string) => string);
   /** Accessible label of the filter field's Clear control. */
   clearLabel?: string;
   disabled?: boolean;
+  /** Called when the picker opens or closes, for callers that load options lazily. */
+  onOpenChange?: (open: boolean) => void;
   /** Renders the chosen label as plain text instead of a picker. */
   readonly?: boolean;
   id?: string;
   name?: string;
   describedBy?: string;
   class?: string;
+  /** Extra classes for the trigger button, for a caller-owned surface. */
+  triggerClass?: string;
   align?: "start" | "end";
   minWidth?: number;
   maxWidth?: number;
@@ -59,7 +65,11 @@ type FilteredGroup = {
 };
 
 function matches(option: ComboboxOption, needle: string): boolean {
-  return option.label.toLowerCase().includes(needle) || option.value.toLowerCase().includes(needle);
+  return (
+    option.label.toLowerCase().includes(needle) ||
+    option.value.toLowerCase().includes(needle) ||
+    (option.keywords?.toLowerCase().includes(needle) ?? false)
+  );
 }
 
 // A searchable select: a field-shaped trigger opens a portaled picker whose
@@ -155,6 +165,7 @@ export default function Combobox(props: ComboboxProps) {
     setOpen(false);
     setQuery("");
     setActiveIndex(-1);
+    props.onOpenChange?.(false);
     if (!restoreFocus) return;
     queueMicrotask(() => {
       // A press on another control already focused it; only take the keyboard
@@ -170,6 +181,7 @@ export default function Combobox(props: ComboboxProps) {
     setQuery("");
     syncActive(flat());
     setOpen(true);
+    props.onOpenChange?.(true);
   }
 
   function toggle(): void {
@@ -328,7 +340,7 @@ export default function Combobox(props: ComboboxProps) {
         </Show>
         <button
           ref={setTrigger}
-          class="input combobox__trigger"
+          class={["input", "combobox__trigger", props.triggerClass ?? ""].filter(Boolean).join(" ")}
           type="button"
           disabled={props.disabled}
           aria-label={props.label}
@@ -373,7 +385,16 @@ export default function Combobox(props: ComboboxProps) {
           />
           <Show
             when={filtered().length > 0}
-            fallback={<EmptyState title={props.emptyLabel} class="combobox__empty" />}
+            fallback={
+              <EmptyState
+                title={
+                  typeof props.emptyLabel === "function"
+                    ? props.emptyLabel(query())
+                    : props.emptyLabel
+                }
+                class="combobox__empty"
+              />
+            }
           >
             <div class="combobox__list" role="listbox" id={listboxId()} aria-label={props.label}>
               <Show

@@ -950,7 +950,7 @@ describe("App with an app Card", () => {
     // The control lands on Added, where the server's connection is managed.
     fireEvent.click(element(view, ".app-card__auth-action"));
     await waitFor(() => expect(element(view, ".library__head h1").textContent).toBe("Added"));
-    expect(view.container.querySelector('[data-plugins-tab="added"]')).toBeTruthy();
+    expect(view.baseElement.querySelector('[data-plugins-tab="added"]')).toBeTruthy();
   });
 
   it("reads a ui resource through the card's server and answers with its text", async () => {

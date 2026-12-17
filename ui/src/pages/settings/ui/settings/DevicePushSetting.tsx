@@ -8,6 +8,7 @@ import {
   subscriptionBody,
   urlBase64ToUint8Array,
 } from "@/shared/lib/push";
+import Button from "@/shared/ui/Button";
 import Switch from "@/shared/ui/Switch";
 
 // What the inline control has to say right now. The unavailable kinds name
@@ -208,14 +209,9 @@ export default function DevicePushSetting(props: {
             />
           </Show>
           <Show when={state() === "unavailable"}>
-            <button
-              class="btn btn--quiet"
-              type="button"
-              disabled={busy()}
-              onClick={() => controller.retry()}
-            >
+            <Button variant="quiet" disabled={busy()} onClick={() => controller.retry()}>
               {t("notify.retry")}
-            </button>
+            </Button>
           </Show>
         </div>
       </div>

@@ -3,11 +3,12 @@ import type { Model, ModelOverrideField, ModelOverrides } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { deprecated, metadataUnavailable } from "@/shared/lib/domain";
 import { modelEnabled } from "@/shared/lib/modelPresentation";
+import Button from "@/shared/ui/Button";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import ModelCaps from "@/shared/ui/ModelCaps";
-import ModelConfigDialog from "../ModelConfigDialog";
+import Switch from "@/shared/ui/Switch";
 
 // One Model inside its Provider: its name, what it can do, and the two actions
 // a reader takes on it. The configuration dialog owns every editable field, so
@@ -33,22 +34,15 @@ export default function ModelRow(props: {
   // A custom Provider's Model can be removed; the Space default cannot, so the
   // caller omits the callback for it.
   onRemove?: () => Promise<void>;
+  // Opens the Model's configuration page in place of the Models pane.
+  onConfigure?: (model: Model) => void;
 }) {
-  const [configuring, setConfiguring] = createSignal(false);
   const [confirmingRemove, setConfirmingRemove] = createSignal(false);
   // The switch answers the press at once. A failed write puts the record's
   // value back; a successful one clears the local value when the refreshed
   // Model arrives.
   const [toggling, setToggling] = createSignal<boolean | null>(null);
   const [savingState, setSavingState] = createSignal(false);
-  // An Admin who disables Personal Providers while this dialog is open takes
-  // the editor away with the permission that opened it.
-  createEffect(
-    () => props.configurable,
-    (configurable) => {
-      if (configurable === false) setConfiguring(false);
-    },
-  );
   const model = () => props.model;
   const name = () => model().display_name ?? model().name;
   const enabled = () => modelEnabled(model());
@@ -61,127 +55,106 @@ export default function ModelRow(props: {
     },
   );
   return (
-    <>
-      <div class={enabled() ? "model-row" : "model-row is-disabled"}>
-        <div class="model-row__text">
-          <div class="model-row__title">
-            <span class="model-row__name">{name()}</span>
-            <Show when={model().is_default}>
-              <span class="badge badge--accent">{t("model.default")}</span>
-            </Show>
-            <Show when={!enabled()}>
-              <span class="badge">{t("model.disabled")}</span>
-            </Show>
-            <Show when={props.showPausedMark === true && props.providerEnabled === false}>
-              <span class="badge">{t("settings.providers.paused")}</span>
-            </Show>
-            <Show when={deprecated(model())}>
-              <span class="badge badge--warning">{t("model.deprecated")}</span>
-            </Show>
-          </div>
-          <div class="model-row__meta">
-            <Show when={model().display_name && model().display_name !== model().name}>
-              <span class="model-row__id mono">{model().name}</span>
-            </Show>
-            <ModelCaps model={model()} />
-            <Show when={metadataUnavailable(model(), props.vendor)}>
-              <span
-                class="model-note"
-                role="img"
-                aria-label={t("model.metadataUnavailable")}
-                title={t("model.metadataUnavailable")}
-              >
-                <Icon name="info" size="sm" />
-              </span>
-            </Show>
-          </div>
+    <div class={enabled() ? "model-row" : "model-row is-disabled"} data-model={model().id}>
+      <div class="model-row__text">
+        <div class="model-row__title">
+          <span class="model-row__name">{name()}</span>
+          <Show when={model().is_default}>
+            <span class="badge badge--accent">{t("model.default")}</span>
+          </Show>
+          <Show when={!enabled()}>
+            <span class="badge">{t("model.disabled")}</span>
+          </Show>
+          <Show when={props.showPausedMark === true && props.providerEnabled === false}>
+            <span class="badge">{t("settings.providers.paused")}</span>
+          </Show>
+          <Show when={deprecated(model())}>
+            <span class="badge badge--warning">{t("model.deprecated")}</span>
+          </Show>
         </div>
-        <div class="model-row__actions">
-          <Show when={props.admin && props.configurable !== false}>
-            <button
-              class="switch"
-              type="button"
-              role="switch"
-              aria-checked={checked() ? "true" : "false"}
-              title={
-                model().is_default
-                  ? t("settings.models.disable.default")
-                  : enabled()
-                    ? t("settings.models.disable")
-                    : t("settings.models.enable")
-              }
-              aria-label={
-                enabled()
-                  ? t("settings.models.disable.named", { name: name() })
-                  : t("settings.models.enable.named", { name: name() })
-              }
-              disabled={props.busy || savingState() || model().is_default}
-              onClick={async () => {
-                const next = !checked();
-                setToggling(next);
-                setSavingState(true);
-                const saved = await props.onSet(model().id, { enabled: next });
-                setSavingState(false);
-                if (!saved) setToggling(null);
-              }}
+        <div class="model-row__meta">
+          <Show when={model().display_name && model().display_name !== model().name}>
+            <span class="model-row__id mono">{model().name}</span>
+          </Show>
+          <ModelCaps model={model()} />
+          <Show when={metadataUnavailable(model(), props.vendor)}>
+            <span
+              class="model-note"
+              role="img"
+              aria-label={t("model.metadataUnavailable")}
+              title={t("model.metadataUnavailable")}
             >
-              <span class="switch__track" aria-hidden="true">
-                <span class="switch__thumb" />
-              </span>
-            </button>
-          </Show>
-          <Show
-            when={
-              props.admin && props.onDefault && !model().is_default && model().tools && canDefault()
-            }
-          >
-            <button
-              class="btn btn--ghost btn--sm"
-              type="button"
-              disabled={props.busy}
-              onClick={() => void props.onDefault?.(model().id)}
-            >
-              {t("settings.models.setDefault")}
-            </button>
-          </Show>
-          <Show when={props.admin && props.configurable !== false}>
-            <IconButton
-              icon="gear"
-              label={t("settings.models.config.open", { name: name() })}
-              disabled={props.busy}
-              onClick={() => setConfiguring(true)}
-            />
-          </Show>
-          <Show when={props.admin && props.onRemove}>
-            <InlineConfirm
-              armed={confirmingRemove()}
-              label={t("settings.providers.removeModel")}
-              confirmLabel={t("settings.providers.removeModel.confirm")}
-              hint={t("settings.providers.removeModel.hint")}
-              tone="neutral"
-              disabled={props.busy}
-              actionClass="btn btn--ghost btn--ghost-danger btn--sm"
-              onArm={() => setConfirmingRemove(true)}
-              onCancel={() => setConfirmingRemove(false)}
-              onConfirm={async () => {
-                await props.onRemove?.();
-                setConfirmingRemove(false);
-              }}
-            />
+              <Icon name="info" size="sm" />
+            </span>
           </Show>
         </div>
       </div>
-      <Show when={configuring()}>
-        <ModelConfigDialog
-          model={model()}
-          vendor={props.vendor}
-          protocol={props.protocol}
-          busy={props.busy}
-          onClose={() => setConfiguring(false)}
-          onSet={props.onSet}
-          onReset={props.onReset}
-        />
-      </Show>
-    </>
+      <div class="model-row__actions">
+        <Show when={props.admin && props.configurable !== false}>
+          <Switch
+            checked={checked()}
+            disabled={props.busy || savingState() || model().is_default}
+            title={
+              model().is_default
+                ? t("settings.models.disable.default")
+                : enabled()
+                  ? t("settings.models.disable")
+                  : t("settings.models.enable")
+            }
+            ariaLabel={
+              enabled()
+                ? t("settings.models.disable.named", { name: name() })
+                : t("settings.models.enable.named", { name: name() })
+            }
+            onChange={async (next) => {
+              setToggling(next);
+              setSavingState(true);
+              const saved = await props.onSet(model().id, { enabled: next });
+              setSavingState(false);
+              if (!saved) setToggling(null);
+            }}
+          />
+        </Show>
+        <Show
+          when={
+            props.admin && props.onDefault && !model().is_default && model().tools && canDefault()
+          }
+        >
+          <Button
+            variant="ghost"
+            size="sm"
+            disabled={props.busy}
+            onClick={() => void props.onDefault?.(model().id)}
+          >
+            {t("settings.models.setDefault")}
+          </Button>
+        </Show>
+        <Show when={props.admin && props.configurable !== false}>
+          <IconButton
+            icon="gear"
+            label={t("settings.models.config.open", { name: name() })}
+            disabled={props.busy}
+            onClick={() => props.onConfigure?.(model())}
+          />
+        </Show>
+        <Show when={props.admin && props.onRemove}>
+          <InlineConfirm
+            armed={confirmingRemove()}
+            label={t("settings.providers.removeModel")}
+            confirmLabel={t("settings.providers.removeModel.confirm")}
+            hint={t("settings.providers.removeModel.hint")}
+            tone="neutral"
+            disabled={props.busy}
+            actionClass="btn btn--ghost btn--ghost-danger btn--sm"
+            onArm={() => setConfirmingRemove(true)}
+            onCancel={() => setConfirmingRemove(false)}
+            onConfirm={async () => {
+              await props.onRemove?.();
+              setConfirmingRemove(false);
+            }}
+          />
+        </Show>
+      </div>
+    </div>
   );
 }

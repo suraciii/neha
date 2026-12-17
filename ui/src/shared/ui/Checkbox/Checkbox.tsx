@@ -9,6 +9,8 @@ export interface CheckboxProps {
   disabled?: boolean;
   class?: string;
   ariaLabel?: string;
+  ariaRequired?: boolean;
+  ariaInvalid?: boolean;
   ariaDescribedBy?: string;
   children?: JSX.Element;
 }
@@ -23,6 +25,8 @@ export default function Checkbox(props: CheckboxProps) {
         checked={props.checked}
         disabled={props.disabled}
         aria-label={props.ariaLabel}
+        aria-required={props.ariaRequired ? "true" : undefined}
+        aria-invalid={props.ariaInvalid ? "true" : undefined}
         aria-describedby={props.ariaDescribedBy}
         onChange={(event) => props.onChange(event.currentTarget.checked)}
       />

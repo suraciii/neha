@@ -22,9 +22,11 @@ import { providerTestMessage } from "@/shared/lib/providerTest";
 import ActionMenu from "@/shared/ui/ActionMenu";
 import Badge from "@/shared/ui/Badge";
 import Button from "@/shared/ui/Button";
+import Checkbox from "@/shared/ui/Checkbox";
+import { Input, Select, Textarea } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";
-import IconButton from "@/shared/ui/IconButton";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
+import PasswordInput from "@/shared/ui/PasswordInput";
 import ProviderMark from "@/shared/ui/ProviderMark";
 import SearchInput from "@/shared/ui/SearchInput";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
@@ -83,6 +85,8 @@ export default function ProviderCard(props: {
   onSet: (model: string, overrides: ModelOverrides) => Promise<boolean>;
   onReset: (model: string, fields: ModelOverrideField[]) => Promise<boolean>;
   onDefault?: (model: string) => Promise<boolean>;
+  // Opens one Model's configuration page in place of the Models pane.
+  onConfigure?: (model: Model) => void;
   // How many of the Provider's Models are enabled, before the reader's filter.
   enabledCount?: number;
   // Whether this Provider holds the Space's default Model, which cannot be
@@ -110,7 +114,6 @@ export default function ProviderCard(props: {
   const [editProtocol, setEditProtocol] = createSignal<ProviderProtocol>("chat_completions");
   const [editMetadataVendor, setEditMetadataVendor] = createSignal("");
   const [editKey, setEditKey] = createSignal("");
-  const [showEditKey, setShowEditKey] = createSignal(false);
   const [addingModels, setAddingModels] = createSignal(false);
   const [newModels, setNewModels] = createSignal("");
   const [discovered, setDiscovered] = createSignal<string[]>([]);
@@ -200,7 +203,6 @@ export default function ProviderCard(props: {
     setEditProtocol((props.provider.protocol as ProviderProtocol) ?? "chat_completions");
     setEditMetadataVendor(props.provider.metadata_vendor ?? "");
     setEditKey("");
-    setShowEditKey(false);
     setTestResult(null);
   }
 
@@ -234,7 +236,6 @@ export default function ProviderCard(props: {
     if (saved) {
       setEditing(false);
       setEditKey("");
-      setShowEditKey(false);
       showNote(t("settings.providers.edited"));
     }
   }
@@ -551,12 +552,11 @@ export default function ProviderCard(props: {
                 void saveEdit();
               }}
             >
-              <label class="field">
+              <label class="field" for="provider-edit-name">
                 <span class="field__label">{t("settings.providers.rename.label")}</span>
-                <input
-                  class="input"
+                <Input
+                  id="provider-edit-name"
                   name="provider_name"
-                  type="text"
                   autocomplete="off"
                   placeholder={t("settings.providers.rename.placeholder")}
                   value={editName()}
@@ -565,10 +565,11 @@ export default function ProviderCard(props: {
               </label>
               <Show when={custom()}>
                 <div class="field-row">
-                  <label class="field">
+                  <label class="field" for="provider-edit-base-url">
                     <span class="field__label">{t("settings.providers.baseUrl")}</span>
-                    <input
-                      class="input mono"
+                    <Input
+                      id="provider-edit-base-url"
+                      class="mono"
                       name="provider_base_url"
                       inputmode="url"
                       autocomplete="off"
@@ -577,10 +578,10 @@ export default function ProviderCard(props: {
                       onInput={(event) => setEditBaseUrl(event.currentTarget.value)}
                     />
                   </label>
-                  <label class="field">
+                  <label class="field" for="provider-edit-protocol">
                     <span class="field__label">{t("settings.providers.protocol")}</span>
-                    <select
-                      class="input"
+                    <Select
+                      id="provider-edit-protocol"
                       name="provider_protocol"
                       value={editProtocol()}
                       onChange={(event) =>
@@ -596,7 +597,7 @@ export default function ProviderCard(props: {
                       <option value="anthropic_messages">
                         {t("settings.protocol.anthropic_messages")}
                       </option>
-                    </select>
+                    </Select>
                   </label>
                 </div>
                 <div class="field">
@@ -615,26 +616,18 @@ export default function ProviderCard(props: {
                   />
                 </div>
               </Show>
-              <label class="field">
+              <label class="field" for="provider-edit-key">
                 <span class="field__label">{t("settings.providers.edit.key")}</span>
-                <div class="provider-key-field">
-                  <input
-                    class="input"
-                    name="replace_api_key"
-                    type={showEditKey() ? "text" : "password"}
-                    autocomplete="off"
-                    placeholder={t("settings.providers.replace.label")}
-                    value={editKey()}
-                    onInput={(event) => setEditKey(event.currentTarget.value)}
-                  />
-                  <IconButton
-                    class="provider-key-field__toggle"
-                    icon={showEditKey() ? "eye-off" : "eye"}
-                    label={showEditKey() ? t("setup.apiKey.hide") : t("setup.apiKey.show")}
-                    ariaPressed={showEditKey()}
-                    onClick={() => setShowEditKey((shown) => !shown)}
-                  />
-                </div>
+                <PasswordInput
+                  id="provider-edit-key"
+                  name="replace_api_key"
+                  autocomplete="off"
+                  placeholder={t("settings.providers.replace.label")}
+                  value={editKey()}
+                  onInput={(event) => setEditKey(event.currentTarget.value)}
+                  showLabel={t("setup.apiKey.show")}
+                  hideLabel={t("setup.apiKey.hide")}
+                />
                 <span class="field__hint">{t("settings.providers.edit.hint")}</span>
               </label>
               <div class="provider-edit__actions">
@@ -794,23 +787,22 @@ export default function ProviderCard(props: {
                   <div class="provider-add-model__list">
                     <For each={discovered()}>
                       {(name) => (
-                        <label class="check">
-                          <input
-                            type="checkbox"
-                            checked={selectedDiscovered().has(name)}
-                            onChange={() => toggleDiscovered(name)}
-                          />
+                        <Checkbox
+                          checked={selectedDiscovered().has(name)}
+                          onChange={() => toggleDiscovered(name)}
+                        >
                           <span class="mono">{name}</span>
-                        </label>
+                        </Checkbox>
                       )}
                     </For>
                   </div>
                 </Show>
               </div>
-              <label class="field">
+              <label class="field" for="provider-add-models">
                 <span class="field__label">{t("settings.providers.addModel.title")}</span>
-                <textarea
-                  class="input mono provider-manual__input"
+                <Textarea
+                  id="provider-add-models"
+                  class="mono provider-manual__input"
                   name="new_models"
                   rows={2}
                   placeholder={t("settings.providers.addModel.placeholder")}
@@ -868,6 +860,7 @@ export default function ProviderCard(props: {
                     onSet={props.onSet}
                     onReset={props.onReset}
                     onDefault={enabled() ? props.onDefault : undefined}
+                    onConfigure={props.onConfigure}
                     onRemove={
                       custom() && canMaintainModels() && !model.is_default
                         ? async () => removeModel(model.name)

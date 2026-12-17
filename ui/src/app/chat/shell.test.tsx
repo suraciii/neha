@@ -116,7 +116,9 @@ describe("the Chat shell", () => {
     flush(() => fireEvent.input(search, { target: { value: "github" } }));
     const resize = element(view, "[data-plugins-resize]");
     flush(() => fireEvent.click(resize));
-    expect(modal.getAttribute("role")).toBe("main");
+    // Expanding changes the geometry, not the modal contract.
+    expect(modal.getAttribute("role")).toBe("dialog");
+    expect(modal.getAttribute("aria-modal")).toBe("true");
     expect(search.value).toBe("github");
     flush(() => fireEvent.click(resize));
     expect(modal.getAttribute("aria-modal")).toBe("true");

@@ -7,7 +7,10 @@ import { createEffect, createSignal, Show } from "solid-js";
 import type { Bot, VaultBots, VaultEntry, VaultUpdate } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { sameVaultBots, vaultTemplateLabel } from "@/shared/lib/vault";
+import Banner from "@/shared/ui/Banner";
+import Button from "@/shared/ui/Button";
 import { Input } from "@/shared/ui/Field";
+import SubpageFormFoot from "@/shared/ui/SubpageFormFoot";
 import VaultFieldForm from "@/shared/ui/VaultFieldForm";
 import { chosenBotIds } from "../model/display";
 import { entrySchemaSide, structuredEntry } from "../model/templates";
@@ -50,6 +53,7 @@ export default function EditCredentialPage(props: {
   // The refreshed entry the User asked to adopt after that conflict.
   latest?: VaultEntry | null;
   onLoadLatest?: () => void;
+  showHead: boolean;
   onBack: () => void;
   onSave: (input: VaultUpdate) => Promise<boolean>;
 }) {
@@ -139,7 +143,13 @@ export default function EditCredentialPage(props: {
 
   return (
     <>
-      <VaultPageHead title={t("vault.edit.title")} onBack={props.onBack} />
+      <Show when={props.showHead}>
+        <VaultPageHead
+          backDisabled={props.busy}
+          title={t("vault.edit.title")}
+          onBack={props.onBack}
+        />
+      </Show>
       <form class="vault-page__form" novalidate onSubmit={(event) => void submit(event)}>
         <div class="vault-page__body vault-form" data-vault-edit>
           <div class="vault-form__identity">
@@ -247,24 +257,29 @@ export default function EditCredentialPage(props: {
 
           <Show when={props.error}>
             {(text) => (
-              <p class="form__error" role="alert">
+              <Banner tone="error" role="alert">
                 {text()}
-              </p>
+              </Banner>
             )}
           </Show>
 
           <Show when={props.conflict === true}>
-            <div class="vault-conflict">
-              <p class="vault-conflict__text">{t("vault.conflict.text")}</p>
-              <button
-                class="btn btn--quiet"
-                type="button"
-                disabled={props.busy}
-                onClick={props.onLoadLatest}
-              >
-                {t("vault.conflict.recover")}
-              </button>
-            </div>
+            <Banner
+              tone="warning"
+              class="vault-conflict"
+              action={
+                <Button
+                  variant="quiet"
+                  size="sm"
+                  disabled={props.busy}
+                  onClick={props.onLoadLatest}
+                >
+                  {t("vault.conflict.recover")}
+                </Button>
+              }
+            >
+              {t("vault.conflict.text")}
+            </Banner>
           </Show>
 
           <Show when={recovered()}>
@@ -273,14 +288,16 @@ export default function EditCredentialPage(props: {
             </p>
           </Show>
         </div>
-        <div class="vault-page__foot">
-          <button class="btn btn--quiet" type="button" disabled={props.busy} onClick={props.onBack}>
-            {t("common.cancel")}
-          </button>
-          <button class="btn btn--primary" type="submit" disabled={props.busy || !canSave()}>
+        <SubpageFormFoot
+          class="vault-page__foot"
+          cancelLabel={t("common.cancel")}
+          onCancel={props.onBack}
+          busy={props.busy}
+        >
+          <Button variant="primary" type="submit" disabled={props.busy || !canSave()}>
             {t("vault.edit.submit")}
-          </button>
-        </div>
+          </Button>
+        </SubpageFormFoot>
       </form>
     </>
   );

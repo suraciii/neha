@@ -38,6 +38,7 @@ export interface ButtonProps {
   ariaLabel?: string;
   ariaPressed?: boolean;
   ariaExpanded?: boolean;
+  ariaHasPopup?: JSX.AriaAttributes["aria-haspopup"];
   ariaControls?: string;
   ariaDescribedBy?: string;
   ariaBusy?: boolean;
@@ -46,6 +47,7 @@ export interface ButtonProps {
   anchorRef?: (element: HTMLAnchorElement) => void;
   children?: JSX.Element;
   onClick?: JSX.EventHandlerUnion<HTMLButtonElement, MouseEvent>;
+  onKeyDown?: JSX.EventHandlerUnion<HTMLButtonElement, KeyboardEvent>;
   [key: `data-${string}`]: string | boolean | undefined;
 }
 
@@ -81,6 +83,20 @@ function callClick(
     bound[0].call(event.currentTarget, bound[1], event);
   } else {
     (handler as unknown as (event: MouseEvent) => void).call(event.currentTarget, event);
+  }
+}
+
+function callKeyDown(
+  props: ButtonProps,
+  event: KeyboardEvent & { currentTarget: HTMLAnchorElement; target: Element },
+): void {
+  const handler = props.onKeyDown;
+  if (handler === undefined) return;
+  if (Array.isArray(handler)) {
+    const bound = handler as unknown as [(data: unknown, event: KeyboardEvent) => void, unknown];
+    bound[0].call(event.currentTarget, bound[1], event);
+  } else {
+    (handler as unknown as (event: KeyboardEvent) => void).call(event.currentTarget, event);
   }
 }
 
@@ -125,11 +141,13 @@ export default function Button(props: ButtonProps) {
           aria-expanded={
             props.ariaExpanded === undefined ? undefined : props.ariaExpanded ? "true" : "false"
           }
+          aria-haspopup={props.ariaHasPopup}
           aria-controls={props.ariaControls}
           aria-describedby={props.ariaDescribedBy}
           aria-busy={busy() ? "true" : undefined}
           title={props.title}
           onClick={props.onClick}
+          onKeyDown={props.onKeyDown}
         >
           {buttonContent(props)}
         </button>
@@ -151,6 +169,7 @@ export default function Button(props: ButtonProps) {
         aria-expanded={
           props.ariaExpanded === undefined ? undefined : props.ariaExpanded ? "true" : "false"
         }
+        aria-haspopup={props.ariaHasPopup}
         aria-controls={props.ariaControls}
         aria-describedby={props.ariaDescribedBy}
         aria-busy={busy() ? "true" : undefined}
@@ -163,6 +182,7 @@ export default function Button(props: ButtonProps) {
           }
           callClick(props, event);
         }}
+        onKeyDown={(event) => callKeyDown(props, event)}
       >
         {buttonContent(props)}
       </a>

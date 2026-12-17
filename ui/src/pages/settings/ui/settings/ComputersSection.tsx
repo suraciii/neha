@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, Show, untrack } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack } from "solid-js";
 import {
   type Bot,
   type Computer,
@@ -31,9 +31,13 @@ import {
 } from "@/shared/lib/usage";
 import ActionMenu from "@/shared/ui/ActionMenu";
 import Badge from "@/shared/ui/Badge";
+import Banner from "@/shared/ui/Banner";
 import BotAvatar from "@/shared/ui/BotAvatar";
 import Button from "@/shared/ui/Button";
+import CommandSnippet from "@/shared/ui/CommandSnippet";
 import DetailRow from "@/shared/ui/DetailRow";
+import Disclosure from "@/shared/ui/Disclosure";
+import EmptyState from "@/shared/ui/EmptyState";
 import { Field, Input } from "@/shared/ui/Field";
 import FolderField from "@/shared/ui/FolderField";
 import Icon, { type IconName } from "@/shared/ui/Icon";
@@ -41,11 +45,10 @@ import IconButton from "@/shared/ui/IconButton";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import Radio from "@/shared/ui/Radio";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
+import SubpageFormFoot from "@/shared/ui/SubpageFormFoot";
 import type { DesktopCapability, SettingsReadStatus } from "../../model/store";
-import CommandSnippet from "../CommandSnippet";
 import type { SettingsSectionHead } from "../SettingsDialog";
 import type { SectionProps } from "./SectionProps";
-import SettingsAction from "./SettingsAction";
 import SshComputerForm, { beginSshEdit } from "./SshComputerForm";
 import type { createComputersSectionState } from "./sectionState";
 import "./ComputersSection.css";
@@ -523,6 +526,7 @@ export default function ComputersSection(
   const botRows = new Map<string, HTMLButtonElement>();
   const optionTriggers = new Map<AddStage, HTMLButtonElement>();
   const [savingRename, setSavingRename] = createSignal(false);
+  const [sshBusy, setSshBusy] = createSignal(false);
   // A policy write shows the new choice at once. A refusal puts the previous
   // value back, so the control never claims a choice the Space did not keep.
   const [policyDraft, setPolicyDraft] = createSignal<{
@@ -918,6 +922,7 @@ export default function ComputersSection(
   }
 
   function closeDetail() {
+    if (headBusy()) return;
     const computer = selectedComputer();
     disarmComputerActions();
     setSelectedComputer(null);
@@ -932,7 +937,17 @@ export default function ComputersSection(
     () => (props.shown && !addOpen() && selectedComputer() !== null ? selectedComputer() : null),
     (computer) => {
       if (computer === null) return;
-      return openShortcutLayer({ id: "computer-detail", close: closeDetail });
+      // A pending write owns the page: Escape stays on it instead of popping
+      // the layer and letting the next press close the whole Settings.
+      const layer = {
+        id: "computer-detail",
+        close: () => {
+          if (headBusy()) release = openShortcutLayer(layer);
+          else closeDetail();
+        },
+      };
+      let release = openShortcutLayer(layer);
+      return () => release();
     },
   );
 
@@ -971,20 +986,54 @@ export default function ComputersSection(
     },
   );
 
-  // Both widths put Back next to the title in the fixed Settings head.
+  // The list declares Add in the Settings head; a detail or an add step names
+  // the open page and its Back there for both widths. A standalone section
+  // keeps its own controls inline.
+  const listAddAction = () => (
+    <Button
+      variant="quiet"
+      class="computers-add-trigger"
+      ariaLabel={t("settings.computers.add.title")}
+      ref={(element) => {
+        addTrigger = element;
+      }}
+      onClick={() => openAdd()}
+    >
+      <Icon name="plus" size="sm" />
+      <span class="computers-add-trigger__full">{t("settings.computers.add.title")}</span>
+      <span class="computers-add-trigger__short">{t("settings.computers.add.short")}</span>
+    </Button>
+  );
+  const headBusy = () => props.busy || savingRename() || sshBusy();
+  const head = createMemo<SettingsSectionHead | null>(() => {
+    if (!props.shown) return null;
+    if (addOpen()) {
+      return {
+        title: addStageTitle(),
+        backLabel: t("common.back"),
+        onBack: addOrigin() === "add" ? backFromAdd : closeSshStage,
+        backDisabled: headBusy(),
+      };
+    }
+    if (selected()) {
+      return {
+        title: t("settings.computers.detail.title"),
+        backLabel: t("settings.computers.backToComputers"),
+        onBack: closeDetail,
+        backDisabled: headBusy(),
+      };
+    }
+    return props.onHead ? { action: listAddAction() } : null;
+  });
   createEffect(
-    () =>
-      props.shown && !addOpen() && selected()
-        ? {
-            title: t("settings.computers.detail.title"),
-            backLabel: t("settings.computers.backToComputers"),
-            onBack: closeDetail,
-          }
-        : null,
-    (head) => {
-      props.onHead?.(head);
+    () => head(),
+    (value) => {
+      props.onHead?.(value);
     },
   );
+  onCleanup(() => {
+    props.onHead?.(null);
+  });
 
   function focusAddBack() {
     queueMicrotask(() => {
@@ -1078,13 +1127,40 @@ export default function ComputersSection(
       if (!stage) return;
       const pane = addBody?.closest<HTMLElement>(".settings__pane");
       if (pane) pane.scrollTop = 0;
-      return openShortcutLayer({ id: "add-computer", close: backFromAdd });
+      const layer = {
+        id: "add-computer",
+        close: () => {
+          if (headBusy()) release = openShortcutLayer(layer);
+          else backFromAdd();
+        },
+      };
+      let release = openShortcutLayer(layer);
+      return () => release();
+    },
+  );
+
+  // Editing an SSH Computer is its own one-step page above the detail page.
+  createEffect(
+    () => (props.shown && addOpen() && addOrigin() === "edit" ? addStage() : null),
+    (stage) => {
+      if (!stage) return;
+      const layer = {
+        id: "add-computer-edit",
+        close: () => {
+          if (headBusy()) release = openShortcutLayer(layer);
+          else closeSshStage();
+        },
+      };
+      let release = openShortcutLayer(layer);
+      return () => release();
     },
   );
 
   // An SSH form closes itself after Save or Cancel; Settings only returns the
   // keyboard to the menu that opened an edit, or to Add for a new Computer.
   function closeSshStage() {
+    if (headBusy()) return;
+    setSshBusy(false);
     const target = editReturnTo;
     editReturnTo = null;
     setAddOpen(false);
@@ -1465,15 +1541,15 @@ export default function ComputersSection(
               </Show>
               <div class="computer-bot__actions">
                 <Show when={computerOffersScreen(computer) && !granted}>
-                  <button
-                    class="btn btn--quiet btn--sm"
-                    type="button"
+                  <Button
+                    variant="quiet"
+                    size="sm"
                     disabled={props.busy}
                     onClick={() => props.onOpenDesktop(known.id)}
                   >
                     <Icon name="monitor" size="sm" />
                     {t("settings.computers.bot.openScreen", { name: name() })}
-                  </button>
+                  </Button>
                 </Show>
                 <Show when={granted}>
                   {/* One instance owns both the Revoke trigger and its
@@ -1617,22 +1693,14 @@ export default function ComputersSection(
               }}
             />
           </Field>
-          <div class="panel__foot panel__foot--end">
-            <Button
-              variant="quiet"
-              disabled={props.busy || savingRename()}
-              onClick={() => cancelRename()}
-            >
-              {t("common.cancel")}
-            </Button>
-            <Button
-              variant="primary"
-              disabled={props.busy || savingRename() || renameDraft().trim() === ""}
-              onClick={() => void saveRename()}
-            >
-              {t("common.save")}
-            </Button>
-          </div>
+          <SubpageFormFoot
+            cancelLabel={t("common.cancel")}
+            onCancel={() => cancelRename()}
+            confirmLabel={t("common.save")}
+            busy={props.busy || savingRename()}
+            confirmDisabled={renameDraft().trim() === ""}
+            onConfirm={() => void saveRename()}
+          />
         </fieldset>
       </Show>
     );
@@ -2104,12 +2172,15 @@ export default function ComputersSection(
   function renderFacts(computer: Computer) {
     return (
       <Show when={computer.kind === "ssh" || computer.workspace.trim() !== ""}>
-        <details class="computer-device__details">
-          <summary>
-            <Icon name="info" size="sm" />
-            <span>{t("settings.computers.details")}</span>
-            <Icon name="chevron-down" size="sm" class="computer-device__details-chevron" />
-          </summary>
+        <Disclosure
+          class="computer-device__details"
+          summary={
+            <>
+              <Icon name="info" size="sm" />
+              <span>{t("settings.computers.details")}</span>
+            </>
+          }
+        >
           <div class="computer-device__facts">
             <Show when={computer.workspace.trim() !== ""}>
               <DetailRow label={t("bot.computer.workspace")}>
@@ -2120,7 +2191,7 @@ export default function ComputersSection(
               <DetailRow label={t("computer.appControl.access")}>{sshAccess(computer)}</DetailRow>
             </Show>
           </div>
-        </details>
+        </Disclosure>
       </Show>
     );
   }
@@ -2522,7 +2593,7 @@ export default function ComputersSection(
   function renderList() {
     return (
       <>
-        <SettingsAction>
+        <Show when={!props.onHead}>
           <Button
             variant="quiet"
             class="computers-add-trigger"
@@ -2536,7 +2607,7 @@ export default function ComputersSection(
             <span class="computers-add-trigger__full">{t("settings.computers.add.title")}</span>
             <span class="computers-add-trigger__short">{t("settings.computers.add.short")}</span>
           </Button>
-        </SettingsAction>
+        </Show>
 
         <Show when={props.status === "idle" || props.status === "loading"}>
           <p class="rows__empty" role="status">
@@ -2544,14 +2615,14 @@ export default function ComputersSection(
           </p>
         </Show>
         <Show when={props.status === "error"}>
-          <div class="settings-error-bar">
-            <p class="panel__note" role="alert">
-              {t("settings.read.error")}
-            </p>
-            <Button variant="quiet" disabled={props.busy} onClick={() => void props.onRefresh()}>
-              {t("common.retry")}
-            </Button>
-          </div>
+          <Banner
+            tone="error"
+            retryLabel={t("common.retry")}
+            retryDisabled={props.busy}
+            onRetry={() => void props.onRefresh()}
+          >
+            {t("settings.read.error")}
+          </Banner>
         </Show>
 
         <Show when={showThisComputerSetup()}>
@@ -2628,10 +2699,13 @@ export default function ComputersSection(
         </Show>
 
         <Show when={props.status === "ready" && managed().length === 0 && !showThisComputerSetup()}>
-          <div class="side-empty">
-            <p class="side-empty__title">{t("settings.computers.empty.title")}</p>
-            <p class="side-empty__text">{t("settings.computers.empty.body")}</p>
-          </div>
+          <EmptyState
+            class="computers-empty"
+            title={t("settings.computers.empty.title")}
+            description={t("settings.computers.empty.body")}
+            size="sm"
+            align="start"
+          />
         </Show>
 
         <Show when={managed().length > 0}>
@@ -2693,9 +2767,13 @@ export default function ComputersSection(
       >
         <Show
           when={addOrigin() !== "edit"}
-          fallback={<h3 class="computers-add__title">{addStageTitle()}</h3>}
+          fallback={
+            <Show when={!props.onHead}>
+              <h3 class="computers-add__title">{addStageTitle()}</h3>
+            </Show>
+          }
         >
-          <SettingsAction>
+          <Show when={!props.onHead}>
             <div class="computers-add__head">
               <IconButton
                 icon="chevron-left"
@@ -2710,7 +2788,7 @@ export default function ComputersSection(
                 {addStageTitle()}
               </h2>
             </div>
-          </SettingsAction>
+          </Show>
         </Show>
 
         <Show when={addStage() === "choose"}>
@@ -2917,19 +2995,16 @@ export default function ComputersSection(
             <Show when={props.computersCapability.always_on}>
               <span class="field__hint">{t("settings.computers.admin.alwaysOn")}</span>
             </Show>
-            <div class="panel__foot panel__foot--end">
-              <Button variant="quiet" onClick={() => backFromAdd()}>
-                {t("common.cancel")}
-              </Button>
-              <Button
-                variant="primary"
-                type="submit"
-                disabled={props.busy || computerName().trim() === "" || desktopQuotaFull()}
-              >
-                {props.busy ? t("common.working") : t("settings.computers.create.action")}
-                <Icon name="arrow-right" size="sm" />
-              </Button>
-            </div>
+            <SubpageFormFoot
+              cancelLabel={t("common.cancel")}
+              onCancel={() => backFromAdd()}
+              confirmLabel={
+                props.busy ? t("common.working") : t("settings.computers.create.action")
+              }
+              type="submit"
+              busy={props.busy}
+              confirmDisabled={computerName().trim() === "" || desktopQuotaFull()}
+            />
           </form>
         </Show>
 
@@ -2939,6 +3014,7 @@ export default function ComputersSection(
               state={props.state}
               computers={props.computers}
               busy={props.busy}
+              onPendingChange={setSshBusy}
               onProbe={props.onProbeSsh}
               publicHostsOnly={props.publicHostsOnly === true}
               onCreate={props.onCreateSsh}

@@ -48,6 +48,25 @@
     gap: var(--sp-4);
   }
 
+  .channels-scan__head {
+    width: 100%;
+  }
+
+  .channels-scan__foot {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--sp-2);
+    width: 100%;
+    padding-top: var(--sp-3);
+    border-top: 1px solid var(--line);
+  }
+
+  .channels-section__error {
+    margin: 0;
+  }
+
   .channels-scan__notes {
     display: grid;
     gap: var(--sp-2);

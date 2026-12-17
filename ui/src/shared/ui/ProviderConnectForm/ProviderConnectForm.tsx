@@ -24,10 +24,16 @@ import { t } from "@/shared/i18n";
 import { deprecated, metadataUnavailable } from "@/shared/lib/domain";
 import { messageFor, providerWriteError } from "@/shared/lib/errors";
 import { providerTestMessage } from "@/shared/lib/providerTest";
+import Banner from "@/shared/ui/Banner";
+import Button from "@/shared/ui/Button";
+import Checkbox from "@/shared/ui/Checkbox";
+import { Input, Select, Textarea } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";
+import PasswordInput from "@/shared/ui/PasswordInput";
 import ProviderMark from "@/shared/ui/ProviderMark";
 import SearchInput from "@/shared/ui/SearchInput";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
+import SubpageFormFoot from "@/shared/ui/SubpageFormFoot";
 import VendorPicker from "@/shared/ui/VendorPicker";
 import "./ProviderConnectForm.css";
 
@@ -309,7 +315,6 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
   const [browseAll, setBrowseAll] = createSignal(false);
   const [apiKey, setApiKey] = createSignal("");
   const [providerName, setProviderName] = createSignal("");
-  const [showKey, setShowKey] = createSignal(false);
   const [catalogAdvanced, setCatalogAdvanced] = createSignal(false);
   const [catalogBaseUrl, setCatalogBaseUrl] = createSignal("");
   const [catalogProtocol, setCatalogProtocol] = createSignal("");
@@ -511,7 +516,6 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
   let applyingInitial = false;
 
   function clearApiKey() {
-    setShowKey(false);
     setApiKey("");
   }
 
@@ -1022,15 +1026,15 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
       <label class="field__label" for={addressId}>
         {catalog ? t("settings.providers.baseUrl") : t("setup.baseUrl")}
       </label>
-      <input
+      <Input
         id={addressId}
-        class="input mono"
+        class="mono"
         name={catalog ? "connect_base_url" : "base_url"}
         inputmode="url"
         placeholder={catalog ? (known()?.api ?? "") : "http://127.0.0.1:8000/v1"}
         required={!catalog}
-        aria-invalid={showAddressError() ? "true" : "false"}
-        aria-describedby={showAddressError() ? `${addressId}-error` : undefined}
+        ariaInvalid={showAddressError()}
+        ariaDescribedBy={showAddressError() ? `${addressId}-error` : undefined}
         value={catalog ? catalogBaseUrl() : customBaseUrl()}
         onInput={(event) => editAddress(event.currentTarget.value)}
       />
@@ -1046,12 +1050,11 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
   );
 
   const providerNameField = () => (
-    <label class="field">
+    <label class="field" for="provider-name">
       <span class="field__label">{t("settings.providers.name")}</span>
-      <input
-        class="input"
+      <Input
+        id="provider-name"
         name="provider_name"
-        type="text"
         autocomplete="off"
         placeholder={t("settings.providers.rename.placeholder")}
         value={providerName()}
@@ -1105,10 +1108,10 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
             </Show>
             <div class="field-row">
               {addressField(false)}
-              <label class="field">
+              <label class="field" for="provider-protocol">
                 <span class="field__label">{t("settings.providers.protocol")}</span>
-                <select
-                  class="input"
+                <Select
+                  id="provider-protocol"
                   name="protocol"
                   value={customProtocol()}
                   onChange={(event) => {
@@ -1126,7 +1129,7 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
                   <option value="anthropic_messages">
                     {t("settings.protocol.anthropic_messages")}
                   </option>
-                </select>
+                </Select>
               </label>
             </div>
             {/* An address that belongs to a catalog vendor gets its offer
@@ -1331,33 +1334,21 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
               )}
             </Show>
           </div>
-          <div class="provider-key-field">
-            <input
-              class="input"
-              name="api_key"
-              aria-label={t("setup.apiKey")}
-              type={showKey() ? "text" : "password"}
-              autocomplete="off"
-              required={mode() === "custom"}
-              aria-invalid={errorField() === "api_key" ? "true" : "false"}
-              value={apiKey()}
-              onInput={(event) => {
-                if (mode() === "custom") touchCustom();
-                setApiKey(event.currentTarget.value);
-                invalidateDiscovery();
-              }}
-            />
-            <button
-              class="icon-btn provider-key-field__toggle"
-              type="button"
-              aria-label={showKey() ? t("setup.apiKey.hide") : t("setup.apiKey.show")}
-              title={showKey() ? t("setup.apiKey.hide") : t("setup.apiKey.show")}
-              aria-pressed={showKey() ? "true" : "false"}
-              onClick={() => setShowKey((shown) => !shown)}
-            >
-              <Icon name={showKey() ? "eye-off" : "eye"} size="sm" />
-            </button>
-          </div>
+          <PasswordInput
+            name="api_key"
+            ariaLabel={t("setup.apiKey")}
+            autocomplete="off"
+            required={mode() === "custom"}
+            ariaInvalid={errorField() === "api_key"}
+            value={apiKey()}
+            onInput={(event) => {
+              if (mode() === "custom") touchCustom();
+              setApiKey(event.currentTarget.value);
+              invalidateDiscovery();
+            }}
+            showLabel={t("setup.apiKey.show")}
+            hideLabel={t("setup.apiKey.hide")}
+          />
           <span class="field__hint">{t("setup.apiKey.hint")}</span>
         </div>
       </Show>
@@ -1371,26 +1362,27 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
       >
         <div class="provider-model-entry">
           <Show when={props.onTestProvider}>
-            <button
-              class="btn btn--quiet btn--sm"
-              type="button"
+            <Button
+              variant="quiet"
+              size="sm"
               disabled={props.busy || testing()}
               onClick={() => void testConnection()}
             >
               {testing() ? t("settings.providers.testing") : t("settings.providers.test")}
-            </button>
+            </Button>
           </Show>
           <Show when={props.onPreviewProvider}>
-            <button
-              class="btn btn--quiet btn--sm provider-model-entry__fetch"
-              type="button"
+            <Button
+              variant="quiet"
+              size="sm"
+              class="provider-model-entry__fetch"
               disabled={props.busy || discoveryLoading() || apiKey().trim() === ""}
               onClick={() => void runDiscovery({ automatic: false })}
             >
               {discoveryLoading()
                 ? t("settings.models.preview.liveFetching")
                 : t("settings.models.preview.fetch")}
-            </button>
+            </Button>
           </Show>
         </div>
       </Show>
@@ -1398,26 +1390,27 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
       <Show when={mode() === "custom"}>
         <div class="provider-model-entry">
           <Show when={props.onTestProvider}>
-            <button
-              class="btn btn--quiet btn--sm"
-              type="button"
+            <Button
+              variant="quiet"
+              size="sm"
               disabled={props.busy || testing()}
               onClick={() => void testConnection()}
             >
               {testing() ? t("settings.providers.testing") : t("settings.providers.test")}
-            </button>
+            </Button>
           </Show>
           <Show when={props.onPreviewProvider}>
-            <button
-              class="btn btn--quiet btn--sm provider-model-entry__fetch"
-              type="button"
+            <Button
+              variant="quiet"
+              size="sm"
+              class="provider-model-entry__fetch"
               disabled={props.busy || discoveryLoading()}
               onClick={() => void runDiscovery({ automatic: false })}
             >
               {discoveryLoading()
                 ? t("settings.models.preview.fetching")
                 : t("settings.models.preview.fetch")}
-            </button>
+            </Button>
           </Show>
         </div>
       </Show>
@@ -1587,15 +1580,12 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
                   <div class="provider-preview__list">
                     <For each={filteredDiscovery()}>
                       {(entry) => (
-                        <label class="check provider-preview__row provider-preview__row--pick">
-                          <input
-                            type="checkbox"
-                            name={`discover_${entry.name}`}
-                            checked={picked().has(entry.name)}
-                            onChange={(event) =>
-                              togglePicked(entry.name, event.currentTarget.checked)
-                            }
-                          />
+                        <Checkbox
+                          class="provider-preview__row provider-preview__row--pick"
+                          name={`discover_${entry.name}`}
+                          checked={picked().has(entry.name)}
+                          onChange={(checked) => togglePicked(entry.name, checked)}
+                        >
                           <span class="provider-preview__name">
                             <span>{entry.display_name ?? entry.name}</span>
                             <Show when={entry.display_name && entry.display_name !== entry.name}>
@@ -1607,7 +1597,7 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
                             <PreviewMarks model={entry} />
                           </span>
                           <span class="provider-preview__meta">{previewMeta(entry)}</span>
-                        </label>
+                        </Checkbox>
                       )}
                     </For>
                   </div>
@@ -1633,14 +1623,15 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
             {t("settings.models.preview.manualToggle")}
           </button>
           <Show when={manualOpen()}>
-            <label class="field">
+            <label class="field" for="provider-manual-model">
               <span class="field__label">{t("setup.model")}</span>
-              <textarea
-                class="input mono provider-manual__input"
+              <Textarea
+                id="provider-manual-model"
+                class="mono provider-manual__input"
                 name="model"
                 rows={2}
                 placeholder="example-chat"
-                aria-invalid={errorField() === "model" ? "true" : "false"}
+                ariaInvalid={errorField() === "model"}
                 value={model()}
                 onInput={(event) => {
                   touchCustom();
@@ -1685,10 +1676,11 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
             <span class="field__hint">{t("settings.providers.metadataVendor.hint")}</span>
           </div>
           <div class="field-row">
-            <label class="field">
+            <label class="field" for="provider-context-limit">
               <span class="field__label">{t("setup.contextLimit")}</span>
-              <input
-                class="input mono"
+              <Input
+                id="provider-context-limit"
+                class="mono"
                 name="context_limit"
                 type="number"
                 min="1"
@@ -1709,10 +1701,11 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
                 }}
               />
             </label>
-            <label class="field">
+            <label class="field" for="provider-max-output">
               <span class="field__label">{t("setup.maxOutput")}</span>
-              <input
-                class="input mono"
+              <Input
+                id="provider-max-output"
+                class="mono"
                 name="max_output"
                 type="number"
                 min="1"
@@ -1750,10 +1743,10 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
           {providerNameField()}
           <div class="field-row">
             {addressField(true)}
-            <label class="field">
+            <label class="field" for="connect-protocol">
               <span class="field__label">{t("settings.providers.protocol")}</span>
-              <select
-                class="input"
+              <Select
+                id="connect-protocol"
                 name="connect_protocol"
                 value={catalogProtocol()}
                 onChange={(event) => {
@@ -1767,14 +1760,14 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
                 <option value="anthropic_messages">
                   {t("settings.protocol.anthropic_messages")}
                 </option>
-              </select>
+              </Select>
             </label>
           </div>
           <Show when={!props.personal}>
-            <label class="field">
+            <label class="field" for="connect-thinking">
               <span class="field__label">{t("settings.providers.thinking")}</span>
-              <select
-                class="input"
+              <Select
+                id="connect-thinking"
                 name="connect_thinking"
                 value={thinking()}
                 onChange={(event) => setThinking(event.currentTarget.value)}
@@ -1783,7 +1776,7 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
                 <For each={LEVELS}>
                   {(level) => <option value={level}>{t(`level.${level}`)}</option>}
                 </For>
-              </select>
+              </Select>
               <span class="field__hint">{t("settings.providers.thinking.hint")}</span>
             </label>
           </Show>
@@ -1791,14 +1784,12 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
       </Show>
 
       <Show when={error() && !showAddressError()}>
-        <div class="provider-connect__error">
-          <p class="field__error" role="alert">
-            {error()}
-          </p>
+        <Banner tone="error" class="provider-connect__error">
+          {error()}
           <Show when={failed()}>
-            <p class="caption">{t("settings.providers.retryHint")}</p>
+            <span class="provider-connect__error-hint">{t("settings.providers.retryHint")}</span>
           </Show>
-        </div>
+        </Banner>
       </Show>
 
       <Show
@@ -1807,25 +1798,20 @@ export default function ProviderConnectForm(props: ProviderConnectFormProps) {
           (props.showCancel !== false && (mode() === "catalog" || props.cancelInCustom === true))
         }
       >
-        <div class="provider-connect__actions">
-          <Show
-            when={
-              props.showCancel !== false && (mode() === "catalog" || props.cancelInCustom === true)
-            }
-          >
-            <button class="btn btn--quiet" type="button" onClick={cancel}>
-              {t("common.cancel")}
-            </button>
-          </Show>
-          <Show when={showSubmit()}>
-            <button class="btn btn--primary" type="submit" disabled={submitDisabled()}>
-              {props.busy ? t("common.working") : submitText()}
-              <Show when={mode() === "custom"}>
-                <Icon name="arrow-right" size="sm" />
-              </Show>
-            </button>
-          </Show>
-        </div>
+        <SubpageFormFoot
+          class="provider-connect__actions"
+          showCancel={
+            props.showCancel !== false && (mode() === "catalog" || props.cancelInCustom === true)
+          }
+          cancelLabel={t("common.cancel")}
+          onCancel={cancel}
+          confirmLabel={
+            showSubmit() ? (props.busy ? t("common.working") : submitText()) : undefined
+          }
+          type="submit"
+          busy={props.busy}
+          confirmDisabled={submitDisabled()}
+        />
       </Show>
     </form>
   );

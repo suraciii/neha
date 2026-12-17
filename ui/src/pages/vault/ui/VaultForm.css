@@ -14,7 +14,7 @@
     display: flex;
     align-items: center;
     gap: var(--sp-3);
-    padding: var(--sp-5) var(--sp-6) 0;
+    padding: 0 0 var(--sp-3);
   }
 
   .vault-page__title {
@@ -53,7 +53,7 @@
   .vault-page__body {
     flex: 1;
     min-width: 0;
-    padding: var(--sp-4) var(--sp-6) var(--sp-6);
+    padding: var(--sp-4) 0 var(--sp-6);
   }
 
   /* The actions stay in reach while the page scrolls. `margin-top: auto` drops
@@ -62,13 +62,7 @@
     position: sticky;
     bottom: 0;
     z-index: var(--z-sticky);
-    display: flex;
-    flex: none;
-    justify-content: flex-end;
-    gap: var(--sp-2);
     margin-top: auto;
-    padding: var(--sp-3) var(--sp-6);
-    border-top: 1px solid var(--line);
     background: var(--raised);
   }
 
@@ -97,7 +91,7 @@
      pushes the other column's input off its line. */
   .vault-form .field-row {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    grid-template-rows: auto auto auto;
+    grid-template-rows: repeat(4, auto);
     align-items: stretch;
     row-gap: var(--gap-detail);
     column-gap: var(--gap-item);
@@ -105,7 +99,7 @@
 
   .vault-form .field-row > .field {
     grid-template-rows: subgrid;
-    grid-row: span 3;
+    grid-row: span 4;
     min-width: 0;
   }
 
@@ -198,27 +192,7 @@
   }
 
   .vault-conflict {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--sp-3);
-    padding: 10px var(--sp-3);
-    border: 1px solid var(--attention-line);
-    border-radius: var(--r-md);
-    background: var(--attention-soft);
-  }
-
-  .vault-conflict__text {
-    flex: 1;
-    min-width: 0;
     margin: 0;
-    color: var(--attention);
-    font-size: var(--text-sm);
-    line-height: 1.45;
-  }
-
-  .vault-conflict .btn {
-    flex: none;
   }
 
   /* ------------------------------------------------------ the builder --- */
@@ -245,9 +219,9 @@
     gap: var(--sp-2);
     min-inline-size: 0;
     margin: 0;
-    padding: var(--sp-3);
-    border: 1px solid var(--line);
-    border-radius: var(--r-md);
+    padding: var(--sp-3) 0;
+    border: 0;
+    border-top: 1px solid var(--line-soft);
   }
 
   .vault-builder__legend {
@@ -281,23 +255,19 @@
   /* -------------------------------------------------------- responsive --- */
 
   @media (max-width: 900px) {
-    /* The Settings head names the open page and carries Back, so the page's
-       own row would repeat both. */
-    .vault-page__head {
-      display: none;
-    }
-
     /* The page keeps the phone gutter of the pane it filled, and two actions
        share the bar so either one lands under the thumb. */
     .vault-page__body {
-      padding: var(--sp-3) var(--sp-4) var(--sp-6);
+      padding: var(--sp-3) 0 var(--sp-6);
     }
 
-    .vault-page__foot {
-      padding: var(--sp-3) var(--sp-4);
+    .vault-page__foot .subpage-form-foot__start,
+    .vault-page__foot .subpage-form-foot__end {
+      flex: 1 1 0;
     }
 
-    .vault-page__foot .btn {
+    .vault-page__foot .subpage-form-foot__start .btn,
+    .vault-page__foot .subpage-form-foot__end .btn {
       flex: 1 1 0;
     }
   }

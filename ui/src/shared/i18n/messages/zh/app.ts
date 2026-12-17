@@ -2057,6 +2057,7 @@ const app: Record<AppKey, string> = {
   "settings.members.remove.pending": "成员已移除，清理将在后台完成。",
   "settings.models.catalog.summary": "{state} · {count} 家厂商",
   "settings.models.collapse": "收起",
+  "settings.models.config.back": "返回模型",
   "settings.models.config.capabilities": "能力",
   "settings.models.config.customized": "已自定义",
   "settings.models.config.description": "更改只影响这个模型，并在刷新后保留。",

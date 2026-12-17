@@ -2,7 +2,7 @@ import { For, Show } from "solid-js";
 import type { Usage } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { hasUsage } from "@/shared/lib/usage";
-import Icon from "@/shared/ui/Icon";
+import Disclosure from "@/shared/ui/Disclosure";
 import UsageCounts from "@/shared/ui/UsageCounts";
 import "./UsageLedger.css";
 
@@ -13,7 +13,7 @@ export interface UsageLedgerFact {
 
 /**
  * One line of a Usage list: who or what the money belongs to, plus the amount.
- * Supporting counts stay behind an accessible disclosure, so the amount is the
+ * Supporting counts stay behind the shared Disclosure, so the amount is the
  * first thing a reader sees and the detailed numbers are still one action away.
  */
 export interface UsageLedgerRow {
@@ -29,18 +29,15 @@ export interface UsageLedgerRow {
   muted?: boolean;
 }
 
-function RowLine(props: { row: UsageLedgerRow; disclosure: boolean }) {
+function RowLine(props: { row: UsageLedgerRow }) {
   return (
-    <>
+    <span class="usage-ledger__line">
       <span class="usage-ledger__text">
         <span class="usage-ledger__name">{props.row.name}</span>
         <Show when={props.row.sub}>{(sub) => <span class="usage-ledger__sub">{sub()}</span>}</Show>
       </span>
       <span class="usage-ledger__amount">{props.row.amount}</span>
-      <Show when={props.disclosure}>
-        <Icon name="chevron-down" size="sm" class="usage-ledger__chevron" />
-      </Show>
-    </>
+    </span>
   );
 }
 
@@ -61,15 +58,25 @@ export default function UsageLedger(props: { rows: UsageLedgerRow[]; label: stri
                 when={hasDetail()}
                 fallback={
                   <div class="usage-ledger__line">
-                    <RowLine row={row} disclosure={false} />
+                    <span class="usage-ledger__text">
+                      <span class="usage-ledger__name">{row.name}</span>
+                      <Show when={row.sub}>
+                        {(sub) => <span class="usage-ledger__sub">{sub()}</span>}
+                      </Show>
+                    </span>
+                    <span class="usage-ledger__amount">{row.amount}</span>
                   </div>
                 }
               >
-                <details class="usage-ledger__details">
-                  <summary class="usage-ledger__line">
-                    <RowLine row={row} disclosure />
-                    <span class="sr-only">{t("settings.usage.row.showDetails")}</span>
-                  </summary>
+                <Disclosure
+                  class="usage-ledger__details"
+                  summary={
+                    <>
+                      <RowLine row={row} />
+                      <span class="sr-only">{t("settings.usage.row.showDetails")}</span>
+                    </>
+                  }
+                >
                   <div class="usage-ledger__body">
                     <Show when={(row.facts?.length ?? 0) > 0}>
                       <dl class="usage-ledger__facts">
@@ -87,7 +94,7 @@ export default function UsageLedger(props: { rows: UsageLedgerRow[]; label: stri
                       {(usage) => <UsageCounts usage={usage()} />}
                     </Show>
                   </div>
-                </details>
+                </Disclosure>
               </Show>
             </li>
           );
