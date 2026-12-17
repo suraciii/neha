@@ -3662,6 +3662,11 @@ server?: string,
  */
 status: ActionStatus,
 /**
+ * Whether this action is still executing (no `ActionFinished` recorded yet
+ * while its Run is active). Omitted once the action or Run ends.
+ */
+in_progress?: boolean,
+/**
  * The one-line summary of the call: a scrubbed intent phrase when the
  * Model supplied one, otherwise a deterministic rule or the tool name.
  */

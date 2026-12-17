@@ -3916,6 +3916,11 @@ pub struct TraceAction {
     pub server: Option<Id>,
     /// How it ended; unknown until it finishes.
     pub status: ActionStatus,
+    /// Whether this action is still executing (no `ActionFinished` recorded yet
+    /// while its Run is active). Omitted once the action or Run ends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub in_progress: Option<bool>,
     /// The one-line summary of the call: a scrubbed intent phrase when the
     /// Model supplied one, otherwise a deterministic rule or the tool name.
     pub summary: String,

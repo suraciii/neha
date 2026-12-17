@@ -95,6 +95,13 @@
     color: var(--ink-4);
   }
 
+  /* Both chevrons are one fixed down-pointing sprite symbol rotated by CSS:
+     the dark theme never asks a freshly swapped symbol to paint. A plain
+     transform has no motion to guard, and focus styles stay unchanged. */
+  .activity__head[aria-expanded="true"] .activity__chev {
+    transform: rotate(180deg);
+  }
+
   /* A quiet sweep through the words keeps even a still Bot picture looking
      active. Both ends of the sweep use readable text colors. */
   @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
@@ -168,7 +175,7 @@
     justify-content: space-between;
     gap: var(--sp-2);
     margin: 0;
-    padding: 0;
+    padding: 0 var(--sp-2);
     color: var(--ink-4);
     font-size: var(--text-sm);
     font-weight: 500;
@@ -189,7 +196,7 @@
     flex-direction: column;
     gap: var(--sp-1);
     margin: 0;
-    padding: 0;
+    padding: 0 var(--sp-2);
     list-style: none;
   }
 
@@ -251,6 +258,17 @@
   .activity__plan-entry--doing .activity__plan-title {
     color: var(--ink);
     font-weight: 500;
+  }
+
+  /* A completed Run no longer works its plan: a leftover doing entry reads as
+     a quiet note rather than fresh progress. */
+  .activity__plan-entry--stale {
+    color: var(--ink-4);
+  }
+
+  .activity__plan-entry--stale .activity__plan-title {
+    color: var(--ink-4);
+    font-weight: 400;
   }
 
   .activity__plan-state {
@@ -364,6 +382,7 @@
     width: var(--sp-4);
     height: var(--sp-4);
     color: var(--ink-4);
+    transform: rotate(-90deg);
   }
 
   .activity__mark {
@@ -429,7 +448,7 @@
 
   .activity__reason {
     margin: 0;
-    padding: var(--sp-1) 0 0;
+    padding: var(--sp-1) var(--sp-2) 0;
     color: var(--danger);
     font-size: var(--text-sm);
     line-height: 1.5;
@@ -471,7 +490,7 @@
     align-items: center;
     gap: var(--sp-2);
     margin: 0;
-    padding: var(--sp-1) 0;
+    padding: var(--sp-1) var(--sp-2);
     color: var(--ink-3);
     font-size: var(--text-sm);
     line-height: 1.4;
@@ -506,6 +525,10 @@
 
     .activity__panel {
       padding-left: 26px;
+    }
+
+    .activity__panel::before {
+      left: 13px;
     }
   }
 }
