@@ -16,7 +16,7 @@ use neha_computer::daemon::{
 };
 
 /// Loads the one pairing saved at one path.
-#[cfg(feature = "test-support")]
+#[cfg(all(test, feature = "test-support"))]
 pub(super) fn load_one(path: &Path) -> Result<Config> {
     Pairings::load_from(path)?.one()
 }
@@ -72,7 +72,7 @@ fn validate(config: &Config) -> Result<()> {
 }
 
 /// Saves the pairing at one path, readable only by this machine user.
-#[cfg(feature = "test-support")]
+#[cfg(all(test, feature = "test-support"))]
 pub(super) fn save_config(config: &Config, path: &Path) -> Result<()> {
     Pairings::single(config.clone()).save_to(path)
 }
@@ -193,7 +193,7 @@ impl Pairings {
     }
 
     /// Pairs one Space in a document of its own.
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     fn single(config: Config) -> Self {
         Self {
             spaces: vec![config],
@@ -201,7 +201,7 @@ impl Pairings {
     }
 
     /// Returns the one pairing, refusing a document that holds several.
-    #[cfg(feature = "test-support")]
+    #[cfg(all(test, feature = "test-support"))]
     fn one(&self) -> Result<Config> {
         match self.spaces.as_slice() {
             [config] => Ok(config.clone()),
@@ -2838,5 +2838,71 @@ mod pairings_tests {
         .unwrap_err()
         .to_string();
         assert!(error.contains("configuration directory"), "{error}");
+    }
+}
+
+#[cfg(test)]
+mod remote_pairing_tests {
+    use crate::client::StartedPairing;
+
+    use super::wait_for_remote_approval;
+
+    /// Serves a poll that fails once, reports pending once, then approves.
+    async fn flaky_pairing() -> String {
+        use std::sync::{Arc, Mutex};
+
+        use axum::Json;
+        use axum::Router;
+        use axum::extract::State;
+        use axum::http::StatusCode;
+        use axum::response::{IntoResponse as _, Response};
+        use axum::routing::post;
+
+        async fn poll(
+            State(polls): State<Arc<Mutex<usize>>>,
+            Json(_): Json<serde_json::Value>,
+        ) -> Response {
+            let mut polls = polls.lock().unwrap();
+            *polls += 1;
+            match *polls {
+                1 => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+                2 => Json(serde_json::json!({"state": "pending"})).into_response(),
+                _ => Json(serde_json::json!({
+                    "state": "approved",
+                    "computer": "01890a5d-ac96-774b-bcce-b302099a8057",
+                }))
+                .into_response(),
+            }
+        }
+
+        let app = Router::new()
+            .route("/api/computers/pair/{device}", post(poll))
+            .with_state(Arc::new(Mutex::new(0_usize)));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("the fake Space listens");
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        base
+    }
+
+    #[tokio::test]
+    async fn a_transient_poll_failure_is_retried_until_approval() {
+        let space = flaky_pairing().await;
+        let started = StartedPairing {
+            device: "device-1".to_owned(),
+            code: "ABCDEFGH".to_owned(),
+            expires_in: 30,
+            interval: 1,
+        };
+
+        let approved = wait_for_remote_approval(&space, &started, "poll-secret")
+            .await
+            .expect("a failed poll must not lose a later approval");
+
+        assert_eq!(approved, "01890a5d-ac96-774b-bcce-b302099a8057");
     }
 }

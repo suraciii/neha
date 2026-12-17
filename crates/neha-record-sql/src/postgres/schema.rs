@@ -2243,6 +2243,61 @@ mod tests {
         );
     }
 
+    /// One isolated schema covers the fresh-baseline repair paths that used to
+    /// each initialize their own schema: the ready Task index, expanded Run
+    /// columns, the Message-cursor projection's forced RLS plus manifest
+    /// marker reset, and the Standing firing history column. The Standing
+    /// table is dropped last to prove a legacy partial schema stays partial.
+    #[tokio::test]
+    async fn postgres_fresh_baseline_repairs_are_fresh_expanded_and_legacy_guarded() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            return;
+        };
+        let (runtime, schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let admin = crate::postgres::test_admin_pool(&url, &schema)
+            .await
+            .unwrap();
+
+        assert_task_ready_index_contract(&admin).await;
+        assert_expanded_run_columns_idempotently(&admin).await;
+        assert_message_cursor_projection_rls_and_marker_reset(&runtime, &admin).await;
+        assert_standing_firing_seq_contract(&admin).await;
+
+        runtime.close().await;
+        admin.close().await;
+        crate::postgres::drop_test_schema(&url, &schema)
+            .await
+            .unwrap();
+    }
+
+    /// One isolated schema covers the schema-version gating and expansion
+    /// paths that used to create separate schemas: the schema 46 compute-pool
+    /// contract on a fresh baseline, the schema 42 legacy Run-end upgrade, the
+    /// refusal of a schema missing expanded objects until the owner runs the
+    /// explicit expansion, and the schema 45 archive-ledger column probe. The
+    /// archive probe leaves the schema incomplete and therefore runs last.
+    #[tokio::test]
+    async fn postgres_version_contracts_guard_expand_and_preserve_legacy_baselines() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            return;
+        };
+        let (runtime, schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let admin = crate::postgres::test_admin_pool(&url, &schema)
+            .await
+            .unwrap();
+
+        assert_v46_cluster_compute_pool_contract(&runtime, &admin).await;
+        assert_legacy_run_end_taint_upgrade(&runtime, &admin).await;
+        assert_missing_expanded_objects_require_expand(&runtime, &admin).await;
+        assert_v45_archive_table_column_contract(&runtime, &admin).await;
+
+        runtime.close().await;
+        admin.close().await;
+        crate::postgres::drop_test_schema(&url, &schema)
+            .await
+            .unwrap();
+    }
+
     #[test]
     fn every_space_table_is_selected_for_security_and_starts_with_space_id() {
         assert!(SPACE_TABLES.contains(&"space_leases"));
@@ -2647,18 +2702,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn postgres_task_ready_index_is_fresh_expanded_and_legacy_guarded() {
-        let Some(url) = crate::postgres::test_database_url() else {
-            return;
-        };
-
-        let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
-        let admin = crate::postgres::test_admin_pool(&url, &schema)
-            .await
-            .unwrap();
-        crate::postgres::initialize(&admin).await.unwrap();
-        crate::postgres::initialize(&admin).await.unwrap();
+    async fn assert_task_ready_index_contract(admin: &sqlx::PgPool) {
         let mut connection = admin.acquire().await.unwrap();
         let count: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM pg_indexes \
@@ -2729,21 +2773,12 @@ mod tests {
         assert!(predicate.contains("STATE = 'READY'"), "{definition}");
         assert!(predicate.contains("ACTIVE_RUN_ID IS NULL"), "{definition}");
         drop(connection);
-        pool.close().await;
-        crate::postgres::drop_test_schema(&url, &schema)
-            .await
-            .unwrap();
     }
 
-    #[tokio::test]
-    async fn postgres_v45_archive_table_requires_every_column() {
-        let Some(url) = crate::postgres::test_database_url() else {
-            return;
-        };
-        let (runtime, schema) = crate::postgres::test_pool(&url).await.unwrap();
-        let admin = crate::postgres::test_admin_pool(&url, &schema)
-            .await
-            .unwrap();
+    async fn assert_v45_archive_table_column_contract(
+        runtime: &sqlx::PgPool,
+        admin: &sqlx::PgPool,
+    ) {
         let mut connection = admin.acquire().await.unwrap();
         assert!(super::v45_tables_present(&mut connection).await.unwrap());
         sqlx::query("ALTER TABLE computer_workspace_archives DROP COLUMN object_key")
@@ -2755,27 +2790,19 @@ mod tests {
             "a half-shaped archive ledger is not ready"
         );
         drop(connection);
-        let error = crate::postgres::verify_schema_versions(&runtime)
+        let error = crate::postgres::verify_schema_versions(runtime)
             .await
             .unwrap_err();
         assert!(
             error.to_string().contains("migrate-schema --expand"),
             "{error}"
         );
-        crate::postgres::drop_test_schema(&url, &schema)
-            .await
-            .unwrap();
     }
 
-    #[tokio::test]
-    async fn postgres_v46_cluster_compute_pool_requires_the_column_and_index_contract() {
-        let Some(url) = crate::postgres::test_database_url() else {
-            return;
-        };
-        let (runtime, schema) = crate::postgres::test_pool(&url).await.unwrap();
-        let admin = crate::postgres::test_admin_pool(&url, &schema)
-            .await
-            .unwrap();
+    async fn assert_v46_cluster_compute_pool_contract(
+        runtime: &sqlx::PgPool,
+        admin: &sqlx::PgPool,
+    ) {
         let mut connection = admin.acquire().await.unwrap();
         assert!(super::v46_schema_present(&mut connection).await.unwrap());
         sqlx::query("DROP INDEX cluster_nodes_compute_pool")
@@ -2850,7 +2877,7 @@ mod tests {
             "the compute pool column is part of schema 46"
         );
         drop(connection);
-        let error = crate::postgres::verify_schema_versions(&runtime)
+        let error = crate::postgres::verify_schema_versions(runtime)
             .await
             .unwrap_err();
         assert!(
@@ -2861,23 +2888,15 @@ mod tests {
         super::ensure_cluster_schema(&mut connection).await.unwrap();
         assert!(super::v46_schema_present(&mut connection).await.unwrap());
         drop(connection);
-        crate::postgres::verify_schema_versions(&runtime)
-            .await
-            .unwrap();
-        crate::postgres::drop_test_schema(&url, &schema)
+        crate::postgres::verify_schema_versions(runtime)
             .await
             .unwrap();
     }
 
-    #[tokio::test]
-    async fn postgres_v38_with_missing_expanded_objects_requires_expand() {
-        let Some(url) = crate::postgres::test_database_url() else {
-            return;
-        };
-        let (_pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
-        let admin = crate::postgres::test_admin_pool(&url, &schema)
-            .await
-            .unwrap();
+    async fn assert_missing_expanded_objects_require_expand(
+        runtime: &sqlx::PgPool,
+        admin: &sqlx::PgPool,
+    ) {
         let mut connection = admin.acquire().await.unwrap();
         assert_search_indexes(&mut connection).await;
         sqlx::query("UPDATE neha_schema SET version = $1, min_reader_version = $1")
@@ -2931,14 +2950,14 @@ mod tests {
                 .unwrap();
         }
         drop(connection);
-        let error = crate::postgres::verify_schema_versions(&_pool)
+        let error = crate::postgres::verify_schema_versions(runtime)
             .await
             .unwrap_err();
         assert!(
             error.to_string().contains("migrate-schema --expand"),
             "{error}"
         );
-        let error = super::initialize(&admin).await.unwrap_err();
+        let error = super::initialize(admin).await.unwrap_err();
         assert!(
             matches!(
                 &error,
@@ -2978,7 +2997,7 @@ mod tests {
         // consult the startup presence gate that just refused this database.
         super::expand_space_in_tx(&mut connection).await.unwrap();
         drop(connection);
-        super::initialize(&admin).await.unwrap();
+        super::initialize(admin).await.unwrap();
         let mut connection = admin.acquire().await.unwrap();
         assert_search_indexes(&mut connection).await;
         let count: i64 = sqlx::query_scalar(
@@ -3011,21 +3030,11 @@ mod tests {
                 .unwrap();
             assert!(present, "expand did not create {table}");
         }
-        crate::postgres::drop_test_schema(&url, &schema)
-            .await
-            .unwrap();
     }
-    #[tokio::test]
-    async fn postgres_ensure_adds_expanded_run_columns_idempotently() {
-        let Some(url) = crate::postgres::test_database_url() else {
-            return;
-        };
+
+    async fn assert_expanded_run_columns_idempotently(admin: &sqlx::PgPool) {
         use sqlx::Connection as _;
 
-        let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
-        let admin = crate::postgres::test_admin_pool(&url, &schema)
-            .await
-            .unwrap();
         let mut connection = admin.acquire().await.unwrap();
         let mut transaction = connection.begin().await.unwrap();
         for column in [
@@ -3125,23 +3134,11 @@ mod tests {
         assert_eq!(version, SCHEMA_VERSION);
         transaction.commit().await.unwrap();
         drop(connection);
-        pool.close().await;
-        crate::postgres::drop_test_schema(&url, &schema)
-            .await
-            .unwrap();
     }
 
-    #[tokio::test]
-    async fn postgres_upgrade_keeps_a_legacy_run_end_without_a_taint() {
-        let Some(url) = crate::postgres::test_database_url() else {
-            return;
-        };
+    async fn assert_legacy_run_end_taint_upgrade(runtime: &sqlx::PgPool, admin: &sqlx::PgPool) {
         use sqlx::Connection as _;
 
-        let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
-        let admin = crate::postgres::test_admin_pool(&url, &schema)
-            .await
-            .unwrap();
         let mut connection = admin.acquire().await.unwrap();
         // Simulate the previous baseline: no taint column yet.
         sqlx::query("ALTER TABLE proj_runs DROP COLUMN tainted")
@@ -3155,7 +3152,7 @@ mod tests {
         // A Run ended before the column existed.
         let space = neha::id::Id::new();
         {
-            let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
+            let mut tx = crate::db::ScopedPgTx::begin_space_tx(runtime, space)
                 .await
                 .unwrap();
             sqlx::query(
@@ -3194,7 +3191,7 @@ mod tests {
         .unwrap();
         assert_eq!(shape, ("integer".to_owned(), "YES".to_owned(), None));
         let tainted: Option<i32> = {
-            let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
+            let mut tx = crate::db::ScopedPgTx::begin_read(runtime, space)
                 .await
                 .unwrap();
             let value = sqlx::query_scalar(
@@ -3219,23 +3216,11 @@ mod tests {
             version, 42,
             "an existing baseline keeps its physical version"
         );
-        pool.close().await;
-        crate::postgres::drop_test_schema(&url, &schema)
-            .await
-            .unwrap();
     }
 
-    #[tokio::test]
-    async fn postgres_standing_firing_seq_is_fresh_expanded_legacy_guarded_and_idempotent() {
-        let Some(url) = crate::postgres::test_database_url() else {
-            return;
-        };
+    async fn assert_standing_firing_seq_contract(admin: &sqlx::PgPool) {
         use sqlx::Connection as _;
 
-        let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
-        let admin = crate::postgres::test_admin_pool(&url, &schema)
-            .await
-            .unwrap();
         let mut connection = admin.acquire().await.unwrap();
         let mut transaction = connection.begin().await.unwrap();
         async fn shape(
@@ -3320,30 +3305,19 @@ mod tests {
         assert!(!present, "a legacy partial schema stays partial");
         transaction.commit().await.unwrap();
         drop(connection);
-        pool.close().await;
-        crate::postgres::drop_test_schema(&url, &schema)
-            .await
-            .unwrap();
     }
 
-    #[tokio::test]
-    async fn postgres_expands_message_cursors_with_forced_rls_and_resets_manifest_four() {
-        let Some(url) = crate::postgres::test_database_url() else {
-            return;
-        };
-        let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
-        let admin = crate::postgres::test_admin_pool(&url, &schema)
-            .await
-            .unwrap();
-        crate::postgres::initialize(&admin).await.unwrap();
-
+    async fn assert_message_cursor_projection_rls_and_marker_reset(
+        runtime: &sqlx::PgPool,
+        admin: &sqlx::PgPool,
+    ) {
         let key: Vec<String> = sqlx::query_scalar(
             "SELECT a.attname FROM pg_index i \
              JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey) \
              WHERE i.indrelid = 'proj_message_cursors'::regclass AND i.indisprimary \
              ORDER BY a.attnum",
         )
-        .fetch_all(&admin)
+        .fetch_all(admin)
         .await
         .unwrap();
         assert_eq!(key, ["space_id", "chat_id", "message_id", "seq"]);
@@ -3352,7 +3326,7 @@ mod tests {
              WHERE schemaname = current_schema() \
                AND indexname = 'proj_message_cursors_chat_seq'",
         )
-        .fetch_one(&admin)
+        .fetch_one(admin)
         .await
         .unwrap();
         assert!(index.contains("(space_id, chat_id, seq)"), "{index}");
@@ -3361,7 +3335,7 @@ mod tests {
              WHERE schemaname = current_schema() \
                AND indexname = 'proj_message_cursors_chat_thread_seq'",
         )
-        .fetch_one(&admin)
+        .fetch_one(admin)
         .await
         .unwrap();
         assert!(
@@ -3372,7 +3346,7 @@ mod tests {
             "SELECT relrowsecurity, relforcerowsecurity FROM pg_class \
              WHERE oid = 'proj_message_cursors'::regclass",
         )
-        .fetch_one(&admin)
+        .fetch_one(admin)
         .await
         .unwrap();
         assert!(
@@ -3384,7 +3358,7 @@ mod tests {
              WHERE schemaname = current_schema() AND tablename = 'proj_message_cursors' \
              AND policyname = 'neha_space_isolation'",
         )
-        .fetch_one(&admin)
+        .fetch_one(admin)
         .await
         .unwrap();
         assert_eq!(policies, 1);
@@ -3394,7 +3368,7 @@ mod tests {
         // Space open rebuilds from seq0.
         let space = neha::id::Id::new();
         {
-            let mut tx = crate::db::ScopedPgTx::begin_space_tx(&pool, space)
+            let mut tx = crate::db::ScopedPgTx::begin_space_tx(runtime, space)
                 .await
                 .unwrap();
             sqlx::query(
@@ -3409,12 +3383,12 @@ mod tests {
             tx.commit().await.unwrap();
         }
         sqlx::query("DROP TABLE proj_message_cursors")
-            .execute(&admin)
+            .execute(admin)
             .await
             .unwrap();
-        crate::postgres::initialize(&admin).await.unwrap();
+        crate::postgres::initialize(admin).await.unwrap();
         let cursor: Option<String> = {
-            let mut tx = crate::db::ScopedPgTx::begin_read(&pool, space)
+            let mut tx = crate::db::ScopedPgTx::begin_read(runtime, space)
                 .await
                 .unwrap();
             sqlx::query_scalar(
@@ -3428,14 +3402,10 @@ mod tests {
         assert_eq!(cursor, None, "the missing table must invalidate trust");
         let present: bool =
             sqlx::query_scalar("SELECT to_regclass('proj_message_cursors') IS NOT NULL")
-                .fetch_one(&admin)
+                .fetch_one(admin)
                 .await
                 .unwrap();
         assert!(present);
-        pool.close().await;
-        crate::postgres::drop_test_schema(&url, &schema)
-            .await
-            .unwrap();
     }
 
     #[tokio::test]

@@ -6442,10 +6442,12 @@ mod tests {
             );
             return;
         };
+        // One shared Space schema serves all eight policy and transfer cases;
+        // each case isolates its rows under a fresh random space_id.
+        let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
         for (label, idle_days, enabled) in [("idle-zero", 0_u32, true), ("always-on", 7_u32, false)]
         {
             for restore in [false, true] {
-                let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
                 let space = Id::new();
                 let record = open_record((*pool).clone(), space).await;
                 record.set_workspace_archive_idle_days(idle_days);

@@ -786,7 +786,7 @@ mod tests {
             "{error}"
         );
         decoy_pool.close().await;
-        super::initialize(&admin).await.unwrap();
+        restore_event_delete_guard(&admin).await;
         super::verify_schema_versions(&pool).await.unwrap();
 
         // The guard must be SECURITY DEFINER.
@@ -799,7 +799,7 @@ mod tests {
         .unwrap();
         let error = super::verify_schema_versions(&pool).await.unwrap_err();
         assert!(error.to_string().contains("SECURITY DEFINER"), "{error}");
-        super::initialize(&admin).await.unwrap();
+        restore_event_delete_guard(&admin).await;
 
         // The configured runtime role must be able to execute the guard.
         sqlx::query("REVOKE EXECUTE ON FUNCTION neha_purge_space_events(UUID) FROM neha_runtime")
@@ -808,7 +808,7 @@ mod tests {
             .unwrap();
         let error = super::verify_schema_versions(&pool).await.unwrap_err();
         assert!(error.to_string().contains("cannot execute"), "{error}");
-        super::initialize(&admin).await.unwrap();
+        restore_event_delete_guard(&admin).await;
         super::verify_schema_versions(&pool).await.unwrap();
 
         sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {decoy} CASCADE")))
@@ -818,6 +818,18 @@ mod tests {
         pool.close().await;
         admin.close().await;
         drop_test_schema(&url, &schema).await.unwrap();
+    }
+
+    /// Re-applies the owner-side event-delete guard without re-running the
+    /// whole schema convergence on the already-initialized fixture schema.
+    async fn restore_event_delete_guard(admin: &super::PgPool) {
+        let mut connection = admin.acquire().await.unwrap();
+        super::schema::ensure_event_delete_guard(&mut connection)
+            .await
+            .unwrap();
+        super::schema::grant_runtime_role(&mut connection)
+            .await
+            .unwrap();
     }
 
     #[tokio::test]

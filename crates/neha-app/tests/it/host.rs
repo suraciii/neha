@@ -3078,16 +3078,6 @@ async fn take_admin_requests(requests: &Arc<Mutex<Vec<String>>>) -> Vec<String> 
     std::mem::take(&mut *requests.lock().await)
 }
 
-#[test]
-fn a_localhost_subdomain_is_loopback() {
-    assert!(neha_app::computer::test_support::is_loopback_space_url(
-        "http://work.localhost:7337"
-    ));
-    assert!(!neha_app::computer::test_support::is_loopback_space_url(
-        "http://work.example.com"
-    ));
-}
-
 fn saved_deployment_with_token(
     credential: &Path,
     server: &str,
