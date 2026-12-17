@@ -908,7 +908,7 @@ export default function AdminPluginsTab(props: { busy: boolean }) {
               </Show>
               <Show when={settingsNotice()}>
                 {(message) => (
-                  <Banner tone="success" role="status">
+                  <Banner tone="success" role="status" class="host__notice">
                     {message()}
                   </Banner>
                 )}
@@ -1049,7 +1049,7 @@ export default function AdminPluginsTab(props: { busy: boolean }) {
 
           <Show when={oauthNotice()}>
             {(message) => (
-              <Banner tone="success" role="status">
+              <Banner tone="success" role="status" class="host__notice">
                 {message()}
               </Banner>
             )}

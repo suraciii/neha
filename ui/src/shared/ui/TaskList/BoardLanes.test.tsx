@@ -63,6 +63,7 @@ describe("BoardLanes stylesheet", () => {
     const stackedRules = rulesIn(stackedContainer);
     const card = declarationsOf(ruleFor(stackedRules, ".board-lanes__card"));
     expect(card.get("display")).toBe("grid");
+    expect(card.get("gap")).toBe("0 var(--gap-cluster)");
     expect(card.get("padding")).toBe("var(--sp-3) var(--sp-4)");
     expect(card.get("border-radius")).toBe("var(--r-card-phone)");
     expect(declarationsOf(ruleFor(stackedRules, ".board-lanes__lanes")).get("gap")).toBe(

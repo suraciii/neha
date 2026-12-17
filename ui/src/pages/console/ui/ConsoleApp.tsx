@@ -1168,9 +1168,17 @@ export default function ConsoleApp() {
           actions={
             <div class="host__bar-actions">
               <Show when={singleOrigin() && account()}>
-                <Button variant="quiet" class="console__back" href="/">
+                <Button
+                  variant="quiet"
+                  class="console__back"
+                  href="/"
+                  ariaLabel={t("console.backToSpace", { name: spaceLabel() })}
+                >
+                  <span class="console__back-icon" aria-hidden="true">
+                    ←
+                  </span>
                   <span class="console__back-label">
-                    ← {t("console.backToSpace", { name: spaceLabel() })}
+                    {t("console.backToSpace", { name: spaceLabel() })}
                   </span>
                 </Button>
               </Show>

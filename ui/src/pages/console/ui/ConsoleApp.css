@@ -33,6 +33,7 @@
   /* The Console bar is the shared PageHeader rail. Its brand sits at the start
      and its actions keep the right edge, with no title to push them there. */
   .console__bar .page__actions {
+    flex: 0 1 auto;
     margin-inline-start: auto;
     min-width: 0;
   }
@@ -52,11 +53,12 @@
 
   .host__bar-actions {
     display: flex;
+    flex: 0 1 auto;
     align-items: center;
     justify-content: flex-end;
     flex-wrap: nowrap;
     min-width: 0;
-    gap: 12px;
+    gap: var(--sp-2);
   }
 
   .host__who {
@@ -1266,10 +1268,6 @@
   }
 
   @media (max-width: 560px) {
-    .console__bar .host__who {
-      display: none;
-    }
-
     .host__space-delete-actions .btn,
     .host__space-leave-actions .btn {
       flex: 1 1 140px;
@@ -1459,7 +1457,9 @@
 
   @media (max-width: 900px) {
     /* The Console bar keeps the shared 52px rail and adds the device's safe
-       insets because the entry owns the page edge. */
+       insets because the entry owns the page edge. The actions may shrink:
+       the account name folds away and Back becomes one square glyph, so the
+       single line never pushes the header past 320px. */
     .console__bar {
       gap: var(--sp-2);
       padding: calc(10px + var(--safe-top)) calc(var(--gutter-page) + var(--safe-right)) 10px
@@ -1470,6 +1470,7 @@
       font-size: 16px;
     }
   }
+
   /* ==========================================================================
    Console shell
    The Deployment's own surface pairs a quiet left navigation with the section's
@@ -1518,6 +1519,10 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .console__back-icon {
+    display: none;
   }
 
   .console__nav {
@@ -1594,6 +1599,38 @@
     .console__nav-item {
       flex: none;
       white-space: nowrap;
+    }
+  }
+
+  @media (max-width: 900px) {
+    /* The actions may shrink: the account name folds away and Back becomes one
+       square glyph, so the single-line Console bar never overflows at 320px. */
+    .console__bar .page__actions,
+    .host__bar-actions {
+      flex: 1 1 auto;
+      justify-content: flex-end;
+    }
+
+    .console__bar .host__who {
+      display: none;
+    }
+
+    .console__back {
+      max-width: none;
+    }
+
+    .console__back-icon {
+      display: inline;
+    }
+
+    .console__back-label {
+      display: none;
+    }
+  }
+
+  @media (max-width: 360px) {
+    .console__brand-name {
+      display: none;
     }
   }
 }

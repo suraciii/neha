@@ -314,7 +314,9 @@ export default function SpacesHome(props: SpacesHomeProps) {
               </form>
             </Show>
             <Show when={props.state.emailVerificationError}>
-              <Banner tone="error">{props.state.emailVerificationError}</Banner>
+              <Banner tone="error" class="host__verify-error">
+                {props.state.emailVerificationError}
+              </Banner>
             </Show>
           </section>
         </Show>

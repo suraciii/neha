@@ -81,7 +81,11 @@ export default function JoinView(props: JoinViewProps) {
         <section class="host__card">
           <h1>{t("console.join.title")}</h1>
           <Show when={oauthError()}>
-            {(code) => <Banner tone="error">{oauthErrorText(code())}</Banner>}
+            {(code) => (
+              <Banner tone="error" class="host__error">
+                {oauthErrorText(code())}
+              </Banner>
+            )}
           </Show>
           <p class="host__muted">{t("console.join.missing")}</p>
           <Button variant="quiet" href="/">
@@ -96,7 +100,11 @@ export default function JoinView(props: JoinViewProps) {
           {props.account ? t("console.join.hint") : t("console.join.redeem_hint")}
         </p>
         <Show when={oauthError()}>
-          {(code) => <Banner tone="error">{oauthErrorText(code())}</Banner>}
+          {(code) => (
+            <Banner tone="error" class="host__error">
+              {oauthErrorText(code())}
+            </Banner>
+          )}
         </Show>
         <Show
           when={props.account}
@@ -220,10 +228,12 @@ export default function JoinView(props: JoinViewProps) {
               </p>
             </Show>
             <Show when={props.inviteQuotaFailed}>
-              <Banner tone="error">{t("console.error.generic")}</Banner>
+              <Banner tone="error" class="host__error">
+                {t("console.error.generic")}
+              </Banner>
             </Show>
             <Show when={props.inviteQuotaEnough}>
-              <Banner tone="success" role="status">
+              <Banner tone="success" role="status" class="host__notice">
                 {t("console.join.already_enough")}
               </Banner>
             </Show>

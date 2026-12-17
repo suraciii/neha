@@ -28,6 +28,67 @@ function cspContent(html: string): string | null {
   return match?.[1] ?? null;
 }
 
+type Directives = Map<string, string[]>;
+
+// A CSP is a directive set, not a substring: parse every directive and keep
+// its sources as a sorted set so a widened source or a repeated directive is
+// compared exactly rather than found somewhere inside the string.
+function parseCsp(policy: string, label: string): Directives {
+  const directives: Directives = new Map();
+  for (const raw of policy.split(";")) {
+    const tokens = raw.trim().split(/\s+/).filter(Boolean);
+    if (tokens.length === 0) continue;
+    const name = tokens[0]?.toLowerCase();
+    if (!name) continue;
+    if (directives.has(name)) throw new Error(`${label}: duplicate CSP directive ${name}`);
+    const sources = tokens.slice(1);
+    if (sources.includes("'none'") && sources.length > 1) {
+      throw new Error(`${label}: 'none' must stand alone in ${name}`);
+    }
+    directives.set(name, [...sources].sort());
+  }
+  return directives;
+}
+
+function sortedDirectives(directives: Directives): Record<string, string[]> {
+  return Object.fromEntries(
+    [...directives.entries()].sort(([left], [right]) => left.localeCompare(right)),
+  );
+}
+
+function expectCsp(policy: string, expected: Directives, label: string): void {
+  expect(sortedDirectives(parseCsp(policy, label)), label).toEqual(sortedDirectives(expected));
+}
+
+function directives(entries: Record<string, readonly string[]>): Directives {
+  return new Map(
+    Object.entries(entries).map(([name, sources]) => [name.toLowerCase(), [...sources].sort()]),
+  );
+}
+
+const DESKTOP_CSP = directives({
+  "default-src": ["'self'"],
+  "script-src": ["'self'"],
+  "style-src": ["'self'"],
+  "font-src": ["'self'"],
+  "img-src": ["'self'", "data:"],
+  "connect-src": ["'none'"],
+  "object-src": ["'none'"],
+  "base-uri": ["'none'"],
+  "form-action": ["'none'"],
+});
+
+// The Control Plane's own header, decoded from the Rust string literal, is the
+// single authority the Console meta policy mirrors.
+function controlPlaneCsp(): string {
+  const source = read("..", "crates", "neha-deployment", "src", "runtime", "space_routes.rs");
+  const at = source.indexOf('"content-security-policy"');
+  if (at < 0) throw new Error("no Control Plane content-security-policy");
+  const literal = source.slice(at).match(/HeaderValue::from_static\(\s*("(?:[^"\\]|\\.)*")/s)?.[1];
+  if (!literal) throw new Error("no Control Plane CSP literal");
+  return JSON.parse(literal.replace(/\\\r?\n\s*/g, "")) as string;
+}
+
 describe("the HTML entry shells", () => {
   it("keeps one phone-safe viewport on every entry", () => {
     for (const page of ["index.html", "console.html", "desktop.html", "spaces.html"]) {
@@ -40,39 +101,22 @@ describe("the HTML entry shells", () => {
     const desktop = cspContent(read("desktop.html"));
     const spaces = cspContent(read("spaces.html"));
     expect(desktop).not.toBeNull();
+    expect(spaces).not.toBeNull();
     expect(spaces).toBe(desktop);
-    for (const directive of [
-      "default-src 'self'",
-      "script-src 'self'",
-      "style-src 'self'",
-      "img-src 'self' data:",
-      "connect-src 'none'",
-      "object-src 'none'",
-      "base-uri 'none'",
-      "form-action 'none'",
-    ]) {
-      expect(desktop, directive).toContain(directive);
-    }
+    expectCsp(desktop ?? "", DESKTOP_CSP, "desktop.html");
+    expectCsp(spaces ?? "", DESKTOP_CSP, "spaces.html");
   });
 
   it("mirrors the Control Plane's security header in the Console policy", () => {
+    const header = parseCsp(controlPlaneCsp(), "Control Plane header");
+    // frame-ancestors is ignored in a meta policy by specification; every
+    // other directive must match the header exactly.
+    expect(header.has("frame-ancestors")).toBe(true);
+    const meta = new Map(header);
+    meta.delete("frame-ancestors");
     const consoleCsp = cspContent(read("console.html"));
     expect(consoleCsp).not.toBeNull();
-    for (const directive of [
-      "default-src 'self'",
-      "script-src 'self'",
-      "style-src 'self' 'unsafe-inline'",
-      "font-src 'self'",
-      "img-src 'self' data:",
-      "connect-src 'self'",
-      "object-src 'none'",
-      "base-uri 'none'",
-      "form-action 'self'",
-      "manifest-src 'self'",
-      "worker-src 'none'",
-    ]) {
-      expect(consoleCsp, directive).toContain(directive);
-    }
+    expectCsp(consoleCsp ?? "", meta, "console.html");
   });
 
   it("leaves the Space shell's CSP to the Space security header", () => {

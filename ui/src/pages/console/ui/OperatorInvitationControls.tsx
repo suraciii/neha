@@ -1,6 +1,6 @@
 //! Operator invitation controls in the administrator view.
 
-import { createSignal, createUniqueId, For, Show } from "solid-js";
+import { createEffect, createSignal, createUniqueId, For, Show } from "solid-js";
 import { t } from "@/shared/i18n";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
@@ -36,6 +36,14 @@ export default function OperatorInvitationControls(props: OperatorInvitationCont
   const quotaHintId = createUniqueId();
   const [copyFailed, setCopyFailed] = createSignal(false);
   let linkInput: HTMLInputElement | undefined;
+  // A failure belongs to the link it happened on; a newly generated link
+  // starts clean.
+  createEffect(
+    () => props.generatedLink,
+    () => {
+      setCopyFailed(false);
+    },
+  );
   return (
     <>
       <form

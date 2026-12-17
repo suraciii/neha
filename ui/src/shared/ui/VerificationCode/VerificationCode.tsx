@@ -23,13 +23,21 @@ export interface VerificationCodeProps {
 // surrounding layout through `class`, so the same component sits centred on the
 // approval page, in a connection dialog, and under the phone's connect title.
 export default function VerificationCode(props: VerificationCodeProps) {
+  let codeValue: HTMLElement | undefined;
   return (
     <div
       class={["verification-code", `verification-code--${props.size ?? "md"}`, props.class ?? ""]
         .filter(Boolean)
         .join(" ")}
     >
-      <code class="verification-code__value" aria-live={props.live ? "polite" : undefined}>
+      <code
+        ref={(element) => {
+          codeValue = element;
+        }}
+        class="verification-code__value"
+        tabindex="0"
+        aria-live={props.live ? "polite" : undefined}
+      >
         {props.code}
       </code>
       <CopyButton
@@ -38,6 +46,7 @@ export default function VerificationCode(props: VerificationCodeProps) {
         label={props.copyLabel}
         copiedLabel={props.copiedLabel}
         failedLabel={props.failedLabel}
+        fallbackElement={() => codeValue}
       />
     </div>
   );
