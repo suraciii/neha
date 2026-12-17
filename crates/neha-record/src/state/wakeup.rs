@@ -520,29 +520,52 @@ impl WakeupState {
     }
 }
 
-/// Reports whether `state` holds Run work a new owner must resume right away.
-///
-/// Queued and Running Runs, screen or denied-Approval waits that settle at
-/// startup, and finished non-cancelled Subagent Runs whose result no main Run
-/// read yet all need an owner active immediately. Ordinary human waits
-/// (Approvals, Questions, Credentials, and unanswered Takeovers) wait for a
-/// person and already publish any unattended `expires_at` via
-/// [`WakeupState::next_wakeup_at`].
-#[must_use]
-pub fn has_unfinished_work(state: &State) -> bool {
-    state.runs.values().any(|run| match run.status {
+/// Reports whether one Run holds work an owner must resume or settle right away.
+fn run_has_unfinished_work(state: &State, run: &crate::state::RunView) -> bool {
+    match run.status {
         crate::state::RunStatus::Queued | crate::state::RunStatus::Running => true,
         crate::state::RunStatus::Waiting => {
             crate::state::waits::startup_screen_resume(run).is_some()
-                || matches!(
-                    state.resume_kind(run),
-                    Some(crate::state::waits::ResumeKind::Denied)
-                )
+                || crate::state::waits::classify_resume(state, run).is_some()
         }
         crate::state::RunStatus::Succeeded | crate::state::RunStatus::Failed => {
             run.subagent.is_some() && !run.delivered
         }
         crate::state::RunStatus::Cancelled => false,
+    }
+}
+
+/// Reports whether `state` holds Run work a new owner must resume right away.
+///
+/// Queued and Running Runs, screen or already-decided waits (`Denied`,
+/// `Resumable`, `Recovering`) that settle at startup, and finished
+/// non-cancelled Subagent Runs whose result no main Run read yet all need an
+/// owner active immediately. Ordinary pending human waits (Approvals,
+/// Questions, Credentials, and unanswered Takeovers) wait for a person and
+/// already publish any unattended `expires_at` via
+/// [`WakeupState::next_wakeup_at`].
+#[must_use]
+pub fn has_unfinished_work(state: &State) -> bool {
+    state
+        .runs
+        .values()
+        .any(|run| run_has_unfinished_work(state, run))
+}
+
+/// Reports whether `state` holds any Run that must block Space passivation at
+/// `now`.
+///
+/// A Run blocks passivation iff it is:
+/// 1. `Queued` or `Running`;
+/// 2. `Waiting` with immediate resume work (`classify_resume` or
+///    `startup_screen_resume`) or a pending wait whose `expires_at <= now`;
+/// 3. `Succeeded` or `Failed` as an undelivered Subagent.
+#[must_use]
+pub fn has_passivation_blocking_runs(state: &State, now: Timestamp) -> bool {
+    state.runs.values().any(|run| {
+        run_has_unfinished_work(state, run)
+            || (run.status == crate::state::RunStatus::Waiting
+                && crate::state::waits::run_has_due_expiry(state, run, now))
     })
 }
 
@@ -624,7 +647,7 @@ pub fn event_affects_wakeup(kind: EventKind) -> bool {
 mod tests {
     use serde_json::json;
 
-    use super::{Id, Timestamp, WakeupState, has_unfinished_work};
+    use super::{Id, Timestamp, WakeupState, has_passivation_blocking_runs, has_unfinished_work};
     use crate::state::{RunStatus, State};
 
     fn run_view(
@@ -821,5 +844,232 @@ mod tests {
             wakeup.next_wakeup_at_for_drain(&denied_state, now),
             Some(now)
         );
+    }
+
+    #[test]
+    fn passivation_blocking_runs_distinguishes_human_waits_from_due_or_resumable_work() {
+        let now = Timestamp::from_microseconds(1_700_000_000_000_000).unwrap();
+        let future = Timestamp::from_microseconds(now.as_microseconds() + 60_000_000).unwrap();
+        let past = Timestamp::from_microseconds(now.as_microseconds() - 1_000_000).unwrap();
+
+        let make_approval =
+            |approval: Id, run: Id, expires_at: Option<Timestamp>| crate::state::ApprovalView {
+                approval,
+                run,
+                chat: Id::new(),
+                thread: None,
+                subagent_title: None,
+                bot: Id::new(),
+                acting: Id::new(),
+                computer: Id::new(),
+                transfer_from: None,
+                action: Id::new(),
+                step: 1,
+                index: 0,
+                call: "call-1".to_owned(),
+                tool: "run_shell".to_owned(),
+                arguments: json!({}),
+                summary: "Run command".to_owned(),
+                reason: neha::record::ApprovalReason::Rule,
+                ambiguous: false,
+                rule: None,
+                lasting_scope: None,
+                lasting_scope_display: None,
+                server: None,
+                skill: None,
+                script: None,
+                script_sha256: None,
+                grant_folder: None,
+                read_grant_folder: None,
+                cwd: None,
+                path_style: None,
+                ssh_settings: None,
+                transfer_from_settings: None,
+                ssh_host_key_fingerprint: None,
+                cautions: Vec::new(),
+                decided: None,
+                expires_at,
+                review_reason: None,
+                expired: false,
+                handoff: false,
+                seq: neha::seq::Seq::ZERO,
+            };
+
+        // 1. Queued and Running always block passivation.
+        for status in [RunStatus::Queued, RunStatus::Running] {
+            let mut state = State::default();
+            let run = Id::new();
+            state.runs.insert(run, run_view(run, status, None, false));
+            assert!(
+                has_passivation_blocking_runs(&state, now),
+                "{status:?} must block passivation"
+            );
+        }
+
+        // 2. Attended Approval/Question/Credential waits (no expires_at) allow passivation.
+        {
+            let mut state = State::default();
+            let run = Id::new();
+            let approval = Id::new();
+            let mut view = run_view(run, RunStatus::Waiting, None, false);
+            view.approval = Some(approval);
+            state.runs.insert(run, view);
+            state.approvals.push(make_approval(approval, run, None));
+            assert!(!has_passivation_blocking_runs(&state, now));
+        }
+
+        // 3. Future unattended waits allow passivation; due (expires_at <= now) waits block it.
+        for expires_at in [Some(future), Some(now), Some(past)] {
+            let expected_block = expires_at.is_some_and(|at| at <= now);
+
+            // Approval
+            let mut state = State::default();
+            let run = Id::new();
+            let approval = Id::new();
+            let mut view = run_view(run, RunStatus::Waiting, None, false);
+            view.approval = Some(approval);
+            state.runs.insert(run, view);
+            state
+                .approvals
+                .push(make_approval(approval, run, expires_at));
+            assert_eq!(
+                has_passivation_blocking_runs(&state, now),
+                expected_block,
+                "approval expires_at={expires_at:?}"
+            );
+
+            // Question
+            let mut q_state = State::default();
+            let q_run = Id::new();
+            let q_id = Id::new();
+            let mut q_view = run_view(q_run, RunStatus::Waiting, None, false);
+            q_view.question = Some(q_id);
+            q_state.runs.insert(q_run, q_view);
+            q_state.questions.insert(
+                q_id,
+                crate::state::QuestionView {
+                    question: q_id,
+                    message: Id::new(),
+                    run: q_run,
+                    chat: Id::new(),
+                    bot: Id::new(),
+                    acting: Id::new(),
+                    step: 1,
+                    index: 0,
+                    call: "ask-1".to_owned(),
+                    input: neha::record::QuestionInput {
+                        text: "Proceed?".to_owned(),
+                        options: None,
+                        detail: None,
+                    },
+                    decision: None,
+                    answer: None,
+                    expired: false,
+                    closed: false,
+                    expires_at,
+                    seq: neha::seq::Seq::ZERO,
+                },
+            );
+            assert_eq!(
+                has_passivation_blocking_runs(&q_state, now),
+                expected_block,
+                "question expires_at={expires_at:?}"
+            );
+
+            // Credential (VaultRequest)
+            let mut v_state = State::default();
+            let v_run = Id::new();
+            let v_id = Id::new();
+            let mut v_view = run_view(v_run, RunStatus::Waiting, None, false);
+            v_view.vault_request = Some(v_id);
+            v_state.runs.insert(v_run, v_view);
+            v_state.vault_requests.insert(
+                v_id,
+                crate::state::VaultRequestView {
+                    request: v_id,
+                    run: v_run,
+                    chat: Id::new(),
+                    bot: Id::new(),
+                    acting: Id::new(),
+                    step: 1,
+                    index: 0,
+                    call: "vault-1".to_owned(),
+                    kind: neha::vault::VaultKind::Secret,
+                    name: "API_KEY".to_owned(),
+                    label: "API Key".to_owned(),
+                    purpose: "Need API key".to_owned(),
+                    replace: None,
+                    template: None,
+                    schema: None,
+                    defaults: None,
+                    ephemeral_only: false,
+                    granted_entry: None,
+                    granted_persistent: false,
+                    saved: false,
+                    declined: false,
+                    expired: false,
+                    answered: false,
+                    expires_at,
+                    seq: neha::seq::Seq::ZERO,
+                },
+            );
+            assert_eq!(
+                has_passivation_blocking_runs(&v_state, now),
+                expected_block,
+                "vault_request expires_at={expires_at:?}"
+            );
+        }
+
+        // 4. Screen Control and declined Takeover(NotNow) block; unanswered/accepted Takeover allow.
+        for (reason, answer, expected_block) in [
+            (neha::record::RunWaitReason::Control, None, true),
+            (
+                neha::record::RunWaitReason::Takeover,
+                Some(neha::record::TakeoverAnswer::NotNow),
+                true,
+            ),
+            (neha::record::RunWaitReason::Takeover, None, false),
+            (
+                neha::record::RunWaitReason::Takeover,
+                Some(neha::record::TakeoverAnswer::TakeControl),
+                false,
+            ),
+        ] {
+            let mut state = State::default();
+            let run = Id::new();
+            let mut view = run_view(run, RunStatus::Waiting, None, false);
+            view.waiting = Some(crate::state::RunWaitView {
+                request: Some(Id::new()),
+                reason,
+                text: None,
+                answer,
+                computer: None,
+            });
+            state.runs.insert(run, view);
+            assert_eq!(
+                has_passivation_blocking_runs(&state, now),
+                expected_block,
+                "screen wait reason={reason:?} answer={answer:?}"
+            );
+        }
+
+        // 5. Undelivered Succeeded/Failed Subagent blocks; delivered or Cancelled Subagent allows.
+        for (status, delivered, expected_block) in [
+            (RunStatus::Succeeded, false, true),
+            (RunStatus::Failed, false, true),
+            (RunStatus::Succeeded, true, false),
+            (RunStatus::Cancelled, false, false),
+        ] {
+            let mut state = State::default();
+            let run = Id::new();
+            state
+                .runs
+                .insert(run, run_view(run, status, Some(Id::new()), delivered));
+            assert_eq!(
+                has_passivation_blocking_runs(&state, now),
+                expected_block,
+                "subagent status={status:?} delivered={delivered}"
+            );
+        }
     }
 }

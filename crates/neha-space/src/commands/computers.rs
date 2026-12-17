@@ -3958,9 +3958,11 @@ async fn computer_delete_with_space(
     )
     .await?;
     if appended.existing {
+        context.links.clear_metadata(computer);
         finish_hosted_delete(context, computer, deleted_archive).await;
         return recorded_outcome(context.store, command_id).await;
     }
+    context.links.clear_metadata(computer);
     if kind == "hosted" {
         finish_hosted_delete(context, computer, deleted_archive).await;
     }

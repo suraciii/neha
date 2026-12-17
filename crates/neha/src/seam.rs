@@ -29,7 +29,7 @@ impl SessionClient {
 }
 
 /// Which credential admitted a Space Session.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum DelegatedCredentialSource {
     /// The native Control Plane Bearer Session.
     HostSession,

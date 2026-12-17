@@ -87,13 +87,15 @@ impl ClusterRejoin {
 
 impl DeploymentRuntime {
     /// Returns the per-Space shutdown mutex that serializes every teardown of `id`.
-    async fn shutdown_lock(&self, id: Id) -> Arc<tokio::sync::Mutex<()>> {
+    pub(super) async fn shutdown_lock(&self, id: Id) -> Arc<tokio::sync::Mutex<()>> {
         let mut shutdowns = self.shutdowns.lock().await;
-        Arc::clone(
-            shutdowns
-                .entry(id)
-                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
-        )
+        if let Some(lock) = shutdowns.get(&id).and_then(std::sync::Weak::upgrade) {
+            return lock;
+        }
+        shutdowns.retain(|_, lock| lock.strong_count() > 0);
+        let lock = Arc::new(tokio::sync::Mutex::new(()));
+        shutdowns.insert(id, Arc::downgrade(&lock));
+        lock
     }
 
     /// Returns the per-Space gate that separates runtime publication from

@@ -1666,6 +1666,7 @@ async fn finish_deleted_bot(
     if let Some(cleanup) = background_cleanup(context) {
         cleanup.bot(bot).await;
     }
+    context.runs.retire_bot(bot).await;
     queued
 }
 

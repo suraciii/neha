@@ -925,7 +925,8 @@ impl SpaceServer {
                 .await;
         let (events, _) = broadcast::channel(256);
         let (revocations, _) = broadcast::channel(64);
-        let fanout = Arc::new(crate::server::FanoutRouter::default());
+        let initial_seq = store.last_seq().await?;
+        let fanout = Arc::new(crate::server::FanoutRouter::with_last_seq(initial_seq));
         store.set_publisher(Arc::new(crate::server::fanout::ServerEventPublisher::new(
             events.clone(),
             store.shared_state(),
@@ -976,6 +977,11 @@ impl SpaceServer {
         }
 
         let state = store.shared_state();
+        // Reseed pending FirstUseLocal claims on cold-wake startup so a second
+        // lane cannot race a duplicate first-use card after passivation.
+        if let Ok(snapshot) = state.read() {
+            runs.reseed_first_use(&snapshot);
+        }
         // Hosted Compute is billed only for worker-backed Computers. A Local
         // deployment is always free and must ignore the hosted rate setting.
         let compute_meter = worker_runtime.as_ref().map(|worker| {
@@ -1078,6 +1084,8 @@ impl SpaceServer {
             pairs: Mutex::new(PairLimiter::default()),
             pair_polls: Mutex::new(PairLimiter::default()),
             pair_work: tokio::sync::Semaphore::new(ANONYMOUS_PAIR_PERMITS),
+            catchup_work: tokio::sync::Semaphore::new(super::CATCHUP_RECOVERY_PERMITS),
+            session_liveness: super::delegated::SessionLivenessCache::default(),
             start_ticket: Mutex::new(None),
             closed,
             ws_clients: AtomicU64::new(0),
@@ -1125,11 +1133,13 @@ impl SpaceServer {
     /// holds its own lock and never waits on this one.
     pub(super) fn upload_lock(&self, chat: Id) -> Arc<tokio::sync::Mutex<()>> {
         let mut locks = self.uploads.lock().expect("upload lock");
-        Arc::clone(
-            locks
-                .entry(chat)
-                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
-        )
+        if let Some(lock) = locks.get(&chat).and_then(std::sync::Weak::upgrade) {
+            return lock;
+        }
+        locks.retain(|_, lock| lock.strong_count() > 0);
+        let lock = Arc::new(tokio::sync::Mutex::new(()));
+        locks.insert(chat, Arc::downgrade(&lock));
+        lock
     }
 
     /// Returns whether the Space has stopped accepting work.
@@ -1191,13 +1201,14 @@ impl SpaceServer {
         }
     }
 
-    /// Returns whether all four passivity conditions held for the idle window.
+    /// Returns whether all passivity conditions held for the idle window.
     #[cfg(feature = "postgres")]
     pub(crate) fn passivation_due(&self, idle_window: Duration) -> bool {
+        let now = self.expiry.clock().now();
         let busy_runs = self
             .state
             .read()
-            .is_ok_and(|state| state.runs.values().any(|run| run.status.is_active()));
+            .is_ok_and(|state| crate::state::wakeup::has_passivation_blocking_runs(&state, now));
         let busy = self.ws_clients.load(Ordering::SeqCst) > 0
             || busy_runs
             || self.workers_running.load(Ordering::SeqCst) > 0
@@ -1462,6 +1473,7 @@ impl SpaceServer {
         self.closed.store(true, Ordering::SeqCst);
         self.runs.stop();
         self.fanout.clear();
+        self.session_liveness.clear();
         self.presence.clear();
         let _ = self.stopping.send(());
     }
@@ -3477,6 +3489,131 @@ mod workspace_archive_start_tests {
             "with no transfer the ordinary idle passivation still applies"
         );
         server.close();
+    }
+
+    #[tokio::test]
+    async fn passivation_due_allows_attended_waiting_run_and_blocks_due_expiry() {
+        use crate::clock::Clock as _;
+
+        let directory = tempfile::tempdir().unwrap();
+        let home = crate::home::Home::open(directory.path()).unwrap();
+        let clock = Arc::new(crate::clock::ManualClock::default());
+        clock.pause();
+        let running = crate::server::start_with_clock(
+            home,
+            0,
+            Arc::clone(&clock) as Arc<dyn crate::clock::Clock>,
+        )
+        .await
+        .unwrap();
+        let server = &running.server;
+        let now = clock.now();
+        let future =
+            neha::time::Timestamp::from_microseconds(now.as_microseconds() + 60_000_000).unwrap();
+
+        let run_id = Id::new();
+        let approval_id = Id::new();
+        let run: crate::state::RunView = serde_json::from_value(serde_json::json!({
+            "id": run_id,
+            "chat": Id::new(),
+            "bot": Id::new(),
+            "acting": Id::new(),
+            "command": run_id,
+            "message": Id::new(),
+            "seq": "1",
+            "status": "waiting",
+            "reply": null,
+            "usage": null,
+            "error": null,
+            "approval": approval_id,
+            "vault_request": null,
+            "question": null,
+            "cwd": null,
+            "cwd_writable": false,
+            "once_grant": null,
+            "steps": [],
+            "actions": [],
+            "plan": [],
+            "subagent": null,
+        }))
+        .unwrap();
+        let approval = crate::state::ApprovalView {
+            approval: approval_id,
+            run: run_id,
+            chat: run.chat,
+            thread: None,
+            subagent_title: None,
+            bot: run.bot,
+            acting: run.acting,
+            computer: Id::new(),
+            transfer_from: None,
+            action: Id::new(),
+            step: 1,
+            index: 0,
+            call: "call-1".to_owned(),
+            tool: "run_shell".to_owned(),
+            arguments: serde_json::json!({}),
+            summary: "Wait for user".to_owned(),
+            reason: neha::record::ApprovalReason::Rule,
+            ambiguous: false,
+            rule: None,
+            lasting_scope: None,
+            lasting_scope_display: None,
+            server: None,
+            skill: None,
+            script: None,
+            script_sha256: None,
+            grant_folder: None,
+            read_grant_folder: None,
+            cwd: None,
+            path_style: None,
+            ssh_settings: None,
+            transfer_from_settings: None,
+            ssh_host_key_fingerprint: None,
+            cautions: Vec::new(),
+            decided: None,
+            expires_at: None,
+            review_reason: None,
+            expired: false,
+            handoff: false,
+            seq: neha::seq::Seq::ZERO,
+        };
+        {
+            let mut state = server.state.write().unwrap();
+            state.runs.insert(run_id, run);
+            state.approvals.push(approval);
+        }
+
+        // Attended wait (no expires_at) allows passivation.
+        assert!(
+            crate::server::test_support::passivation_due_for_test(
+                server,
+                std::time::Duration::ZERO
+            ),
+            "an attended Waiting Run must not pin the Space warm"
+        );
+
+        // Future unattended wait (expires_at > now) still allows passivation.
+        server.state.write().unwrap().approvals[0].expires_at = Some(future);
+        assert!(
+            crate::server::test_support::passivation_due_for_test(
+                server,
+                std::time::Duration::ZERO
+            ),
+            "an unattended wait with a future deadline allows passivation"
+        );
+
+        // Once clock reaches expires_at, passivation must be blocked so the due expiry runs.
+        clock.advance(std::time::Duration::from_secs(60));
+        assert!(
+            !crate::server::test_support::passivation_due_for_test(
+                server,
+                std::time::Duration::ZERO
+            ),
+            "a due Waiting Run expiry (expires_at <= now) must block passivation"
+        );
+
+        running.shutdown().await;
     }
 }
 

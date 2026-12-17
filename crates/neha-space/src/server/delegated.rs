@@ -1,7 +1,8 @@
 //! Control Plane handoffs, token resolution, and Session liveness.
 
-use std::collections::HashSet;
-use std::sync::Arc;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
@@ -16,6 +17,130 @@ use crate::identity::{Authenticated, DelegatedCredentialSource, Session, Session
 use super::{
     ApiError, DELEGATED_ISSUER, DelegatedSignIn, SpaceServer, identity_error, resolve_headers,
 };
+
+/// How long a positive Session liveness check may be reused on the per-event
+/// live fanout hot path.
+pub(super) const SESSION_LIVENESS_TTL: Duration = Duration::from_secs(2);
+/// Soft entry threshold above which expired cache entries are pruned on insert.
+const SESSION_LIVENESS_PRUNE_THRESHOLD: usize = 256;
+
+#[derive(Default)]
+struct LivenessState {
+    epoch: u64,
+    last_pruned: Option<Instant>,
+    entries: HashMap<(Id, Id, DelegatedCredentialSource), Instant>,
+}
+
+/// Bounded positive-only Session liveness cache for high-frequency live fanout.
+///
+/// Only `Ok(true)` decisions are cached and only for [`SESSION_LIVENESS_TTL`].
+/// Every local or delegated revocation immediately evicts matching entries and
+/// advances `epoch` so an in-flight authority check cannot repopulate a revoked
+/// Session. Low-frequency control boundaries bypass this cache completely.
+#[derive(Default)]
+pub(crate) struct SessionLivenessCache {
+    state: Mutex<LivenessState>,
+}
+
+impl SessionLivenessCache {
+    pub(crate) fn epoch(&self) -> u64 {
+        self.state.lock().expect("session liveness cache").epoch
+    }
+
+    pub(crate) fn is_fresh(
+        &self,
+        account: Id,
+        session: Id,
+        source: DelegatedCredentialSource,
+    ) -> bool {
+        self.is_fresh_at(account, session, source, Instant::now())
+    }
+
+    pub(crate) fn is_fresh_at(
+        &self,
+        account: Id,
+        session: Id,
+        source: DelegatedCredentialSource,
+        now: Instant,
+    ) -> bool {
+        let mut state = self.state.lock().expect("session liveness cache");
+        let key = (account, session, source);
+        match state.entries.get(&key) {
+            Some(&expires_at) if expires_at > now => true,
+            Some(_) => {
+                state.entries.remove(&key);
+                false
+            }
+            None => false,
+        }
+    }
+
+    pub(crate) fn record_live_if_epoch(
+        &self,
+        epoch: u64,
+        account: Id,
+        session: Id,
+        source: DelegatedCredentialSource,
+    ) {
+        self.record_live_at_if_epoch(epoch, account, session, source, Instant::now());
+    }
+
+    pub(crate) fn record_live_at_if_epoch(
+        &self,
+        epoch: u64,
+        account: Id,
+        session: Id,
+        source: DelegatedCredentialSource,
+        now: Instant,
+    ) {
+        let mut state = self.state.lock().expect("session liveness cache");
+        if state.epoch != epoch {
+            return;
+        }
+        if state.entries.len() >= SESSION_LIVENESS_PRUNE_THRESHOLD
+            && state
+                .last_pruned
+                .is_none_or(|last| now.saturating_duration_since(last) >= SESSION_LIVENESS_TTL)
+        {
+            state.entries.retain(|_, expires_at| *expires_at > now);
+            state.last_pruned = Some(now);
+        }
+        state
+            .entries
+            .insert((account, session, source), now + SESSION_LIVENESS_TTL);
+    }
+
+    pub(crate) fn evict_session(&self, session: Id) {
+        let mut state = self.state.lock().expect("session liveness cache");
+        state.epoch = state.epoch.wrapping_add(1);
+        state
+            .entries
+            .retain(|&(_, entry_session, _), _| entry_session != session);
+    }
+
+    pub(crate) fn evict_account(&self, account: Id) {
+        let mut state = self.state.lock().expect("session liveness cache");
+        state.epoch = state.epoch.wrapping_add(1);
+        state
+            .entries
+            .retain(|&(entry_account, _, _), _| entry_account != account);
+    }
+
+    pub(crate) fn clear(&self) {
+        let mut state = self.state.lock().expect("session liveness cache");
+        state.epoch = state.epoch.wrapping_add(1);
+        state.entries.clear();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.state
+            .lock()
+            .expect("session liveness cache")
+            .entries
+            .len()
+    }
+}
 
 impl SpaceServer {
     /// Returns whether this Space shares its Control Plane's origin and cookie.
@@ -108,11 +233,38 @@ impl SpaceServer {
         account: Id,
         session: &Session,
     ) -> Result<bool, ApiError> {
+        let epoch = self.session_liveness.epoch();
         let active = self.host_session_active_source(account, session).await?;
         if active {
             self.touch_host_session(session.id).await;
+            let source = session
+                .credential_source
+                .unwrap_or(DelegatedCredentialSource::HostSession);
+            self.session_liveness
+                .record_live_if_epoch(epoch, account, session.id, source);
+        } else {
+            self.session_liveness.evict_session(session.id);
         }
         Ok(active)
+    }
+
+    /// Returns whether the exact credential that admitted a Session is live,
+    /// reusing a bounded 2-second positive cache on the live event hot path.
+    ///
+    /// Positive entries are evicted immediately on every local or delegated
+    /// revocation and never cache `false` or errors.
+    pub(crate) async fn session_is_live_cached(
+        &self,
+        account: Id,
+        session: &Session,
+    ) -> Result<bool, ApiError> {
+        let source = session
+            .credential_source
+            .unwrap_or(DelegatedCredentialSource::HostSession);
+        if self.session_liveness.is_fresh(account, session.id, source) {
+            return Ok(true);
+        }
+        self.session_is_live_with_source(account, session).await
     }
 
     /// Returns whether the Control Plane still admits the exact credential.
@@ -256,6 +408,7 @@ impl SpaceServer {
             .revoke_session(session)
             .await
             .map_err(delegated_error)?;
+        self.session_liveness.evict_session(session);
         Ok(())
     }
 
@@ -266,6 +419,7 @@ impl SpaceServer {
             .revoke_space_session(&self.space_id, session)
             .await
             .map_err(delegated_error)?;
+        self.session_liveness.evict_session(session);
 
         Ok(())
     }
@@ -277,12 +431,18 @@ impl SpaceServer {
         caller: Id,
     ) -> Result<(), ApiError> {
         match self.authority.revoke_all(subject, caller).await {
-            Ok(Some(_)) => Ok(()),
-            Ok(None) => Err(ApiError::new(
-                StatusCode::UNAUTHORIZED,
-                ErrorCode::Unauthorized,
-                "this session was removed".to_owned(),
-            )),
+            Ok(Some(_)) => {
+                self.session_liveness.clear();
+                Ok(())
+            }
+            Ok(None) => {
+                self.session_liveness.evict_session(caller);
+                Err(ApiError::new(
+                    StatusCode::UNAUTHORIZED,
+                    ErrorCode::Unauthorized,
+                    "this session was removed".to_owned(),
+                ))
+            }
             Err(message) => Err(delegated_error(message)),
         }
     }
@@ -291,6 +451,7 @@ impl SpaceServer {
     /// reader in this Space to stop.
     #[doc(hidden)]
     pub async fn end_delegated_session(&self, session: Id) {
+        self.session_liveness.evict_session(session);
         let _ = self.revocations.send(session);
     }
 
@@ -302,6 +463,7 @@ impl SpaceServer {
         // Revoke command sockets before any cleanup that can wait on a screen
         // guard or a Record append. A stalled release must not leave a departed
         // Member's command socket usable while cleanup is pending.
+        self.session_liveness.evict_account(account);
         let sessions = self.fanout.sessions_for_account(account);
         for session in sessions {
             let _ = self.revocations.send(session);
@@ -573,5 +735,128 @@ impl crate::push::PushHost for SpaceServer {
 
     fn suppresses(&self, account: Id, kind: crate::presence::NoticeKind, conversation: Id) -> bool {
         self.presence.suppresses(account, kind, conversation)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn session_liveness_cache_honors_ttl_evicts_and_prunes_expired() {
+        let cache = SessionLivenessCache::default();
+        let account_a = Id::new();
+        let account_b = Id::new();
+        let session_a = Id::new();
+        let session_b = Id::new();
+        let t0 = Instant::now();
+
+        let epoch = cache.epoch();
+        cache.record_live_at_if_epoch(
+            epoch,
+            account_a,
+            session_a,
+            DelegatedCredentialSource::HostSession,
+            t0,
+        );
+        assert!(cache.is_fresh_at(
+            account_a,
+            session_a,
+            DelegatedCredentialSource::HostSession,
+            t0 + SESSION_LIVENESS_TTL - Duration::from_millis(1),
+        ));
+        assert!(
+            !cache.is_fresh_at(
+                account_a,
+                session_a,
+                DelegatedCredentialSource::SpaceSession,
+                t0,
+            ),
+            "different credential sources must not share a positive cache entry"
+        );
+        assert!(
+            !cache.is_fresh_at(
+                account_a,
+                session_a,
+                DelegatedCredentialSource::HostSession,
+                t0 + SESSION_LIVENESS_TTL,
+            ),
+            "entry expires at TTL boundary and is removed"
+        );
+        assert_eq!(cache.len(), 0);
+
+        let before_evict = cache.epoch();
+        cache.record_live_at_if_epoch(
+            before_evict,
+            account_a,
+            session_a,
+            DelegatedCredentialSource::HostSession,
+            t0,
+        );
+        cache.record_live_at_if_epoch(
+            before_evict,
+            account_b,
+            session_b,
+            DelegatedCredentialSource::SpaceSession,
+            t0,
+        );
+        cache.evict_session(session_a);
+        assert!(!cache.is_fresh_at(
+            account_a,
+            session_a,
+            DelegatedCredentialSource::HostSession,
+            t0,
+        ));
+        // A stale in-flight liveness check captured before eviction must not repopulate.
+        cache.record_live_at_if_epoch(
+            before_evict,
+            account_a,
+            session_a,
+            DelegatedCredentialSource::HostSession,
+            t0,
+        );
+        assert!(
+            !cache.is_fresh_at(
+                account_a,
+                session_a,
+                DelegatedCredentialSource::HostSession,
+                t0,
+            ),
+            "a stale epoch must not re-insert a revoked session"
+        );
+        assert!(cache.is_fresh_at(
+            account_b,
+            session_b,
+            DelegatedCredentialSource::SpaceSession,
+            t0,
+        ));
+
+        cache.evict_account(account_b);
+        assert_eq!(cache.len(), 0);
+
+        // Exceeding prune threshold sweeps expired entries on insert.
+        let epoch = cache.epoch();
+        for _ in 0..SESSION_LIVENESS_PRUNE_THRESHOLD {
+            cache.record_live_at_if_epoch(
+                epoch,
+                Id::new(),
+                Id::new(),
+                DelegatedCredentialSource::HostSession,
+                t0,
+            );
+        }
+        assert_eq!(cache.len(), SESSION_LIVENESS_PRUNE_THRESHOLD);
+        cache.record_live_at_if_epoch(
+            epoch,
+            account_a,
+            session_a,
+            DelegatedCredentialSource::HostSession,
+            t0 + SESSION_LIVENESS_TTL + Duration::from_secs(1),
+        );
+        assert_eq!(
+            cache.len(),
+            1,
+            "expired entries must be pruned when inserting above the threshold"
+        );
     }
 }
